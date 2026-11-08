@@ -458,10 +458,11 @@ describe("AuxConversationsRoute", () => {
     runtimeApi.listRuntimeTasks.mockResolvedValue(
       listPayload({ ended: { items: [secondPageTask], total: 2, nextCursor: "" } }),
     );
-    await mountRoute(
-      "/aux",
-      listPayload({ ended: { items: [endedTask], total: 2, nextCursor: "cursor-1" } }),
-    );
+    // Keep the mount-time refetch aligned with the seeded first page. The
+    // default payload has no cursor and would erase this page before the click.
+    const firstPage = listPayload({ ended: { items: [endedTask], total: 2, nextCursor: "cursor-1" } });
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(firstPage);
+    await mountRoute("/aux", firstPage);
     expect(host!.querySelector('section[aria-label="已结束"]')?.textContent).not.toContain("研究任务：补证据");
     await act(async () => {
       button("再显示 20 个").click();

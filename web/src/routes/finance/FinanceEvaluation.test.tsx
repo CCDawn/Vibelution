@@ -2,15 +2,17 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { checkFinancialClaim, fetchFinancialClaims, fetchFinancialFeedback, runFinancialBacktest } from "../../api/financialEvaluation";
 import type { FinancialClaim } from "../../api/types/financialEvaluation";
 import { FinanceOutcomeReview } from "./FinanceOutcomeReview";
 import { FinanceMABacktest as FinanceBacktest } from "./FinanceBacktest";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 vi.mock("../../api/financialEvaluation", async importOriginal => ({ ...await importOriginal<typeof import("../../api/financialEvaluation")>(), fetchFinancialClaims: vi.fn(), checkFinancialClaim: vi.fn(), fetchFinancialFeedback: vi.fn(), runFinancialBacktest: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let cleanup = async () => {};
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
 afterEach(async () => { await cleanup(); vi.resetAllMocks(); });
 async function mount(component: React.ReactNode) {
   const node = document.createElement("div"), root = createRoot(node), client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); document.body.append(node);
@@ -44,7 +46,9 @@ it("keeps missing-data checks retryable and prevents feedback from unverifiable 
   expect(buttons.find(button => button.textContent === "开始AI复盘")?.disabled).toBe(true);
   await act(async () => buttons.find(button => button.textContent === "核验 / 重试")?.click());
   expect(checkFinancialClaim).toHaveBeenCalledWith("a", "claim-1");
-  expect(node.textContent).toContain("行情暂不可用");
+  expect(useOperationFeedbackStore.getState().notices).toEqual([
+    expect.objectContaining({ message: "行情暂不可用", tone: "error" }),
+  ]);
   expect(node.textContent).toContain("日线覆盖不足");
 });
 
@@ -52,7 +56,9 @@ it("backtest failure shows real coverage error and never fabricates an equity re
   vi.mocked(runFinancialBacktest).mockRejectedValue(new Error("所选起始日不足预热数据"));
   const node = await mount(<FinanceBacktest agentId="a" stock={{ symbol: "sz000001", ticker: "000001", name: "平安银行", market: "深交所" }} zh disabled={false} onResearchPrompt={vi.fn()} />);
   await act(async () => [...node.querySelectorAll("button")].find(button => button.textContent === "运行回测")?.click());
-  expect(node.textContent).toContain("所选起始日不足预热数据");
+  expect(useOperationFeedbackStore.getState().notices).toEqual([
+    expect.objectContaining({ message: "所选起始日不足预热数据", tone: "error" }),
+  ]);
   expect(node.querySelector("svg[role=img]")).toBeNull();
   expect(runFinancialBacktest).toHaveBeenCalledWith("a", expect.objectContaining({ symbol: "sz000001", window: 20, commissionBps: 3, slippageBps: 5 }));
 });

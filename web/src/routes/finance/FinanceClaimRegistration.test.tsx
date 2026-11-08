@@ -5,12 +5,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FinanceClaimRegistration } from "./FinanceClaimRegistration";
 import * as api from "../../api/financialEvaluation";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 vi.mock("../../api/financialEvaluation", () => ({ createFinancialClaim: vi.fn(), financialEvaluationKeys: { claims: (id: string) => ["finance", "validation", id] } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, node: HTMLDivElement, client: QueryClient;
 beforeEach(() => {
   vi.resetAllMocks();
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   node = document.createElement("div"); document.body.append(node); root = createRoot(node);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
 });
@@ -45,7 +47,10 @@ it.each(["", "-1", "101"])("explains invalid threshold %s and prevents silent sa
 it("keeps the same request identity after a rejected save with unchanged fields", async () => {
   vi.mocked(api.createFinancialClaim).mockRejectedValueOnce(new Error("暂时无法保存"));
   await open(); await click("保存判据");
-  expect(document.body.textContent).toContain("暂时无法保存");
+  expect(useOperationFeedbackStore.getState().notices).toEqual([
+    expect.objectContaining({ message: "暂时无法保存", tone: "error" }),
+  ]);
+  expect(document.querySelector('[data-vui="dialog-content"]')).not.toBeNull();
   await click("保存判据");
   const calls = vi.mocked(api.createFinancialClaim).mock.calls;
   expect(calls).toHaveLength(2);
