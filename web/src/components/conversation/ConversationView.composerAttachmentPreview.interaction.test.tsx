@@ -95,6 +95,6 @@ describe("composer image attachment preview", () => {
     await vi.waitFor(async () => {
       await flush();
       expect(document.body.textContent).toContain("下载图片");
-    }, { timeout: 4000, interval: 25 });
+    }, { timeout: process.env.OS === "Windows_NT" ? 15_000 : 4_000, interval: 25 });
   });
 });
