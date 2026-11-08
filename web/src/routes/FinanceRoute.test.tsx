@@ -17,6 +17,7 @@ import { fetchFinancialReportText } from "../api/financialReports";
 import { fetchFinancialReflection } from "../api/financialEvaluation";
 import { resetSessionDeleteTombstonesForTests } from "./sessionDeleteTombstone";
 import { queryKeys } from "../api/queryKeys";
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 
 const nativeSubmit = vi.fn();
 let nativeMessages: SessionDetail["messages"] = [];
@@ -78,6 +79,7 @@ function LocationEcho() {
   return <output>{location.pathname}{location.search}</output>;
 }
 beforeEach(() => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.resetAllMocks();
   resetSessionDeleteTombstonesForTests();
   nativeMessages = [];
@@ -169,7 +171,9 @@ describe("financial assistant page", () => {
     await settle();
     expect(nativeSubmit).not.toHaveBeenCalled();
     expect(createChatSession).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("fresh reflection unavailable");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().notices[0].message).toContain("fresh reflection unavailable");
+    expect(container.textContent).not.toContain("fresh reflection unavailable");
     vi.mocked(fetchFinancialReflection).mockResolvedValue({ items: [] });
     await act(async () => button("开始研究")!.click());
     await settle();
@@ -531,7 +535,9 @@ describe("financial assistant page", () => {
     await chooseTab("研究过程");
     await act(async () => button("启用行情查询")!.click());
     await settle();
-    expect(container.textContent).toContain("启用未完成");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().notices[0].message).toContain("启用未完成");
+    expect(container.textContent).not.toContain("启用未完成");
     expect(button("启用行情查询")?.disabled).toBe(false);
     expect(nativeSubmit).not.toHaveBeenCalled();
   });
@@ -774,7 +780,9 @@ describe("financial assistant page", () => {
     await act(async () => button("新研究")!.click());
     await act(async () => button("开始研究")!.click());
     await settle();
-    expect(container.textContent).toContain("timeout");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().notices[0].message).toContain("timeout");
+    expect(container.textContent).not.toContain("timeout");
     await act(async () => button("开始研究")!.click());
     await settle();
     expect(createChatSession).not.toHaveBeenCalled();
@@ -791,7 +799,9 @@ describe("financial assistant page", () => {
     await settle();
     expect(nativeSubmit).not.toHaveBeenCalled();
     expect(createChatSession).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("主会话不可写");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().notices[0].message).toContain("主会话不可写");
+    expect(container.textContent).not.toContain("主会话不可写");
   });
 
   it("does not treat a Companion link as a financial conversation", async () => {
