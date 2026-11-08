@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { deleteChatSession, fetchSessionDetail, isSessionNotFoundError, querySessions } from "../../api/chat";
@@ -35,6 +36,7 @@ function isRunningResearch(record: SessionSummary) {
 
 export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
   const client = useQueryClient();
+  const feedback = useOperationFeedback("研究会话");
   const route = useChatRouteSelection();
   const routeRef = useRef(route); routeRef.current = route;
   const gate = useRef(false);
@@ -60,6 +62,15 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
     setPending(false); setError(""); setNotice(""); setDeleting(null); setCanUndoBatchArchive(false);
     setRemovedSessionIds([]);
   }, [agentId]);
+
+  function reportError(message: string) { setError(message); if (message) feedback.error(message); }
+  function reportNotice(message: string, tone: "success" | "warning" = "success") { setNotice(message); if (message) feedback.report({ message, tone }); }
+  function reportBatchResult(message: string, tone: "success" | "warning" | "error", failures: string[]) {
+    const details = failures.join("\n");
+    setNotice(message);
+    setError(details);
+    feedback.report({ message, tone, ...(details ? { details } : {}) });
+  }
 
   function operation(): LifecycleOperation { return { agentId, generation: generation.current }; }
   function isCurrent(request: LifecycleOperation) {
@@ -160,10 +171,11 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
     gate.current = true; setPending(true); setError(""); setNotice("");
     try {
       const result = await performRecord(record, action, routeRef.current.selection, request);
-      if (result.error && isCurrent(request)) setError(result.error);
+      if (result.error && isCurrent(request)) reportError(result.error);
+      else if (result.changed && isCurrent(request)) feedback.success(action === "archive" ? (zh ? "研究已归档" : "Research archived") : (zh ? "研究已恢复" : "Research restored"));
       if (result.skippedRunning && isCurrent(request)) {
         setDeleting(null);
-        setNotice(zh ? "研究正在运行或停止，已跳过操作。" : "Research is running or stopping; action skipped.");
+        reportNotice(zh ? "研究正在运行或停止，已跳过操作。" : "Research is running or stopping; action skipped.", "warning");
       }
     } finally {
       if (isCurrent(request)) { gate.current = false; setPending(false); }
@@ -201,8 +213,7 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
       const runningLabel = skippedCount ? (zh ? `，跳过 ${skippedCount} 条运行中的研究` : `, skipped ${skippedCount} running research sessions`) : "";
       const failureLabel = failures.length ? (zh ? `，${failures.length} 条未完成` : `, ${failures.length} failed`) : "";
       if (isCurrent(request)) {
-        setNotice(zh ? `已${actionLabel} ${successes.length} 条研究${failureLabel}${runningLabel}。` : `${actionLabel} ${successes.length} research sessions${failureLabel}${runningLabel}.`);
-        setError(failures.join("\n"));
+        reportBatchResult(zh ? `已${actionLabel} ${successes.length} 条研究${failureLabel}${runningLabel}。` : `${actionLabel} ${successes.length} research sessions${failureLabel}${runningLabel}.`, failures.length && !successes.length ? "error" : failures.length || skippedCount ? "warning" : "success", failures);
       }
     } finally {
       if (isCurrent(request)) { gate.current = false; setPending(false); }
@@ -229,8 +240,7 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
     const initialErrors = wrongOwner.map((record) => `${researchLabel(record)}：${zh ? "这条研究不属于当前助手" : "Research identity mismatch"}`);
     if (!candidates.length) {
       const skipped = running.length ? (zh ? `跳过 ${running.length} 条运行中的研究；` : `Skipped ${running.length} running research sessions; `) : "";
-      setNotice(`${skipped}${zh ? "没有可处理的研究。" : "No research sessions can be changed."}`);
-      setError(initialErrors.join("\n"));
+      reportBatchResult(`${skipped}${zh ? "没有可处理的研究。" : "No research sessions can be changed."}`, initialErrors.length ? "error" : "warning", initialErrors);
       return;
     }
     if (action === "delete") {
@@ -255,10 +265,11 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
       const record = request.records[0];
       if (!record) return;
       const result = await performRecord(record, "delete", routeRef.current.selection, currentOperation);
-      if (result.error && isCurrent(currentOperation)) setError(result.error);
+      if (result.error && isCurrent(currentOperation)) reportError(result.error);
+      else if (result.changed && isCurrent(currentOperation)) feedback.success(zh ? "研究已删除" : "Research deleted");
       if (result.skippedRunning && isCurrent(currentOperation)) {
         setDeleting(null);
-        setNotice(zh ? "研究正在运行或停止，已跳过删除。" : "Research is running or stopping; deletion skipped.");
+        reportNotice(zh ? "研究正在运行或停止，已跳过删除。" : "Research is running or stopping; deletion skipped.", "warning");
       }
     } finally {
       if (isCurrent(currentOperation)) { gate.current = false; setPending(false); }
@@ -286,8 +297,7 @@ export function useFinanceSessionLifecycle(agentId: string, zh: boolean) {
       if (isCurrent(request)) {
         undoableArchives.current = remaining;
         setCanUndoBatchArchive(remaining.length > 0);
-        setNotice(zh ? `已撤销归档，恢复 ${restored} 条研究${remaining.length ? `，仍有 ${remaining.length} 条可重试` : ""}。` : `Undid archive for ${restored} research sessions${remaining.length ? `; ${remaining.length} can be retried` : ""}.`);
-        setError(failures.join("\n"));
+        reportBatchResult(zh ? `已撤销归档，恢复 ${restored} 条研究${remaining.length ? `，仍有 ${remaining.length} 条可重试` : ""}。` : `Undid archive for ${restored} research sessions${remaining.length ? `; ${remaining.length} can be retried` : ""}.`, failures.length ? (restored ? "warning" : "error") : "success", failures);
       }
     } finally {
       if (isCurrent(request)) { gate.current = false; setPending(false); }

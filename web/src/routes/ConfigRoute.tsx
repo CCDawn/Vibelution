@@ -26,6 +26,7 @@ import {
   Suspense,
   type CSSProperties,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useMemo,
@@ -46,6 +47,7 @@ import {
   uploadConfigThemeBackgroundImage,
 } from "../api/config";
 import { queryKeys } from "../api/queryKeys";
+import { useOperationFeedback } from "../app/operationFeedback";
 import {
   ConfigEditorSection,
   ConfigDraftMeta,
@@ -256,7 +258,23 @@ export function ConfigRoute() {
   const [baseHash, setBaseHash] = useState("");
   const [activeWorkspace, setActiveWorkspace] = useState<ConfigWorkspace | null>(null);
   const [jsonText, setJsonText] = useState("{}");
-  const [notice, setNotice] = useState<{ tone: NoticeTone; text: string }>({ tone: "neutral", text: "" });
+  // Inline notices only describe validation or an operation still in progress.
+  const [notice, setInlineNotice] = useState<{ tone: NoticeTone; text: string }>({ tone: "neutral", text: "" });
+  const noticeRef = useRef(notice);
+  const operationFeedback = useOperationFeedback(CONFIG_COPY[getDraftLanguage(draftConfig, (activeWorkspace ?? workspaceQuery.data)?.language === "en" ? "en" : "zh")].feedbackSource);
+  const setNotice = useCallback((value: SetStateAction<{ tone: NoticeTone; text: string }>) => {
+    const next = typeof value === "function" ? value(noticeRef.current) : value;
+    noticeRef.current = next;
+    if (next.tone === "neutral") {
+      setInlineNotice(next);
+      return;
+    }
+    setInlineNotice({ tone: "neutral", text: "" });
+    if (next.text) {
+      if (next.tone === "success") operationFeedback.success(next.text);
+      else operationFeedback.error(next.text);
+    }
+  }, [operationFeedback]);
   const [configBusyAction, setBusyAction] = useState("");
   const [subscriptionSetupBusy, setSubscriptionSetupBusy] = useState(false);
   // Desktop-only bridge probe (stable for the page lifetime): the assistant
@@ -295,8 +313,7 @@ export function ConfigRoute() {
   const immediateStatusTimersRef = useRef<Record<string, number>>({});
   const immediateSaveLockRef = useRef(false);
   const immediateDesiredValuesRef = useRef<Record<string, unknown>>({});
-  // 分区保存失败的行内错误（wave 4）：按分区 path 记录，落在该分区内，
-  // 不再占用全局 notice strip（那里保留给 apply/上传等真正全局的操作）。
+  // Local section validation stays beside its fields; request failures use operation feedback.
   const [sectionSaveErrors, setSectionSaveErrors] = useState<Record<string, string>>({});
   // Atomic edit baseline: only rewritten on full workspace load/apply, never on draft pin/key/route ops.
   // Keeps baseConfig + baseHash paired so apply after pin does not 409 with "配置基线已过期".
@@ -326,7 +343,7 @@ export function ConfigRoute() {
     setDraftConfig(clonePublicConfig(workspace.publicConfig));
     setDraftMeta(clonePublicConfig(workspace.draftMeta));
     setJsonText(formatJson(pickEditableConfigView(workspace.publicConfig, workspace.editorSections)));
-    setNotice({ tone, text: workspace.message || "" });
+    setNotice({ tone, text: tone === "neutral" ? "" : workspace.message || "" });
   }
 
   useEffect(() => {
@@ -340,7 +357,7 @@ export function ConfigRoute() {
   const workspace = activeWorkspace ?? workspaceQuery.data;
   const currentLanguage = getDraftLanguage(draftConfig, workspace?.language === "en" ? "en" : "zh");
   const busyAction = configBusyAction || (subscriptionSetupBusy
-    ? currentLanguage === "en" ? "Adding ChatGPT models…" : "正在添加 ChatGPT 模型…"
+    ? CONFIG_COPY[currentLanguage].subscriptionModelsAdding
     : "");
   const copy = CONFIG_COPY[currentLanguage];
   const requestedSectionId = String(searchParams.get("section") || "").trim();
@@ -492,7 +509,6 @@ export function ConfigRoute() {
     routeEditProvider,
     providerCredentialEditId,
     providerCredentialValue,
-    providerActionError,
     providerActionFeedback,
     credentialProvider,
     liveReferenceCountByModelRef,
@@ -1049,7 +1065,8 @@ export function ConfigRoute() {
     if (!credentialProvider || credentialProvider.providerId !== providerId || credentialProvider.credentialState === "not_required") return;
     const updated = await updateProviderCredential(providerId, providerCredentialValue);
     if (updated) {
-      await persistImmediateDraft(copy.applying);
+      const applied = await persistImmediateDraft(copy.applying);
+      setProviderActionFeedback({ kind: "credential", providerId, phase: applied ? "success" : "error", message: applied ? copy.actionKeySaved : "" });
     }
   }
 
@@ -1062,11 +1079,9 @@ export function ConfigRoute() {
   }
 
   const subscriptionSetupBlockedReason = pendingConfigDraftCount > 0 || hasEditorChanges
-    ? currentLanguage === "en"
-      ? "Save or discard other settings drafts before adding subscription models."
-      : "请先保存或还原其他设置草稿，再添加订阅模型。"
+    ? copy.subscriptionSetupSaveDraftsFirst
     : configBusyAction && !subscriptionSetupBusy
-      ? currentLanguage === "en" ? "Wait for the current settings operation to finish." : "请等待当前设置操作结束。"
+      ? copy.subscriptionSetupWait
       : "";
   const handleAddSubscriptionModels = useChatGPTSubscriptionModelSetup({
     providerDraftRequestRef, baseConfigRef: editBaselineRef, syncWorkspace,
@@ -1218,6 +1233,7 @@ export function ConfigRoute() {
     draftOverride?: ConfigApplyDraftOverride,
   ): Promise<boolean> {
     setBusyAction(pendingLabel);
+    let requestStarted = false;
     try {
       const baseline = editBaselineRef.current;
       const applyBaseConfig = baseline.baseConfig ?? baseConfig;
@@ -1233,7 +1249,8 @@ export function ConfigRoute() {
       if (!effectiveOverride && pendingConfigDraftItems.length > 0) {
         const folded = foldPendingSectionDrafts(requireDraft());
         if (!folded.allValid) {
-          throw new Error(copy.saveBlockedInvalid);
+          setInlineNotice({ tone: "error", text: copy.saveBlockedInvalid });
+          return false;
         }
         effectiveOverride = {
           publicConfig: folded.config,
@@ -1261,6 +1278,7 @@ export function ConfigRoute() {
 
       let response: ConfigWorkspace;
       try {
+        requestStarted = true;
         response = await applyConfigWorkspace(payload);
       } catch (error) {
         // Multi-pin draft loops can desync client baseConfig/baseHash. Retry once without
@@ -1274,6 +1292,11 @@ export function ConfigRoute() {
           baseHash: payload.baseHash,
           baseConfig: null,
         });
+      }
+      if ((response.envWriteFailureCount ?? 0) > 0 || (response.envWriteFailures?.length ?? 0) > 0) {
+        syncWorkspace(response, "error");
+        publishConfigDraftPresence(true);
+        return false;
       }
       syncWorkspace(response, "success");
       if (!draftOverride) setModelEditorDrafts({});
@@ -1300,7 +1323,8 @@ export function ConfigRoute() {
       }
       return true;
     } catch (error) {
-      markError(error);
+      if (requestStarted) markError(error);
+      else setInlineNotice({ tone: "error", text: readableErrorMessage(error) });
       return false;
     } finally {
       setBusyAction("");
@@ -1344,7 +1368,7 @@ export function ConfigRoute() {
       }).publicConfig;
       await previewDraft(parsed, draftMeta, copy.validationPending);
     } catch (error) {
-      markError(error);
+      setInlineNotice({ tone: "error", text: readableErrorMessage(error) });
     }
   }
 
@@ -1368,9 +1392,7 @@ export function ConfigRoute() {
       setSectionSaveError(path, readableErrorMessage(error));
       return false;
     }
-    const previewed = await previewDraft(updated, draftMeta, copy.sectionSavePending, (error) => {
-      setSectionSaveError(path, readableErrorMessage(error));
-    });
+    const previewed = await previewDraft(updated, draftMeta, copy.sectionSavePending);
     if (!previewed) return false;
     if (shouldImmediateApplyConfigPath(path)) {
       return persistImmediateDraft(copy.applying);
@@ -1569,13 +1591,15 @@ export function ConfigRoute() {
   async function handleAvatarImageUpload(file: File): Promise<AvatarImageUploadResponse | null> {
     setBusyAction(copy.avatarImageUploading);
     try {
-      return await uploadConfigAvatarImage({
+      const result = await uploadConfigAvatarImage({
         filename: file.name,
         contentType: file.type,
         dataBase64: await fileToBase64(file),
       });
+      operationFeedback.success(copy.avatarImageUploaded);
+      return result;
     } catch (error) {
-      const message = markError(error);
+      const message = readableErrorMessage(error);
       setNotice({ tone: "error", text: `${copy.avatarImageUploadFailed}${message}` });
       return null;
     } finally {
@@ -1586,13 +1610,15 @@ export function ConfigRoute() {
   async function handleThemeBackgroundImageUpload(file: File): Promise<AvatarImageUploadResponse | null> {
     setBusyAction(copy.themeBackgroundImageUploading);
     try {
-      return await uploadConfigThemeBackgroundImage({
+      const result = await uploadConfigThemeBackgroundImage({
         filename: file.name,
         contentType: file.type,
         dataBase64: await fileToBase64(file),
       });
+      operationFeedback.success(copy.themeBackgroundImageUploaded);
+      return result;
     } catch (error) {
-      const message = markError(error);
+      const message = readableErrorMessage(error);
       setNotice({ tone: "error", text: `${copy.themeBackgroundImageUploadFailed}${message}` });
       return null;
     } finally {
@@ -1857,7 +1883,7 @@ export function ConfigRoute() {
 
         {isSectionVisible("models") ? (
           <div className={styles.providerModelsLayout}>
-            <VTabs aria-label={currentLanguage === "en" ? "Model settings" : "模型设置"}
+            <VTabs aria-label={copy.modelSettingsAria}
               className={styles.modelTopTabs}
               listClassName={styles.modelTabList}
               triggerClassName={styles.modelTabTrigger}
@@ -2064,7 +2090,7 @@ export function ConfigRoute() {
                   }}
                   onSelectTab={setSelectedProviderTab}
                   onDiscover={(providerId) => {
-                    void handleDiscoverProvider(providerId).catch(() => undefined);
+                    void handleDiscoverProvider(providerId).catch(markError);
                   }}
                   onEditCredential={(providerId) => {
                     setSelectedProviderTab("connection");
@@ -2137,8 +2163,8 @@ export function ConfigRoute() {
                   onDiscover={handleDiscoverProvider}
                   onPin={async (providerId, models) => {
                     const pinned = await handlePinProviderModels(providerId, models);
-                    if (!pinned) throw new Error(copy.wizardPinFailed);
-                    if (!await persistImmediateDraft(copy.applying)) throw new Error(copy.quickSetupPartialSaveMessage);
+                    if (!pinned) return false;
+                    return persistImmediateDraft(copy.applying);
                   }}
                 />
                 {workspace.modelAliasUsage.totalLiveReferenceCount > 0 ? <ConfigModelMigrationPanel
@@ -2168,7 +2194,6 @@ export function ConfigRoute() {
                 }}
               />
             )}
-            {providerActionError && !providerConnecting ? <p className={styles.noticeError} role="alert">{providerActionError}</p> : null}
             </div>
             <div className={styles.modelUsageView} hidden={modelSettingsView !== "usage"}>
             {workspace.schemaVersion === 2 ? <ConfigDecisionModelsPanel

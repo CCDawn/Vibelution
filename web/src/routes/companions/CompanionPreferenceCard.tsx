@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { MessageCircleHeart, Trash2 } from "lucide-react";
@@ -108,11 +109,11 @@ export function CompanionPreferenceCard({
   const [selectedKind, setSelectedKind] = useState<VirtualHumanCompanionPreferenceKind>("address");
   const selectedCard = byKind.get(selectedKind);
   const [value, setValue] = useState("");
-  const [feedback, setFeedback] = useState("");
+  const feedback = useOperationFeedback("虚拟人");
 
   useEffect(() => {
     setValue(draftValue(selectedCard));
-    setFeedback("");
+
   }, [agentId, selectedKind, selectedCard?.episodeId]);
 
   const mutation = useMutation({
@@ -136,9 +137,8 @@ export function CompanionPreferenceCard({
           : { preferenceKind: selectedKind },
       });
     },
-    onMutate: () => setFeedback(""),
     onSuccess: async (_result, request) => {
-      setFeedback(
+      feedback.success(
         request.operation === "delete"
           ? (lang === "zh" ? "这项偏好已删除，旧版本仍保留在原生记忆历史中。" : "Preference removed; its prior version remains in native memory history.")
           : (lang === "zh" ? "偏好已更新，之后的表达会从下一轮开始采用。" : "Preference updated and will apply from the next turn."),
@@ -149,7 +149,7 @@ export function CompanionPreferenceCard({
       ]);
     },
     onError: async (error) => {
-      setFeedback(error instanceof Error ? error.message : (lang === "zh" ? "偏好没有保存成功。" : "Preference was not saved."));
+      feedback.error(error instanceof Error ? error.message : (lang === "zh" ? "偏好没有保存成功。" : "Preference was not saved."));
       await queryClient.invalidateQueries({ queryKey: queryKeys.virtualHumanSnapshot(agentId) });
     },
   });
@@ -235,7 +235,7 @@ export function CompanionPreferenceCard({
               {mutation.isPending ? (lang === "zh" ? "保存中…" : "Saving…") : (lang === "zh" ? "保存偏好" : "Save preference")}
             </VButton>
           </div>
-          {feedback ? <p className={styles.preferenceNotice} role={mutation.isError ? "alert" : "status"}>{feedback}</p> : null}
+
         </div>
       </details>
     </section>

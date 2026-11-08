@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, ArrowUpFromLine, CalendarDays, CircleAlert, RefreshCw, Sparkles, Wallet } from "lucide-react";
 import { useRef, useState, type FormEvent } from "react";
@@ -223,6 +224,7 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
   const [quantity, setQuantity] = useState("100");
   const [reason, setReason] = useState("");
   const [orderError, setOrderError] = useState("");
+  const feedback = useOperationFeedback("模拟交易");
   const openGate = useRef(false);
   const submitGate = useRef(false);
   const pendingOrder = useRef<{ fingerprint: string; clientOrderId: string } | null>(null);
@@ -250,7 +252,9 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
   });
   const openMutation = useMutation({
     mutationFn: () => openFinancialPaperAccount(assistant.agentId),
+    onError: (error) => feedback.error(errorText(error, zh)),
     onSuccess: (value) => {
+      feedback.success(zh ? "模拟账户已开通" : "Paper account opened");
       const key = financialPaperKeys.account(assistant.agentId, stock.symbol);
       queryClient.setQueryData<PaperAccountSnapshot>(key, (current) => ({ ...value, orderQuantityRule: value.orderQuantityRule ?? current?.orderQuantityRule }));
       void queryClient.invalidateQueries({ queryKey: financialPaperKeys.account(assistant.agentId) });
@@ -266,6 +270,7 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
       void queryClient.invalidateQueries({ queryKey: ["financial-paper", assistant.agentId, "review"] });
       setOrderError("");
       pendingOrder.current = null;
+      feedback.success(zh ? "模拟委托已提交" : "Paper order submitted");
     },
   });
 
@@ -301,7 +306,7 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
     try {
       await openMutation.mutateAsync();
     } catch {
-      // The mutation error remains visible in the operation panel below.
+      // The mutation reports the operation failure through shared feedback.
     } finally {
       openGate.current = false;
     }
@@ -326,7 +331,7 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
       await orderMutation.mutateAsync({ ...intent, clientOrderId: pendingOrder.current.clientOrderId });
       setReason("");
     } catch (error) {
-      setOrderError(errorText(error, zh));
+      feedback.error(errorText(error, zh));
       // The response may have been lost after the server committed. Re-read the
       // account while retaining the same idempotency key for a safe retry.
       void queryClient.invalidateQueries({ queryKey: financialPaperKeys.account(assistant.agentId) });
@@ -363,7 +368,7 @@ export function FinancePaperTrading({ assistant, stock, zh, mode, onResearchProm
         {zh ? "开设后写入 100 万元虚拟初始资金；不会连接券商或真实账户。" : "Opening creates ¥1,000,000 in virtual cash. No broker or real account is connected."}
         <div className={styles.openAction}><VButton variant="primary" isPending={openMutation.isPending} isDisabled={openMutation.isPending} onPress={() => void openAccount()}>{zh ? "开设模拟账户" : "Open paper account"}</VButton></div>
       </VStateSurface>
-      {openMutation.error ? <VStateSurface tone="error" density="compact" title={errorText(openMutation.error, zh)} actions={<VButton onPress={() => void openAccount()}>{zh ? "重试" : "Retry"}</VButton>} /> : null}
+
     </div>;
   }
   if (query.error && !account) {

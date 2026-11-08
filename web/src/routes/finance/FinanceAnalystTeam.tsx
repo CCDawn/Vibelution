@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { activityNeedsContinuation, activityOutcome, resolveSessionActivity } from "../sessionActivityState";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -241,7 +242,7 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
   const [startPending, setStartPending] = useState(false);
   const [stoppingRole, setStoppingRole] = useState<FinancialTeamRole | "synthesis" | "">("");
   const [pendingRoles, setPendingRoles] = useState<Set<FinancialTeamRole>>(() => new Set());
-  const [operationError, setOperationError] = useState("");
+  const feedback = useOperationFeedback("研究团队");
   const [debatingRunId, setDebatingRunId] = useState("");
   const [synthesisRunId, setSynthesisRunId] = useState("");
   const [recoveringSynthesisRunId, setRecoveringSynthesisRunId] = useState("");
@@ -381,13 +382,12 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
     if (debateGates.current.has(run.runId)) return;
     debateGates.current.add(run.runId);
     setDebatingRunId(run.runId);
-    setOperationError("");
     try {
       const updated = await submitFinancialTeamDebate(assistant.agentId, run.runId);
       updateRun(updated);
       void queryClient.invalidateQueries({ queryKey: runsKey });
     } catch (error) {
-      setOperationError(compactError(error, zh ? "多空分析未提交" : "Debate could not start"));
+      feedback.error(compactError(error, zh ? "多空分析未提交" : "Debate could not start"));
     } finally {
       if (mounted.current) setDebatingRunId("");
     }
@@ -398,13 +398,12 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
     if (synthesisGates.current.has(run.runId)) return;
     synthesisGates.current.add(run.runId);
     setSynthesisRunId(run.runId);
-    setOperationError("");
     try {
       const updated = await submitFinancialTeamSynthesis(assistant.agentId, run.runId);
       updateRun(updated);
       void queryClient.invalidateQueries({ queryKey: runsKey });
     } catch (error) {
-      setOperationError(compactError(error, zh ? "主助手汇总未提交" : "Synthesis could not start"));
+      feedback.error(compactError(error, zh ? "主助手汇总未提交" : "Synthesis could not start"));
     } finally {
       if (mounted.current) setSynthesisRunId("");
     }
@@ -413,14 +412,13 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
   const recoverSynthesis = useCallback(async (run: FinancialTeamRun) => {
     if (recoveringSynthesisRunId) return;
     setRecoveringSynthesisRunId(run.runId);
-    setOperationError("");
     try {
       const updated = await recoverFinancialTeamSynthesis(assistant.agentId, run.runId);
       updateRun(updated);
       void queryClient.invalidateQueries({ queryKey: runsKey });
       void queryClient.invalidateQueries({ queryKey: synthesisRecoveryKey });
     } catch (error) {
-      setOperationError(compactError(error, zh ? "本轮汇总暂不可恢复" : "Synthesis recovery is unavailable"));
+      feedback.error(compactError(error, zh ? "本轮汇总暂不可恢复" : "Synthesis recovery is unavailable"));
     } finally {
       if (mounted.current) setRecoveringSynthesisRunId("");
     }
@@ -450,7 +448,7 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
       if (recoveryGates.current.has(recoveryKey)) return;
       recoveryGates.current.add(recoveryKey);
       void bindTurn(selectedRun, spec.key, turnId).catch((error) => {
-        if (mounted.current) setOperationError(compactError(error, zh ? "会话进度恢复失败" : "Could not recover conversation progress"));
+        if (mounted.current) feedback.error(compactError(error, zh ? "会话进度恢复失败" : "Could not recover conversation progress"));
       });
     });
   }, [bindTurn, detailSpecs, projections, selectedRun, zh]);
@@ -458,13 +456,12 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
   async function setupTeam() {
     if (setupPending) return;
     setSetupPending(true);
-    setOperationError("");
     try {
       const team = await provisionFinancialTeam(assistant.agentId);
       queryClient.setQueryData(teamKey, team);
       void queryClient.invalidateQueries({ queryKey: runsKey });
     } catch (error) {
-      setOperationError(compactError(error, zh ? "团队初始化失败" : "Team setup failed"));
+      feedback.error(compactError(error, zh ? "团队初始化失败" : "Team setup failed"));
     } finally {
       if (mounted.current) setSetupPending(false);
     }
@@ -473,7 +470,6 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
   async function startResearch(restartRun?: FinancialTeamRun) {
     if (startPending || teamQuery.data?.status !== "ready") return;
     setStartPending(true);
-    setOperationError("");
     const payload = restartRun
       ? {
           symbol: restartRun.symbol,
@@ -505,11 +501,11 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
       setSelectedRunId(run.runId);
       const results = await Promise.allSettled(PRIMARY_ROLES.map((role) => submitRole(run, role)));
       const failed = results.flatMap((result, index) => result.status === "rejected" ? [ROLE_LABELS[PRIMARY_ROLES[index]][zh ? 0 : 1] + "：" + compactError(result.reason, zh ? "未提交" : "Not submitted")] : []);
-      if (failed.length) setOperationError(failed.join("；"));
+      if (failed.length) feedback.error(failed.join("；"));
       void queryClient.invalidateQueries({ queryKey: runsKey });
     } catch (error) {
       if (isFetchJsonHttpError(error) && error.status < 500) createRequest.current = null;
-      setOperationError(compactError(error, zh ? "研究轮次创建失败" : "Could not create research run"));
+      feedback.error(compactError(error, zh ? "研究轮次创建失败" : "Could not create research run"));
     } finally {
       if (mounted.current) setStartPending(false);
     }
@@ -517,11 +513,10 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
 
   async function resumeRun() {
     if (!selectedRun) return;
-    setOperationError("");
     const missingPrimary = PRIMARY_ROLES.filter((role) => !selectedRun.analysts[role]?.turnId);
     const results = await Promise.allSettled(missingPrimary.map((role) => submitRole(selectedRun, role)));
     const failed = results.flatMap((result, index) => result.status === "rejected" ? [ROLE_LABELS[missingPrimary[index]][zh ? 0 : 1] + "：" + compactError(result.reason, zh ? "恢复失败" : "Could not resume")] : []);
-    if (failed.length) setOperationError(failed.join("；"));
+    if (failed.length) feedback.error(failed.join("；"));
     void queryClient.invalidateQueries({ queryKey: runsKey });
   }
 
@@ -529,13 +524,12 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
     if (stopGate.current || !ref.turnId) return;
     stopGate.current = true;
     setStoppingRole(role);
-    setOperationError("");
     try {
       await stopSessionTurn(ref.sessionId, ref.turnId);
       const spec = detailSpecs.find((item) => item.key === role);
       if (spec) await queryClient.invalidateQueries({ queryKey: ["financial-team-session", assistant.agentId, spec.run.runId, role] });
     } catch (error) {
-      setOperationError(compactError(error, zh ? "停止请求失败" : "Stop request failed"));
+      feedback.error(compactError(error, zh ? "停止请求失败" : "Stop request failed"));
     } finally {
       stopGate.current = false;
       if (mounted.current) setStoppingRole("");
@@ -603,7 +597,6 @@ export function FinanceAnalystTeam({ assistant, stock, zh, onOpenSession, onSele
       </div>
     </div>
 
-    {operationError ? <VStateSurface tone="error" title={zh ? "操作未完成" : "Action incomplete"}><span className={styles.errorText}>{operationError}</span></VStateSurface> : null}
     {selectedRunId && !listedRun && exactRunQuery.isPending ? <VStateSurface tone="loading" busy title={zh ? "读取所选研究" : "Loading selected research"} /> : null}
     {selectedRunId && !listedRun && exactRunQuery.isError ? <VStateSurface tone="error" title={zh ? "所选研究无法读取" : "Selected research unavailable"} actions={<VButton onPress={() => void exactRunQuery.refetch()}>{zh ? "重试" : "Retry"}</VButton>} /> : null}
     {selectedRun?.coordinationStatus === "blocked" ? <VStateSurface tone="error" title={zh ? "研究暂停" : "Research paused"}><span className={styles.errorText}>{selectedRun.coordinationError || (zh ? "查看分析对话核对本轮状态。" : "Review the analysis conversation for this run.")}</span></VStateSurface> : null}

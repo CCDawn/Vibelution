@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 
 import type {
@@ -218,7 +219,7 @@ export function LauncherStartupSettingsPanel({
   const [saving, setSaving] = useState(false);
   const [saveConflict, setSaveConflict] = useState(false);
   const [conflictSetting, setConflictSetting] = useState<LauncherStartupSettings>();
-  const [saveError, setSaveError] = useState("");
+  const feedback = useOperationFeedback(uiLang === "zh" ? "启动设置" : "Startup settings");
   const signature = JSON.stringify(current);
   const previousSignature = useRef(signature);
   const baseSettingRef = useRef(baseSetting);
@@ -244,7 +245,6 @@ export function LauncherStartupSettingsPanel({
       setDraft(current);
       setSaveConflict(false);
       setConflictSetting(undefined);
-      setSaveError("");
       return;
     }
 
@@ -280,14 +280,12 @@ export function LauncherStartupSettingsPanel({
       workbench: { ...prev.workbench, ...next.workbench },
       interface: { ...prev.interface, ...next.interface },
     }));
-    setSaveError("");
   }
 
   async function saveDraft() {
     if (!dirty || controlsDisabled) {
       return;
     }
-    setSaveError("");
     setSaving(true);
     try {
       const saved = await onSave(draft);
@@ -295,9 +293,8 @@ export function LauncherStartupSettingsPanel({
       setDraft(saved);
       setSaveConflict(false);
       setConflictSetting(undefined);
-      setSaveError("");
     } catch (error) {
-      setSaveError(errorMessage(error, uiLang));
+      feedback.error(errorMessage(error, uiLang));
       if (isConflictError(error)) {
         setSaveConflict(true);
         setConflictSetting(undefined);
@@ -317,7 +314,6 @@ export function LauncherStartupSettingsPanel({
       setDraft(baseSetting);
       setSaveConflict(false);
     }
-    setSaveError("");
   }
 
   const profileOptions = [...new Set([
@@ -474,7 +470,6 @@ export function LauncherStartupSettingsPanel({
       {!setting || (dirty && !conflicted) ? <span className={styles.settingsFooterStatus} role="status">
         {!setting ? text.notLoaded : text.unsaved}
       </span> : null}
-      {saveError && !conflicted ? <span className={styles.settingsSaveError} role="alert">{saveError}</span> : null}
       {dirty && !conflicted ? (
         <VButton type="button" variant="secondary" isDisabled={saving || pending} onPress={discardDraft}>
           {text.discard}

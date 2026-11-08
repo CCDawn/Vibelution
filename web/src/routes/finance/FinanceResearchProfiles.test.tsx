@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import type { FinancialResearchProfile } from "../../api/financialPreferences";
 import type { FinanceResearchConfigValue } from "./FinanceResearchConfig";
 import { FinanceResearchProfiles } from "./FinanceResearchProfiles";
@@ -66,7 +70,7 @@ describe("FinanceResearchProfiles conflict behavior", () => {
     await act(async () => button("保存设置").click());
 
     expect(onSave).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain("该研究档案已在其他窗口修改");
+    expect(feedbackMessages()).toContain("该研究档案已在其他窗口修改");
     expect(container.querySelector<HTMLInputElement>('input[aria-label="档案名称"]')?.value).toBe("My unsaved draft");
   });
 
@@ -78,7 +82,7 @@ describe("FinanceResearchProfiles conflict behavior", () => {
     await act(async () => setInputValue(name!, "Draft after deletion"));
     await act(async () => button("保存设置").click());
 
-    expect(container.textContent).toContain("该研究档案已在其他窗口删除");
+    expect(feedbackMessages()).toContain("该研究档案已在其他窗口删除");
     expect(container.querySelector<HTMLInputElement>('input[aria-label="档案名称"]')?.value).toBe("Draft after deletion");
     expect(onSelectProfile).not.toHaveBeenCalled();
   });

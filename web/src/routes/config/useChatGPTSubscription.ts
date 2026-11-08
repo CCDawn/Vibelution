@@ -8,6 +8,8 @@ import {
 } from "../../api/chatgptSubscription";
 import { openExternalUrl } from "../../api/desktopPlatform";
 import type { ChatGPTSubscriptionLoginStarted, ChatGPTSubscriptionStatus } from "../../api/types/chatgptSubscription";
+import { useOperationFeedback } from "../../app/operationFeedback";
+import { CHATGPT_SUBSCRIPTION_COPY, subscriptionErrorContent } from "./chatgptSubscriptionCopy";
 
 const SIGNED_OUT: ChatGPTSubscriptionStatus = {
   state: "signed_out", connected: false, account: null, expiresAt: null, lastError: null, login: null,
@@ -17,8 +19,15 @@ export function isSubscriptionLoginPending(status?: ChatGPTSubscriptionStatus) {
   return status?.login?.state === "pending" || status?.login?.state === "exchanging";
 }
 
-export function useChatGPTSubscription() {
+export function useChatGPTSubscription(language: "zh" | "en" = "zh") {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback(language === "zh" ? "ChatGPT 订阅" : "ChatGPT subscription");
+  const copy = CHATGPT_SUBSCRIPTION_COPY[language];
+  const reportError = (error: unknown) => {
+    const issue = subscriptionErrorContent(error instanceof ChatGPTSubscriptionApiError ? error.code : "network", copy);
+    feedback.report({ tone: "error", message: issue.title, details: issue.body });
+    setActionError(error);
+  };
   const epoch = useRef(0);
   const [authorization, setAuthorization] = useState<ChatGPTSubscriptionLoginStarted | null>(null);
   const [manualAuthorization, setManualAuthorization] = useState(false);
@@ -94,7 +103,7 @@ export function useChatGPTSubscription() {
       const opened = await openExternalUrl(result.authorizationUrl);
       if (version === epoch.current) setManualAuthorization(!opened);
     } catch (error) {
-      if (version === epoch.current) setActionError(error);
+      if (version === epoch.current) reportError(error);
     }
   };
 
@@ -115,12 +124,13 @@ export function useChatGPTSubscription() {
       if (version !== epoch.current) return;
       setAuthorization(null);
       setManualAuthorization(false);
+      feedback.success(language === "zh" ? "已取消授权" : "Authorization cancelled");
       queryClient.setQueryData<ChatGPTSubscriptionStatus>(chatgptSubscriptionKeys.status, (current) => current ? ({
         ...current, login: current.login?.attemptId === attemptId ? { ...current.login, state: "cancelled" } : current.login,
       }) : SIGNED_OUT);
       await queryClient.invalidateQueries({ queryKey: chatgptSubscriptionKeys.all });
     } catch (error) {
-      if (version === epoch.current) setActionError(error);
+      if (version === epoch.current) reportError(error);
     }
   };
 
@@ -133,12 +143,13 @@ export function useChatGPTSubscription() {
       setAuthorization(null);
       setManualAuthorization(false);
       setDisconnectNotice(result.revocationConfirmed ? "confirmed" : "local_only");
+      feedback.report({ tone: result.revocationConfirmed ? "success" : "warning", message: result.revocationConfirmed ? copy.disconnected : copy.localDisconnected });
       queryClient.setQueryData(chatgptSubscriptionKeys.status, SIGNED_OUT);
       queryClient.removeQueries({ queryKey: chatgptSubscriptionKeys.models });
       await queryClient.invalidateQueries({ queryKey: chatgptSubscriptionKeys.all });
       return true;
     } catch (error) {
-      if (version === epoch.current) setActionError(error);
+      if (version === epoch.current) reportError(error);
       return false;
     }
   };

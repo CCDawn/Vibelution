@@ -109,7 +109,6 @@ export function createResearchPrimarySurfaceRenderers(ctx: ResearchPrimarySurfac
     researchAdvanceAction,
     researchStageHandoff,
     researchStageUnlock,
-    researchAdvanceNotice,
     activeSourceCollectionResearchProject,
     handleResearchPrimaryAction,
     handleResearchAdvanceAction,
@@ -347,7 +346,6 @@ export function createResearchPrimarySurfaceRenderers(ctx: ResearchPrimarySurfac
             void handleResearchAdvanceAction(action);
           },
         }}
-        notice={researchAdvanceNotice || undefined}
         errorSlot={
           selectedTeamStartResearchStageError ? (
             <ResearchWorkflowErrorSurface

@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { previewFinancialPdf, stageFinancialPdf } from "../../api/financialEvidence";
 import { reviewKnowledgeSourceInbox } from "../../api/knowledge";
 import { FinanceEvidenceImport } from "./FinanceEvidenceImport";
@@ -59,7 +63,7 @@ describe("financial PDF import and native review", () => {
   it("shows source failures and never stages a missing original", async () => {
     vi.mocked(previewFinancialPdf).mockRejectedValueOnce(new Error("PDF没有可读取的文本页"));
     await ready();
-    expect(document.body.textContent).toContain("PDF没有可读取的文本页");
+    expect(feedbackMessages()).toContain("PDF没有可读取的文本页");
     expect(button("提交本页审核").disabled).toBe(true);
     expect(reviewKnowledgeSourceInbox).not.toHaveBeenCalled();
   });
@@ -89,7 +93,7 @@ describe("financial PDF import and native review", () => {
     await ready(); await input("财报原文页码", "40");
     vi.mocked(previewFinancialPdf).mockResolvedValueOnce({ ...preview, documentSha256: "d".repeat(64) });
     await click("读取该页");
-    expect(document.body.textContent).toContain("PDF原件已变化");
+    expect(feedbackMessages()).toContain("PDF原件已变化");
     expect(button("提交本页审核").disabled).toBe(true);
     expect(stageFinancialPdf).not.toHaveBeenCalled();
   });

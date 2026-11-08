@@ -90,7 +90,6 @@ export function TeamSourceCollectionGraphWorkspacePanel(props: TeamSourceCollect
     sourceCollectionPageItems,
     renderSourceCollectionPagination,
     teamWorkflowCandidateGraphQuery,
-    selectedTeamBuildCandidateGraphError,
     selectedSourceCollectionCandidateId,
     selectSourceCollectionCandidate,
     teamId,
@@ -266,9 +265,6 @@ export function TeamSourceCollectionGraphWorkspacePanel(props: TeamSourceCollect
         <>
           {teamWorkflowCandidateGraphQuery.error instanceof Error ? (
             <div className={styles.messageError}>{teamWorkflowCandidateGraphQuery.error.message}</div>
-          ) : null}
-          {selectedTeamBuildCandidateGraphError ? (
-            <div className={styles.messageError}>{selectedTeamBuildCandidateGraphError.message}</div>
           ) : null}
         </>
       )}

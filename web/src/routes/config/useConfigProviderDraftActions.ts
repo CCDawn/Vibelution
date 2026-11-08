@@ -234,7 +234,6 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     } catch (error) {
       const message = readableErrorMessage(error).slice(0, 480);
       setProviderActionError(message);
-      markError(error);
       throw error;
     } finally {
       setBusyAction("");
@@ -283,7 +282,6 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       return model;
     } catch (error) {
       setProviderActionError(readableErrorMessage(error).slice(0, 480));
-      markError(error);
       throw error;
     } finally {
       setBusyAction("");
@@ -318,7 +316,6 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       syncWorkspace(response, "neutral", { resetBase: false });
     } catch (error) {
       setProviderActionError(readableErrorMessage(error).slice(0, 480));
-      markError(error);
       throw error;
     }
   }, [buildProviderDraftRequest, loadFailedMessage, markError, readableErrorMessage, setProviderActionError, syncWorkspace]);
@@ -327,8 +324,10 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     const report = (phase: "busy" | "success" | "error", message: string) => {
       setProviderActionFeedback({ kind: "pin", providerId, phase, message });
       setNotice({
-        tone: phase === "error" ? "error" : phase === "success" ? "success" : "neutral",
-        text: message,
+        // Every product caller applies this pin draft next. Only that persisted
+        // outcome reports success; a failed apply must not follow a success toast.
+        tone: phase === "error" ? "error" : "neutral",
+        text: phase === "success" ? "" : message,
       });
       if (phase === "error") {
         setProviderActionError(message);
@@ -414,7 +413,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
             baseHash: currentBaseHash,
             modelCatalog: response.modelCatalog,
           };
-          syncWorkspace(response, "success", { resetBase: false });
+          syncWorkspace(response, "neutral", { resetBase: false });
           dispatchProviderWizard({ type: "pin_succeeded", modelRef: model.modelRef || `${providerId}/${modelKey}` });
           pinnedCount += 1;
           pinnedModelRefs.add(model.modelRef || `${providerId}/${modelKey}`);
@@ -446,7 +445,6 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       return true;
     } catch (error) {
       const message = readableErrorMessage(error).slice(0, 480);
-      markError(error);
       report(
         "error",
         formatProviderPinErrorMessage({ pinnedCount, errorMessage: message, labels: copy }),
@@ -560,10 +558,9 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
         providerId,
         buildProviderDraftRequest({ providerId, provider, credentialValue }),
       );
-      syncWorkspace(response, "success", { resetBase: false });
+      syncWorkspace(response, "neutral", { resetBase: false });
       setProviderCredentialEditId("");
       setProviderCredentialValue("");
-      setProviderActionFeedback({ kind: "credential", providerId, phase: "success", message: copy.actionKeySaved });
       return true;
     } catch (error) {
       const message = readableErrorMessage(error).slice(0, 480);
@@ -718,6 +715,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
         phase: "success",
         message: preview.routeChanged ? copy.actionRoutePreviewReady : copy.actionRouteUnchanged,
       });
+      setNotice({ tone: "success", text: preview.routeChanged ? copy.actionRoutePreviewReady : copy.actionRouteUnchanged });
     } catch (error) {
       const message = readableErrorMessage(error).slice(0, 480);
       setProviderActionFeedback({ kind: "route", providerId, phase: "error", message });
@@ -733,6 +731,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setProviderActionError,
     setProviderActionFeedback,
     setRoutePreview,
+    setNotice,
   ]);
 
   const handleApplyProviderRoutePreview = useCallback(async (routePreview: ProviderRoutePreview | null) => {

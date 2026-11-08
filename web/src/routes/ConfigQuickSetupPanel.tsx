@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { CheckCircle2, Search } from "lucide-react";
 
 import type { ConfigProviderPresetOption } from "../api/types";
@@ -47,7 +47,6 @@ export function ConfigQuickSetupPanel({
   const selectedTemplate = templates.find((template) => template.provider_preset_id === state.provider.templateId);
   const customTemplate = templates.find((template) => template.provider_preset_id === "custom_openai_compatible_relay");
   const [modelDraft, setModelDraft] = useState({ templateId: state.provider.templateId, value: templateModelId(selectedTemplate) });
-  const submittedModelId = useRef("");
   const modelId = modelDraft.templateId === state.provider.templateId ? modelDraft.value : templateModelId(selectedTemplate);
   // Provider IDs may be suggested asynchronously. Only a different template resets user input.
   useEffect(() => {
@@ -68,14 +67,10 @@ export function ConfigQuickSetupPanel({
   const credentialError = state.errorKind === "auth" ? error : "";
   const endpointError = state.errorKind === "endpoint" ? error : "";
   const modelError = ["discovery", "no_recommendation"].includes(state.errorKind) ? error : "";
-  const saveError = error && !credentialError && !endpointError && !modelError ? error : "";
-  const savedModelId = submittedModelId.current
-    || state.discoveredModels.find((model) => model.modelRef === state.selectedModelRef)?.upstreamId || modelId;
   const selectedCatalogModel = state.discoveredModels.find((model) => model.upstreamId === modelId);
 
   function submit() {
     if (disabledReason) return;
-    submittedModelId.current = modelId.trim();
     if (onTestAndSave) onTestAndSave({ provider: state.provider, credentialValue, modelId: modelId.trim() });
     else if (state.phase === "review" || ["partial_save", "save"].includes(state.errorKind)) onConfirm();
     else onDetect({ provider: state.provider, credentialValue });
@@ -190,9 +185,7 @@ export function ConfigQuickSetupPanel({
       </fieldset>
       <div className={styles.footer}>
         <div className={styles.feedback} aria-live="polite" data-quick-setup-result={state.phase !== "input" ? "true" : undefined}>
-          {saveError ? <span className={styles.error} role="alert">{saveError}</span>
-            : state.phase === "success" ? <span className={styles.success}><CheckCircle2 size={15} aria-hidden="true" />{copy.quickSetupSavedBody}<span className={styles.savedModel}>{savedModelId}</span></span>
-              : busy ? state.phase === "saving" ? copy.quickSetupSavingTitle : copy.quickSetupCheckingTitle : copy.quickSetupReadyHint}
+          {busy ? state.phase === "saving" ? copy.quickSetupSavingTitle : copy.quickSetupCheckingTitle : copy.quickSetupReadyHint}
         </div>
         <div className={styles.actions}>
           {state.phase === "success" && onConfigureAgent && <VButton type="button" variant="secondary" isDisabled={locked} onPress={onConfigureAgent}>{copy.quickSetupGoAgents}</VButton>}

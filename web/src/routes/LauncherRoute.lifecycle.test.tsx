@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
@@ -192,6 +193,7 @@ async function beginOverlappingLifecycleRequests(
 }
 
 beforeEach(() => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   apiMocks.getLauncherBranchInstances.mockReset().mockResolvedValue(branchInstances());
   apiMocks.getLauncherStatus.mockReset().mockResolvedValue({});
   apiMocks.isLauncherControlPlaneNotReady.mockReset().mockReturnValue(false);
@@ -210,21 +212,26 @@ afterEach(async () => {
 });
 
 describe("LauncherRoute lifecycle intent ordering", () => {
-  it("clears a previous refusal without showing a success footer for an accepted retry", async () => {
+  it("keeps a refusal in notification history without a footer after an accepted retry", async () => {
     apiMocks.requestBranchInstanceLifecycle
       .mockResolvedValueOnce({ accepted: false, message: "启动请求被拒绝" })
       .mockResolvedValueOnce({ accepted: true, message: "生命周期操作已提交。" });
     await renderRoute();
     await click("请求启动");
-    await waitFor(() => document.body.textContent?.includes("启动请求被拒绝") === true, "refusal remains visible");
-    expect(document.querySelector('[data-testid="row-feedback"]')?.textContent).toBe("启动请求被拒绝");
-    expect(document.querySelector("main > p")?.textContent).toContain("启动请求被拒绝");
+    await waitFor(() => useOperationFeedbackStore.getState().notices.length === 1, "refusal reaches notification history");
+    expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({
+      tone: "error", message: expect.stringContaining("build-race：启动请求被拒绝"),
+    });
+    expect(document.querySelector('[data-testid="row-feedback"]')?.textContent).toBe("");
+    expect(document.querySelector("main > p")).toBeNull();
 
     await click("请求停止");
     await waitFor(() => apiMocks.getLauncherBranchInstances.mock.calls.length > 2, "accepted retry refreshes state");
     expect(document.querySelector("main > p")).toBeNull();
     expect(document.body.textContent).not.toContain("生命周期操作已提交。");
     expect(document.body.textContent).not.toContain("启动请求被拒绝");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().notices[0].message).toContain("启动请求被拒绝");
   });
 
   it("shows a queued restart on the row because the window does not move", async () => {
@@ -260,6 +267,7 @@ describe("LauncherRoute lifecycle intent ordering", () => {
     expect(document.querySelector('[data-testid="pending-operation"]')?.textContent).toBe("stop");
     expect(document.querySelector('[data-testid="row-feedback"]')?.textContent).toBe("");
     expect(document.body.textContent).not.toContain("旧启动请求被拒绝");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([]);
 
     await resolveAndFlush(stop, { accepted: true, message: "停止已提交" });
   });
@@ -275,6 +283,7 @@ describe("LauncherRoute lifecycle intent ordering", () => {
     expect(document.querySelector('[data-testid="pending-operation"]')?.textContent).toBe("stop");
     expect(document.querySelector('[data-testid="row-feedback"]')?.textContent).toBe("");
     expect(document.body.textContent).not.toContain("旧启动请求异常");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([]);
 
     await resolveAndFlush(stop, { accepted: true, message: "停止已提交" });
   });

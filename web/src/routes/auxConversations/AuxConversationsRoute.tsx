@@ -14,6 +14,7 @@ import {
 } from "../../api/runtimeTasks";
 import { queryKeys } from "../../api/queryKeys";
 import { resolvePollingInterval, usePageVisibility } from "../../app/pollingPolicy";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { WORKBENCH_LAYOUT_IDS } from "../../components/layout/workbenchLayoutIds";
 import {
   VActionGroup,
@@ -74,6 +75,7 @@ const COPY = {
     stopConfirmDescription: "停止后任务将结束运行，已产生的结果保留。",
     stopPending: "停止中…",
     stopFailed: "停止请求失败",
+    stopRejected: "停止请求未被接受",
     stoppingHint: "已请求停止，等待任务结束。",
     openInSession: "在会话中打开",
     parentSession: "父会话",
@@ -110,6 +112,7 @@ const COPY = {
     stopConfirmDescription: "The task will stop running; finished output is kept.",
     stopPending: "Stopping…",
     stopFailed: "Stop request failed",
+    stopRejected: "The stop request was not accepted",
     stoppingHint: "Stop requested; waiting for the task to end.",
     openInSession: "Open in session",
     parentSession: "Parent session",
@@ -144,6 +147,7 @@ function describeError(error: unknown, fallback: string) {
 export function AuxConversationsRoute() {
   const { lang } = useShellI18n();
   const copy = COPY[lang];
+  const feedback = useOperationFeedback(lang === "zh" ? "辅助会话" : "Auxiliary conversations");
   const queryClient = useQueryClient();
   const pageVisible = usePageVisibility();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -275,13 +279,17 @@ export function AuxConversationsRoute() {
     mutationFn: (taskId: string) => stopRuntimeTask(taskId),
     onSuccess: (result) => {
       if (result.accepted) {
+        feedback.success(copy.stoppingHint);
         setStopRequestedIds((current) =>
           current.includes(result.taskId) ? current : [...current, result.taskId],
         );
+      } else {
+        feedback.warning(copy.stopRejected);
       }
       void queryClient.invalidateQueries({ queryKey: ["runtime-tasks"] });
       setStopTargetId("");
     },
+    onError: (error) => feedback.error(describeError(error, copy.stopFailed)),
   });
 
   const loadMoreEnded = useCallback(async () => {
@@ -436,9 +444,6 @@ export function AuxConversationsRoute() {
         ) : null}
         {stopRequestedForSelection && selectedIsLive ? (
           <span className={styles.mutedLineClass}>{copy.stoppingHint}</span>
-        ) : null}
-        {stopMutation.isError && selectedTask ? (
-          <span className={styles.mutedLineClass}>{describeError(stopMutation.error, copy.stopFailed)}</span>
         ) : null}
       </div>
 

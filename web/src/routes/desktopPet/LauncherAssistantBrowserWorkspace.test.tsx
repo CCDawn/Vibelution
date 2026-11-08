@@ -203,7 +203,7 @@ describe("Launcher browser workspace", () => {
     expect(invoke.mock.calls.at(-1)?.[0]).toEqual({ operation: "bounds", bounds: null });
     root = createRoot(host);
   });
-  it.each(["dialog-overlay", "popover"])("hides the native page behind a %s and restores its bounds after closing", async overlayKind => {
+  it.each(["dialog-overlay", "popover", "feedback-toast"])("hides the native page behind a %s and restores its bounds after closing", async overlayKind => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 40, y: 50, left: 40, top: 50, right: 440, bottom: 350, width: 400, height: 300, toJSON: () => ({}) });
     await render();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });

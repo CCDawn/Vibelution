@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 import { runFinancialBacktest } from "../../api/financialEvaluation";
 import type { FinancialBacktestResult } from "../../api/types/financialEvaluation";
@@ -23,7 +24,7 @@ export function FinanceBacktest(props: BacktestProps) {
 export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabled, availableDates }: BacktestProps) {
   const [startDate, setStartDate] = useState(() => dateAgo(90)), [endDate, setEndDate] = useState(() => dateAgo(1));
   const [window, setWindow] = useState("20"), [commission, setCommission] = useState("3"), [slippage, setSlippage] = useState("5");
-  const [result, setResult] = useState<FinancialBacktestResult | null>(null), [pending, setPending] = useState(false), [error, setError] = useState("");
+  const [result, setResult] = useState<FinancialBacktestResult | null>(null), [pending, setPending] = useState(false);
   const gate = useRef(false), identity = `${agentId}:${stock.symbol}`;
   const datesInitialized = useRef(false), datesEdited = useRef(false);
   useEffect(() => {
@@ -34,10 +35,11 @@ export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabl
     setStartDate(dates[Math.max(20, dates.length - 60)]); setEndDate(dates[dates.length - 1]);
   }, [availableDates]);
   const latestIdentity = useRef(identity); latestIdentity.current = identity;
+  const feedback = useOperationFeedback("历史回测");
   const shown = result?.symbol === stock.symbol ? result : null;
   async function run() {
     if (gate.current) return;
-    gate.current = true; setPending(true); setError(""); setResult(null);
+    gate.current = true; setPending(true); setResult(null);
     const expected = identity;
     try {
       const data = await runFinancialBacktest(agentId, { symbol: stock.symbol, startDate, endDate, window: Number(window), commissionBps: Number(commission), slippageBps: Number(slippage) });
@@ -45,7 +47,7 @@ export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabl
         if (data.symbol !== stock.symbol) throw new Error("回测股票身份不匹配");
         setResult(data);
       }
-    } catch (cause) { if (latestIdentity.current === expected) setError(cause instanceof Error ? cause.message : "回测失败"); }
+    } catch (cause) { if (latestIdentity.current === expected) feedback.error(cause instanceof Error ? cause.message : "回测失败"); }
     finally { gate.current = false; setPending(false); }
   }
   const metrics = shown?.metrics;
@@ -64,7 +66,7 @@ export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabl
       <label className={styles.field}>{zh ? "滑点 bps" : "Slippage bps"}<VInput type="number" aria-label="回测滑点" min={0} max={100} value={slippage} onChange={event => setSlippage(event.target.value)} /></label>
       <VButton variant="primary" isPending={pending} isDisabled={pending || !startDate || !endDate || stock.symbol.startsWith("hk") || stock.symbol.startsWith("us")} onPress={() => void run()}>{zh ? "运行回测" : "Run backtest"}</VButton>
     </div>
-    {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
+
     {pending ? <VStateSurface tone="loading" busy title={zh ? "读取历史日线并执行策略" : "Loading bars and running strategy"} /> : null}
     {shown && metrics ? <VSurface tone="panel" padding="normal" className={styles.panel}>
       <div className={styles.row}><strong>{zh ? "策略" : "Strategy"} {pct(metrics.totalReturnPct)}</strong><span>{zh ? "持有基准" : "Buy and hold"} {pct(metrics.benchmarkReturnPct)}</span><span>{zh ? "超额" : "Excess"} {pct(metrics.excessReturnPct)}</span><span>{zh ? "最大回撤" : "Max drawdown"} {pct(metrics.maxDrawdownPct)}</span><span>{zh ? "成交" : "Trades"} {metrics.tradeCount}</span></div>

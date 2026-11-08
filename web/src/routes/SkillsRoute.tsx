@@ -24,6 +24,7 @@ import {
 import { useShellI18n } from "../i18n/useShellI18n";
 import { AgentManagementModuleBar } from "./AgentManagementModuleBar";
 import styles from "./SkillsRoute.styles";
+import { useOperationFeedback } from "../app/operationFeedback";
 
 type SkillSourceFilter = "all" | "codex" | "agents" | "other";
 
@@ -171,7 +172,7 @@ export function SkillsRoute() {
   const [searchText, setSearchText] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SkillSourceFilter>("all");
   const [activeKey, setActiveKey] = useState("");
-  const [copyState, setCopyState] = useState("");
+  const feedback = useOperationFeedback(lang === "zh" ? "技能" : "Skills");
   const [bulkSelectionMode, setBulkSelectionMode] = useState(false);
   const [selectedSkillKeys, setSelectedSkillKeys] = useState<Set<string>>(() => new Set());
 
@@ -221,13 +222,13 @@ export function SkillsRoute() {
     const text = `${command} `;
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
-        setCopyState(copy.copyFailed);
+        feedback.error(copy.copyFailed);
         return;
       }
       await navigator.clipboard.writeText(text);
-      setCopyState(copy.copied);
+      feedback.success(copy.copied);
     } catch {
-      setCopyState(copy.copyFailed);
+      feedback.error(copy.copyFailed);
     }
   }
 
@@ -253,19 +254,19 @@ export function SkillsRoute() {
 
   async function copySelectedSkillCommands() {
     if (!selectedSkills.length) {
-      setCopyState(copy.bulkNoSelection);
+      feedback.warning(copy.bulkNoSelection);
       return;
     }
     const text = selectedSkills.map((skill) => `${skill.command} `).join("\n");
     try {
       if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
-        setCopyState(copy.copyFailed);
+        feedback.error(copy.copyFailed);
         return;
       }
       await navigator.clipboard.writeText(text);
-      setCopyState(copy.copied);
+      feedback.success(copy.copied);
     } catch {
-      setCopyState(copy.copyFailed);
+      feedback.error(copy.copyFailed);
     }
   }
 
@@ -453,7 +454,6 @@ export function SkillsRoute() {
                   <span className={styles.commandLabelClass}>{copy.command}</span>
                   <code className={styles.commandCodeClass}>{activeSkill.command} </code>
                 </div>
-                {copyState ? <strong className={styles.commandFeedbackClass}>{copyState}</strong> : null}
               </div>
 
               <details>

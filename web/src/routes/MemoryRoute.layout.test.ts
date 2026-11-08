@@ -1240,7 +1240,10 @@ describe("MemoryRoute layout contract", () => {
     expect(itemListPanelSource).toContain("styles.itemOrigin");
     expect(detailPanelSource).toContain("styles.detailActions");
     expect(detailPanelSource).toContain("styles.detailActionButton");
-    expect(detailPanelSource).toContain("styles.copyNotice");
+    expect(detailPanelSource).not.toContain("styles.copyNotice");
+    expect(routeSource).toContain('useOperationFeedback("记忆")');
+    expect(routeSource).toContain("feedback.success(");
+    expect(routeSource).toContain("feedback.error(");
     expect(detailPanelSource).toContain("section.sourceApi");
     expect(routeSource).toContain("handleCopySourcePath");
     expect(routeSource).toContain("resolvedActiveItem.path || resolvedActiveItem.source || activeSection.sourcePath");

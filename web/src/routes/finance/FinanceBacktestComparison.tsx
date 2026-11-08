@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 import { Download, GitCompareArrows } from "lucide-react";
 import { compareAIBacktests, downloadAIBacktestComparison } from "../../api/financialBacktests";
@@ -74,8 +75,8 @@ export function FinanceBacktestComparison({ agentId, runs, zh }: Props) {
   const [parameterKey, setParameterKey] = useState<AIBacktestParameterKey | typeof NO_PARAMETER_SELECTION>(NO_PARAMETER_SELECTION);
   const [result, setResult] = useState<AIBacktestComparisonResult | null>(null);
   const [pending, setPending] = useState<"compare" | "download" | "">("");
-  const [error, setError] = useState("");
   const gate = useRef(false);
+  const feedback = useOperationFeedback("回测对照");
   const operation = useRef<symbol | null>(null);
   const generation = useRef(0);
   const mounted = useRef(true);
@@ -96,7 +97,7 @@ export function FinanceBacktestComparison({ agentId, runs, zh }: Props) {
     setSelectedIds([]);
     setParameterKey(NO_PARAMETER_SELECTION);
     setResult(null);
-    setError("");
+
   }, [agentId]);
 
   function changeSelection(runId: string, checked: boolean) {
@@ -106,21 +107,21 @@ export function FinanceBacktestComparison({ agentId, runs, zh }: Props) {
       return current.filter((item) => item !== runId);
     });
     setResult(null);
-    setError("");
+
   }
 
   function changeAxis(value: AIBacktestComparisonAxis) {
     generation.current += 1;
     setAxis(value);
     setResult(null);
-    setError("");
+
   }
 
   function changeParameterKey(value: AIBacktestParameterKey | typeof NO_PARAMETER_SELECTION) {
     generation.current += 1;
     setParameterKey(value);
     setResult(null);
-    setError("");
+
   }
 
   async function perform(kind: "compare" | "download", work: () => Promise<void>) {
@@ -130,12 +131,13 @@ export function FinanceBacktestComparison({ agentId, runs, zh }: Props) {
     operation.current = owner;
     const requestGeneration = generation.current;
     setPending(kind);
-    setError("");
+
     try {
       await work();
+      if (kind === "download") feedback.success(zh ? "回测对照已导出" : "Backtest comparison exported");
     } catch (cause) {
       if (mounted.current && generation.current === requestGeneration && operation.current === owner) {
-        setError(cause instanceof Error ? cause.message : "操作失败，请重试");
+        feedback.error(cause instanceof Error ? cause.message : "操作失败，请重试");
       }
     } finally {
       if (operation.current === owner) {
@@ -243,7 +245,7 @@ export function FinanceBacktestComparison({ agentId, runs, zh }: Props) {
               );
             })}
           </div>
-          {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
+
           {result ? (
             <div className={styles.comparisonResult}>
               <div className={styles.row}>

@@ -3,6 +3,8 @@ import { VSplitWorkspace } from "../components/vui/layout/VSplitWorkspace";
 import { VWorkbenchFrame } from "../components/vui/layout/VWorkbenchFrame";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import { collapseProjectUtilityRail, openProjectUtilityRail, useProjectUtilityRail } from "./projectUtilityRail";
+import { useOperationFeedbackStore } from "./operationFeedback";
+import { LauncherNotificationProvider, useLauncherNotices } from "./LauncherNotifications";
 import { countedRuntimeTasks, projectTaskCount } from "./projectTaskCount";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, type CSSProperties, type MouseEvent as ReactMouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1028,7 +1030,13 @@ export function shouldTreatShutdownAsLocallyComplete({
 }
 
 export function AppShell() {
+  return <LauncherNotificationProvider><AppShellContent /></LauncherNotificationProvider>;
+}
+
+function AppShellContent() {
   const { lang, t, statusLabel } = useShellI18n();
+  const operationHasUnread = useOperationFeedbackStore(state => state.notices.some(notice => !notice.read));
+  const runtimeNotices = useLauncherNotices();
   const queryClient = useQueryClient();
   const location = useLocation();
   useChatStartupPrefetch({ queryClient, pathname: location.pathname, search: location.search });
@@ -3167,7 +3175,8 @@ export function AppShell() {
         <VButton variant="ghost" className={styles.settingsTrigger} aria-label={lang === "en" ? "Notifications" : "通知"} title={agentBroadcastTriggerLabel}
           aria-pressed={projectUtilities.opened && projectUtilities.selected && projectUtilities.model.activeId === "project_notices"}
           onPress={() => { closeUtilityMenu(); openProjectUtilityRail("project_notices"); }}>
-          <span className={styles.settingsTriggerIconSlot}><Bell size={17} />{agentBroadcastHasUnread ? <span className={styles.settingsTriggerAlertDot} aria-hidden="true" /> : null}</span>
+          <span className={styles.settingsTriggerIconSlot}><Bell size={17} />{agentBroadcastHasUnread || operationHasUnread || runtimeNotices.length > 0 ? <span className={styles.settingsTriggerAlertDot} aria-hidden="true" /> : null}</span>
+          {operationHasUnread ? <span className="sr-only">{lang === "zh" ? "有未读操作通知" : "Unread operation notices"}</span> : null}
         </VButton>
 
         <VPopover

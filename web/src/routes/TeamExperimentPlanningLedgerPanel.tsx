@@ -310,24 +310,18 @@ export function TeamExperimentPlanningLedgerPanel(props: TeamExperimentPlanningL
     selectedTeamCreateExperimentHypothesisRevisionCandidateId,
     selectedTeamCreateExperimentHypothesisRevisionError,
     selectedTeamFreezeExperimentDesignPending,
-    selectedTeamFreezeExperimentDesignError,
     selectedTeamFreezeExperimentDesignResult,
     selectedTeamResumeExperimentHypothesisPending,
     selectedTeamResumeExperimentHypothesisError,
     selectedTeamRegisterExperimentBaselineArtifactPending,
-    selectedTeamRegisterExperimentBaselineArtifactError,
     selectedTeamRegisterExperimentBaselineArtifactResult,
     selectedTeamRunExperimentSmokePending,
-    selectedTeamRunExperimentSmokeError,
     selectedTeamRunExperimentSmokeResult,
     selectedTeamRegisterExperimentSmokeResultPending,
-    selectedTeamRegisterExperimentSmokeResultError,
     selectedTeamRegisterExperimentSmokeResultResult,
     selectedTeamRegisterExperimentFullRunResultPending,
-    selectedTeamRegisterExperimentFullRunResultError,
     selectedTeamRegisterExperimentFullRunResultResult,
     selectedTeamRequestExperimentKnowledgeIngestionPending,
-    selectedTeamRequestExperimentKnowledgeIngestionError,
     selectedTeamRequestExperimentKnowledgeIngestionResult,
     createExperimentPlanFromWorkspace,
     materializeEngineeringProxyHypothesisFromWorkspace,
@@ -1259,13 +1253,6 @@ export function TeamExperimentPlanningLedgerPanel(props: TeamExperimentPlanningL
           ) : null}
         </div>
 
-        {selectedTeamCreateExperimentPlanError ? <div className={styles.workflowError}>{selectedTeamCreateExperimentPlanError.message}</div> : null}
-        {selectedTeamFreezeExperimentDesignError ? <div className={styles.workflowError}>{selectedTeamFreezeExperimentDesignError.message}</div> : null}
-        {selectedTeamRegisterExperimentBaselineArtifactError ? <div className={styles.workflowError}>{selectedTeamRegisterExperimentBaselineArtifactError.message}</div> : null}
-        {selectedTeamRunExperimentSmokeError ? <div className={styles.workflowError}>{selectedTeamRunExperimentSmokeError.message}</div> : null}
-        {selectedTeamRegisterExperimentSmokeResultError ? <div className={styles.workflowError}>{selectedTeamRegisterExperimentSmokeResultError.message}</div> : null}
-        {selectedTeamRegisterExperimentFullRunResultError ? <div className={styles.workflowError}>{selectedTeamRegisterExperimentFullRunResultError.message}</div> : null}
-        {selectedTeamRequestExperimentKnowledgeIngestionError ? <div className={styles.workflowError}>{selectedTeamRequestExperimentKnowledgeIngestionError.message}</div> : null}
       </section>
     );
 

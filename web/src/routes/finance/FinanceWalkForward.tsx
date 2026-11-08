@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Download, Play, Square } from "lucide-react";
@@ -11,9 +12,10 @@ const pct = (value: number | null | undefined) => typeof value === "number" && N
 
 export function FinanceWalkForward({ agentId, sourceRunId, zh, onSelectRun }: { agentId: string; sourceRunId?: string; zh: boolean; onSelectRun: (id: string) => void }) {
   const client = useQueryClient();
+  const feedback = useOperationFeedback("滚动验证");
   const [open, setOpen] = useState(false), [selectedId, setSelectedId] = useState("");
   const [train, setTrain] = useState(126), [test, setTest] = useState(63), [budget, setBudget] = useState(2_000_000);
-  const [pending, setPending] = useState(false), [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
   const gate = useRef(false);
   const key = ["finance", "walk-forward", agentId] as const;
   const workflows = useQuery({ queryKey: key, queryFn: ({ signal }) => listWalkForward(agentId, signal), enabled: open, retry: false, refetchInterval: query => query.state.data?.items.some(item => active.has(item.status)) ? 2500 : false });
@@ -22,8 +24,8 @@ export function FinanceWalkForward({ agentId, sourceRunId, zh, onSelectRun }: { 
   const valid = Number.isInteger(train) && train >= 2 && train <= 2500 && Number.isInteger(test) && test >= 2 && test <= 1250 && Number.isInteger(budget) && budget >= 512 && budget <= 2_000_000;
   async function perform(work: () => Promise<void>) {
     if (gate.current) return;
-    gate.current = true; setPending(true); setError("");
-    try { await work(); } catch (cause) { setError(cause instanceof Error ? cause.message : "操作失败"); }
+    gate.current = true; setPending(true);
+    try { await work(); feedback.success(zh ? "滚动验证操作已完成" : "Walk-forward action completed"); } catch (cause) { feedback.error(cause instanceof Error ? cause.message : "操作失败"); }
     finally { gate.current = false; setPending(false); }
   }
   async function accept(result: WalkForwardWorkflow) {
@@ -43,7 +45,7 @@ export function FinanceWalkForward({ agentId, sourceRunId, zh, onSelectRun }: { 
         <VButton isDisabled={pending || !sourceRunId || !valid} onPress={() => void perform(async () => { if (!sourceRunId) return; await accept(await previewWalkForward(agentId, sourceRunId, { trainSessions: train, testSessions: test, stepSessions: test, maxTokens: budget, candidates: [40, 60, 80].map(value => ({ candidateId: `cap-${value}`, maxPositionPct: value })) })); })}>{zh ? "预检滚动计划" : "Preview plan"}</VButton>
       </div>
       {!sourceRunId ? <p className={styles.note}>{zh ? "先选择一条已有回测，使用其冻结行情。" : "Select an existing run to reuse its frozen prices."}</p> : null}
-      {error ? <VStateSurface tone="error" density="compact" title={error} actions={<VButton onPress={() => setError("")}>{zh ? "关闭提示" : "Dismiss"}</VButton>} /> : null}
+
       {workflows.isError ? <VStateSurface tone="error" density="compact" title={workflows.error?.message || (zh ? "读取失败" : "Unable to load workflows")} actions={<VButton isPending={workflows.isFetching} isDisabled={workflows.isFetching} onPress={() => void workflows.refetch()}>{zh ? "重新读取" : "Reload workflows"}</VButton>} /> : null}
       {workflows.isPending ? <VStateSurface tone="loading" busy density="compact" title={zh ? "读取滚动计划" : "Loading workflows"} /> : null}
       {items.length > 1 ? <VSelect aria-label="滚动验证记录" selectedKey={shown?.workflowId} options={items.map(item => ({ id: item.workflowId, label: `${zh ? labels[item.status] : item.status} · ${new Date(item.createdAt).toLocaleString()}` }))} onSelectionChange={value => setSelectedId(String(value))} /> : null}

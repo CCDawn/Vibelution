@@ -1,9 +1,9 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
-  Check,
   CheckSquare,
   Copy,
   Eraser,
@@ -115,11 +115,6 @@ const LOG_PACKAGE_FILES_HEIGHT_PANE: PaneHeightSpec = {
 const LOG_HEIGHT_PANES: PaneHeightSpec[] = [LOG_PACKAGE_FILES_HEIGHT_PANE];
 
 type RootLabelKey = (typeof ROOT_LABEL_KEYS)[keyof typeof ROOT_LABEL_KEYS];
-type ActionNotice = {
-  tone: "success" | "error";
-  message: string;
-};
-
 function uniquePaths(items: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -346,8 +341,7 @@ export function LogsRoute() {
   const [selectedLogPathsByRoot, setSelectedLogPathsByRoot] = useState<Record<string, string[]>>({});
   const [fileFilter, setFileFilter] = useState("");
   const [severityFilter, setSeverityFilter] = useState<LogSeverityFilter>("all");
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
-  const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
+  const feedback = useOperationFeedback(lang === "zh" ? "日志" : "Logs");
   const [logConfirm, setLogConfirm] = useState<null | {
     kind: "clear" | "delete";
     description: string;
@@ -559,13 +553,13 @@ export function LogsRoute() {
       clearLogFile(root, path),
     onSuccess: (payload, variables) => {
       queryClient.setQueryData(queryKeys.logContent(variables.root, variables.path), payload);
-      setActionNotice({
+      feedback.report({
         tone: "success",
         message: `已清空 ${variables.path.split("/").at(-1) ?? variables.path}`,
       });
     },
     onError: (error) => {
-      setActionNotice({
+      feedback.report({
         tone: "error",
         message: describeError(error, t("logActionFailed")),
       });
@@ -600,38 +594,18 @@ export function LogsRoute() {
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.logTree(variables.root) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.logRoots() });
-      setActionNotice({
+      feedback.report({
         tone: "success",
         message: `已删除 ${payload.deletedCount} 个日志文件`,
       });
     },
     onError: (error) => {
-      setActionNotice({
+      feedback.report({
         tone: "error",
         message: describeError(error, t("logActionFailed")),
       });
     },
   });
-
-  useEffect(() => {
-    setCopyState("idle");
-  }, [activeRoot?.id, activeFilePath, contentQuery.data?.content]);
-
-  useEffect(() => {
-    if (copyState === "idle") {
-      return;
-    }
-    const timeout = window.setTimeout(() => setCopyState("idle"), 1800);
-    return () => window.clearTimeout(timeout);
-  }, [copyState]);
-
-  useEffect(() => {
-    if (!actionNotice) {
-      return;
-    }
-    const timeout = window.setTimeout(() => setActionNotice(null), 2400);
-    return () => window.clearTimeout(timeout);
-  }, [actionNotice]);
 
   const layoutStyle = useMemo(
     () =>
@@ -650,9 +624,9 @@ export function LogsRoute() {
     }
     try {
       await copyText(contentQuery.data.content);
-      setCopyState("copied");
+      feedback.success(t("copied"));
     } catch {
-      setCopyState("error");
+      feedback.error(t("copyFailed"));
     }
   }
 
@@ -781,8 +755,7 @@ export function LogsRoute() {
     onResizeKeyDown("right", event as KeyboardEvent<HTMLDivElement>, { direction: -1 });
   }
 
-  const copyLabel =
-    copyState === "copied" ? t("copied") : copyState === "error" ? t("copyFailed") : t("copyContent");
+  const copyLabel = t("copyContent");
   const severityFilterOptions: Array<{
     value: LogSeverityFilter;
     label: string;
@@ -834,7 +807,7 @@ export function LogsRoute() {
   const previewActions = (
     <div className={styles.previewActions}>
       {severityFilterControl}
-      <VButton type="button" variant="secondary" className={styles.copyButton} onPress={handleCopy} icon={copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}>
+      <VButton type="button" variant="secondary" className={styles.copyButton} onPress={handleCopy} icon={<Copy size={15} />}>
         <span>{copyLabel}</span>
       </VButton>
       <VActionGroup ariaLabel={t("clearCurrentLog")} className={styles.cleanupActionGroup}>
@@ -966,17 +939,6 @@ export function LogsRoute() {
                     </VActionGroup>
                   </div>
                 </div>
-                {actionNotice ? (
-                  <p
-                    className={
-                      actionNotice.tone === "success"
-                        ? `${styles.notice} ${styles.noticeSuccess}`
-                        : `${styles.notice} ${styles.noticeError}`
-                    }
-                  >
-                    {actionNotice.message}
-                  </p>
-                ) : null}
               </div>
 
               <div className={styles.panelSearch}>

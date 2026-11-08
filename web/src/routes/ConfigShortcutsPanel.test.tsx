@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -80,6 +81,7 @@ async function pressKey(init: Partial<KeyboardEvent>): Promise<void> {
 }
 
 beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   window.localStorage.clear();
 });
 
@@ -145,7 +147,8 @@ describe("ConfigShortcutsPanel", () => {
     await click("shortcuts-modify-openCommandPalette");
     await pressKey({ key: "Escape", code: "Escape", ctrlKey: false });
     expect(query("shortcuts-recording-strip")).toBeNull();
-    expect(query("shortcuts-banner")?.textContent).toContain("录制已取消");
+    expect(useOperationFeedbackStore.getState().toasts.at(-1)?.message).toContain("录制已取消");
+    expect(query("shortcuts-banner")).toBeNull();
     expect(readStoredShortcutOverrides()).toEqual({});
     expect(queryAll("shortcuts-binding-kbd").map((element) => element.textContent)).toEqual([
       "Ctrl+K",
@@ -185,7 +188,8 @@ describe("ConfigShortcutsPanel", () => {
     expect(paletteKeys).toContain("已清除");
     const sessionKeys = query("shortcuts-keys-openSessionSearch")?.textContent ?? "";
     expect(sessionKeys).toContain("Ctrl+K");
-    expect(query("shortcuts-banner")?.textContent).toContain("变为未绑定");
+    expect(useOperationFeedbackStore.getState().toasts.at(-1)?.message).toContain("变为未绑定");
+    expect(query("shortcuts-banner")).toBeNull();
   });
 
   it("clears one command to explicit unset and keeps the cleared state persisted", async () => {
@@ -226,7 +230,8 @@ describe("ConfigShortcutsPanel", () => {
       "Ctrl+K",
       "Ctrl+P",
     ]);
-    expect(query("shortcuts-banner")?.textContent).toContain("已恢复全部默认绑定");
+    expect(useOperationFeedbackStore.getState().toasts.at(-1)?.message).toContain("已恢复全部默认绑定");
+    expect(query("shortcuts-banner")).toBeNull();
   });
 
   it("keeps banner dismissible without touching overrides", async () => {
@@ -254,7 +259,8 @@ describe("ConfigShortcutsPanel", () => {
     const sessionKeys = query("shortcuts-keys-openSessionSearch")?.textContent ?? "";
     expect(sessionKeys).toContain("Ctrl+P");
     expect(sessionKeys).toContain("默认");
-    expect(query("shortcuts-banner")?.textContent).toContain("已恢复「会话搜索」的默认绑定");
+    expect(useOperationFeedbackStore.getState().toasts.at(-1)?.message).toContain("已恢复「会话搜索」的默认绑定");
+    expect(query("shortcuts-banner")).toBeNull();
   });
 
   it("does not intercept Backspace outside recording", async () => {

@@ -1,3 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
+import { isResearchRequestFailure } from "../researchWorkflowErrorModel";
 /**
  * Operator entry for registering or publishing one produced Challenge Cup
  * question output (schema v2) into the program ledger, so the question enters
@@ -171,6 +173,7 @@ export function ChallengeQuestionRegisterDialog({
   lang = "zh",
 }: ChallengeQuestionRegisterDialogProps) {
   const isZh = lang === "zh";
+  const feedback = useOperationFeedback(isZh ? "单题登记" : "Question registration");
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<WriteMode>(initialMode);
   const [outputText, setOutputText] = useState("");
@@ -248,6 +251,7 @@ export function ChallengeQuestionRegisterDialog({
       }
     },
     onError: (error, _vars, context) => {
+      if (isResearchRequestFailure(error)) feedback.error(error instanceof Error ? error.message : String(error));
       context?.telemetry?.failed(error);
     },
   });
@@ -578,7 +582,7 @@ export function ChallengeQuestionRegisterDialog({
           />
         </label>
 
-        {mutation.isError ? (
+        {mutation.isError && !isResearchRequestFailure(mutation.error) ? (
           <div className={css.missingLine} role="alert">
             {mutation.error instanceof Error ? mutation.error.message : (isZh ? "提交失败，请重试" : "Submit failed; please retry")}
           </div>

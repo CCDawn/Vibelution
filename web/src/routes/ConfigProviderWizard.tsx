@@ -1,5 +1,6 @@
 import { Check, ChevronLeft, ChevronRight, KeyRound, Search, ServerCog } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useOperationFeedback } from "../app/operationFeedback";
 
 import type { ConfigCatalogModel, ConfigProviderPresetOption } from "../api/types";
 import {
@@ -40,7 +41,8 @@ export type ConfigProviderWizardProps = {
   onSuggestProviderId: (provider: Record<string, unknown>) => Promise<string>;
   onCreateProvider: (state: ProviderWizardState, credentialValue: string) => Promise<void>;
   onDiscover: (providerId: string, credentialValue: string) => Promise<ConfigCatalogModel[]>;
-  onPin: (providerId: string, models: ConfigCatalogModel[]) => Promise<void>;
+  /** false means the owner already reported a failure; keep this step for retry. */
+  onPin: (providerId: string, models: ConfigCatalogModel[]) => Promise<boolean | void>;
 };
 
 const STEPS: Array<{ id: ProviderWizardStep; copyKey: "wizardStepTemplate" | "wizardStepConnection" | "wizardStepDiscovery" | "wizardStepPin" }> = [
@@ -95,7 +97,7 @@ export function ConfigProviderWizard({
 }: ConfigProviderWizardProps) {
   const [credentialValue, setCredentialValue] = useState("");
   const [providerCreated, setProviderCreated] = useState(false);
-  const [localError, setLocalError] = useState("");
+  const feedback = useOperationFeedback(copy.feedbackProviderSource);
   const [discoveryAttempted, setDiscoveryAttempted] = useState(false);
   const appliedTemplateRef = useRef("");
   const selectedTemplate = templates.find((item) => item.provider_preset_id === state.templateId);
@@ -153,17 +155,17 @@ export function ConfigProviderWizard({
           }
         })
         .catch((error: unknown) => {
-          if (!cancelled) setLocalError(error instanceof Error ? error.message : copy.wizardSuggestFailed);
+          if (!cancelled) feedback.error(error instanceof Error ? error.message : copy.wizardSuggestFailed);
         });
     }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [onChange, onSuggestProviderId, providerCreated, selectedProviderDraft, state.baseUrl, state.credentialRef, state.label, state.providerId, state.step, state.templateId]);
+  }, [feedback, onChange, onSuggestProviderId, providerCreated, selectedProviderDraft, state.baseUrl, state.credentialRef, state.label, state.providerId, state.step, state.templateId]);
 
   function updateConnection(patch: Partial<Pick<ProviderWizardState, "providerId" | "label" | "baseUrl" | "authKind" | "credentialRef">>) {
-    const changed = dispatchProviderWizardConnectionAction(connectionLocked, {
+    dispatchProviderWizardConnectionAction(connectionLocked, {
       type: "set_connection",
       providerId: patch.providerId ?? state.providerId,
       label: patch.label ?? state.label,
@@ -171,19 +173,16 @@ export function ConfigProviderWizard({
       authKind: patch.authKind ?? state.authKind,
       credentialRef: patch.credentialRef ?? state.credentialRef,
     }, onChange);
-    if (changed) setLocalError("");
   }
 
   function updateSavedConnection(
     action: Extract<ProviderWizardAction, { type: "set_protocol" | "set_deployment" }>,
   ) {
-    const changed = dispatchProviderWizardConnectionAction(connectionLocked, action, onChange);
-    if (changed) setLocalError("");
+    dispatchProviderWizardConnectionAction(connectionLocked, action, onChange);
   }
 
   async function createAndDiscover() {
     if (disabled || busyLabel) return;
-    setLocalError("");
     setDiscoveryAttempted(true);
     try {
       if (!providerCreated) {
@@ -193,7 +192,7 @@ export function ConfigProviderWizard({
       const models = await onDiscover(state.providerId, credentialValue);
       onChange({ type: "set_discovery", models });
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : copy.wizardDiscoverPreserved);
+      feedback.error(error instanceof Error ? error.message : copy.wizardDiscoverPreserved);
     } finally {
       setCredentialValue("");
     }
@@ -202,15 +201,14 @@ export function ConfigProviderWizard({
   async function pinSelectedModels() {
     const selected = state.discoveredModels.filter((model) => state.pinnedModelRefs.includes(model.modelRef));
     if (!selected.length) return;
-    setLocalError("");
     try {
-      await onPin(state.providerId, selected);
+      if (await onPin(state.providerId, selected) === false) return;
       onChange({ type: "reset" });
       setProviderCreated(false);
       setDiscoveryAttempted(false);
       appliedTemplateRef.current = "";
     } catch (error) {
-      setLocalError(error instanceof Error ? error.message : copy.wizardPinFailed);
+      feedback.error(error instanceof Error ? error.message : copy.wizardPinFailed);
     }
   }
 
@@ -377,11 +375,9 @@ export function ConfigProviderWizard({
         {state.step === "discovery" ? (
           <div className={styles.discoveryGrid}>
             <VStateSurface
-              tone={localError ? "error" : discoveryAttempted && state.discoveredModels.length ? "info" : "empty"}
+              tone={discoveryAttempted && state.discoveredModels.length ? "info" : "empty"}
               icon={<Search size={15} />}
-              title={localError
-                ? copy.wizardDiscoverFailedTitle
-                : state.discoveredModels.length
+              title={state.discoveredModels.length
                   ? formatConfigCopy(copy.wizardDiscoveredTemplate, { count: state.discoveredModels.length })
                   : copy.wizardDiscoverIdleTitle}
               facts={state.discoveredModels.slice(0, 4).map((model) => ({ key: model.modelRef, label: model.modelRef, value: model.availability }))}
@@ -412,7 +408,6 @@ export function ConfigProviderWizard({
         ) : null}
       </div>
 
-      {localError ? <p className={styles.critical} role="alert">{localError}</p> : null}
       <div className={styles.wizardFooter}>
         <VButton icon={<ChevronLeft size={14} />} isDisabled={disabled || state.step === "template"} onPress={() => onChange({ type: "back" })}>{copy.wizardPrevious}</VButton>
         <VActionGroup ariaLabel={copy.wizardNextActionsAria}>

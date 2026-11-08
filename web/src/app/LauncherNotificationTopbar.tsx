@@ -4,6 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { VButton, VErrorSummary, VIconButton, VPopover } from "../components/vui";
 import { useLauncherNotices, type LauncherNotice, type LauncherNoticeAction, type LauncherNoticeFeature } from "./LauncherNotifications";
 import styles from "./LauncherNotificationTopbar.styles";
+import { OperationNotificationsList } from "./OperationNotificationsList";
+import { useOperationFeedbackStore } from "./operationFeedback";
 
 type NoticeAction = { notice: LauncherNotice; action: LauncherNoticeAction };
 type NoticeGroup = { id: string; sources: LauncherNotice[]; features: LauncherNoticeFeature[] };
@@ -48,30 +50,40 @@ function noticeIcon(notice: LauncherNotice) {
   return <Icon size={16} className={notice.tone === "warning" ? styles.iconWarning : styles.iconQuiet} aria-hidden="true" />;
 }
 
-export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
+export function LauncherNotificationTopbar({ lang, embedded = false }: { lang: "zh" | "en"; embedded?: boolean }) {
   const zh = lang === "zh";
   const notices = useLauncherNotices();
+  const allOperationNotices = useOperationFeedbackStore(state => state.notices);
+  const runtimeKeys = notices.map(notice => notice.historyKey ?? `runtime:${notice.id}`);
+  const operationNotices = allOperationNotices.filter(notice => !runtimeKeys.includes(notice.key ?? ""));
+  const operationUnread = operationNotices.some(notice => !notice.read);
   const groups = groupNotices(notices);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(new Set<string>());
   const detailsId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const embeddedRef = useRef<HTMLDivElement>(null);
   const focusedRetry = useRef<HTMLButtonElement | null>(null);
   const actionLocks = useRef(new Set<string>());
   const [pendingActions, setPendingActions] = useState(new Set<string>());
   useEffect(() => {
     const button = focusedRetry.current;
     if (!button || button.isConnected && !button.disabled) return;
-    if (document.activeElement === document.body || document.activeElement === button) triggerRef.current?.focus();
+    if (document.activeElement === document.body || document.activeElement === button) {
+      (triggerRef.current ?? embeddedRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus();
+    }
     focusedRetry.current = null;
   }, [notices, pendingActions]);
-  const warning = notices.some(notice => notice.tone === "warning");
-  const connection = notices.some(notice => notice.kind === "connection" && notice.tone === "warning");
+  const runtimeWarning = notices.some(notice => notice.tone === "warning");
+  const warning = runtimeWarning || operationUnread;
+  const connection = notices.some(notice => notice.kind === "connection" && notice.tone === "warning" && notice.features?.length);
   const heading = zh ? "运行提醒" : "Runtime notices";
   const label = connection ? (zh ? "刷新没成功" : "Refresh failed")
-    : warning ? (zh ? "有异常" : "Attention needed")
-      : notices.length ? heading : (zh ? "暂无异常" : "No issues reported");
-  const countLabel = zh ? `${groups.length} 项提醒` : `${groups.length} ${groups.length === 1 ? "notice" : "notices"}`;
+    : runtimeWarning ? (zh ? "有异常" : "Attention needed")
+      : operationUnread ? (zh ? "有新通知" : "New notices")
+      : notices.length || operationNotices.length ? heading : (zh ? "暂无异常" : "No issues reported");
+  const count = groups.length + operationNotices.length;
+  const countLabel = zh ? `${count} 项提醒` : `${count} ${count === 1 ? "notice" : "notices"}`;
   const actionKey = ({ notice, action }: NoticeAction) => JSON.stringify([notice.id, action.id]);
 
   async function runActions(actions: NoticeAction[], button: HTMLButtonElement) {
@@ -89,16 +101,8 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
     }
   }
 
-  return <div className={styles.root}>
-    <VPopover open={open} onOpenChange={setOpen} side="bottom" align="end" aria-label={heading}
-      contentClassName={styles.panel}
-      trigger={<VButton ref={triggerRef} variant="ghost" density="compact" contentLayout="plain"
-        className={[styles.trigger, warning ? styles.triggerWarning : styles.triggerQuiet].join(" ")}
-        aria-label={`${label}, ${countLabel}, ${zh ? "查看详情" : "View details"}`}
-        icon={warning ? <TriangleAlert size={15} aria-hidden="true" /> : <Bell size={15} aria-hidden="true" />}
-        trailingIcon={<ChevronDown size={12} aria-hidden="true" />}>
-        <span className={styles.triggerLabel}>{label}</span>
-      </VButton>}>
+  const content = <>
+      <OperationNotificationsList lang={lang} hiddenKeys={runtimeKeys} />
       {groups.length ? <ul className={styles.list} aria-label={heading}>
         {groups.map((group, index) => {
           const source = group.sources[0];
@@ -128,7 +132,7 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
                   {reading ? (pending ? (zh ? "请稍等" : "Please wait") : (zh ? "再试一次" : "Try again")) : items[0].action.label}
                 </VButton>) : null}
               </div>
-              {index === 0 ? <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
+              {index === 0 && !embedded ? <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
                 icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} /> : null}
             </div>
             <div className={styles.content} id={contentId} hidden={!shown}>
@@ -151,9 +155,24 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
         })}
       </ul> : <div className={styles.empty} role="status">
         <span>{zh ? "当前没有异常" : "No current issues"}</span>
-        <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
-          icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} />
+        {!embedded ? <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
+          icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} /> : null}
       </div>}
+  </>;
+  if (embedded) return count ? <div ref={embeddedRef} className="min-h-0 min-w-0 overflow-y-auto">{content}</div> : null;
+
+  return <div className={styles.root}>
+    <VPopover open={open} onOpenChange={setOpen} side="bottom" align="end" aria-label={heading}
+      contentClassName={styles.panel}
+      trigger={<VButton ref={triggerRef} variant="ghost" density="compact" contentLayout="plain"
+        className={[styles.trigger, warning ? styles.triggerWarning : styles.triggerQuiet].join(" ")}
+        aria-label={`${label}, ${countLabel}, ${zh ? "查看详情" : "View details"}`}
+        icon={warning ? <TriangleAlert size={15} aria-hidden="true" /> : <Bell size={15} aria-hidden="true" />}
+        trailingIcon={<ChevronDown size={12} aria-hidden="true" />}>
+        <span className={styles.triggerLabel}>{label}</span>
+        {operationUnread ? <span className="size-1.5 shrink-0 rounded-full bg-current" aria-label={zh ? "有未读操作通知" : "Unread operation notices"} /> : null}
+      </VButton>}>
+      {content}
     </VPopover>
   </div>;
 }

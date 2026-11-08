@@ -1,6 +1,7 @@
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUpRight, CheckCircle2, LibraryBig, LoaderCircle, Search, Square, SquareCheckBig, Trash2, TriangleAlert } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -203,6 +204,8 @@ export function SupervisedReviewTranscript({
 
 export function SupervisedReviewRoute() {
   const { lang, t, statusLabel } = useAppI18n({ domains: ["evolution"] });
+  const feedback = useOperationFeedback(lang === "zh" ? "监督审查" : "Supervised review");
+  const reportError = (error: unknown) => feedback.error(error instanceof Error ? error.message : String(error));
   const queryClient = useQueryClient();
   const evolutionWorkspaceCache = useMemo(() => createEvolutionWorkspaceCache(queryClient), [queryClient]);
   const [filter, setFilter] = useState<ReviewFilter>("pending");
@@ -265,13 +268,14 @@ export function SupervisedReviewRoute() {
       setActionFeedback("");
     },
     onSuccess: async (payload) => {
-      setActionFeedback(payload.summary);
+      feedback.success(payload.summary);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionChatReview() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionChatReviewCandidate(selectedCandidate?.candidateId ?? "") }),
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionWorkbench() }),
       ]);
     },
+    onError: reportError,
   });
 
   const bulkDeleteMutation = useMutation({
@@ -286,13 +290,14 @@ export function SupervisedReviewRoute() {
       setActionFeedback("");
     },
     onSuccess: async (payload) => {
-      setBulkFeedback(payload.summary);
+      feedback.success(payload.summary);
       setSelectedCandidateIds([]);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionChatReview() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionWorkbench() }),
       ]);
     },
+    onError: reportError,
   });
   const worktreeActionMutation = useMutation({
     mutationFn: (variables: { runId: string; action: string; reviewerNote?: string }) =>
@@ -301,8 +306,10 @@ export function SupervisedReviewRoute() {
         reviewerNote: variables.reviewerNote,
       }),
     onSuccess: async () => {
+      feedback.success(lang === "zh" ? "审查操作已提交" : "Review action submitted");
       await evolutionWorkspaceCache.afterWorktreeRunChanged();
     },
+    onError: reportError,
   });
 
   const reviewData = reviewQuery.data;
@@ -416,8 +423,6 @@ export function SupervisedReviewRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 字段级依赖：仅当服务端侧的判定输入变化时重置表单
   }, [detailCandidate?.candidateId, detailReviewerNote, detailSuggestedDecision, detailReviewDecision]);
 
-  const decisionError = decisionMutation.error?.message ?? "";
-  const bulkError = bulkDeleteMutation.error?.message ?? "";
   const pendingOnlyCount = reviewData?.pendingCount ?? 0;
   const selectedCount = selectedCandidateIds.length;
   const visiblePendingCount = visiblePendingItems.length;
@@ -626,7 +631,7 @@ export function SupervisedReviewRoute() {
             runs={worktreeRuns}
             pending={worktreeActionMutation.isPending}
             feedback={worktreeActionMutation.data?.latestMessage || ""}
-            error={worktreeActionMutation.error?.message ?? ""}
+            error=""
             onApproveReview={triggerWorktreeReviewApproval}
             onRunAction={triggerWorktreeAction}
           />
@@ -725,7 +730,6 @@ export function SupervisedReviewRoute() {
             </div>
 
             {bulkFeedback ? <p className={styles.feedbackText}>{bulkFeedback}</p> : null}
-            {bulkError ? <p className={styles.errorText}>{bulkError}</p> : null}
           </div>
 
           {visibleItems.length === 0 ? (
@@ -1056,7 +1060,6 @@ export function SupervisedReviewRoute() {
                 </div>
 
                 {actionFeedback ? <p className={styles.feedbackText}>{actionFeedback}</p> : null}
-                {decisionError ? <p className={styles.errorText}>{decisionError}</p> : null}
               </section>
 
               <SupervisedReviewTranscript

@@ -1,5 +1,6 @@
 import { VButton, VStateSurface } from "../components/vui";
 import styles from "./WorkbenchConnectionNotice.styles";
+import { usePublishLauncherNotices, type LauncherNotice } from "./LauncherNotifications";
 
 type Props = {
   unavailable: boolean;
@@ -18,9 +19,18 @@ export function connectionFailureIsPersistent(lastHealthyAt: number, failedAt: n
 }
 
 export function WorkbenchConnectionNotice({ unavailable, lang, desktopShell, recovering, lastHealthyAt = 0, failedAt = 0, onRecover, onRetry }: Props) {
-  if (!unavailable) return null;
   const zh = lang !== "en";
   const persistent = connectionFailureIsPersistent(lastHealthyAt, failedAt);
+  const title = persistent ? (zh ? "工作台服务未连接" : "Workbench service disconnected") : (zh ? "连接检查暂未成功" : "Connection check failed");
+  const actions: NonNullable<LauncherNotice["actions"]> = [];
+  if (desktopShell && persistent) actions.push({ id: "recover", label: zh ? "恢复工作台" : "Recover workbench", run: onRecover, pending: recovering });
+  actions.push({ id: "retry", label: zh ? "检查连接" : "Check connection", run: onRetry, disabled: recovering });
+  const hosted = usePublishLauncherNotices(unavailable ? [{
+    id: "workbench-connection", kind: "connection", tone: "warning", title,
+    description: zh ? "页面和草稿仍保留。恢复工作台会先停止任务并保存已有记录。" : "Pages and drafts are retained. Recovery stops tasks and saves existing records first.",
+    actions,
+  }] : []);
+  if (!unavailable || hosted) return null;
   return (
     <VStateSurface
       data-testid="workbench-connection-notice"

@@ -114,7 +114,7 @@ describe("ConfigQuickSetupPanel single form", () => {
     mount({ ...current, state: { ...current.state, phase: "error", errorKind: "save", errorMessage: "conflict; retry" } });
     expect(input("model").value).toBe("saved-model"); submit(); expect(current.onTestAndSave).toHaveBeenCalledTimes(2);
     mount({ ...current, state: { ...current.state, phase: "success" } });
-    expect(host.textContent).toContain(CONFIG_COPY.zh.quickSetupSavedBody); expect(host.textContent).toContain("saved-model");
+    expect(host.textContent).not.toContain(CONFIG_COPY.zh.quickSetupSavedBody); expect(input("model").value).toBe("saved-model");
     act(() => button(CONFIG_COPY.zh.quickSetupGoAgents).click()); expect(current.onConfigureAgent).toHaveBeenCalledOnce();
   });
   it("uses the backend custom preset credential reference and restores it when auth is re-enabled", () => {

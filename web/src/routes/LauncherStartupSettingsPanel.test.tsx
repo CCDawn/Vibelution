@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -134,6 +135,7 @@ async function clickButton(label: string) {
 }
 
 beforeEach(async () => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -239,7 +241,8 @@ describe("LauncherStartupSettingsPanel", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0][0].configHash).toBe("hash-1");
     expect(checkbox("启动前自检").checked).toBe(false);
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("offline");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: "offline" });
     expect(host.textContent).toContain("有未保存的更改");
     expect(button("保存设置").disabled).toBe(false);
 

@@ -1,5 +1,6 @@
 /** @vitest-environment happy-dom */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -63,6 +64,7 @@ let client: QueryClient | null = null;
 let clipboardDescriptor: PropertyDescriptor | undefined;
 
 function renderSkills() {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData<SkillLibraryPayload>(queryKeys.skills(), {
     schemaVersion: 1,
@@ -142,6 +144,16 @@ afterEach(async () => {
 });
 
 describe("SkillsRoute bulk selection", () => {
+  it("reports clipboard failures in notification history and keeps the command readable", async () => {
+    const { container, writeText } = renderSkills();
+    writeText.mockRejectedValueOnce(new Error("clipboard denied"));
+    await click(button(container, "复制指令"));
+    expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error" });
+    expect(useOperationFeedbackStore.getState().toasts[0].message).toBe(useOperationFeedbackStore.getState().notices[0].message);
+    expect(container.querySelector("code")?.textContent).toContain("/alpha");
+    expect(container.querySelector("strong.commandFeedbackClass")).toBeNull();
+  });
+
   it("starts in reading mode, copies only chosen commands and clears selection on exit", async () => {
     const { container, writeText } = renderSkills();
     expect(container.querySelector('input[type="checkbox"]')).toBeNull();
@@ -150,6 +162,8 @@ describe("SkillsRoute bulk selection", () => {
     expect(container.querySelector("pre")?.textContent).toBe("Alpha codex full content");
     await click(button(container, "复制指令"));
     expect(writeText).toHaveBeenLastCalledWith("/alpha ");
+    expect(useOperationFeedbackStore.getState().toasts.at(-1)).toMatchObject({ tone: "success" });
+    expect(useOperationFeedbackStore.getState().notices).toEqual([]);
 
     await click(button(container, "批量选择"));
     expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(4);

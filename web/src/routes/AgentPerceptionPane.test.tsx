@@ -22,6 +22,7 @@ import {
   saveAgentPerceptionConfiguration,
 } from "../api/agentPerception";
 import { AgentPerceptionPane } from "./AgentPerceptionPane";
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import { defaultAgentPerceptionPolicy } from "./agentPerception/agentPerceptionDraft";
 import { agentPerceptionQueryKeys } from "./agentPerception/queryKeys";
 import type { AgentPerceptionConfiguration, AgentPerceptionRuntime } from "./agentPerception/types";
@@ -127,6 +128,7 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.clearAllMocks();
   queryClient = new QueryClient({
     defaultOptions: {
@@ -203,6 +205,7 @@ describe("AgentPerceptionPane mutation isolation", () => {
     await flush();
 
     expect(host?.textContent).not.toContain("Agent A save failed");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error", message: "Agent A save failed" })]);
     const saveB = host?.querySelector<HTMLButtonElement>('[data-testid="agent-perception-save"]');
     expect(saveB?.getAttribute("aria-busy")).not.toBe("true");
   });

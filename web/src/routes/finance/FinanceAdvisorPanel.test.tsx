@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import * as api from "../../api/financialPreferences";
 import type { ConversationMessage } from "../../api/types";
 import type { FinancialWorkspaceSettings } from "../../api/types/financialPreferences";
@@ -45,7 +49,7 @@ it("shows the change before explicit confirmation and never writes while reading
   expect(api.financialAdvisorCommand).not.toHaveBeenCalled();
   await click("确认保存");
   expect(api.financialAdvisorCommand).toHaveBeenCalledWith("a", { action: "confirm_proposal", expectedRevision: 3, sessionId: "session", turnId: "turn" });
-  expect(document.body.textContent).toContain("已保存");
+  expect(feedbackMessages()).toContain("已保存");
 });
 it("blocks a proposal based on old investment state", async () => {
   state.investmentStateFingerprint = "b".repeat(64);

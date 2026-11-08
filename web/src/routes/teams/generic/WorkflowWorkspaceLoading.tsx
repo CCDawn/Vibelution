@@ -28,11 +28,11 @@ export function WorkflowWorkspaceLoading({
     teamId, teams, teamPending: !teams.some(team => team.id === teamId), membersPending: true,
     flows, flow, members: [], runs: [], mode: "design", selectedId: "",
     saving: false, pending: false, dirty: false, loading: true, structurePending: !known, loadingLabel: label,
-    error: "", notice: "", inspector: flow || !known ? <WorkflowInspectorLoading flow={flow}/> : null, inspectorOpen: false,
+    error: "", inspector: flow || !known ? <WorkflowInspectorLoading flow={flow}/> : null, inspectorOpen: false,
     onTeam: noop, onDiscussion: noop, onHistory: noop, onReload: noop,
     onInspectorOpen: noop, onMode: noop, onFlow: noop, onStep: noop, onRun: noop,
     onSave: noop, onStart: noop, onStop: noop, onCreate: noop, onTemplate: noop,
-    onAddStep: noop, onMembers: noop, onArtifact: noop, onDismiss: noop,
+    onAddStep: noop, onMembers: noop, onArtifact: noop,
   };
   return <div aria-busy="true" className={styles.frame}>
     <span role="status" className={styles.status}>{label}</span>

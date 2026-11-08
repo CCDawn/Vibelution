@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 import React, { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import type { FinancialMarketScreen, FinancialStockResearch } from "../../api/financialResearch";
 import { MAX_FINANCE_SCREEN_PRESETS, financeScreenPresetStorageKey, writeFinanceScreenPresets, type FinanceScreenPreset } from "./financeScreenPresets";
 
@@ -290,12 +294,12 @@ describe("FinanceMarketExplorer", () => {
     );
 
     await act(async () => buttonWithText("保存预设").click());
-    expect(node.textContent).toContain("预设已保存");
+    expect(feedbackMessages()).toContain("预设已保存");
     expect(buttonWithText("载入").disabled).toBe(false);
     expect(localStorage.getItem(financeScreenPresetStorageKey("finance-agent-1"))).toContain('"minPb":"1.25"');
     await act(async () => setInputValue("最低 PB", "2.5"));
     await act(async () => buttonWithText("载入").click());
-    expect(node.textContent).toContain("已载入条件");
+    expect(feedbackMessages()).toContain("已载入条件");
     expect(node.querySelector<HTMLInputElement>('input[aria-label="最低 PB"]')?.value).toBe("1.25");
     expect(node.querySelector<HTMLInputElement>('input[aria-label="最低成交额（亿元）"]')?.value).toBe("12.5");
     await act(async () => buttonWithText("删除").click());

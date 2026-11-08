@@ -10,7 +10,7 @@ import {
   UserRound,
   Users,
 } from "lucide-react";
-import { lazy, Suspense, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import {
@@ -28,6 +28,7 @@ import {
 } from "../api/agents";
 import { fetchToolRegistry } from "../api/tools";
 import { queryKeys } from "../api/queryKeys";
+import { useOperationFeedback } from "../app/operationFeedback";
 import {
   AgentDelegationPolicy,
   AgentInboxMessage,
@@ -456,6 +457,11 @@ export function AgentsRoute() {
   const [avatarEditorOpen, setAvatarEditorOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [notice, setNotice] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const operationFeedback = useOperationFeedback(lang === "zh" ? "Agent 管理" : "Agents");
+  const reportOperationNotice = useCallback((next: { tone: "success" | "error"; text: string }) => {
+    setNotice(null);
+    operationFeedback.report({ tone: next.tone, message: next.text });
+  }, [operationFeedback]);
   const [selectedBulkAgentIds, setSelectedBulkAgentIds] = useState<Set<string>>(() => new Set());
   const [bulkSelectionAnchorAgentId, setBulkSelectionAnchorAgentId] = useState("");
   const [bulkPromptTemplateId, setBulkPromptTemplateId] = useState("");
@@ -1022,7 +1028,7 @@ export function AgentsRoute() {
     promoteAgentModelMutation,
   } = useAgentConfigDraftMutations({
     lang,
-    setNotice,
+    setNotice: reportOperationNotice,
     chatWorkspaceCache,
     setConfigDraft,
     draftSyncSourceRef,
@@ -1060,7 +1066,7 @@ export function AgentsRoute() {
   } = useAgentWorkbenchMutations({
     lang,
     copy,
-    setNotice,
+    setNotice: reportOperationNotice,
     chatWorkspaceCache,
     setPersonaDraft,
     setTaskDraft,
@@ -1573,7 +1579,7 @@ export function AgentsRoute() {
     } finally {
       release();
     }
-    setNotice({
+    reportOperationNotice({
       tone: failed > 0 || unconfirmedMessage ? "error" : "success",
       text: unconfirmedMessage || agentBulkActionSummary(copy.bulkConfigResult, success, skipped, failed, notes, lang),
     });
@@ -1622,7 +1628,7 @@ export function AgentsRoute() {
     } finally {
       release();
     }
-    setNotice({
+    reportOperationNotice({
       tone: failed > 0 || unconfirmedMessage ? "error" : "success",
       text: unconfirmedMessage || agentBulkActionSummary(copy.bulkPromptResult, success, skipped, failed, notes, lang),
     });
@@ -1688,7 +1694,7 @@ export function AgentsRoute() {
       failed += eligibleAgents.length;
       notes.push(error instanceof Error ? error.message : String(error));
     }
-    setNotice({
+    reportOperationNotice({
       tone: failed > 0 || unconfirmed > 0 ? "error" : "success",
       text: [
         agentBulkActionSummary(copy.bulkArchiveResult, success, skipped, failed, notes, lang),
@@ -1765,7 +1771,7 @@ export function AgentsRoute() {
       setSelectedAgentId("");
       setActivePane("overview");
     }
-    setNotice({
+    reportOperationNotice({
       tone: failed > 0 || unconfirmedMessage ? "error" : "success",
       text: unconfirmedMessage || agentBulkActionSummary(copy.bulkPurgeResult, success, skipped, failed, notes, lang),
     });
@@ -3009,10 +3015,6 @@ export function AgentsRoute() {
             onCreated={(agent) => {
               setSelectedAgentId(agent.agentId);
               setActivePane("overview");
-              setNotice({
-                tone: "success",
-                text: lang === "zh" ? `已新增 ${agentLabel(agent)}` : `Created ${agentLabel(agent)}`,
-              });
             }}
             onOpenAdvancedConfig={(agent) => {
               setCreateWizardOpen(false);

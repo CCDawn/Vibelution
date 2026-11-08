@@ -416,6 +416,8 @@ export type ConfigFeatureDecisionSnapshot = {
 
 export type ConfigWorkspace = ConfigSummary & ConfigProviderWorkspaceFields & {
   message: string;
+  envWriteFailureCount?: number;
+  envWriteFailures?: Array<{ env: string; operation: "write" | "delete"; errorType: string }>;
   baseHash: string;
   configPath: string;
   publicConfig: Record<string, unknown>;

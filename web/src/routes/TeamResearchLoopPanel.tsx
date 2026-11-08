@@ -191,13 +191,10 @@ export function TeamResearchLoopPanel(props: TeamResearchLoopPanelProps) {
     sourceCollectionDraft: sourceCollectionDraftProp,
     researchLoopStatusQuery,
     selectedTeamCreateResearchLoopPending,
-    selectedTeamCreateResearchLoopError,
     selectedTeamCreateResearchLoopResult,
     selectedTeamRecordResearchLoopEvidencePending,
-    selectedTeamRecordResearchLoopEvidenceError,
     selectedTeamRecordResearchLoopEvidenceResult,
     selectedTeamRecordResearchLoopDecisionPending,
-    selectedTeamRecordResearchLoopDecisionError,
     selectedTeamRecordResearchLoopDecisionResult,
     materializeResearchLoopIterationDesignMutation,
     createResearchLoopFromWorkspace,
@@ -638,12 +635,6 @@ export function TeamResearchLoopPanel(props: TeamResearchLoopPanelProps) {
             <span>{lang === "zh" ? "还没有 Research Loop，先从当前实验计划创建模板化循环。" : "No Research Loop yet. Create one from the active experiment plan."}</span>
           </div>
         )}
-        {selectedTeamCreateResearchLoopError ? <div className={styles.workflowError}>{selectedTeamCreateResearchLoopError.message}</div> : null}
-        {selectedTeamRecordResearchLoopEvidenceError ? <div className={styles.workflowError}>{selectedTeamRecordResearchLoopEvidenceError.message}</div> : null}
-        {selectedTeamRecordResearchLoopDecisionError ? <div className={styles.workflowError}>{selectedTeamRecordResearchLoopDecisionError.message}</div> : null}
-        {materializeResearchLoopIterationDesignMutation.error instanceof Error
-          ? <div className={styles.workflowError}>{materializeResearchLoopIterationDesignMutation.error.message}</div>
-          : null}
       </section>
     );
 

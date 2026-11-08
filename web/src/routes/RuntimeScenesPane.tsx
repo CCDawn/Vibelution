@@ -1,7 +1,8 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleAlert, Check, CheckSquare, Copy, Hand, ListFilter, PanelLeftClose, Square, Trash2, TriangleAlert, X } from "lucide-react";
+import { CircleAlert, CheckSquare, Copy, Hand, ListFilter, PanelLeftClose, Square, Trash2, TriangleAlert, X } from "lucide-react";
 import {
   useEffect,
   useMemo,
@@ -48,11 +49,6 @@ import {
 } from "../logs/runtimeSceneEventFilters";
 import styles from "./RuntimeScenesPane.styles";
 import { runtimeScenePackageFiles, runtimeScenePackageSections } from "./runtimeScenePackageSections";
-
-type ActionNotice = {
-  tone: "success" | "error";
-  message: string;
-};
 
 const RUNTIME_SCENES_LAYOUT_ID = WORKBENCH_LAYOUT_IDS.logsRuntimeScenes;
 const RUNTIME_SCENES_SIDEBAR_STORAGE_KEY = "vibelution.logs.runtime-scenes-sidebar-width";
@@ -884,8 +880,7 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
   const [openRawLogByScene, setOpenRawLogByScene] = useState<Record<string, string>>(() =>
     initialSceneId && initialPath ? { [initialSceneId]: initialPath } : {},
   );
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
-  const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
+  const feedback = useOperationFeedback(lang === "zh" ? "运行记录" : "Runtime records");
   // Deleting scene bundles is destructive — confirm through the VConfirmDialog request state.
   const [deleteScenesConfirmRequest, setDeleteScenesConfirmRequest] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -1019,41 +1014,20 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
         queryClient.removeQueries({ queryKey: queryKeys.runtimeScene(sceneId) });
       }
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtimeScenes() });
-      setActionNotice({
+      feedback.report({
         tone: "success",
         message: `已删除 ${payload.deletedCount} 组运行现场日志`,
       });
     },
     onError: (error) => {
-      setActionNotice({
+      feedback.report({
         tone: "error",
         message: describeError(error, t("logActionFailed")),
       });
     },
   });
 
-  useEffect(() => {
-    setCopyState("idle");
-  }, [activeSceneId, activeRawLogPath, sceneContentQuery.data?.content]);
-
-  useEffect(() => {
-    if (copyState === "idle") {
-      return;
-    }
-    const timeout = window.setTimeout(() => setCopyState("idle"), 1800);
-    return () => window.clearTimeout(timeout);
-  }, [copyState]);
-
-  useEffect(() => {
-    if (!actionNotice) {
-      return;
-    }
-    const timeout = window.setTimeout(() => setActionNotice(null), 2400);
-    return () => window.clearTimeout(timeout);
-  }, [actionNotice]);
-
-  const copyLabel =
-    copyState === "copied" ? t("copied") : copyState === "error" ? t("copyFailed") : t("copyContent");
+  const copyLabel = t("copyContent");
   const severityFilterOptions: Array<{
     value: LogSeverityFilter;
     label: string;
@@ -1162,9 +1136,9 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
     }
     try {
       await copyText(sceneContentQuery.data.content);
-      setCopyState("copied");
+      feedback.success(t("copied"));
     } catch {
-      setCopyState("error");
+      feedback.error(t("copyFailed"));
     }
   }
 
@@ -1196,7 +1170,7 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
 
   const previewActions = (
     <div className={styles.previewActions}>
-      <VButton type="button" variant="secondary" className={styles.copyButton} onPress={handleCopy} isDisabled={!sceneContentQuery.data?.content} icon={copyState === "copied" ? <Check size={15} /> : <Copy size={15} />}>
+      <VButton type="button" variant="secondary" className={styles.copyButton} onPress={handleCopy} isDisabled={!sceneContentQuery.data?.content} icon={<Copy size={15} />}>
         <span>{copyLabel}</span>
       </VButton>
     </div>
@@ -1516,17 +1490,6 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
               </VButton>
             </div>
           </div>
-          {actionNotice ? (
-            <p
-              className={
-                actionNotice.tone === "success"
-                  ? `${styles.notice} ${styles.noticeSuccess}`
-                  : `${styles.notice} ${styles.noticeError}`
-              }
-            >
-              {actionNotice.message}
-            </p>
-          ) : null}
         </div>
 
         <div className={styles.panelSearch}>

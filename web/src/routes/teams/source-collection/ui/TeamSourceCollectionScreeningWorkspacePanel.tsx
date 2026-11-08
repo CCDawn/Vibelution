@@ -132,7 +132,6 @@ export function TeamSourceCollectionScreeningWorkspacePanel(props: TeamSourceCol
     openSourceCollectionScreeningPanel,
     renderSourceCollectionPagination,
     teamWorkflowSourceQualityStatusQuery,
-    selectedTeamSourceQualityError,
     selectedSourceCollectionCandidateId,
     selectSourceCollectionCandidate,
     selectedTeam,
@@ -245,9 +244,6 @@ export function TeamSourceCollectionScreeningWorkspacePanel(props: TeamSourceCol
         errors={<>
           {teamWorkflowSourceQualityStatusQuery.error instanceof Error ? (
             <div className={styles.messageError}>{teamWorkflowSourceQualityStatusQuery.error.message}</div>
-          ) : null}
-          {selectedTeamSourceQualityError ? (
-            <div className={styles.messageError}>{selectedTeamSourceQualityError.message}</div>
           ) : null}
           {sourceCollectionQualityBatchFeedback ? (
             <div className={styles.messageResult} role="status">

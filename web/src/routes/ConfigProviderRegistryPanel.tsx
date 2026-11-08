@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowLeft, ChevronRight, CircleHelp, Database, Image as ImageIcon, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useOperationFeedback } from "../app/operationFeedback";
 
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import { applyProviderMerge, previewProviderMerge, rollbackProviderMerge, testConfigLlm } from "../api/config";
@@ -892,9 +893,6 @@ function ModelDetailBody({
               {action.label}{action.kind === "in_use" ? ` · ${action.referenceCount}${copy.referenceCountUnit}` : ""}
             </span>
           ) : null}
-          {reasoningFeedback?.phase === "error" ? (
-            <small className={styles.critical} role="alert">{reasoningFeedback.message}</small>
-          ) : null}
         </VActionGroup>
       </section>
       </details>
@@ -1256,7 +1254,7 @@ export function ConfigProviderRegistryPanel({
   const [mergeResult, setMergeResult] = useState<ConfigProviderMergeResult | null>(null);
   const [mergeConfirmed, setMergeConfirmed] = useState(false);
   const [mergeBusy, setMergeBusy] = useState(false);
-  const [mergeError, setMergeError] = useState("");
+  const feedback = useOperationFeedback(copy.feedbackModelSource);
   const [reasoningFeedbackByModelRef, setReasoningFeedbackByModelRef] = useState<Record<string, {
     phase: "busy" | "success" | "error";
     values: string[];
@@ -1291,7 +1289,6 @@ export function ConfigProviderRegistryPanel({
     setMergePreview(null);
     setMergeResult(null);
     setMergeConfirmed(false);
-    setMergeError("");
     setReasoningFeedbackByModelRef({});
     // Reset table tools when switching Provider only — keep user filter while discovering on same Provider.
   }, [provider?.providerId]);
@@ -1315,6 +1312,7 @@ export function ConfigProviderRegistryPanel({
         throw new Error(result.message || copy.reasoningProbeFailed);
       }
       const values = result.reasoning_effort_values ?? [];
+      feedback.success(formatConfigCopy(copy.reasoningProbeSuccess, { values: values.join(" / ") }));
       setReasoningFeedbackByModelRef((current) => ({
         ...current,
         [modelRef]: {
@@ -1324,6 +1322,7 @@ export function ConfigProviderRegistryPanel({
         },
       }));
     } catch (error) {
+      feedback.error(error instanceof Error ? error.message : String(error));
       setReasoningFeedbackByModelRef((current) => ({
         ...current,
         [modelRef]: {
@@ -1338,7 +1337,6 @@ export function ConfigProviderRegistryPanel({
   const previewMerge = async () => {
     if (!mergeCandidate) return;
     setMergeBusy(true);
-    setMergeError("");
     try {
       const credentialDecisions = Object.fromEntries(
         mergeCandidate.duplicateProviderIds.map((providerId) => [providerId, "use_canonical"]),
@@ -1349,8 +1347,9 @@ export function ConfigProviderRegistryPanel({
       });
       setMergePreview(preview);
       setMergeConfirmed(false);
+      feedback.success(copy.mergePreviewGenerated);
     } catch (error) {
-      setMergeError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     } finally {
       setMergeBusy(false);
     }
@@ -1359,7 +1358,6 @@ export function ConfigProviderRegistryPanel({
   const applyMerge = async () => {
     if (!mergePreview || !mergeConfirmed) return;
     setMergeBusy(true);
-    setMergeError("");
     try {
       const result = await applyProviderMerge({
         previewId: mergePreview.previewId,
@@ -1367,8 +1365,9 @@ export function ConfigProviderRegistryPanel({
         confirmed: true,
       });
       setMergeResult(result);
+      feedback.success(copy.mergeApplied);
     } catch (error) {
-      setMergeError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     } finally {
       setMergeBusy(false);
     }
@@ -1377,7 +1376,6 @@ export function ConfigProviderRegistryPanel({
   const rollbackMerge = async () => {
     if (!mergeResult) return;
     setMergeBusy(true);
-    setMergeError("");
     try {
       const result = await rollbackProviderMerge(mergeResult.migrationId, {
         migrationId: mergeResult.migrationId,
@@ -1386,8 +1384,9 @@ export function ConfigProviderRegistryPanel({
       setMergeResult(result);
       setMergePreview(null);
       setMergeConfirmed(false);
+      feedback.success(copy.mergeRolledBack);
     } catch (error) {
-      setMergeError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     } finally {
       setMergeBusy(false);
     }
@@ -1477,32 +1476,26 @@ export function ConfigProviderRegistryPanel({
               triggerClassName={styles.providerTabTrigger}
               value={selectedTab === "models" ? "models" : "connection"} onValueChange={(tab) => onSelectTab(tab as ConfigProviderRegistryTab)} items={[{ id: "models", label: text.models }, { id: "connection", label: text.connection }]} />
             </header>
-            {visibleFeedback ? (
+            {visibleFeedback?.phase === "busy" ? (
               <p
-                className={
-                  visibleFeedback.phase === "error"
-                    ? styles.actionFeedbackError
-                    : visibleFeedback.phase === "success"
-                      ? styles.actionFeedbackSuccess
-                      : styles.actionFeedback
-                }
+                className={styles.actionFeedback}
                 data-feedback-phase={visibleFeedback.phase}
                 data-feedback-kind={visibleFeedback.kind}
-                role={visibleFeedback.phase === "error" ? "alert" : "status"}
+                role="status"
                 aria-live="polite"
               >
                 {visibleFeedback.message}
-                {visibleFeedback.kind === "enabled" && visibleFeedback.phase === "error" && canRetryEnabledChange ? (
-                  <VButton
-                    variant="ghost"
-                    density="compact"
-                    contentLayout="plain"
-                    data-provider-retry-action="enabled"
-                    isDisabled={disabled || saveBusy}
-                    onPress={retryEnabledChange}
-                  >{copy.retryAction}</VButton>
-                ) : null}
               </p>
+            ) : null}
+            {visibleFeedback?.kind === "enabled" && visibleFeedback.phase === "error" && canRetryEnabledChange ? (
+              <VButton
+                variant="ghost"
+                density="compact"
+                contentLayout="plain"
+                data-provider-retry-action="enabled"
+                isDisabled={disabled || saveBusy}
+                onPress={retryEnabledChange}
+              >{copy.retryAction}</VButton>
             ) : null}
             <div className={styles.providerSettings} hidden={selectedTab === "models"} data-vui-region="config-provider-connection">
               <VPanelHeader title={text.connection} headingLevel={3}
@@ -1589,7 +1582,7 @@ export function ConfigProviderRegistryPanel({
         {inspectorProvider ? (
           <div className={styles.inspectorPanel} data-vui-region="config-asset-inspector" data-provider-id={inspectorProvider.providerId}>
             <div className={styles.inspectorBody}>
-              {visibleFeedback ? <p className={visibleFeedback.phase === "error" ? styles.actionFeedbackError : styles.actionFeedback} role="status">{visibleFeedback.message}</p> : null}
+              {visibleFeedback?.phase === "busy" ? <p className={styles.actionFeedback} role="status">{visibleFeedback.message}</p> : null}
               <VActionGroup ariaLabel={copy.advancedOpsAria} className={styles.actions}>
 
                 <VButton
@@ -1624,7 +1617,6 @@ export function ConfigProviderRegistryPanel({
                             <span>{formatConfigCopy(copy.mergeModelsToAddTemplate, { count: mergePreview.modelsToAdd.length })}</span>
                           </div>
                         ) : null}
-                        {mergeError ? <p className={styles.actionFeedbackError} role="alert">{mergeError}</p> : null}
                         <VActionGroup ariaLabel={copy.mergeActionsAria}>
                           {!mergeResult ? (
                             <VButton isDisabled={disabled || mergeBusy} onPress={() => void previewMerge()}>

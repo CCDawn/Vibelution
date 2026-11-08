@@ -18,8 +18,6 @@ export type ResearchOverviewSurfaceProps = {
   primary: Omit<ResearchPrimaryActionBarProps, "lang">;
   /** Persistent stage switcher */
   stageNav?: ReactNode;
-  /** Live-region notice after cross-stage advance */
-  notice?: string;
   /** Productized workflow error / cascade reset */
   errorSlot?: ReactNode;
   /**
@@ -47,7 +45,6 @@ export function ResearchOverviewSurface({
   lang,
   primary,
   stageNav,
-  notice,
   errorSlot,
   density = "flow",
   trailingActions = null,
@@ -98,16 +95,7 @@ export function ResearchOverviewSurface({
             headerSlot={headerSlot}
             sideSlot={sideSlot}
           />
-          {notice ? (
-            <div
-              className="rounded-lg border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-row)] px-3 py-2 [font-size:var(--vui-font-2xs)] text-[var(--fg-primary)]"
-              role="status"
-              aria-live="polite"
-              data-testid="research-advance-notice"
-            >
-              {notice}
-            </div>
-          ) : null}
+
           {errorSlot ? <div data-testid="research-overview-error">{errorSlot}</div> : null}
         </div>
       </section>

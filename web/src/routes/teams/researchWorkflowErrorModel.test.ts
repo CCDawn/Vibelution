@@ -1,7 +1,9 @@
+import { FetchJsonHttpError } from "../../api/client";
 import { describe, expect, it } from "vitest";
 
 import {
   presentResearchWorkflowError,
+  isResearchRequestFailure,
   researchWorkflowErrorInlineText,
 } from "./researchWorkflowErrorModel";
 
@@ -54,5 +56,19 @@ describe("researchWorkflowErrorInlineText", () => {
   it("renders the generic title for empty input", () => {
     expect(researchWorkflowErrorInlineText("")).toBe("操作未完成");
     expect(researchWorkflowErrorInlineText(null)).toBe("操作未完成");
+  });
+});
+
+describe("research request failures", () => {
+  it("separates unavailable requests from validation and workflow conflicts", () => {
+    expect(isResearchRequestFailure(new TypeError("Failed to fetch"))).toBe(true);
+    for (const status of [401, 403, 500, 503]) {
+      expect(isResearchRequestFailure(new FetchJsonHttpError("unavailable", { status }))).toBe(true);
+    }
+    for (const status of [400, 409, 422]) {
+      expect(isResearchRequestFailure(new FetchJsonHttpError("field or workflow rejection", { status }))).toBe(false);
+    }
+    expect(isResearchRequestFailure(new Error("evidence_relation_graph is required"))).toBe(false);
+    expect(isResearchRequestFailure(Object.assign(new Error("cancelled"), { name: "AbortError" }))).toBe(false);
   });
 });

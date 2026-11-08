@@ -30,7 +30,7 @@ import type {
   KnowledgeSourceInboxReviewResponse,
 } from "../../api/types";
 
-type Notice = { tone: "success" | "error"; text: string };
+type Notice = { tone: "success" | "error" | "warning"; text: string };
 
 export type UseMemoryKnowledgeMutationsOptions = {
   copy: {
@@ -236,7 +236,7 @@ export function useMemoryKnowledgeMutations(options: UseMemoryKnowledgeMutations
     onSuccess: (payload) => {
       options.setSelectedRatingSuggestionIds([]);
       options.setKnowledgeFeedback({
-        tone: "success",
+        tone: payload.summary.skippedCount ? "warning" : "success",
         text: `${options.copy.mutationDone} · ${payload.summary.reviewedCount}/${payload.summary.requestedCount}${
           payload.summary.skippedCount
             ? ` · ${options.copy.skippedSuggestions ?? "skipped"}: ${payload.summary.skippedCount}`
@@ -376,7 +376,7 @@ export function useMemoryKnowledgeMutations(options: UseMemoryKnowledgeMutations
         ? ` · ${options.copy.skippedSources ?? options.copy.skippedSuggestions ?? "skipped"}: ${summary.skippedCount}`
         : "";
       options.setKnowledgeFeedback({
-        tone: summary?.reviewedCount ? "success" : "error",
+        tone: summary?.reviewedCount ? (summary.skippedCount ? "warning" : "success") : "error",
         text: `${options.copy.mutationDone} · ${summary?.reviewedCount ?? 0}/${summary?.requestedCount ?? 0}${skippedNote}`,
       });
       const actor = options.getActiveKnowledgeActorAgentId();

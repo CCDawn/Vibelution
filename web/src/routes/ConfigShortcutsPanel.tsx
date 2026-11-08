@@ -18,6 +18,7 @@
  * 新增命令缺文案会在编译期报错）；命令执行不在本面板，改键即时作用于全局。
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useOperationFeedback } from "../app/operationFeedback";
 
 import { VButton, VChip, VNativeInput } from "../components/vui";
 import {
@@ -126,6 +127,7 @@ type ConfigShortcutsPanelProps = {
 };
 
 export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) {
+  const feedback = useOperationFeedback(lang === "zh" ? "快捷键设置" : "Keyboard shortcuts");
   const [overrides, setOverrides] = useState<ShortcutOverrides>(() => readStoredShortcutOverrides());
   const [recordingTarget, setRecordingTarget] = useState<ShortcutCommandId | null>(null);
   const [recordingPending, setRecordingPending] = useState(false);
@@ -179,27 +181,23 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
         return;
       }
       setOverrides((prev) => ({ ...prev, [commandId]: [binding] }));
-      setBanner({
-        tone: "success",
-        text: formatCopy(copy.shortcutsBoundNotice, { binding, title: titleFor(commandId) }),
-      });
+      setBanner(null);
+      feedback.success(formatCopy(copy.shortcutsBoundNotice, { binding, title: titleFor(commandId) }));
     },
-    [copy, effective, isApple, titleFor],
+    [copy, effective, feedback, isApple, titleFor],
   );
 
   const stealBinding = useCallback(
     (targetId: ShortcutCommandId, binding: string, ownerId: ShortcutCommandId) => {
       setOverrides((prev) => ({ ...prev, [ownerId]: [], [targetId]: [binding] }));
-      setBanner({
-        tone: "success",
-        text: formatCopy(copy.shortcutsStealDone, {
+      setBanner(null);
+      feedback.success(formatCopy(copy.shortcutsStealDone, {
           binding,
           title: titleFor(targetId),
           owner: titleFor(ownerId),
-        }),
-      });
+        }));
     },
-    [copy, titleFor],
+    [copy, feedback, titleFor],
   );
 
   // 录制/捕获态回调：命令录制走冲突检测落键；按键过滤捕获态把一次物理按键
@@ -250,7 +248,8 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
       setRecordingTarget(null);
       setRecordingPending(false);
       if (outcome.kind === "cancel") {
-        setBanner({ tone: "info", text: copy.shortcutsRecordCancelled });
+        setBanner(null);
+        feedback.info(copy.shortcutsRecordCancelled);
         return;
       }
       if (outcome.kind === "restore-default") {
@@ -260,10 +259,8 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
           delete next[target];
           return next;
         });
-        setBanner({
-          tone: "info",
-          text: formatCopy(copy.shortcutsRestoredByBackspace, { title: titleFor(target) }),
-        });
+        setBanner(null);
+        feedback.success(formatCopy(copy.shortcutsRestoredByBackspace, { title: titleFor(target) }));
         return;
       }
       if (outcome.kind === "invalid") {
@@ -278,7 +275,7 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
       }
       attemptBinding(target, outcome.binding);
     },
-    [attemptBinding, copy, isApple, keyCapture, labelStyle, recordingTarget, titleFor],
+    [attemptBinding, copy, feedback, isApple, keyCapture, labelStyle, recordingTarget, titleFor],
   );
 
   // 本面板负责录制与按键捕获；空闲态不挂监听，命令分发仍由 GlobalCommandSurfaces
@@ -302,12 +299,10 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
   const clearBinding = useCallback(
     (commandId: ShortcutCommandId) => {
       setOverrides((prev) => ({ ...prev, [commandId]: [] }));
-      setBanner({
-        tone: "warning",
-        text: formatCopy(copy.shortcutsClearedNotice, { title: titleFor(commandId) }),
-      });
+      setBanner(null);
+      feedback.success(formatCopy(copy.shortcutsClearedNotice, { title: titleFor(commandId) }));
     },
-    [copy, titleFor],
+    [copy, feedback, titleFor],
   );
 
   const restoreDefault = useCallback(
@@ -317,20 +312,19 @@ export function ConfigShortcutsPanel({ lang, copy }: ConfigShortcutsPanelProps) 
         delete next[commandId];
         return next;
       });
-      setBanner({
-        tone: "info",
-        text: formatCopy(copy.shortcutsRestoredNotice, { title: titleFor(commandId) }),
-      });
+      setBanner(null);
+      feedback.success(formatCopy(copy.shortcutsRestoredNotice, { title: titleFor(commandId) }));
     },
-    [copy, titleFor],
+    [copy, feedback, titleFor],
   );
 
   const resetAll = useCallback(() => {
     setOverrides({});
     setRecordingTarget(null);
     setRecordingPending(false);
-    setBanner({ tone: "info", text: copy.shortcutsResetAllNotice });
-  }, [copy]);
+    setBanner(null);
+    feedback.success(copy.shortcutsResetAllNotice);
+  }, [copy, feedback]);
 
   // 过滤后的命令清单：文本过滤（当前语言标题/描述/命令 id）+ 按键过滤
   //（canonical 物理等价口径，与 conflicts.ts 冲突检测同源）取 AND。

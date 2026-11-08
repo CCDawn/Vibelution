@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -45,6 +46,7 @@ const savedModels = readDecisionModelMap({
 
 let roots: Root[] = [];
 beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.mocked(testDecisionModel).mockReset();
 });
@@ -535,7 +537,8 @@ describe("ConfigDecisionModelsPanel", () => {
     const check = [...editor.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "检查连通")!;
     await act(async () => check.click());
     await closeEditor();
-    expect(container.textContent).toContain("连通检查失败");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error", message: "连通检查失败" })]);
+    expect(container.textContent).not.toContain("连通检查失败");
   });
 
   it("removes a bound entry through the page draft without calling immediate saves", async () => {

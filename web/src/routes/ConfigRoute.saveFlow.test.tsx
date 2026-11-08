@@ -11,6 +11,7 @@
  * Immediate-field apply is already covered by ConfigRoute.immediateFlow.test.tsx.
  * Phase 2 moves helpers out of ConfigRoute.tsx; this file must not change.
  */
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -135,6 +136,7 @@ describe("ConfigRoute main save flow (wave 3 safety net)", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
     container = document.createElement("div");
     document.body.appendChild(container);
     seedControlTokenForTests();
@@ -263,7 +265,8 @@ describe("ConfigRoute main save flow (wave 3 safety net)", () => {
   });
 
   it("surfaces the global pending-save badge from a section draft and clears it after a folded global save", async () => {
-    const mock = installFetchMock({ workspace: workspaceFixture() });
+    const savedMessage = "配置已保存到外部 operator config.toml";
+    const mock = installFetchMock({ workspace: workspaceFixture(), applyResponse: workspaceFixture({ message: savedMessage }) });
     await renderRoute();
     await waitFor(() => Boolean(container.querySelector('[data-testid="row-context_compression.enabled"]')), "view row renders");
     expect(container.querySelector('[data-testid="config-pending-save-count"]')).toBeNull();
@@ -287,6 +290,9 @@ describe("ConfigRoute main save flow (wave 3 safety net)", () => {
     // 保存成功后徽标清除、编辑态收起
     await waitFor(() => !container.querySelector('[data-testid="config-pending-save-count"]'), "badge clears");
     expect(findButtonByText("编辑分区")).toBeNull();
+    expect(useOperationFeedbackStore.getState().toasts).toEqual([expect.objectContaining({ tone: "success", message: savedMessage })]);
+    expect(useOperationFeedbackStore.getState().notices).toEqual([]);
+    expect(container.textContent).not.toContain(savedMessage);
   });
 
   it("preserves inline edits and offers retry after a shared save fails", async () => {
@@ -295,11 +301,42 @@ describe("ConfigRoute main save flow (wave 3 safety net)", () => {
     await waitFor(() => Boolean(container.querySelector('[data-testid="row-context_compression.enabled"]')), "editor renders");
     await editNumberDraft();
     await act(async () => { findButtonByText("保存更改")?.click(); });
-    await waitFor(() => Boolean(container.querySelector('[class*="noticeError"]')), "save error shows");
-    expect(container.querySelector('[class*="noticeError"]')?.textContent).toContain("配置保存失败");
+    await waitFor(() => useOperationFeedbackStore.getState().notices.length > 0, "save error shows");
+    expect(useOperationFeedbackStore.getState().notices.at(-1)?.message).toContain("配置保存失败");
+    expect(container.querySelector('[class*="noticeError"]')).toBeNull();
     expect((container.querySelector('[data-testid="number-editor-context_compression.max_token_limit"] input') as HTMLInputElement).value).toBe("24000");
     expect(container.querySelector('[data-testid="config-pending-save-count"]')).not.toBeNull();
     expect(findButtonByText("保存更改")?.disabled).toBe(false);
+  });
+
+  it.each([
+    { envWriteFailureCount: 1 },
+    { envWriteFailures: [{ env: "TEST_CONFIG_KEY", operation: "write", errorType: "PermissionError" }] },
+  ])("keeps partial API-key saves pending and does not restart or leave: %j", async (failure) => {
+    const partialMessage = "配置已保存，但部分 API Key 修改失败，请重试保存。";
+    const invoke = vi.fn();
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    const pending = { pending_api_keys: { TEST_CONFIG_KEY: "test-only-pending-value" }, pending_cleared_api_keys: [] };
+    const mock = installFetchMock({ workspace: workspaceFixture(), applyResponse: workspaceFixture({
+      ...failure, message: partialMessage, draftMeta: pending,
+    }) });
+    const router = await renderRoute();
+    await waitFor(() => Boolean(container.querySelector('[data-testid="row-context_compression.enabled"]')), "editor renders");
+    await editNumberDraft();
+    await act(async () => { void router.navigate("/agents"); });
+    await waitFor(() => Boolean(document.querySelector('[data-vui="dialog-content"]')), "leave guard opens");
+    const saveAndLeave = Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.includes("保存并离开"));
+    await act(async () => saveAndLeave!.click());
+    await waitFor(() => useOperationFeedbackStore.getState().notices.length === 1, "partial save reported");
+    expect(router.state.location.pathname).toBe("/config");
+    expect(document.querySelector('[data-vui="dialog-content"]')).not.toBeNull();
+    expect(useOperationFeedbackStore.getState().toasts).toEqual([expect.objectContaining({ tone: "error", message: partialMessage })]);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="config-pending-save-count"]')).not.toBeNull();
+    await act(async () => saveAndLeave!.click());
+    await waitFor(() => mock.applyCalls.length === 2, "retry uses preserved credentials");
+    expect(mock.applyCalls[1].body.draftMeta).toEqual(pending);
   });
 
   it("discards inline drafts only after confirmation and restores saved values", async () => {

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -53,7 +54,7 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
   const client = useQueryClient();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [draft, setDraft] = useState("");
-  const [error, setError] = useState("");
+  const feedback = useOperationFeedback("研究教训");
   const [pending, setPending] = useState(false);
   const mounted = useRef(false);
   const activeAgentId = useRef(agentId);
@@ -92,7 +93,7 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
 
   function openEditor(entry: LessonEntry, mode: EditorState["mode"]) {
     const token = ++editorToken.current;
-    setError("");
+
     setDraft(mode === "revise" ? entry.version.text : "");
     setPending(false);
     setEditor({ agentId, token, entry, mode });
@@ -101,7 +102,7 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
   function closeEditor() {
     editorToken.current += 1;
     setEditor(null);
-    setError("");
+
     setPending(false);
   }
 
@@ -118,7 +119,7 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
     inFlight.current.add(fingerprint);
     if (editorToken.current === target.token && activeAgentId.current === target.agentId) {
       setPending(true);
-      setError("");
+
     }
     let clientRequestId = requestIds.current.get(fingerprint);
     if (!clientRequestId) {
@@ -135,9 +136,10 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
         client.invalidateQueries({ queryKey: financialEvaluationKeys.claims(target.agentId) }),
         client.invalidateQueries({ queryKey: ["finance", "reflection-context", target.agentId] }),
       ]);
+      feedback.success(zh ? "研究教训已更新" : "Research lesson updated");
       if (mounted.current && editorToken.current === target.token && activeAgentId.current === target.agentId) closeEditor();
     } catch (cause) {
-      if (mounted.current && editorToken.current === target.token && activeAgentId.current === target.agentId) setError(cause instanceof Error ? cause.message : (zh ? "操作失败，请重试" : "The operation failed. Try again."));
+      if (mounted.current && editorToken.current === target.token && activeAgentId.current === target.agentId) feedback.error(cause instanceof Error ? cause.message : (zh ? "操作失败，请重试" : "The operation failed. Try again."));
     } finally {
       inFlight.current.delete(fingerprint);
       if (mounted.current && editorToken.current === target.token && activeAgentId.current === target.agentId) setPending(false);
@@ -187,7 +189,7 @@ export function FinanceLessonManager({ agentId, zh }: { agentId: string; zh: boo
           <p className={styles.note}>{zh ? `正在修订 ${displaySymbol(selectedEditor.entry.claim.symbol)} · 分析日 ${selectedEditor.entry.claim.analysisDate}。旧版本会保留在历史中。` : `Revising ${displaySymbol(selectedEditor.entry.claim.symbol)} · analysis date ${selectedEditor.entry.claim.analysisDate}. The old version stays in history.`}</p>
           <VTextarea aria-label={zh ? "修订后的研究教训" : "Revised stock lesson"} value={draft} maxLength={500} onChange={(event) => setDraft(event.target.value)} />
         </>}
-        {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
+
       </div> : null}
     </VDialog>
   </div>;

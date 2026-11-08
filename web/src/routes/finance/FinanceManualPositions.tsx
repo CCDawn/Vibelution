@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { FinancialManualPosition } from "../../api/financialPreferences";
@@ -16,6 +17,7 @@ export function FinanceManualPositions({ positions, stock, onSave, onSelectStock
   pending: boolean; researchDisabled: boolean; zh: boolean;
 }) {
   const symbols = useMemo(() => [...new Set(positions.map((row) => row.stock.symbol))].sort(), [positions]);
+  const feedback = useOperationFeedback("手动持仓");
   const market = useQuery({ queryKey: financialResearchKeys.quotes(symbols), queryFn: ({ signal }) => fetchFinancialMarketQuotes(symbols, { signal }), enabled: Boolean(symbols.length), staleTime: 30_000, refetchInterval: 60_000, retry: false });
   const quotes = useMemo(() => new Map((market.data?.items ?? []).flatMap((item) => item.quote ? [[item.symbol, item.quote] as const] : [])), [market.data]);
   const totals = manualPortfolioTotals(positions, quotes);
@@ -36,7 +38,7 @@ export function FinanceManualPositions({ positions, stock, onSave, onSelectStock
     if (!identity || !Number.isFinite(quantityValue) || quantityValue <= 0 || quantityValue > 1e12 || !Number.isFinite(costPrice) || costPrice <= 0 || costPrice > 1e8) { setError(zh ? "数量和成本须为有效正数" : "Quantity and cost must be positive numbers"); return; }
     const row: FinancialManualPosition = { id: editing?.id ?? crypto.randomUUID(), stock: identity, quantity: quantityValue, costPrice, currency: stockCurrency(identity), note };
     saveGate.current = true; setError("");
-    try { await onSave((current) => saveManualPositionChange(current, row, editBaseline)); setOpen(false); }
+    try { await onSave((current) => saveManualPositionChange(current, row, editBaseline)); setOpen(false); feedback.success(zh ? "持仓已保存" : "Holding saved"); }
     catch (cause) {
       if (cause instanceof ManualPositionConflictError) {
         const messages = {
@@ -44,8 +46,8 @@ export function FinanceManualPositions({ positions, stock, onSave, onSelectStock
           deleted: zh ? "这条持仓已在其他窗口删除，当前编辑未保存。请刷新后重新编辑。" : "This holding was deleted in another window. Your edit was not saved; refresh before editing again.",
           id_collision: zh ? "新增持仓标识已被占用，当前内容未覆盖已有记录。请重新打开表单后再试。" : "The new holding ID is already in use. No existing row was overwritten; reopen the form and try again.",
         };
-        setError(messages[cause.reason]);
-      } else setError(cause instanceof Error ? cause.message : (zh ? "保存失败" : "Save failed"));
+        feedback.warning(messages[cause.reason]);
+      } else feedback.error(cause instanceof Error ? cause.message : (zh ? "保存失败" : "Save failed"));
     }
     finally { saveGate.current = false; }
   }
@@ -57,7 +59,7 @@ export function FinanceManualPositions({ positions, stock, onSave, onSelectStock
     { id: "price", header: zh ? "现价" : "Quote", width: 148, align: "right", truncate: false, render: (row) => { const quote = priceQuote(row); return <span className={styles.number}>{quote ? `${quoteNumber(quote.price, 3)} ${quoteCurrency(quote, zh)}` : "—"}</span>; } },
     { id: "value", header: zh ? "市值" : "Market value", width: 180, align: "right", truncate: false, render: (row) => { const quote = priceQuote(row); return <span className={styles.number}>{quote ? `${quoteNumber(row.quantity * quote.price)} ${row.currency}` : "—"}</span>; } },
     { id: "gain", header: zh ? "浮动盈亏" : "Unrealized P/L", width: 180, align: "right", truncate: false, render: (row) => { const quote = priceQuote(row); return <span className={styles.number}>{quote ? `${quoteNumber(row.quantity * (quote.price - row.costPrice))} ${row.currency}` : "—"}</span>; } },
-    { id: "actions", header: zh ? "操作" : "Actions", width: 110, render: (row) => <span className={styles.actions}><VButton density="compact" variant="ghost" isDisabled={pending} onPress={() => edit(row)}>{zh ? "编辑" : "Edit"}</VButton><VButton density="compact" variant="ghost" isDisabled={pending} onPress={() => void onSave((current) => current.filter((item) => item.id !== row.id)).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "删除失败"))}>{zh ? "移除" : "Remove"}</VButton></span> },
+    { id: "actions", header: zh ? "操作" : "Actions", width: 110, render: (row) => <span className={styles.actions}><VButton density="compact" variant="ghost" isDisabled={pending} onPress={() => edit(row)}>{zh ? "编辑" : "Edit"}</VButton><VButton density="compact" variant="ghost" isDisabled={pending} onPress={() => void onSave((current) => current.filter((item) => item.id !== row.id)).then(() => feedback.success(zh ? "持仓已移除" : "Holding removed")).catch((cause: unknown) => feedback.error(cause instanceof Error ? cause.message : "删除失败"))}>{zh ? "移除" : "Remove"}</VButton></span> },
   ];
   return <div className={styles.root}>
     <div className={styles.toolbar}><p className={styles.meta}>{zh ? "手工记录持仓，报价可能延迟。金额按币种分别汇总。" : "Manually recorded holdings; quotes may be delayed. Totals are separated by currency."}</p><span className={styles.actions}><VButton isDisabled={pending || positions.length >= 50} onPress={() => edit(null)}>{zh ? "添加持仓" : "Add holding"}</VButton><VButton variant="secondary" isPending={market.isFetching} isDisabled={!symbols.length} onPress={() => void market.refetch()}>{zh ? "刷新估值" : "Refresh"}</VButton><VButton variant="primary" isDisabled={!positions.length || researchDisabled} onPress={() => onResearchPrompt(manualPortfolioPrompt(positions, quotes, market.data?.fetchedAt ?? ""))}>{zh ? "研究持仓" : "Research holdings"}</VButton></span></div>

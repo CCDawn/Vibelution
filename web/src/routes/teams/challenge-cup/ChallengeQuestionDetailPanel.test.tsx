@@ -67,8 +67,8 @@ describe("ChallengeQuestionDetailPanel archive export", () => {
   });
 
   it("confirms a finished artifact-page export instead of resetting silently", () => {
-    expect(detailPanelSource).toContain("question-archive-export-success");
-    expect(detailPanelSource).toContain("archiveExportResult");
+    expect(detailPanelSource).toContain("feedback.report");
+    expect(detailPanelSource).not.toContain("question-archive-export-success");
     expect(detailPanelSource).toContain("roundsAvailable");
   });
 });

@@ -1,3 +1,4 @@
+import { useOperationFeedbackStore } from "../../../app/operationFeedback";
 /** @vitest-environment happy-dom */
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -121,8 +122,9 @@ describe("ResearchProjectAgentTaskPanel", () => {
     expect(markup).toContain("disabled");
   });
 
-  it("surfaces an inline error when starting a task fails instead of swallowing it", async () => {
+  it("retains a failed start request in notification history without an inline receipt", async () => {
     expect(panelSource).not.toContain(".catch(() => undefined)");
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
 
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div");
@@ -151,7 +153,9 @@ describe("ResearchProjectAgentTaskPanel", () => {
     });
 
     const alert = container.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain("操作未完成");
+    expect(alert).toBeNull();
+    expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: "backend unavailable" });
+    expect(useOperationFeedbackStore.getState().toasts[0].message).toBe("backend unavailable");
 
     await act(async () => {
       root.unmount();

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bot, ChevronRight, Plus } from "lucide-react";
 
 import { testDecisionModel } from "../api/config";
+import { useOperationFeedback } from "../app/operationFeedback";
 import type { ConfigDecisionModelPreset, ConfigDecisionModelProbe } from "../api/types/config";
 import { VButton, VCheckbox, VChip, VDropdownMenu, VInput, VSection, VStringSelect } from "../components/vui";
 import styles from "./ConfigDecisionModelsPanel.styles";
@@ -176,6 +177,7 @@ export function ConfigDecisionModelsPanel({
   onSelectHandoff,
 }: ConfigDecisionModelsPanelProps) {
   const zh = lang === "zh";
+  const feedback = useOperationFeedback(zh ? "决策模型" : "Decision models");
   const [draft, setDraft] = useState<DecisionModelMap>(models);
   const [handoff, setHandoff] = useState(handoffModelId);
   const [probe, setProbe] = useState<Record<string, ConfigDecisionModelProbe>>({});
@@ -323,8 +325,12 @@ export function ConfigDecisionModelsPanel({
     probeTargets.current[id] = JSON.stringify([entry.base_url, entry.model_id]);
     setProbing(id);
     void testDecisionModel({ baseUrl: entry.base_url, modelId: entry.model_id })
-      .then((result) => setProbe((current) => ({ ...current, [id]: result })))
+      .then((result) => {
+        setProbe((current) => ({ ...current, [id]: result }));
+        feedback.report({ tone: result.ok ? "success" : "error", message: result.ok ? (zh ? "模型连通检查成功" : "Model connectivity check succeeded") : result.error || (zh ? "连通检查失败" : "Connectivity check failed") });
+      })
       .catch(() => {
+        feedback.error(zh ? "连通检查失败" : "Connectivity check failed");
         setProbe((current) => ({
           ...current,
           [id]: { ok: false, error: zh ? "连通检查失败" : "Connectivity check failed" },
@@ -445,7 +451,7 @@ export function ConfigDecisionModelsPanel({
                       {!entryReady(entry) ? <VChip tone="warning">{zh ? "待补全" : "Incomplete"}</VChip> : null}
                     </span>
                     <span className={styles.modelId}>{entry.model_id || (zh ? "尚未填写模型名" : "Model id not set")}</span>
-                    {currentProbe(id) ? <span className={styles.probe} role="status">{probeMessage(currentProbe(id)!)}</span> : null}
+                    {currentProbe(id)?.ok ? <span className={styles.probe} role="status">{probeMessage(currentProbe(id)!)}</span> : null}
                   </span>
                   <ChevronRight size={16} className={styles.rowIcon} />
                 </VButton>
@@ -543,7 +549,7 @@ export function ConfigDecisionModelsPanel({
               {zh ? "删除" : "Remove"}
             </VButton>
           </div>
-          {currentProbe(editingId) ? <p className={styles.probe} role="status">{probeMessage(currentProbe(editingId)!)}</p> : null}
+          {currentProbe(editingId)?.ok ? <p className={styles.probe} role="status">{probeMessage(currentProbe(editingId)!)}</p> : null}
         </div>
       )}
     </VSection>

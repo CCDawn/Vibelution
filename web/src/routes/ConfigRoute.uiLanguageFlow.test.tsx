@@ -7,6 +7,7 @@
  * copy flips without a reload. Endpoint failures surface a failed row badge
  * without touching any query.
  */
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -139,6 +140,7 @@ describe("ConfigRoute ui.language dedicated endpoint flow", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
     container = document.createElement("div");
     document.body.appendChild(container);
     seedControlTokenForTests();
@@ -252,7 +254,7 @@ describe("ConfigRoute ui.language dedicated endpoint flow", () => {
     expect(mock.previewCalls.length).toBe(0);
     expect(mock.applyCalls.length).toBe(0);
     // 失败不静默：notice 出现错误文案；查询保持未失效。
-    expect(container.querySelector('[role="alert"], [class*="noticeError"]')).not.toBeNull();
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error" })]);
     expect(queryClient.getQueryState(queryKeys.configPublic())?.isInvalidated).toBe(false);
   });
   it("reports a saved language separately from a failed readback and offers retry", async () => {

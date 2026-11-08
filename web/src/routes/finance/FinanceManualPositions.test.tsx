@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 import React, { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import type { FinancialManualPosition } from "../../api/financialPreferences";
 import { FinanceManualPositions } from "./FinanceManualPositions";
 
@@ -81,7 +85,7 @@ describe("FinanceManualPositions conflict behavior", () => {
 
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.querySelector<HTMLInputElement>('input[aria-label="持仓股数"]')?.value).toBe("7");
-    expect(document.body.textContent).toContain("这条持仓已在其他窗口修改");
+    expect(feedbackMessages()).toContain("这条持仓已在其他窗口修改");
     expect(onSave).toHaveBeenCalledOnce();
   });
 
@@ -103,6 +107,6 @@ describe("FinanceManualPositions conflict behavior", () => {
     await settle();
 
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-    expect(document.body.textContent).toContain("这条持仓已在其他窗口删除");
+    expect(feedbackMessages()).toContain("这条持仓已在其他窗口删除");
   });
 });

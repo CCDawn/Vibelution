@@ -37,7 +37,7 @@ export type NodeInspectorOpsSectionProps = {
 
 export function NodeInspectorOpsSection(props: NodeInspectorOpsSectionProps) {
   const isZh = props.lang !== "en";
-  const resources = useNodeInspectorOpsResources(props.agentId);
+  const resources = useNodeInspectorOpsResources(props.agentId, props.lang);
   const meters = nodeInspectorBudgetMeters(ledgerForStage(props.budget?.budgetLedgers, props.stageId));
   const status = nodeInspectorStatus({
     unbound: props.unbound,
@@ -94,7 +94,6 @@ export function NodeInspectorOpsSection(props: NodeInspectorOpsSectionProps) {
       }}
       onSelectPinned={resources.selectPinned}
       onPromote={resources.promote}
-      notice={resources.notice}
       lang={props.lang}
     />
   );

@@ -27,8 +27,6 @@ export function TeamSourceCollectionStorageActionsPanel({
   primaryAction,
   detailActions,
   pending,
-  openedPath,
-  errorMessage,
   onOpenTarget,
 }: TeamSourceCollectionStorageActionsPanelProps) {
   const isZh = lang === "zh";
@@ -56,12 +54,6 @@ export function TeamSourceCollectionStorageActionsPanel({
         </div>
         <small title={runDirectory}>{runDirectory}</small>
       </details>
-      {openedPath ? (
-        <small>
-          {isZh ? "已打开" : "Opened"} {openedPath}
-        </small>
-      ) : null}
-      {errorMessage ? <small className={styles.workflowSourceCollectionStorageError}>{errorMessage}</small> : null}
     </section>
   );
 }

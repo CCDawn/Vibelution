@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -29,6 +30,7 @@ function sameSubmittedFlow(a: Flow, b: Flow) {
 /** Server queries own saved definitions/runs; drafts never overwrite polling results. */
 export function useWorkflowWorkspace(teamId: string) {
   const client = useQueryClient();
+  const feedback = useOperationFeedback("工作流");
   const visible = usePageVisibility();
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [uncertainSaveVersion, setUncertainSaveVersion] = useState(0);
@@ -132,6 +134,7 @@ export function useWorkflowWorkspace(teamId: string) {
       }));
       return generation === viewRef.current.generation ? saved : undefined;
     } catch (failure) {
+      feedback.error(errorText(failure));
       const uncertain = failure instanceof Error && failure.name === "TeamFlowWriteOutcomeUnknownError";
       updateDraft(current => ({ ...current,
         error: generation === viewRef.current.generation ? errorText(failure) : current.error,
@@ -155,6 +158,7 @@ export function useWorkflowWorkspace(teamId: string) {
       const current = generation === viewRef.current.generation;
       receiveRun(item, current); return current ? item : undefined;
     } catch (failure) {
+      feedback.error(errorText(failure));
       if (generation === viewRef.current.generation) updateDraft(current => ({ ...current, error: errorText(failure) }));
       reconcile();
       return;
@@ -171,6 +175,7 @@ export function useWorkflowWorkspace(teamId: string) {
       const current = generation === viewRef.current.generation;
       receiveRun(item, current); return current ? item : undefined;
     } catch (failure) {
+      feedback.error(errorText(failure));
       if (generation === viewRef.current.generation) updateDraft(current => ({ ...current, error: errorText(failure) }));
       reconcile(); return;
     } finally { release(scope); }
@@ -180,6 +185,7 @@ export function useWorkflowWorkspace(teamId: string) {
     selectFlow, editFlow, addFlow, save, start, command,
     selectRun: (id: string | null) => updateDraft(current => ({ ...current, runId: id, error: "" })),
     saving, pending, loading: definitions.isPending || (definitions.isSuccess && !drafts[teamId]), error: error || (definitions.error ? errorText(definitions.error) : "") || (executions.error ? errorText(executions.error) : ""),
+    loadError: (definitions.error ? errorText(definitions.error) : "") || (executions.error ? errorText(executions.error) : ""),
     clearError: () => updateDraft(current => ({ ...current, error: "" })), reload: () => { void definitions.refetch(); void executions.refetch(); },
   };
 }

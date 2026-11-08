@@ -15,6 +15,7 @@ import {
   EVOLUTION_WORKBENCH_POLL_INTERVAL_MS,
 } from "../api/evolution";
 import { queryKeys } from "../api/queryKeys";
+import { useOperationFeedback } from "../app/operationFeedback";
 import { selfObservationPollingInterval, selfObservationStatusLabel } from "./selfObservationPresentation";
 import {
   EvolutionActiveRun,
@@ -253,6 +254,7 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
     proposalActionLabel,
     sourceKindLabel,
   } = useAppI18n({ domains: ["evolution"] });
+  const operationFeedback = useOperationFeedback(lang === "zh" ? "进化工作台" : "Evolution workspace");
   const displayDecisionLabel = (decision: string) => supervisedDecisionLabel(decision, lang, decisionLabel);
   const location = useLocation();
   const navigate = useNavigate();
@@ -264,7 +266,6 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
   const [workspaceTrack, setWorkspaceTrack] = useState<EvolutionRouteTrack>(forcedTrack ?? evolutionTrack);
   const [workspaceRunKeys, setWorkspaceRunKeys] = useState<Record<EvolutionRouteTrack, string | null>>({ supervised: null, self: null });
   const [selfPhaseSelections, setSelfPhaseSelections] = useState<Record<string, string>>({});
-  const [selfRunFeedback, setSelfRunFeedback] = useState<Record<string, string>>({});
   const [selfDetailsOpen, setSelfDetailsOpen] = useState(false);
   const rawEvolutionView = useShellStore((state) => state.evolutionView);
   const setEvolutionView = useShellStore((state) => state.setEvolutionView);
@@ -1007,10 +1008,7 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
       approvalWorktreeActionMutation.mutate({ runId: supervisedWorktreeLiveRun.runId, action: "terminate" });
     }
   };
-  const supervisedControlError =
-    (approvalWorktreeActionMutation.variables?.runId === selectedSupervisedWorkspaceRun?.runId ? approvalWorktreeActionMutation.error?.message : "")
-    || ((supervisedSetupOpen || !selectedSupervisedWorkspaceRun) ? startWorktreeRunMutation.error?.message : "")
-    || "";
+  const supervisedControlError = "";
   const terminateSupervisedDisabledReason = disabledReason(terminateSupervisedAction);
   const supervisedActiveRunMonitorMetrics: EvolutionActiveRunMonitorMetric[] = monitoredWorktreeRun
     ? [
@@ -1435,6 +1433,7 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
     deleteRunRecordMutation,
     bulkDeleteRunRecordsMutation,
   } = useEvolutionProposalMutations({
+    lang,
     libraryView,
     selectedProposalRunId,
     selectedRunId,
@@ -2279,12 +2278,10 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
             onStartRun={() => startSelfAutonomousLoopMutation.mutate({ goal: selfGoalInput.trim(), maxIterations: 1 }, {
               onSuccess: (run) => {
                 setWorkspaceRunKeys((keys) => ({ ...keys, self: `self:autonomous:${run.runId}` }));
-                setSelfRunFeedback((current) => ({ ...current, [`self:autonomous:${run.runId}`]: lang === "zh" ? "自动闭环已启动。" : "The autonomous loop started." }));
               },
             })}
             onAutonomousAction={(runId, action, comment) => {
-              setSelfRunFeedback((current) => ({ ...current, [`self:autonomous:${runId}`]: "" }));
-              selfAutonomousLoopActionMutation.mutate({ runId, action, comment }, { onSuccess: (run) => setSelfRunFeedback((current) => ({ ...current, [`self:autonomous:${run.runId}`]: run.error?.message || (run.status === "completed" ? (lang === "zh" ? "候选已完成 Git 集成与清理。" : "Candidate integration and cleanup completed.") : "") })) });
+              selfAutonomousLoopActionMutation.mutate({ runId, action, comment });
             }}
             onStartObservation={(payload) => startSelfObservationMutation.mutate(payload, {
               onSuccess: (run) => setWorkspaceRunKeys((keys) => ({ ...keys, self: `self:observation:${run.runId}` })),
@@ -2296,12 +2293,12 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
             observationActionPending={selfObservationActionMutation.isPending}
             worktreeActionPending={approvalWorktreeActionMutation.isPending}
             autonomousActionPending={selfAutonomousLoopActionMutation.isPending}
-            startWorktreeError={startSelfAutonomousLoopMutation.error?.message ?? ""}
-            observationStartError={startSelfObservationMutation.error?.message ?? ""}
-            observationActionError={selfObservationActionMutation.variables?.runId === selectedSelfWorkspaceRun?.runId ? selfObservationActionMutation.error?.message ?? "" : ""}
-            worktreeActionError={approvalWorktreeActionMutation.variables?.runId === selectedSelfWorkspaceRun?.runId ? approvalWorktreeActionMutation.error?.message ?? "" : ""}
-            autonomousActionError={selfAutonomousLoopActionMutation.variables?.runId === selectedSelfWorkspaceRun?.runId ? selfAutonomousLoopActionMutation.error?.message ?? "" : ""}
-            actionFeedback={selectedSelfWorkspaceRun ? selfRunFeedback[selectedSelfWorkspaceRun.key] ?? "" : ""}
+            startWorktreeError=""
+            observationStartError=""
+            observationActionError=""
+            worktreeActionError=""
+            autonomousActionError=""
+            actionFeedback=""
             runLocked={selfRunLocked}
             worktreeRunLocked={worktreeRunLocked}
             loading={selfTrackLoading || selectedSelfDetail.loading}
@@ -2340,12 +2337,12 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
           worktreeActionPending={approvalWorktreeActionMutation.isPending}
           autonomousActionPending={selfAutonomousLoopActionMutation.isPending}
           deleteHistoryPending={deleteSelfHistoryMutation.isPending}
-          startWorktreeError={startSelfAutonomousLoopMutation.error?.message ?? ""}
-          observationStartError={startSelfObservationMutation.error?.message ?? ""}
-          observationActionError={selfObservationActionMutation.error?.message ?? ""}
-          worktreeActionError={approvalWorktreeActionMutation.error?.message ?? ""}
-          autonomousActionError={selfAutonomousLoopActionMutation.error?.message ?? ""}
-          deleteHistoryError={deleteSelfHistoryMutation.error?.message ?? ""}
+          startWorktreeError=""
+          observationStartError=""
+          observationActionError=""
+          worktreeActionError=""
+          autonomousActionError=""
+          deleteHistoryError=""
           actionFeedback={selfActionFeedback}
           runLocked={selfRunLocked}
           worktreeRunLocked={worktreeRunLocked}
@@ -2512,7 +2509,7 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
                         setBundleNameInput(run.bundleName || "");
                         setDatasetLimitInput(run.datasetLimit == null ? "" : String(run.datasetLimit));
                         setApprovalMode(run.approvalMode === "agent" ? "agent" : "human");
-                        setActionFeedback(lang === "zh" ? "已恢复本轮来源、样本数和审批方式；请检查当前配置后点击开始监督运行。" : "Source, sample limit and approval mode restored. Check current settings before starting.");
+                        operationFeedback.success(lang === "zh" ? "已恢复本轮来源、样本数和审批方式；请检查当前配置后点击开始监督运行。" : "Source, sample limit and approval mode restored. Check current settings before starting.");
                         requestAnimationFrame(() => datasetLimitInputRef.current?.focus());
                       }}
                       error={supervisedControlError}
@@ -2671,15 +2668,15 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
           relatedProposalCount={relatedProposalCount}
           runLocked={runLocked}
           runRecordsFeedback={runRecordsFeedback}
-          deleteRunRecordError={deleteRunRecordMutation.error?.message ?? ""}
-          bulkDeleteRunRecordsError={bulkDeleteRunRecordsMutation.error?.message ?? ""}
+          deleteRunRecordError=""
+          bulkDeleteRunRecordsError=""
           bulkDeleteRunRecordsPending={bulkDeleteRunRecordsMutation.isPending}
           deleteRunRecordPending={deleteRunRecordMutation.isPending}
           actionFeedback={actionFeedback}
-          actionError={actionMutation.error?.message ?? ""}
+          actionError=""
           actionPending={actionMutation.isPending}
           libraryFeedback={libraryFeedback}
-          deleteProposalError={deleteProposalMutation.error?.message ?? ""}
+          deleteProposalError=""
           deleteProposalPending={deleteProposalMutation.isPending}
           onSelectVisibleRunRecords={selectVisibleRunRecords}
           onClearRunSelection={() => setSelectedRunIds([])}
@@ -2744,7 +2741,7 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
           currentIntakeMode={currentIntakeMode}
           latestRunId={latestRun?.id}
           libraryFeedback={libraryFeedback}
-          bulkDeleteError={bulkDeleteMutation.error?.message}
+          bulkDeleteError=""
           bulkDeletePending={bulkDeleteMutation.isPending}
           onClearProposalSelection={() => setSelectedProposalRunIds([])}
           onBulkDelete={triggerBulkDelete}
@@ -2759,11 +2756,11 @@ export function EvolutionRoute({ forcedTrack, forcedView }: EvolutionRouteProps)
           proposalEditDraft={proposalEditDraft}
           proposalEditFeedback={proposalEditFeedback}
           updateProposalPending={updateProposalMutation.isPending}
-          updateProposalError={updateProposalMutation.error?.message ?? ""}
+          updateProposalError=""
           deleteProposalPending={deleteProposalMutation.isPending}
-          deleteProposalError={deleteProposalMutation.error?.message ?? ""}
+          deleteProposalError=""
           actionFeedback={actionFeedback}
-          actionError={actionMutation.error?.message ?? ""}
+          actionError=""
           actionPending={actionMutation.isPending}
           runLocked={runLocked}
           onBeginProposalEdit={beginProposalEdit}

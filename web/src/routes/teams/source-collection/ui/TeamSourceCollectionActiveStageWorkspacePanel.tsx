@@ -88,12 +88,10 @@ export function TeamSourceCollectionActiveStageWorkspacePanel(props: TeamSourceC
     sourceCollectionStagePrimaryAgentBinding,
     stageChatLabels,
     openSourceCollectionStageAgentChat,
-    agentChatSeedError = null,
     agentConfiguration,
     startSourceCollectionStageSessionTask,
     sourceCollectionRunAvailable,
     sourceCollectionFindingStageCompact,
-    selectedTeamStartSourceCollectionStageTaskError,
     sourceCollectionStageAdvanceFailure = "",
     pipelineGraphHealth = null,
     renderSourceCollectionConversation,
@@ -542,20 +540,6 @@ export function TeamSourceCollectionActiveStageWorkspacePanel(props: TeamSourceC
               data-testid="source-collection-stage-advance-failure"
             >
               {advanceFailureText}
-            </div>
-          ) : null}
-          {selectedTeamStartSourceCollectionStageTaskError ? (
-            <div className={styles.messageError}>{selectedTeamStartSourceCollectionStageTaskError.message}</div>
-          ) : null}
-          {agentChatSeedError ? (
-            <div
-              className={styles.messageError}
-              role="alert"
-              data-testid="agent-chat-seed-error"
-            >
-              {lang === "zh"
-                ? `打开 Agent 私聊失败：${agentChatSeedError.message}`
-                : `Failed to open the Agent chat: ${agentChatSeedError.message}`}
             </div>
           ) : null}
           {extractionRecovery?.sourceCollectionQualityBatchFeedback ? (

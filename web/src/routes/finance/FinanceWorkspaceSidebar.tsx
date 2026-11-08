@@ -62,10 +62,7 @@ export function FinanceWorkspaceSidebar(props: Props) {
         </div>)}</div></section> : null)}
         {props.hasMore && !props.loading && !props.error ? <VButton variant="ghost" className={[styles.quiet, styles.more].join(" ")} isPending={props.morePending} onPress={props.onMore}>{zh ? "更多会话" : "More sessions"}</VButton> : null}
       </div>
-      {props.actionError || props.actionNotice || props.canUndoBatchArchive ? <div className={styles.feedback}>
-        {props.actionError ? <div role="alert" className={styles.error} title={props.actionError}>{props.actionError}</div> : null}
-        {props.actionNotice || props.canUndoBatchArchive ? <div className={styles.notice}><span role="status" title={props.actionNotice}>{props.actionNotice}</span>{props.canUndoBatchArchive ? <VButton variant="ghost" className={styles.undo} isDisabled={props.actionPending} onPress={props.onUndoBatchArchive}>{zh ? "撤销" : "Undo"}</VButton> : null}</div> : null}
-      </div> : null}
+      {props.canUndoBatchArchive ? <div className={styles.feedback}><div className={styles.notice}><span>{zh ? "可撤销本次归档" : "Undo this archive"}</span><VButton variant="ghost" className={styles.undo} isDisabled={props.actionPending} onPress={props.onUndoBatchArchive}>{zh ? "撤销" : "Undo"}</VButton></div></div> : null}
       {managing ? <footer className={styles.batch} aria-label={zh ? "批量会话操作" : "Batch session actions"}>
         <VCheckbox aria-label={zh ? "全选当前列表" : "Select all loaded sessions"} isSelected={allSelected} isDisabled={props.actionPending || props.loading || props.error || !records.length} onChange={checked => setSelectedIds(checked ? records.map(row => row.id) : [])}>{zh ? "全选" : "All"}</VCheckbox><span className={styles.selectedCount} title={zh ? `已选择 ${selected.length} 条研究` : `${selected.length} selected`}>{selected.length}</span>
         <VIconButton variant="ghost" className={styles.batchButton} label={collection === "archived" ? (zh ? "恢复所选研究" : "Restore selected research") : (zh ? "归档所选研究" : "Archive selected research")} icon={collection === "archived" ? <ArchiveRestore size={15} /> : <Archive size={15} />} isDisabled={batchDisabled} onPress={() => props.onBatchAction?.(selected, collection === "archived" ? "restore" : "archive")} />

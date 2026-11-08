@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1529,6 +1530,11 @@ export function LauncherToolsRoute() {
   const routeHeading = routeSection === "maintenance" ? copy.maintenanceViewTitle : copy.diagnosticsViewTitle;
   const requestedInstanceId = searchParams.get("instance")?.trim() ?? "";
   const [notice, setNotice] = useState<LauncherNotice>({ tone: "neutral", text: "" });
+  const feedback = useOperationFeedback(lang === "zh" ? "诊断与维护" : "Diagnostics and maintenance");
+  const reportNotice = ({ tone, text }: LauncherNotice) => {
+    setNotice({ tone: "neutral", text: "" });
+    feedback.report({ message: text, tone: tone === "neutral" ? "info" : tone });
+  };
   const [lastControlOperation, setLastControlOperation] = useState<LauncherOperation | null>(null);
   const [trackedCommand, setTrackedCommand] = useState<LauncherTrackedCommand | null>(null);
   const [lifecycleIntents, setLifecycleIntents] = useState<LifecycleIntentTable>({});
@@ -1558,13 +1564,13 @@ export function LauncherToolsRoute() {
     mutationFn: refreshLauncherState,
     onSuccess: (snapshot) => {
       queryClient.setQueryData(queryKeys.launcherState(), snapshot);
-      setNotice({
+      reportNotice({
         tone: "success",
         text: lang === "zh" ? "已重新核对 registry。" : "Registry rechecked.",
       });
     },
     onError: (error) => {
-      setNotice({
+      reportNotice({
         tone: "error",
         text: error instanceof Error ? error.message : String(error),
       });
@@ -1727,11 +1733,13 @@ export function LauncherToolsRoute() {
       }
       setLastControlOperation((operation === "stop" || operation === "force-stop") && response.accepted ? operation : null);
       setTrackedCommand(response.accepted && response.commandId ? { commandId: response.commandId, operation } : null);
-      setNotice({
+      const lifecycleNotice: LauncherNotice = {
         tone: response.accepted ? "neutral" : "warning",
         text: launcherControlNoticeMessage(response, operation, uiLang, copy.commandDone),
         source: "lifecycle-control",
-      });
+      };
+      if (response.accepted) setNotice(lifecycleNotice);
+      else reportNotice(lifecycleNotice);
       const startedId = String(response.instanceId || request.instanceId || currentInstanceId || "").trim();
       if (response.accepted && (operation === "start" || operation === "restart") && startedId) {
         setSelectedInstanceId(startedId);
@@ -1749,7 +1757,7 @@ export function LauncherToolsRoute() {
       dropLifecycleIntent(request.instanceId);
       setLastControlOperation(null);
       setTrackedCommand(null);
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "lifecycle-control" });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "lifecycle-control" });
     },
     onSettled: (_data, _error, input) => {
       const request = resolveControlRequest(input);
@@ -1786,7 +1794,7 @@ export function LauncherToolsRoute() {
         code: reason === "duplicate" ? "lifecycle_intent_duplicate" : "lifecycle_intent_blocked",
         instanceId,
       });
-      setNotice({
+      reportNotice({
         tone: "warning",
         text: lifecycleIntentRejectMessage(reason, lang === "zh", intentOperation),
         source: "lifecycle-control",
@@ -1807,7 +1815,7 @@ export function LauncherToolsRoute() {
   const supervisorMutation = useMutation({
     mutationFn: reattachLauncherSupervisor,
     onSuccess: (response) => {
-      setNotice({
+      reportNotice({
         tone: response.accepted ? "success" : "warning",
         text: response.message || copy.commandDone,
         source: "supervisor",
@@ -1816,14 +1824,14 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtimeSummary() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "supervisor" });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "supervisor" });
     },
   });
   const startupSettingsMutation = useMutation({
     mutationFn: updateLauncherStartupSettings,
     onSuccess: (response) => {
       const workbench = response.setting.workbench;
-      setNotice({
+      reportNotice({
         tone:
           response.setting.launcher.controlPortEnvOverride
           || workbench.windowModeEnvOverride
@@ -1841,7 +1849,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtimeSummary() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "startup-settings" });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "startup-settings" });
     },
   });
   const [pendingWindowMode, setPendingWindowMode] = useState<WorkbenchWindowMode | "">("");
@@ -1851,7 +1859,7 @@ export function LauncherToolsRoute() {
       setPendingWindowMode(request.mode);
     },
     onSuccess: (response) => {
-      setNotice({
+      reportNotice({
         tone: response.setting.envOverride ? "warning" : "success",
         text: response.message || copy.windowModeSaved,
         source: "window-mode",
@@ -1862,7 +1870,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.runtimeSummary() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "window-mode" });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error), source: "window-mode" });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
     },
     onSettled: () => {
@@ -1874,7 +1882,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failureCount = response.failures?.length ?? 0;
-      setNotice({
+      reportNotice({
         tone: failureCount > 0 ? "warning" : response.setting.enabled ? "warning" : "success",
         text: failureCount > 0
           ? `${response.message || copy.developerModeUpdated} · ${failureCount} ${copy.sandboxCleanupFailedTargets}`
@@ -1886,7 +1894,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const resetDeveloperSandboxMutation = useMutation({
@@ -1894,7 +1902,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failureCount = response.failures?.length ?? 0;
-      setNotice({
+      reportNotice({
         tone: failureCount > 0 ? "warning" : "success",
         text: failureCount > 0
           ? `${response.message || copy.developerModeUpdated} · ${failureCount} ${copy.sandboxCleanupFailedTargets}`
@@ -1906,7 +1914,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const cleanupPreviewMutation = useMutation({
@@ -1918,7 +1926,7 @@ export function LauncherToolsRoute() {
     },
     onError: (error) => {
       setCleanupPlan(null);
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const cleanupApplyMutation = useMutation({
@@ -1926,7 +1934,7 @@ export function LauncherToolsRoute() {
     onSuccess: (response) => {
       setCleanupPlan(null);
       const failedCount = response.failed?.length ?? 0;
-      setNotice({
+      reportNotice({
         tone: response.ok ? "success" : "warning",
         text: failedCount > 0
           ? `${copy.cleanupApplied} · ${failedCount} ${copy.cleanupFailedTargets}`
@@ -1936,7 +1944,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherDeveloperNoiseOverview() });
     },
   });
@@ -1957,7 +1965,7 @@ export function LauncherToolsRoute() {
         delete nextPlans[failedProfile];
         return nextPlans;
       });
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
   const maintenanceApplyMutation = useMutation({
@@ -1969,7 +1977,7 @@ export function LauncherToolsRoute() {
         delete nextPlans[appliedProfile];
         return nextPlans;
       });
-      setNotice({ tone: response.ok ? "success" : "warning", text: response.message || copy.maintenanceApplied });
+      reportNotice({ tone: response.ok ? "success" : "warning", text: response.message || copy.maintenanceApplied });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherMaintenanceSummary() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherStatus() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.conversations() });
@@ -1982,7 +1990,7 @@ export function LauncherToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.logRoots() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.launcherMaintenanceSummary() });
     },
   });
@@ -2589,13 +2597,12 @@ export function LauncherToolsRoute() {
     }
     const message = resultMessage(trackedResult, trackedCommand.operation, uiLang);
     const tone = presentation.tone;
-    if (notice.text !== message || notice.tone !== tone) {
-      setNotice({ tone, text: message, source: "lifecycle-control" });
-    }
+    feedback.report({ message, tone: tone === "neutral" ? "info" : tone });
+    setNotice({ tone: "neutral", text: "" });
     setTrackedCommand(null);
     setLastControlOperation(null);
     clearControlledProjectLifecycleOperation();
-  }, [notice.text, notice.tone, trackedCommand, trackedResult, uiLang]);
+  }, [feedback, trackedCommand, trackedResult, uiLang]);
 
   useEffect(() => {
     if (!trackedCommandSettledByStatus) {
@@ -2777,7 +2784,7 @@ export function LauncherToolsRoute() {
                       canRecheck={stateRefreshAvailable}
                       rechecking={recheckRegistryMutation.isPending}
                       onRecheck={() => recheckRegistryMutation.mutate()}
-                      onNotice={(next) => setNotice(next)}
+                      onNotice={(next) => reportNotice(next)}
                     />
                   ) : null}
                   <LauncherDiagnosticsPanel

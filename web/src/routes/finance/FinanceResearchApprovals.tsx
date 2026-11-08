@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { listPendingSessionToolApprovals, resolveSessionToolApprovalDecision } from "../../api/chat";
@@ -33,9 +34,9 @@ export function FinanceResearchApprovals({ assistantAgentId, turns, zh }: {
   const mounted = useRef(false);
   const decisionGate = useRef(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
+  const feedback = useOperationFeedback("研究授权");
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setPending(false); setError(""); }, [scope]);
+  useEffect(() => { setPending(false); }, [scope]);
   const sessions = [...new Set(turns.filter((ref) => ref.sessionId && ref.turnId).map((ref) => ref.sessionId))];
   const queries = useQueries({ queries: sessions.map((sessionId) => ({
     queryKey: queryKeys.sessionToolApprovals(sessionId),
@@ -55,12 +56,12 @@ export function FinanceResearchApprovals({ assistantAgentId, turns, zh }: {
       || !requests.some((entry) => entry.request.requestId === request.requestId)) return;
     const decisionScope = scope;
     decisionGate.current = true;
-    setPending(true); setError("");
+    setPending(true);
     try {
       await resolveSessionToolApprovalDecision(request, decision);
     } catch (cause) {
       if (mounted.current && currentScope.current === decisionScope) {
-        setError(cause instanceof Error ? cause.message : (zh ? "授权请求未完成" : "Approval request failed"));
+        feedback.error(cause instanceof Error ? cause.message : (zh ? "授权请求未完成" : "Approval request failed"));
       }
     } finally {
       await queryClient.invalidateQueries({ queryKey: queryKeys.sessionToolApprovals(request.sessionId) });
@@ -69,7 +70,7 @@ export function FinanceResearchApprovals({ assistantAgentId, turns, zh }: {
     }
   }
 
-  if (!first && !error && !readFailed) return null;
+  if (!first && !readFailed) return null;
   const lang = zh ? "zh" : "en";
   return <div data-finance-research-approvals>
     {first ? <>
@@ -81,7 +82,7 @@ export function FinanceResearchApprovals({ assistantAgentId, turns, zh }: {
         toolName={first.request.toolName} actionPreview={toolApprovalActionPreview(first.request.argumentSummary, first.request.toolName)}
         onApprove={() => void decide(first.request, "accept")} onReject={() => void decide(first.request, "decline")} />
     </> : null}
-    {error || readFailed ? <VStateSurface tone="error" title={error || (zh ? "待授权查询暂不可用" : "Pending approvals unavailable")}
-      actions={<VButton onPress={() => { setError(""); queries.forEach((query) => { void query.refetch(); }); }}>{zh ? "重试" : "Retry"}</VButton>} /> : null}
+    {readFailed ? <VStateSurface tone="error" title={zh ? "待授权查询暂不可用" : "Pending approvals unavailable"}
+      actions={<VButton onPress={() => { queries.forEach((query) => { void query.refetch(); }); }}>{zh ? "重试" : "Retry"}</VButton>} /> : null}
   </div>;
 }

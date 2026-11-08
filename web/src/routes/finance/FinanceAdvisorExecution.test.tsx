@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import type { FinancialManualPosition } from "../../api/types/financialPreferences";
 import { FinanceAdvisorExecution } from "./FinanceAdvisorExecution";
 
@@ -154,7 +158,7 @@ it("keeps the reviewed edits visible when onConfirm fails", async () => {
   await confirmCompleteList();
   await confirmSnapshot();
 
-  expect(host.textContent).toContain("离线");
+  expect(feedbackMessages()).toContain("离线");
   expect(host.querySelector<HTMLInputElement>('input[aria-label="实际可用现金（元）"]')?.value).toBe("1200");
   expect(host.querySelector<HTMLInputElement>('input[aria-label="持仓 1 持有数量（股）"]')?.value).toBe("250");
   expect(host.querySelector<HTMLInputElement>('input[aria-label="持仓 1 持仓成本（元/股）"]')?.value).toBe("11.25");

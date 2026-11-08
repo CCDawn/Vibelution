@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { HeartPulse, Save } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -263,7 +264,7 @@ function VirtualHumanHealthSection({
 export function AgentVirtualHumanPluginPanel({ agentId, lang }: { agentId: string; lang: "zh" | "en" }) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<BindingDraft>(DEFAULT_DRAFT);
-  const [feedback, setFeedback] = useState("");
+  const feedback = useOperationFeedback("虚拟人");
   const pluginsQuery = useQuery({
     queryKey: queryKeys.agentPlugins(agentId),
     queryFn: () => listAgentPlugins(agentId),
@@ -289,7 +290,7 @@ export function AgentVirtualHumanPluginPanel({ agentId, lang }: { agentId: strin
 
   useEffect(() => {
     setDraft(draftFromBinding(binding));
-    setFeedback("");
+
   }, [agentId, bindingSignature]);
 
   const bindingMutation = useMutation({
@@ -311,14 +312,14 @@ export function AgentVirtualHumanPluginPanel({ agentId, lang }: { agentId: strin
         };
       });
       setDraft(draftFromBinding(nextBinding));
-      setFeedback(lang === "zh" ? "虚拟人生活配置已更新。" : "Virtual-human life settings updated.");
+      feedback.success(lang === "zh" ? "虚拟人生活配置已更新。" : "Virtual-human life settings updated.");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.virtualHumanCompanions() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.virtualHumanSnapshot(agentId) }),
       ]);
     },
     onError: (error) => {
-      setFeedback(error instanceof Error ? error.message : (lang === "zh" ? "更新失败" : "Update failed"));
+      feedback.error(error instanceof Error ? error.message : (lang === "zh" ? "更新失败" : "Update failed"));
     },
   });
   const pending = bindingMutation.isPending;
@@ -503,7 +504,6 @@ export function AgentVirtualHumanPluginPanel({ agentId, lang }: { agentId: strin
         </div>
       ) : null}
 
-      {feedback ? <p className={styles.notice} role="status">{feedback}</p> : null}
       <div className={styles.actions}>
         {enabled ? (
           <VButton

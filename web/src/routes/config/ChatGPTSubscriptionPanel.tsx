@@ -7,6 +7,7 @@ import type { SubscriptionModel } from "../../api/types/chatgptSubscription";
 import { VButton, VConfirmDialog, VRouteLinkButton, VSettingsGroupCard, VSettingsRow, VStateSurface, VStatusChip, VSwitch } from "../../components/vui";
 import { CHATGPT_SUBSCRIPTION_COPY, subscriptionErrorContent } from "./chatgptSubscriptionCopy";
 import { useChatGPTSubscription } from "./useChatGPTSubscription";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import styles from "./ChatGPTSubscriptionPanel.styles";
 
 export type AddSubscriptionModels = (models: SubscriptionModel[], provider: Record<string, unknown>) => Promise<void>;
@@ -21,15 +22,15 @@ export type ChatGPTSubscriptionPanelProps = {
 export function ChatGPTSubscriptionPanel({ language = "zh", disabled = false, setupBlockedReason, onAddModels }: ChatGPTSubscriptionPanelProps) {
   const copy = CHATGPT_SUBSCRIPTION_COPY[language];
   const headingId = useId();
-  const subscription = useChatGPTSubscription();
+  const subscription = useChatGPTSubscription(language);
+  const feedback = useOperationFeedback(language === "zh" ? "ChatGPT 订阅模型" : "ChatGPT subscription models");
   const { statusQuery, modelsQuery, pending, commandPending } = subscription;
   const status = statusQuery.data;
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [adding, setAdding] = useState(false);
-  const [addResult, setAddResult] = useState<"success" | "error" | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [manualUsage, setManualUsage] = useState(false);
-  const error = subscription.actionError ?? statusQuery.error ?? modelsQuery.error;
+  const error = statusQuery.error ?? modelsQuery.error;
   const errorCode = error instanceof ChatGPTSubscriptionApiError ? error.code
     : error ? "network" : status?.lastError?.code ?? (status?.state === "reauth_required" ? "reauth_required" : status?.state === "unavailable" ? "unavailable" : "");
   const issue = errorCode && errorCode !== "login_cancelled" ? subscriptionErrorContent(errorCode, copy) : null;
@@ -46,12 +47,11 @@ export function ChatGPTSubscriptionPanel({ language = "zh", disabled = false, se
   const addModels = async () => {
     if (!canChoose || setupBlocked || !chosen.length || !modelsQuery.data) return;
     setAdding(true);
-    setAddResult(null);
     try {
       await onAddModels(chosen, modelsQuery.data.provider);
-      setAddResult("success");
+      feedback.success(copy.added);
     } catch {
-      setAddResult("error");
+      feedback.report({ tone: "error", message: copy.addFailed, details: copy.addFailedBody });
     } finally {
       setAdding(false);
     }
@@ -117,7 +117,6 @@ export function ChatGPTSubscriptionPanel({ language = "zh", disabled = false, se
         {manualUsage ? <div className={styles.state}><VRouteLinkButton to={CHATGPT_SUBSCRIPTION_USAGE_URL} target="_blank" rel="noopener noreferrer" reloadDocument trailingIcon={<ExternalLink size={13} />}>{copy.usageFallback}</VRouteLinkButton></div> : null}
         <p className={styles.footnote}><ShieldCheck size={14} /><span>{copy.securityNote}</span></p>
       </VSettingsGroupCard>
-      {subscription.disconnectNotice ? <VStateSurface tone="info" density="compact" role="status" title={subscription.disconnectNotice === "local_only" ? copy.localDisconnected : copy.disconnected} /> : null}
       {setupBlocked ? <VStateSurface tone="info" density="compact" role="status" title={setupBlockedReason} /> : null}
       {status?.account || modelsQuery.data ? (
         <div className={styles.modelSection}>
@@ -131,12 +130,10 @@ export function ChatGPTSubscriptionPanel({ language = "zh", disabled = false, se
               ].filter(Boolean).join(" · ")}
               control={<span className={styles.modelToggle}><span>{selected.has(model.slug) ? copy.selected : copy.notSelected}</span><VSwitch aria-label={`${copy.selectModel} ${model.display_name || model.slug}`} isSelected={selected.has(model.slug)} isDisabled={!canChoose} onChange={(value) => {
                 setSelected((current) => { const next = new Set(current); if (value) next.add(model.slug); else next.delete(model.slug); return next; });
-                setAddResult(null);
               }} /></span>} />
           ))}</VSettingsGroupCard> : modelsQuery.isSuccess ? <VStateSurface tone="empty" density="compact" title={copy.modelsEmpty}>{copy.modelsEmptyBody}</VStateSurface> : null}
           <p className={styles.note}>{copy.modelsNote}</p>
           <VButton variant="primary" isPending={adding} isDisabled={!canChoose || setupBlocked || !chosen.length || modelsQuery.isError} onPress={() => void addModels()}>{copy.addModels}{chosen.length ? ` (${chosen.length})` : ""}</VButton>
-          {addResult ? <VStateSurface tone={addResult === "success" ? "info" : "error"} density="compact" role={addResult === "error" ? "alert" : "status"} title={addResult === "success" ? copy.added : copy.addFailed}>{addResult === "error" ? copy.addFailedBody : null}</VStateSurface> : null}
         </div>
       ) : null}
       <VConfirmDialog open={confirmDisconnect} onOpenChange={(open) => { if (!subscription.disconnecting) setConfirmDisconnect(open); }} title={copy.disconnectTitle} description={copy.disconnectBody} confirmLabel={copy.disconnect} cancelLabel={copy.cancel} tone="danger" confirmPending={subscription.disconnecting} onConfirm={() => {

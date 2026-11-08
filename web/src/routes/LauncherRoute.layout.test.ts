@@ -283,11 +283,12 @@ describe("LauncherRoute layout contract", () => {
     expect(branchInstancesPanelSource).toContain('forceStopInMenu ? [{ id: "force-stop"');
   });
 
-  it("names the branch and raises the notice tone when a lifecycle request is refused", () => {
+  it("names the branch and publishes operation feedback when a lifecycle request is refused", () => {
     expect(homeRouteSource).toContain("const withBranchLabel = (instanceId: string, message: string)");
     expect(homeRouteSource).toContain("withBranchLabel(request.instanceId, message)");
     expect(homeRouteSource).toContain('showNotice(withBranchLabel(request.instanceId, message), "error")');
-    expect(homeRouteSource).toContain("tone={noticeTone}");
+    expect(homeRouteSource).toContain("useOperationFeedback");
+    expect(homeRouteSource).not.toContain("tone={noticeTone}");
     expect(homeRouteSource).not.toContain("setNotice(response.message");
   });
 
@@ -625,7 +626,7 @@ describe("LauncherRoute layout contract", () => {
     expect(diagnosticsPanelSource).toContain("diagnosticsGrid");
   });
 
-  it("promotes the final queued command result to the main notice", () => {
+  it("publishes the final queued command result as operation feedback", () => {
     expect(routeSource).toContain("LauncherTrackedCommand");
     expect(routeSource).toContain("trackedCommand");
     expect(routeSource).toContain("trackedResult");
@@ -635,7 +636,7 @@ describe("LauncherRoute layout contract", () => {
     expect(routeSource).toContain("force_close_workbench");
     expect(routeSource).toContain("activeWorkCount");
     expect(routeSource).toContain('tone: response.accepted ? "neutral" : "warning"');
-    expect(routeSource).toContain('setNotice({ tone, text: message, source: "lifecycle-control" })');
+    expect(routeSource).toContain('feedback.report({ message, tone: tone === "neutral" ? "info" : tone })');
     expect(routeSource).toContain("Restart preflight failed before closing the workbench");
   });
 
@@ -646,7 +647,7 @@ describe("LauncherRoute layout contract", () => {
     expect(routeSource).toContain("trackedCommand?.operation === \"force-stop\"");
     expect(routeSource).toContain("trackedCommand?.operation === \"restart\"");
     expect(routeSource).toContain("if (!trackedCommand || !trackedResult) {");
-    expect(routeSource).toContain('setNotice({ tone, text: message, source: "lifecycle-control" })');
+    expect(routeSource).toContain('feedback.report({ message, tone: tone === "neutral" ? "info" : tone })');
     expect(routeSource).toContain("setTrackedCommand(null)");
     expect(routeSource).toContain("setLastControlOperation(null)");
     expect(routeSource).toContain("postLauncherLifecycleControlTelemetry(operation, \"requested\")");

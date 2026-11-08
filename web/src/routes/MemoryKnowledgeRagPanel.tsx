@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link2 } from "lucide-react";
 
@@ -86,7 +87,7 @@ export function MemoryKnowledgeRagPanel({
   const [semanticIndexHealth, setSemanticIndexHealth] = useState<KnowledgeSemanticIndexHealthPayload | null>(null);
   const [semanticIndexHealthPending, setSemanticIndexHealthPending] = useState(false);
   const [semanticIndexError, setSemanticIndexError] = useState("");
-  const [semanticIndexBuildError, setSemanticIndexBuildError] = useState("");
+  const feedback = useOperationFeedback("知识索引");
   const [semanticIndexBuildResult, setSemanticIndexBuildResult] = useState<KnowledgeSemanticIndexBuildResponse | null>(null);
   const [semanticIndexBuildPending, setSemanticIndexBuildPending] = useState(false);
 
@@ -102,7 +103,6 @@ export function MemoryKnowledgeRagPanel({
       return;
     }
     buildKnowledgeBaseIdRef.current = knowledgeBaseId;
-    setSemanticIndexBuildError("");
     setSemanticIndexBuildResult(null);
     setSemanticIndexBuildPending(false);
   }, [knowledgeBaseId]);
@@ -111,7 +111,6 @@ export function MemoryKnowledgeRagPanel({
     const controller = new AbortController();
     setSemanticIndexHealth(null);
     setSemanticIndexError("");
-    setSemanticIndexBuildError("");
     setSemanticIndexBuildResult(null);
     if (!agentId) {
       setSemanticIndexHealthPending(false);
@@ -169,7 +168,6 @@ export function MemoryKnowledgeRagPanel({
       mountedRef.current && buildKnowledgeBaseIdRef.current === requestedKnowledgeBaseId;
     const prepareModel = !semanticIndexHealth?.modelPrepared;
     setSemanticIndexBuildPending(true);
-    setSemanticIndexBuildError("");
     setSemanticIndexBuildResult(null);
     try {
       const result = await buildKnowledgeSemanticIndex(requestedKnowledgeBaseId, { actorAgentId: agentId, prepareModel });
@@ -183,8 +181,9 @@ export function MemoryKnowledgeRagPanel({
           : result.status === "unavailable"
             ? copy.semanticIndexUnavailable
             : copy.semanticIndexUnknown;
-        setSemanticIndexBuildError(`${copy.semanticIndexBuildFailed}: ${resultStatus}`);
+        feedback.warning(`${copy.semanticIndexBuildFailed}: ${resultStatus}`);
       }
+      if (result.status === "ready") feedback.success(copy.semanticIndexBuildCompleted);
       await refreshSemanticIndexHealth();
       if (isCurrentBuildScope()) {
         onIndexBuilt();
@@ -193,7 +192,7 @@ export function MemoryKnowledgeRagPanel({
       if (!isCurrentBuildScope()) {
         return;
       }
-      setSemanticIndexBuildError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
       await refreshSemanticIndexHealth();
     } finally {
       if (isCurrentBuildScope()) {
@@ -278,7 +277,7 @@ export function MemoryKnowledgeRagPanel({
           </div>
           <p className={styles.semanticIndexNote}>{copy.semanticIndexOfflineNote}</p>
           {semanticIndexError ? <p className={styles.semanticIndexError} role="alert">{semanticIndexError}</p> : null}
-          {semanticIndexBuildError ? <p className={styles.semanticIndexError} role="alert">{semanticIndexBuildError}</p> : null}
+
           {semanticIndexBuildResult ? (
             <p className={styles.semanticIndexNote} role="status">
               {copy.semanticIndexBuildCompleted}: {semanticIndexBuildResult.indexedItemCount}

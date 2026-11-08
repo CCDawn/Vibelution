@@ -2,6 +2,8 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { useOperationFeedbackStore } from "./operationFeedback";
 
 import { LauncherNotificationTopbar } from "./LauncherNotificationTopbar";
 import { LauncherNotificationProvider, usePublishLauncherNotices, type LauncherNotice } from "./LauncherNotifications";
@@ -13,7 +15,7 @@ let host: HTMLDivElement;
 function Source({ notices }: { notices: LauncherNotice[] }) { usePublishLauncherNotices(notices); return null; }
 async function render(notices: LauncherNotice[] = [], lang: "zh" | "en" = "zh") {
   await act(async () => {
-    root.render(<LauncherNotificationProvider><Source notices={notices} /><LauncherNotificationTopbar lang={lang} /></LauncherNotificationProvider>);
+    root.render(<MemoryRouter><LauncherNotificationProvider><Source notices={notices} /><LauncherNotificationTopbar lang={lang} /></LauncherNotificationProvider></MemoryRouter>);
   });
 }
 async function click(button: HTMLButtonElement) {
@@ -37,7 +39,7 @@ const appearance: LauncherNotice = {
 };
 const retryAction = (run: () => unknown | Promise<unknown>) => ({ id: "retry", label: "再试一次", run });
 
-beforeEach(() => { host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
+beforeEach(() => { useOperationFeedbackStore.setState({ notices: [], toasts: [] }); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.restoreAllMocks(); });
 
 describe("Launcher notification topbar", () => {
@@ -105,10 +107,11 @@ describe("Launcher notification topbar", () => {
     expect(button("再试一次").disabled).toBe(true);
     await click(button("再试一次")); expect(retry).not.toHaveBeenCalled();
     await render([appearance]);
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expect(trigger().getAttribute("aria-label")).toContain("2 项提醒");
     expect(panel()?.textContent).not.toContain("聊天和任务进度没刷新");
     await render([]);
-    expect(trigger().textContent).toContain("暂无异常");
+    expect(panel()?.textContent).toContain("操作通知");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
     expect(panel()?.textContent).toContain("当前没有异常");
   });
 

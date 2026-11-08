@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -44,6 +45,7 @@ async function remove() {
 }
 beforeEach(async () => {
   vi.resetAllMocks();
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(440);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(380);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
@@ -76,6 +78,9 @@ it("rolls back failed enable A without reverting completed enable B or registry 
   expect(registry().tools.find(row => row.id === "b")?.enabled).toBe(false);
   expect(registry().storagePath).toBe("new-metadata");
   expect(registry().counts.enabledGenerated).toBe(1);
+  expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+  expect(useOperationFeedbackStore.getState().notices[0].message).toContain("启用状态尚未确认");
+  expect(useOperationFeedbackStore.getState().toasts.some(item => item.tone === "success")).toBe(true);
 });
 
 it("does not roll back a later authoritative change to the enable target", async () => {
@@ -119,7 +124,8 @@ it("a late confirmed deletion clears only A and preserves navigation to B", asyn
 it("labels a lost enable reply unconfirmed and does not automatically repeat the write", async () => {
   vi.mocked(setGeneratedToolEnabled).mockRejectedValue(new TypeError("connection lost"));
   await select("a"); await toggle();
-  expect(host.textContent).toContain("启用状态尚未确认");
+  expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: expect.stringContaining("启用状态尚未确认") });
+  expect(host.textContent).not.toContain("启用状态尚未确认");
   expect(setGeneratedToolEnabled).toHaveBeenCalledTimes(1);
   expect(registry().tools.find(row => row.id === "a")?.enabled).toBe(true);
 });
@@ -128,7 +134,8 @@ it("retains a tool when the response does not confirm that target was deleted", 
   vi.mocked(deleteTool).mockResolvedValue({ deleted: false, toolId: "a", summary: "not confirmed" });
   await select("a"); await remove();
   expect(registry().tools.map(row => row.id)).toEqual(["a", "b"]);
-  expect(host.textContent).toContain("删除结果尚未确认");
+  expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: expect.stringContaining("删除结果尚未确认") });
+  expect(host.textContent).not.toContain("删除结果尚未确认");
   expect(deleteTool).toHaveBeenCalledTimes(1);
 });
 

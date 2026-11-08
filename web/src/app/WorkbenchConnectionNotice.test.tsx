@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import shellSource from "./AppShell.tsx?raw";
 import shellStylesSource from "./AppShell.styles.ts?raw";
 import { connectionFailureIsPersistent, WorkbenchConnectionNotice } from "./WorkbenchConnectionNotice";
+import { LauncherNotificationProvider } from "./LauncherNotifications";
+import { LauncherNotificationTopbar } from "./LauncherNotificationTopbar";
+import { useOperationFeedbackStore } from "./operationFeedback";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
@@ -19,6 +22,19 @@ beforeEach(() => { host = document.createElement("div"); document.body.appendChi
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
 describe("workbench connection recovery", () => {
+  it("projects a hosted connection failure into notifications and retains its existing recovery actions", async () => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
+    await act(async () => root.render(<LauncherNotificationProvider>
+      <WorkbenchConnectionNotice unavailable lang="zh" desktopShell recovering={false} onRecover={recover} onRetry={retry} />
+      <LauncherNotificationTopbar lang="zh" embedded />
+    </LauncherNotificationProvider>));
+    expect(host.querySelector("[data-testid=workbench-connection-notice]")).toBeNull();
+    expect(host.textContent).toContain("工作台服务未连接");
+    expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
+    expect(useOperationFeedbackStore.getState().toasts).toHaveLength(1);
+    await act(async () => button("检查连接").click());
+    expect(retry).toHaveBeenCalledOnce(); expect(recover).not.toHaveBeenCalled();
+  });
   it("retains the editor and draft across loss and recovery without automatically restarting", async () => {
     await render(false);
     const draft = host.querySelector("textarea")!;

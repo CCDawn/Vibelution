@@ -3,6 +3,7 @@
  */
 import { useMutation } from "@tanstack/react-query";
 import type { Dispatch, SetStateAction } from "react";
+import { useOperationFeedback } from "../../app/operationFeedback";
 
 import {
   bulkDeleteEvolutionProposals,
@@ -16,6 +17,7 @@ import type {
 } from "../../api/types";
 
 export type UseEvolutionProposalMutationsOptions = {
+  lang?: "zh" | "en";
   libraryView: string;
   selectedProposalRunId: string | null;
   selectedRunId: string | null;
@@ -36,6 +38,8 @@ export type UseEvolutionProposalMutationsOptions = {
 };
 
 export function useEvolutionProposalMutations(options: UseEvolutionProposalMutationsOptions) {
+  const feedback = useOperationFeedback(options.lang === "en" ? "Evolution proposals" : "进化提案");
+  const reportError = (error: unknown) => feedback.error(error instanceof Error ? error.message : String(error));
   const clearSelectionIfSession = (sessionId: string) => {
     if (options.selectedRunId === sessionId) {
       options.setSelectedRunId(null);
@@ -52,31 +56,36 @@ export function useEvolutionProposalMutations(options: UseEvolutionProposalMutat
     mutationFn: ({ sessionId, draft }: { sessionId: string; draft: Record<string, unknown> }) =>
       updateEvolutionProposal<EvolutionProposalUpdateResponse>(sessionId, draft),
     onSuccess: async (payload) => {
-      options.setProposalEditFeedback(payload.summary);
+      options.setProposalEditFeedback("");
+      feedback.report({ tone: payload.updated ? "success" : "info", message: payload.summary });
       options.setProposalEditDraft(options.proposalEditDraftFromDetail(payload.proposal));
       if (payload.updated) {
         options.setProposalEditOpen(false);
       }
       await options.afterProposalChanged(payload.sessionId);
     },
+    onError: reportError,
   });
 
   const deleteProposalMutation = useMutation({
     mutationFn: (sessionId: string) =>
       deleteEvolutionProposal<EvolutionProposalDeleteResponse>(sessionId),
     onSuccess: async (payload) => {
-      options.setLibraryFeedback(payload.summary);
+      options.setLibraryFeedback("");
+      feedback.report({ tone: payload.deleted ? "success" : "warning", message: payload.summary });
       options.setSelectedProposalRunIds((current) => current.filter((item) => item !== payload.sessionId));
       clearSelectionIfSession(payload.sessionId);
       await options.afterProposalChanged(payload.sessionId);
     },
+    onError: reportError,
   });
 
   const bulkDeleteMutation = useMutation({
     mutationFn: (sessionIds: string[]) =>
       bulkDeleteEvolutionProposals<EvolutionProposalBulkDeleteResponse>(sessionIds),
     onSuccess: async (payload) => {
-      options.setLibraryFeedback(payload.summary);
+      options.setLibraryFeedback("");
+      feedback.report({ tone: payload.errorCount ? "error" : payload.skippedCount ? "warning" : "success", message: payload.summary });
       options.setSelectedProposalRunIds([]);
       if (
         options.selectedProposalRunId
@@ -92,18 +101,21 @@ export function useEvolutionProposalMutations(options: UseEvolutionProposalMutat
       }
       await options.afterProposalChanged(options.selectedProposalRunId ?? "__none__");
     },
+    onError: reportError,
   });
 
   const deleteRunRecordMutation = useMutation({
     mutationFn: (sessionId: string) =>
       deleteEvolutionProposal<EvolutionProposalDeleteResponse>(sessionId),
     onSuccess: async (payload) => {
-      options.setRunRecordsFeedback(payload.summary);
+      options.setRunRecordsFeedback("");
+      feedback.report({ tone: payload.deleted ? "success" : "warning", message: payload.summary });
       options.setSelectedRunIds((current) => current.filter((item) => item !== payload.sessionId));
       options.setSelectedProposalRunIds((current) => current.filter((item) => item !== payload.sessionId));
       clearSelectionIfSession(payload.sessionId);
       await options.afterProposalChanged(payload.sessionId);
     },
+    onError: reportError,
   });
 
   const bulkDeleteRunRecordsMutation = useMutation({
@@ -113,7 +125,8 @@ export function useEvolutionProposalMutations(options: UseEvolutionProposalMutat
       const deletedIds = new Set(
         payload.results.filter((item) => item.status === "deleted").map((item) => item.sessionId),
       );
-      options.setRunRecordsFeedback(payload.summary);
+      options.setRunRecordsFeedback("");
+      feedback.report({ tone: payload.errorCount ? "error" : payload.skippedCount ? "warning" : "success", message: payload.summary });
       options.setSelectedRunIds([]);
       options.setSelectedProposalRunIds((current) => current.filter((item) => !deletedIds.has(item)));
       if (options.selectedRunId && deletedIds.has(options.selectedRunId)) {
@@ -127,6 +140,7 @@ export function useEvolutionProposalMutations(options: UseEvolutionProposalMutat
       }
       await options.afterProposalChanged(options.selectedProposalRunId ?? "__none__");
     },
+    onError: reportError,
   });
 
   return {

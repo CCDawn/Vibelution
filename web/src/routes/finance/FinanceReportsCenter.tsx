@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { downloadFinancialReportsExport, exportFinancialReport, fetchFinancialReports, financialReportKeys, isFinancialReportNotFoundError, type FinancialReportSummary } from "../../api/financialReports";
@@ -24,6 +25,7 @@ export function FinanceReportsCenter({ agentId, cases, onSaveCases, onOpenSessio
   onNewResearch?: () => void;
 }) {
   const [q, setQ] = useState(""), [query, setQuery] = useState("");
+  const feedback = useOperationFeedback("报告中心");
   const [marketCode, setMarketCode] = useState<FinancialReportFilters["marketCode"]>("");
   const [dateFrom, setDateFrom] = useState(""), [dateTo, setDateTo] = useState(""), [kind, setKind] = useState<FinancialReportFilters["kind"]>(initialKind);
   const [selected, setSelected] = useState<Map<string, ReportTarget>>(new Map());
@@ -97,18 +99,18 @@ export function FinanceReportsCenter({ agentId, cases, onSaveCases, onOpenSessio
     if (parsedTags.length > 10 || parsedTags.some((value) => value.length > 30)) { setError(zh ? "最多10个标签，每个30字" : "At most 10 tags, 30 characters each"); return; }
     const row: FinancialReviewCase = { id: bookmark.id ?? crypto.randomUUID(), sessionId: bookmark.sessionId, turnId: bookmark.turnId, title: title.trim(), tags: parsedTags, note };
     bookmarkSaveGate.current = true;
-    try { await onSaveCases((current) => current.some((item) => item.sessionId === row.sessionId && item.turnId === row.turnId) ? current.map((item) => item.sessionId === row.sessionId && item.turnId === row.turnId ? { ...row, id: item.id } : item) : [...current, row]); setBookmark(null); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "保存失败"); }
+    try { await onSaveCases((current) => current.some((item) => item.sessionId === row.sessionId && item.turnId === row.turnId) ? current.map((item) => item.sessionId === row.sessionId && item.turnId === row.turnId ? { ...row, id: item.id } : item) : [...current, row]); setBookmark(null); feedback.success(zh ? "书签已保存" : "Bookmark saved"); }
+    catch (cause) { feedback.error(cause instanceof Error ? cause.message : "保存失败"); }
     finally { bookmarkSaveGate.current = false; }
   }
   function removeCase(id: string) {
-    void onSaveCases((current) => current.filter((row) => row.id !== id)).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "删除失败"));
+    void onSaveCases((current) => current.filter((row) => row.id !== id)).then(() => feedback.success(zh ? "书签已删除" : "Bookmark removed")).catch((cause: unknown) => feedback.error(cause instanceof Error ? cause.message : "删除失败"));
   }
   async function batchExport() {
     if (exportGate.current || !exportableSelection.length) return;
     exportGate.current = true; setExporting(true); setError("");
-    try { await downloadFinancialReportsExport(agentId, exportableSelection.map(({ sessionId, turnId }) => ({ sessionId, turnId })), batchFormat); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "导出失败"); }
+    try { await downloadFinancialReportsExport(agentId, exportableSelection.map(({ sessionId, turnId }) => ({ sessionId, turnId })), batchFormat); feedback.success(zh ? "报告已导出" : "Reports exported"); }
+    catch (cause) { feedback.error(cause instanceof Error ? cause.message : "导出失败"); }
     finally { exportGate.current = false; setExporting(false); }
   }
   const columns: VDenseTableColumn<FinancialReportSummary>[] = [

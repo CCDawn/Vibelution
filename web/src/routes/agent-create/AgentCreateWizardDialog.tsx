@@ -23,6 +23,7 @@ import {
   type ToolRegistryPayload,
 } from "../../api/types";
 import { startUserAction } from "../../app/userActionTelemetry";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { VButton, VDialog } from "../../components/vui";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import { AgentCreatePanel, type AgentCreatePanelCopy } from "../AgentCreatePanel";
@@ -132,6 +133,7 @@ export function AgentCreateWizardDialog({
   onOpenAdvancedConfig,
 }: AgentCreateWizardDialogProps) {
   const { lang } = useShellI18n();
+  const feedback = useOperationFeedback(lang === "zh" ? "创建 Agent" : "Create Agent");
   const queryClient = useQueryClient();
   const chatWorkspaceCache = useMemo(() => createChatWorkspaceCache(queryClient), [queryClient]);
   const copy = useMemo(() => dialogCopy(lang), [lang]);
@@ -140,7 +142,6 @@ export function AgentCreateWizardDialog({
   const [draftDirty, setDraftDirty] = useState(false);
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [createdAgent, setCreatedAgent] = useState<AgentConfigWorkspaceAgent | null>(null);
-  const [startConversationError, setStartConversationError] = useState("");
   const [startingConversation, setStartingConversation] = useState(false);
   const [instanceKey, setInstanceKey] = useState(0);
   const [probeResults, setProbeResults] = useState<Record<string, AgentModelProbeResult>>({});
@@ -203,7 +204,6 @@ export function AgentCreateWizardDialog({
     setDraftDirty(false);
     setDiscardConfirmOpen(false);
     setCreatedAgent(null);
-    setStartConversationError("");
     setStartingConversation(false);
     setProbeResults({});
     setProbeBusy(false);
@@ -252,7 +252,7 @@ export function AgentCreateWizardDialog({
     onSuccess: (agent, _variables, context) => {
       context?.telemetry?.succeeded({ agentId: agent.agentId });
       setCreatedAgent(agent);
-      setStartConversationError("");
+      feedback.success(lang === "zh" ? `已创建 ${agent.displayName}` : `Created ${agent.displayName}`);
       queryClient.setQueryData<AgentInstance[]>(queryKeys.agents(), (current) => [
         agent,
         ...(current ?? []).filter((item) => item.agentId !== agent.agentId),
@@ -266,6 +266,7 @@ export function AgentCreateWizardDialog({
     },
     onError: (error, _variables, context) => {
       context?.telemetry?.failed(error);
+      feedback.error(error instanceof Error ? error.message : String(error));
     },
   });
 
@@ -355,11 +356,11 @@ export function AgentCreateWizardDialog({
 
     try {
       await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
-      setProbeSummary(
-        lang === "zh"
-          ? `探测完成：通过 ${okCount}，失败 ${failCount}`
-          : `Probe finished: ${okCount} ok, ${failCount} failed`,
-      );
+      feedback.report({
+        tone: failCount ? "warning" : "success",
+        message: lang === "zh" ? `探测完成：通过 ${okCount}，失败 ${failCount}` : `Probe finished: ${okCount} ok, ${failCount} failed`,
+      });
+      setProbeSummary("");
     } finally {
       setProbeBusy(false);
     }
@@ -376,13 +377,12 @@ export function AgentCreateWizardDialog({
   const startConversation = async () => {
     if (!createdAgent || !onStartConversation || startingConversation) return;
     setStartingConversation(true);
-    setStartConversationError("");
     try {
       const started = await onStartConversation(createdAgent);
       if (started !== false) closeNow();
-      else setStartConversationError(lang === "zh" ? "打开会话失败，Agent 已保留。可以重试。" : "The Agent was created, but its session could not be opened. Try again.");
+      else feedback.error(lang === "zh" ? "打开会话失败，Agent 已保留。可以重试。" : "The Agent was created, but its session could not be opened. Try again.");
     } catch {
-      setStartConversationError(lang === "zh" ? "打开会话失败，Agent 已保留。可以重试。" : "The Agent was created, but its session could not be opened. Try again.");
+      feedback.error(lang === "zh" ? "打开会话失败，Agent 已保留。可以重试。" : "The Agent was created, but its session could not be opened. Try again.");
     } finally {
       setStartingConversation(false);
     }
@@ -425,7 +425,6 @@ export function AgentCreateWizardDialog({
             <strong>{lang === "zh" ? `已创建 ${createdAgent.displayName}` : `Created ${createdAgent.displayName}`}</strong>
             <p>{lang === "zh" ? "Agent 已加入当前工作台。" : "The Agent is now available in this workspace."}</p>
           </div>
-          {startConversationError ? <p className={styles.error}>{startConversationError}</p> : null}
           <div className={styles.successActions}>
             {onStartConversation ? (
               <VButton
@@ -467,7 +466,7 @@ export function AgentCreateWizardDialog({
           pending={createMutation.isPending}
           loadingOptions={loadingOptions}
           optionsError={optionsError}
-          notice={createMutation.isError ? { tone: "error", text: createMutation.error instanceof Error ? createMutation.error.message : String(createMutation.error) } : null}
+          notice={null}
           modelChoices={modelChoices}
           primaryModeOptions={primaryModeOptions}
           promptTemplateOptions={promptTemplateOptions}

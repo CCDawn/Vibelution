@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -7,7 +8,7 @@ import {
 } from "../../../api/challengeQuestionRuns";
 import { queryKeys } from "../../../api/queryKeys";
 import type { ChallengeQuestionRunDetailPayload } from "../../../api/types";
-import { VButton, VErrorSummary } from "../../../components/vui";
+import { VButton } from "../../../components/vui";
 
 export type ChallengeQuestionRepairActionsProps = {
   detail: ChallengeQuestionRunDetailPayload;
@@ -36,6 +37,7 @@ export function ChallengeQuestionRepairActions({
   only = "all",
 }: ChallengeQuestionRepairActionsProps) {
   const isZh = lang !== "en";
+  const feedback = useOperationFeedback(isZh ? "题目修复" : "Question repair");
   const queryClient = useQueryClient();
   const validation = detail.record?.validation;
   const runId = detail.record?.runId || detail.selectedRunId;
@@ -55,7 +57,11 @@ export function ChallengeQuestionRepairActions({
 
   const reverifyMutation = useMutation({
     mutationFn: () => reverifyChallengeQuestionCitations(detail.teamId, detail.questionId, runId),
-    onSuccess: refetchAfterRepair,
+    onSuccess: async () => {
+      feedback.success(isZh ? "引用重核请求已完成，请查看引用证据。" : "Citation recheck request completed. Review the citation evidence.");
+      await refetchAfterRepair();
+    },
+    onError: (error) => feedback.error(repairErrorMessage(error)),
   });
   // SCI-049: while the recheck POST is in flight, poll the read-only
   // heartbeat surface so the operator sees done/total instead of a frozen
@@ -70,12 +76,15 @@ export function ChallengeQuestionRepairActions({
   const progressHeartbeat = reverifyProgress.data?.heartbeat ?? null;
   const repairMutation = useMutation({
     mutationFn: () => repairChallengeQuestionRegistration(detail.teamId, detail.questionId, runId),
-    onSuccess: refetchAfterRepair,
+    onSuccess: async () => {
+      feedback.success(isZh ? "结果包登记请求已完成，请查看登记状态。" : "Registration repair request completed. Review the registration status.");
+      await refetchAfterRepair();
+    },
+    onError: (error) => feedback.error(repairErrorMessage(error)),
   });
 
   if (!showReverify && !showRepair) return null;
 
-  const failedMutation = reverifyMutation.isError ? reverifyMutation : repairMutation;
 
   return (
     <>
@@ -112,19 +121,6 @@ export function ChallengeQuestionRepairActions({
             ? (isZh ? "登记中…" : "Sealing…")
             : (isZh ? "补齐结果包登记" : "Repair result registration")}
         </VButton>
-      ) : null}
-      {failedMutation?.isError ? (
-        <VErrorSummary
-          data-testid="challenge-question-repair-actions-error"
-          tone="warning"
-          label={isZh ? "修复操作未完成" : "Repair not completed"}
-          summary={isZh
-            ? "运行记录未被修改，可重试；若持续失败请查看技术细节。"
-            : "The run record is unchanged and the action can be retried; see technical details if it keeps failing."}
-          details={<code>{repairErrorMessage(failedMutation.error)}</code>}
-          openLabel={isZh ? "技术细节" : "Technical details"}
-          closeLabel={isZh ? "收起" : "Hide details"}
-        />
       ) : null}
     </>
   );

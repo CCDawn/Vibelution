@@ -11,6 +11,7 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 import { MemoryBodyLoading, type MemoryBodyKind } from "../app/PageFrameLoadingShell";
+import { useOperationFeedback } from "../app/operationFeedback";
 import { FinancialAssistantStatusNote } from "./finance/FinancialAssistantStatusNote";
 
 import {
@@ -2479,6 +2480,13 @@ function memoryBodyKind(view: MemoryRouteView): MemoryBodyKind {
 }
 
 export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
+  const feedback = useOperationFeedback("记忆");
+  const reportFeedback = (notice: { tone: "success" | "error" | "warning"; text: string }) => {
+    setMutationFeedback({ tone: "idle", text: "" });
+    setCleanupFeedback({ tone: "idle", text: "" });
+    setKnowledgeFeedback({ tone: "idle", text: "" });
+    feedback.report({ tone: notice.tone, message: notice.text });
+  };
   const { lang } = useShellI18n();
   const copy = COPY[lang];
   const queryClient = useQueryClient();
@@ -2496,10 +2504,6 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
   const requestedTeamId = (searchParams.get("teamId") ?? "").trim();
   const requestedKnowledgeBaseId = (searchParams.get("knowledgeBaseId") ?? "").trim();
   const requestedGraphNodeId = (searchParams.get("nodeId") ?? "").trim();
-  const [copyFeedback, setCopyFeedback] = useState<{ tone: "idle" | "success" | "error"; text: string }>({
-    tone: "idle",
-    text: "",
-  });
   const [editDraft, setEditDraft] = useState<MemoryManagementEditorDraft | null>(null);
   const [selectedMemoryKeys, setSelectedMemoryKeys] = useState<string[]>([]);
   const [mutationFeedback, setMutationFeedback] = useState<{ tone: "idle" | "success" | "error"; text: string }>({
@@ -2581,12 +2585,12 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     setEditDraft,
     setActiveSectionId,
     setActiveItemId,
-    setMutationFeedback,
+    setMutationFeedback: reportFeedback,
     setMemoryProposalResolutionNotes,
     setCleanupPreview,
     setCleanupExecution,
     setCleanupConfirmationText,
-    setCleanupFeedback,
+    setCleanupFeedback: reportFeedback,
     fallbackKnowledgeActorAgentId,
     requestedTeamId,
     invalidateMemoryQueries,
@@ -2607,7 +2611,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     copy,
     setProposalDraft,
     setOwnerSourceDraft,
-    setKnowledgeFeedback,
+    setKnowledgeFeedback: reportFeedback,
     setSelectedRatingSuggestionIds,
     newProposalDraft,
     newOwnerSourceDraft,
@@ -3170,16 +3174,6 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
   ]);
 
   useEffect(() => {
-    if (copyFeedback.tone === "idle") {
-      return;
-    }
-    const timeout = window.setTimeout(() => {
-      setCopyFeedback({ tone: "idle", text: "" });
-    }, 1800);
-    return () => window.clearTimeout(timeout);
-  }, [copyFeedback]);
-
-  useEffect(() => {
     if (mutationFeedback.tone === "idle") {
       return;
     }
@@ -3332,9 +3326,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     }
     try {
       await copyText(buildInspectionText(copy, activeSection, resolvedActiveItem, currentUrl));
-      setCopyFeedback({ tone: "success", text: `${copy.copySourceSummary} · ${copy.copyDone}` });
+      feedback.success(`${copy.copySourceSummary} · ${copy.copyDone}`);
     } catch {
-      setCopyFeedback({ tone: "error", text: `${copy.copySourceSummary} · ${copy.copyFailed}` });
+      feedback.error(`${copy.copySourceSummary} · ${copy.copyFailed}`);
     }
   };
   const handleCopySourcePath = async () => {
@@ -3347,9 +3341,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     }
     try {
       await copyText(sourcePath);
-      setCopyFeedback({ tone: "success", text: `${copy.copySourcePath} · ${copy.copyDone}` });
+      feedback.success(`${copy.copySourcePath} · ${copy.copyDone}`);
     } catch {
-      setCopyFeedback({ tone: "error", text: `${copy.copySourcePath} · ${copy.copyFailed}` });
+      feedback.error(`${copy.copySourcePath} · ${copy.copyFailed}`);
     }
   };
   const handleCopyRawContent = async () => {
@@ -3358,9 +3352,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     }
     try {
       await copyText(resolvedActiveItem.content);
-      setCopyFeedback({ tone: "success", text: `${copy.copyRawContentAction} · ${copy.copyDone}` });
+      feedback.success(`${copy.copyRawContentAction} · ${copy.copyDone}`);
     } catch {
-      setCopyFeedback({ tone: "error", text: `${copy.copyRawContentAction} · ${copy.copyFailed}` });
+      feedback.error(`${copy.copyRawContentAction} · ${copy.copyFailed}`);
     }
   };
   const handleCopyCurrentLink = async () => {
@@ -3369,9 +3363,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     }
     try {
       await copyText(currentUrl);
-      setCopyFeedback({ tone: "success", text: `${copy.copyCurrentLink} · ${copy.copyDone}` });
+      feedback.success(`${copy.copyCurrentLink} · ${copy.copyDone}`);
     } catch {
-      setCopyFeedback({ tone: "error", text: `${copy.copyCurrentLink} · ${copy.copyFailed}` });
+      feedback.error(`${copy.copyCurrentLink} · ${copy.copyFailed}`);
     }
   };
   const handleProjectMemoryProposalResolve = (proposal: AgentProjectMemoryUpdateProposal, status: MemoryProposalResolveStatus) => {
@@ -3463,13 +3457,13 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
         const completed = new Set(pairs.map(({ section, item }) => pairSelectionKey(section.id, item.id)));
         return current.filter((key) => !completed.has(key));
       });
-      setMutationFeedback({
-        tone: "success",
+      reportFeedback({
+        tone: skipped > 0 ? "warning" : "success",
         text: skipped > 0 ? `${copy.mutationDone} · ${copy.bulkActionSkipped}: ${skipped}` : copy.mutationDone,
       });
       invalidateMemoryQueries(queryClient);
     } catch (error) {
-      setMutationFeedback({
+      reportFeedback({
         tone: "error",
         text: `${copy.mutationFailed}: ${error instanceof Error ? error.message : String(error)}`,
       });
@@ -3774,7 +3768,6 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
       item={resolvedActiveItem}
       activeImpact={activeImpact}
       channelPills={resolvedActiveItem ? itemChannelPills(copy, resolvedActiveItem) : []}
-      copyFeedback={copyFeedback}
       canCopyRawContent={canCopyRawContent}
       isDetailFetching={activeItemDetailQuery.isFetching}
       detailErrorText={activeItemDetailQuery.isError ? (activeItemDetailQuery.error instanceof Error ? activeItemDetailQuery.error.message : String(activeItemDetailQuery.error)) : ""}

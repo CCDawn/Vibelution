@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AlertCircle, FileText, RotateCcw } from "lucide-react";
 
@@ -105,6 +106,7 @@ export function MemoryKnowledgeDetailPanel({
   const [historyVersions, setHistoryVersions] = useState<KnowledgeItemHistoryPage["versions"]>([]);
   const [dialogPending, setDialogPending] = useState(false);
   const [dialogError, setDialogError] = useState("");
+  const feedback = useOperationFeedback("知识修订");
   const [revisionDraft, setRevisionDraft] = useState<{ title: string; summary: string; content: string; reason: string; expectedHash: string } | null>(null);
   const [revisionSubmitted, setRevisionSubmitted] = useState(false);
   const [revisionSubmitting, setRevisionSubmitting] = useState(false);
@@ -332,10 +334,11 @@ export function MemoryKnowledgeDetailPanel({
         return;
       }
       setRevisionSubmitted(true);
+      feedback.success(copy.revisionSubmitted);
       onLifecycleChanged();
     } catch (error) {
       if (actionVersion === lifecycleActionVersionRef.current) {
-        setDialogError(error instanceof Error ? error.message : String(error));
+        feedback.error(error instanceof Error ? error.message : String(error));
       }
     } finally {
       if (actionVersion === lifecycleActionVersionRef.current) {

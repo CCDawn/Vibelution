@@ -223,7 +223,7 @@ describe("direct model services workspace", () => {
     expect(container.querySelector('[data-vui="split-sidebar"]')).not.toBeNull();
     expect(container.querySelector('[data-vui-region="config-models-main"]')?.textContent).toContain("Relay A");
     expect(container.querySelector('[data-model-row="relay_a/pinned"]')).not.toBeNull();
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("真实调用失败");
+    expect(container.textContent).not.toContain("真实调用失败");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(onSelectProvider).not.toHaveBeenCalled();
   });
@@ -1105,7 +1105,7 @@ describe("ConfigProviderRegistryPanel", () => {
     expect(summary).toContain("更新 API Key");
     expect(summary).toContain("调整上限与部署详情");
     expect(summary).toContain("默认上下文上限");
-    expect(markup).toContain('role="alert"');
+    expect(markup).not.toContain('role="alert"');
   });
 
   it("lists abnormal providers in one rail with a warn dot and no status words", () => {
@@ -1359,7 +1359,7 @@ describe("ConfigProviderRegistryPanel", () => {
         message: "路由预览已生成",
       },
     })} />);
-    expect(successMarkup).toContain("路由预览已生成");
+    expect(successMarkup).not.toContain("路由预览已生成");
     expect(panelSource).toContain('data-provider-action="route"');
 
     const errorMarkup = renderToStaticMarkup(<ConfigProviderRegistryPanel {...panelProps(models, {
@@ -1372,8 +1372,8 @@ describe("ConfigProviderRegistryPanel", () => {
         message: "API Key 更新失败",
       },
     })} />);
-    expect(errorMarkup).toContain('role="alert"');
-    expect(errorMarkup).toContain("API Key 更新失败");
+    expect(errorMarkup).not.toContain('role="alert"');
+    expect(errorMarkup).not.toContain("API Key 更新失败");
   });
   it("keeps the latest safe discovery failure on the selected Provider diagnostics", () => {
     expect(configCopyRaw).toContain("最近失败原因");

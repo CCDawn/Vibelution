@@ -1,4 +1,5 @@
 /** @vitest-environment happy-dom */
+import { useOperationFeedbackStore } from "../../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -34,6 +35,7 @@ function makeRun(flow: Flow, id = "run-a"): Run {
 }
 async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); }
 beforeEach(async () => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   api.flows.mockReset(); api.runs.mockReset(); api.save.mockReset(); api.start.mockReset(); api.command.mockReset();
   initial = createWorkflow("已保存流程", "blank", []); initial.revision = 1;
   api.flows.mockResolvedValue({ schemaVersion: 1, teamId: "team-a", flows: [initial] });
@@ -176,6 +178,8 @@ it.each(["content", "policy", "revision"])("keeps a revision conflict for mismat
   await act(async () => { await state.save(); });
   expect(api.save.mock.calls[1][1].revision).toBe(1);
   expect(state.error).toContain("版本已变化");
+  expect(state.loadError).toBe("");
+  expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: expect.stringContaining("版本已变化") });
 });
 
 it("confirms a matching read that arrived before the write timeout even when refetch shares its cache object", async () => {
@@ -250,6 +254,8 @@ it("retains the draft and exposes a stale-revision save failure", async () => {
   expect(state.flow?.name).toBe("本地草稿");
   expect(state.dirty).toBe(true);
   expect(state.error).toContain("版本已变化");
+  expect(state.loadError).toBe("");
+  expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: expect.stringContaining("版本已变化") });
 });
 
 it("keeps the initially selected flow when saving reorders the server cache", async () => {

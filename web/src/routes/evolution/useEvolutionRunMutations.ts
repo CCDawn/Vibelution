@@ -15,6 +15,7 @@ import {
   startSelfObservationRun,
 } from "../../api/evolution";
 import { queryKeys } from "../../api/queryKeys";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import {
   executeSelfEvolutionAutonomousLoopAction,
   startSelfEvolutionAutonomousLoop,
@@ -61,6 +62,8 @@ export type UseEvolutionRunMutationsOptions = {
 
 export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOptions) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback(options.lang === "zh" ? "进化运行" : "Evolution runs");
+  const reportError = (error: unknown) => feedback.error(error instanceof Error ? error.message : String(error));
   const uiRoute = () => `${options.locationPathname}${options.locationSearch}`;
 
   const startWorktreeRunMutation = useMutation({
@@ -103,14 +106,17 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
       });
     },
     onSuccess: async (snapshot) => {
-      options.setActionFeedback(snapshot.latestMessage || options.t("startClosedLoopQueued"));
+      options.setActionFeedback("");
+      feedback.success(snapshot.latestMessage || options.t("startClosedLoopQueued"));
       options.selectSupervisedWorktreeRun(snapshot.runId);
       options.setLiveActiveRun((current: any) =>
         options.isLocalSupervisedStartPlaceholder(current) ? null : current,
       );
       await options.afterWorktreeRunChanged();
     },
-    onError: () => {
+    onError: (error) => {
+      options.setActionFeedback("");
+      reportError(error);
       options.setLiveActiveRun((current: any) =>
         options.isLocalSupervisedStartPlaceholder(current) ? null : current,
       );
@@ -140,10 +146,11 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
       });
     },
     onSuccess: async (snapshot) => {
-      options.setActionFeedback(snapshot.latestMessage || options.t("startClosedLoopQueued"));
+      feedback.success(snapshot.latestMessage || options.t("startClosedLoopQueued"));
       options.selectSupervisedWorktreeRun(snapshot.runId);
       await options.afterWorktreeRunChanged();
     },
+    onError: reportError,
   });
 
   const startSelfWorktreeRunMutation = useMutation({
@@ -163,9 +170,10 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
       });
     },
     onSuccess: async (snapshot) => {
-      options.setSelfActionFeedback(snapshot.latestMessage || options.t("startSelfWorktreeQueued"));
+      feedback.success(snapshot.latestMessage || options.t("startSelfWorktreeQueued"));
       await options.afterWorktreeRunChanged();
     },
+    onError: reportError,
   });
 
   const startSelfObservationMutation = useMutation({
@@ -181,8 +189,10 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
       );
       options.setSelectedSelfObservationRunId(snapshot.runId);
       options.setSelfActionFeedback("");
+      feedback.success(options.lang === "zh" ? "观察启动请求已受理" : "Observation start request accepted");
       await options.afterSelfEvolutionChanged();
     },
+    onError: reportError,
   });
 
   const selfObservationActionMutation = useMutation({
@@ -198,8 +208,10 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
       );
       options.setSelectedSelfObservationRunId(snapshot.runId);
       options.setSelfActionFeedback("");
+      feedback.success(options.lang === "zh" ? "观察操作已提交" : "Observation action submitted");
       await options.afterSelfEvolutionChanged();
     },
+    onError: reportError,
   });
 
   const startSelfAutonomousLoopMutation = useMutation({
@@ -209,13 +221,14 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
     mutationFn: (payload: SelfEvolutionAutonomousLoopStartRequest) =>
       startSelfEvolutionAutonomousLoop(payload),
     onSuccess: async () => {
-      options.setSelfActionFeedback(
+      feedback.success(
         options.lang === "zh"
           ? "自动闭环已启动，Agent 正在观察现状并制定计划。"
           : "The autonomous loop started. Agents are observing and planning.",
       );
       await options.afterSelfEvolutionChanged();
     },
+    onError: reportError,
   });
 
   const selfAutonomousLoopActionMutation = useMutation({
@@ -225,15 +238,17 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
     mutationFn: (payload: SelfEvolutionAutonomousLoopActionRequest) =>
       executeSelfEvolutionAutonomousLoopAction(payload),
     onSuccess: async (snapshot) => {
-      options.setSelfActionFeedback(
-        snapshot.status === "completed"
+      feedback.report({
+        tone: snapshot.error?.message ? "error" : "success",
+        message: snapshot.error?.message || (snapshot.status === "completed"
           ? options.lang === "zh"
             ? "候选已创建 Git 提交，本地候选分支和工作树已清理。"
             : "The candidate was committed and its local branch and worktree were cleaned."
-          : snapshot.error?.message ?? "",
-      );
+          : options.lang === "zh" ? "自动闭环操作已提交" : "Autonomous loop action submitted"),
+      });
       await options.afterSelfEvolutionChanged();
     },
+    onError: reportError,
   });
 
   const deleteSelfHistoryMutation = useMutation({
@@ -243,18 +258,21 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
     mutationFn: (txnIds: string[]) =>
       deleteSelfEvolutionHistory<SelfEvolutionHistoryDeleteResponse>(txnIds),
     onSuccess: async (payload) => {
-      options.setSelfActionFeedback(payload.summary || "");
+      feedback.report({ tone: payload.blockedTxnIds?.length ? "warning" : "success", message: payload.summary || (options.lang === "zh" ? "历史记录已删除" : "History deleted") });
       await options.afterSelfEvolutionChanged();
     },
+    onError: reportError,
   });
 
   const actionMutation = useMutation({
     mutationFn: (variables: { sessionId: string; action: string }) =>
       postEvolutionRunAction<EvolutionRunActionResponse>(variables.sessionId, variables.action),
     onSuccess: async (payload) => {
-      options.setActionFeedback(payload.summary);
+      options.setActionFeedback("");
+      feedback.report({ tone: payload.lifecycle?.error ? "warning" : "success", message: payload.summary, details: payload.lifecycle?.error || undefined });
       await options.afterSupervisedWorkspaceChanged();
     },
+    onError: reportError,
   });
 
   const approvalWorktreeActionMutation = useMutation({
@@ -267,14 +285,12 @@ export function useEvolutionRunMutations(options: UseEvolutionRunMutationsOption
         reviewerNote: variables.reviewerNote,
       }),
     onSuccess: async (snapshot) => {
-      options.setActionFeedback(snapshot.latestMessage || options.statusLabel(snapshot.status));
-      if (options.isSelfEvolutionWorktreeRun(snapshot)) {
-        options.setSelfActionFeedback(snapshot.latestMessage || options.statusLabel(snapshot.status));
-      }
+      options.setActionFeedback("");
+      feedback.success(snapshot.latestMessage || options.statusLabel(snapshot.status));
       await options.afterWorktreeRunChanged();
     },
     // Approval can persist before integration fails; reload that authoritative decision.
-    onError: () => void options.afterWorktreeRunChanged(),
+    onError: (error) => { reportError(error); void options.afterWorktreeRunChanged(); },
   });
 
   return {

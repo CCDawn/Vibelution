@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -103,7 +104,8 @@ function installFetch(options: { initialConfig?: typeof BASE; failApply?: boolea
 
 describe("provider enable auto-save isolation", () => {
   let container: HTMLElement; let root: Root; let client: QueryClient;
-  beforeEach(() => { container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
+  beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] }); container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } }); seedControlTokenForTests(); });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); client.clear(); vi.unstubAllGlobals(); window.sessionStorage.clear(); window.localStorage.clear(); });
   async function ready() {
@@ -152,7 +154,7 @@ describe("provider enable auto-save isolation", () => {
   it("leaves saved state and text drafts intact if persistence fails", async () => {
     const calls = installFetch({ failApply: true }); await ready(); await click("stage-provider");
     await wait(() => container.querySelector('[data-testid="provider-draft"]')?.textContent === "Draft model");
-    await click("toggle-provider"); await wait(() => calls.length === 1 && !!container.querySelector('[class*="noticeError"]'));
+    await click("toggle-provider"); await wait(() => calls.length === 1 && useOperationFeedbackStore.getState().notices.length > 0);
     expect(container.querySelector('[data-testid="provider-enabled"]')?.textContent).toBe("true");
     expect(container.querySelector('[data-testid="provider-draft"]')?.textContent).toBe("Draft model");
     expect(container.querySelector('[data-testid="provider-ids"]')?.textContent).toContain("pending");
@@ -217,7 +219,7 @@ describe("provider enable auto-save isolation", () => {
     await wait(() => container.querySelector('[data-testid="provider-draft"]')?.textContent === "Draft model");
     await click("edit-model-enabled-input");
     await click("toggle-model");
-    await wait(() => calls.length === 1 && !!container.querySelector('[class*="noticeError"]'));
+    await wait(() => calls.length === 1 && useOperationFeedbackStore.getState().notices.length > 0);
     expect(calls[0].publicConfig.llm.providers.relay).toEqual({ ...BASE.llm.providers.relay, models: {
       "model.v1": { ...BASE.llm.providers.relay.models["model.v1"], enabled: false },
     } });

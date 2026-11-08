@@ -116,13 +116,7 @@ export function TeamSourceCollectionControlsWorkspacePanel(props: TeamSourceColl
     knowledgePendingReviewCount,
     formalKnowledgeItemCount,
     selectedTeamKnowledgeCollectionIngestResult,
-    selectedTeamKnowledgeCollectionIngestError,
-    selectedTeamStartSourceCollectionError,
-    selectedTeamRecordSourceCollectionOutputError,
-    selectedTeamExecuteSourceCollectionSearchError,
-    selectedTeamStartSourceCollectionStageTaskError,
     selectedTeamExecuteSourceCollectionSearchResult,
-    selectedTeamRecordSourceCollectionOutputResult,
     renderSourceCollectionStageAgents,
   } = props;
 
@@ -221,25 +215,10 @@ export function TeamSourceCollectionControlsWorkspacePanel(props: TeamSourceColl
                 </span>
               </div>
             ) : null}
-            {selectedTeamKnowledgeCollectionIngestError ? (
-              <div className={styles.messageError}>{selectedTeamKnowledgeCollectionIngestError.message}</div>
-            ) : null}
           </>
         ) : null}
         {selectedSourceCollectionStageId === "finding" ? (
           <>
-            {selectedTeamStartSourceCollectionError ? (
-              <div className={styles.messageError}>{selectedTeamStartSourceCollectionError.message}</div>
-            ) : null}
-            {selectedTeamRecordSourceCollectionOutputError ? (
-              <div className={styles.messageError}>{selectedTeamRecordSourceCollectionOutputError.message}</div>
-            ) : null}
-            {selectedTeamExecuteSourceCollectionSearchError ? (
-              <div className={styles.messageError}>{selectedTeamExecuteSourceCollectionSearchError.message}</div>
-            ) : null}
-            {selectedTeamStartSourceCollectionStageTaskError ? (
-              <div className={styles.messageError}>{selectedTeamStartSourceCollectionStageTaskError.message}</div>
-            ) : null}
             {selectedTeamExecuteSourceCollectionSearchResult ? (
               <div className={styles.messageResult}>
                 <strong>
@@ -254,14 +233,6 @@ export function TeamSourceCollectionControlsWorkspacePanel(props: TeamSourceColl
                     {selectedTeamExecuteSourceCollectionSearchResult.executedQueryCount} {lang === "zh" ? "条搜索" : "queries"} / {selectedTeamExecuteSourceCollectionSearchResult.recordCount} {lang === "zh" ? "条资料记录" : "DataRecord"} / {selectedTeamExecuteSourceCollectionSearchResult.importedCount} {lang === "zh" ? "个候选" : "candidate"}{selectedTeamExecuteSourceCollectionSearchResult.skippedDuplicateCount ? ` / ${selectedTeamExecuteSourceCollectionSearchResult.skippedDuplicateCount} ${lang === "zh" ? "条重复跳过" : "duplicates skipped"}` : ""}{selectedTeamExecuteSourceCollectionSearchResult.filteredExcludedCount ? ` / ${selectedTeamExecuteSourceCollectionSearchResult.filteredExcludedCount} ${lang === "zh" ? "条无效来源已过滤" : "excluded sources filtered"}` : ""}{selectedTeamExecuteSourceCollectionSearchResult.hasMore ? ` / ${selectedTeamExecuteSourceCollectionSearchResult.remainingQueryCount ?? 0} ${lang === "zh" ? "条待继续" : "remaining"}` : ""}
                   </span>
                 )}
-              </div>
-            ) : null}
-            {selectedTeamRecordSourceCollectionOutputResult ? (
-              <div className={styles.messageResult}>
-                <strong>{lang === "zh" ? "已回写" : "Written"}</strong>
-                <span>
-                  {selectedTeamRecordSourceCollectionOutputResult.output.createdRecords.length} {lang === "zh" ? "条资料记录" : "DataRecord"} / {selectedTeamRecordSourceCollectionOutputResult.imported.length} {lang === "zh" ? "个候选" : "candidate"}
-                </span>
               </div>
             ) : null}
           </>

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1113,10 +1114,10 @@ export function ToolsRoute() {
     basePolicy: ToolPolicy | undefined;
     preview: AgentToolPolicyConfiguration;
   }>(null);
-  const [notice, setNotice] = useState<{ tone: "neutral" | "success" | "error"; text: string }>({
-    tone: "neutral",
-    text: "",
-  });
+  const feedback = useOperationFeedback(lang === "zh" ? "工具" : "Tools");
+  const reportNotice = ({ tone, text }: { tone: "neutral" | "success" | "warning" | "error"; text: string }) => {
+    feedback.report({ tone: tone === "neutral" ? "info" : tone, message: text });
+  };
   const [testResult, setTestResult] = useState<ScopedToolTestResult | null>(null);
   const pageVisible = usePageVisibility();
   const requestedAgentId = useMemo(() => String(searchParams.get("agent") || "").trim(), [searchParams]);
@@ -1411,7 +1412,7 @@ export function ToolsRoute() {
         queryKeys.tools(),
         (current) => updatedToolRegistryPayload(current, tool.id, () => tool),
       );
-      setNotice({
+      reportNotice({
         tone: "success",
         text: tool.enabled
           ? lang === "zh" ? `已启用 ${tool.name}` : `Enabled ${tool.name}`
@@ -1426,7 +1427,7 @@ export function ToolsRoute() {
           current, variables.toolId, tool => tool === context.optimisticTool ? context.previousTool! : tool,
         ));
       }
-      setNotice({ tone: "error", text: isToolWriteOutcomeUncertain(error)
+      reportNotice({ tone: "error", text: isToolWriteOutcomeUncertain(error)
         ? lang === "zh" ? "工具启用状态尚未确认，正在刷新工具状态；请核对后再决定是否重试。" : "The tool state is unconfirmed. Refreshing; check its state before retrying."
         : error instanceof Error ? error.message : String(error) });
       refresh();
@@ -1442,7 +1443,7 @@ export function ToolsRoute() {
     // has no structure or selection snapshot that could undo another tool.
     onSuccess: (payload, toolId) => {
       if (!payload.deleted || payload.toolId !== toolId) {
-        setNotice({ tone: "error", text: lang === "zh" ? "工具删除结果尚未确认，请刷新核对后再决定是否重试。" : "Tool deletion is unconfirmed. Refresh and check before retrying." });
+        reportNotice({ tone: "error", text: lang === "zh" ? "工具删除结果尚未确认，请刷新核对后再决定是否重试。" : "Tool deletion is unconfirmed. Refresh and check before retrying." });
         refresh();
         return;
       }
@@ -1455,12 +1456,12 @@ export function ToolsRoute() {
         if (!current.has(toolId)) return current;
         const next = new Set(current); next.delete(toolId); return next;
       });
-      setNotice({ tone: "success", text: payload.summary });
+      reportNotice({ tone: "success", text: payload.summary });
       refresh();
     },
     onError: (error) => {
       if (error instanceof ToolWriteInProgressError) return;
-      setNotice({ tone: "error", text: isToolWriteOutcomeUncertain(error)
+      reportNotice({ tone: "error", text: isToolWriteOutcomeUncertain(error)
         ? lang === "zh" ? "工具删除结果尚未确认，正在刷新工具状态；请核对后再决定是否重试。" : "Tool deletion is unconfirmed. Refreshing; check its state before retrying."
         : error instanceof Error ? error.message : String(error) });
       refresh();
@@ -1481,14 +1482,14 @@ export function ToolsRoute() {
       }),
     onSuccess: (preview) => {
       setToolPolicyPreview(preview);
-      setNotice({
+      reportNotice({
         tone: preview.validation.valid ? "success" : "error",
         text: preview.validation.valid
           ? (lang === "zh" ? `预览完成：下一回合可见 ${preview.preview.visibleTools.length}，可执行 ${preview.preview.executableTools.length}` : `Preview ready: ${preview.preview.visibleTools.length} visible, ${preview.preview.executableTools.length} executable`)
           : preview.validation.errors.join("; "),
       });
     },
-    onError: (error) => setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) }),
+    onError: (error) => reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) }),
   });
 
   const updateToolPolicyMutation = useMutation({
@@ -1539,7 +1540,7 @@ export function ToolsRoute() {
       }
       setToolPolicyDraft(toolPolicyDraftFromAgent(agent));
       setToolPolicyPreview(configuration);
-      setNotice({
+      reportNotice({
         tone: "success",
         text: lang === "zh"
           ? `已保存 ${agent.displayName || agent.agentId} 的工具能力`
@@ -1547,7 +1548,7 @@ export function ToolsRoute() {
       });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
 
@@ -1559,14 +1560,14 @@ export function ToolsRoute() {
         key: toolTestKey(variables.toolId, variables.agentScopeId, variables.agentId),
         result: payload,
       });
-      setNotice({
-        tone: payload.status === "succeeded" ? "success" : "neutral",
+      reportNotice({
+        tone: payload.status === "succeeded" ? "success" : payload.status === "failed" ? "error" : "warning",
         text: payload.message,
       });
     },
     onError: (error, variables) => {
       setTestResult((current) => (current?.key === toolTestKey(variables.toolId, variables.agentScopeId, variables.agentId) ? null : current));
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
 
@@ -1574,7 +1575,7 @@ export function ToolsRoute() {
     mutationFn: (modelRef: string) =>
       setToolImage2DefaultModel(modelRef),
     onSuccess: (payload) => {
-      setNotice({
+      reportNotice({
         tone: "success",
         text:
           lang === "zh"
@@ -1584,7 +1585,7 @@ export function ToolsRoute() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.toolImage2Models() });
     },
     onError: (error) => {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     },
   });
 
@@ -1846,7 +1847,7 @@ export function ToolsRoute() {
       return;
     }
     if (!selectedTools.length) {
-      setNotice({ tone: "error", text: bulkCopy.noSelection });
+      reportNotice({ tone: "error", text: bulkCopy.noSelection });
       return;
     }
     setBulkToolPending(true);
@@ -1862,7 +1863,7 @@ export function ToolsRoute() {
           .filter((item) => item.status === "failed" || item.status === "skipped")
           .map((item) => `${item.toolId}: ${item.reason || item.status}`),
       ];
-      setNotice({
+      reportNotice({
         tone: payload.failedCount > 0 ? "error" : "success",
         text: toolsBulkActionSummary(
           enabled ? bulkCopy.enableResult : bulkCopy.disableResult,
@@ -1876,7 +1877,7 @@ export function ToolsRoute() {
       clearBulkTools();
       refresh();
     } catch (error) {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBulkToolPending(false);
     }
@@ -1887,7 +1888,7 @@ export function ToolsRoute() {
       return;
     }
     if (!selectedTools.length) {
-      setNotice({ tone: "error", text: bulkCopy.noSelection });
+      reportNotice({ tone: "error", text: bulkCopy.noSelection });
       return;
     }
     // Confirm UI lives in VConfirmDialog via toolConfirm.
@@ -1908,7 +1909,7 @@ export function ToolsRoute() {
           .filter((item) => item.status === "failed" || item.status === "skipped")
           .map((item) => `${item.toolId}: ${item.reason || item.status}`),
       ];
-      setNotice({
+      reportNotice({
         tone: payload.failedCount > 0 ? "error" : "success",
         text: toolsBulkActionSummary(
           bulkCopy.deleteResult,
@@ -1922,7 +1923,7 @@ export function ToolsRoute() {
       clearBulkTools();
       refresh();
     } catch (error) {
-      setNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
+      reportNotice({ tone: "error", text: error instanceof Error ? error.message : String(error) });
     } finally {
       setBulkToolPending(false);
     }
@@ -2218,19 +2219,7 @@ export function ToolsRoute() {
         onAgentChange={(agentId) => { setActivePolicyAgentId(agentId); setSearchParams((current) => toolsWorkspaceParams(current, { agent: agentId }), { replace: true }); }}
         onScopeChange={(scopeId) => { setActiveAgentScopeId(scopeId); setSearchParams((current) => toolsWorkspaceParams(current, { scope: scopeId }), { replace: true }); }}
       />
-              {notice.text ? (
-                <p
-                  className={
-                    notice.tone === "error"
-                      ? styles.noticeError
-                      : notice.tone === "success"
-                        ? styles.noticeSuccess
-                        : styles.notice
-                  }
-                >
-                  {notice.text}
-                </p>
-              ) : null}
+
         <div className={styles.detailPanel}>
           {workspaceView === "policy" ? (
           <section id="agent-tools-policy" className={styles.agentPermissionSummaryPanel} data-tools-view="policy">

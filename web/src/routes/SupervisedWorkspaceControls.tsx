@@ -5,6 +5,7 @@ import { fetchEvolutionOverview } from "../api/evolution";
 import { queryKeys } from "../api/queryKeys";
 import { EvolutionOverview } from "../api/types";
 import { resolvePollingInterval, usePageVisibility } from "../app/pollingPolicy";
+import { useOperationFeedback } from "../app/operationFeedback";
 import { VTabs } from "../components/vui";
 import { useAppI18n } from "../i18n/useAppI18n";
 import styles from "./SupervisedWorkspaceControls.styles";
@@ -46,6 +47,7 @@ export function SupervisedWorkspaceControls({
   tabSummaries,
 }: SupervisedWorkspaceControlsProps) {
   const { lang, t, intakeModeLabel } = useAppI18n({ domains: ["evolution"] });
+  const feedback = useOperationFeedback(lang === "zh" ? "监督进化设置" : "Supervised evolution settings");
   const queryClient = useQueryClient();
   const shouldFetchConfig = configIntakeMode == null;
   const shouldFetchOverview = overviewIntakeMode == null;
@@ -66,6 +68,7 @@ export function SupervisedWorkspaceControls({
   const intakeModeMutation = useMutation({
     mutationFn: (intakeMode: IntakeMode) => updateIntakeMode(intakeMode),
     onSuccess: async () => {
+      feedback.success(lang === "zh" ? "监督模式已切换" : "Supervised mode changed");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.configPublic() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.runtimeSummary() }),
@@ -76,6 +79,7 @@ export function SupervisedWorkspaceControls({
         queryClient.invalidateQueries({ queryKey: queryKeys.evolutionChatReview() }),
       ]);
     },
+    onError: (error) => feedback.error(error instanceof Error ? error.message : String(error)),
   });
 
   const currentIntakeMode = getEffectiveIntakeMode(
@@ -142,11 +146,6 @@ export function SupervisedWorkspaceControls({
           />
         </div>
       </div>
-      {intakeModeMutation.isError ? (
-        <p role="alert" className={styles.errorText}>
-          模式切换失败：{intakeModeMutation.error.message}。请重试。
-        </p>
-      ) : null}
     </div>
   );
 }

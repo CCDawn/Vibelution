@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BellRing, Check, ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -42,7 +43,7 @@ export function CompanionProactiveSettingsPopover({
 }: CompanionProactiveSettingsPopoverProps) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [feedback, setFeedback] = useState("");
+  const feedback = useOperationFeedback("虚拟人");
   const binding = companion.snapshot.binding;
   const enabled = binding?.proactiveMessagesEnabled ?? true;
   const currentPresetId = virtualHumanProactivePresetId(
@@ -56,7 +57,7 @@ export function CompanionProactiveSettingsPopover({
 
   useEffect(() => {
     setOpen(false);
-    setFeedback("");
+
   }, [companion.agentId]);
 
   const mutation = useMutation({
@@ -94,7 +95,7 @@ export function CompanionProactiveSettingsPopover({
             : item
         )),
       );
-      setFeedback(lang === "zh" ? "主动联系设置已更新。" : "Proactive contact settings updated.");
+      feedback.success(lang === "zh" ? "主动联系设置已更新。" : "Proactive contact settings updated.");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.virtualHumanCompanions() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.virtualHumanSnapshot(companion.agentId) }),
@@ -102,7 +103,7 @@ export function CompanionProactiveSettingsPopover({
       ]);
     },
     onError: (error) => {
-      setFeedback(error instanceof Error ? error.message : (lang === "zh" ? "更新失败" : "Update failed"));
+      feedback.error(error instanceof Error ? error.message : (lang === "zh" ? "更新失败" : "Update failed"));
     },
   });
 
@@ -193,7 +194,7 @@ export function CompanionProactiveSettingsPopover({
             {lang === "zh" ? "允许这个人物主动联系我" : "Allow this person to contact me proactively"}
           </VCheckbox>
         </div>
-        {feedback ? <p className={styles.feedback} role="status">{feedback}</p> : null}
+
       </VPopover>
     </div>
   );

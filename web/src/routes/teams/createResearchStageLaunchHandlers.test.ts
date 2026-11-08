@@ -27,7 +27,8 @@ function buildHandlers(options: {
 }) {
   const navigate = vi.fn();
   const selectResearchWorkspaceView = vi.fn();
-  const setResearchAdvanceNotice = vi.fn();
+  const reportResearchAdvance = vi.fn();
+  const reportAgentTaskFailure = vi.fn();
   const handlers = createResearchStageLaunchHandlers({
     lang: "zh",
     selectedTeam: { teamId: "team-a" } as Team,
@@ -43,9 +44,10 @@ function buildHandlers(options: {
     },
     navigate,
     selectResearchWorkspaceView,
-    setResearchAdvanceNotice,
+    reportResearchAdvance,
+    reportAgentTaskFailure,
   });
-  return { handlers, navigate, selectResearchWorkspaceView, setResearchAdvanceNotice };
+  return { handlers, navigate, selectResearchWorkspaceView, reportResearchAdvance, reportAgentTaskFailure };
 }
 
 describe("createResearchStageLaunchHandlers", () => {
@@ -85,7 +87,7 @@ describe("createResearchStageLaunchHandlers", () => {
   });
 
   it("suppresses the advance success notice when the underlying action failed", async () => {
-    const { handlers, setResearchAdvanceNotice } = buildHandlers({
+    const { handlers, reportResearchAdvance } = buildHandlers({
       mutateAsync: async () => {
         throw new Error("boom");
       },
@@ -93,17 +95,17 @@ describe("createResearchStageLaunchHandlers", () => {
 
     await handlers.handleResearchAdvanceAction(buildAction());
 
-    expect(setResearchAdvanceNotice).not.toHaveBeenCalled();
+    expect(reportResearchAdvance).not.toHaveBeenCalled();
   });
 
   it("shows the advance success notice only after a completed action", async () => {
     vi.useFakeTimers();
     try {
-      const { handlers, setResearchAdvanceNotice } = buildHandlers({});
+      const { handlers, reportResearchAdvance } = buildHandlers({});
 
       await handlers.handleResearchAdvanceAction(buildAction());
 
-      expect(setResearchAdvanceNotice).toHaveBeenCalledWith(expect.stringContaining("实验设计"));
+      expect(reportResearchAdvance).toHaveBeenCalledWith(expect.stringContaining("实验设计"));
     } finally {
       vi.useRealTimers();
     }

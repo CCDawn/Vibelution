@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Download, MoreHorizontal, RotateCcw } from "lucide-react";
@@ -145,12 +146,11 @@ export function ChallengeQuestionDetailPanel({
 }: ChallengeQuestionDetailPanelProps) {
   const [reviseDialogOpen, setReviseDialogOpen] = useState(false);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
-  const [archiveExportState, setArchiveExportState] = useState<"idle" | "pending" | "error" | "success">("idle");
-  const [archiveExportError, setArchiveExportError] = useState("");
-  const [archiveExportResult, setArchiveExportResult] = useState<{ filename: string; roundsAvailable: boolean } | null>(null);
+  const [archiveExportPending, setArchiveExportPending] = useState(false);
   const [archiveRepairOpen, setArchiveRepairOpen] = useState(false);
   const { lang } = useShellI18n();
   const isZh = lang === "zh";
+  const feedback = useOperationFeedback(isZh ? "题目档案" : "Question archive");
   const detailAnchorGroups = isZh ? DETAIL_ANCHOR_GROUPS_ZH : DETAIL_ANCHOR_GROUPS_EN;
   const phaseTeamId = detail?.teamId || teamId;
   const phaseBoundaryQuery = useQuery({
@@ -183,17 +183,14 @@ export function ChallengeQuestionDetailPanel({
       : "success";
   const resetTargetTeamId = detail?.teamId || teamId;
   const canResetQuestionRun = Boolean(resetTargetTeamId.trim() && requestedQuestionId.trim());
-  const archiveExportPending = archiveExportState === "pending";
   /**
    * Single-file HTML artifact page export (judge/demo handoff). Runs from the
    * in-memory detail payload; the review-round ledger is fetched lazily and a
    * failure only degrades that section instead of blocking the export.
    */
   const handleExportArchivePage = () => {
-    if (!detail || archiveExportState === "pending") return;
-    setArchiveExportState("pending");
-    setArchiveExportError("");
-    setArchiveExportResult(null);
+    if (!detail || archiveExportPending) return;
+    setArchiveExportPending(true);
     const exportTeamId = detail.teamId || teamId;
     void exportQuestionArchivePage({
       detail,
@@ -202,13 +199,17 @@ export function ChallengeQuestionDetailPanel({
       fetchRounds: fetchHypothesisRounds,
     })
       .then((result) => {
-        setArchiveExportResult(result);
-        setArchiveExportState("success");
+        feedback.report({
+          tone: result.roundsAvailable ? "success" : "warning",
+          message: isZh
+            ? `已导出产物页：${result.filename}${result.roundsAvailable ? "" : "（评审轮次暂缺，已按可用数据导出）"}`
+            : `Artifact page exported: ${result.filename}${result.roundsAvailable ? "" : " (review rounds unavailable; exported available data)"}`,
+        });
       })
       .catch((error: unknown) => {
-        setArchiveExportState("error");
-        setArchiveExportError(error instanceof Error ? error.message : String(error));
-      });
+        feedback.error(error instanceof Error ? error.message : String(error));
+      })
+      .finally(() => setArchiveExportPending(false));
   };
   const questionResetMenu = (canResetQuestionRun || detail) ? (
     <VDropdownMenu
@@ -456,32 +457,7 @@ export function ChallengeQuestionDetailPanel({
         </section>
       ) : null}
 
-      {archiveExportState === "error" ? (
-        <div className={css.headerActions} data-testid="question-archive-export-error">
-          <VErrorSummary
-            tone="warning"
-            label={isZh ? "导出产物页失败" : "Artifact page export failed"}
-            summary={isZh
-              ? "产物页未导出，当前任务不受影响；可通过“导出产物页”重试。"
-              : "The artifact page was not exported; the current task is unaffected. Retry via Export artifact page."}
-            details={archiveExportError ? <code>{archiveExportError}</code> : undefined}
-            openLabel={isZh ? "技术细节" : "Technical details"}
-            closeLabel={isZh ? "收起" : "Hide details"}
-          />
-        </div>
-      ) : null}
 
-      {archiveExportState === "success" && archiveExportResult ? (
-        <div
-          className={css.exportSuccess}
-          data-testid="question-archive-export-success"
-          role="status"
-        >
-          {isZh
-            ? `已导出产物页：${archiveExportResult.filename}${archiveExportResult.roundsAvailable ? "" : "（评审轮次暂缺，已按可用数据导出）"}`
-            : `Artifact page exported: ${archiveExportResult.filename}${archiveExportResult.roundsAvailable ? "" : " (review rounds unavailable; exported available data)"}`}
-        </div>
-      ) : null}
 
       <nav className={css.anchorNav} aria-label={isZh ? (readOnlyArchive ? "题目档案章节" : "单题验收章节") : (readOnlyArchive ? "Question archive sections" : "Acceptance sections")}>
         {readOnlyArchive
@@ -598,6 +574,7 @@ function QuestionArchiveReviewTimeline({
   lang: "zh" | "en";
 }) {
   const isZh = lang === "zh";
+  const feedback = useOperationFeedback(isZh ? "题目档案" : "Question archive");
   return (
     <section className={css.section} id="hypothesis-first-rounds">
       <ChallengeQuestionSectionHeading

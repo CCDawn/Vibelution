@@ -1,9 +1,13 @@
 import { FetchJsonHttpError } from "../../api/client";
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { FinanceAIBacktest } from "./FinanceAIBacktest";
 import { FinanceBacktest } from "./FinanceBacktest";
 import type { AIBacktestDateCoverage, AIBacktestPreview, AIBacktestRun } from "../../api/types/financialBacktests";
@@ -200,7 +204,7 @@ it("allows independent backtest preflight when the native research session is un
   await act(async () => root.render(<QueryClientProvider client={client}><FinanceBacktest agentId="a" stock={stock} zh disabled onResearchPrompt={research} /></QueryClientProvider>));
   await act(async () => button("检查数据与预算").click());
   expect(api.previewAIBacktest).toHaveBeenCalledTimes(1);
-  expect(node.textContent).toContain("回测模型配置需要检查");
+  expect(feedbackMessages()).toContain("回测模型配置需要检查");
   expect(api.startAIBacktest).not.toHaveBeenCalled();
   expect(research).not.toHaveBeenCalled();
 });
@@ -488,7 +492,7 @@ it("locks comparison inputs during a request and unlocks them after failure", as
   await act(async () => rejectRequest(new Error("比较服务暂时不可用")));
   expect(axis.disabled).toBe(false);
   expect(button("生成比较").disabled).toBe(false);
-  expect(document.body.textContent).toContain("比较服务暂时不可用");
+  expect(feedbackMessages()).toContain("比较服务暂时不可用");
 });
 
 

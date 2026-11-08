@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search } from "lucide-react";
@@ -209,13 +210,12 @@ function ScreenExplorer({
   const [presetName, setPresetName] = useState("");
   const [selectedPresetId, setSelectedPresetId] = useState(NO_PRESET_ID);
   const [presetMessage, setPresetMessage] = useState("");
-  const [presetStorageError, setPresetStorageError] = useState(false);
+  const feedback = useOperationFeedback("行情筛选");
   const [filterError, setFilterError] = useState("");
   useEffect(() => {
     setPresets(readFinanceScreenPresets(agentId ?? ""));
     setSelectedPresetId(NO_PRESET_ID);
     setPresetMessage("");
-    setPresetStorageError(false);
   }, [agentId]);
   const query = useQuery({
     queryKey: financialResearchKeys.screen(filters),
@@ -247,7 +247,7 @@ function ScreenExplorer({
     const parsed = parseAdvancedFilters(draft);
     if (!parsed.filters) { setFilterError(parsed.error ?? ""); return; }
     setFilterError("");
-    if (!agentId) { setPresetStorageError(true); return; }
+    if (!agentId) { feedback.error(zh ? "筛选预设无法保存在此浏览器" : "Presets could not be saved in this browser"); return; }
     const existing = presets.find((item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     if (!existing && presets.length >= MAX_FINANCE_SCREEN_PRESETS) {
       setPresetMessage(zh ? `最多保存 ${MAX_FINANCE_SCREEN_PRESETS} 组，请先删除一组` : `Keep up to ${MAX_FINANCE_SCREEN_PRESETS} presets; delete one first`);
@@ -256,12 +256,12 @@ function ScreenExplorer({
     const nextPreset: FinanceScreenPreset = { id: existing?.id ?? newPresetId(), name, filters: { ...draft } };
     const next = existing ? presets.map((item) => item.id === existing.id ? nextPreset : item) : [...presets, nextPreset];
     const persisted = writeFinanceScreenPresets(agentId, next);
-    setPresetStorageError(!persisted);
+    if (!persisted) feedback.error(zh ? "筛选预设无法保存在此浏览器" : "Presets could not be saved in this browser");
     if (persisted) {
       setPresets(next);
       setSelectedPresetId(nextPreset.id);
       setPresetName(name);
-      setPresetMessage(zh ? "预设已保存" : "Preset saved");
+      setPresetMessage(""); feedback.success(zh ? "预设已保存" : "Preset saved");
     }
   }
 
@@ -271,7 +271,7 @@ function ScreenExplorer({
     if (!preset) return;
     setDraft({ ...EMPTY_FINANCE_SCREEN_PRESET_FILTERS, ...preset.filters });
     setPresetName(preset.name);
-    setPresetMessage(zh ? "已载入条件；点击筛选读取行情" : "Conditions loaded; run the screen to query quotes");
+    setPresetMessage(""); feedback.success(zh ? "已载入条件；点击筛选读取行情" : "Conditions loaded; run the screen to query quotes");
     setFilterError("");
   }
 
@@ -279,12 +279,12 @@ function ScreenExplorer({
     if (!agentId || selectedPresetId === NO_PRESET_ID) return;
     const next = presets.filter((item) => item.id !== selectedPresetId);
     const persisted = writeFinanceScreenPresets(agentId, next);
-    setPresetStorageError(!persisted);
+    if (!persisted) feedback.error(zh ? "筛选预设无法保存在此浏览器" : "Presets could not be saved in this browser");
     if (persisted) {
       setPresets(next);
       setSelectedPresetId(NO_PRESET_ID);
       setPresetName("");
-      setPresetMessage(zh ? "预设已删除" : "Preset deleted");
+      setPresetMessage(""); feedback.success(zh ? "预设已删除" : "Preset deleted");
     }
   }
 
@@ -319,7 +319,7 @@ function ScreenExplorer({
         <VButton variant="ghost" isDisabled={selectedPresetId === NO_PRESET_ID} onPress={deletePreset}>{zh ? "删除" : "Delete"}</VButton>
         <span className={styles.presetCount}>{presets.length}/{MAX_FINANCE_SCREEN_PRESETS}</span>
       </div> : null}
-      {presetStorageError ? <p className={styles.warning} role="alert">{zh ? "筛选预设无法保存在此浏览器" : "Presets could not be saved in this browser"}</p> : null}
+
       {presetMessage ? <p className={styles.presetMessage} role="status">{presetMessage}</p> : null}
       {filterError ? <p className={styles.warning} role="alert">{filterError}</p> : null}
       <div className={styles.actions}>

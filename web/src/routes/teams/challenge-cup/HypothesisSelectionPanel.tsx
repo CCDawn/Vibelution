@@ -1,3 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
+import { isResearchRequestFailure } from "../researchWorkflowErrorModel";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -59,6 +61,7 @@ export function HypothesisSelectionPanel({
   onOpenReviewMeeting,
 }: HypothesisSelectionPanelProps) {
   const isZh = lang === "zh";
+  const feedback = useOperationFeedback(isZh ? "假说候选" : "Hypothesis candidates");
   const queryClient = useQueryClient();
   const contextQuery = useQuery({
     queryKey: queryKeys.hypothesisFirstSelectionContext(teamId, questionId),
@@ -82,6 +85,7 @@ export function HypothesisSelectionPanel({
       invalidateHypothesisFirstQueries(queryClient, teamId, questionId);
     },
     onError: (error, _vars, ctx) => {
+      if (isResearchRequestFailure(error)) feedback.error(error instanceof Error ? error.message : String(error));
       ctx?.telemetry?.failed(error);
     },
   });
@@ -188,7 +192,7 @@ export function HypothesisSelectionPanel({
                   : (isZh ? "生成候选假说" : "Generate candidates")}
               </VButton>
             ) : null}
-            {generationMutation.isError ? (
+            {generationMutation.isError && !isResearchRequestFailure(generationMutation.error) ? (
               <VErrorSummary
                 label={isZh ? "候选生成失败" : "Candidate generation failed"}
                 summary={

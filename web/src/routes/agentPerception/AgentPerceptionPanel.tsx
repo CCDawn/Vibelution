@@ -709,7 +709,7 @@ function RuntimePanel({
 export function AgentPerceptionPanel({
   agentId, lang, configuration, configurationPending, configurationError, onRetryConfiguration,
   runtime, runtimePending, runtimeError, onRetryRuntime, savePending, saveError, onSave,
-  onOpenSession, draftStore, cancelPending, cancelError, onCancelRun,
+  onOpenSession, draftStore, cancelPending, onCancelRun,
 }: AgentPerceptionPanelProps) {
   const [activeTab, setActiveTab] = useState<"settings" | "history">("settings");
   const [advanced, setAdvanced] = useState(false);
@@ -758,7 +758,6 @@ export function AgentPerceptionPanel({
         {currentConfiguration.configured === false ? <VStateSurface tone="info" density="compact" title={langText(lang, "首次配置 · 草稿尚未生效", "First configuration · draft not applied")}>{copy.legacyHint}</VStateSurface> : null}
         {draft.hasConflict ? <VStateSurface data-testid="agent-perception-policy-conflict" tone="info" density="compact" title={copy.revisionConflictTitle}
           actions={<VButton type="button" isDisabled={savePending} onPress={() => { draft.reset(); setShowChanges(false); }}>{copy.reloadLatest}</VButton>}>{copy.revisionConflictMessage}</VStateSurface> : null}
-        {saveError ? <VStateSurface tone="error" density="compact" title={langText(lang, "保存失败，草稿已保留", "Save failed; draft retained")}>{saveError}</VStateSurface> : null}
         {showChanges && draft.isDirty ? <VSurface tone="inset" className={panelStyles.changeSummary} id={changesId} data-testid="agent-perception-change-summary">
           <strong className={panelStyles.smallText}>{langText(lang, "本次待保存", "Changes to save")}</strong><ul className={panelStyles.changeList}>{changes.map(change => <li key={change}>{change}</li>)}</ul>
           <span className={panelStyles.mutedText}>{langText(lang, "当前生效策略在保存前保持不变。", "The active policy stays unchanged until saved.")}</span>
@@ -815,7 +814,6 @@ export function AgentPerceptionPanel({
       </> : <VSection title={copy.historyTab} meta={runtime?.updatedAt ? readableTime(runtime.updatedAt, lang) : undefined}>
         <p className={panelStyles.paragraph}>{copy.historyHint}</p><RuntimePanel copy={copy} lang={lang} runtime={runtime} configuration={currentConfiguration} pending={runtimePending} error={runtimeError} onRetry={onRetryRuntime} cancelPending={cancelPending} onCancelRun={onCancelRun} onOpenSession={onOpenSession} />
       </VSection>}
-      {cancelError ? <VStateSurface tone="error" density="compact" title={copy.loadFailed}>{cancelError}</VStateSurface> : null}
     </div>
   </VSettingsFormPage>;
 }

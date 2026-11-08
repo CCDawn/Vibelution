@@ -13,6 +13,7 @@ import {
 } from "../../api/runtimeTasks";
 import { queryKeys } from "../../api/queryKeys";
 import { resolvePollingInterval, usePageVisibility } from "../../app/pollingPolicy";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import type { ActiveWorkIndicator, ActiveWorkIndicatorItem, SystemStatusTone } from "../../app/systemStatus";
 import {
   VButton,
@@ -213,6 +214,7 @@ export function RuntimeTasksPanel({
   onExpand,
 }: RuntimeTasksPanelProps) {
   const copy = COPY[lang];
+  const feedback = useOperationFeedback(lang === "zh" ? "运行任务" : "Runtime tasks");
   const queryClient = useQueryClient();
   const pageVisible = usePageVisibility();
   const normalizedActiveSessionId = String(activeSessionId || "").trim();
@@ -222,7 +224,6 @@ export function RuntimeTasksPanel({
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [stopTargetId, setStopTargetId] = useState("");
   const [stopRequestedIds, setStopRequestedIds] = useState<readonly string[]>([]);
-  const [stopRejectedId, setStopRejectedId] = useState("");
   const [endedExtras, setEndedExtras] = useState<RuntimeTaskCard[]>([]);
   const [endedCursor, setEndedCursor] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
@@ -256,7 +257,6 @@ export function RuntimeTasksPanel({
 
   useEffect(() => {
     setSelectedTaskId("");
-    setStopRejectedId("");
   }, [effectiveScope, normalizedActiveSessionId, filter]);
 
   useEffect(() => {
@@ -351,18 +351,19 @@ export function RuntimeTasksPanel({
     mutationFn: (taskId: string) => stopRuntimeTask(taskId),
     onSuccess: (result) => {
       if (result.accepted) {
+        feedback.success(copy.stopHint);
         setStopRequestedIds((current) => current.includes(result.taskId)
           ? current
           : [...current, result.taskId]);
-        setStopRejectedId("");
       } else {
-        setStopRejectedId(result.taskId || stopTargetId);
+        feedback.warning(copy.stopRejected);
       }
       void queryClient.invalidateQueries({ queryKey: ["runtime-tasks"] });
       if (result.accepted) {
         setStopTargetId("");
       }
     },
+    onError: (error) => feedback.error(describeError(error, copy.stopFailed)),
   });
 
   const loadMoreEnded = useCallback(async () => {
@@ -501,11 +502,6 @@ export function RuntimeTasksPanel({
 
   const detailErrorWithoutCard = Boolean(selectedTaskId && detailQuery.isError && !selectedTask);
   const selectedDetailsError = detailQuery.isError && Boolean(selectedTask);
-  const selectedStopError = stopRejectedId === selectedTaskId && stopRejectedId
-    ? copy.stopRejected
-    : stopMutation.isError && stopTargetId === selectedTaskId
-      ? describeError(stopMutation.error, copy.stopFailed)
-      : "";
 
   const renderTaskDetail = selectedTaskId ? (
     <div className={styles.detail}>
@@ -561,7 +557,6 @@ export function RuntimeTasksPanel({
                     variant="ghost"
                     isDisabled={stopPendingForSelection || stopMutation.isPending}
                     onPress={() => {
-                      setStopRejectedId("");
                       setStopTargetId(selectedTask.taskId);
                     }}
                   >
@@ -590,7 +585,6 @@ export function RuntimeTasksPanel({
                 ) : null}
               </div>
               {stopPendingForSelection ? <p className={styles.muted}>{copy.stopHint}</p> : null}
-              {selectedStopError ? <p role="alert" className={styles.muted}>{selectedStopError}</p> : null}
             </header>
 
             {selectedDetailsError ? (

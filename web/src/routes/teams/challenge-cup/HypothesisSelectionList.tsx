@@ -1,3 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
+import { isResearchRequestFailure } from "../researchWorkflowErrorModel";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -43,6 +45,7 @@ export function HypothesisSelectionList({
   hideSubmit = false,
 }: HypothesisSelectionListProps) {
   const isZh = lang === "zh";
+  const feedback = useOperationFeedback(isZh ? "假说筛选" : "Hypothesis selection");
   const queryClient = useQueryClient();
   const contextQuery = useQuery({
     queryKey: queryKeys.hypothesisFirstSelectionContext(teamId, questionId, runId),
@@ -126,6 +129,7 @@ export function HypothesisSelectionList({
       invalidateHypothesisFirstQueries(queryClient, teamId, questionId, runId);
     },
     onError: (error, _vars, ctx) => {
+      if (isResearchRequestFailure(error)) feedback.error(error instanceof Error ? error.message : String(error));
       ctx?.telemetry?.failed(error, {
         stateConflict: isHypothesisFirstCommandStateConflict(error),
       });
@@ -399,7 +403,7 @@ export function HypothesisSelectionList({
           );
         })}
       </div>
-      {recordMutation.isError ? (
+      {recordMutation.isError && !isResearchRequestFailure(recordMutation.error) ? (
         <VErrorSummary
           label={isZh ? "选择记录失败" : "Failed to record selection"}
           summary={

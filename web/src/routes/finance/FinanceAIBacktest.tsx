@@ -1,3 +1,5 @@
+import { isFetchJsonHttpError } from "../../api/client";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { financialBacktestErrorMessage } from "../../api/financialBacktestErrors";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -31,12 +33,19 @@ type BacktestForm = AIBacktestParams & { startDate: string; endDate: string; dat
 
 export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: string; stock: StockIdentity; zh: boolean; disabled: boolean }) {
   const client = useQueryClient();
+  const feedback = useOperationFeedback("AI 回测");
+  const [validationError, setValidationError] = useState("");
+  function reportActionError(cause: unknown) {
+    const message = financialBacktestErrorMessage(cause, zh);
+    if (isFetchJsonHttpError(cause) && cause.status === 422) setValidationError(message);
+    else feedback.error(message);
+  }
   const [form, setForm] = useState<BacktestForm>({ startDate: ago(90), endDate: ago(1), strategy: "只根据已完成的历史日线分析趋势和风险，控制回撤，选择下一交易日的目标仓位；证据不足时保持现金。", initialCash: 100000, maxPositionPct: 80, maxParticipationPct: 1, researchInput: "price_only", decisionInterval: 5, commissionBps: 3, minimumCommission: 5, slippageBps: 5, maxDecisions: 30, maxTokens: 500000 });
   const [scope, setScope] = useState<"single" | "portfolio">("single");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [limitDrafts, setLimitDrafts] = useState<AIBacktestDailyPriceLimits[]>([]);
   const [symbolsText, setSymbolsText] = useState(stock.symbol);
-  const [preview, setPreview] = useState<AIBacktestPreview | null>(null), [selected, setSelected] = useState(""), [pending, setPending] = useState(""), [error, setError] = useState(""), [confirmRetry, setConfirmRetry] = useState(false), [forkOpen, setForkOpen] = useState(false);
+  const [preview, setPreview] = useState<AIBacktestPreview | null>(null), [selected, setSelected] = useState(""), [pending, setPending] = useState(""), [confirmRetry, setConfirmRetry] = useState(false), [forkOpen, setForkOpen] = useState(false);
   const gate = useRef(false), generation = useRef(0), mounted = useRef(true), startRequest = useRef({ previewId: "", id: "" }), portfolioEdited = useRef(false), previousStock = useRef(stock.symbol);
   const parsed = parseFinancialBatchSymbols(symbolsText);
   const inputTokens = symbolsText.trim().split(/[\s,，;；]+/).filter(Boolean);
@@ -57,7 +66,7 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
   useEffect(() => {
     if (previousStock.current === stock.symbol) return;
     previousStock.current = stock.symbol;
-    generation.current += 1; setPreview(null); setError(""); setLimitDrafts([]);
+    generation.current += 1; setPreview(null); setValidationError(""); setLimitDrafts([]);
     if (!portfolioEdited.current) setSymbolsText(stock.symbol);
   }, [stock.symbol]);
 
@@ -67,14 +76,14 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
   const shown = detail.data?.agentId === agentId && detail.data.runId === selected ? detail.data : null;
 
   function edit<K extends keyof BacktestForm>(key: K, value: BacktestForm[K]) {
-    generation.current += 1; setForm(current => ({ ...current, [key]: value })); setPreview(null); setError("");
+    generation.current += 1; setForm(current => ({ ...current, [key]: value })); setPreview(null); setValidationError("");
   }
   function changeScope(value: "single" | "portfolio") {
     if (value === scope) return;
-    generation.current += 1; setScope(value); setPreview(null); setError("");
+    generation.current += 1; setScope(value); setPreview(null); setValidationError("");
   }
   function editSymbols(value: string) {
-    portfolioEdited.current = true; generation.current += 1; setSymbolsText(value); setPreview(null); setError("");
+    portfolioEdited.current = true; generation.current += 1; setSymbolsText(value); setPreview(null); setValidationError("");
   }
   function buildRequest(): AIBacktestRequest {
     const { startDate, endDate, outOfSampleStartDate, ...params } = form;
@@ -90,8 +99,8 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
   }
   async function perform(kind: string, work: () => Promise<void>) {
     if (gate.current) return;
-    gate.current = true; setPending(kind); setError("");
-    try { await work(); } catch (cause) { if (mounted.current) setError(financialBacktestErrorMessage(cause, zh)); }
+    gate.current = true; setPending(kind); setValidationError("");
+    try { await work(); } catch (cause) { if (mounted.current) reportActionError(cause); }
     finally { gate.current = false; if (mounted.current) setPending(""); }
   }
   async function reconcile(run: AIBacktestRun) {
@@ -114,7 +123,7 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
   }
   async function importLimits(file: File | undefined) {
     const expectedGeneration = ++generation.current;
-    setPreview(null); setError(""); setLimitDrafts([]);
+    setPreview(null); setLimitDrafts([]); setValidationError("");
     if (!file) return;
     try {
       if (file.size > 4_000_000) throw new Error(zh ? "限价文件不能超过 4 MB" : "Limit file must be under 4 MB");
@@ -122,7 +131,7 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
       if (!Array.isArray(parsedFile) || !parsedFile.length || parsedFile.length > 10 || parsedFile.some(item => !item || typeof item !== "object" || item.schemaVersion !== 1 || typeof item.symbol !== "string" || !item.source || !Array.isArray(item.records) || !item.records.length || item.records.length > 5000)) throw new Error(zh ? "限价文件格式错误，需要逐股票的来源和每日限价记录" : "Invalid file: supply per-stock sources and daily limit records");
       if (mounted.current && generation.current === expectedGeneration) setLimitDrafts(parsedFile as AIBacktestDailyPriceLimits[]);
     } catch (cause) {
-      if (mounted.current && generation.current === expectedGeneration) setError(financialBacktestErrorMessage(cause, zh));
+      if (mounted.current && generation.current === expectedGeneration) setValidationError(financialBacktestErrorMessage(cause, zh));
     }
   }
   return <div className={styles.page}>
@@ -206,9 +215,10 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
       })}>{zh ? "开始AI回测" : "Start AI backtest"}</VButton>
       <p className={styles.note}>{zh ? "启动会使用当前模型额度。模型使用冻结行情、账户及所选历史证据；训练知识的历史回溯偏差无法消除。" : "Starting consumes model quota. The model receives frozen bars, portfolio and selected historical evidence; training-data hindsight cannot be removed."}</p>
     </VSurface> : null}
-    {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
+
     <div className={styles.row}><h3 className={styles.title}>{zh ? "回测记录 · 当前智能体" : "Backtest history · this agent"}</h3><VButton variant="ghost" icon={<RefreshCw size={14} />} isDisabled={list.isFetching} onPress={() => void list.refetch()}>{zh ? "刷新" : "Refresh"}</VButton></div>
-    {list.isPending ? <VStateSurface tone="loading" busy title={zh ? "读取回测记录" : "Loading backtests"} /> : list.isError ? <VStateSurface tone="error" title={list.error.message} /> : !listed.length ? <VStateSurface tone="empty" density="compact" title={zh ? "当前智能体还没有AI回测" : "No AI backtests for this agent"} /> : <div className={styles.history}>{listed.map(run => <VButton key={run.runId} variant={selected === run.runId ? "secondary" : "ghost"} onPress={() => { setSelected(run.runId); setError(""); }}>{statusLabel(run.status, zh)} · {assetLabel(symbolsForRun(run), zh)} · {new Date(run.startedAt || run.updatedAt).toLocaleString(zh ? "zh-CN" : "en-US")} · {run.completedDecisionCount}/{run.decisionCount}</VButton>)}</div>}
+    {validationError ? <VStateSurface tone="error" density="compact" title={validationError} /> : null}
+    {list.isPending ? <VStateSurface tone="loading" busy title={zh ? "读取回测记录" : "Loading backtests"} /> : list.isError ? <VStateSurface tone="error" title={list.error.message} /> : !listed.length ? <VStateSurface tone="empty" density="compact" title={zh ? "当前智能体还没有AI回测" : "No AI backtests for this agent"} /> : <div className={styles.history}>{listed.map(run => <VButton key={run.runId} variant={selected === run.runId ? "secondary" : "ghost"} onPress={() => { setSelected(run.runId); }}>{statusLabel(run.status, zh)} · {assetLabel(symbolsForRun(run), zh)} · {new Date(run.startedAt || run.updatedAt).toLocaleString(zh ? "zh-CN" : "en-US")} · {run.completedDecisionCount}/{run.decisionCount}</VButton>)}</div>}
     {listed.length > 1 ? <FinanceBacktestComparison agentId={agentId} runs={listed} zh={zh} /> : null}
     <FinanceWalkForward key={agentId} agentId={agentId} sourceRunId={shown?.runId} zh={zh} onSelectRun={id => setSelected(id)} />
     {list.hasNextPage ? <VButton isPending={list.isFetchingNextPage} onPress={() => void list.fetchNextPage()}>{zh ? "更早的记录" : "Earlier runs"}</VButton> : null}

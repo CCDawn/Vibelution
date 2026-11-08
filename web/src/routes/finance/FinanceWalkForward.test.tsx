@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { FinanceWalkForward } from "./FinanceWalkForward";
 import * as api from "../../api/financialWalkForward";
 
@@ -81,7 +85,7 @@ it("previews frozen plan without starting a model, then requires an explicit sta
 it("rejects a response from a different owner and leaves no start control", async () => {
   vi.mocked(api.previewWalkForward).mockResolvedValue({ ...workflow, agentId: "other" });
   await render("source"); await click("滚动样本外验证"); await click("预检滚动计划");
-  expect(node.textContent).toContain("身份不匹配");
+  expect(feedbackMessages()).toContain("身份不匹配");
   expect(node.textContent).not.toContain("按冻结预算启动");
 });
 it("restores uncertain child state without hiding its recovery reason", async () => {
@@ -101,17 +105,20 @@ it("allows an explicit retry of a failed workflow and retains a rejected recover
     expect(api.actWalkForward).not.toHaveBeenCalled();
     await click("继续计划");
     expect(api.actWalkForward).toHaveBeenCalledWith("a", "workflow", "resume");
-    expect(node.textContent).toContain("子回测失败，请先检查子回测");
+    expect(feedbackMessages()).toContain("子回测失败，请先检查子回测");
   } finally {
     notificationDelay = 0;
   }
 });
-it("dismisses an operation error without refetching or replaying a model action", async () => {
+it("dismisses only the toast while retaining the operation failure in notification history", async () => {
   vi.mocked(api.listWalkForward).mockResolvedValue({ items: [{ ...workflow, status: "failed" }] });
   vi.mocked(api.actWalkForward).mockRejectedValueOnce(new Error("子回测暂时不可恢复"));
   await render(); await click("滚动样本外验证"); await click("继续计划");
   const reads = vi.mocked(api.listWalkForward).mock.calls.length;
-  await click("关闭提示");
+  const toast = useOperationFeedbackStore.getState().toasts.find(item => item.tone === "error")!;
+  expect(toast).toBeDefined();
+  useOperationFeedbackStore.getState().dismissToast(toast.id);
+  expect(useOperationFeedbackStore.getState().notices.some(item => item.id === toast.id)).toBe(true);
   expect(node.textContent).not.toContain("子回测暂时不可恢复");
   expect(api.listWalkForward).toHaveBeenCalledTimes(reads);
   expect(api.actWalkForward).toHaveBeenCalledTimes(1);
@@ -129,14 +136,17 @@ it("retries only the list read and clears its error after recovery", async () =>
   expect(node.textContent).toContain("按冻结预算启动");
   expect(api.actWalkForward).not.toHaveBeenCalled();
 });
-it("keeps a list failure visible after dismissing a separate operation failure", async () => {
+it("keeps a list failure visible after dismissing a separate operation toast", async () => {
   vi.mocked(api.listWalkForward).mockRejectedValue(new Error("计划列表离线"));
   vi.mocked(api.previewWalkForward).mockRejectedValue(new Error("预检暂时失败"));
   await render("source"); await click("滚动样本外验证"); await click("预检滚动计划");
   expect(node.textContent).toContain("计划列表离线");
-  expect(node.textContent).toContain("预检暂时失败");
-  await click("关闭提示");
-  expect(node.textContent).not.toContain("预检暂时失败");
+  expect(feedbackMessages()).toContain("预检暂时失败");
+  const toast = useOperationFeedbackStore.getState().toasts.find(item => item.tone === "error")!;
+  expect(toast).toBeDefined();
+  useOperationFeedbackStore.getState().dismissToast(toast.id);
+  expect(useOperationFeedbackStore.getState().notices.some(item => item.id === toast.id)).toBe(true);
+  expect(feedbackMessages()).not.toContain("预检暂时失败");
   expect(node.textContent).toContain("计划列表离线");
   expect(node.textContent).toContain("重新读取");
 });

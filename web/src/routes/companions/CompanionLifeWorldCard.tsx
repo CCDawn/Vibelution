@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BriefcaseBusiness, Laptop, MessageCircleMore, Save, Smartphone } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -125,7 +126,7 @@ export function CompanionLifeWorldCard({
   const queryClient = useQueryClient();
   const projection = useMemo(() => viewFacts(companion), [companion]);
   const [form, setForm] = useState<LifeDraftForm>(() => formFromDraft(projection.draft));
-  const [feedback, setFeedback] = useState("");
+  const feedback = useOperationFeedback("虚拟人");
   const initialForm = useMemo(() => formFromDraft(projection.draft), [projection.draft]);
   const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
   const draft = projection.draft;
@@ -135,7 +136,7 @@ export function CompanionLifeWorldCard({
 
   useEffect(() => {
     setForm(initialForm);
-    setFeedback("");
+
   }, [companion.agentId, initialForm]);
 
   const refresh = async () => {
@@ -171,12 +172,11 @@ export function CompanionLifeWorldCard({
         },
       });
     },
-    onMutate: () => setFeedback(""),
     onSuccess: async () => {
-      setFeedback(lang === "zh" ? "草案已保存，可以确认这份生活档案了。" : "Draft saved. This life profile is ready for confirmation.");
+      feedback.success(lang === "zh" ? "草案已保存，可以确认这份生活档案了。" : "Draft saved. This life profile is ready for confirmation.");
       await refresh();
     },
-    onError: (error) => setFeedback(error instanceof Error ? error.message : (lang === "zh" ? "草案保存失败。" : "Draft save failed.")),
+    onError: (error) => feedback.error(error instanceof Error ? error.message : (lang === "zh" ? "草案保存失败。" : "Draft save failed.")),
   });
 
   const confirmMutation = useMutation({
@@ -190,12 +190,11 @@ export function CompanionLifeWorldCard({
         idempotencyKey: actionKey("life-world-confirm", draft.draftId, draft.revision),
       });
     },
-    onMutate: () => setFeedback(""),
     onSuccess: async () => {
-      setFeedback(lang === "zh" ? "生活档案已确认，生活管家也已准备好。" : "Life profile confirmed and the life steward is ready.");
+      feedback.success(lang === "zh" ? "生活档案已确认，生活管家也已准备好。" : "Life profile confirmed and the life steward is ready.");
       await refresh();
     },
-    onError: (error) => setFeedback(error instanceof Error ? error.message : (lang === "zh" ? "生活档案确认失败。" : "Life profile confirmation failed.")),
+    onError: (error) => feedback.error(error instanceof Error ? error.message : (lang === "zh" ? "生活档案确认失败。" : "Life profile confirmation failed.")),
   });
 
   if (!projection.world || projection.world.setupState === "missing") {
@@ -297,7 +296,7 @@ export function CompanionLifeWorldCard({
           {lang === "zh" ? "生活管理" : "Life management"}
         </VButton>
       ) : null}
-      {feedback ? <p className={styles.notice} role="status">{feedback}</p> : null}
+
       <p className={styles.disclaimer}>{projection.world.draft?.payload.disclaimer || (lang === "zh" ? "学校、单位、物品和金额均为虚构人物的世界内数据。" : "School, workplace, belongings, and money are fictional in-world data.")}</p>
     </section>
   );

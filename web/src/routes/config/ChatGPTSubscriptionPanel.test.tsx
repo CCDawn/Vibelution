@@ -8,6 +8,7 @@ import { ChatGPTSubscriptionApiError } from "../../api/chatgptSubscription";
 import type { ChatGPTSubscriptionModels, ChatGPTSubscriptionStatus } from "../../api/types/chatgptSubscription";
 import { ChatGPTSubscriptionPanel, type AddSubscriptionModels } from "./ChatGPTSubscriptionPanel";
 import { useChatGPTSubscription } from "./useChatGPTSubscription";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import { subscriptionErrorContent, CHATGPT_SUBSCRIPTION_COPY } from "./chatgptSubscriptionCopy";
 import registrySource from "../ConfigProviderRegistryPanel.tsx?raw";
 
@@ -33,6 +34,7 @@ async function render(language: "zh" | "en" = "zh", setupBlockedReason?: string)
 function button(label: string) { return [...container.querySelectorAll("button")].find((item) => item.textContent?.includes(label))!; }
 
 beforeEach(() => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   state = {
     statusQuery: { data: status, error: null, isPending: false, isError: false },
     modelsQuery: { data: catalog, error: null, isPending: false, isSuccess: true, isError: false, isFetching: false },
@@ -58,7 +60,8 @@ describe("ChatGPT subscription card", () => {
     await act(async () => toggle!.click());
     await act(async () => button("添加所选模型").click());
     expect(add).toHaveBeenCalledWith(catalog.models, catalog.provider);
-    expect(container.textContent).toContain("原有默认保持不变");
+    expect(useOperationFeedbackStore.getState().toasts).toEqual([expect.objectContaining({ tone: "success", message: expect.stringContaining("原有默认保持不变") })]);
+    expect(useOperationFeedbackStore.getState().notices).toEqual([]);
   });
 
   it("retains the selected model through quota, network and reauthorization failures, and keeps failed saves retryable", async () => {
@@ -69,21 +72,22 @@ describe("ChatGPT subscription card", () => {
       state = { ...state, actionError: new ChatGPTSubscriptionApiError(code), statusQuery: { ...state.statusQuery, data: code === "reauth_required" ? { ...status, connected: false, state: "reauth_required" } : status } };
       await render();
       expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
-      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      if (code === "reauth_required") expect(container.querySelector('[role="alert"]')).not.toBeNull();
     }
     expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
     state = { ...state, actionError: null, statusQuery: { ...state.statusQuery, data: status } };
     add = vi.fn().mockRejectedValue(new Error("apply failed")); await render();
     await act(async () => button("添加所选模型").click());
-    expect(container.textContent).toContain("模型暂未保存");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error", message: "模型暂未保存" })]);
+    expect(container.textContent).not.toContain("模型暂未保存");
     expect(container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
     expect(button("添加所选模型").disabled).toBe(false);
   });
 
-  it("shows the explicit unconfirmed remote revocation notice and bilingual copy", async () => {
+  it("keeps disconnect results in operation feedback while retaining bilingual account status", async () => {
     state = { ...state, disconnectNotice: "local_only" };
-    await render(); expect(container.textContent).toContain("远端撤销尚未确认");
-    await render("en"); expect(container.textContent).toContain("Remote revocation is not confirmed");
+    await render(); expect(container.textContent).not.toContain("远端撤销尚未确认");
+    await render("en"); expect(container.textContent).not.toContain("Remote revocation is not confirmed");
     expect(container.textContent).toContain("Model availability is confirmed by an actual request");
   });
 

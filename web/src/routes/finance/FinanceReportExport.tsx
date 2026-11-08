@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useRef, useState } from "react";
 import { Download, FileJson, FileText, Printer } from "lucide-react";
 import { downloadFinancialReportExport, downloadFinancialReportPrintHtml, printFinancialReportExport, type FinancialReportFormat } from "../../api/financialReports";
@@ -20,7 +21,7 @@ export function FinanceReportExport(props: FinanceReportExportProps) {
 
 function FinanceReportExportAction({ assistantAgentId, sessionId, turnId, zh }: FinanceReportExportProps) {
   const [exporting, setExporting] = useState<ReportExportAction | null>(null);
-  const [exportError, setExportError] = useState("");
+  const feedback = useOperationFeedback("报告导出");
   const [pdfFallbackAvailable, setPdfFallbackAvailable] = useState(false);
   const activeAttempt = useRef<symbol | null>(null);
   const activeController = useRef<AbortController | null>(null);
@@ -33,7 +34,6 @@ function FinanceReportExportAction({ assistantAgentId, sessionId, turnId, zh }: 
     const controller = new AbortController();
     activeAttempt.current = attempt;
     activeController.current = controller;
-    setExportError("");
     setPdfFallbackAvailable(false);
     setExporting(action);
     try {
@@ -43,10 +43,11 @@ function FinanceReportExportAction({ assistantAgentId, sessionId, turnId, zh }: 
       if (action === "print-html") await downloadFinancialReportPrintHtml(target, options);
       else if (format === "pdf") await printFinancialReportExport(target, options);
       else await downloadFinancialReportExport(target, options);
+      if (!controller.signal.aborted) feedback.success(zh ? "报告已导出" : "Report exported");
     } catch (error) {
       if (activeAttempt.current === attempt && !controller.signal.aborted) {
         setPdfFallbackAvailable(action === "pdf-file");
-        setExportError(error instanceof Error && error.message
+        feedback.error(error instanceof Error && error.message
           ? error.message
           : (zh ? "导出失败，请稍后重试" : "Export failed. Try again."));
       }
@@ -72,7 +73,7 @@ function FinanceReportExportAction({ assistantAgentId, sessionId, turnId, zh }: 
         { id: "pdf", icon: <Printer size={14} />, label: zh ? "打印" : "Print", disabled: exporting !== null, onSelect: () => void exportReport("pdf") },
       ]}
     />
-    {exportError ? <p className={styles.error} role="alert">{exportError}</p> : null}
+
     {pdfFallbackAvailable ? <VButton variant="ghost" isDisabled={exporting !== null} onPress={() => void exportReport("print-html")}>{zh ? "下载打印版" : "Download printable version"}</VButton> : null}
   </div>;
 }

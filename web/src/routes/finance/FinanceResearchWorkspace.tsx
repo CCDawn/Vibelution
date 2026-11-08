@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { activityNeedsContinuation, resolveSessionActivity } from "../sessionActivityState";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -109,6 +110,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
   const [citation, setCitation] = useState<ReportCitation | null>(null);
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [creating, setCreating] = useState(false), [launching, setLaunching] = useState(false), [createError, setCreateError] = useState("");
+  const feedback = useOperationFeedback("金融研究");
   const [upgradingMarket, setUpgradingMarket] = useState(false);
   const marketUpgradeGate = useRef(false);
   const createGate = useRef(false), launchGate = useRef(false);
@@ -233,7 +235,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
       setResearchKind(researchKindFromSession(null, detail.title));
     } catch (error) {
       if (mounted.current && sequence === recordSequence.current) {
-        setCreateError(error instanceof Error ? error.message : (zh ? "记录加载失败" : "Could not open research"));
+        feedback.error(error instanceof Error ? error.message : (zh ? "记录加载失败" : "Could not open research"));
       }
     }
   }
@@ -272,7 +274,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
       }
       client.setQueryData(["finance", "session-binding", assistant.agentId, result.id], result);
       if (mounted.current && locationRef.current.key === expectedLocation && (result.id === sessionId ? routeRef.current.matchesSelection(expected) : routeRef.current.replaceIfStillViewing(expected, { kind: "session", sessionId: result.id }))) { setResearchKind(custom ? "topic" : "stock"); if (start || prepareDraft) draft(text, result.id, start, custom?.depth); else { setDraftRequest(null); setConversationRevealKey(key => key + 1); navigation.showSession(result.id); } }
-    } catch (error) { if (mounted.current) setCreateError(error instanceof Error ? error.message : (zh ? "主会话读取失败，请重试" : "Could not open the advisor conversation")); }
+    } catch (error) { if (mounted.current) feedback.error(error instanceof Error ? error.message : (zh ? "主会话读取失败，请重试" : "Could not open the advisor conversation")); }
     finally { createGate.current = false; launchGate.current = false; if (mounted.current) { setCreating(false); setLaunching(false); } }
   }
   async function startResearch() {
@@ -293,7 +295,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
       await newResearch(true, undefined, false, text);
     } catch (cause) {
       launchGate.current = false;
-      if (mounted.current) { setLaunching(false); setCreateError(cause instanceof Error ? cause.message : "复盘参考读取失败，请重试"); }
+      if (mounted.current) { setLaunching(false); feedback.error(cause instanceof Error ? cause.message : "复盘参考读取失败，请重试"); }
     }
   }
   function startTopicResearch(text: string, title: string, depth: ResearchDepth = "standard") {
@@ -327,7 +329,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
         ...(rows ?? []).filter((row) => row.agentId !== result.assistant.agentId), result.assistant,
       ]);
     } catch (error) {
-      if (mounted.current) setCreateError(error instanceof Error ? error.message : (zh ? "行情查询启用失败，请重试" : "Could not enable market queries"));
+      if (mounted.current) feedback.error(error instanceof Error ? error.message : (zh ? "行情查询启用失败，请重试" : "Could not enable market queries"));
     } finally {
       marketUpgradeGate.current = false;
       if (mounted.current) setUpgradingMarket(false);
@@ -353,7 +355,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
     loading={sidebarQuery.isPending || sidebarSearchPending} error={sidebarQuery.isError && !sidebarSearchPending} hasMore={Boolean(sidebarQuery.hasNextPage)} morePending={sidebarQuery.isFetchingNextPage}
     onRetry={() => void sidebarQuery.refetch()} onMore={() => void sidebarQuery.fetchNextPage()} creating={creating} onNewResearch={requestNewResearch}
     configHref={agentCenterConfigRoute({ agentId: assistant.agentId, returnTo, returnLabel: zh ? "炒股智能体" : "Investment assistant" })} onNavigate={navigateArea}
-    onOpen={record => { if (sidebarCollection === "archived") routeRef.current.openSession(record.id, { replace: false, telemetrySource: "finance_archived_research" }); else { setSessionsOpen(false); void openRecord(record); } }} onAction={lifecycle.requestAction} onBatchAction={lifecycle.requestBatchAction} actionPending={lifecycle.pending} actionError={lifecycle.error} actionNotice={lifecycle.notice} canUndoBatchArchive={lifecycle.canUndoBatchArchive} onUndoBatchArchive={lifecycle.undoBatchArchive} />;
+    onOpen={record => { if (sidebarCollection === "archived") routeRef.current.openSession(record.id, { replace: false, telemetrySource: "finance_archived_research" }); else { setSessionsOpen(false); void openRecord(record); } }} onAction={lifecycle.requestAction} onBatchAction={lifecycle.requestBatchAction} actionPending={lifecycle.pending} canUndoBatchArchive={lifecycle.canUndoBatchArchive} onUndoBatchArchive={lifecycle.undoBatchArchive} />;
   const activeSession = records.find(row => row.id === sessionId) ?? (currentView ? { id: sessionId, agentId: assistant.agentId, title: currentView.title, status: currentView.status, terminalReason: currentView.terminalReason, taskSummary: "", lastActive: "", updatedAt: "", currentPhase: currentView.phase || "" } : undefined);
   const sessionTabs = <FinanceDesktopSessions key={assistant.agentId} activeId={sessionId} sessions={records} activeSession={activeSession} removedIds={lifecycle.removedSessionIds} zh={zh} creating={creating} pending={lifecycle.pending} onOpen={record => { void openRecord(record); }} onNew={requestNewResearch} onManage={() => setSessionsOpen(true)} onAction={lifecycle.requestAction} />;
   const asideHeader = <VTabs listClassName={styles.workspaceGroupTabList} value={asideTab} onValueChange={value => { if (value === "report") { setAsideTab("overview"); setTab("report"); } else setAsideTab(value); }} aria-label={zh ? "研究辅助面板" : "Research inspector"} items={[{ id: "overview", label: zh ? "研究概览" : "Overview" }, { id: "process", label: zh ? "研究过程" : "Activity" }, { id: "evidence", label: zh ? "来源资料" : "Sources" }, { id: "report", label: zh ? "研究报告" : "Report" }]} />;
@@ -394,7 +396,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
     title={area === "workspace" ? preparing ? (zh ? "新研究" : "New research") : !researchContextMatches && researchStock ? `${researchStock.name} (${researchStock.ticker})` : currentView?.title || records.find(row => row.id === sessionId)?.title || (zh ? "股票研究" : "Stock research") : zh ? contextTitle?.zh || activeGroup.zh : contextTitle?.en || activeGroup.en}
     meta={area === "workspace" && researchKind === "stock" ? researchStock?.ticker : undefined}
     actions={area === "workspace" ? <><VDropdownMenu align="end" trigger={<VIconButton variant="ghost" className={styles.workspacePaneAction} label={zh ? "股票资料与研究设置" : "Stock data and research settings"} icon={<Settings2 size={15} />} />} items={[{ id: "investment", label: zh ? "我的投资条件" : "My investment conditions", onSelect: () => setInvestmentOpen(true) }, { id: "advisor", label: zh ? "回到投资主会话" : "Advisor conversation", onSelect: () => { void newResearch(); } }, { id: "overview", label: researchKind === "topic" ? (zh ? "研究设置" : "Research settings") : (zh ? "股票概览与研究设置" : "Overview and settings"), onSelect: () => setTab("overview") }, ...(researchKind === "stock" ? [{ id: "news", label: zh ? "新闻公告" : "News", onSelect: () => setTab("news") }, { id: "fundamentals", label: zh ? "财务指标" : "Financials", onSelect: () => setTab("fundamentals") }] : [])]} />{tab !== "report" ? <VButton variant="ghost" className={styles.workspacePaneAction} icon={<FileText size={14} />} onPress={() => setTab("report")}>{zh ? "报告" : "Report"}</VButton> : null}</> : undefined}>
-    {createError || lifecycle.error ? <VStateSurface tone="error" title={zh ? "操作未完成" : "Could not complete action"}><span className={styles.workspaceErrorText}>{createError || lifecycle.error}</span></VStateSurface> : null}
+    {createError ? <VStateSurface tone="error" title={zh ? "操作未完成" : "Could not complete action"}><span className={styles.workspaceErrorText}>{createError}</span></VStateSurface> : null}
     {nativeReady && modelGateIssue && !currentView?.sessionLlmOptionsLoading && (currentView?.sessionLlmOptionsError || currentView?.sessionLlmOptions) && !isBacktest ? <VStateSurface tone="error" density="compact" title={currentView?.sessionLlmOptionsError ? (zh ? "模型选项读取失败" : "Could not read model options") : (zh ? "研究模型暂不可用" : "Research model unavailable")} actions={currentView?.sessionLlmOptionsError
       ? <VButton onPress={() => void client.invalidateQueries({ queryKey: queryKeys.sessionLlmOptions(sessionId), exact: true })}>{zh ? "重试读取" : "Retry"}</VButton>
       : <VRouteLinkButton to={agentCenterConfigRoute({ agentId: assistant.agentId, returnTo, returnLabel: zh ? "炒股智能体" : "Investment assistant" })}>{zh ? "检查助手配置" : "Check assistant settings"}</VRouteLinkButton>}>{currentView?.sessionLlmOptionsError
@@ -407,7 +409,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
     <VDialog open={asideTab !== "overview" && !(area === "workspace" && tab === "research")} onOpenChange={open => { if (!open) { setCitation(null); setAsideTab("overview"); } }} title={asideTab === "evidence" ? (zh ? "引用资料" : "Referenced sources") : (zh ? "研究过程" : "Research activity")} size="xl" contentClassName={styles.sessionManager}>{asideHeader}{aside}</VDialog>
     {area === "watchlist" || area === "screen" || (area === "workspace" && tab === "report") ? <div className={styles.workspaceInlineContext}>{contextInspector}</div> : null}
     {activeGroup.id === "market" || preparing || area === "workspace" && tab === "overview" || isBacktest ? stockLookup : null}
-    {stocks.storageError ? <VStateSurface density="compact" tone="error" title={zh ? "自选保存失败" : "Watchlist save failed"}>{stocks.error}</VStateSurface> : null}
+    {stocks.storageError ? <VStateSurface density="compact" tone="error" title={zh ? "自选读取失败" : "Watchlist unavailable"}>{stocks.error}</VStateSurface> : null}
     {<FinanceLazySurface className={styles.workspaceCollection}>{area === "dashboard" ? <div className={styles.workspaceCollection}><FinanceDashboard assistant={assistant} watchlist={stocks.watchlist} recentResearch={records} onNavigate={setArea} onSelectStock={selectStock} onOpenResearch={openRecord} onRefresh={() => history.refetch().then(() => undefined)} zh={zh} /></div> : area === "workspace" ?<>{tab === "research" || tab === "report" ? null : researchKind === "stock" ? <FinanceStockHeader stock={stocks.selected} query={market} starred={stocks.watchlist.some((stock) => stock.symbol === stocks.selected.symbol)} onToggleStar={() => stocks.toggleStock(market.data?.stock ?? stocks.selected)} zh={zh} compact /> : <div className={styles.workspaceTopicHeader}><strong>{currentView?.title || (zh ? "主题研究" : "Topic research")}</strong><VButton variant="ghost" onPress={() => setArea("general")}>{zh ? "新主题" : "New topic"}</VButton></div>}{tab !== "research" && !preparing ? <div className={styles.workspaceViewTabs}><VTabs listClassName={styles.workspaceGroupTabList} value={tab} onValueChange={setTab} aria-label={zh ? "股票研究视图" : "Stock research view"} items={[{ id: "overview", label: researchKind === "topic" ? (zh ? "研究设置" : "Research settings") : (zh ? "股票概览" : "Overview") }, ...(researchKind === "stock" ? [{ id: "news", label: zh ? "新闻公告" : "News" }, { id: "fundamentals", label: zh ? "财务指标" : "Financials" }] : []), { id: "research", label: zh ? "AI 研究" : "AI research" }, { id: "report", label: zh ? "研究报告" : "Report" }]} /></div> : null}
       {tab === "news" || tab === "fundamentals" ? <div className={styles.workspaceCollection}><FinanceMarketExplorer mode={tab} stock={stocks.selected} onSelectStock={selectStock} onResearchPrompt={prepareResearchPrompt} zh={zh} /></div> : tab === "overview" && researchKind === "topic" ? <FinanceGeneralResearch onStart={startTopicResearch} disabled={researchDisabled} pending={creating || launching} zh={zh} /> : tab !== "research" ? <div className={styles.workspaceOverview}>{tab === "overview" ? <><div className={styles.researchGuide} aria-label={zh ? "当前股票" : "Current stock"}><span className={styles.small}>{zh ? "1 选择股票  →  2 确认研究范围  →  3 查看过程与报告" : "1 Choose a stock → 2 Set scope → 3 Read activity and report"}</span><h2 className={styles.researchGuideTitle}>{zh ? `研究 ${stocks.selected.name}` : `Research ${stocks.selected.name}`}</h2><p className={styles.small}>{zh ? "先在上方搜索股票，再确认本次研究设置。研究开始后可在研究概览查看进展。" : "Find a stock above, then confirm the settings. Follow progress in the research overview."}</p></div>{researchConfig}{!preparing ? <><FinanceStockFacts quote={market.data?.stock} zh={zh} /><FinanceMarketPanel query={market} period={period} onPeriodChange={setPeriod} zh={zh} /></> : null}{!preparing ? <FinanceResearchReport onSupplementEvidence={onOpenResearchChat} assistantAgentId={assistant.agentId} sessionId={sessionId} report={stockReport} zh={zh} busy={busy} summaryOnly onCitation={focusCitation} onResearch={() => { if (stockReport) setTab("report"); else startResearch(); }} /> : null}</> : <FinanceResearchReport onSupplementEvidence={onOpenResearchChat} assistantAgentId={assistant.agentId} sessionId={sessionId} report={researchKind === "topic" ? report : stockReport} topic={researchKind === "topic"} zh={zh} busy={busy} onCitation={focusCitation} onResearch={researchKind === "topic" ? () => setArea("general") : startResearch} />}</div> : null}
     </> : area === "general" ? <FinanceGeneralResearch onStart={startTopicResearch} disabled={researchDisabled} pending={creating || launching} zh={zh} />

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 /**
  * Source-collection write mutations for Teams (search/extract/quality/graph/ingestion).
  * EventSource-free; Route remains draft/view/session-task orchestration boundary.
@@ -62,8 +63,11 @@ export type UseTeamSourceCollectionMutationsOptions = {
 
 export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectionMutationsOptions) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback("资料收集");
+  const reportRequestError = (error: unknown) => feedback.error(error instanceof Error ? error.message : String(error));
 
   const recordSourceCollectionOutputMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: async (payload: { teamId: string; runId: string; draft: SourceCollectionOutputDraft }) => {
       const output = await recordDataProcessingCollectionOutput<DataProcessingCollectionOutputPayload>(
         payload.runId,
@@ -111,6 +115,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
       return { output, imported };
     },
     onSuccess: (payload, variables) => {
+      feedback.success(`已回写 ${payload.output.createdRecords.length} 条资料记录 / ${payload.imported.length} 个候选。`);
       options.setSourceCollectionOutputDraft((current) => ({
         ...current,
         title: "",
@@ -136,6 +141,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const executeSourceCollectionSearchMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; runId: string; assignmentId?: string; maxQueries?: number; maxResultsPerQuery?: number }) =>
       executeSourceCollectionSearch<TeamWorkflowSourceCollectionSearchExecutionPayload>(
         payload.teamId,
@@ -185,6 +191,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const extractSourceCollectionCandidatesMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; runId: string; extractionAgentId: string; maxRecords?: number; force?: boolean; notes?: string }) =>
       extractSourceCollectionCandidates(payload.teamId, {
         runId: payload.runId,
@@ -227,15 +234,20 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const openSourceCollectionStorageMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; runId: string; target: SourceCollectionStorageOpenTarget }) =>
       openSourceCollectionStorage<TeamWorkflowSourceCollectionStorageOpenPayload>(
         payload.teamId,
         payload.runId,
         { target: payload.target },
       ),
+    onSuccess: (payload) => {
+      feedback.success(`已打开 ${payload.openedPath || payload.path}`);
+    },
   });
 
   const assessSourceQualityMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; candidateId: string; decision: "approved" | "needs_revision" | "rejected" }) =>
       assessCandidateSourceQuality<TeamWorkflowSourceQualityAssessmentPayload>(
         payload.teamId,
@@ -265,6 +277,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const assessSourceQualityBatchMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; assessedByAgent: string; maxCandidates?: number; force?: boolean; notes?: string }) =>
       assessSourceQualityBatch<TeamWorkflowSourceQualityBatchAssessmentPayload>(payload.teamId, {
         assessedByAgent: payload.assessedByAgent,
@@ -285,6 +298,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const planPaperNoteChunksMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; candidateId: string }) =>
       planPaperNoteChunks<TeamWorkflowPaperNoteChunkPlanPayload>(
         payload.teamId,
@@ -306,6 +320,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const buildCandidateGraphMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (variables: {
       teamId: string;
       title?: string;
@@ -335,6 +350,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const runKnowledgeIngestionPrecheckMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (variables: { teamId: string; stewardAgentId: string; targetDomain?: string; maxCandidates?: number }) =>
       runKnowledgeIngestionPrecheck<TeamWorkflowKnowledgeIngestionPrecheckPayload>(variables.teamId, {
         stewardAgentId: variables.stewardAgentId,
@@ -352,6 +368,7 @@ export function useTeamSourceCollectionMutations(options: UseTeamSourceCollectio
   });
 
   const runKnowledgeCollectionCompletionMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (variables: {
       teamId: string;
       runId?: string;

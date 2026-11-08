@@ -1,4 +1,4 @@
-import { Brain, CheckCircle2, Copy as CopyIcon, Eye, FileText, Link2, TriangleAlert } from "lucide-react";
+import { Brain, CheckCircle2, Copy as CopyIcon, Eye, FileText, Link2 } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { MemoryItem, MemorySection } from "../api/types";
@@ -42,11 +42,6 @@ type MemoryDetailChannelPill = {
   hint: string;
 };
 
-type MemoryDetailFeedback = {
-  tone: "idle" | "success" | "error";
-  text: string;
-};
-
 type MemoryDetailPanelProps = {
   copy: MemoryDetailPanelCopy;
   showEditor: boolean;
@@ -55,7 +50,6 @@ type MemoryDetailPanelProps = {
   item: MemoryItem | null;
   activeImpact: MemoryDetailImpact | null;
   channelPills: MemoryDetailChannelPill[];
-  copyFeedback: MemoryDetailFeedback;
   canCopyRawContent: boolean;
   isDetailFetching: boolean;
   detailErrorText: string;
@@ -90,7 +84,6 @@ export function MemoryDetailPanel({
   item,
   activeImpact,
   channelPills,
-  copyFeedback,
   canCopyRawContent,
   isDetailFetching,
   detailErrorText,
@@ -162,12 +155,6 @@ export function MemoryDetailPanel({
             </VButton>
           </div>
 
-          {copyFeedback.tone !== "idle" ? (
-            <p className={styles.copyNotice} data-tone={copyFeedback.tone}>
-              {copyFeedback.tone === "success" ? <CheckCircle2 size={14} /> : <TriangleAlert size={14} />}
-              <span>{copyFeedback.text}</span>
-            </p>
-          ) : null}
 
           <div className={styles.factGrid}>
             <section>

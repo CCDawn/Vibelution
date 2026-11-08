@@ -174,7 +174,7 @@ describe("EvolutionRoute library user flow contract", () => {
     expect(routeSource).toContain("goal: selfGoalInput.trim()");
     expect(routeSource).toContain("maxIterations: 1");
     expect(routeSource).toContain("onStartRun={() => startSelfAutonomousLoopMutation.mutate({");
-    expect(routeSource).toContain("startWorktreeError={startSelfAutonomousLoopMutation.error?.message ?? \"\"}");
+    expect(routeSource).toContain('startWorktreeError=""');
     expect(routeSource).not.toContain("startSelfWorktreeRunMutation");
     expect(routeSource).not.toContain('"/api/evolution/self/runs"');
     expect(routeSource).not.toContain("startSelfRunMutation");
@@ -396,8 +396,8 @@ describe("EvolutionRoute library user flow contract", () => {
     expect(routeSource).not.toMatch(/import \{ EvolutionProposalActionBandsPanel \} from "\.\/EvolutionProposalActionBandsPanel"/);
     expect(supervisedLibraryViewSource).toContain("<EvolutionProposalActionBandsPanel");
     expect(supervisedLibraryViewSource).toContain("proposal={proposalDetail}");
-    expect(routeSource).toContain("actionError={actionMutation.error?.message ?? \"\"}");
-    expect(routeSource).toContain("deleteProposalError={deleteProposalMutation.error?.message ?? \"\"}");
+    expect(routeSource).toContain('actionError=""');
+    expect(routeSource).toContain('deleteProposalError=""');
     expect(routeSource).toContain("onRunAction={triggerRunAction}");
     expect(routeSource).toContain("onDeleteProposal={triggerProposalDelete}");
     expect(routeSource).not.toContain("proposalDetailQuery.data.availableActions.map((action)");

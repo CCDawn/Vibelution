@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import styles from "./GenericWorkflowWorkspace.styles";
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, FileText, Play, Plus } from "lucide-react";
@@ -50,7 +51,7 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const [launchKey, setLaunchKey] = useState("");
     const [values, setValues] = useState<Record<string, string>>({});
     const [formError, setFormError] = useState("");
-    const [notice, setNotice] = useState("");
+    const feedback = useOperationFeedback("工作流");
     const [showCreate, setShowCreate] = useState(false);
     const [newName, setNewName] = useState("");
     const [createTemplate, setCreateTemplate] = useState("blank");
@@ -61,17 +62,17 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const [showArtifact, setShowArtifact] = useState(false);
     const [deleteStepId, setDeleteStepId] = useState("");
     const [inspectorOpen, setInspectorOpen] = useState(false);
-    useEffect(() => { setLaunchFlow(null); setFormError(""); setNotice(""); }, [team.teamId, flowId]);
+    useEffect(() => { setLaunchFlow(null); setFormError(""); }, [team.teamId, flowId]);
     const displayedFlow = mode === "run" && run ? run.flow : flow;
     const step = displayedFlow?.steps.find(item => item.id === selectedId) ?? displayedFlow?.steps[0];
     const active = run?.status === "running" || run?.status === "waiting";
     const currentAttempt = run?.attempts?.filter(item => item.nodeId === run.flow.steps[run.current]?.id).at(-1);
     const currentSessionUrl = currentAttempt?.sessionId ? `/chat?${new URLSearchParams({ session: currentAttempt.sessionId, turn: currentAttempt.turnId })}` : "";
-    function selectFlow(id: string) { workspace.selectFlow(id); setSelectedId(""); setNotice(""); setInspectorOpen(false); }
+    function selectFlow(id: string) { workspace.selectFlow(id); setSelectedId(""); setInspectorOpen(false); }
     function editStep(patch: Partial<Step>) { editFlow(current => ({ ...current, steps: current.steps.map(item => item.id === (selectedId || current.steps[0]?.id) ? { ...item, ...patch } : item) })); }
     function editField(id: string, patch: Partial<InputField>) { editFlow(current => ({ ...current, fields: current.fields.map(item => item.id === id ? { ...item, ...patch } : item) })); }
     async function save() { const saved = await workspace.save(); if (saved)
-        setNotice("流程已保存。"); }
+        feedback.success("流程已保存。"); }
     async function openRun() {
         const saved = await workspace.save();
         if (!saved)
@@ -142,13 +143,13 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
         {run.error && <div className={styles.grid1}><p role="alert" className={styles.caption8}>{run.error}</p>{currentSessionUrl && <VRouteLinkButton to={currentSessionUrl} variant="ghost">打开原生会话</VRouteLinkButton>}</div>}<p className={[styles.caption4, muted].filter(Boolean).join(" ")}>运行使用启动时保存的流程，后续设计修改留在草稿中。</p>
       </> : <><p className={[styles.text6, muted].filter(Boolean).join(" ")}>开始一次运行，填写这条流程定义的输入。</p><div className={styles.grid5}>{displayedFlow.fields.map(item => <div key={item.id} className={styles.row3}><span>{item.label}</span><span className={[styles.caption5, muted].filter(Boolean).join(" ")}>{item.required ? "必填" : "选填"}</span></div>)}</div></>}
   </WorkflowInspectorFrame>;
-    return <><WorkbenchShell flows={flows} flow={flow} run={run} runs={runs} mode={mode} selectedId={selectedId} dirty={dirty} inspector={inspector} notice={notice} teamId={team.teamId} teams={teams} onTeam={onTeam} members={members} onDiscussion={onDiscussion} onHistory={onHistory} saving={workspace.saving} pending={workspace.pending} loading={workspace.loading} error={workspace.error} onReload={workspace.reload} inspectorOpen={inspectorOpen} onInspectorOpen={setInspectorOpen} onMode={value => { setMode(value); setInspectorOpen(false); }} onFlow={selectFlow} onStep={setSelectedId} onRun={id => { const item = runs.find(entry => entry.id === id); workspace.selectRun(id); setSelectedId(item?.flow.steps[Math.min(item.current, item.flow.steps.length - 1)]?.id || "input"); }} onSave={() => save()} onStart={openRun} onStop={() => void workspace.command("stop")} onCreate={() => { setNewName(""); setCreateTemplate("blank"); setShowCreate(true); }} onTemplate={id => { setNewName(workflowTemplateOptions.find(item => item.id === id)?.label.replace(/模板$/, "") || ""); setCreateTemplate(id); setShowCreate(true); }} onAddStep={() => { setStepName(""); setShowAddStep(true); }} onMembers={() => setShowMembers(true)} onArtifact={() => setShowArtifact(true)} onDismiss={() => setNotice("")}/>
+    return <><WorkbenchShell flows={flows} flow={flow} run={run} runs={runs} mode={mode} selectedId={selectedId} dirty={dirty} inspector={inspector} teamId={team.teamId} teams={teams} onTeam={onTeam} members={members} onDiscussion={onDiscussion} onHistory={onHistory} saving={workspace.saving} pending={workspace.pending} loading={workspace.loading} error={workspace.loadError} onReload={workspace.reload} inspectorOpen={inspectorOpen} onInspectorOpen={setInspectorOpen} onMode={value => { setMode(value); setInspectorOpen(false); }} onFlow={selectFlow} onStep={setSelectedId} onRun={id => { const item = runs.find(entry => entry.id === id); workspace.selectRun(id); setSelectedId(item?.flow.steps[Math.min(item.current, item.flow.steps.length - 1)]?.id || "input"); }} onSave={() => save()} onStart={openRun} onStop={() => void workspace.command("stop")} onCreate={() => { setNewName(""); setCreateTemplate("blank"); setShowCreate(true); }} onTemplate={id => { setNewName(workflowTemplateOptions.find(item => item.id === id)?.label.replace(/模板$/, "") || ""); setCreateTemplate(id); setShowCreate(true); }} onAddStep={() => { setStepName(""); setShowAddStep(true); }} onMembers={() => setShowMembers(true)} onArtifact={() => setShowArtifact(true)}/>
     <VDialog className={styles.control4} open={Boolean(launchFlow)} onOpenChange={open => { if (!open)
         setLaunchFlow(null); }} title="开始一次运行" description={launchFlow?.name} size="lg" footer={<><VButton density="normal" onClick={() => setLaunchFlow(null)}>取消</VButton><VButton type="submit" form="launch-form" density="normal" variant="primary" className={primary} isPending={workspace.pending} isDisabled={workspace.pending} icon={<Play size={14}/>}>开始运行</VButton></>}>
       <form id="launch-form" onSubmit={event => { event.preventDefault(); startRun(); }} className={styles.grid6}>
         {launchFlow?.fields.map(item => <div key={item.id} className={styles.grid5}><label htmlFor={`run-${item.id}`} className={styles.text7}>{item.label}{item.required && <span className={styles.text8} aria-label="必填">*</span>}</label>{item.kind === "paragraph" ? <VTextarea id={`run-${item.id}`} aria-label={item.label} aria-required={item.required} value={values[item.id] || ""} onChange={event => updateValue(item.id, event.target.value)} rows={4} placeholder={`请输入${item.label}`} className={styles.text9}/> : item.kind === "select" ? <VSelect id={`run-${item.id}`} aria-label={item.label} selectedKey={values[item.id] || null} placeholder={`请选择${item.label}`} options={item.options.map(option => ({ id: option, label: option }))} onSelectionChange={key => updateValue(item.id, String(key))}/> : <VInput id={`run-${item.id}`} aria-label={item.label} aria-required={item.required} value={values[item.id] || ""} onChange={event => updateValue(item.id, event.target.value)} placeholder={`请输入${item.label}`} className={field}/>}</div>)}
         {launchFlow?.fields.length === 0 && <p className={[styles.text6, muted].filter(Boolean).join(" ")}>此流程无需额外输入，可以直接开始。</p>}
-        {(formError || workspace.error) && <p role="alert" className={styles.surface3}>{formError || workspace.error}</p>}
+        {formError && <p role="alert" className={styles.surface3}>{formError}</p>}
       </form>
     </VDialog>
     <VDialog className={styles.control4} open={showCreate} onOpenChange={setShowCreate} title="创建你的流程" description="定义入口、协作步骤和交付结果。" footer={<><VButton onClick={() => setShowCreate(false)}>取消</VButton><VButton variant="primary" className={primary} isDisabled={!newName.trim()} disabledReason="请先填写流程名称" onClick={createFlow}>创建流程</VButton></>}><div className={styles.grid6}><Field label="流程名称"><VInput aria-label="流程名称" value={newName} onChange={event => setNewName(event.target.value)} placeholder="给流程起一个名字" className={field}/></Field><Field label="起点"><VSelect aria-label="流程起点" selectedKey={createTemplate} onSelectionChange={key => setCreateTemplate(String(key))} options={workflowTemplateOptions}/></Field></div></VDialog>

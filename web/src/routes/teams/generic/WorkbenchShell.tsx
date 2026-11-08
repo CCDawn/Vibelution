@@ -34,7 +34,6 @@ type Props = {
     selectedId: string;
     dirty: boolean;
     inspector: ReactNode;
-    notice: string;
     inspectorOpen: boolean;
     onInspectorOpen: (open: boolean) => void;
     onMode: (mode: "design" | "run") => void;
@@ -49,7 +48,6 @@ type Props = {
     onAddStep: () => void;
     onMembers: () => void;
     onArtifact: () => void;
-    onDismiss: () => void;
 };
 const primary = "!h-8 !min-h-8 !rounded-md !px-3 !text-vui-micro-13";
 const quiet = "!h-8 !min-h-8 !border-transparent !text-[var(--fg-secondary)] !text-vui-micro-13";
@@ -101,7 +99,6 @@ export function WorkbenchShell(props: Props) {
 
   return <div aria-busy={props.loading || undefined} data-team-workspace-loading={props.loading || undefined} className={styles.part53}>
     {props.loading && <span role="status" className={styles.srOnly}>{props.loadingLabel || "正在读取流程…"}</span>}
-    {props.notice && <div role="status" className={styles.part54}><span>{props.notice}</span><VButton variant="ghost" className={styles.part45} onClick={props.onDismiss}>关闭提示</VButton></div>}
     {props.error && <div role="alert" className={styles.part55}><span>{props.error}</span><VButton variant="ghost" onClick={props.onReload}>重新读取</VButton></div>}
     <main inert={props.loading || undefined} className={styles.part56}><VCanvasWorkbenchPage hideHeader chrome="embedded" title="团队流程工作台" ariaLabel="团队流程工作台" domainRecipe="generic-team-workspace" className={styles.part57} layoutId={WORKBENCH_LAYOUT_IDS.teams} resize={{ sidebar:{id:"flows",defaultWidth:224,minWidth:200,maxWidth:280},aside:{id:"flow-inspector",defaultWidth:312,minWidth:280,maxWidth:400} }} rail={rail} railClassName="!overflow-hidden !rounded-none !border-0" canvas={canvas} canvasClassName="!rounded-none !border-0 !bg-[var(--vui-surface-chat)]" inspector={props.inspector} inspectorClassName="!rounded-none !border-0 !border-l !border-[var(--vui-border-subtle)] !bg-[var(--vui-surface-chat)]" responsive={{enabled:true,rail:{label:"流程与成员",open:railOpen,onOpenChange:setRailOpen},inspector:{label:mode === "design" ? "节点配置" : "运行详情",open:props.inspectorOpen,onOpenChange:props.onInspectorOpen}}}/></main>
   </div>;

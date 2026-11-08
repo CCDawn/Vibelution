@@ -10,6 +10,7 @@ import {
 } from "../../api/projectAgentBus";
 import type { ProjectAgentBusEvent, ProjectAgentBusTimeline } from "../../api/types";
 import { agentBroadcastEventTimeMs } from "../../app/agentBroadcastBadge";
+import { LauncherNotificationTopbar } from "../../app/LauncherNotificationTopbar";
 import { VButton, VDialog, VEmptyState, VPanelHeader, VStateSurface, VTextarea } from "../../components/vui";
 import { CHAT_SECONDARY_PROJECT_BUS_POLL_MS } from "../chatSecondaryPollPolicy";
 import styles from "./ProjectNotificationsPanel.styles";
@@ -333,6 +334,7 @@ export function ProjectNotificationsPanel({
         </div>
       </header>
 
+      <LauncherNotificationTopbar lang={lang} embedded />
       <div className={styles.body}>
         {timelineQuery.isError && timelineQuery.data ? (
           <div className={styles.error} role="alert">

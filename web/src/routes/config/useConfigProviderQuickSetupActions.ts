@@ -6,6 +6,7 @@ import { useCallback, useRef, type Dispatch } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { testConfigLlm } from "../../api/config";
 import type { ConfigCatalogModel } from "../../api/types";
 import { asRecord, getString } from "../configRouteLogic";
@@ -73,6 +74,7 @@ function manualModelOverrides(provider: ProviderWizardState, upstreamId: string,
 }
 
 export function useConfigProviderQuickSetupActions(options: UseConfigProviderQuickSetupActionsOptions) {
+  const feedback = useOperationFeedback(options.copy.feedbackQuickSetupSource);
   const {
     providerQuickSetupState,
     copy,
@@ -157,6 +159,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
         recommendationReason: recommendation.reason,
       });
     } catch (error) {
+      feedback.error(readableErrorMessage(error));
       dispatchProviderQuickSetup({
         type: "check_failed",
         errorKind: classifyProviderQuickSetupErrorKind(readableErrorMessage(error)),
@@ -169,6 +172,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
     dispatchProviderQuickSetup,
     ensureProviderQuickSetup,
     handleDiscoverProvider,
+    feedback,
     providerPresetOptions,
     readableErrorMessage,
     setProviderQuickCredential,
@@ -214,13 +218,14 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
       dispatchProviderQuickSetup({ type: "save_succeeded" });
     } catch (error) {
       const errorMessage = readableErrorMessage(error).slice(0, 320);
+      if (errorMessage !== copy.quickSetupFillModelFirst) feedback.error(errorMessage);
       dispatchProviderQuickSetup(tested
         ? { type: "save_failed", errorKind: "partial_save", errorMessage }
         : { type: "check_failed", errorKind: classifyProviderQuickSetupErrorKind(errorMessage), errorMessage });
     } finally {
       inFlightRef.current = false;
     }
-  }, [copy, dispatchProviderQuickSetup, ensureProviderQuickSetup, handleApply, handlePinManualProviderModel,
+  }, [copy, dispatchProviderQuickSetup, ensureProviderQuickSetup, feedback, handleApply, handlePinManualProviderModel,
     providerDraftRequestRef, providerPresetOptions, queryClient, readableErrorMessage, setProviderQuickCredential]);
 
   const handleCancelProviderQuickSetup = useCallback(async (): Promise<boolean> => {
@@ -235,12 +240,13 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
       return true;
     } catch (error) {
       const errorMessage = readableErrorMessage(error).slice(0, 320);
+      feedback.error(errorMessage);
       dispatchProviderQuickSetup({ type: "check_failed", errorKind: classifyProviderQuickSetupErrorKind(errorMessage), errorMessage });
       return false;
     } finally {
       inFlightRef.current = false;
     }
-  }, [dispatchProviderQuickSetup, handleDiscardDraftProviders, readableErrorMessage, setProviderQuickCredential]);
+  }, [dispatchProviderQuickSetup, feedback, handleDiscardDraftProviders, readableErrorMessage, setProviderQuickCredential]);
 
   const handleConfirmProviderQuickSetup = useCallback(async () => {
     const { provider, selectedModelRef, discoveredModels: quickModels } = providerQuickSetupState;
@@ -284,6 +290,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
       setProviderQuickCredential("");
       dispatchProviderQuickSetup({ type: "save_succeeded" });
     } catch (error) {
+      feedback.error(readableErrorMessage(error));
       dispatchProviderQuickSetup({
         type: "save_failed",
         errorKind: modelAdded ? "partial_save" : "save",
@@ -294,6 +301,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
     }
   }, [
     dispatchProviderQuickSetup,
+    feedback,
     handleApply,
     handlePinProviderModels,
     providerDraftRequestRef,

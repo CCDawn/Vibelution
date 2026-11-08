@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useRef, useState, type FormEvent } from "react";
 import type { FinancialManualPosition } from "../../api/types/financialPreferences";
 import { VButton, VCheckbox, VInput, VStateSurface } from "../../components/vui";
@@ -114,6 +115,7 @@ export function FinanceAdvisorExecution({ initialPositions, initialCash, pending
   zh: boolean;
   onConfirm: (actualCashCny: number, actualPositions: FinancialManualPosition[]) => Promise<void>;
 }) {
+  const feedback = useOperationFeedback("投资执行");
   const [cash, setCash] = useState("");
   const [positions, setPositions] = useState(() => initialPositions.map(draftFromPosition));
   const [confirmed, setConfirmed] = useState(false);
@@ -153,7 +155,7 @@ export function FinanceAdvisorExecution({ initialPositions, initialCash, pending
       await onConfirm(Number(cash), positions.map(actualPosition));
       setSaved(true);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      feedback.error(cause instanceof Error ? cause.message : String(cause));
     } finally {
       gate.current = false;
       setSubmitting(false);
@@ -229,7 +231,7 @@ export function FinanceAdvisorExecution({ initialPositions, initialCash, pending
       : (zh ? "我已核对并确认这份清单包含当前全部实际持仓。" : "I reviewed this list and confirm it contains every actual holding." )}</VCheckbox>
 
     {error ? <VStateSurface role="alert" tone="error" density="compact" title={error} /> : null}
-    {saved ? <p className={styles.success} role="status">{zh ? "实际账户快照已确认并提交。" : "The actual account snapshot was confirmed and submitted."}</p> : null}
+
     <VButton type="submit" isDisabled={isPending || saved}>{isPending
       ? (zh ? "正在提交…" : "Submitting…")
       : (zh ? "确认实际账户快照" : "Confirm actual account snapshot")}</VButton>

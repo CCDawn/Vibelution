@@ -6,7 +6,6 @@
  * because SC composition both consumes launch handlers and produces those flags.
  */
 import type { NavigateFunction } from "react-router-dom";
-import type { Dispatch, SetStateAction } from "react";
 
 import type { Team } from "../../api/types";
 import {
@@ -43,7 +42,8 @@ export type CreateResearchStageLaunchHandlersOptions = {
   };
   navigate: NavigateFunction;
   selectResearchWorkspaceView: (view: ResearchWorkspaceView) => void;
-  setResearchAdvanceNotice: Dispatch<SetStateAction<string>>;
+  reportResearchAdvance: (message: string) => void;
+  reportAgentTaskFailure: (error: unknown) => void;
 };
 
 export function createResearchStageLaunchHandlers(options: CreateResearchStageLaunchHandlersOptions) {
@@ -58,7 +58,8 @@ export function createResearchStageLaunchHandlers(options: CreateResearchStageLa
     startResearchStageRoundMutation,
     navigate,
     selectResearchWorkspaceView,
-    setResearchAdvanceNotice,
+    reportResearchAdvance,
+    reportAgentTaskFailure,
   } = options;
 
   /**
@@ -88,6 +89,9 @@ export function createResearchStageLaunchHandlers(options: CreateResearchStageLa
         const agentTask = await researchStageProjectAgentTasks.startTask(taskKind, {
           returnTo: researchWorkspaceStageRoute(selectedTeam.teamId, stageType),
           returnLabel: stageType === "experiment" ? "返回实验设计" : "返回执行与迭代",
+        }).catch((error: unknown) => {
+          reportAgentTaskFailure(error);
+          throw error;
         });
         if (agentTask.chatRoute) {
           navigate(agentTask.chatRoute);
@@ -129,12 +133,7 @@ export function createResearchStageLaunchHandlers(options: CreateResearchStageLa
     if (!completed) {
       return;
     }
-    setResearchAdvanceNotice(researchAdvanceSuccessMessage(action, lang));
-    window.setTimeout(() => {
-      setResearchAdvanceNotice((current) => (
-        current === researchAdvanceSuccessMessage(action, lang) ? "" : current
-      ));
-    }, 5000);
+    reportResearchAdvance(researchAdvanceSuccessMessage(action, lang));
   }
 
   return {

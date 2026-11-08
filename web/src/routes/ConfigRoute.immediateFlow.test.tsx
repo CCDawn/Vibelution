@@ -6,6 +6,7 @@
  * preview failure surfaces a failed badge + error notice instead of saving
  * silently.
  */
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -131,6 +132,7 @@ describe("ConfigRoute view-mode immediate field save flow", () => {
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
     container = document.createElement("div");
     document.body.appendChild(container);
     seedControlTokenForTests();
@@ -258,7 +260,7 @@ describe("ConfigRoute view-mode immediate field save flow", () => {
     expect(mock.previewCalls.length).toBe(1);
     expect(mock.applyCalls.length).toBe(0);
     // 失败不静默：notice 出现错误文案
-    expect(container.querySelector('[role="alert"], [data-notice="error"], [class*="noticeError"]')).not.toBeNull();
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error" })]);
   });
   it("keeps the saved toggle and offers retry when preview succeeds but persistence fails", async () => {
     const mock = installFetchMock({ workspace: workspaceFixture(),

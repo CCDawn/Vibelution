@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { checkFinancialAdvisorPlan, fetchFinancialAdvisorProposal, financialAdvisorCommand, financialWorkspaceKey } from "../../api/financialPreferences";
@@ -29,10 +30,11 @@ export function FinanceAdvisorPanel({ agentId, view, zh, onConditions, onResearc
   onConditions: () => void; onResearch: (text: string) => void;
 }) {
   const workspace = useFinanceWorkspace(agentId), client = useQueryClient();
+  const feedback = useOperationFeedback("投资方案");
   const state = workspace.query.data;
   const [open, setOpen] = useState(false);
   const [execution, setExecution] = useState<{ planId: string; state: FinancialWorkspaceSettings } | null>(null);
-  const [pending, setPending] = useState(false), [error, setError] = useState(""), [saved, setSaved] = useState("");
+  const [pending, setPending] = useState(false);
   const [check, setCheck] = useState<{ planId: string; revision: number; value: FinancialAdvisorCheck } | null>(null);
   const [handled, setHandled] = useState<string | null>(null);
   const gate = useRef(false);
@@ -56,26 +58,25 @@ export function FinanceAdvisorPanel({ agentId, view, zh, onConditions, onResearc
   const checked = check && check.planId === current?.id && check.revision === state?.revision ? check.value : null;
   async function command(payload: FinancialAdvisorCommand) {
     if (gate.current) return;
-    gate.current = true; setPending(true); setError(""); setSaved("");
+    gate.current = true; setPending(true);
     try {
       const result = await financialAdvisorCommand(agentId, payload);
       if (result.agentId !== agentId || result.revision <= payload.expectedRevision) throw new Error(zh ? "保存结果身份或版本无效" : "Invalid saved identity or revision");
       client.setQueryData(financialWorkspaceKey(agentId), result);
       setCheck(null); setExecution(null);
       if (payload.action === "confirm_proposal") setHandled(sourceKey);
-      setSaved(zh ? "已保存，下次对话会读取最新状态。" : "Saved. Your next turn will use this state.");
+      feedback.success(zh ? "已保存，下次对话会读取最新状态。" : "Saved. Your next turn will use this state.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
       await workspace.query.refetch();
       throw cause;
     } finally { setPending(false); gate.current = false; }
   }
-  function run(payload: FinancialAdvisorCommand) { void command(payload).catch(() => undefined); }
+  function run(payload: FinancialAdvisorCommand) { void command(payload).catch(cause => feedback.error(cause instanceof Error ? cause.message : String(cause))); }
   async function validate() {
     if (!current || !state || gate.current) return;
-    gate.current = true; setPending(true); setError("");
+    gate.current = true; setPending(true);
     try { const result = await checkFinancialAdvisorPlan(agentId, current.id); setCheck({ planId: current.id, revision: state.revision, value: result }); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) { feedback.error(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); gate.current = false; }
   }
   const status = current ? current.needsReview && current.status !== "invalidated" ? (zh ? "待复核" : "Needs review") : labels[current.status][zh ? 0 : 1] : (zh ? "尚无方案" : "No plan");
@@ -122,8 +123,8 @@ export function FinanceAdvisorPanel({ agentId, view, zh, onConditions, onResearc
           <div className={styles.actions}><VButton variant="ghost" isDisabled={pending || Boolean(view?.busy)} onPress={() => { setOpen(false); onResearch(ADVISOR_PLAN_PROMPT); }}>{zh ? "在主会话分析 / 复核" : "Analyze / review in main conversation"}</VButton></div>
           <p className={styles.caption}>{zh ? "状态更新：" : "State updated: "}{state.updatedAt ? new Date(state.updatedAt).toLocaleString() : (zh ? "尚未保存" : "Not saved")}</p>
         </>}
-        {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
-        {saved ? <p role="status">{saved}</p> : null}
+
+
       </div>
     </VDialog>
   </>;

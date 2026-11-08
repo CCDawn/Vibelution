@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useState } from "react";
 import { CheckCircle2, Copy as CopyIcon, Database, Eye, FileText, Link2, Pencil, XCircle } from "lucide-react";
 
@@ -218,7 +219,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
   const [lifecycleReasons, setLifecycleReasons] = useState<Record<string, string>>({});
   const [lifecycleBusySourceId, setLifecycleBusySourceId] = useState("");
   const [lifecycleError, setLifecycleError] = useState("");
-  const [lifecycleNotice, setLifecycleNotice] = useState("");
+  const feedback = useOperationFeedback("知识来源");
 
   const updateLinkedSourceLifecycle = async (source: KnowledgeSourceArtifact, status: KnowledgeSourceLifecycleStatus) => {
     const reason = String(lifecycleReasons[source.sourceArtifactId] || "").trim();
@@ -228,7 +229,6 @@ export function MemoryKnowledgeSourceGovernancePanel({
     }
     setLifecycleBusySourceId(source.sourceArtifactId);
     setLifecycleError("");
-    setLifecycleNotice("");
     try {
       await updateKnowledgeSourceLifecycle(knowledgeBaseId, source.sourceArtifactId, {
         status,
@@ -236,10 +236,10 @@ export function MemoryKnowledgeSourceGovernancePanel({
         actorAgentId: knowledgeAgentId,
       });
       setLifecycleReasons((previous) => ({ ...previous, [source.sourceArtifactId]: "" }));
-      setLifecycleNotice(copy.lifecycleUpdated);
+      feedback.success(copy.lifecycleUpdated);
       onLifecycleChanged();
     } catch (error) {
-      setLifecycleError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     } finally {
       setLifecycleBusySourceId("");
     }
@@ -499,7 +499,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
           <span className={styles.countPill}>{linkedKnowledgeSources.length}</span>
         </div>
         {lifecycleError ? <p className={styles.lifecycleError} role="alert">{lifecycleError}</p> : null}
-        {lifecycleNotice ? <p className={styles.lifecycleNotice} role="status">{lifecycleNotice}</p> : null}
+
         {linkedKnowledgeSources.map((source) => {
           const sourceStatus = String(source.status || "active");
           const sourcePending = lifecycleBusySourceId === source.sourceArtifactId;

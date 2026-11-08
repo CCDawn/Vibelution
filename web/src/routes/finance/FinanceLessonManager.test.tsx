@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { revokeFinancialLesson, reviseFinancialLesson } from "../../api/financialEvaluation";
 import type { FinancialClaim } from "../../api/types/financialEvaluation";
 import { FinanceLessonManager } from "./FinanceLessonManager";
@@ -117,7 +121,7 @@ it("keeps a stable idempotency key when retrying a rejected revision", async () 
   await setTextarea("检查现金流中的应收变化");
   await act(async () => button("保存修订").click());
   await settle();
-  expect(document.body.textContent).toContain("版本已过期");
+  expect(feedbackMessages()).toContain("版本已过期");
   await act(async () => button("保存修订").click());
   await settle();
   expect(reviseFinancialLesson).toHaveBeenCalledTimes(2);

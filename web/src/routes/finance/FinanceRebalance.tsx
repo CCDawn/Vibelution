@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -100,6 +101,7 @@ export function FinanceRebalance({ agentId, positions, zh, batchImport, onBatchI
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const feedback = useOperationFeedback("组合建议");
   const [, refreshExpiry] = useState(0);
   const gate = useRef(false);
   const agentRef = useRef(agentId);
@@ -244,7 +246,7 @@ export function FinanceRebalance({ agentId, positions, zh, batchImport, onBatchI
       const value = await action();
       return isCurrent() ? { ok: true, value } : { ok: false, error: new Error("助手已切换"), stale: true };
     } catch (cause) {
-      if (isCurrent()) setError(errorText(cause));
+      feedback.error(errorText(cause));
       return { ok: false, error: cause, stale: !isCurrent() };
     } finally {
       if (isCurrent()) {

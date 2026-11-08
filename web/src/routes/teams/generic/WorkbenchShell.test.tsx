@@ -43,11 +43,11 @@ function shellProps(overrides: Partial<ComponentProps<typeof WorkbenchShell>> = 
   return {
     flows: [], runs: [], mode: "design", teamId: "real-team", teams: [{ id: "real-team", label: "实际团队" }],
     members: [], saving: false, pending: false, loading: false, error: "", selectedId: "", dirty: false,
-    inspector: null, notice: "", inspectorOpen: false,
+    inspector: null, inspectorOpen: false,
     onTeam: vi.fn(), onDiscussion: vi.fn(), onHistory: vi.fn(), onReload: vi.fn(), onInspectorOpen: vi.fn(),
     onMode: vi.fn(), onFlow: vi.fn(), onStep: vi.fn(), onRun: vi.fn(), onSave: vi.fn(), onStart: vi.fn(),
     onStop: vi.fn(), onCreate: vi.fn(), onTemplate: vi.fn(), onAddStep: vi.fn(), onMembers: vi.fn(),
-    onArtifact: vi.fn(), onDismiss: vi.fn(), ...overrides,
+    onArtifact: vi.fn(), ...overrides,
   };
 }
 const render = async (props: ComponentProps<typeof WorkbenchShell>) => { await act(async () => root.render(<WorkbenchShell {...props}/>)); };

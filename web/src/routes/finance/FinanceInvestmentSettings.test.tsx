@@ -1,8 +1,12 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { fetchFinancialWorkspace, updateFinancialWorkspace } from "../../api/financialPreferences";
 import { FinanceInvestmentSettings } from "./FinanceInvestmentSettings";
 
@@ -45,7 +49,7 @@ it("keeps unknown conditions empty and saves an explicit budget only to the owni
   expect(updateFinancialWorkspace).toHaveBeenCalledWith("a", 2, {
     investmentProfile: { budgetCny: 6000, availableCashCny: null, horizonMonths: null, maxLossCny: null, cashReserveCny: null, maxPositionPct: null, flexibleHorizon: null, market: "CN", holdingsStatus: "unknown" },
   });
-  expect(host.textContent).toContain("已保存");
+  expect(feedbackMessages()).toContain("已保存");
   await save();
   expect(updateFinancialWorkspace).toHaveBeenCalledTimes(2);
 });
@@ -56,15 +60,15 @@ it("does not overwrite a profile changed in another window", async () => {
   vi.mocked(fetchFinancialWorkspace).mockResolvedValue({ ...state, revision: 3, investmentProfile: { budgetCny: 8000, market: "CN", holdingsStatus: "unknown" } });
   await save();
   expect(updateFinancialWorkspace).toHaveBeenCalledTimes(1);
-  expect(host.textContent).toContain("已在其他页面修改");
-  expect(host.textContent).not.toContain("已保存");
+  expect(feedbackMessages()).toContain("已在其他页面修改");
+  expect(feedbackMessages()).not.toContain("已保存");
 });
 it("keeps entered values after a failed save and never reports success", async () => {
   await render();
   await input("投资预算（元）", "6000");
   vi.mocked(updateFinancialWorkspace).mockRejectedValueOnce(new Error("离线"));
   await save();
-  expect(host.textContent).toContain("离线");
-  expect(host.textContent).not.toContain("已保存");
+  expect(feedbackMessages()).toContain("离线");
+  expect(feedbackMessages()).not.toContain("已保存");
   expect(host.querySelector<HTMLInputElement>('input[aria-label="投资预算（元）"]')?.value).toBe("6000");
 });

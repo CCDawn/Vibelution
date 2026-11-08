@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 /**
  * Workflow start + SC stage-session mutations for Teams.
  * EventSource-free; Route remains draft/view/navigation orchestration boundary.
@@ -80,9 +81,12 @@ export type UseTeamWorkflowStartMutationsOptions = {
 
 export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutationsOptions) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback("科研工作流");
+  const reportRequestError = (error: unknown) => feedback.error(error instanceof Error ? error.message : String(error));
   const { chatWorkspaceCache } = options;
 
   const resetResearchProjectSourceCollectionMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: {
       teamId: string;
       researchProjectId: string;
@@ -146,6 +150,7 @@ export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutat
   });
 
   const seedSourceCollectionAgentSessionContextMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: {
       teamId: string;
       runId: string;
@@ -161,6 +166,7 @@ export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutat
   });
 
   const startSourceCollectionStageSessionTaskMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: {
       teamId: string;
       runId: string;
@@ -211,6 +217,7 @@ export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutat
   });
 
   const startAiSearchRunMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; topic: string }) =>
       startAiSearchRun(payload.teamId, {
         topic: payload.topic.trim() || "AI 最新动态",
@@ -224,6 +231,7 @@ export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutat
   });
 
   const startSourceCollectionRunMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: { teamId: string; draft: SourceCollectionDraft }) => {
       const querySeeds = compactSourceCollectionQuerySeeds(payload.draft.topic, payload.draft.querySeeds);
       const workflowKind = sourceCollectionWorkflowKindForTeam(options.selectedTeam);
@@ -288,6 +296,7 @@ export function useTeamWorkflowStartMutations(options: UseTeamWorkflowStartMutat
   });
 
   const startResearchStageRoundMutation = useMutation({
+    onError: reportRequestError,
     mutationFn: (payload: {
       teamId: string;
       stageType: ResearchStageType;

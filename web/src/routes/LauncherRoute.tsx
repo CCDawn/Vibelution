@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -114,16 +115,14 @@ export function LauncherRoute() {
   const queryClient = useQueryClient();
   const { request: requestWorkbenchLifecycle } = useWorkbenchLifecycleActions("launcher_route");
   const [selectedInstanceId, setSelectedInstanceId] = useState("");
-  const [notice, setNotice] = useState("");
-  const [noticeTone, setNoticeTone] = useState<"info" | "error">("info");
+  const feedback = useOperationFeedback(lang === "zh" ? "启动管理" : "Launcher");
   const [rowFeedback, setRowFeedback] = useState<{
     instanceId: string;
     tone: "error" | "info";
     message: string;
   } | null>(null);
   const showNotice = (text: string, tone: "info" | "error" = "info") => {
-    setNotice(text);
-    setNoticeTone(tone);
+    feedback.report({ message: text, tone: tone === "error" ? "error" : "success" });
   };
   const [lifecycleIntents, setLifecycleIntents] = useState<LifecycleIntentTable>({});
   const lifecycleIntentsRef = useRef<LifecycleIntentTable>({});
@@ -167,10 +166,11 @@ export function LauncherRoute() {
       const fallback = lang === "zh" ? "Launcher 拒绝了该操作。" : "Launcher rejected the operation.";
       const message = response.message || fallback;
       const queuedRestart = response.accepted && response.code === "restart_queued";
-      // A refusal must stay visible on the row it belongs to: name the branch
-      // and flag the notice as an error instead of a neutral status line.
-      // A queued restart is accepted but does not move the window, so the
-      // reason has to stay on the row. A plain success still stays quiet.
+      const shellStaleMessage = lang === "zh"
+        ? "桌面壳仍是旧版本，刷新桌面壳后才会换上桌面代码。"
+        : "The desktop shell is still an older build. Refresh the shell to pick up desktop code.";
+      // Queued restart and shell freshness are live row state. Rejected
+      // operations are reported with their branch name in operation feedback.
       setRowFeedback(
         response.accepted
           ? queuedRestart
@@ -183,21 +183,15 @@ export function LauncherRoute() {
             ? {
                 instanceId: request.instanceId,
                 tone: "info",
-                message: lang === "zh"
-                  ? "桌面壳仍是旧版本，刷新桌面壳后才会换上桌面代码。"
-                  : "The desktop shell is still an older build. Refresh the shell to pick up desktop code.",
+                message: shellStaleMessage,
               }
             : null
-          : {
-              instanceId: request.instanceId,
-              tone: "error",
-              message,
-            },
+          : null,
       );
-      if (response.accepted) {
-        setNotice("");
-      } else {
+      if (!response.accepted) {
         showNotice(withBranchLabel(request.instanceId, message), "error");
+      } else if (queuedRestart || response.shellStale) {
+        feedback.warning(withBranchLabel(request.instanceId, response.shellStale ? shellStaleMessage : message));
       }
       refreshLauncherData();
     },
@@ -213,11 +207,6 @@ export function LauncherRoute() {
         return next;
       });
       const errorMessage = error instanceof Error ? error.message : String(error);
-      setRowFeedback({
-        instanceId: request.instanceId,
-        tone: "error",
-        message: errorMessage,
-      });
       showNotice(
         withBranchLabel(request.instanceId, errorMessage),
         "error",
@@ -235,8 +224,8 @@ export function LauncherRoute() {
       showNotice(response.message || (lang === "zh" ? "启动设置已保存。" : "Startup settings saved."));
       refreshLauncherData();
     },
-    onError: (error) => {
-      showNotice(error instanceof Error ? error.message : String(error), "error");
+    onError: () => {
+      // The settings panel reports save failures and keeps conflict recovery inline.
       void statusQuery.refetch();
     },
   });
@@ -348,7 +337,6 @@ export function LauncherRoute() {
           />
         </div>
       </div>
-      {notice ? <VStateSurface className={styles.notice} tone={noticeTone} title={notice} /> : null}
       {controlPlaneStarting ? <VStateSurface className={styles.notice} tone="loading" title={lang === "zh" ? "Launcher 正在启动控制面。" : "Launcher control plane is starting."} skeletonLines={2} /> : null}
       {statusQuery.isError && !controlPlaneStarting ? <VStateSurface className={styles.notice} tone="error" title={lang === "zh" ? "Launcher 状态读取失败" : "Launcher status could not be read"} /> : null}
       <VConfirmDialog open={leaveBlocker.state === "blocked"} onOpenChange={(open) => { if (!open && leaveBlocker.state === "blocked") leaveBlocker.reset(); }}

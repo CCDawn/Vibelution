@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 /**
  * R2-c: Teams workbench model — queries, mutations, SC/research composition, early returns.
  * `TeamsRouteWorkbench` is a thin route entry that calls this hook.
@@ -155,7 +156,7 @@ export function useTeamsWorkbenchFoundation({
   const pageVisible = usePageVisibility();
   const requestedTeamShellMode = parseTeamShellMode(searchParams.get("teamMode"));
   const [aiSearchRunTopic, setAiSearchRunTopic] = useState("AI 最新动态");
-  const [researchAdvanceNotice, setResearchAdvanceNotice] = useState("");
+  const researchFeedback = useOperationFeedback(lang === "zh" ? "科研工作流" : "Research workflow");
   /** Product outcome for stage advance button: must never stay silent on failure. */
   const [sourceCollectionStageAdvanceFailure, setSourceCollectionStageAdvanceFailure] = useState("");
   // Shell/canvas state: useTeamsShellCanvasWorkspace (Phase 3).
@@ -615,7 +616,8 @@ export function useTeamsWorkbenchFoundation({
     startResearchStageRoundMutation,
     navigate,
     selectResearchWorkspaceView,
-    setResearchAdvanceNotice,
+    reportResearchAdvance: researchFeedback.success,
+    reportAgentTaskFailure: (error) => researchFeedback.error(error instanceof Error ? error.message : String(error)),
   });
 
   const experimentWorkspacePendingFlags = buildExperimentWorkspacePendingFlags({

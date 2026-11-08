@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+
+beforeEach(() => useOperationFeedbackStore.setState({ notices: [], toasts: [] }));
+function feedbackMessages() { return useOperationFeedbackStore.getState().toasts.map(item => item.message).join("\n"); }
 import { FinanceReportExport } from "./FinanceReportExport";
 import { downloadFinancialReportExport, downloadFinancialReportPrintHtml, printFinancialReportExport } from "../../api/financialReports";
 
@@ -76,7 +80,7 @@ describe("FinanceReportExport", () => {
     await openMenu(node);
     const pdf = Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent === "PDF (.pdf)");
     await act(async () => { (pdf as HTMLElement).click(); });
-    expect(node.querySelector('[role="alert"]')?.textContent).toContain("PDF 字体不可用");
+    expect(feedbackMessages()).toContain("PDF 字体不可用");
     const html = Array.from(node.querySelectorAll('button')).find((item) => item.textContent === "下载打印版");
     await act(async () => { html!.click(); });
     expect(downloadFinancialReportPrintHtml).toHaveBeenCalledWith(
@@ -106,13 +110,15 @@ describe("FinanceReportExport", () => {
     );
   });
 
-  it("shows export failures accessibly", async () => {
+  it("retains export failures in shared feedback without duplicating inline errors", async () => {
     vi.mocked(downloadFinancialReportExport).mockRejectedValueOnce(new Error("研究尚未成功完成，暂不能导出"));
     const node = await render();
     await openMenu(node);
     const markdown = Array.from(document.querySelectorAll('[role="menuitem"]')).find((item) => item.textContent?.includes("Markdown (.md)"));
     await act(async () => { (markdown as HTMLElement).click(); });
-    expect(node.querySelector('[role="alert"]')?.textContent).toContain("研究尚未成功完成");
+    expect(feedbackMessages()).toContain("研究尚未成功完成");
+    expect(node.querySelector('[role="alert"]')).toBeNull();
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "error", source: "报告导出", message: expect.stringContaining("研究尚未成功完成") })]);
   });
 
   it("uses a synchronous gate for duplicate same-tick selections", async () => {

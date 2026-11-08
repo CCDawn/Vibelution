@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 /**
  * Experiment planning + research-loop write mutations for Teams.
  * EventSource-free; Route remains the draft/view orchestration boundary.
@@ -126,6 +127,12 @@ function experimentTelemetryOnError(
 
 export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMutationsOptions) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback("科研工作流");
+  const reportMutationError = (...args: Parameters<typeof experimentTelemetryOnError>) => {
+    experimentTelemetryOnError(...args);
+    const reason = args[0];
+    feedback.error(reason instanceof Error ? reason.message : String(reason));
+  };
 
   const createExperimentPlanMutation = useMutation({
     onMutate: (vars) => ({
@@ -136,7 +143,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         hasMethodRequest: Boolean(vars.methodRequest),
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; stageRoundId?: string; title?: string; methodRequest?: ExperimentPlanMethodRequest }) =>
       createTeamExperimentPlan<ExperimentPlanCreatePayload>(payload.teamId, {
         stageRoundId: payload.stageRoundId || "",
@@ -163,7 +170,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         planId: vars.plan.planId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -209,7 +216,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         decision: "approve",
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; candidateId: string }) =>
       reviewTeamExperimentHypothesis(
         payload.teamId,
@@ -255,7 +262,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         candidateId: vars.candidateId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -302,7 +309,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         candidateId: vars.candidateId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -358,7 +365,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         planId: vars.plan.planId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; plan: ExperimentPlanRecord }) =>
       freezeTeamExperimentDesign<ExperimentDesignFreezePayload>(payload.teamId, payload.plan.planId, {
         frozenByAgent: options.sourceCollectionOwnerAgentId,
@@ -381,7 +388,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         hypothesisCandidateId: vars.hypothesisCandidateId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; hypothesisCandidateId: string }) =>
       resumeTeamExperimentHypothesis<ExperimentHypothesisResumePayload>(payload.teamId, {
         hypothesisCandidateId: payload.hypothesisCandidateId,
@@ -406,7 +413,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         hasArtifactPath: vars.draft.artifactPath.trim().length > 0,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -446,7 +453,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         seed: vars.seed,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -475,7 +482,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         metricName: vars.plan.experimentPlan.metric || "",
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -528,7 +535,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         metricName: vars.plan.experimentPlan.metric || "",
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -595,7 +602,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         knowledgeBaseId: vars.draft.knowledgeBaseId.trim() || `${vars.teamId}-challenge-cup-experiments`,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord;
@@ -644,7 +651,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         datasetRefCount: splitDraftList(vars.draft.datasetRefs, 24).length,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: {
       teamId: string;
       plan: ExperimentPlanRecord | null;
@@ -698,7 +705,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         status: vars.draft.status,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; loop: ResearchLoopRecord; draft: ResearchLoopEvidenceDraft; evidenceType: string }) =>
       recordResearchLoopEvidence<ResearchLoopEvidencePayload>(
         payload.teamId,
@@ -751,7 +758,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         rationaleLength: vars.draft.rationale.trim().length,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; loop: ResearchLoopRecord; draft: ResearchLoopDecisionDraft; nextTemplateId: string }) =>
       recordResearchLoopDecision<ResearchLoopDecisionPayload>(
         payload.teamId,
@@ -804,7 +811,7 @@ export function useTeamExperimentLoopMutations(options: UseTeamExperimentLoopMut
         proposalId: vars.proposalId,
       }),
     }),
-    onError: experimentTelemetryOnError,
+    onError: reportMutationError,
     mutationFn: (payload: { teamId: string; loopId: string; proposalId: string }) =>
       materializeResearchLoopIterationDesign<ResearchLoopDecisionPayload>(
         payload.teamId,

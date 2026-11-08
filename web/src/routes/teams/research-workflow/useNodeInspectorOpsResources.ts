@@ -1,5 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 
 import {
   fetchAgentConfigWorkspace,
@@ -17,9 +17,9 @@ import {
 } from "../../agents/agentRouteLlmModel";
 import { agentDisplayInitial, mergeNodeOverrideLayer } from "./nodeInspectorOpsModel";
 
-export function useNodeInspectorOpsResources(agentId: string) {
+export function useNodeInspectorOpsResources(agentId: string, lang: "zh" | "en" = "zh") {
   const queryClient = useQueryClient();
-  const [notice, setNotice] = useState<string | null>(null);
+  const feedback = useOperationFeedback(lang === "zh" ? "科研节点设置" : "Research node settings");
   const workspaceQuery = useQuery({
     queryKey: queryKeys.agentConfigWorkspace(),
     queryFn: () => fetchAgentConfigWorkspace({ includeRuntime: false }),
@@ -50,11 +50,11 @@ export function useNodeInspectorOpsResources(agentId: string) {
       }).then((result) => result.agent);
     },
     onSuccess: async () => {
-      setNotice(null);
+      feedback.success(lang === "zh" ? "模型配置已保存。" : "Model settings saved.");
       await queryClient.invalidateQueries({ queryKey: queryKeys.agentConfigWorkspace() });
     },
     onError: (error) => {
-      setNotice(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     },
   });
 
@@ -69,13 +69,13 @@ export function useNodeInspectorOpsResources(agentId: string) {
       nodeOverrides: mergeNodeOverrideLayer(payload.bindings, payload.nodeId, payload.agentId),
     }),
     onSuccess: async (_result, variables) => {
-      setNotice(null);
+      feedback.success(lang === "zh" ? "节点 Agent 已更新。" : "Node Agent updated.");
       await queryClient.invalidateQueries({
         queryKey: queryKeys.researchWorkflowBindings(CHALLENGE_CUP_WORKFLOW_ID, variables.teamId),
       });
     },
     onError: (error) => {
-      setNotice(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     },
   });
 
@@ -90,7 +90,6 @@ export function useNodeInspectorOpsResources(agentId: string) {
         : updateModel.variables?.modelRef ?? "")
       : "",
     modelPending: updateModel.isPending || bindAgent.isPending,
-    notice,
     bindAgent: (input: {
       teamId: string;
       nodeId: string;

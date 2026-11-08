@@ -1,3 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
+import { isResearchRequestFailure } from "../researchWorkflowErrorModel";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -40,6 +42,7 @@ export function ChallengeQuestionRunResetDialog({
   lang = "zh",
 }: ChallengeQuestionRunResetDialogProps) {
   const isZh = lang !== "en";
+  const feedback = useOperationFeedback(isZh ? "单题重置" : "Question reset");
   const queryClient = useQueryClient();
   const [confirmationQuestionId, setConfirmationQuestionId] = useState("");
   const previewQuery = useQuery({
@@ -75,6 +78,7 @@ export function ChallengeQuestionRunResetDialog({
       onCompleted(result.nextAction.targetNodeId);
     },
     onError: (error, _vars, context) => {
+      if (isResearchRequestFailure(error)) feedback.error(error instanceof Error ? error.message : String(error));
       context?.telemetry?.failed(error);
     },
   });
@@ -87,7 +91,7 @@ export function ChallengeQuestionRunResetDialog({
       ? `请输入 ${normalizedQuestionId} 以解锁重置操作。`
       : `Type ${normalizedQuestionId} to unlock the reset.`)
     : "";
-  const errorText = resetMutation.error instanceof Error
+  const errorText = resetMutation.error instanceof Error && !isResearchRequestFailure(resetMutation.error)
     ? resetMutation.error.message
     : (previewQuery.error instanceof Error ? previewQuery.error.message : "");
 

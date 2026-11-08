@@ -155,7 +155,7 @@ export function useResearchProjectAgentTasks(options: {
     isFetching: projectsQuery.isFetching || statusQuery.isFetching,
     isStarting: startMutation.isPending,
     startingTaskKind: startMutation.variables?.taskKind ?? null,
-    error: startMutation.error || statusQuery.error || projectsQuery.error,
+    error: statusQuery.error || projectsQuery.error,
     startTask,
     refetch: statusQuery.refetch,
   };

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,6 +13,7 @@ import { ACTIVE_FINANCIAL_BATCH_STATUSES } from "./financialJobModel";
 
 export function useFinanceResearchJobs(assistantAgentId: string, zh: boolean) {
   const client = useQueryClient();
+  const feedback = useOperationFeedback("研究任务");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [creating, setCreating] = useState(false);
@@ -41,6 +43,8 @@ export function useFinanceResearchJobs(assistantAgentId: string, zh: boolean) {
     return result;
   }, retry: false, staleTime: 3_000, refetchInterval: (query) => query.state.data?.batches.some((batch) => ACTIVE_FINANCIAL_BATCH_STATUSES.has(batch.status)) ? 3_000 : 20_000 });
 
+  function reportError(message: string) { setError(message); feedback.error(message); }
+  function reportNotice(message: string) { setNotice(message); feedback.success(message); }
   function updateBatch(row: FinancialResearchBatch, agentId: string) {
     if (row.assistantAgentId !== agentId) throw new Error(zh ? "批次归属已变化，请刷新" : "Batch ownership changed; refresh");
     client.setQueryData<FinancialResearchBatchList>(queryKeys.financialResearchBatches(agentId), (old) => ({ assistantAgentId: agentId, batches: [row, ...(old?.batches ?? []).filter((batch) => batch.batchId !== row.batchId)].sort((a, b) => b.triggeredAt.localeCompare(a.triggeredAt)) }));
@@ -62,7 +66,7 @@ export function useFinanceResearchJobs(assistantAgentId: string, zh: boolean) {
       updateSchedule(result.schedule, agentId);
       if (result.batch) updateBatch(result.batch, agentId);
       if (visible(agentId, operation) && request.current?.key === key) request.current = null;
-      if (visible(agentId, operation)) setNotice(result.batch ? (zh ? "批次已创建，后台逐股研究" : "Batch created; research runs in the background") : (zh ? "计划已保存" : "Schedule saved"));
+      if (visible(agentId, operation)) reportNotice(result.batch ? (zh ? "批次已创建，后台逐股研究" : "Batch created; research runs in the background") : (zh ? "计划已保存" : "Schedule saved"));
       await Promise.allSettled([
         client.invalidateQueries({ queryKey: queryKeys.financialResearchSchedules(agentId) }),
         client.invalidateQueries({ queryKey: queryKeys.financialResearchBatches(agentId) }),
@@ -70,7 +74,7 @@ export function useFinanceResearchJobs(assistantAgentId: string, zh: boolean) {
         client.invalidateQueries({ queryKey: financialTeamKeys.runs(agentId) }),
       ]);
     } catch (caught) {
-      if (visible(agentId, operation)) setError(caught instanceof Error ? caught.message : (zh ? "提交失败，重试将核对同一请求" : "Submission failed; retry verifies this request"));
+      if (visible(agentId, operation)) reportError(caught instanceof Error ? caught.message : (zh ? "提交失败，重试将核对同一请求" : "Submission failed; retry verifies this request"));
     } finally { if (visible(agentId, operation)) { createGate.current = false; setCreating(false); } }
   }
   async function action(id: string, execute: () => Promise<FinancialResearchBatch | FinancialResearchSchedule>, kind: "batch" | "schedule") {
@@ -80,12 +84,13 @@ export function useFinanceResearchJobs(assistantAgentId: string, zh: boolean) {
     try {
       const result = await execute();
       if (kind === "batch") updateBatch(result as FinancialResearchBatch, agentId); else updateSchedule(result as FinancialResearchSchedule, agentId);
+      if (visible(agentId, operation)) feedback.success(zh ? "研究任务已更新" : "Research job updated");
       await Promise.allSettled([
         client.invalidateQueries({ queryKey: queryKeys.financialResearchBatches(agentId) }),
         client.invalidateQueries({ queryKey: queryKeys.financialResearchSchedules(agentId) }),
         client.invalidateQueries({ queryKey: financialTeamKeys.runs(agentId) }),
       ]);
-    } catch (caught) { if (visible(agentId, operation)) setError(caught instanceof Error ? caught.message : (zh ? "操作失败，请刷新后重试" : "Operation failed; refresh and retry")); }
+    } catch (caught) { if (visible(agentId, operation)) reportError(caught instanceof Error ? caught.message : (zh ? "操作失败，请刷新后重试" : "Operation failed; refresh and retry")); }
     finally { if (visible(agentId, operation)) { actionGate.current = false; setPendingAction(""); } }
   }
   return { schedules, batches, error, notice, creating, pendingAction, create, refresh, clearFeedback,

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useOperationFeedbackStore } from "../app/operationFeedback";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -40,6 +41,7 @@ async function click(target: HTMLButtonElement | undefined) {
 }
 beforeEach(async () => {
   vi.resetAllMocks();
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity }, mutations: { retry: false } } });
   client.setQueryData(queryKeys.promptTemplates(), { schemaVersion: 1, path: "fixture", templates: [template("a"), template("b")], repairWarnings: [] });
   client.setQueryData(queryKeys.agents(), []);
@@ -53,6 +55,24 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); client.clear(); host.remove(); });
 
 describe("Prompt template pending state", () => {
+  it("toasts a confirmed save without retaining it in notification history", async () => {
+    const invalidation = vi.spyOn(client, "invalidateQueries").mockResolvedValue();
+    vi.mocked(updatePromptTemplate).mockResolvedValueOnce(template("a"));
+    try {
+      await click(button("保存模板"));
+      expect(useOperationFeedbackStore.getState().toasts.at(-1)).toMatchObject({ tone: "success" });
+      expect(useOperationFeedbackStore.getState().notices).toEqual([]);
+    } finally { invalidation.mockRestore(); }
+  });
+
+  it("retains a failed save after selecting another template", async () => {
+    vi.mocked(updatePromptTemplate).mockRejectedValueOnce(new Error("save refused"));
+    await click(button("保存模板"));
+    await click(templateButton("b"));
+    expect(host.textContent).not.toContain("save refused");
+    expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: "save refused" });
+  });
+
   it("keeps the save label while the current detail refreshes and blocks both writes", async () => {
     const refresh = deferred<PromptTemplate>();
     vi.mocked(fetchPromptTemplate).mockReturnValue(refresh.promise);

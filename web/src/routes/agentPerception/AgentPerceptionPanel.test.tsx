@@ -401,7 +401,8 @@ describe("AgentPerceptionPanel", () => {
     setSelectValue(panel.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="通知策略"]'), "静音通知");
     rerenderPanel({ saveError: "保存失败，请重试" });
 
-    expect(panel.textContent).toContain("保存失败，请重试");
+    expect(panel.textContent).not.toContain("保存失败，请重试");
+    expect(panel.textContent).toContain("重试保存");
     expect(panel.querySelector('[role="combobox"][aria-label="通知策略"]')?.textContent).toContain("静音通知");
     clickButton(panel.querySelector<HTMLButtonElement>('[data-testid="agent-perception-save"]'));
     expect(saved).toHaveLength(1);

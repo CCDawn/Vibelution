@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { GitBranch, Ellipsis, LoaderCircle, Search } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -246,8 +247,7 @@ export function LauncherBranchInstancesPanel({
   const [pendingIds, setPendingIds] = useState<string[] | null>(null);
   const [batchStopIds, setBatchStopIds] = useState<string[] | null>(null);
   const [batchStopKind, setBatchStopKind] = useState<"stop" | "close">("stop");
-  const [notice, setNotice] = useState("");
-  const [noticeTone, setNoticeTone] = useState<"neutral" | "error">("neutral");
+  const feedback = useOperationFeedback(zh ? "工作区管理" : "Workspaces");
   const [openReject, setOpenReject] = useState<{ id: string; reason: "duplicate" | "blocked" } | null>(null);
   const openClickGuardsRef = useRef(new Set<string>());
   const metadataTargets = useMemo(() => {
@@ -336,14 +336,15 @@ export function LauncherBranchInstancesPanel({
     mutationFn: (instanceIds: string[]) => requestBranchInstanceCleanup(instanceIds, true),
     onSuccess: (payload) => {
       const failed = [...payload.failed, ...payload.skipped];
-      setNotice(failed.length > 0 ? `${labels.failed}：${failed.map((item) => launcherBranchDisplayName(item)).join("、")}` : labels.done);
-      setNoticeTone(failed.length > 0 ? "error" : "neutral");
+      feedback.report({
+        tone: failed.length > 0 ? "warning" : "success",
+        message: failed.length > 0 ? `${labels.failed}：${failed.map((item) => launcherBranchDisplayName(item)).join("、")}` : labels.done,
+      });
       setSelectedIds((current) => current.filter((id) => !payload.cleaned.some((item) => item.id === id)));
       void queryClient.invalidateQueries({ queryKey: ["launcher", "branch-instances"] });
     },
     onError: (error) => {
-      setNotice(error instanceof Error ? error.message : labels.failed);
-      setNoticeTone("error");
+      feedback.error(error instanceof Error ? error.message : labels.failed);
     },
     onSettled: () => {
       setPendingIds(null);
@@ -377,7 +378,6 @@ export function LauncherBranchInstancesPanel({
     if (eligible.length === 0) {
       return;
     }
-    setNotice("");
     setPendingIds(eligible);
   };
 
@@ -663,7 +663,6 @@ export function LauncherBranchInstancesPanel({
         {cleanupSelected.length > 0 ? <VButton variant="danger" isDisabled={cleanupMutation.isPending} onPress={() => askCleanup(cleanupSelected)}>{labels.cleanupSelected} ({cleanupSelected.length})</VButton> : null}
         {activeTab === "running" || activeTab === "attention" ? <VButton variant="secondary" isDisabled={activeRows.every((item) => !canStopInstance(item, pendingOperation))} onPress={() => askBatchStop(activeRows.map((item) => item.id), activeTab === "running" ? "stop" : "close")}>{activeTab === "running" ? labels.stopAll : labels.closeAll}</VButton> : null}
       </div>
-      {notice ? <p role="status" className={noticeTone === "error" ? styles.noticeError : styles.notice}>{notice}</p> : null}
       {listError && hasAnyItems ? <VStateSurface tone="error" className={styles.listError} title={listError} /> : null}
       {listError && !hasAnyItems ? <VStateSurface tone="error" className={styles.globalEmpty} title={listError} /> : showListLoading ? (
         <div className={styles.instanceLoading} role="status" aria-busy="true" data-loading-region="launcher-instance-rows">

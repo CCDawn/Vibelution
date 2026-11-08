@@ -166,9 +166,7 @@ export function useConfigProviderModelDomain(options: UseConfigProviderModelDoma
       // Reload catalog so「真实调用」column picks up persisted verification (draft or saved).
       const refreshed = await workspaceQuery.refetch();
       if (refreshed.data) {
-        syncWorkspace(refreshed.data, result.ok ? "success" : "error", { resetBase: false });
-        // Keep the test notice after syncWorkspace overwrites message from workspace.
-        setNotice({ tone: result.ok ? "success" : "error", text: noticeText });
+        syncWorkspace(refreshed.data, "neutral", { resetBase: false });
       }
     } catch (error) {
       const message = readableErrorMessage(error).slice(0, 480);

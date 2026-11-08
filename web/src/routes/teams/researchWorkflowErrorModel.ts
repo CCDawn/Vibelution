@@ -1,3 +1,4 @@
+import { isFetchJsonHttpError } from "../../api/client";
 /**
  * Productized presentation for team research workflow API errors.
  * Maps known backend messages to short Chinese-first copy + recommended action.
@@ -189,4 +190,12 @@ export function researchWorkflowErrorInlineText(
     return fallbackZh?.trim() || presentation.titleZh;
   }
   return `${presentation.titleZh}。${presentation.bodyZh}`;
+}
+
+/** Keep validation and workflow-state rejections beside their fields and evidence. */
+export function isResearchRequestFailure(error: unknown): boolean {
+  if (isFetchJsonHttpError(error)) {
+    return error.status >= 500 || error.status === 401 || error.status === 403;
+  }
+  return error instanceof TypeError;
 }

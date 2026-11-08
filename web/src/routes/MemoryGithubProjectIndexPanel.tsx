@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -40,13 +41,16 @@ export function MemoryGithubProjectIndexPanel({
   loading = false,
 }: MemoryGithubProjectIndexPanelProps) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback("GitHub 项目");
   const [spec, setSpec] = useState("");
   const [pendingConfirm, setPendingConfirm] = useState(false);
   const cloneMutation = useMutation({
     mutationFn: (input: { spec: string; confirm: boolean }) =>
       cloneGithubProject<GithubProjectLibraryMutationResponse>(input),
+    onError: (error) => feedback.error(error instanceof Error ? error.message : String(error)),
     onSuccess: async (payload) => {
       setPendingConfirm(payload.status === "confirmation_required");
+      if (payload.status !== "confirmation_required") feedback.success(payload.message || copy.ready);
       await queryClient.invalidateQueries({ queryKey: queryKeys.githubProjectLibrary() });
       await queryClient.invalidateQueries({ queryKey: queryKeys.memoryOverview() });
     },
@@ -55,7 +59,7 @@ export function MemoryGithubProjectIndexPanel({
     ...project,
     id: project.projectId || project.fullName,
   }));
-  const feedback = cloneMutation.data?.message || (cloneMutation.error instanceof Error ? cloneMutation.error.message : "");
+  const confirmationMessage = pendingConfirm ? cloneMutation.data?.message : "";
 
   return (
     <VSurface className={styles.githubProjectsPanel} elevation="panel" tone="rail" padding="compact">
@@ -85,7 +89,7 @@ export function MemoryGithubProjectIndexPanel({
           {pendingConfirm ? copy.confirmAction : copy.cloneAction}
         </VButton>
       </div>
-      {feedback ? <p className={styles.feedback}>{feedback}</p> : null}
+      {confirmationMessage ? <p className={styles.feedback}>{confirmationMessage}</p> : null}
       <VEntityList
         className={styles.list}
         ariaLabel={copy.title}

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, FileSearch, FolderCog, Import, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -97,6 +98,7 @@ function sourceRefPreview(sourceRef?: Record<string, unknown>) {
 
 export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUserContentPanelProps) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback("用户内容");
   const userId = String(defaultUserId || "default").trim() || "default";
   const contentPanelId = useId();
   const [contentExpanded, setContentExpanded] = useState(false);
@@ -172,6 +174,7 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
   });
 
   const previewMutation = useMutation({
+    onError: (error) => feedback.error(errorText(error)),
     mutationFn: () =>
       previewUserMarkdownSpaceImport<UserMarkdownSpaceImportPreviewPayload>({
         sourcePath,
@@ -180,6 +183,7 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
   });
 
   const importMutation = useMutation({
+    onError: (error) => feedback.error(errorText(error)),
     mutationFn: () =>
       importUserMarkdownSpace<UserMarkdownSpaceImportPayload>({
         sourcePath,
@@ -187,6 +191,7 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
         userId,
       }),
     onSuccess: async (payload) => {
+      feedback.success("用户内容已导入");
       await queryClient.invalidateQueries({ queryKey: queryKeys.userMarkdownSpaces(userId) });
       setSelectedSpaceId(payload.space.spaceId);
       setSelectedPageId("");
@@ -278,8 +283,8 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
               </VButton>
             </div>
           </div>
-          {previewMutation.error ? <div className={styles.error}>{errorText(previewMutation.error)}</div> : null}
-          {importMutation.error ? <div className={styles.error}>{errorText(importMutation.error)}</div> : null}
+
+
           {preview ? (
             <>
               <div className={styles.actionRow}>

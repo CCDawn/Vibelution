@@ -1,12 +1,11 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
 import { AlertCircle, Bot, ExternalLink, RefreshCw } from "lucide-react";
-import { useState } from "react";
 
 import type {
   ResearchProjectAgentTaskKind,
   TeamResearchProjectAgentTask,
 } from "../../../api/types";
 import { VButton, VStatusChip, VTooltip, type VStatusTone } from "../../../components/vui";
-import { researchWorkflowErrorInlineText } from "../researchWorkflowErrorModel";
 import styles from "./ResearchProjectAgentTaskPanel.styles";
 
 type Stage = "experiment" | "iteration";
@@ -103,15 +102,14 @@ export function ResearchProjectAgentTaskPanel(props: {
   onOpenTask?: (task: TeamResearchProjectAgentTask) => void;
 }) {
   const projectMissing = !props.activeProjectId;
-  const [startError, setStartError] = useState<string | null>(null);
+  const feedback = useOperationFeedback("科研 Agent 任务");
 
   function runStartTask(
     taskKind: ResearchProjectAgentTaskKind,
     options?: { formalRetry?: boolean; retryTaskId?: string },
   ) {
-    setStartError(null);
     void props.onStartTask(taskKind, options).catch((error: unknown) => {
-      setStartError(error instanceof Error ? error.message : String(error));
+      feedback.error(error instanceof Error ? error.message : String(error));
     });
   }
 
@@ -129,12 +127,7 @@ export function ResearchProjectAgentTaskPanel(props: {
       ) : null}
       {props.errorMessage ? (
         <p className={styles.error} role="alert">
-          任务状态读取或启动失败，请重试。
-        </p>
-      ) : null}
-      {startError ? (
-        <p className={styles.error} role="alert">
-          {researchWorkflowErrorInlineText(startError)}
+          任务状态读取失败，请重试。
         </p>
       ) : null}
       <div className={styles.grid}>

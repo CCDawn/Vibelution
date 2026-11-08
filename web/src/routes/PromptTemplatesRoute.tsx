@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../app/operationFeedback";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -230,7 +231,7 @@ export function PromptTemplatesRoute() {
   const [searchText, setSearchText] = useState("");
   const [activeTemplateId, setActiveTemplateId] = useState("");
   const [editor, setEditor] = useState<PromptEditorState | null>(null);
-  const [notice, setNotice] = useState("");
+  const feedback = useOperationFeedback(lang === "zh" ? "提示词模板" : "Prompt templates");
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<Set<string>>(() => new Set());
   const [bulkCategory, setBulkCategory] = useState("general");
   const [bulkPromptPending, setBulkPromptPending] = useState(false);
@@ -373,9 +374,10 @@ export function PromptTemplatesRoute() {
       if (activeTemplateId === template.promptTemplateId) {
         setEditor(editorFromTemplate(template));
       }
-      setNotice(copy.saved);
+      feedback.success(copy.saved);
       await invalidatePromptTemplateState(template.promptTemplateId);
     },
+    onError: (error) => feedback.error(errorMessage(error)),
   });
   const resetMutation = useMutation({
     mutationFn: (templateId: string) =>
@@ -384,9 +386,10 @@ export function PromptTemplatesRoute() {
       if (activeTemplateId === template.promptTemplateId) {
         setEditor(editorFromTemplate(template));
       }
-      setNotice(copy.resetDone);
+      feedback.success(copy.resetDone);
       await invalidatePromptTemplateState(template.promptTemplateId);
     },
+    onError: (error) => feedback.error(errorMessage(error)),
   });
   const savePending = saveMutation.isPending && saveMutation.variables?.templateId === activeTemplateId;
   const resetPending = resetMutation.isPending && resetMutation.variables === activeTemplateId;
@@ -398,7 +401,6 @@ export function PromptTemplatesRoute() {
 
   function selectCategory(filter: PromptCategoryFilter) {
     setCategoryFilter(filter);
-    setNotice("");
   }
 
   function toggleTemplateSelection(templateId: string, selected: boolean) {
@@ -426,7 +428,7 @@ export function PromptTemplatesRoute() {
       return;
     }
     if (!selectedTemplates.length) {
-      setNotice(copy.bulkNoSelection);
+      feedback.warning(copy.bulkNoSelection);
       return;
     }
     // Deactivate confirmation is handled by VConfirmDialog via bulkConfirm.
@@ -444,7 +446,7 @@ export function PromptTemplatesRoute() {
       }
     }
     setBulkPromptPending(false);
-    setNotice(promptBulkActionSummary(actionLabel, success, 0, failed, notes, lang));
+    feedback.report({ tone: failed ? "error" : "success", message: promptBulkActionSummary(actionLabel, success, 0, failed, notes, lang) });
     clearSelectedTemplates();
     await invalidatePromptTemplateState();
   }
@@ -454,7 +456,7 @@ export function PromptTemplatesRoute() {
       return;
     }
     if (!selectedTemplates.length) {
-      setNotice(copy.bulkNoSelection);
+      feedback.warning(copy.bulkNoSelection);
       return;
     }
     // Confirm UI lives in VConfirmDialog via bulkConfirm.
@@ -478,7 +480,7 @@ export function PromptTemplatesRoute() {
       }
     }
     setBulkPromptPending(false);
-    setNotice(promptBulkActionSummary(copy.bulkResetResult, success, skipped, failed, notes, lang));
+    feedback.report({ tone: failed ? "error" : skipped ? "warning" : "success", message: promptBulkActionSummary(copy.bulkResetResult, success, skipped, failed, notes, lang) });
     clearSelectedTemplates();
     await invalidatePromptTemplateState();
   }
@@ -661,7 +663,6 @@ export function PromptTemplatesRoute() {
                       ].filter(Boolean).join(" ")}
                       onPress={() => {
                         setActiveTemplateId(template.promptTemplateId);
-                        setNotice("");
                       }}
                     >
                       <span className={styles.templateMainClass}>
@@ -762,9 +763,6 @@ export function PromptTemplatesRoute() {
               </div>
 
               <div className={styles.actionsClass}>
-                {notice ? <p className={styles.noticeClass}>{notice}</p> : null}
-                {saveMutation.error ? <p className={styles.errorTextClass}>{errorMessage(saveMutation.error)}</p> : null}
-                {resetMutation.error ? <p className={styles.errorTextClass}>{errorMessage(resetMutation.error)}</p> : null}
                 <VButton
                   type="button"
                   className={styles.secondaryButtonClass}

@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, Coffee, Heart, MapPin, PanelRightClose, Sparkles } from "lucide-react";
@@ -590,12 +591,9 @@ export function CompanionLifeRail({
   onCollapse?: () => void;
 }) {
   const [activeTab, setActiveTab] = useState("now");
-  const [reviewFeedback, setReviewFeedback] = useState("");
+  const feedback = useOperationFeedback("虚拟人生活");
   const queryClient = useQueryClient();
   const pageVisible = usePageVisibility();
-  useEffect(() => {
-    setReviewFeedback("");
-  }, [companion?.agentId]);
   const reflectionReviewMutation = useMutation({
     mutationFn: (request: ReflectionReviewRequest) => (
       executeVirtualHumanCommand(request.agentId, {
@@ -611,11 +609,8 @@ export function CompanionLifeRail({
         },
       })
     ),
-    onMutate: () => {
-      setReviewFeedback("");
-    },
     onSuccess: async (_result, request) => {
-      setReviewFeedback(
+      feedback.success(
         request.decision === "approve"
           ? (lang === "zh" ? "已批准，这段变化现在可以进入人物的长期连续性。" : "Approved. This change may now enter the character's long-term continuity.")
           : (lang === "zh" ? "已拒绝，这段提案不会改变人物。" : "Rejected. This proposal will not change the character."),
@@ -626,7 +621,7 @@ export function CompanionLifeRail({
       ]);
     },
     onError: async (error, request) => {
-      setReviewFeedback(
+      feedback.error(
         error instanceof Error
           ? error.message
           : (lang === "zh" ? "审核没有完成，请刷新后重试。" : "Review did not complete. Refresh and try again."),
@@ -937,13 +932,13 @@ export function CompanionLifeRail({
                       onReview={(proposalId, decision) => {
                         const expectedVersion = companion.snapshot.state?.stateVersion;
                         if (!expectedVersion) {
-                          setReviewFeedback(lang === "zh" ? "生活状态版本尚未就绪，请稍后重试。" : "Life state version is not ready yet. Try again shortly.");
+                          feedback.warning(lang === "zh" ? "生活状态版本尚未就绪，请稍后重试。" : "Life state version is not ready yet. Try again shortly.");
                           return;
                         }
                         reflectionReviewMutation.mutate({ agentId: companion.agentId, proposalId, decision, expectedVersion });
                       }}
                     />
-                    {reviewFeedback ? <p className={styles.reviewNotice} role={reflectionReviewMutation.isError ? "alert" : "status"}>{reviewFeedback}</p> : null}
+
                   </section>
                   <section className={styles.lifeCard}>
                     <p className={styles.cardLabel}>{lang === "zh" ? "关系" : "Relationships"}</p>

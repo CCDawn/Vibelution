@@ -1,3 +1,4 @@
+import { useOperationFeedbackStore } from "../../../app/operationFeedback";
 import React from "react";
 /** @vitest-environment happy-dom */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -97,6 +98,7 @@ async function renderActions(detail: ChallengeQuestionRunDetailPayload) {
 
 describe("ChallengeQuestionRepairActions", () => {
   beforeEach(() => {
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
     reverifyMock.mockClear();
     repairMock.mockClear();
     progressMock.mockClear();
@@ -224,12 +226,10 @@ describe("ChallengeQuestionRepairActions", () => {
 
     await act(async () => {
       await vi.waitFor(() => {
-        expect(
-          container.querySelector('[data-testid="challenge-question-repair-actions-error"]'),
-        ).toBeTruthy();
+        expect(useOperationFeedbackStore.getState().notices[0]).toMatchObject({ tone: "error", message: "challenge_question_run_repair_unsupported" });
       });
     });
-    expect(container.textContent).toContain("challenge_question_run_repair_unsupported");
+    expect(container.textContent).not.toContain("challenge_question_run_repair_unsupported");
 
     await act(async () => root.unmount());
     container.remove();

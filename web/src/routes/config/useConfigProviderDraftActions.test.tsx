@@ -366,7 +366,7 @@ describe("provider draft baseline and failure recovery", () => {
       expect(request.draftMeta).toEqual(input.draftMeta);
     }
     expect(calls[1][1].publicConfig).toHaveProperty("marker", "one");
-    expect(input.syncWorkspace).toHaveBeenLastCalledWith(expect.anything(), "success", { resetBase: false });
+    expect(input.syncWorkspace).toHaveBeenLastCalledWith(expect.anything(), "neutral", { resetBase: false });
   });
 });
 

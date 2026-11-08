@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchAgentConfigWorkspace } from "../../api/agents";
@@ -58,7 +59,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
   const [parameterValue, setParameterValue] = useState("");
   const [preview, setPreview] = useState<AIBacktestPreview | null>(null);
   const [pending, setPending] = useState<"preview" | "start" | "">("");
-  const [error, setError] = useState("");
+  const feedback = useOperationFeedback("回测草案");
   const gate = useRef(false);
   const generation = useRef(0);
   const operation = useRef<symbol | null>(null);
@@ -109,7 +110,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
     setParameterKey(NO_PARAMETER_SELECTION);
     setParameterValue("");
     setPreview(null);
-    setError("");
+
     modelChosen.current = false;
     startRequest.current = { previewId: "", id: "" };
   }, [open, source.runId]);
@@ -123,7 +124,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
     generation.current += 1;
     setStrategy(value);
     setPreview(null);
-    setError("");
+
   }
 
   function editModel(value: string) {
@@ -131,14 +132,14 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
     generation.current += 1;
     setModelId(value);
     setPreview(null);
-    setError("");
+
   }
 
   function editMaxTokens(value: number) {
     generation.current += 1;
     setMaxTokens(value);
     setPreview(null);
-    setError("");
+
   }
 
   function editForkMode(value: ForkMode) {
@@ -151,7 +152,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
       setParameterValue("");
     }
     setPreview(null);
-    setError("");
+
   }
 
   function editParameterKey(value: AIBacktestParameterKey | typeof NO_PARAMETER_SELECTION) {
@@ -161,14 +162,14 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
     const sourceValue = metadata ? readAIBacktestParameterValue(source.params, metadata.id) : null;
     setParameterValue(metadata ? String(sourceValue ?? (metadata.id === "maxParticipationPct" ? 1 : metadata.choices?.[0] ?? metadata.min)) : "");
     setPreview(null);
-    setError("");
+
   }
 
   function editParameterValue(value: string) {
     generation.current += 1;
     setParameterValue(value);
     setPreview(null);
-    setError("");
+
   }
 
   async function perform(kind: "preview" | "start", work: () => Promise<void>) {
@@ -177,11 +178,11 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
     const owner = Symbol(kind);
     operation.current = owner;
     setPending(kind);
-    setError("");
+
     try {
       await work();
     } catch (cause) {
-      if (mounted.current && operation.current === owner) setError(errorMessage(cause));
+      if (mounted.current && operation.current === owner) feedback.error(errorMessage(cause));
     } finally {
       if (operation.current === owner) {
         gate.current = false;
@@ -262,7 +263,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
           gate.current = false;
           setPending("");
           setPreview(null);
-          setError("");
+
         }
         onOpenChange(next);
       }}
@@ -400,7 +401,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
           </VSurface>
         ) : null}
         <p className={styles.note}>{zh ? "策略最多4000字；对照比较按冻结输入逐项核验，不会自动判定哪条更优。" : "Strategy instructions allow up to 4,000 characters. Comparison checks frozen inputs and does not declare a winner."}</p>
-        {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
+
       </div>
     </VDialog>
   );

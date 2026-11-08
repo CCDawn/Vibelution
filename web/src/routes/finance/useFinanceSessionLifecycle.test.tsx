@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider, type Router } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import { deleteChatSession, fetchSessionDetail, querySessions } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import { archiveChatSession, unarchiveChatSession } from "../../api/sessionArchive";
@@ -30,6 +31,7 @@ function Host() { state = useFinanceSessionLifecycle(React.useContext(OwnerConte
 async function switchOwner(agentId = "finance-b") { await act(async () => root.render(<QueryClientProvider client={client}><OwnerContext.Provider value={agentId}><RouterProvider router={router} /></OwnerContext.Provider></QueryClientProvider>)); }
 async function settle() { await act(async () => new Promise((resolve) => setTimeout(resolve, 15))); }
 beforeEach(async () => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.resetAllMocks(); resetSessionDeleteTombstonesForTests();
   vi.mocked(fetchSessionDetail).mockImplementation(async (id) => ({ ...current, id, messages: [] }) as SessionDetail);
   vi.mocked(querySessions).mockResolvedValue({ items: [next], nextCursor: "" });
@@ -215,6 +217,75 @@ describe("native financial research lifecycle", () => {
     expect(unarchiveChatSession).toHaveBeenCalledWith("current");
     expect(unarchiveChatSession).not.toHaveBeenCalledWith("next");
     expect(state.canUndoBatchArchive).toBe(false);
+  });
+  it.each(["archive", "restore", "delete"] as const)("reports one partial batch %s result and merges an identical retry", async (action) => {
+    const succeeded = { ...current, id: "batch-success", title: "成功研究" };
+    const failed = { ...current, id: "batch-failure", title: "失败研究" };
+    vi.mocked(archiveChatSession).mockImplementation(async (id) => {
+      if (id === failed.id) throw new Error("批量操作失败");
+      return { sessionId: id, status: "archived", changed: true };
+    });
+    vi.mocked(unarchiveChatSession).mockImplementation(async (id) => {
+      if (id === failed.id) throw new Error("批量操作失败");
+      return { sessionId: id, status: "active", changed: true };
+    });
+    vi.mocked(deleteChatSession).mockImplementation(async (id) => {
+      if (id === failed.id) throw new Error("批量操作失败");
+      return { deleted: true, deletedSessionId: id, nextActiveSessionId: "" };
+    });
+    async function runBatch() {
+      await act(async () => state.requestBatchAction([succeeded, failed], action));
+      if (action === "delete") {
+        const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role=dialog] button")].find(button => button.textContent === "删除研究")!;
+        await act(async () => confirm.click());
+      }
+      await settle();
+    }
+    await runBatch();
+    const first = useOperationFeedbackStore.getState();
+    expect(first.notices).toEqual([expect.objectContaining({ tone: "warning", message: state.notice, details: "失败研究：批量操作失败", count: 1 })]);
+    expect(first.toasts).toEqual(first.notices);
+    expect(state.error).toBe("失败研究：批量操作失败");
+    expect(state.canUndoBatchArchive).toBe(action === "archive");
+    expect(router.state.location.search).toBe("?session=current");
+
+    await runBatch();
+    const retried = useOperationFeedbackStore.getState();
+    expect(retried.notices).toEqual([expect.objectContaining({ id: first.notices[0].id, tone: "warning", details: "失败研究：批量操作失败", count: 2 })]);
+    expect(retried.toasts).toEqual(retried.notices);
+    expect(router.state.location.search).toBe("?session=current");
+  });
+  it("reports one partial undo result and retains only failed archives for retry", async () => {
+    const succeeded = { ...current, id: "undo-success", title: "成功研究" };
+    const failed = { ...current, id: "undo-failure", title: "失败研究" };
+    vi.mocked(archiveChatSession).mockImplementation(async (id) => ({ sessionId: id, status: "archived", changed: true }));
+    await act(async () => state.requestBatchAction([succeeded, failed], "archive")); await settle();
+    expect(state.canUndoBatchArchive).toBe(true);
+    useOperationFeedbackStore.setState({ notices: [], toasts: [] });
+    vi.mocked(unarchiveChatSession).mockImplementation(async (id) => {
+      if (id === failed.id) throw new Error("撤销失败");
+      return { sessionId: id, status: "active", changed: true };
+    });
+
+    await act(async () => state.undoBatchArchive()); await settle();
+    const partial = useOperationFeedbackStore.getState();
+    expect(partial.notices).toEqual([expect.objectContaining({ tone: "warning", message: state.notice, details: "失败研究：撤销失败", count: 1 })]);
+    expect(partial.toasts).toEqual(partial.notices);
+    expect(state.canUndoBatchArchive).toBe(true);
+    expect(state.error).toBe("失败研究：撤销失败");
+
+    await act(async () => state.undoBatchArchive()); await settle();
+    const retryNotice = useOperationFeedbackStore.getState().notices[0];
+    expect(retryNotice).toMatchObject({ tone: "error", details: "失败研究：撤销失败", count: 1 });
+    await act(async () => state.undoBatchArchive()); await settle();
+    const retried = useOperationFeedbackStore.getState();
+    expect(retried.notices).toHaveLength(2);
+    expect(retried.notices[0]).toMatchObject({ id: retryNotice.id, count: 2 });
+    expect(retried.toasts).toHaveLength(2);
+    expect(unarchiveChatSession).toHaveBeenCalledTimes(4);
+    expect(unarchiveChatSession).toHaveBeenLastCalledWith(failed.id);
+    expect(state.canUndoBatchArchive).toBe(true);
+    expect(router.state.location.search).toBe("?session=current");
   });
   it("does not offer undo when the native archive endpoint reports no state change", async () => {
     vi.mocked(archiveChatSession).mockImplementation(async (id) => ({ sessionId: id, status: "archived", changed: false }));

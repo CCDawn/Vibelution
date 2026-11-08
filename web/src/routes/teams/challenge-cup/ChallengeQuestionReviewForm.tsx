@@ -1,3 +1,5 @@
+import { useOperationFeedback } from "../../../app/operationFeedback";
+import { isResearchRequestFailure } from "../researchWorkflowErrorModel";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -114,6 +116,7 @@ export function ChallengeQuestionReviewForm(props: {
 }) {
   const { detail } = props;
   const isZh = props.lang !== "en";
+  const feedback = useOperationFeedback(isZh ? "单题评审" : "Question review");
   const queryClient = useQueryClient();
   const stateQuery = useQuery({
     queryKey: queryKeys.hypothesisFirstChainStateV2(detail.teamId, detail.questionId, detail.selectedRunId),
@@ -199,6 +202,7 @@ export function ChallengeQuestionReviewForm(props: {
       });
     },
     onError: (error, _vars, context) => {
+      if (isResearchRequestFailure(error)) feedback.error(error instanceof Error ? error.message : String(error));
       context?.telemetry?.failed(error, {
         stateConflict: isHypothesisFirstCommandStateConflict(error),
       });
@@ -293,7 +297,7 @@ export function ChallengeQuestionReviewForm(props: {
           isDisabled={mutation.isPending || isSubmitted}
         />
       </label>
-      {mutation.isError ? (
+      {mutation.isError && !isResearchRequestFailure(mutation.error) ? (
         <div role="alert" className={css.missingLine}>
           {isHypothesisFirstCommandStateConflict(mutation.error)
             ? (isZh ? "状态已更新，请重新确认。" : "The workflow state changed. Review it and confirm again.")

@@ -11,6 +11,7 @@ import {
 import { openExternalUrl } from "../../api/desktopPlatform";
 import type { ChatGPTSubscriptionStatus } from "../../api/types/chatgptSubscription";
 import { useChatGPTSubscription } from "./useChatGPTSubscription";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 
 vi.mock("../../api/chatgptSubscription", async (original) => ({
   ...await original<typeof import("../../api/chatgptSubscription")>(),
@@ -45,6 +46,7 @@ async function mount() {
 }
 
 beforeEach(() => {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.useFakeTimers(); vi.clearAllMocks();
   serverStatus = signedOut;
   vi.mocked(fetchChatGPTSubscriptionStatus).mockImplementation(async () => serverStatus);
@@ -112,10 +114,20 @@ describe("ChatGPT subscription lifecycle", () => {
     serverStatus = connected; await mount();
     await act(async () => current.disconnect()); await flush();
     expect(current.disconnectNotice).toBe("local_only");
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ tone: "warning", message: expect.stringContaining("远端撤销尚未确认") })]);
     expect(current.statusQuery.data?.state).toBe("signed_out");
     expect(logoutChatGPTSubscription).toHaveBeenCalledOnce();
     await act(async () => root!.unmount()); root = null;
     expect(logoutChatGPTSubscription).toHaveBeenCalledOnce();
+  });
+
+  it("retains explicit authorization failures after leaving settings", async () => {
+    vi.mocked(startChatGPTSubscriptionLogin).mockRejectedValue(new Error("network unavailable"));
+    await mount();
+    await act(async () => current.startLogin());
+    expect(useOperationFeedbackStore.getState().toasts).toEqual([expect.objectContaining({ tone: "error" })]);
+    await act(async () => root!.unmount()); root = null;
+    expect(useOperationFeedbackStore.getState().notices).toEqual([expect.objectContaining({ source: "ChatGPT 订阅", tone: "error" })]);
   });
 
   it("keeps the authorized account when leaving settings", async () => {

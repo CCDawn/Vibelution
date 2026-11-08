@@ -7,6 +7,7 @@ import {
   saveAgentPerceptionConfiguration,
 } from "../api/agentPerception";
 import { resolvePollingInterval, usePageVisibility } from "../app/pollingPolicy";
+import { useOperationFeedback } from "../app/operationFeedback";
 import { AgentPerceptionPanel } from "./agentPerception/AgentPerceptionPanel";
 import { agentPerceptionQueryKeys } from "./agentPerception/queryKeys";
 import type { AgentPerceptionPolicy } from "./agentPerception/types";
@@ -42,6 +43,7 @@ export function AgentPerceptionPane({
   draftStore?: AgentPerceptionDraftStore;
 }) {
   const queryClient = useQueryClient();
+  const feedback = useOperationFeedback(lang === "zh" ? "Agent 感知" : "Agent perception");
   const pageVisible = usePageVisibility();
   const configurationQuery = useQuery({
     queryKey: agentPerceptionQueryKeys.configuration(agentId),
@@ -61,6 +63,7 @@ export function AgentPerceptionPane({
     mutationFn: ({ agentId: targetAgentId, policy, expectedAgentUpdatedAt }: SaveVariables) =>
       saveAgentPerceptionConfiguration(targetAgentId, policy, expectedAgentUpdatedAt),
     onSuccess: async (configuration, variables) => {
+      feedback.success(lang === "zh" ? "感知配置已保存" : "Perception configuration saved");
       if (configuration.agentId === variables.agentId) {
         queryClient.setQueryData(agentPerceptionQueryKeys.configuration(variables.agentId), configuration);
       } else {
@@ -69,7 +72,8 @@ export function AgentPerceptionPane({
       }
       await queryClient.invalidateQueries({ queryKey: agentPerceptionQueryKeys.runtime(variables.agentId) });
     },
-    onError: async (_error, variables) => {
+    onError: async (error, variables) => {
+      feedback.error(errorMessage(error, lang));
       // A failed compare-and-swap may mean another writer advanced the policy.
       // Refresh the authoritative revision before allowing another save.
       await queryClient.invalidateQueries({ queryKey: agentPerceptionQueryKeys.configuration(variables.agentId) });
@@ -78,8 +82,10 @@ export function AgentPerceptionPane({
   const cancelMutation = useMutation({
     mutationFn: ({ agentId: targetAgentId, runId }: CancelVariables) => cancelAgentPerceptionRun(targetAgentId, runId),
     onSuccess: async (_result, variables) => {
+      feedback.success(lang === "zh" ? "感知任务已取消" : "Perception run cancelled");
       await queryClient.invalidateQueries({ queryKey: agentPerceptionQueryKeys.runtime(variables.agentId) });
     },
+    onError: (error) => feedback.error(errorMessage(error, lang)),
   });
   const saveBelongsToAgent = saveMutation.variables?.agentId === agentId;
   const cancelBelongsToAgent = cancelMutation.variables?.agentId === agentId;

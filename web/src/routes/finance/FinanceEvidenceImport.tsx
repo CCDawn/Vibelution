@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -22,10 +23,11 @@ export function FinanceEvidenceImport({ agentId, knowledgeBaseId, stock, sourceU
   const pageValid = Boolean(preview && /^\d+$/.test(page) && Number(page) >= 1 && Number(page) <= preview.pageCount);
   const metadataValid = Boolean(company.trim() && /^[036489]\d{5}$/.test(ticker) && /^20\d{2}(FY|Q[1-4]|H[12])$/.test(period) && /^\d{4}-\d{2}-\d{2}$/.test(published));
   function resetPreview() { setPreview(null); setOriginal(null); setStaged(null); setChecked(false); setApproved(false); setError(""); }
+  const feedback = useOperationFeedback("财报导入");
   async function operation(action: () => Promise<void>) {
     if (gate.current) return;
     gate.current = true; setBusy(true); setError("");
-    try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : "财报导入失败"); }
+    try { await action(); } catch (cause) { feedback.error(cause instanceof Error ? cause.message : "财报导入失败"); }
     finally { gate.current = false; setBusy(false); }
   }
   async function readFile(file: File | undefined) {
@@ -55,6 +57,7 @@ export function FinanceEvidenceImport({ agentId, knowledgeBaseId, stock, sourceU
     await operation(async () => {
       const result = await stageFinancialPdf(agentId, { ...original, company: company.trim(), ticker, reportPeriod: period, publishedDate: published, reportVersion: "original", page: selected.page, expectedDocumentSha256: preview.documentSha256 });
       setStaged(result); setApproved(Boolean(result.source.knowledgeItemId));
+      feedback.success(zh ? "财报页面已提交审核" : "Filing page submitted for review");
     });
   }
   async function loadPage() {
@@ -75,6 +78,7 @@ export function FinanceEvidenceImport({ agentId, knowledgeBaseId, stock, sourceU
         knowledgeContent: selected.excerpt, knowledgeSummary: zh ? `已审核原始页摘录 · 第${selected.page}页` : `Reviewed original excerpt · page ${selected.page}`, tags: ["financial-report", ticker, period],
       });
       setApproved(true);
+      feedback.success(zh ? "本页原文已审核入库" : "Original page approved and filed");
       await client.invalidateQueries({ queryKey: ["finance", "library", agentId, knowledgeBaseId] });
     });
   }

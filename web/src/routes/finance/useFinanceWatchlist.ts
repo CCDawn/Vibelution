@@ -1,3 +1,4 @@
+import { useOperationFeedback } from "../../app/operationFeedback";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StockIdentity } from "../../api/financialMarket";
 import type { FinancialWatchStock } from "../../api/financialPreferences";
@@ -17,6 +18,7 @@ function readPreferences(key: string) {
 /** Server settings are authoritative. Read the old browser settings only for migration. */
 export function useFinanceWatchlist(agentId: string) {
   const key = `vibelution.finance-stocks.v1:${agentId}`;
+  const feedback = useOperationFeedback("自选股票");
   const [legacy] = useState(() => readPreferences(key));
   const workspace = useFinanceWorkspace(agentId);
   const [preferences, setPreferences] = useState({ selected: legacy.selected, watchlist: legacy.watchlist });
@@ -27,7 +29,7 @@ export function useFinanceWatchlist(agentId: string) {
     if (!hydrated.current) {
       hydrated.current = true;
       if (data.revision === 0 && legacy.hasStored) {
-        void workspace.update((current) => current.revision === 0 ? { watchlist: legacy.watchlist, selectedStock: legacy.selected } : null).catch(() => undefined);
+        void workspace.update((current) => current.revision === 0 ? { watchlist: legacy.watchlist, selectedStock: legacy.selected } : null).catch((cause: unknown) => feedback.error(cause instanceof Error ? cause.message : "自选保存失败"));
         return;
       }
     }
@@ -37,8 +39,8 @@ export function useFinanceWatchlist(agentId: string) {
     const selected = stockIdentityFromUnknown(value);
     if (!selected) return;
     setPreferences((current) => ({ ...current, selected }));
-    void workspace.update({ selectedStock: selected }).catch(() => undefined);
-  }, [workspace.update]);
+    void workspace.update({ selectedStock: selected }).catch((cause: unknown) => feedback.error(cause instanceof Error ? cause.message : "自选保存失败"));
+  }, [workspace.update, feedback]);
   const toggleStock = useCallback((value: StockIdentity) => {
     const stock = stockIdentityFromUnknown(value);
     if (!stock) return;
@@ -50,8 +52,8 @@ export function useFinanceWatchlist(agentId: string) {
     void workspace.update((current) => {
       if (current.watchlist.length >= 50 && !current.watchlist.some((item) => item.symbol === stock.symbol)) throw new Error("自选最多50只，请先移除一只股票");
       return { watchlist: toggle(current.watchlist) };
-    }).catch(() => undefined);
-  }, [workspace.update]);
+    }).then(() => feedback.success("自选股票已更新")).catch((cause: unknown) => feedback.error(cause instanceof Error ? cause.message : "自选保存失败"));
+  }, [workspace.update, feedback]);
   const editStock = useCallback((symbol: string, tags: string[], note: string) => workspace.update((current) => ({ watchlist: current.watchlist.map((stock) => stock.symbol === symbol ? { ...stock, tags, note } : stock) })), [workspace.update]);
-  return { ...preferences, selectStock, toggleStock, editStock, storageError: Boolean(workspace.error || workspace.query.isError), error: workspace.error || (workspace.query.error?.message ?? ""), pending: workspace.pending, workspace };
+  return { ...preferences, selectStock, toggleStock, editStock, storageError: workspace.query.isError, error: workspace.query.error?.message ?? "", pending: workspace.pending, workspace };
 }
