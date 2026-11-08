@@ -114,7 +114,7 @@ describe("ProjectNotificationsPanel", () => {
 
     expect(host.querySelector('[data-testid="project-notifications-error"]')).toBeTruthy();
     expect(host.textContent).toContain("通知加载失败");
-    expect(host.textContent).not.toContain("暂时没有通知");
+    expect(host.textContent).not.toContain("暂无项目广播");
     expect(onSeen).not.toHaveBeenCalled();
   });
 

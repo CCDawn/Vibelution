@@ -112,7 +112,8 @@ describe("Launcher notification topbar", () => {
     await render([]);
     expect(panel()?.textContent).toContain("操作通知");
     expect(useOperationFeedbackStore.getState().notices).toHaveLength(1);
-    expect(panel()?.textContent).toContain("当前没有异常");
+    expect(panel()?.textContent).toContain("操作通知");
+    expect(panel()?.textContent).not.toContain("当前没有异常");
   });
 
   it("groups independent read owners, waits for every retry to settle, and retains a partially recovered task warning", async () => {
@@ -139,7 +140,8 @@ describe("Launcher notification topbar", () => {
     expect(panel()?.querySelectorAll("dt")).toHaveLength(1);
     expect(panel()?.querySelector("dt")?.textContent).toBe("任务进度");
     await render([]);
-    expect(panel()?.textContent).toContain("当前没有异常");
+    expect(panel()?.textContent).toContain("操作通知");
+    expect(panel()?.textContent).not.toContain("当前没有异常");
   });
 
   it("provides English copy without turning an empty warning list into a verified connection", async () => {
@@ -162,6 +164,7 @@ describe("Launcher notification topbar", () => {
     expect(document.activeElement).toBe(trigger());
     await render([]); await act(async () => resolve());
     expect(document.activeElement).toBe(trigger());
-    expect(panel()?.textContent).toContain("当前没有异常");
+    expect(panel()?.textContent).toContain("操作通知");
+    expect(panel()?.textContent).not.toContain("当前没有异常");
   });
 });

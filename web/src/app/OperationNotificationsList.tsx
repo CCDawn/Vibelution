@@ -1,9 +1,10 @@
-import { VButton, VErrorSummary, VRouteLinkButton } from "../components/vui";
+import { X } from "lucide-react";
+import { VButton, VErrorSummary, VIconButton, VRouteLinkButton } from "../components/vui";
 import { useOperationFeedbackStore } from "./operationFeedback";
 import { FeedbackIcon } from "./OperationFeedbackToasts";
 import styles from "./operationFeedback.styles";
 
-export function OperationNotificationsList({ lang, hiddenKeys = [] }: { lang: "zh" | "en"; hiddenKeys?: string[] }) {
+export function OperationNotificationsList({ lang, hiddenKeys = [], onClose }: { lang: "zh" | "en"; hiddenKeys?: string[]; onClose?: () => void }) {
   const { notices: allNotices, markRead, clear } = useOperationFeedbackStore();
   const notices = allNotices.filter(notice => !hiddenKeys.includes(notice.key ?? ""));
   const zh = lang === "zh";
@@ -17,6 +18,8 @@ export function OperationNotificationsList({ lang, hiddenKeys = [] }: { lang: "z
           {zh ? "全部已读" : "Mark all read"}
         </VButton>
         <VButton variant="ghost" density="compact" onPress={clear}>{zh ? "清空" : "Clear"}</VButton>
+        {onClose ? <VIconButton variant="ghost" density="compact" label={zh ? "关闭运行提醒" : "Close runtime notices"}
+          icon={<X size={14} />} onPress={onClose} /> : null}
       </div>
     </div>
     <ul className={styles.noticeList}>

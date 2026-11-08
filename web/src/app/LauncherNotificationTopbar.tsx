@@ -102,7 +102,7 @@ export function LauncherNotificationTopbar({ lang, embedded = false }: { lang: "
   }
 
   const content = <>
-      <OperationNotificationsList lang={lang} hiddenKeys={runtimeKeys} />
+      <OperationNotificationsList lang={lang} hiddenKeys={runtimeKeys} onClose={!embedded && !groups.length ? () => setOpen(false) : undefined} />
       {groups.length ? <ul className={styles.list} aria-label={heading}>
         {groups.map((group, index) => {
           const source = group.sources[0];
@@ -153,7 +153,7 @@ export function LauncherNotificationTopbar({ lang, embedded = false }: { lang: "
             </div>
           </li>;
         })}
-      </ul> : <div className={styles.empty} role="status">
+      </ul> : operationNotices.length ? null : <div className={styles.empty} role="status">
         <span>{zh ? "当前没有异常" : "No current issues"}</span>
         {!embedded ? <VIconButton label={zh ? "关闭运行提醒" : "Close runtime notices"} variant="ghost" className={styles.close}
           icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} /> : null}
