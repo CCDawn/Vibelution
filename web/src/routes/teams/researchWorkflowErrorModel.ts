@@ -1,4 +1,4 @@
-import { isFetchJsonHttpError } from "../../api/client";
+import { httpErrorStatus } from "../../api/errors";
 /**
  * Productized presentation for team research workflow API errors.
  * Maps known backend messages to short Chinese-first copy + recommended action.
@@ -194,8 +194,9 @@ export function researchWorkflowErrorInlineText(
 
 /** Keep validation and workflow-state rejections beside their fields and evidence. */
 export function isResearchRequestFailure(error: unknown): boolean {
-  if (isFetchJsonHttpError(error)) {
-    return error.status >= 500 || error.status === 401 || error.status === 403;
+  const status = httpErrorStatus(error);
+  if (status !== undefined) {
+    return status >= 500 || status === 401 || status === 403;
   }
   return error instanceof TypeError;
 }

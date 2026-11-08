@@ -2,7 +2,7 @@ import { CheckCircle2, CircleAlert, Info, TriangleAlert, X } from "lucide-react"
 import { useEffect, useState } from "react";
 import { VIconButton, VSurface } from "../components/vui";
 import { useOperationFeedbackStore, type OperationFeedbackNotice } from "./operationFeedback";
-import styles from "./operationFeedback.styles";
+import styles from "./OperationFeedbackToasts.styles";
 
 export function FeedbackIcon({ tone }: { tone: OperationFeedbackNotice["tone"] }) {
   const Icon = tone === "success" ? CheckCircle2 : tone === "error" ? CircleAlert : tone === "warning" ? TriangleAlert : Info;

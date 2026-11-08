@@ -159,7 +159,7 @@ export function LauncherNotificationTopbar({ lang, embedded = false }: { lang: "
           icon={<X size={14} aria-hidden="true" />} onPress={() => setOpen(false)} /> : null}
       </div>}
   </>;
-  if (embedded) return count ? <div ref={embeddedRef} className="min-h-0 min-w-0 overflow-y-auto">{content}</div> : null;
+  if (embedded) return count ? <div ref={embeddedRef} className={styles.embedded}>{content}</div> : null;
 
   return <div className={styles.root}>
     <VPopover open={open} onOpenChange={setOpen} side="bottom" align="end" aria-label={heading}
@@ -170,7 +170,7 @@ export function LauncherNotificationTopbar({ lang, embedded = false }: { lang: "
         icon={warning ? <TriangleAlert size={15} aria-hidden="true" /> : <Bell size={15} aria-hidden="true" />}
         trailingIcon={<ChevronDown size={12} aria-hidden="true" />}>
         <span className={styles.triggerLabel}>{label}</span>
-        {operationUnread ? <span className="size-1.5 shrink-0 rounded-full bg-current" aria-label={zh ? "有未读操作通知" : "Unread operation notices"} /> : null}
+        {operationUnread ? <span className={styles.unreadDot} aria-label={zh ? "有未读操作通知" : "Unread operation notices"} /> : null}
       </VButton>}>
       {content}
     </VPopover>

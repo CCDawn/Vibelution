@@ -1,4 +1,6 @@
 const styles = {
+  embedded: "min-h-0 min-w-0 overflow-y-auto",
+  unreadDot: "size-1.5 shrink-0 rounded-full bg-current",
   root: "min-w-0 shrink-0 [-webkit-app-region:no-drag]",
   trigger: "!h-auto min-h-8 max-w-full gap-1.5 border border-transparent px-2 py-1 text-vui-xs pointer-coarse:min-h-11",
   triggerWarning: "!bg-[color-mix(in_srgb,var(--state-warning)_10%,transparent)] !text-[var(--state-warning)] hover:!border-[color-mix(in_srgb,var(--state-warning)_28%,transparent)]",

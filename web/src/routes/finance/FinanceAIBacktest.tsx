@@ -1,4 +1,4 @@
-import { isFetchJsonHttpError } from "../../api/client";
+import { httpErrorStatus } from "../../api/errors";
 import { useOperationFeedback } from "../../app/operationFeedback";
 import { financialBacktestErrorMessage } from "../../api/financialBacktestErrors";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -37,7 +37,7 @@ export function FinanceAIBacktest({ agentId, stock, zh, disabled }: { agentId: s
   const [validationError, setValidationError] = useState("");
   function reportActionError(cause: unknown) {
     const message = financialBacktestErrorMessage(cause, zh);
-    if (isFetchJsonHttpError(cause) && cause.status === 422) setValidationError(message);
+    if (httpErrorStatus(cause) === 422) setValidationError(message);
     else feedback.error(message);
   }
   const [form, setForm] = useState<BacktestForm>({ startDate: ago(90), endDate: ago(1), strategy: "只根据已完成的历史日线分析趋势和风险，控制回撤，选择下一交易日的目标仓位；证据不足时保持现金。", initialCash: 100000, maxPositionPct: 80, maxParticipationPct: 1, researchInput: "price_only", decisionInterval: 5, commissionBps: 3, minimumCommission: 5, slippageBps: 5, maxDecisions: 30, maxTokens: 500000 });

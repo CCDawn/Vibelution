@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { VButton, VErrorSummary, VIconButton, VRouteLinkButton } from "../components/vui";
 import { useOperationFeedbackStore } from "./operationFeedback";
 import { FeedbackIcon } from "./OperationFeedbackToasts";
-import styles from "./operationFeedback.styles";
+import styles from "./OperationNotificationsList.styles";
 
 export function OperationNotificationsList({ lang, hiddenKeys = [], onClose }: { lang: "zh" | "en"; hiddenKeys?: string[]; onClose?: () => void }) {
   const { notices: allNotices, markRead, clear } = useOperationFeedbackStore();
