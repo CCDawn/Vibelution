@@ -3,9 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
 
 import { LauncherNotificationTopbar } from "../../app/LauncherNotificationTopbar";
 import { LauncherNotificationProvider } from "../../app/LauncherNotifications";
+import { useOperationFeedbackStore } from "../../app/operationFeedback";
 import type { ConversationViewProps } from "../../components/conversation/conversationViewTypes";
 import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
 import { LauncherAssistantTaskCards } from "./assistantTasks/LauncherAssistantTaskCards";
@@ -55,6 +57,7 @@ async function settle() {
 }
 
 async function mount({ initiallyFail = [], withTaskOwner = false }: { initiallyFail?: string[]; withTaskOwner?: boolean } = {}) {
+  useOperationFeedbackStore.setState({ notices: [], toasts: [] });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("HTTP is forbidden in this window"); }));
   failing = new Set(initiallyFail);
@@ -82,16 +85,16 @@ async function mount({ initiallyFail = [], withTaskOwner = false }: { initiallyF
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  await act(async () => root!.render(<QueryClientProvider client={client}>
+  await act(async () => root!.render(<MemoryRouter><QueryClientProvider client={client}>
     <LauncherNotificationProvider>
       <header data-testid="topbar"><LauncherNotificationTopbar lang="zh" /></header>
       {withTaskOwner ? <LauncherAssistantTaskCards><main data-testid="assistant-body"><LauncherAssistantRoute embedded /></main></LauncherAssistantTaskCards>
         : <main data-testid="assistant-body"><LauncherAssistantRoute embedded /></main>}
     </LauncherNotificationProvider>
-  </QueryClientProvider>));
+  </QueryClientProvider></MemoryRouter>));
   await settle(); await settle();
   if (!initiallyFail.includes("detail")) expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
-  if (!initiallyFail.length) expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+  if (!initiallyFail.length) expectRuntimeReminders(0);
   expect(trigger().textContent).not.toMatch(/\d/);
 }
 
@@ -105,6 +108,19 @@ function trigger() {
 
 function panel() {
   return document.querySelector<HTMLElement>('[role="dialog"][aria-label="运行提醒"]')!;
+}
+
+function runtimeItems() {
+  return panel()?.querySelector('ul[aria-label="运行提醒"]')?.querySelectorAll("li") ?? [];
+}
+
+function expectRuntimeReminders(count: number) {
+  if (panel()) expect(runtimeItems()).toHaveLength(count);
+  else expect(trigger().getAttribute("aria-label")).toContain(`${count} 项提醒`);
+}
+
+function expectRecoveredPresentation() {
+  expect(panel().textContent).toContain(useOperationFeedbackStore.getState().notices.length ? "操作通知" : "当前没有异常");
 }
 
 async function click(button: HTMLButtonElement) {
@@ -151,9 +167,9 @@ afterEach(async () => {
 });
 
 describe("Launcher assistant hosted notifications", () => {
-  it.each(["agentId", "directSessionId"] as const)("clears the previous identity's task-read warning after a healthy %s change", async field => {
+  it.each(["agentId", "directSessionId"] as const)("clears the active task-read warning after a healthy %s change while retaining history", async field => {
     await mount({ initiallyFail: ["dispatches"] });
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expectRuntimeReminders(1);
     await click(trigger());
     expect(panel().textContent).toContain("暂时查不到任务进度");
     const previousReads = operations().filter(operation => operation === "dispatches").length;
@@ -167,8 +183,9 @@ describe("Launcher assistant hosted notifications", () => {
     const active = client.getQueryCache().findAll({ queryKey: ["launcher-assistant", "dispatches"], type: "active" });
     expect(active).toHaveLength(1);
     expect(active[0].state.status).toBe("success");
-    expect(trigger().getAttribute("aria-label")).toContain("暂无异常, 0 项提醒");
-    expect(panel().textContent).toContain("当前没有异常");
+    expect(useOperationFeedbackStore.getState().notices.length).toBeGreaterThan(0);
+    expectRuntimeReminders(0);
+    expectRecoveredPresentation();
     expect(operations()).not.toContain("send");
     expect(operations()).not.toContain("decideDispatchApproval");
   });
@@ -194,21 +211,21 @@ describe("Launcher assistant hosted notifications", () => {
     failing.add("status");
     await act(async()=>{await client.refetchQueries({queryKey:["launcher-assistant","status"]});});
     await settle(); await settle();
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expectRuntimeReminders(1);
     await click(trigger());
-    expect(panel().querySelectorAll("li")).toHaveLength(1);
+    expect(runtimeItems()).toHaveLength(1);
     expect(panel().textContent).toContain("暂时查不到任务进度");
     expect(queryStatus("status")).toEqual(["error"]);
     expect(queryStatus("dispatches")).toEqual(["success"]);
     expect(queryStatus("task-cards")).toEqual(["success"]);
     failing.delete("status");
     await click(panelButton("再试一次"));
-    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+    expectRuntimeReminders(0);
     failing.add("dispatches");
     await act(async()=>{await client.refetchQueries({queryKey:["launcher-assistant","dispatches"]});});
     await settle(); await settle();
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
-    expect(panel().querySelectorAll("li")).toHaveLength(1);
+    expectRuntimeReminders(1);
+    expect(runtimeItems()).toHaveLength(1);
     expect(panel().textContent).toContain("暂时查不到任务进度");
     expect(queryStatus("dispatches")).toEqual(["error"]);
     expect(queryStatus("task-cards")).toEqual(["success"]);
@@ -216,21 +233,21 @@ describe("Launcher assistant hosted notifications", () => {
     invoke.mockClear();
     await click(panelButton("再试一次"));
     expect(operations()).toEqual(["dispatches"]);
-    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+    expectRuntimeReminders(0);
     failing.add("dispatches");
     await act(async()=>{await client.refetchQueries({queryKey:["launcher-assistant","task-cards"]});});
     await settle(); await settle();
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expectRuntimeReminders(1);
     expect(panel().textContent).toContain("暂时查不到任务进度");
     expect(queryStatus("dispatches")).toEqual(["success"]);
     expect(queryStatus("task-cards")).toEqual(["error"]);
-    await click(summaryButton(panel().querySelector("li")!));
+    await click(summaryButton(runtimeItems()[0]));
     expect(panel().querySelector("dl")?.textContent).toContain("任务进度");
     failing.delete("dispatches");
     invoke.mockClear();
     await click(panelButton("再试一次"));
     expect(operations().sort()).toEqual(["dispatches", "status"]);
-    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+    expectRuntimeReminders(0);
   });
 
   it("combines page and task-owner failures into one read-only retry and retains unrecovered tasks", async () => {
@@ -246,12 +263,13 @@ describe("Launcher assistant hosted notifications", () => {
     expect(queryStatus("detail")).toEqual(["error"]);
     expect(queryStatus("task-cards")).toEqual(["error"]);
     expect(queryStatus("dispatches")).toEqual(["success"]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 1 项提醒");
+    expectRuntimeReminders(1);
+    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功");
     expect(trigger().textContent?.trim()).toBe("刷新没成功");
     await click(trigger());
-    expect(panel().querySelectorAll("li")).toHaveLength(1);
+    expect(runtimeItems()).toHaveLength(1);
     expect(panel().textContent).toContain("聊天和任务进度没刷新");
-    await click(summaryButton(panel().querySelector("li")!));
+    await click(summaryButton(runtimeItems()[0]));
     expect([...panel().querySelectorAll("dt")].map(item => item.textContent).sort()).toEqual(["任务进度", "聊天记录"]);
 
     failing.delete("detail");
@@ -263,8 +281,9 @@ describe("Launcher assistant hosted notifications", () => {
     expect(operations()).not.toContain("decideDispatchApproval");
     expect(queryStatus("detail")).toEqual(["success"]);
     expect(queryStatus("task-cards")).toEqual(["error"]);
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 1 项提醒");
-    expect(panel().querySelectorAll("li")).toHaveLength(1);
+    expectRuntimeReminders(1);
+    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功");
+    expect(runtimeItems()).toHaveLength(1);
     expect(panel().textContent).toContain("暂时查不到任务进度");
     expect([...panel().querySelectorAll("dt")].map(item => item.textContent)).toEqual(["任务进度"]);
     expect(body().querySelector("textarea")?.value).toBe("合并重试仍保留草稿");
@@ -273,7 +292,7 @@ describe("Launcher assistant hosted notifications", () => {
     invoke.mockClear();
     await click(panelButton("再试一次"));
     expect(operations().sort()).toEqual(["dispatches", "status"]);
-    expect(trigger().getAttribute("aria-label")).toContain("暂无异常, 0 项提醒");
+    expectRuntimeReminders(0);
     expect(body().querySelector("textarea")?.value).toBe("合并重试仍保留草稿");
   });
 
@@ -284,14 +303,15 @@ describe("Launcher assistant hosted notifications", () => {
     await act(async () => conversation!.onComposerChange("这份草稿仍要保留"));
     await failReads();
 
-    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 2 项提醒");
+    expectRuntimeReminders(2);
+    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功");
     expect(trigger().textContent?.trim()).toBe("刷新没成功");
     expect(body().querySelector('[data-vui="state-surface"][data-tone="error"]')).toBeNull();
     expect(body().querySelector('[data-testid="native-conversation"]')).toBe(originalConversation);
     expect(body().querySelector("textarea")).toBe(originalComposer);
     expect(originalComposer.value).toBe("这份草稿仍要保留");
     await click(trigger());
-    const items = [...panel().querySelectorAll("li")];
+    const items = [...runtimeItems()];
     expect(items).toHaveLength(2);
     expect(items[0].textContent).toContain("聊天和任务进度没刷新");
     expect(items[0].getAttribute("data-tone")).toBe("warning");
@@ -326,8 +346,8 @@ describe("Launcher assistant hosted notifications", () => {
     await click(panelButton("再试一次"));
 
     expect(operations().sort()).toEqual(["approvals", "detail", "dispatches"]);
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
-    expect(panel().querySelectorAll("li")).toHaveLength(1);
+    expectRuntimeReminders(1);
+    expect(runtimeItems()).toHaveLength(1);
     expect(panel().textContent).not.toContain("聊天和任务进度没刷新");
     expect(panel().textContent).toContain("外观图片未加载");
 
@@ -336,8 +356,8 @@ describe("Launcher assistant hosted notifications", () => {
     await click(panelButton("重试"));
     expect(operations()).toEqual(["operatorAsset", "operatorAsset"]);
     expect(invoke.mock.calls.map(([request]) => request.kind).sort()).toEqual(["avatar", "background"]);
-    expect(trigger().getAttribute("aria-label")).toContain("暂无异常, 0 项提醒");
-    expect(panel().textContent).toContain("当前没有异常");
+    expectRuntimeReminders(0);
+    expectRecoveredPresentation();
     expect(body().querySelector('[data-vui="state-surface"][data-tone="error"]')).toBeNull();
   });
 
@@ -354,7 +374,7 @@ describe("Launcher assistant hosted notifications", () => {
       expect(item.state.data).toBeUndefined();
       expect(item.state.status).toBe("error");
     }
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expectRuntimeReminders(1);
     expect(body().querySelector('[data-vui="state-surface"][data-tone="error"]')).toBeNull();
     await click(trigger());
     expect(panel().textContent).toContain(title);
@@ -373,7 +393,7 @@ describe("Launcher assistant hosted notifications", () => {
       expect(item.state.errorUpdatedAt).toBeGreaterThan(0);
     }
     expect(new Set(operations())).toEqual(new Set([operation]));
-    expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");
+    expectRuntimeReminders(1);
     expect(panel().textContent).toContain(operation === "operatorAsset" ? title : "正在刷新…");
     expect(panelButton(operation === "operatorAsset" ? retry : "请稍等").disabled).toBe(true);
     expect(panel().textContent).not.toContain("当前没有异常");
@@ -381,8 +401,8 @@ describe("Launcher assistant hosted notifications", () => {
     await act(async () => release());
     await settle(); await settle();
     expect(queries.every(item => item.state.status === "success")).toBe(true);
-    expect(trigger().getAttribute("aria-label")).toContain("暂无异常, 0 项提醒");
-    expect(panel().textContent).toContain("当前没有异常");
+    expectRuntimeReminders(0);
+    expectRecoveredPresentation();
   });
 
   it("keeps an unknown send outcome beside the composer instead of publishing a runtime notice", async () => {
@@ -397,9 +417,9 @@ describe("Launcher assistant hosted notifications", () => {
     expect(error?.textContent).toContain("尚未确认消息是否收到");
     expect(body().querySelector("textarea")?.value).toBe("核对这条消息");
     expect(conversation?.composerError).toContain("尚未确认消息是否收到");
-    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+    expectRuntimeReminders(0);
     await click(trigger());
-    expect(panel().textContent).toContain("当前没有异常");
+    expectRecoveredPresentation();
     expect(panel().textContent).not.toContain("尚未确认消息是否收到");
   });
 });
