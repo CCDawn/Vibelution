@@ -242,3 +242,44 @@ def test_display_path_is_project_relative_inside_root(scope):
     assert summary == []  # pre without post is not a change
     preview = _preview(scope)
     assert preview["files"][0]["path"] == "sub/doc.txt"
+
+
+def test_ledger_root_is_colocated_with_turn_journal(monkeypatch, tmp_path):
+    """The checkpoint ledger must share an authority with ``turn_journal.jsonl``.
+
+    It used to join ``project_root / "workspace"`` directly, so once the
+    journal moved to the external workspace home the ledger silently stayed in
+    the checkout: rewind could not see it and any clean erased it.
+    """
+    from core.chat import turn_journal
+
+    external_data = tmp_path / "external-data"
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(external_data))
+    project = tmp_path / "checkout"
+    project.mkdir()
+
+    ledger_root = fcl.file_history_root(project, "sess-co-located")
+    journal_root = turn_journal.turn_journal_workspace_root(project)
+
+    assert ledger_root == journal_root / "sess-co-located" / "file_history"
+    assert ledger_root == external_data / "workspace" / "sessions" / "sess-co-located" / "file_history"
+    assert project not in ledger_root.parents
+
+
+def test_turn_history_dir_stays_under_the_resolved_workspace(monkeypatch, tmp_path):
+    external_data = tmp_path / "external-data"
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(external_data))
+    project = tmp_path / "checkout"
+    project.mkdir()
+
+    turn_dir = fcl.turn_history_dir(project, "sess-turn", "turn-1")
+
+    assert turn_dir == (
+        external_data
+        / "workspace"
+        / "sessions"
+        / "sess-turn"
+        / "file_history"
+        / turn_dir.name
+    )
+    assert project not in turn_dir.parents

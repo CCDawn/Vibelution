@@ -1115,9 +1115,14 @@ def _record_mental_snapshot_selection(
 def _diagnosis_mental_snapshot(lang: str, *, session_workspace: str | Path | None = None) -> dict[str, Any] | None:
     s = _service()
     try:
+        from core.infrastructure import developer_sandbox
         from core.infrastructure.mental_model import get_mental_model
 
-        workspace_root = Path(session_workspace).resolve() if session_workspace else (s.PROJECT_ROOT / "workspace")
+        workspace_root = (
+            Path(session_workspace).resolve()
+            if session_workspace
+            else developer_sandbox.formal_workspace_path(Path(s.PROJECT_ROOT))
+        )
         mental_model = get_mental_model(workspace_root=str(workspace_root))
         diagnosis = mental_model.diagnose()
         history = []

@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from core.infrastructure import developer_sandbox
 from core.infrastructure.file_lock import locked_sidecar
 from core.chat.turn_journal import _safe_event_token, _safe_session_workspace_token
 
@@ -146,10 +147,21 @@ def bind_turn_scope(
 
 
 def file_history_root(project_root: Path | str, session_id: str) -> Path:
-    """Session-scoped ledger root (workspace/sessions/<token>/file_history)."""
+    """Session-scoped ledger root (workspace/sessions/<token>/file_history).
+
+    Resolved through the same workspace authority as ``turn_journal`` rather
+    than joining ``project_root / "workspace"``: the journal already follows
+    the external workspace home, so a raw join split the checkpoint ledger off
+    into the checkout — invisible to rewind, and wiped by any clean.
+    """
 
     token = _safe_session_workspace_token(str(session_id or "").strip())
-    return Path(project_root) / "workspace" / "sessions" / token / "file_history"
+    return developer_sandbox.sandboxed_workspace_path(
+        Path(project_root),
+        "sessions",
+        token,
+        "file_history",
+    )
 
 
 def turn_history_dir(project_root: Path | str, session_id: str, turn_id: str) -> Path:
