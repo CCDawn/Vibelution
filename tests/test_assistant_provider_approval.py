@@ -103,12 +103,22 @@ def test_summary_fails_closed_for_non_displayable_format_characters(field, chara
     '{"provider_id":"pixel_relay","offset":NaN}',
     '{"provider_id":"pixel_relay","offset":Infinity}',
     "[]", "null", "{broken", "x" * 16001,
-    {"provider_id": "pixel_relay"},
 ])
 def test_raw_json_is_unambiguous_bounded_and_object_only(raw):
     assert summary_for(tool_args(raw=raw)) == {
         "assistantAction": ACTION, "assistantArgumentsInvalid": True,
     }
+
+
+def test_decoded_arguments_object_uses_the_same_rules():
+    """Host adapters may hand over an already-decoded mapping instead of raw JSON."""
+
+    summary = summary_for(tool_args(raw=dict(DEFAULTS)))
+    assert summary["assistantAction"] == ACTION
+    assert not summary.get("assistantArgumentsInvalid")
+    # The same projection still fails closed for a mapping with an unknown field.
+    rejected = summary_for(tool_args(raw={**DEFAULTS, "extra": "SECRET"}))
+    assert rejected == {"assistantAction": ACTION, "assistantArgumentsInvalid": True}
 
 
 def test_unknown_outer_fields_cannot_silently_disappear_from_approval():
