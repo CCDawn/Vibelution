@@ -1539,6 +1539,30 @@ def _argument_summary(tool_name: str, tool_args: Mapping[str, Any]) -> dict[str,
     return summary
 
 
+def _approval_arguments(
+    raw: Any,
+    *,
+    max_chars: int = 16000,
+    object_pairs_hook: Callable[[list[tuple[str, Any]]], Any] | None = None,
+) -> Any:
+    """Decode approval arguments from a JSON string or an already-decoded object.
+
+    Host adapters are not consistent: the same call can deliver
+    ``arguments_json`` as a JSON string or as a mapping. Accepting only the
+    string form makes a valid request render as unverifiable, which disables
+    the approval button. Duplicate-key rejection only applies to the string
+    form; a decoded mapping already collapsed its duplicates upstream.
+    """
+
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    if not isinstance(raw, str) or len(raw) > max_chars:
+        return None
+    if object_pairs_hook is None:
+        return json.loads(raw)
+    return json.loads(raw, object_pairs_hook=object_pairs_hook)
+
+
 def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
     """Approval-only projection; never expose nested prompt/policy values."""
     action = args.get("action")
@@ -1566,7 +1590,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
                     result[key] = value
                 return result
             raw = args.get("arguments_json")
-            values = json.loads(raw, object_pairs_hook=unique_goal_arguments) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw, object_pairs_hook=unique_goal_arguments)
             if not isinstance(values, dict):
                 raise ValueError("Invalid delegation arguments")
             from core.assistant_runtime.autonomy_approval import approval_summary
@@ -1586,7 +1610,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
                             raise ValueError("Duplicate platform argument")
                         result[key] = value
                     return result
-                values = json.loads(raw, object_pairs_hook=unique) if isinstance(raw, str) and len(raw) <= 2 * 1024 * 1024 else None
+                values = _approval_arguments(raw, max_chars=2 * 1024 * 1024, object_pairs_hook=unique)
                 if not isinstance(values, dict):
                     raise ValueError("Invalid platform management arguments")
                 from core.assistant_runtime.platform_approval import platform_management_approval_summary
@@ -1615,7 +1639,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
         if is_launcher_assistant_process():
             try:
                 raw = args.get("arguments_json")
-                values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+                values = _approval_arguments(raw)
                 if not isinstance(values, dict):
                     raise ValueError("Invalid preference decision arguments")
                 from core.assistant_runtime.discovery_actions import preference_approval_summary
@@ -1627,7 +1651,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
         if is_launcher_assistant_process():
             try:
                 raw = args.get("arguments_json")
-                values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+                values = _approval_arguments(raw)
                 if not isinstance(values, dict):
                     raise ValueError("Invalid browser interaction arguments")
                 from core.assistant_runtime.actions import browser_interact_approval_summary
@@ -1639,7 +1663,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
         if is_launcher_assistant_process():
             try:
                 raw = args.get("arguments_json")
-                values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+                values = _approval_arguments(raw)
                 if not isinstance(values, dict):
                     raise ValueError("Invalid agent creation arguments")
                 from core.assistant_runtime.actions import _management_contracts
@@ -1667,7 +1691,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             if not isinstance(values, dict):
                 raise ValueError("Invalid image upload arguments")
             from core.assistant_runtime.actions import OperatorImageImport
@@ -1681,7 +1705,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             if not isinstance(values, dict):
                 raise ValueError("Invalid lifecycle arguments")
             from core.assistant_runtime.actions import ProjectLifecycle
@@ -1695,7 +1719,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             if not isinstance(values, dict):
                 raise ValueError("Invalid branch cleanup arguments")
             from core.web.services.local_assistant.branch_cleanup_actions import BranchCleanupExecute
@@ -1714,7 +1738,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             if not isinstance(values, dict):
                 raise ValueError("Invalid dispatch arguments")
             from core.assistant_runtime.dispatch_approval import dispatch_write_approval_summary
@@ -1727,7 +1751,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             if not isinstance(values, dict):
                 raise ValueError("Invalid authorization upgrade arguments")
             from core.assistant_runtime.actions import authorization_upgrade_approval_summary
@@ -1740,7 +1764,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantArgumentsInvalid": True}
         try:
             raw = args.get("arguments_json")
-            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            values = _approval_arguments(raw)
             required = {"project_id", "preview_id"}
             optional = {"recover_sync_id"} if action in {"affairs_sync", "episodic_sync"} else set()
             if action == "episodic_sync":

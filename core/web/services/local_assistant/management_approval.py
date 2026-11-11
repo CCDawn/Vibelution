@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -22,7 +24,7 @@ _EXPLICIT = frozenset({"authorization_upgrade", "agent_tool_policy_update", "kno
 _READS = frozenset({"delegation_goal_get", "delegation_goal_list", "branch_cleanup_plan"})
 
 
-def parse_arguments(raw: str) -> dict:
+def parse_arguments(raw: Mapping[str, Any] | str) -> dict:
     """Use the same unambiguous object for consent and native execution."""
     def unique(pairs):
         result = {}
@@ -35,6 +37,13 @@ def parse_arguments(raw: str) -> dict:
     def invalid_constant(_value):
         raise ValueError("Non-finite management argument")
 
+    if isinstance(raw, Mapping):
+        # Host adapters may deliver an already-decoded mapping; re-serialize it so
+        # duplicate-key, non-finite and size rules stay identical to the string form.
+        try:
+            raw = json.dumps(dict(raw), allow_nan=False, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid management arguments") from exc
     if not isinstance(raw, str) or len(raw) > 16000:
         raise ValueError("Invalid management arguments")
     try:
