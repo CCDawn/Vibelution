@@ -55,6 +55,11 @@ export type SessionToolApprovalDecision =
   | "acceptAlways"
   | "decline";
 
+export function listPendingToolApprovalSessions(): Promise<string[]> {
+  return fetchJson<string[]>("/api/tool-approvals/pending");
+}
+
+
 export function listPendingSessionToolApprovals(
   sessionId: string,
 ): Promise<SessionToolApprovalRequest[]> {

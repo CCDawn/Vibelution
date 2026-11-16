@@ -70,6 +70,7 @@ from core.web.services.session.tool_approvals import (
     grant_session_development_tool_bundle,
     list_tool_approval_requests,
     resolve_tool_approval_request,
+    list_pending_approval_session_ids,
 )
 from core.web.services.session_service import (
     SESSION_USER_IMAGE_MAX_BYTES,
@@ -1465,6 +1466,17 @@ def session_stop_turn(session_id: str, payload: SessionStopPayload) -> dict:
         turn_id=str(payload.turnId or ack.get("activeTurnId") or "").strip(),
     )
     return ack
+
+
+@router.get(
+    "/tool-approvals/pending",
+    response_model=list[str],
+    response_model_exclude_unset=True,
+)
+def pending_tool_approval_sessions() -> list[str]:
+    """Session ids with at least one pending tool approval, newest activity unaware."""
+
+    return list_pending_approval_session_ids()
 
 
 @router.get(

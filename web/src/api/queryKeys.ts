@@ -70,6 +70,8 @@ export const queryKeys = {
   // from overwriting each other's cache entry.
   groupExpandedSession: (id: string) => ["sessions", id, "group-expanded"] as const,
   sessionToolApprovals: (id: string) => ["sessions", id, "tool-approvals"] as const,
+  // Cross-session attention badge: ids with at least one pending tool approval.
+  pendingToolApprovalSessions: () => ["tool-approvals", "pending"] as const,
   sessionLlmOptions: (id: string) => ["sessions", id, "llm-options"] as const,
   // Per-session budget parameters (tool-call quota, thinking budget chars).
   // Nested under session(id) so session-scoped invalidations reach it by prefix.

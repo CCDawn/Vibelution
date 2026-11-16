@@ -17,6 +17,8 @@ export type ChatSecondaryPollPolicyInput = {
   secondaryChatDataEnabled: boolean;
   /** Running-session status; independent of the active session detail settling. */
   runtimeStatusPollingEnabled?: boolean;
+  /** Global chrome state (pet, team directory); independent of the active session detail settling. */
+  globalStatusPollingEnabled?: boolean;
   /** True while the user is in the direct-session surface (not group/bus primary). */
   directSessionPanelActive: boolean;
   /** Group create composer or standard group room needs team picker freshness. */
@@ -36,6 +38,7 @@ export type ChatSecondaryPollPolicy = {
 export function resolveChatSecondaryPollPolicy(input: ChatSecondaryPollPolicyInput): ChatSecondaryPollPolicy {
   const secondaryEnabled = input.secondaryChatDataEnabled;
   const runtimeStatusEnabled = input.runtimeStatusPollingEnabled ?? secondaryEnabled;
+  const globalStatusEnabled = input.globalStatusPollingEnabled ?? secondaryEnabled;
   const background = input.chatStartupWarmupActive;
 
   return {
@@ -45,12 +48,12 @@ export function resolveChatSecondaryPollPolicy(input: ChatSecondaryPollPolicyInp
     runtimeStatusRefetchInterval: runtimeStatusEnabled
       ? resolvePollingInterval(input.chatPollingVisible, CHAT_RUNTIME_STATUS_POLL_MS)
       : false,
-    petRefetchInterval: secondaryEnabled
+    petRefetchInterval: globalStatusEnabled
       ? resolvePollingInterval(input.chatPollingVisible, CHAT_SECONDARY_PET_POLL_MS)
       : false,
     // Left-rail agent directory needs teams for membership partitioning; group picker
     // needs fresher data. Always poll (slower) when secondary chat data is on.
-    teamsRefetchInterval: secondaryEnabled
+    teamsRefetchInterval: globalStatusEnabled
       ? resolvePollingInterval(
           input.chatPollingVisible,
           input.teamsPickerNeeded ? CHAT_SECONDARY_TEAMS_POLL_MS : CHAT_SECONDARY_TEAMS_POLL_MS * 2,

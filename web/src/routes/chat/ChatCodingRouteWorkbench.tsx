@@ -80,7 +80,10 @@ import { ConversationRerunFileChoiceDialog } from "../../components/conversation
 import { ChatCodingWorkbenchDialogs } from "./ChatCodingWorkbenchDialogs";
 import { FollowupQueueTogglePauseContext } from "../../components/conversation/ConversationFollowupQueueBar";
 import { queryKeys } from "../../api/queryKeys";
-import { isFetchJsonHttpError } from "../../api/chat";
+import {
+  listPendingToolApprovalSessions,
+  isFetchJsonHttpError,
+} from "../../api/chat";
 import {
   AgentInstance,
   ChatRoomDetail,
@@ -1013,6 +1016,7 @@ export function ChatCodingRouteWorkbench() {
     chatStartupWarmupActive,
     secondaryChatDataEnabled,
     runtimeStatusPollingEnabled: chatStartupDataReady,
+    globalStatusPollingEnabled: chatStartupDataReady,
     directSessionPanelActive,
     teamsPickerNeeded,
     projectBusActive,
@@ -1980,6 +1984,22 @@ export function ChatCodingRouteWorkbench() {
     resolveToolApprovalMutation,
     trustDevelopmentToolsMutation,
   });
+  const pendingToolApprovalSessionsQuery = useQuery({
+    queryKey: queryKeys.pendingToolApprovalSessions(),
+    queryFn: () => listPendingToolApprovalSessions(),
+    enabled: chatStartupDataReady,
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+  });
+  // A session waiting on a tool approval must surface even when it is not the
+  // active one: the detail-scoped observer only covers the session in view.
+  const allSessionIdsNeedingApproval = useMemo(() => {
+    const ids = new Set(sessionIdsNeedingApproval);
+    for (const id of pendingToolApprovalSessionsQuery.data ?? []) {
+      ids.add(id);
+    }
+    return [...ids];
+  }, [pendingToolApprovalSessionsQuery.data, sessionIdsNeedingApproval]);
   // Rebuilt only when the running-session key changes (a status transition),
   // not on every committed streaming frame; reads the store's latest snapshot.
   const runtimeRunningSessionIds = useMemo(() => {
@@ -3061,7 +3081,7 @@ export function ChatCodingRouteWorkbench() {
       sessionBulkNotice={sessionBulkNotice}
       sessionComposerErrors={sessionComposerErrors}
       sessionContextMenu={sessionContextMenu}
-      sessionIdsNeedingApproval={sessionIdsNeedingApproval}
+      sessionIdsNeedingApproval={allSessionIdsNeedingApproval}
       sessionListPrefs={sessionListPrefs}
       sessionsBlockingError={Boolean(sessionsErrorState.blockingError)}
       sessionsById={sessionsById}
@@ -3363,7 +3383,7 @@ export function ChatCodingRouteWorkbench() {
             resolveModelLabel={resolveModelLabel}
             teams={teams}
             runtimeRunningSessionIds={runtimeRunningSessionIds}
-            sessionIdsNeedingApproval={sessionIdsNeedingApproval}
+            sessionIdsNeedingApproval={allSessionIdsNeedingApproval}
             statusLabel={statusLabel}
             t={t}
             onCancelRename={cancelRenameSession}
@@ -3605,7 +3625,7 @@ export function ChatCodingRouteWorkbench() {
                   lang={lang}
                   resolveModelLabel={resolveModelLabel}
                   runtimeRunningSessionIds={runtimeRunningSessionIds}
-                  sessionIdsNeedingApproval={sessionIdsNeedingApproval}
+                  sessionIdsNeedingApproval={allSessionIdsNeedingApproval}
                   loading={conversationIndexLoading || (!agentsQuery.data && agentsQuery.isPending)}
                   error={sessionsErrorMessage || (agentsQuery.isError ? describeError(agentsQuery.error, t("loadFailed")) : "")}
                   createPending={createSessionMutation.isPending}
@@ -3740,7 +3760,7 @@ export function ChatCodingRouteWorkbench() {
         onPrefetchDirectSession={handlePrefetchDirectSession}
         activeSessionId={activeSessionId}
         onSetActiveTab={setActiveTab}
-        sessionIdsNeedingApproval={sessionIdsNeedingApproval}
+        sessionIdsNeedingApproval={allSessionIdsNeedingApproval}
         runtimeRunningSessionIds={runtimeRunningSessionIds}
         teams={teams}
         resolveModelLabel={resolveModelLabel}

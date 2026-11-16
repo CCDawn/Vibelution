@@ -163,6 +163,18 @@ def list_tool_approval_requests(session_id: str, *, status: str = "") -> list[di
     return [item.public_projection() for item in requests]
 
 
+def list_pending_approval_session_ids() -> list[str]:
+    """Return the sessions that currently hold at least one pending tool approval."""
+
+    with _LOCK:
+        session_ids = {
+            request.session_id
+            for request in _REQUESTS.values()
+            if request.status == "pending"
+        }
+    return sorted(session_ids)
+
+
 def get_tool_approval_request(session_id: str, request_id: str) -> dict[str, Any]:
     request = _get_request(session_id, request_id)
     return request.public_projection()
