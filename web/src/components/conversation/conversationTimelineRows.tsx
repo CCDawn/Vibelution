@@ -744,7 +744,9 @@ export function createConversationTimelineRows({
               ? (lang === "zh" ? "已纳入" : "Included")
               : guidanceState === "queued"
                 ? (lang === "zh" ? "已转下一轮" : "Moved to next")
-                : guidanceState === "pending"
+                : guidanceState === "promoted"
+                  ? (lang === "zh" ? "已排入下一轮" : "Queued next")
+                  : guidanceState === "pending"
                   ? (lang === "zh" ? "等待纳入" : "Waiting")
                   : (lang === "zh" ? "已接收" : "Received");
             const userAuthoredMessage = message.role === "user" && !agentInboxMessage;
