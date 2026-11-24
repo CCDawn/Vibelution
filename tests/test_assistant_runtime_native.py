@@ -16,6 +16,7 @@ TEST_MODEL_CONFIG = '''
 schema_version = 2
 [llm.providers.local]
 label = "Isolated test provider"
+enabled = true
 service_class = "local_runtime"
 vendor = "custom"
 driver = "openai"
@@ -89,6 +90,10 @@ def _run(tmp_path: Path, code: str, *, role: str = "launcher_assistant", root: s
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONIOENCODING": "utf-8",
         "ASSISTANT_TEST_WRITE_ROOT": str(tmp_path),
+        # The codex sandbox shim in sitecustomize resolves its temp root at
+        # interpreter start; the isolated child env must keep that pin or the
+        # subprocess probe dies before the test body runs.
+        "VIBELUTION_CODEX_SANDBOX_TEMP": str(private_temp),
     })
     audit = """
 import os, sys
