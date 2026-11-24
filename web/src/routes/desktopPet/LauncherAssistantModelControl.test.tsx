@@ -3,7 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LauncherAssistantModelControl } from "./LauncherAssistantModelControl";
-import type { LauncherAssistantModelChoice } from "../../api/launcherAssistant";
+import type { LauncherAssistantModelChoice, LauncherAssistantProviderSummary } from "../../api/launcherAssistant";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,10 +56,13 @@ function optionContaining(text: string) {
 
 async function renderControl(
   options_: { selectionDisabled?: boolean; pending?: boolean; unknownCurrent?: boolean;
-    choices?: LauncherAssistantModelChoice[] } = {},
+    choices?: LauncherAssistantModelChoice[];
+    providers?: LauncherAssistantProviderSummary[];
+    onToggleProvider?: (providerId: string, enabled: boolean) => void } = {},
 ) {
   const onModelChange = vi.fn();
   const onOpenSettings = vi.fn();
+  const onToggleProvider = options_.onToggleProvider ?? vi.fn();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -72,11 +75,13 @@ async function renderControl(
       pending={options_.pending ?? false}
       selectionDisabled={options_.selectionDisabled ?? false}
       onModelChange={onModelChange}
+      providers={options_.providers ?? []}
+      onToggleProvider={onToggleProvider}
       onOpenSettings={onOpenSettings}
     />,
   ));
   const trigger = container.querySelector<HTMLButtonElement>("button")!;
-  return { onModelChange, onOpenSettings, trigger };
+  return { onModelChange, onOpenSettings, onToggleProvider, trigger };
 }
 
 describe("Launcher model toolbar control", () => {
@@ -229,21 +234,21 @@ it("retains a current model absent from the catalogue and locks pending configur
     expect(options().some(node => (node.textContent || "").includes("DeepSeek V4.1 Flash"))).toBe(true);
   });
 
-  it("lists enabled services and routes each row to model settings", async () => {
-    const choices = [
-      { ...CHOICES[0], providerLabel: "官方服务" },
-      { ...CHOICES[1], providerLabel: "停用服务", providerEnabled: false },
+  it("lists services and switches them in place without leaving the Launcher", async () => {
+    const providers: LauncherAssistantProviderSummary[] = [
+      { providerId: "official", label: "官方服务", enabled: true, serviceClass: "official_api", modelCount: 3 },
+      { providerId: "paused", label: "停用服务", enabled: false, serviceClass: "relay", modelCount: 1 },
     ];
-    const { trigger, onOpenSettings } = await renderControl({ choices });
+    const onToggleProvider = vi.fn();
+    const { trigger, onOpenSettings } = await renderControl({ providers, onToggleProvider });
     await act(async () => trigger.click());
-    // The provider heading is also a button, so address the service row by its
-    // own accessible name instead of matching loose text.
-    const row = [...document.querySelectorAll<HTMLButtonElement>("button")]
-      .find(node => !node.hasAttribute("aria-expanded") && (node.textContent || "").trim() === "官方服务1");
-    expect(row).toBeTruthy();
-    expect(document.body.textContent).not.toContain("停用服务");
-    await act(async () => row!.click());
-    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    const rows = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="launcher-provider-row"]')];
+    expect(rows.map(node => (node.textContent || "").trim()))
+      .toEqual(["官方服务已开启 · 3", "停用服务已关闭 · 1"]);
+    expect(onOpenSettings).not.toHaveBeenCalled();
+    await act(async () => rows[1].click());
+    expect(onToggleProvider).toHaveBeenCalledExactlyOnceWith("paused", true);
+    expect(onOpenSettings).not.toHaveBeenCalled();
   });
 
 });

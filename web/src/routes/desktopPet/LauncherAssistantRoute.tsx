@@ -15,6 +15,8 @@ import {
   uploadLauncherUserSecret,
   readLauncherAttachment, subscribeLauncherAssistantSessionEvent,
   launcherAssistantBudgetQueryKey,
+  getLauncherAssistantProviders, setLauncherAssistantProviderEnabled,
+  type LauncherAssistantProviderSummary,
 } from "../../api/launcherAssistant";
 import { openLauncherModelConnection } from "../../api/launcher";
 import type { ConversationMessage, SessionDetail, SessionReferenceAttachment } from "../../api/types";
@@ -890,6 +892,20 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
 
   const modelConfigGate = useRef(false);
   const [modelConfigPending, setModelConfigPending] = useState(false);
+  const [providers, setProviders] = useState<LauncherAssistantProviderSummary[]>([]);
+  useEffect(() => {
+    if (!embedded) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await getLauncherAssistantProviders();
+        if (!cancelled) setProviders(next.providers);
+      } catch {
+        // The menu keeps the last known list when the provider read fails.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [embedded, sessionId]);
   async function openModelConnection() {
     if (modelConfigGate.current) return;
     modelConfigGate.current = true;
@@ -897,6 +913,19 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     setFeedback("");
     try { await openLauncherModelConnection(); }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
+    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
+  }
+  async function toggleProvider(providerId: string, enabled: boolean) {
+    if (modelConfigGate.current) return;
+    modelConfigGate.current = true;
+    setModelConfigPending(true);
+    setFeedback("");
+    try {
+      await setLauncherAssistantProviderEnabled(providerId, enabled);
+      const next = await getLauncherAssistantProviders();
+      if (mounted.current) setProviders(next.providers);
+      await status.refetch();
+    } catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
     finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
   }
   async function changeModel(modelId: string) {
@@ -1794,6 +1823,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending}
         onModelChange={modelId => void changeModel(modelId)}
+        providers={providers}
+        onToggleProvider={(providerId, enabled) => void toggleProvider(providerId, enabled)}
         onOpenSettings={embedded ? () => void openModelConnection() : undefined} /> : undefined}
       composerPrecedingContent={<>
       {sendUnconfirmed && !outstanding.current?.answerQuestion ? <VStateSurface density="compact" tone="error" title={copy.unknownSend}

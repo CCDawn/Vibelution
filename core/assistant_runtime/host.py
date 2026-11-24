@@ -732,6 +732,14 @@ class NativeFacade:
         from core.web.services.config_service import get_config_bootstrap
         return get_config_bootstrap()
 
+    def providers(self):
+        from tools.pa_config_actions import provider_summaries
+        return {"schemaVersion": 1, "providers": provider_summaries()}
+
+    def set_provider_enabled(self, provider_id, enabled):
+        from tools.pa_config_actions import set_provider_enabled
+        return set_provider_enabled(provider_id, enabled)
+
     def curation(self):
         from core.web.services import session_service
         return session_service.get_session_message_curation(self.assistant["directSessionId"])
@@ -1693,6 +1701,21 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
     @app.get("/api/assistant/config")
     def config():
         return native.config()
+
+    @app.get("/api/assistant/providers")
+    def providers():
+        return native.providers()
+
+    @app.post("/api/assistant/provider-enabled")
+    def provider_enabled(payload: dict):
+        provider_id = payload.get("providerId")
+        enabled = payload.get("enabled")
+        if not isinstance(provider_id, str) or not isinstance(enabled, bool):
+            raise HTTPException(422, detail="Invalid provider switch request")
+        result = native.set_provider_enabled(provider_id, enabled)
+        if not result.get("ok"):
+            raise HTTPException(409, detail={"code": str(result.get("error") or "provider_switch_failed")})
+        return result
 
     @app.get("/api/assistant/avatar")
     async def assistant_avatar(request: Request):

@@ -1237,6 +1237,25 @@ export class AssistantHost {
         }
         return result;
       }
+      case "providers": {
+        if (!ownKeys(payload, ["operation"])) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const result = await this.rpc(generation, "/api/assistant/providers", "GET", undefined, READ_MS);
+        if (!object(result) || !Array.isArray((result as { providers?: unknown }).providers))
+          throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
+      case "setProviderEnabled": {
+        if (!ownKeys(payload, ["operation", "providerId", "enabled"])) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const providerId = payload.providerId;
+        const enabled = payload.enabled;
+        if (typeof providerId !== "string" || !providerId.trim() || providerId.length > 200 || typeof enabled !== "boolean")
+          throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const result = await this.rpc(generation, "/api/assistant/provider-enabled", "POST",
+          { providerId, enabled }, REQUEST_MS);
+        if (!object(result) || (result as { ok?: unknown }).ok !== true)
+          throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
       case "acknowledgePatrolDelivery": {
         if (!ownKeys(payload, ["operation"])) throw new HostError("ASSISTANT_REQUEST_INVALID");
         const result = await this.rpc(generation, "/api/assistant/patrol/acknowledge", "POST", {}, REQUEST_MS, false, 8192);

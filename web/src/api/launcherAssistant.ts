@@ -30,6 +30,14 @@ export type LauncherAssistantModelChoice = {
   providerEnabled?: boolean;
 };
 
+export type LauncherAssistantProviderSummary = {
+  providerId: string;
+  label: string;
+  enabled: boolean;
+  serviceClass: string;
+  modelCount: number;
+};
+
 export type LauncherManagementPermission = { preset: AgentPermissionPreset; revision: number };
 
 export type LauncherAssistantStatus = {
@@ -129,6 +137,8 @@ export type LauncherAssistantRequest =
   | { operation: "removeQueuedTurn"; sessionId: string; queuedTurnId: string }
   | { operation: "sendNowQueuedTurn"; sessionId: string; queuedTurnId: string; expectedTurnId?: string }
   | { operation: "config" }
+  | { operation: "providers" }
+  | { operation: "setProviderEnabled"; providerId: string; enabled: boolean }
   | { operation: "operatorAsset"; kind: LauncherOperatorAssetKind }
   | { operation: "computerState" | "computerWindows" }
   | { operation: "computerGrant"; selectionId: string; allowVision: true; authorizationRequestId?: string }
@@ -370,6 +380,32 @@ export async function getLauncherOperatorAsset(kind: LauncherOperatorAssetKind, 
   const image = parseImage(result.image, limit, ["image/png", "image/jpeg", "image/webp"]);
   options?.signal?.throwIfAborted();
   return { schemaVersion: 1, kind, readability, image };
+}
+
+export async function getLauncherAssistantProviders(): Promise<{ providers: LauncherAssistantProviderSummary[] }> {
+  const result = await launcherAssistantBridge().invoke({ operation: "providers" });
+  if (!record(result) || !Array.isArray(result.providers)) throw new Error("Launcher 服务列表不可用。");
+  const providers = result.providers.map((row) => {
+    if (!record(row) || typeof row.providerId !== "string" || !row.providerId.trim()
+      || typeof row.label !== "string" || typeof row.enabled !== "boolean"
+      || typeof row.serviceClass !== "string"
+      || !Number.isSafeInteger(row.modelCount) || (row.modelCount as number) < 0) {
+      throw new Error("Launcher 服务列表不可用。");
+    }
+    return {
+      providerId: row.providerId,
+      label: row.label,
+      enabled: row.enabled,
+      serviceClass: row.serviceClass,
+      modelCount: row.modelCount as number,
+    };
+  });
+  return { providers };
+}
+
+export async function setLauncherAssistantProviderEnabled(providerId: string, enabled: boolean): Promise<void> {
+  const result = await launcherAssistantBridge().invoke({ operation: "setProviderEnabled", providerId, enabled });
+  if (!record(result) || result.ok !== true) throw new Error("服务开关未生效。");
 }
 
 export async function getLauncherAssistantStatus(): Promise<LauncherAssistantStatus> {

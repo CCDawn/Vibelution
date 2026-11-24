@@ -344,6 +344,48 @@ def _commit(path: Path, before: dict, candidate: dict, tables: list[tuple[str, .
             "updatedPaths": [".".join(table) for table in tables], "resultHash": result["hash"]}
 
 
+def provider_summaries() -> list[dict]:
+    """Project operator providers without credentials or full URLs."""
+    from config.paths import resolve_config_path
+    from config.public_config import load_public_config
+
+    config = load_public_config(resolve_config_path())
+    providers = config.get("llm", {}).get("providers", {})
+    rows: list[dict] = []
+    if not isinstance(providers, dict):
+        return rows
+    for provider_id, item in providers.items():
+        if not isinstance(item, dict):
+            continue
+        models = item.get("models", {})
+        rows.append({
+            "providerId": str(provider_id),
+            "label": str(item.get("label") or provider_id)[:120],
+            "enabled": item.get("enabled") is True,
+            "serviceClass": str(item.get("service_class") or ""),
+            "modelCount": len(models) if isinstance(models, dict) else 0,
+        })
+    return sorted(rows, key=lambda row: (not row["enabled"], row["label"].casefold()))
+
+
+def set_provider_enabled(provider_id: str, enabled: bool) -> dict:
+    """Flip one provider switch through the operator-config transaction."""
+    from config.llm_provider_registry import update_llm_provider
+    from config.paths import resolve_config_path
+    from config.public_config import load_public_config
+
+    canonical = str(provider_id or "").strip()
+    if not canonical:
+        return _failure("provider_required")
+    path = resolve_config_path()
+    before = load_public_config(path)
+    provider = (before.get("llm", {}).get("providers", {}) or {}).get(canonical)
+    if not isinstance(provider, dict):
+        return _failure("unknown_provider")
+    candidate = update_llm_provider(before, canonical, {**provider, "enabled": bool(enabled)})
+    return _commit(path, before, candidate, [("llm", "providers", canonical)])
+
+
 def _provider_catalog(config: dict, args: Catalog) -> dict:
     rows = []
     for provider_id, item in _providers(config).items():
