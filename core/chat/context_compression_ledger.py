@@ -9,6 +9,7 @@ with the checkpoint summary.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from collections.abc import Mapping
 from typing import Any, Iterable
@@ -729,6 +730,45 @@ def _candidate_checkpoint_provenance(candidate: Any) -> Mapping[str, Any]:
     return {}
 
 
+# turn_compression prefixes a bounded, single-line retention contract header
+# onto every checkpoint summary after compress() returns (turn_compression.py
+# ``apply_retention_contract_summary``): the checkpoint payload carries the
+# header, while the live summary notice written back into the session
+# (「历史摘要:」system message) never does. Exact-match coverage must compare
+# the raw summary body, so this pattern recognizes only the exact
+# product-generated header shape — one line starting with the contract marker
+# and carrying the full structured scope/generation/budget tail. Arbitrary
+# text that merely starts with the marker is never treated as the header.
+_RETENTION_CONTRACT_SUMMARY_HEADER_RE = re.compile(
+    r"\[上下文保留合同\] .*"
+    r" \| compressionGeneration=\d+"
+    r" \| iteration=\d+"
+    r" \| unresolvedToolCallIds=.+?"
+    r" \| budget: before=\d+ after=\d+ hardLimit=\d+"
+)
+
+
+def _strip_retention_contract_summary_header(summary_text: str) -> str:
+    """剥除检查点 payload 摘要开头的保留合同头，只剥产品自己拼上的那一种。
+
+    The header is exactly one line joined to the summary body with ``\n``
+    (``apply_retention_contract_summary``). Text that does not match the full
+    product header shape is returned unchanged.
+    """
+
+    match = _RETENTION_CONTRACT_SUMMARY_HEADER_RE.match(summary_text)
+    if not match:
+        return summary_text
+    remainder = summary_text[match.end():]
+    if not remainder:
+        # 整条只剩头（apply_retention_contract_summary 的空摘要分支）。
+        return ""
+    if remainder.startswith("\n"):
+        return remainder[1:]
+    # 头后面没有紧跟换行：不是「头 + \n + 摘要正文」的产品形态，不剥。
+    return summary_text
+
+
 def _projects_to_summary_input(
     projected: Mapping[str, Any], candidate: Any, *, exact_content: bool = False,
 ) -> bool:
@@ -764,6 +804,14 @@ def _projects_to_summary_input(
             from core.infrastructure.runtime_input import build_runtime_notice_message
 
             summary_text = str(projected.get("content") or "").strip()
+            # The checkpoint payload stores the summary WITH the retention
+            # contract header prefixed after compress(); the live summary notice
+            # written back into the session never carries it. Compare on the
+            # raw summary body so a later checkpoint can cover the previous
+            # generation's checkpoint within one continuous run. This only
+            # normalizes the comparison here — the payload content itself is
+            # untouched.
+            summary_text = _strip_retention_contract_summary_header(summary_text)
             candidate_text = str(_candidate_content_text(candidate) or "").strip()
             return candidate_text in {
                 summary_text,
