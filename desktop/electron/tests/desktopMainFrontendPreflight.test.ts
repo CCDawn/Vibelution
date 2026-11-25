@@ -291,6 +291,16 @@ describe("main-line frontend startup preflight", () => {
     expect(h.lifecycle).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["operator-restart", true],
+    ["forwarded", false]
+  ] as const)("keeps %s restart authority when a stale shell must be replaced", async (provenance, interrupt) => {
+    const h = harness({ packaged: true });
+    await expect(h.run("restart", {}, provenance)).resolves.toMatchObject({ accepted: true });
+    expect(h.promote).toHaveBeenCalledWith(interrupt, "restart", { shellKind: "packaged" });
+    expect(h.lifecycle).not.toHaveBeenCalled();
+  });
+
   it("checks a current packaged shell once before a cold start", async () => {
     const h = harness({ packaged: true });
     h.inspect.mockResolvedValue({ stale: false, launchBlocking: false });

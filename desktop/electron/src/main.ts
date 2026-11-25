@@ -6209,7 +6209,7 @@ async function orchestrateLauncherLifecycleImpl(
     notifyDesktopTray("Vibelution", "桌面壳不是当前代码，Launcher 正在更新后再执行…");
     try {
       return await restartLauncherToLatestBuild(
-        operation === "restart" && provenance === "operator",
+        provenance === "operator-restart" || (operation === "restart" && provenance === "operator"),
         lifecycleOperation,
         // The helper must promote and relaunch the packaged shell even when
         // the current running shell is unpackaged.
