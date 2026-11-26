@@ -94,6 +94,30 @@ def _assistant_visible_text(message: dict) -> str:
     )
 
 
+def _wait_for_fast_ack_stop_settle(session_id: str, *, timeout_seconds: float = 15.0) -> dict | None:
+    """Wait (bounded) for a fast-ack stop to settle the session projection.
+
+    Interactive stops acknowledge with ``currentPhase: "stopping"`` before the
+    daemon persist thread lands the interrupted snapshot; the projection
+    returns to ``ready`` with the visible stop message shortly after. Returns
+    the settled detail, or ``None`` on timeout so the caller owns the failure.
+    """
+
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        candidate = session_service.get_session_detail(session_id)
+        messages = candidate.get("messages") if isinstance(candidate, dict) else None
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("currentPhase") == "ready"
+            and messages
+            and "本轮已按请求停止" in _assistant_visible_text(messages[-1])
+        ):
+            return candidate
+        time.sleep(0.05)
+    return None
+
+
 def _conversation_message_text(message: dict) -> str:
     if str(message.get("role") or "").strip().lower() == "assistant":
         return _assistant_visible_text(message)
@@ -8719,10 +8743,15 @@ def test_request_stop_session_turn_persists_stop_snapshot_and_releases_session(t
 
         assert stop_response.status_code == 202
         payload = stop_response.json()
-        assert payload["currentPhase"] == "ready"
-        assert payload["stopRequested"] is False
-        assert payload["messages"][-1]["role"] == "assistant"
-        assert "本轮已按请求停止" in _assistant_visible_text(payload["messages"][-1])
+        # 交互式停止已改为先确认后落盘：ack 只代表停止请求已登记，
+        # 「本轮已按请求停止」与 ready 投影由后台落盘线程随后落地。
+        assert payload["currentPhase"] == "stopping"
+        assert payload["stopRequested"] is True
+        settled_detail = _wait_for_fast_ack_stop_settle("session-live")
+        assert settled_detail is not None, "session did not settle back to ready in time"
+        assert settled_detail["stopRequested"] is False
+        assert settled_detail["messages"][-1]["role"] == "assistant"
+        assert "本轮已按请求停止" in _assistant_visible_text(settled_detail["messages"][-1])
         stop_signals = _read_next_state_signals(tmp_path, session_id="session-live")
         assert any(item["kind"] == "user_stops" and item["turnId"] for item in stop_signals)
 
@@ -8811,9 +8840,13 @@ def test_submit_session_interrupt_guidance_records_signal_and_stops(tmp_path, mo
 
         assert guidance_response.status_code == 202
         payload = guidance_response.json()
-        assert payload["currentPhase"] == "ready"
-        assert payload["stopRequested"] is False
-        assert "本轮已按请求停止" in _assistant_visible_text(payload["messages"][-1])
+        # 交互式停止已改为先确认后落盘：ack 只代表停止请求已登记，
+        # 「本轮已按请求停止」与 ready 投影由后台落盘线程随后落地。
+        assert payload["currentPhase"] == "stopping"
+        assert payload["stopRequested"] is True
+        settled_detail = _wait_for_fast_ack_stop_settle("session-live")
+        assert settled_detail is not None, "session did not settle back to ready in time"
+        assert settled_detail["stopRequested"] is False
         signals = _read_next_state_signals(tmp_path, session_id="session-live")
         assert any(
             item["kind"] == "user_interrupt_guidance"
@@ -8824,7 +8857,7 @@ def test_submit_session_interrupt_guidance_records_signal_and_stops(tmp_path, mo
         assert any(item["kind"] == "user_stops" for item in signals)
         interrupt_messages = [
             item
-            for item in payload["messages"]
+            for item in settled_detail["messages"]
             if isinstance(item, dict)
             and str(((item.get("metadata") or {}).get("kind") or "")).strip() == "user_interrupt_guidance"
         ]
@@ -8879,9 +8912,13 @@ def test_request_stop_session_turn_reuses_active_work_run_when_controller_is_mis
 
         assert stop_response.status_code == 202
         payload = stop_response.json()
-        assert payload["currentPhase"] == "ready"
-        assert payload["stopRequested"] is False
-        assert "本轮已按请求停止" in _assistant_visible_text(payload["messages"][-1])
+        # 同上：stop 先返回已登记的 fast ack，恢复出的控制器与 work run
+        # 终态由后台落盘线程随后落地（复用活动 run 的路径）。
+        assert payload["currentPhase"] == "stopping"
+        assert payload["stopRequested"] is True
+        settled_detail = _wait_for_fast_ack_stop_settle("session-live")
+        assert settled_detail is not None, "session did not settle back to ready in time"
+        assert settled_detail["stopRequested"] is False
         assert session_service._WORK_RUN_STORE.load_active_snapshot("chat_turn") is None
         latest_run = session_service._WORK_RUN_STORE.load_latest_snapshot("chat_turn")
         assert latest_run["runId"] == "existing-chat-turn"
@@ -9145,16 +9182,21 @@ def test_stop_queued_session_turn_persists_partial_snapshot_and_allows_immediate
     )
     assert stop_response.status_code == 202
     stopped_payload = stop_response.json()
-    assert stopped_payload["currentPhase"] == "ready"
-    assert stopped_payload["stopRequested"] is False
-    stopped_message = stopped_payload["messages"][-1]
+    # 交互式停止已改为先确认后落盘：ack 只代表停止请求已登记，
+    # 带部分输出的 interrupted 快照由后台落盘线程随后落地。
+    assert stopped_payload["currentPhase"] == "stopping"
+    assert stopped_payload["stopRequested"] is True
+    settled_detail = _wait_for_fast_ack_stop_settle("session-live")
+    assert settled_detail is not None, "session did not settle back to ready in time"
+    assert settled_detail["stopRequested"] is False
+    stopped_message = settled_detail["messages"][-1]
     assert "已完成一部分" in _assistant_visible_text(stopped_message)
     assert "本轮已按请求停止" in _assistant_visible_text(stopped_message)
     assert [item["text"] for item in _assistant_turn_items(stopped_message, "reasoning")] == [
         "我已经定位到 stop checker。"
     ]
     assert _assistant_tool_summaries(stopped_message)[0]["name"] == "read_file_tool"
-    assert stopped_payload["messages"][-1]["metadata"]["turnId"] == old_control.turn_id
+    assert settled_detail["messages"][-1]["metadata"]["turnId"] == old_control.turn_id
     ledger_events = load_conversation_events(tmp_path, "session-live")
     assert any(event.event_type == EVENT_TURN_INTERRUPTED and event.turn_id == old_control.turn_id for event in ledger_events)
 
