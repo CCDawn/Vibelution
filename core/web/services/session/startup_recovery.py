@@ -69,6 +69,11 @@ from core.session_recovery_flags import (
     session_recovery_max_auto_retries,
 )
 from core.web.services.session.limits import recovery_worker_limit
+from core.web.services.session.resume_step_summary import (
+    build_resume_step_summary,
+    resume_step_summary_enabled,
+    turn_interrupted_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -926,6 +931,7 @@ def _append_recovery_status_line(
     resumed_turn_id: str,
     attempt: int,
     turn_label: str,
+    events: list[Any] | None = None,
 ) -> None:
     """Journal the ``session_recovery_resumed`` status line.
 
@@ -935,6 +941,15 @@ def _append_recovery_status_line(
     bubble. The journal projection derives ``turnItems`` from the content, so
     the message survives the timeline ``hasVisibleTurnData`` filter exactly
     like every other assistant message.
+
+    When the interrupted turn actually did work, a bounded step summary
+    (completed/aborted tool calls, optional step-boundary pause info) is
+    appended to the content. The timeline renders only its fixed label plus
+    ``turnLabel``/``attempt``, while the journal replay hands the full content
+    to the model — that summary is what makes the resumed turn continue from
+    the interruption point instead of redoing the task. The kill switch
+    (``VIBELUTION_RESUME_STEP_SUMMARY=0``) and pure-text turns both keep the
+    pre-existing plain text.
     """
 
     lang = s.get_web_language()
@@ -943,6 +958,14 @@ def _append_recovery_status_line(
         zh="已从重启中恢复，继续执行",
         en="Recovered after restart and resumed",
     )
+    if events and resume_step_summary_enabled():
+        step_summary = build_resume_step_summary(
+            events,
+            original_turn_id,
+            interrupted_payload=turn_interrupted_payload(events, original_turn_id),
+        )
+        if step_summary:
+            content = f"{content}\n{step_summary}"
     s._append_session_conversation_event(
         session_id,
         f"session-recovery:{original_turn_id}",
@@ -1138,6 +1161,7 @@ def _resume_interrupted_turn(
         resumed_turn_id=resumed_turn_id,
         attempt=attempts + 1,
         turn_label=turn_label,
+        events=events,
     )
     s._publish_session_detail_snapshot(session_id)
     summary["resumedCount"] += 1
