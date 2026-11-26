@@ -32,10 +32,13 @@ The sweep runs in two phases so idle history cannot slow a real resume down:
 phase one screens every candidate read-only (does this session own a turn
 that needs resuming, and/or an undrained queue?) on a bounded pool with a
 per-candidate timeout and a total deadline, with no stagger wait; phase two
-submits only the flagged candidates — priority sessions first without the
-stagger, the rest newest-ledger-first across the fixed stagger below. The
-acting pass re-runs the exact same per-session decision on fresh state, so
-the recovery rules and the per-resume behaviour are unchanged.
+submits the flagged candidates — priority sessions first without the
+stagger, the rest newest-ledger-first across the fixed stagger below. A
+screen that times out is inconclusive, not negative: that candidate still
+reaches phase two and pays at worst the old per-candidate price, so a slow
+disk can never cost a resume. The acting pass re-runs the exact same
+per-session decision on fresh state, so the recovery rules and the
+per-resume behaviour are unchanged.
 
 The sweep is best-effort: any failure is counted and logged, never raised, so
 backend startup never blocks on recovery.
@@ -1669,11 +1672,21 @@ def _screen_recovery_candidates(
     turn / an undrained queue" verdict immediately — no stagger wait, no
     submission, no model call, no projection rebuild. The screen runs on the
     same bounded pool size as the acting pass, under a per-candidate timeout
-    and a total deadline: a candidate that misses either is skipped and
-    logged without touching the other candidates. Candidates lost to the
-    deadline are remembered in ``screenDeadlineExceeded``; one lost from a
-    priority session is also charged to ``errorCount`` by the caller so a
-    restart marker survives to the next startup.
+    and a total deadline. A candidate that misses either returns a
+    ``timeout`` record: inconclusive, never a verdict, and the caller still
+    routes it to the acting pass so a slow disk can only cost the old
+    per-candidate price, never a lost resume. Only a screen that raises is
+    dropped (``error``), mirroring the old flow. Candidates lost to the
+    deadline are remembered in ``screenDeadlineExceeded``.
+
+    Abandoned screen threads (past their timeout or the deadline) are safe to
+    leave running: they are strictly read-only — screening runs with
+    ``schedule_queued_drain=False`` and never submits, drains, or journals —
+    so they cannot race the acting pass into a double action. They do share
+    locks with the acting pass, but never in a way that can deadlock: the
+    chat-state read cache lock is a short dictionary access, and the journal
+    bridge's single-flight slot has stale-takeover, so the acting pass waits
+    at most one in-flight read before deciding on fresh state.
     """
 
     def screen_one(session_id: str) -> _ScreenRecord:
@@ -1888,8 +1901,9 @@ def recover_interrupted_session_turns_on_startup(
     - phase one screens every surviving candidate read-only ("does this
       session own a resumable turn / an undrained queue?") on a bounded pool
       with a per-candidate timeout and a total deadline, without any stagger
-      wait;
-    - phase two submits only the flagged candidates: priority sessions first
+      wait; a timed-out screen is inconclusive and the candidate still falls
+      through to phase two;
+    - phase two submits the flagged candidates: priority sessions first
       without the stagger, the rest newest-ledger-first across the fixed
       submission stagger that protects journal projection rebuilds.
 
@@ -2000,10 +2014,18 @@ def recover_interrupted_session_turns_on_startup(
         summary["screenedSessionCount"] = sum(
             1 for record in records.values() if record.verdict != "timeout"
         )
+        # A timed-out screen is inconclusive, never a verdict: the candidate
+        # still reaches the acting pass, which re-decides on fresh state. On
+        # a slow disk this degrades at most those few candidates back to the
+        # old per-candidate cost; it can never lose a resume — a regular
+        # candidate dropped here instead would age out of the 30-minute
+        # activity window and never return. Only a screen that errored is
+        # skipped, matching the old flow where a raising decision function
+        # was counted but not recovered.
         action_ids = [
             session_id
             for session_id in candidates
-            if records[session_id].verdict in {"resume", "drain"}
+            if records[session_id].verdict in {"resume", "drain", "timeout"}
         ]
         summary["screenNeedsResumeCount"] = sum(
             1 for record in records.values() if record.verdict == "resume"
@@ -2013,9 +2035,17 @@ def recover_interrupted_session_turns_on_startup(
         )
         # Phase-one counters count only for candidates the acting pass will
         # not revisit: acted sessions are re-screened by the acting pass, and
-        # merging both would double-count their skips.
+        # merging both would double-count their skips. Timeout records carry
+        # no counters at all (their screen never returned), so only their
+        # timeout accounting lands below.
         for session_id, record in records.items():
-            if record.verdict in {"resume", "drain"}:
+            if record.verdict in {"resume", "drain", "timeout"}:
+                if record.verdict == "timeout":
+                    summary["screenTimeoutCount"] += 1
+                    reason = record.reason or record.verdict
+                    summary["screenSkipReasons"][reason] = (
+                        int(summary["screenSkipReasons"].get(reason) or 0) + 1
+                    )
                 continue
             if record.local is not None:
                 _merge_recovery_summaries(summary, [record.local])
@@ -2027,13 +2057,6 @@ def recover_interrupted_session_turns_on_startup(
                 summary["screenSkippedCount"] += 1
             elif record.verdict == "error":
                 summary["screenErrorCount"] += 1
-            elif record.verdict == "timeout":
-                summary["screenTimeoutCount"] += 1
-                if session_id in resume_priority_session_ids:
-                    # A marker or active-turn session lost to the screen
-                    # deadline must stay pending for the next startup instead
-                    # of letting this sweep retire the restart marker.
-                    summary["errorCount"] = int(summary.get("errorCount") or 0) + 1
         # Phase two: submit only what the screen flagged, priority sessions
         # first without the stagger, the rest newest-ledger-first across the
         # fixed submission stagger.

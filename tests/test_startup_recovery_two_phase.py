@@ -7,8 +7,9 @@ contract:
 
 - phase one screens every candidate read-only and concurrently (no stagger,
   no submission, no model call), bounded by a per-candidate timeout and a
-  total deadline; a slow or failing candidate is skipped without touching
-  the others;
+  total deadline; a failing screen is skipped without touching the others,
+  while a timed-out screen is inconclusive and its candidate still falls
+  through to the acting pass so no resume is ever lost;
 - phase two submits only the flagged candidates: priority sessions first
   without the stagger, regular candidates newest-ledger-first across the
   fixed stagger;
@@ -347,10 +348,15 @@ def test_screen_error_skips_only_that_candidate(
     assert {call["session_id"] for call in submit_events} == {"good-resume"}
 
 
-def test_screen_timeout_skips_only_that_candidate(
+def test_screen_timeout_still_reaches_the_acting_pass(
     recovery_env, tmp_path, submit_events, monkeypatch
 ):
-    """A candidate past the per-candidate timeout is skipped, others resume."""
+    """A candidate past the per-candidate timeout is still acted, not dropped.
+
+    The screen was inconclusive, so the acting pass re-decides on fresh
+    state: this healthy slow candidate is screened out again there, while the
+    other candidate's resume is never blocked.
+    """
 
     monkeypatch.setattr(
         startup_recovery, "_screen_per_candidate_timeout_seconds", lambda: 0.3
@@ -361,6 +367,10 @@ def test_screen_timeout_skips_only_that_candidate(
         session_service, "list_session_runtime_ids", lambda _root: session_ids
     )
     _seed_restart_interrupted(tmp_path, "good-resume", "turn-good")
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        startup_recovery, "_stagger_sleep", lambda seconds: sleeps.append(seconds)
+    )
     real_screen = startup_recovery._screen_session_recovery_target
 
     def slow_screen(s, session_id, **kwargs):
@@ -372,17 +382,63 @@ def test_screen_timeout_skips_only_that_candidate(
 
     summary = startup_recovery.recover_interrupted_session_turns_on_startup()
 
+    # The timed-out candidate was accounted, and the acting pass still
+    # processed it (scannedSessionCount covers both acted sessions).
     assert summary["screenTimeoutCount"] == 1
     assert summary["screenSkipReasons"]["candidate_timeout"] == 1
+    assert summary["scannedSessionCount"] == 2
     assert summary["screenNeedsResumeCount"] == 1
     assert summary["resumedCount"] == 1
     assert {call["session_id"] for call in submit_events} == {"good-resume"}
 
 
+def test_screen_timeout_candidate_with_resumable_turn_is_still_resumed(
+    recovery_env, tmp_path, submit_events, monkeypatch
+):
+    """A slow-screening candidate that truly needs a resume still gets one."""
+
+    monkeypatch.setattr(
+        startup_recovery, "_screen_per_candidate_timeout_seconds", lambda: 0.3
+    )
+    session_ids = ["slow-resume", "good-resume"]
+    _seed_conversations(tmp_path, session_ids)
+    monkeypatch.setattr(
+        session_service, "list_session_runtime_ids", lambda _root: session_ids
+    )
+    _seed_restart_interrupted(tmp_path, "slow-resume", "turn-slow")
+    _seed_restart_interrupted(tmp_path, "good-resume", "turn-good")
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        startup_recovery, "_stagger_sleep", lambda seconds: sleeps.append(seconds)
+    )
+    real_screen = startup_recovery._screen_session_recovery_target
+
+    def slow_screen(s, session_id, **kwargs):
+        if session_id == "slow-resume":
+            time.sleep(1.5)
+        return real_screen(s, session_id, **kwargs)
+
+    monkeypatch.setattr(startup_recovery, "_screen_session_recovery_target", slow_screen)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    # Phase one could not finish screening slow-resume (only good-resume was
+    # counted as needing resume), but the acting pass re-decided on fresh
+    # state and the turn was recovered anyway.
+    assert summary["screenTimeoutCount"] == 1
+    assert summary["screenNeedsResumeCount"] == 1
+    assert summary["resumedCount"] == 2
+    assert {call["session_id"] for call in submit_events} == {"slow-resume", "good-resume"}
+
+
 def test_screen_total_deadline_bounds_the_screen_phase(
     recovery_env, tmp_path, submit_events, monkeypatch
 ):
-    """Past the total deadline the remaining candidates time out, none act."""
+    """Past the total deadline the rest time out and fall through to acting.
+
+    The acting pass re-decides every timed-out candidate on fresh state, so
+    the deadline bounds the screen without ever dropping a candidate.
+    """
 
     monkeypatch.setattr(
         startup_recovery, "_screen_total_deadline_seconds", lambda: 0.3
@@ -394,6 +450,10 @@ def test_screen_total_deadline_bounds_the_screen_phase(
     _seed_conversations(tmp_path, session_ids)
     monkeypatch.setattr(
         session_service, "list_session_runtime_ids", lambda _root: session_ids
+    )
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        startup_recovery, "_stagger_sleep", lambda seconds: sleeps.append(seconds)
     )
     real_screen = startup_recovery._screen_session_recovery_target
 
@@ -409,8 +469,12 @@ def test_screen_total_deadline_bounds_the_screen_phase(
     assert summary["screenTimeoutCount"] == 6
     assert summary["screenSkipReasons"]["screen_deadline"] == 6
     assert summary["screenNeedsResumeCount"] == 0
+    # Every timed-out candidate still reached the acting pass (which re-
+    # screened all six healthy sessions) and none was resumed.
+    assert summary["scannedSessionCount"] == 6
     assert summary["resumedCount"] == 0
     assert submit_events == []
+    assert len(sleeps) == 5
 
 
 def test_screening_completes_before_any_resume_submit(
