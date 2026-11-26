@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
+from html import escape
 from pathlib import Path
 
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 
 FRONTEND_BUILD_HINT = (
@@ -21,6 +24,14 @@ INDEX_CACHE_HEADERS = {
 ASSET_CACHE_HEADERS = {
     "Cache-Control": "public, max-age=31536000, immutable",
 }
+# Identity of the release the served document came from. The page reads it at
+# boot and compares it against /api/health's servingRelease, so "the backend
+# switched but this tab is older" becomes a reload instead of a restart.
+RELEASE_META_NAME = "vibelution-release"
+RELEASE_META_PATTERN = re.compile(r"<head(\s[^>]*)?>", re.IGNORECASE)
+HTML_OPEN_PATTERN = re.compile(r"<html(\s[^>]*)?>", re.IGNORECASE)
+FALLBACK_RELEASE_ID = "fallback"
+_RELEASE_NAME_PREFIX = "release-"
 
 
 def is_immutable_asset_path(full_path: str) -> bool:
@@ -42,13 +53,77 @@ def looks_like_static_asset_request(full_path: str) -> bool:
     return normalized.startswith("assets/") or bool(path.suffix)
 
 
-def web_index_response(web_dist: Path):
+def read_dist_build_key(web_dist: Path) -> str:
+    """Build key recorded inside the served tree itself, empty when absent."""
+    try:
+        provenance = json.loads((Path(web_dist) / ".vibelution-build.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return ""
+    if not isinstance(provenance, dict):
+        return ""
+    return str(provenance.get("buildKey") or provenance.get("frontendBuildKey") or "").strip()
+
+
+def resolve_index_release_id(web_dist: Path, serving_frontend: dict | None = None) -> str:
+    """Identity of the document this dist serves: release name, buildKey, then fallback.
+
+    A published release keeps its ``release-*`` name (matching health's
+    ``servingRelease``). The legacy fallback tree has no release name, so its
+    provenance buildKey identifies the actual bytes; with neither, the id
+    degrades to ``fallback`` instead of pretending to know.
+    """
+
+    frontend = serving_frontend if isinstance(serving_frontend, dict) else {}
+    release = str(frontend.get("release") or "").strip()
+    if not release:
+        name = Path(web_dist).name
+        if name.startswith(_RELEASE_NAME_PREFIX):
+            release = name
+    if release:
+        return release
+    build_key = str(frontend.get("buildKey") or "").strip() or read_dist_build_key(web_dist)
+    return build_key or FALLBACK_RELEASE_ID
+
+
+def inject_release_meta(html: str, release_id: str) -> str:
+    """Place the release identity meta right after ``<head>`` (or the closest open)."""
+
+    meta = f'<meta name="{RELEASE_META_NAME}" content="{escape(str(release_id or ""), quote=True)}">'
+    match = RELEASE_META_PATTERN.search(html)
+    if match:
+        position = match.end()
+        return html[:position] + meta + html[position:]
+    match = HTML_OPEN_PATTERN.search(html)
+    if match:
+        position = match.end()
+        return html[:position] + f"<head>{meta}</head>" + html[position:]
+    return meta + html
+
+
+def _index_document_response(web_dist: Path, release_id: str = ""):
+    index_path = web_dist / "index.html"
+    if not release_id.strip():
+        release_id = resolve_index_release_id(web_dist)
+    try:
+        html = index_path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        # An unreadable index must not turn a serving shell into a 500;
+        # FileResponse keeps the previous behavior for that edge.
+        return FileResponse(index_path, headers=INDEX_CACHE_HEADERS)
+    return Response(
+        inject_release_meta(html, release_id),
+        media_type="text/html",
+        headers=INDEX_CACHE_HEADERS,
+    )
+
+
+def web_index_response(web_dist: Path, release_id: str = ""):
     if web_dist.exists():
-        return FileResponse(web_dist / "index.html", headers=INDEX_CACHE_HEADERS)
+        return _index_document_response(web_dist, release_id)
     return _frontend_not_built_response()
 
 
-def web_spa_fallback_response(full_path: str, web_dist: Path):
+def web_spa_fallback_response(full_path: str, web_dist: Path, release_id: str = ""):
     if full_path.startswith("api/"):
         return JSONResponse({"detail": "Not Found"}, status_code=404)
     if web_dist.exists():
@@ -65,7 +140,7 @@ def web_spa_fallback_response(full_path: str, web_dist: Path):
             if retained is not None:
                 return _static_file_response(retained, full_path)
             return JSONResponse({"detail": "Not Found"}, status_code=404)
-        return FileResponse(web_dist / "index.html", headers=INDEX_CACHE_HEADERS)
+        return _index_document_response(web_dist, release_id)
     return _frontend_not_built_response()
 
 

@@ -720,6 +720,10 @@ describe("AppShell layout contract", () => {
     expect(shellSource).toContain("shouldShowUpdateBanner");
     expect(shellSource).toContain("readStoredUpdateBannerDismissedHead");
     expect(shellSource).toContain("storeUpdateBannerDismissedHead");
+    // Layered freshness: one decision feeds banner, topbar entry, and badge.
+    expect(shellSource).toContain("resolvePageFreshnessAction");
+    expect(shellSource).toContain("readLoadedReleaseId()");
+    expect(shellSource).toContain('freshnessAction={effectiveAction}');
     // Workbench and Launcher version decisions share the same notification.
     expect(shellSource).toContain("updateBannerVerdict === \"backend_and_frontend_behind\"");
     // Shell replacement includes the project update even when both are behind.
@@ -740,11 +744,15 @@ describe("AppShell layout contract", () => {
     expect(bannerRegion).toContain("{updateBannerRestartNotice}");
     expect(bannerRegion).toContain("title={updateBannerRestartNotice || updateBannerRestartActionLabel}");
     expect(shellSource).toContain("activeWorkRestartNotice = (activeWorkIndicator?.items.length ?? 0) > 0");
-    expect(shellSource).toContain('updateBannerRestartNotice = updatePreparationActive ? "" : activeWorkRestartNotice');
+    expect(shellSource).toContain("updateBannerRestartNotice = updatePreparationActive");
     // Background preparation stays non-blocking and owns the banner state.
     expect(shellSource).toContain("const updatePreparationActive = restartPhase === \"preparing\"");
     expect(shellSource).toContain("updatePreparingBannerCopy(lang)");
-    expect(shellSource).toContain("updateBannerVisible = updatePreparationActive || shouldShowUpdateBanner");
+    // Layered actions gate the banner: reload-only states never force the
+    // legacy verdict channel, and a "none" decision hides every restart hint.
+    expect(shellSource).toContain("const updateBannerVisible = updatePreparationActive");
+    expect(shellSource).toContain("(reloadActionActive && !reloadNoticeDismissed)");
+    expect(shellSource).toContain("(legacyBannerChannelActive || switchRejectedRestartDemand)");
     // The initial restart overlay explains interruption using task labels only.
     expect(shellSource).toContain("restartActiveWorkNoticeMessage(lang, activeWorkLabels)");
     expect(shellSource).toContain("const activeWorkLabels = [...new Set(activeWorkIndicator?.items.map((item) => item.label)");

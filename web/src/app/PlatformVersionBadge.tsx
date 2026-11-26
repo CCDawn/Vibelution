@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { fetchJson } from "../api/client";
-import type { BackendHealth } from "../api/types";
+import type { BackendHealth, CodeFreshnessRequiredAction } from "../api/types";
 import { describeServingBuild } from "./servingBuildLabel";
 import { platformVersionBadgeStyles as styles } from "./PlatformVersionBadge.styles";
 
@@ -17,6 +17,12 @@ type PlatformVersionBadgeProps = {
   /** Shell health poll; the badge never fetches health on its own. */
   health?: BackendHealth;
   lang?: string;
+  /**
+   * Layered freshness decision for this page. When provided it is the single
+   * authority for the restart/refresh marker: restart only for
+   * restart_backend/replace_shell, refresh for reload_page, nothing for none.
+   */
+  freshnessAction?: CodeFreshnessRequiredAction;
 };
 
 /**
@@ -27,7 +33,7 @@ type PlatformVersionBadgeProps = {
  * release, the backend start clock, and a restart/fallback marker are shown
  * next to it.
  */
-export function PlatformVersionBadge({ health, lang = "zh" }: PlatformVersionBadgeProps = {}) {
+export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: PlatformVersionBadgeProps = {}) {
   const { data } = useQuery({
     queryKey: ["platform-version-badge"],
     queryFn: () => fetchJson<PlatformVersionSnapshot>("/api/platform-version"),
@@ -44,13 +50,25 @@ export function PlatformVersionBadge({ health, lang = "zh" }: PlatformVersionBad
   const perMinor = data?.cadence?.patchPerMinor ?? 5;
   const serving = describeServingBuild(health, lang);
   const en = lang === "en";
+  // The layered decision outranks the raw releaseStale flag: a pending
+  // frontend-only switch reads as "refresh", and "none" must stay silent even
+  // when the health payload still reports a stale pointer.
+  const layeredRestart = freshnessAction === "restart_backend" || freshnessAction === "replace_shell";
+  const layeredRefresh = freshnessAction === "reload_page";
+  const showRestart = freshnessAction === undefined ? serving.warning === "restart" : layeredRestart;
+  const showRefresh = freshnessAction !== undefined && layeredRefresh;
+  // Legacy-tree fallback is serving-source information, independent of the
+  // freshness decision, so it keeps its own marker.
+  const showFallback = freshnessAction === undefined
+    ? serving.warning === "fallback"
+    : serving.source === "legacy-dist";
 
   return (
     <span
       className={styles.wrapper}
       title={[`v${version} · build ${build}`, serving.title].filter(Boolean).join(" · ")}
       data-serving-source={serving.source || "unknown"}
-      data-serving-stale={serving.warning === "restart" ? "1" : "0"}
+      data-serving-stale={showRestart ? "1" : "0"}
     >
       <span className={styles.version}>v{version}</span>
       <span className={styles.progress}>{patch}/{perMinor}</span>
@@ -60,9 +78,13 @@ export function PlatformVersionBadge({ health, lang = "zh" }: PlatformVersionBad
         </span>
       ) : null}
       {serving.startedAt ? <span className={styles.clock}>{serving.startedAt}</span> : null}
-      {serving.warning ? (
-        <span className={styles.warning} role="status">
-          {serving.warning === "restart" ? (en ? "restart" : "待重启") : (en ? "legacy" : "旧产物")}
+      {showRestart || showRefresh || showFallback ? (
+        <span className={styles.warning} role="status" data-badge-action={showRestart ? "restart" : showRefresh ? "refresh" : "fallback"}>
+          {showRestart
+            ? (en ? "restart" : "待重启")
+            : showRefresh
+              ? (en ? "refresh" : "待刷新")
+              : (en ? "legacy" : "旧产物")}
         </span>
       ) : null}
     </span>

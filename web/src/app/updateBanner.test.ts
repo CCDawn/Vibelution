@@ -8,14 +8,20 @@ import {
   resolveUpdateRestartTarget,
   launcherUpdateBannerCopy,
   frontendUpdateBannerCopy,
+  frontendReloadBannerCopy,
+  frontendSwitchRejectedNote,
   readStoredUpdateBannerDismissedHead,
   shouldShowUpdateBanner,
   storeUpdateBannerDismissedHead,
   updateBannerCopy,
   updateBannerHeadToken,
+  updateBannerReloadLabel,
   updateBannerRestartHoldsForShellExit,
   updateBannerRestartLabel,
   updateBannerRestartReloadsDocument,
+  updateBannerSwitchAndReloadLabel,
+  updateBannerSwitchPendingLabel,
+  updateBannerTriggerLabel,
 } from "./updateBanner";
 
 describe("resolveUpdateRestartTarget", () => {
@@ -211,6 +217,36 @@ describe("updateBannerCopy", () => {
       .toBe("运行中的代码基于较早的工作区状态，重启后会按当前代码运行。 重启会同时加载新的前端构建。");
     expect(updateBannerCopy("en", "e91a851dfabc", true, null).detail)
       .toBe("The running code was loaded from an earlier working-tree state; restart to serve the current changes. The restart also loads the new frontend build.");
+  });
+});
+
+describe("layered reload copy", () => {
+  it("reload copy promises a refresh instead of a restart, bilingually", () => {
+    expect(frontendReloadBannerCopy("zh").title).toBe("界面有更新，刷新即可生效");
+    expect(frontendReloadBannerCopy("zh").detail).toContain("不需要重启");
+    expect(frontendReloadBannerCopy("en").title).toContain("refresh to apply");
+    expect(frontendReloadBannerCopy("en").detail).toContain("no restart is needed");
+  });
+
+  it("action labels distinguish refresh from switch-and-refresh", () => {
+    expect(updateBannerReloadLabel("zh")).toBe("刷新页面");
+    expect(updateBannerSwitchAndReloadLabel("zh")).toBe("切换并刷新");
+    expect(updateBannerSwitchPendingLabel("zh")).toBe("正在切换…");
+    expect(updateBannerReloadLabel("en")).toBe("Refresh page");
+    expect(updateBannerSwitchAndReloadLabel("en")).toBe("Switch and refresh");
+    expect(updateBannerSwitchPendingLabel("en")).toBe("Switching…");
+  });
+
+  it("topbar trigger reads refresh for reload-only states and update otherwise", () => {
+    expect(updateBannerTriggerLabel("zh", true)).toBe("待刷新");
+    expect(updateBannerTriggerLabel("zh", false)).toBe("有更新");
+    expect(updateBannerTriggerLabel("en", true)).toBe("Refresh ready");
+    expect(updateBannerTriggerLabel("en", false)).toBe("Update available");
+  });
+
+  it("switch rejection copy names the backend restart requirement", () => {
+    expect(frontendSwitchRejectedNote("zh")).toContain("重启后端");
+    expect(frontendSwitchRejectedNote("en")).toContain("restarting the backend");
   });
 });
 

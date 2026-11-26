@@ -629,6 +629,18 @@ export type CodeFreshnessVerdict =
   | "backend_and_frontend_behind"
   | "unknown";
 
+/** Minimal action that makes the running workbench match the disk again. */
+export type CodeFreshnessRequiredAction =
+  | "none"
+  | "reload_page"
+  | "restart_backend"
+  | "replace_shell";
+
+export type CodeFreshnessLayerState = {
+  current: boolean;
+  action: CodeFreshnessRequiredAction;
+};
+
 export type CodeFreshness = {
   schemaVersion: number;
   verdict: CodeFreshnessVerdict;
@@ -637,6 +649,20 @@ export type CodeFreshness = {
     behind: boolean;
     behindCount: number | null;
     reason: string;
+    /** True when the running process cannot pick the change up without a restart. */
+    restartRequired?: boolean;
+    /** Doc/test/version-only touches per backend watch path bucket. */
+    changedPathCounts?: {
+      python: number;
+      web: number;
+      desktop: number;
+      docsAndTests: number;
+      config: number;
+      other: number;
+    } | null;
+    /** How the restart decision was classified; "unavailable" pre-layer. */
+    pathClassification?: string;
+    source?: string;
     running: {
       head: string;
       branch: string;
@@ -653,7 +679,37 @@ export type CodeFreshness = {
     reason: string;
     builtFromCommit: string;
     frontendTree: string;
+    /** Layered payload additions; absent on older backends. */
+    buildKey?: string;
+    servingBuildKey?: string;
+    servingRelease?: string;
+    activeRelease?: string;
   };
+  desktopShell?: {
+    available?: boolean;
+    current?: boolean;
+    stale?: boolean;
+    action?: CodeFreshnessRequiredAction;
+  };
+  /** Layered verdict; missing entirely on backends older than the layer split. */
+  layers?: {
+    frontend: CodeFreshnessLayerState;
+    backend: CodeFreshnessLayerState;
+    desktopShell: CodeFreshnessLayerState;
+  };
+  /** Minimal action across shell > backend > frontend; absent on older backends. */
+  requiredAction?: CodeFreshnessRequiredAction;
+};
+
+/** POST /api/runtime/frontend/switch response. */
+export type FrontendSwitchResponse = {
+  status: "switched" | "already_current" | "restart_required" | "unavailable" | string;
+  reason?: string;
+  servingRelease?: string;
+  activeRelease?: string;
+  /** False on switched when the fingerprint rewrite failed best-effort. */
+  fingerprintPersisted?: boolean;
+  switchedFrom?: string;
 };
 
 export type RuntimeSummary = {

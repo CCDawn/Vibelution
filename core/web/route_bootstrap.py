@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.routing import compile_path
 
 from .router_registry import import_web_route_modules, register_web_routers_from_modules
-from .static_spa import web_index_response, web_spa_fallback_response
+from .static_spa import resolve_index_release_id, web_index_response, web_spa_fallback_response
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -156,20 +156,30 @@ def register_spa_routes(app: FastAPI, web_dist: Path | None = None) -> None:
         raise RuntimeError(f"Serving frontend directory is unavailable: {dist}")
 
     first_shell_route = len(app.router.routes)
+    # The served document carries the identity of the release it came from so
+    # the page can distinguish "reload for the new frontend" from "restart the
+    # backend" without the backend having to guess which bytes this tab holds.
+    serving_metadata = getattr(app.state, "serving_metadata", None)
+    serving_frontend = (
+        serving_metadata.get("frontend")
+        if isinstance(serving_metadata, dict) and isinstance(serving_metadata.get("frontend"), dict)
+        else {}
+    )
+    index_release_id = resolve_index_release_id(dist, serving_frontend)
 
     @app.get("/", include_in_schema=False)
     def index(request: Request):
         from .control import ensure_control_source
 
         ensure_control_source(request)
-        return web_index_response(dist)
+        return web_index_response(dist, index_release_id)
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str, request: Request):
         from .control import ensure_control_source
 
         ensure_control_source(request)
-        return web_spa_fallback_response(full_path, dist)
+        return web_spa_fallback_response(full_path, dist, index_release_id)
 
     app.state.web_shell_routes = tuple(app.router.routes[first_shell_route:])
     from core.launcher.frontend_build import validate_staging_release

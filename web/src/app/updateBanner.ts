@@ -102,6 +102,47 @@ export function frontendUpdateBannerCopy(lang: string): { title: string; detail:
     };
 }
 
+/**
+ * Layered freshness: only the frontend moved and the backend can switch its
+ * serving release safely, so reloading this page is the whole action.
+ */
+export function frontendReloadBannerCopy(lang: string): { title: string; detail: string } {
+  return lang === "en"
+    ? {
+      title: "Interface updated — refresh to apply",
+      detail: "Only the interface changed this time. Refresh the page to load it; no restart is needed.",
+    }
+    : {
+      title: "界面有更新，刷新即可生效",
+      detail: "这次只改了界面。刷新页面即可加载新界面，不需要重启。",
+    };
+}
+
+/** Copy after the hot switch was rejected: the restart path is the only one left. */
+export function frontendSwitchRejectedNote(lang: string): string {
+  return lang === "en"
+    ? "The frontend switch was rejected; restarting the backend is required to apply it."
+    : "界面切换未被执行，需要重启后端才能生效。";
+}
+
+export function updateBannerReloadLabel(lang: string): string {
+  return lang === "en" ? "Refresh page" : "刷新页面";
+}
+
+export function updateBannerSwitchAndReloadLabel(lang: string): string {
+  return lang === "en" ? "Switch and refresh" : "切换并刷新";
+}
+
+export function updateBannerSwitchPendingLabel(lang: string): string {
+  return lang === "en" ? "Switching…" : "正在切换…";
+}
+
+/** Topbar trigger copy: reload-only states read as "refresh", not "update". */
+export function updateBannerTriggerLabel(lang: string, reloadOnly: boolean): string {
+  if (lang === "en") return reloadOnly ? "Refresh ready" : "Update available";
+  return reloadOnly ? "待刷新" : "有更新";
+}
+
 /** Non-blocking progress copy shown while an update prepares in the background. */
 export function updatePreparingBannerCopy(lang: string): { title: string; detail: string } {
   return lang === "en"

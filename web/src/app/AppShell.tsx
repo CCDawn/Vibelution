@@ -21,7 +21,6 @@ import {
 
 import {
   BACKEND_HEALTH_TIMEOUT_MS,
-  fetchJson,
   fetchJsonWithTimeout,
   RUNTIME_SUMMARY_TIMEOUT_MS,
   setFetchJsonFailureReporter,
@@ -68,17 +67,29 @@ import {
   resolveUpdateRestartTarget,
   launcherUpdateBannerCopy,
   frontendUpdateBannerCopy,
+  frontendReloadBannerCopy,
+  frontendSwitchRejectedNote,
   readStoredUpdateBannerDismissedHead,
   shouldShowUpdateBanner,
   storeUpdateBannerDismissedHead,
   updateBannerCopy,
   updateBannerDismissLabel,
+  updateBannerReloadLabel,
   updateBannerRestartHoldsForShellExit,
   updateBannerRestartLabel,
   updateBannerRestartReloadsDocument,
+  updateBannerSwitchAndReloadLabel,
+  updateBannerSwitchPendingLabel,
+  updateBannerTriggerLabel,
   updatePreparingBannerActionLabel,
   updatePreparingBannerCopy,
 } from "./updateBanner";
+import {
+  readLoadedReleaseId,
+  resolvePageFreshnessAction,
+  type PageFreshnessAction,
+} from "./codeFreshnessAction";
+import { fetchCodeFreshness, switchFrontendToActiveRelease } from "../api/runtime";
 import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useUpdateFreshnessFocus } from "./updateFreshness";
 import { useShellI18n } from "../i18n/useShellI18n";
 import {
@@ -1085,6 +1096,14 @@ export function AppShell() {
   const shellOptionalReadyRef = useRef(false);
   const reportRouteStartupReady = useCallback(() => setRouteStartupSettled(true), []);
   const [updateBannerDismissedHead, setUpdateBannerDismissedHead] = useState(readStoredUpdateBannerDismissedHead);
+  // Release identity of the document this tab is running: the injected meta,
+  // or the first health answer when the shell carries no meta (older backend).
+  const [metaLoadedRelease] = useState(() => readLoadedReleaseId());
+  const [fallbackLoadedRelease, setFallbackLoadedRelease] = useState("");
+  // Reload notices stay session-local: a refresh re-evaluates from scratch and
+  // the dismissal must not outlive the page it belonged to.
+  const [reloadNoticeDismissed, setReloadNoticeDismissed] = useState(false);
+  const [switchAndReloadState, setSwitchAndReloadState] = useState<"idle" | "pending" | "needsRestart">("idle");
   const [returnNavigationStack, setReturnNavigationStack] = useState(() => readStoredReturnNavigationStack());
   const shutdownPromiseRef = useRef<Promise<void> | null>(null);
   const restartPromiseRef = useRef<Promise<void> | null>(null);
@@ -1226,7 +1245,7 @@ export function AppShell() {
   const codeFreshnessQuery = useQuery<CodeFreshness>({
     ...UPDATE_FRESHNESS_QUERY_OPTIONS,
     queryKey: queryKeys.codeFreshness(),
-    queryFn: ({ signal }) => fetchJson<CodeFreshness>("/api/runtime/code-freshness", { signal }),
+    queryFn: ({ signal }) => fetchCodeFreshness({ signal }),
     enabled: shellDeferredPollReady,
     refetchInterval: resolvePollingInterval(shellPollingVisible, UPDATE_FRESHNESS_INTERVAL_MS),
     notifyOnChangeProps: ["data", "error", "isError", "isPending", "isSuccess", "isRefetchError"],
@@ -1513,30 +1532,66 @@ export function AppShell() {
   const activeWorkLabels = [...new Set(activeWorkIndicator?.items.map((item) => item.label) ?? [])].join(" · ");
   // Both owners share a delayed poll and immediately recheck when this window regains focus.
   // Code staleness restarts this window. A stale desktop shell replaces the
-  // shell; a window reload cannot clear that banner.
+  // shell; a window reload cannot clear that banner. The layered decision is
+  // the single authority: doc/test/version-only changes surface as "none",
+  // frontend-only changes as a reload, and restart prompts only survive when
+  // a restart (or shell replacement) is genuinely the minimal action.
   const updateBannerVerdict = codeFreshnessQuery.data?.verdict ?? null;
   const launcherShellUpdate = updateRestartTarget(launcherFreshnessQuery.data) === "shell";
   const updatePreparationActive = restartPhase === "preparing";
   const updateBannerDiskHead = codeFreshnessQuery.data?.backend.disk?.head || launcherFreshnessQuery.data?.headShort || "";
-  const updateBannerVisible = updatePreparationActive || shouldShowUpdateBanner({
+  const loadedRelease = metaLoadedRelease || fallbackLoadedRelease;
+  const pageFreshnessAction = resolvePageFreshnessAction({
+    freshness: codeFreshnessQuery.data,
+    health: backendHealthQuery.data,
+    loadedRelease,
+  });
+  // A rejected hot switch degrades the reload notice to the restart path.
+  const effectiveFreshnessAction: PageFreshnessAction = switchAndReloadState === "needsRestart"
+    ? { action: "restart_backend" }
+    : pageFreshnessAction;
+  const effectiveAction = effectiveFreshnessAction.action;
+  const reloadActionActive = effectiveAction === "reload_page";
+  useEffect(() => {
+    if (metaLoadedRelease) return;
+    const serving = backendHealthQuery.data?.servingRelease?.trim();
+    if (serving) setFallbackLoadedRelease((previous) => previous || serving);
+  }, [backendHealthQuery.data, metaLoadedRelease]);
+  const legacyBannerChannelActive = shouldShowUpdateBanner({
     verdict: updateBannerVerdict,
     diskHead: updateBannerDiskHead,
     dismissedHead: updateBannerDismissedHead,
     launcherFreshness: launcherFreshnessQuery.data,
   });
+  // A rejected hot switch turns the reload notice into a restart demand even
+  // when the layered verdict itself never asked for a restart.
+  const switchRejectedRestartDemand = switchAndReloadState === "needsRestart";
+  const updateBannerVisible = updatePreparationActive
+    || launcherShellUpdate
+    || (reloadActionActive && !reloadNoticeDismissed)
+    || (effectiveAction !== "none" && !reloadActionActive
+      && (legacyBannerChannelActive || switchRejectedRestartDemand));
   const updateBannerText = updatePreparationActive
     ? updatePreparingBannerCopy(lang)
     : launcherShellUpdate
       ? launcherUpdateBannerCopy(lang)
-      : updateBannerVerdict === "frontend_behind"
-        ? frontendUpdateBannerCopy(lang)
-        : updateBannerCopy(
-          lang,
-          updateBannerDiskHead,
-          updateBannerVerdict === "backend_and_frontend_behind",
-          // null/0 with a behind verdict means uncommitted workspace changes.
-          codeFreshnessQuery.data?.backend.behindCount ?? null,
-        );
+      : effectiveAction === "replace_shell"
+        ? launcherUpdateBannerCopy(lang)
+        : reloadActionActive
+          ? frontendReloadBannerCopy(lang)
+          : // Legacy verdicts keep their historical copy when a restart is advised.
+            updateBannerVerdict === "frontend_behind"
+            ? frontendUpdateBannerCopy(lang)
+            : updateBannerCopy(
+              lang,
+              updateBannerDiskHead,
+              updateBannerVerdict === "backend_and_frontend_behind",
+              // null/0 with a behind verdict means uncommitted workspace changes.
+              codeFreshnessQuery.data?.backend.behindCount ?? null,
+            );
+  const updateBannerReloadActionLabel = effectiveFreshnessAction.needsSwitchFirst
+    ? (switchAndReloadState === "pending" ? updateBannerSwitchPendingLabel(lang) : updateBannerSwitchAndReloadLabel(lang))
+    : updateBannerReloadLabel(lang);
   const updateBannerRestartActionLabel = updatePreparationActive
     ? updatePreparingBannerActionLabel(lang)
     : updateBannerRestartLabel(lang);
@@ -1549,11 +1604,35 @@ export function AppShell() {
     || restartRequested
     || shutdownRequested
     || (shutdownOpen && !shutdownSettled);
-  const updateBannerRestartNotice = updatePreparationActive ? "" : activeWorkRestartNotice;
+  const updateBannerRestartNotice = updatePreparationActive
+    ? ""
+    : switchRejectedRestartDemand
+      ? frontendSwitchRejectedNote(lang)
+      : activeWorkRestartNotice;
   const dismissUpdateBanner = useCallback(() => {
+    if (reloadActionActive) {
+      setReloadNoticeDismissed(true);
+      return;
+    }
     setUpdateBannerDismissedHead(updateBannerDiskHead);
     storeUpdateBannerDismissedHead(updateBannerDiskHead);
-  }, [updateBannerDiskHead]);
+  }, [reloadActionActive, updateBannerDiskHead]);
+  const switchAndReloadPage = useCallback(() => {
+    setSwitchAndReloadState("pending");
+    switchFrontendToActiveRelease()
+      .then((result) => {
+        if (result.status === "switched" || result.status === "already_current") {
+          window.location.reload();
+          return;
+        }
+        console.warn("[update] frontend switch rejected", { status: result.status, reason: result.reason });
+        setSwitchAndReloadState("needsRestart");
+      })
+      .catch((error: unknown) => {
+        console.warn("[update] frontend switch failed", error);
+        setSwitchAndReloadState("needsRestart");
+      });
+  }, []);
   const clearRestartCompletionDismissTimer = useCallback(() => {
     if (restartCompletionDismissTimerRef.current === null) {
       return;
@@ -3176,14 +3255,15 @@ export function AppShell() {
                   <span>
                     {updatePreparationActive
                       ? (lang === "en" ? "Preparing update" : "正在准备更新")
-                      : (lang === "en" ? "Update available" : "有更新")}
+                      : updateBannerTriggerLabel(lang, reloadActionActive)}
                   </span>
                   <ChevronDown size={12} aria-hidden="true" />
                 </span>
               </VButton>
             )}
           >
-            <div className={styles.updateBanner} role="status" data-shell-group="update-banner">
+            <div className={styles.updateBanner} role="status" data-shell-group="update-banner"
+              data-update-action={effectiveAction}>
               <div className={styles.updateBannerCopy}>
                 <strong className={styles.updateBannerTitle}>{updateBannerText.title}</strong>
                 <span className={styles.updateBannerDetail}>{updateBannerText.detail}</span>
@@ -3192,12 +3272,22 @@ export function AppShell() {
                 <span className={styles.updateBannerNote}>{updateBannerRestartNotice}</span>
               ) : null}
               <div className={styles.updateBannerActions}>
-                <VButton type="button" variant="secondary"
-                  className={styles.updateBannerRestartButton}
-                  onPress={() => { void beginRestart("update"); }} isDisabled={updateBannerRestartDisabled}
-                  title={updateBannerRestartNotice || updateBannerRestartActionLabel}>
-                  {updateBannerRestartActionLabel}
-                </VButton>
+                {reloadActionActive ? (
+                  <VButton type="button" variant="secondary"
+                    className={styles.updateBannerRestartButton}
+                    onPress={effectiveFreshnessAction.needsSwitchFirst ? switchAndReloadPage : () => { window.location.reload(); }}
+                    isDisabled={switchAndReloadState === "pending"}
+                    title={updateBannerReloadActionLabel}>
+                    {updateBannerReloadActionLabel}
+                  </VButton>
+                ) : (
+                  <VButton type="button" variant="secondary"
+                    className={styles.updateBannerRestartButton}
+                    onPress={() => { void beginRestart("update"); }} isDisabled={updateBannerRestartDisabled}
+                    title={updateBannerRestartNotice || updateBannerRestartActionLabel}>
+                    {updateBannerRestartActionLabel}
+                  </VButton>
+                )}
                 <VButton type="button" variant="ghost" onPress={dismissUpdateBanner}
                   isDisabled={updatePreparationActive}
                   title={updatePreparationActive
@@ -3209,7 +3299,7 @@ export function AppShell() {
             </div>
           </VPopover>
         ) : null}
-        <PlatformVersionBadge health={backendHealthQuery.data} lang={lang} />
+        <PlatformVersionBadge health={backendHealthQuery.data} lang={lang} freshnessAction={effectiveAction} />
         </div>
         <div className={styles.activeWorkSlot} data-shell-group="active-work">
           <VPopover
