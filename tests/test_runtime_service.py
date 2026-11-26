@@ -529,3 +529,218 @@ def test_context_compression_summary_skips_telemetry_without_compressions(monkey
 
     assert "cacheTelemetry" not in summary
     assert summary["compressionCount"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Operator-restart boundary pause (turn pauses at its step boundary first)
+# ---------------------------------------------------------------------------
+
+
+def _fut_monotonic(offset):
+    import time
+
+    return time.monotonic() + offset
+
+
+def _pause_harvest_fixtures(monkeypatch, *, controller):
+    from core.web.services import session_service
+
+    calls = []
+    monkeypatch.setattr(
+        session_service, "_get_session_turn_control",
+        lambda target: controller,
+    )
+
+    def fake_pause(target, *, reason=""):
+        calls.append(("pause", target, reason))
+        return bool(controller is not None)
+
+    monkeypatch.setattr(runtime_service, "request_pause_session_turn", fake_pause)
+
+    def fake_hard(target, **kwargs):
+        calls.append(("hard", target, kwargs.get("stop_reason")))
+
+    monkeypatch.setattr(runtime_service, "_stop_and_persist_chat_turn_for_restart", fake_hard)
+    monkeypatch.setattr(
+        runtime_service, "request_stop_session_turn",
+        lambda target, **kwargs: calls.append(("stop", target, kwargs.get("stop_reason"))),
+    )
+    return calls
+
+
+def _install_terminal_gate(monkeypatch, settled_sessions):
+    from core.chat import turn_journal
+
+    def fake_terminal(project_root, session_id, turn_id):
+        return session_id in settled_sessions
+
+    monkeypatch.setattr(turn_journal, "turn_has_terminal_event", fake_terminal)
+
+
+def test_restart_pause_boundary_seconds_env_contract(monkeypatch):
+    monkeypatch.delenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, raising=False)
+    assert runtime_service.restart_pause_boundary_seconds() == 10.0
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "5")
+    assert runtime_service.restart_pause_boundary_seconds() == 5.0
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "0")
+    assert runtime_service.restart_pause_boundary_seconds() == 0.0
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "-1")
+    assert runtime_service.restart_pause_boundary_seconds() == 0.0
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "not-a-number")
+    assert runtime_service.restart_pause_boundary_seconds() == 10.0
+
+
+def test_restart_harvest_pause_settles_within_budget_without_hard_stop(monkeypatch):
+    """(g) 预算内落定：只发暂停，不触发硬停，条目标记 pauseBoundary。"""
+
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    _install_terminal_gate(monkeypatch, settled_sessions={"settling-chat"})
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [{"sessionId": "settling-chat", "runId": "turn-pause"}],
+    )
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "2")
+
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason="electron_user_restart",
+    )
+
+    assert len(results) == 1
+    entry = results[0]
+    assert entry["status"] == "stopped"
+    assert entry["pauseBoundary"] is True
+    assert calls == [("pause", "settling-chat", "electron_user_restart")]
+
+
+def test_restart_harvest_pause_escalates_to_hard_stop_after_budget(monkeypatch):
+    """(h) 预算内没落定：升级既有硬停路径，快照与账本语义与改动前一致。"""
+
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    _install_terminal_gate(monkeypatch, settled_sessions=set())
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [{"sessionId": "wedged-chat", "runId": "turn-pause"}],
+    )
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "0.2")
+
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason="electron_user_restart",
+    )
+
+    assert len(results) == 1
+    entry = results[0]
+    assert entry["status"] == "stopped"
+    assert "pauseBoundary" not in entry
+    # Pause was requested first, then the unchanged hard stop escalated.
+    assert calls == [
+        ("pause", "wedged-chat", "electron_user_restart"),
+        ("hard", "wedged-chat", "electron_user_restart"),
+    ]
+
+
+@pytest.mark.parametrize("stop_reason", ["electron_user_close", "runtime_shutdown", "user_stop"])
+def test_restart_harvest_non_restart_sources_skip_pause(monkeypatch, stop_reason):
+    """(i-1) 其它停止来源一律直走原硬停路径。"""
+
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [{"sessionId": "chat", "runId": "turn-pause"}],
+    )
+    monkeypatch.delenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, raising=False)
+
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason=stop_reason,
+    )
+
+    assert results[0]["status"] == "stopped"
+    assert calls == [("hard", "chat", stop_reason)]
+
+
+def test_restart_harvest_env_zero_disables_pause(monkeypatch):
+    """(i-2) 环境变量设 0：一键回退，直接硬停。"""
+
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [{"sessionId": "chat", "runId": "turn-pause"}],
+    )
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "0")
+
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason="electron_user_restart",
+    )
+
+    assert results[0]["status"] == "stopped"
+    assert calls == [("hard", "chat", "electron_user_restart")]
+
+
+def test_restart_harvest_pause_without_controller_escalates_immediately(monkeypatch):
+    from core.web.services import session_service
+
+    calls = _pause_harvest_fixtures(monkeypatch, controller=None)
+    monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _: None)
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [{"sessionId": "chat", "runId": "turn-pause"}],
+    )
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "2")
+
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason="electron_user_restart",
+    )
+
+    assert results[0]["status"] == "stopped"
+    assert calls == [("hard", "chat", "electron_user_restart")]
+
+
+def test_restart_harvest_mixed_turns_settle_and_escalate_within_window(monkeypatch):
+    """(j) 多活动轮并发：部分落定、部分升级，全部在 12 秒窗口内收工。"""
+
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    _install_terminal_gate(monkeypatch, settled_sessions={"settling-fast", "settling-mid"})
+    monkeypatch.setattr(
+        runtime_service, "list_active_session_work_runs",
+        lambda: [
+            {"sessionId": "settling-fast", "runId": "turn-a"},
+            {"sessionId": "wedged-slow", "runId": "turn-b"},
+            {"sessionId": "settling-mid", "runId": "turn-c"},
+        ],
+    )
+    monkeypatch.setenv(runtime_service._RESTART_PAUSE_BOUNDARY_ENV, "0.3")
+
+    import time as _time
+
+    started = _time.monotonic()
+    results = runtime_service._stop_active_chat_turns_before_shutdown(
+        persist_partials=True, stop_reason="electron_user_restart",
+    )
+    elapsed = _time.monotonic() - started
+
+    assert elapsed < runtime_service.SHUTDOWN_HARVEST_TOTAL_WAIT_SECONDS
+    by_session = {item["sessionId"]: item for item in results}
+    assert by_session["settling-fast"]["status"] == "stopped"
+    assert by_session["settling-fast"]["pauseBoundary"] is True
+    assert by_session["wedged-slow"]["status"] == "stopped"
+    assert "pauseBoundary" not in by_session["wedged-slow"]
+    assert by_session["settling-mid"]["status"] == "stopped"
+    assert by_session["settling-mid"]["pauseBoundary"] is True
+    hard_targets = [target for kind, target, _ in calls if kind == "hard"]
+    assert hard_targets == ["wedged-slow"]
+    pause_targets = [target for kind, target, _ in calls if kind == "pause"]
+    assert sorted(pause_targets) == ["settling-fast", "settling-mid", "wedged-slow"]
+
+
+def test_pause_wait_helper_rejects_pause_without_live_turn(monkeypatch):
+    from core.web.services import session_service
+
+    monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _: None)
+    assert runtime_service._pause_and_wait_chat_turn_for_restart(
+        "chat", stop_reason="electron_user_restart",
+        budget_seconds=1, deadline=_fut_monotonic(2),
+    ) is False

@@ -55,6 +55,7 @@ from .session_service import (
     list_active_session_work_runs,
     load_session_conversation_events_snapshot,
     load_chat_turn_work_run_summary,
+    request_pause_session_turn,
     request_stop_session_turn,
 )
 from .runtime_scene_service import record_runtime_scene_event
@@ -392,6 +393,32 @@ SHUTDOWN_HARVEST_ITEM_WAIT_SECONDS = 3.0
 SHUTDOWN_HARVEST_TOTAL_WAIT_SECONDS = 12.0
 _WINDOW_CLOSE_DEDUPE_LOCK = threading.Lock()
 _WINDOW_CLOSE_DEDUPE: dict[str, tuple[float, dict[str, object]]] = {}
+
+# Operator-restart boundary pause: when the harvest is stopping a turn for an
+# operator restart (electron_user_restart, never force), the active turn is
+# first asked to pause at its next run_loop step boundary so the in-flight
+# model call / tool call finishes instead of being interrupted mid-stream. The
+# per-turn budget bounds how long the harvest waits for that settlement; turns
+# that do not settle in budget escalate to the unchanged hard-stop path. The
+# overall harvest window stays SHUTDOWN_HARVEST_TOTAL_WAIT_SECONDS. Set the env
+# to 0 to disable the pause and always hard-stop (previous behavior).
+RESTART_PAUSE_BOUNDARY_DEFAULT_SECONDS = 10.0
+_RESTART_PAUSE_BOUNDARY_ENV = "VIBELUTION_RESTART_PAUSE_BOUNDARY_SECONDS"
+_RESTART_PAUSE_SOURCE = "electron_user_restart"
+_RESTART_PAUSE_SETTLE_POLL_SECONDS = 0.1
+
+
+def restart_pause_boundary_seconds() -> float:
+    """Per-turn boundary-pause budget for operator restarts; 0 disables."""
+
+    raw = str(os.environ.get(_RESTART_PAUSE_BOUNDARY_ENV, "") or "").strip()
+    if not raw:
+        return RESTART_PAUSE_BOUNDARY_DEFAULT_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        return RESTART_PAUSE_BOUNDARY_DEFAULT_SECONDS
+    return value if value > 0 else 0.0
 
 
 def _shutdown_request_fields(
@@ -1874,6 +1901,14 @@ def _stop_active_chat_turns_before_shutdown(
     # wedged turn drain the shared harvest budget, so healthy turns behind it
     # timed out too (2026-11-09 restart 503: 3 of 5 turns recorded
     # chat_turn_stop_wait_timeout while the whole harvest spent its 12s budget).
+    # Operator restarts pause first: every turn gets a chance to settle at its
+    # run_loop step boundary (in-flight model/tool calls finish) within the
+    # per-turn budget before the unchanged hard-stop path escalates.
+    pause_budget_seconds = (
+        restart_pause_boundary_seconds()
+        if persist_partials and stop_reason == _RESTART_PAUSE_SOURCE
+        else 0.0
+    )
     results: dict[str, dict[str, object]] = {}
     results_lock = threading.Lock()
 
@@ -1885,14 +1920,21 @@ def _stop_active_chat_turns_before_shutdown(
         }
         started = time.monotonic()
         try:
-            if persist_partials:
+            if pause_budget_seconds > 0 and _pause_and_wait_chat_turn_for_restart(
+                session_id,
+                stop_reason=stop_reason,
+                budget_seconds=pause_budget_seconds,
+                deadline=deadline,
+            ):
+                entry.update({"status": "stopped", "pauseBoundary": True})
+            elif persist_partials:
                 _stop_and_persist_chat_turn_for_restart(session_id, stop_reason=stop_reason)
             else:
                 request_stop_session_turn(session_id, stop_reason=stop_reason)
         except BaseException as exc:  # noqa: BLE001 - one turn must not hide the rest
             entry.update({"status": "failed", "error": f"{type(exc).__name__}: {exc}"})
         else:
-            entry.update({"status": "stopped"})
+            entry.setdefault("status", "stopped")
         entry["elapsedMs"] = round((time.monotonic() - started) * 1000, 1)
         with results_lock:
             results[session_id] = entry
@@ -1928,6 +1970,54 @@ def _stop_active_chat_turns_before_shutdown(
             }
         stopped.append(entry)
     return stopped
+
+
+def _pause_and_wait_chat_turn_for_restart(
+    session_id: str,
+    *,
+    stop_reason: str,
+    budget_seconds: float,
+    deadline: float,
+) -> bool:
+    """Ask the active turn to pause at its step boundary and wait for settle.
+
+    Returns True only when the turn's journal carries a terminal event within
+    the per-turn budget (bounded by the shared harvest deadline) — the worker
+    settled the turn itself through the ordinary stopped path. Any failure to
+    request the pause returns False so the caller escalates to the unchanged
+    hard-stop path; a worker result that lands after that escalation is
+    discarded by the terminal guard, exactly as before.
+    """
+
+    from . import session_service
+    from core.chat.turn_journal import turn_has_terminal_event
+
+    try:
+        controller = session_service._get_session_turn_control(session_id)
+    except Exception:
+        return False
+    if controller is None:
+        return False
+    turn_id = str(getattr(controller, "turn_id", "") or "").strip()
+    if not turn_id:
+        return False
+    try:
+        accepted = request_pause_session_turn(session_id, reason=stop_reason)
+    except Exception:
+        return False
+    if not accepted:
+        return False
+    poll_deadline = min(deadline, time.monotonic() + max(0.0, float(budget_seconds)))
+    while True:
+        try:
+            if turn_has_terminal_event(session_service.PROJECT_ROOT, session_id, turn_id):
+                return True
+        except Exception:
+            return False
+        remaining = poll_deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_RESTART_PAUSE_SETTLE_POLL_SECONDS, remaining))
 
 
 def _stop_and_persist_chat_turn_for_restart(
