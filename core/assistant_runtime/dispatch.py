@@ -872,6 +872,23 @@ class DispatchService:
                     # The request might never have reached the backend. Keep
                     # its stable key and denial; only an explicit same-payload
                     # retry can start it. A heartbeat never resubmits a prompt.
+                    if exc.code == "UNKNOWN_REQUEST" and not record.get("capabilityMinted"):
+                        # Self-heal legacy records (pre-capabilityMinted): the
+                        # shared ledger holds no credential for this request,
+                        # so it was never submitted. Explicitly marking False
+                        # is retry-neutral — the retry path already treats
+                        # unmarked records as never minted (no
+                        # require_existing_capability) — and it stops the
+                        # heartbeat/patrol from re-querying the backend every
+                        # minute. TASK_NOT_FOUND and minted records keep the
+                        # conservative denial: the original failure stands.
+                        record["capabilityMinted"] = False
+                        record["lastError"] = {
+                            "code": "DISPATCH_NOT_SUBMITTED",
+                            "message": "This dispatch was never submitted; no native task exists for it. "
+                                       "Resend with the same dispatch ID to submit it.",
+                        }
+                        self._save(record)
                     return self._public(record)
                 raise
 
@@ -1225,7 +1242,26 @@ class DispatchService:
                             code = (exc.code if isinstance(exc, (DispatchError, BackendClientError))
                                     else "DISPATCH_STATE_UNKNOWN")
                             code = re.sub(r"[^A-Z0-9_]", "_", str(code).upper())[:80]
-                            record["lastError"] = {"code": code, "message": "Native task observation failed."}
+                            if (code == "UNKNOWN_REQUEST" and not record.get("nativeTaskId")
+                                    and not record.get("capabilityMinted")):
+                                # Self-heal legacy records (pre-capabilityMinted):
+                                # the request lookup proved no durable credential
+                                # exists, so this dispatch was never submitted.
+                                # Explicitly marking False is retry-neutral — the
+                                # retry path already treats unmarked records as
+                                # never minted — and it stops the patrol from
+                                # re-querying the backend every minute while the
+                                # original failure would have been overwritten
+                                # with UNKNOWN_REQUEST. TASK_NOT_FOUND and minted
+                                # records keep the observed denial as before.
+                                record["capabilityMinted"] = False
+                                record["lastError"] = {
+                                    "code": "DISPATCH_NOT_SUBMITTED",
+                                    "message": "This dispatch was never submitted; no native task exists for it. "
+                                               "Resend with the same dispatch ID to submit it.",
+                                }
+                            else:
+                                record["lastError"] = {"code": code, "message": "Native task observation failed."}
                             try:
                                 self._save(record)
                             except OSError:
