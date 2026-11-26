@@ -180,17 +180,32 @@ def test_fast_ack_reply_shape_and_bookkeeping_are_unchanged(stop_env):
 
 
 def test_queued_stop_settles_synchronously_without_watchdog(stop_env, monkeypatch):
-    """排队取消路径同步 settle：快照落盘、released、无 watchdog 残留。"""
+    """排队取消路径：内存收尾同步完成，快照落盘移交后台线程。
+
+    fast_ack 停止契约（a916b7458）后，交互式停止在排队取消路径上同步释放
+    运行标记与阶段登记，interrupted 快照由 daemon 线程随后落盘；线程只在
+    running 标记已清除时执行，因此用例以有状态 mock 反映真实状态变化。
+    """
     controller, _events, snapshot_calls, running_calls, _published = stop_env
+    running = {"value": True}
+
+    def _set_running(sid, value, **kwargs):
+        running["value"] = value
+        running_calls.append((sid, value, kwargs))
+
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _sid: running["value"])
+    monkeypatch.setattr(session_service, "_set_session_running", _set_running)
     monkeypatch.setattr(session_service, "_cancel_queued_session_turn", lambda *args: True)
     result = control.request_stop_session_turn("session-watch", fast_ack=True, cascade=False)
-    assert snapshot_calls and snapshot_calls[0][0] == "session-watch"
+    # 内存收尾同步：运行标记清除、released、无 watchdog 残留、阶段登记释放。
     assert running_calls and running_calls[0][1] is False
     assert controller.snapshot()["releasedToUser"] is True
     assert result.get("stopRequested") is True
     assert ("session-watch", "turn-watch") not in control._ARMED_STOP_WATCHDOGS
-    # 同步 settle 后阶段登记已释放，不再留给投影。
     assert control._session_stop_stages_for_projection("session-watch", "turn-watch") == []
+    # 快照落盘移交后台线程：不再阻塞请求返回，但必须有上限时间内落地。
+    assert _wait_until(lambda: bool(snapshot_calls), timeout=5.0)
+    assert snapshot_calls[0][0] == "session-watch"
 
 
 def test_worker_finish_clears_stop_stage_registry(monkeypatch):
