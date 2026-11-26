@@ -34,7 +34,15 @@ from core.infrastructure.runtime_input import (
     is_external_request_message,
 )
 from core.infrastructure.llm_utils import build_cacheable_system_message
-from core.infrastructure.tool_result import extract_tool_result_semantics
+from core.infrastructure.tool_error_group import (
+    ERROR_GROUP_DEGRADED,
+    ERROR_GROUP_FAILED,
+    ERROR_GROUP_NONE,
+    ERROR_GROUP_TIMEOUT,
+    content_error_status,
+    metadata_error_status,
+    tool_group_error_class,
+)
 from core.infrastructure.feature_gate import resolve_feature_decision
 from tools.compression_summary_retention import (
     compose_failure_record_index,
@@ -431,114 +439,32 @@ def _message_tool_call_id(message: Any) -> str:
     return str(value or "").strip()
 
 
-# 错误组判定（去误标重写）：旧实现按 error/failed/错误/失败 等关键词对正文
-# 做大小写不敏感子串匹配，命中错误字样的正常搜索输出、成功命令输出里提到
-# error 的结果都被判成错误组，且整组无上限回灌保留区；长会话逐代压缩后保
-# 留区被误标组越垫越高（实测一次压缩保留 117 组 ≈7 万 tokens，其中 75 组为
-# 误标）。新判定只认结构性证据：
-# 1) 工具结果自带的状态/元数据（additional_kwargs 里的 canonical_tool_result、
-#    dict 消息的 metadata.status）；
-# 2) 产品自己写入的失败信封或强失败标记（[错误]、[超时]、[EXEC FAILURE|…]
-#    退出码信封、堆栈开头等）——复用 extract_tool_result_semantics 的产品级
-#    判定，正文出现「错误/error/failed」等字样本身不再算失败证据。
-# 原则：宁可漏判（该组当普通历史进摘要），不可大量误判垫高保留区。
-_ERROR_GROUP_FAILED = "failed"
-_ERROR_GROUP_TIMEOUT = "timeout"
-_ERROR_GROUP_DEGRADED = "degraded"
-_ERROR_GROUP_NONE = ""
+# 错误组判定已提取到 core/infrastructure/tool_error_group.py（结构性证据：
+# 结果自带状态元数据 + 产品失败信封，正文出现「错误/error/failed」字样不算
+# 失败证据）；主压缩与微压缩共用同一份判定。这里保留原私有名做薄委托，
+# 行为与提取前逐字节一致（组内消息识别仍只认顶层 tool_call_id）。
+_ERROR_GROUP_FAILED = ERROR_GROUP_FAILED
+_ERROR_GROUP_TIMEOUT = ERROR_GROUP_TIMEOUT
+_ERROR_GROUP_DEGRADED = ERROR_GROUP_DEGRADED
+_ERROR_GROUP_NONE = ERROR_GROUP_NONE
+
+_metadata_error_status = metadata_error_status
+_content_error_status = content_error_status
+
+
+def _tool_group_error_class(group: list) -> str:
+    """给一个 call+result 配对组定错误等级：失败/超时 > 降级 > 非错误组。"""
+    return tool_group_error_class(
+        group,
+        has_tool_result_id=lambda message: bool(_message_tool_call_id(message)),
+    )
+
 
 # 判定为错误的工具组最多整组保留最近这几组原文：真失败/超时优先，其次降级，
 # 同级取组内最大事件序号最新的；其余错误组并入摘要输入，由摘要里的「失败
 # 记录索引」（compression_summary_retention.compose_failure_record_index）
 # 逐条覆盖。
 MAX_PRESERVED_ERROR_GROUPS = 8
-
-# 结构化状态元数据里的硬失败/降级状态值（canonical_tool_result.status、
-# dict 消息 metadata.status）。
-_METADATA_FAILURE_STATUSES = frozenset({
-    "failed", "fail", "failure", "error", "errored",
-    "timeout", "timed_out",
-    "cancelled", "canceled", "blocked", "policy_blocked", "no_result",
-})
-_METADATA_DEGRADED_STATUSES = frozenset({"degraded"})
-
-# extract_tool_result_semantics 的 semanticStatus 中的成功/正常受理态；
-# 其余非空状态按硬失败处理。
-_CONTENT_SUCCESS_STATUSES = frozenset({
-    "succeeded", "ok", "success", "done", "completed", "finished",
-    "submitted", "in_progress",
-})
-
-
-def _metadata_error_status(message: Any) -> str:
-    """从消息自带的结构化状态元数据读取错误等级；没有结构化状态返回空。"""
-    status = ""
-    is_error = False
-    if isinstance(message, dict):
-        metadata = message.get("metadata")
-        if isinstance(metadata, dict):
-            status = str(metadata.get("status") or "").strip().lower()
-    else:
-        kwargs = getattr(message, "additional_kwargs", None)
-        if isinstance(kwargs, dict):
-            canonical = kwargs.get("canonical_tool_result")
-            if canonical is not None:
-                if isinstance(canonical, dict):
-                    status = str(canonical.get("status") or "").strip().lower()
-                    is_error = bool(canonical.get("is_error"))
-                else:
-                    status = str(getattr(canonical, "status", "") or "").strip().lower()
-                    is_error = bool(getattr(canonical, "is_error", False))
-    if status in _METADATA_DEGRADED_STATUSES:
-        return _ERROR_GROUP_DEGRADED
-    if status in {"timeout", "timed_out"}:
-        return _ERROR_GROUP_TIMEOUT
-    if is_error or status in _METADATA_FAILURE_STATUSES:
-        return _ERROR_GROUP_FAILED
-    return _ERROR_GROUP_NONE
-
-
-def _content_error_status(message: Any) -> str:
-    """从工具结果文本识别产品失败信封/强失败标记；正文关键词不算失败证据。"""
-    content = _message_content(message)
-    if not isinstance(content, str) or not content:
-        return _ERROR_GROUP_NONE
-    try:
-        semantics = extract_tool_result_semantics(content)
-    except Exception:
-        semantics = {}
-    status = str(semantics.get("semanticStatus") or "").strip().lower()
-    if semantics.get("timedOut") or status in {"timeout", "timed_out"}:
-        return _ERROR_GROUP_TIMEOUT
-    if status in _METADATA_DEGRADED_STATUSES:
-        return _ERROR_GROUP_DEGRADED
-    if status and status not in _CONTENT_SUCCESS_STATUSES:
-        return _ERROR_GROUP_FAILED
-    # 旧消息兜底（收紧版）：只认堆栈开头这一种强失败形态；不带行首信封的
-    # 纯正文错误字样不再判错。
-    if content.lstrip().startswith("Traceback (most recent call last):"):
-        return _ERROR_GROUP_FAILED
-    return _ERROR_GROUP_NONE
-
-
-def _tool_group_error_class(group: list) -> str:
-    """给一个 call+result 配对组定错误等级：失败/超时 > 降级 > 非错误组。
-
-    只依据组内工具结果的结构化状态与产品失败信封；assistant 正文或结果正文
-    里的普通「错误」字样不构成失败证据。
-    """
-    worst = _ERROR_GROUP_NONE
-    for message in group:
-        if not _message_tool_call_id(message):
-            continue
-        status = _metadata_error_status(message)
-        if status == _ERROR_GROUP_NONE:
-            status = _content_error_status(message)
-        if status in (_ERROR_GROUP_FAILED, _ERROR_GROUP_TIMEOUT):
-            return status
-        if status == _ERROR_GROUP_DEGRADED:
-            worst = status
-    return worst
 
 
 def _select_preserved_error_groups(

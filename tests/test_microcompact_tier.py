@@ -192,8 +192,11 @@ def test_projection_rolls_back_when_savings_below_minimum():
 
 
 def test_projection_skips_error_and_media_results():
+    # Structural error: traceback at the START of the result body (the shared
+    # judgment with tools/token_manager.py); a traceback merely quoted in the
+    # middle of a successful body is no longer failure evidence.
     messages = _history_with_old_groups(
-        _tool_group(1, "read_file_tool", content=_big_text("err", chars=6_000) + "\nTraceback (most recent call last)"),
+        _tool_group(1, "read_file_tool", content="Traceback (most recent call last):\n" + _big_text("err", chars=6_000)),
         _tool_group(2, "grep_search_tool", content=f"{_big_text('shot', chars=3_000)}data:image/png;base64,AAAA"),
         _tool_group(3, "read_file_tool"),
         _tool_group(4, "glob_tool"),

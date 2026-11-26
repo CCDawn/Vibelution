@@ -41,6 +41,10 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
+from core.infrastructure.tool_error_group import (
+    ERROR_GROUP_NONE,
+    tool_result_error_status,
+)
 from .tool_result_replacement import (
     TOOL_RESULT_PLACEHOLDER_HEADER,
     build_tool_result_placeholder,
@@ -65,20 +69,12 @@ DEFAULT_REINJECTION_MAX_TOTAL_TOKENS = 50_000
 WORKING_SET_REINJECTION_TOOL = "read_file_tool"
 WORKING_SET_REINJECTION_HEADER = "[工作集文件重注入]"
 
-# Error-preservation convention shared with tools/token_manager.py
-# (``_ERROR_KEYWORDS``): results carrying these markers are retention
-# surface, never micro-compaction filler.
-_ERROR_KEYWORDS: tuple[str, ...] = (
-    "error",
-    "exception",
-    "traceback",
-    "failed",
-    "错误",
-    "异常",
-    "失败",
-    "超时",
-    "权限",
-)
+# Error-preservation is decided by the shared structural judgment in
+# core/infrastructure/tool_error_group.py (status metadata + product failure
+# envelopes) — the same evidence chain the main compressor uses. Results that
+# merely *mention* error/错误/失败 words in a successful body are ordinary
+# old results and stay eligible for clearing; true failures, timeouts and
+# degraded groups remain retention surface, never micro-compaction filler.
 
 _MEDIA_MARKERS: tuple[str, ...] = (
     "data:image",
@@ -689,18 +685,14 @@ def _resolve_tool_name(
 
 
 def _result_is_error(message: Any) -> bool:
-    status = str(getattr(message, "status", "") or "").strip().lower()
-    if status == "error":
-        return True
-    metadata = _message_metadata(message)
-    for key in ("semanticStatus", "semantic_status", "transportStatus", "transport_status", "status"):
-        value = str(metadata.get(key) or "").strip().lower()
-        if value in {"error", "failed", "timeout", "blocked"}:
-            return True
-    lowered = _message_content(message).lower()
-    if lowered.startswith("[错误]") or lowered.startswith("error:"):
-        return True
-    return any(keyword in lowered for keyword in _ERROR_KEYWORDS)
+    """Structural judgment shared with tools/token_manager.py.
+
+    Only the result's own status metadata (metadata.status /
+    canonical_tool_result) and product failure envelopes ([错误], [超时],
+    exit-code envelopes, leading traceback) count as failure; plain error
+    keywords inside a successful body do not.
+    """
+    return tool_result_error_status(message) != ERROR_GROUP_NONE
 
 
 def _result_is_media(message: Any) -> bool:
