@@ -5,7 +5,8 @@
 ``core/chat/microcompact.py`` 的错误组豁免共用这里的结构性证据链：
 
 1) 工具结果自带的状态/元数据（dict 消息的 ``metadata.status``、
-   LangChain 消息 ``additional_kwargs.canonical_tool_result``）；
+   LangChain 消息自带的 ``status`` 属性与
+   ``additional_kwargs.canonical_tool_result``）；
 2) 产品自己写入的失败信封或强失败标记（``[错误]``、``[超时]``、
    ``[EXEC FAILURE|…]`` 退出码信封、堆栈开头等）——复用
    ``extract_tool_result_semantics`` 的产品级判定。
@@ -85,13 +86,43 @@ def _canonical_tool_result_status(message: Any) -> tuple[str, bool]:
     )
 
 
+# 消息对象自带 status 属性（LangChain ToolMessage 的标准失败标记，工具失败
+# 时为 "error"）里明确列出的失败/成功取值；只认显式清单，任意其它非空取值
+# （running/pending 等过程态）不当失败证据。
+_ATTRIBUTE_FAILURE_STATUSES = frozenset({"error", "errored", "failed", "failure"})
+_ATTRIBUTE_TIMEOUT_STATUSES = frozenset({"timeout", "timed_out"})
+_ATTRIBUTE_SUCCESS_STATUSES = frozenset({
+    "success", "succeeded", "ok", "completed", "done", "finished",
+})
+
+
+def _attribute_status_level(message: Any) -> str:
+    """非 dict 消息自带 status 属性的错误等级；成功态或未列取值返回空。"""
+    if isinstance(message, dict):
+        return ERROR_GROUP_NONE
+    status = str(getattr(message, "status", "") or "").strip().lower()
+    if status in _ATTRIBUTE_TIMEOUT_STATUSES:
+        return ERROR_GROUP_TIMEOUT
+    if status in _ATTRIBUTE_FAILURE_STATUSES:
+        return ERROR_GROUP_FAILED
+    return ERROR_GROUP_NONE
+
+
 def metadata_error_status(message: Any) -> str:
-    """从消息自带的结构化状态元数据读取错误等级；没有结构化状态返回空。"""
-    status = ""
-    is_error = False
+    """从消息自带的结构化状态元数据读取错误等级；没有结构化状态返回空。
+
+    对象消息按顺序看两处显式失败标记：自带 ``status`` 属性（LangChain
+    ToolMessage 的标准失败标记，工具失败时为 ``"error"``），再
+    ``additional_kwargs.canonical_tool_result``；dict 消息看
+    ``metadata.status``。成功态与未列入清单的取值都不是失败证据。
+    """
     if isinstance(message, dict):
         status = _message_metadata_status(message)
+        is_error = False
     else:
+        attribute_level = _attribute_status_level(message)
+        if attribute_level != ERROR_GROUP_NONE:
+            return attribute_level
         status, is_error = _canonical_tool_result_status(message)
     if status in _METADATA_DEGRADED_STATUSES:
         return ERROR_GROUP_DEGRADED

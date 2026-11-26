@@ -69,11 +69,17 @@ def _history_with_old_groups(*tool_groups: list[dict]) -> list[dict]:
     return messages
 
 
-def _cleared_result(projected: list[dict], index: int) -> bool:
+def _cleared_result(projected: list, index: int) -> bool:
     message = projected[index]
+    if isinstance(message, dict):
+        role = str(message.get("role") or "")
+        content = message.get("content")
+    else:
+        role = str(getattr(message, "type", "") or "")
+        content = getattr(message, "content", "")
     return (
-        message.get("role") == "tool"
-        and str(message.get("content") or "").startswith(TOOL_RESULT_PLACEHOLDER_HEADER)
+        role == "tool"
+        and str(content or "").startswith(TOOL_RESULT_PLACEHOLDER_HEADER)
     )
 
 
@@ -209,3 +215,50 @@ def test_leading_traceback_still_exempt():
     assert state["skippedErrorOrMediaGroups"] == 1
     assert state["clearedGroups"] == 2  # 8 groups, keep 5
     assert projected[2] is messages[2]
+
+
+# ---------------------------------------------------------------------------
+# (d) 消息对象自带 status 属性：显式失败态豁免，成功态不算失败证据
+# ---------------------------------------------------------------------------
+
+
+def _langchain_history(status: str | None) -> list:
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    kwargs = {"status": status} if status is not None else {}
+    messages: list = [
+        HumanMessage(content="开始"),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "read_file_tool", "args": {}, "id": "call_attr_1"}],
+        ),
+        ToolMessage(
+            content=_big_text("attr") + " mentions error handling without failing",
+            tool_call_id="call_attr_1",
+            **kwargs,
+        ),
+    ]
+    for index in range(2, 9):
+        messages.extend(_tool_group(index, "read_file_tool", content=_big_text(f"obj-{index}")))
+    return messages
+
+
+def test_langchain_status_attribute_error_is_exempt():
+    # 只靠 status="error" 标记失败、正文是普通文本：微压缩仍豁免替换。
+    messages = _langchain_history("error")
+    projected, state = apply_micro_compact_projection(messages, min_savings_tokens=0)
+    assert state["applied"] is True
+    assert state["skippedErrorOrMediaGroups"] == 1
+    assert state["clearedGroups"] == 2  # 8 groups, keep 5
+    assert projected[2] is messages[2]
+
+
+def test_langchain_status_attribute_success_with_error_words_is_cleared():
+    # status="success"（ToolMessage 默认值）不是失败证据：正文提到 error 字样
+    # 的结果按普通旧结果清除。
+    messages = _langchain_history("success")
+    projected, state = apply_micro_compact_projection(messages, min_savings_tokens=0)
+    assert state["applied"] is True
+    assert state["skippedErrorOrMediaGroups"] == 0
+    assert state["clearedGroups"] == 3  # 8 groups, keep 5
+    assert _cleared_result(projected, 2)

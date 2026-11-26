@@ -152,6 +152,56 @@ def test_canonical_metadata_failure_classifies_error_group():
     assert _tool_group_error_class(group) == _ERROR_GROUP_FAILED
 
 
+def test_message_status_attribute_error_classifies_error_group():
+    # 对象消息仅靠自带 status="error" 标记失败、正文是普通文本（无失败信封、
+    # 无 canonical_tool_result）：主压缩仍必须当错误组保留，而不是当普通历史。
+    group = [
+        _call("read_file_tool", "call-attr-err"),
+        _result(
+            "call-attr-err",
+            "plain tool output that merely mentions error handling; no envelope",
+            status="error",
+        ),
+    ]
+    assert _metadata_error_status(group[1]) == _ERROR_GROUP_FAILED
+    assert _tool_group_error_class(group) == _ERROR_GROUP_FAILED
+    retained, dropped = _select_preserved_error_groups(
+        [(group, _tool_group_error_class(group))], limit=MAX_PRESERVED_ERROR_GROUPS,
+    )
+    assert retained == [group]
+    assert dropped == []
+
+
+def test_message_status_attribute_timeout_classifies_timeout_group():
+    # LangChain ToolMessage.status 只接受 success/error；timeout 态用属性桩验证。
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(
+        content="command output, no envelope",
+        tool_call_id="call-attr-timeout",
+        status="timeout",
+        additional_kwargs=None,
+    )
+    group = [_call("run_command", "call-attr-timeout"), result]
+    assert _metadata_error_status(result) == _ERROR_GROUP_TIMEOUT
+    assert _tool_group_error_class(group) == _ERROR_GROUP_TIMEOUT
+
+
+def test_message_status_attribute_success_is_not_failure_evidence():
+    # status="success"（含 ToolMessage 默认值）不是失败证据：正文提到 error
+    # 字样的成功结果不判错。
+    group = [
+        _call("web_search_tool", "call-attr-ok"),
+        _result(
+            "call-attr-ok",
+            'search finished: docs about error retry policies, 0 failing hits',
+            status="success",
+        ),
+    ]
+    assert _metadata_error_status(group[1]) == _ERROR_GROUP_NONE
+    assert _tool_group_error_class(group) == _ERROR_GROUP_NONE
+
+
 def test_metadata_status_mapping_message_classifies_error_group():
     message = {
         "role": "tool",
