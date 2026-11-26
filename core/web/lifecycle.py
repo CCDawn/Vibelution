@@ -964,6 +964,16 @@ async def web_workbench_lifespan(app: FastAPI | None):
     startup_perception_task = startup_jobs.start_async(
         "startup-agent-perception", _start_perception_after_routes_ready(app, startup_jobs),
     )
+    # Frontend auto-switch: after a frontend-only merge the closeout publishes a
+    # fresh active release, and this periodic task moves the pinned serving
+    # release onto it in-process when the switch safety gates allow — no backend
+    # restart, new requests pick the merged UI up after a page refresh. The
+    # loop skips itself under pytest and gives startup a quiet grace period
+    # first; see core/web/services/frontend_auto_switch.py.
+    startup_jobs.start_async(
+        "startup-frontend-auto-switch",
+        _run_frontend_auto_switch_forever(app, startup_jobs=startup_jobs),
+    )
 
     def consume_startup_task_result(task: asyncio.Task[Any], *, message: str) -> None:
         try:
@@ -1525,6 +1535,35 @@ def _write_running_code_fingerprint_on_startup(app: Any | None = None) -> None:
         source="web_workbench_lifespan",
         serving_metadata=serving if isinstance(serving, dict) else None,
     )
+
+
+def _run_frontend_auto_switch_forever(app: Any | None, *, startup_jobs: Any = None) -> Any:
+    """Lifespan entry for the periodic serving-release auto-switch.
+
+    Same project-root resolution as ``_write_running_code_fingerprint_on_startup``
+    (workspace root env first, checkout root fallback).  The loop skips itself
+    under pytest, so tests of the switch logic drive the service module directly.
+    Must return a coroutine even for ``app=None``: the caller hands it to
+    ``startup_jobs.start_async`` unconditionally.
+    """
+
+    async def _run() -> Any:
+        if app is None:
+            return None
+        from .services.frontend_auto_switch import (
+            resolve_auto_switch_project_root,
+            run_frontend_auto_switch_forever,
+        )
+
+        workspace_env = os.environ.get("VIBELUTION_WORKSPACE_ROOT")
+        project_root = (
+            Path(str(workspace_env)) if workspace_env else resolve_auto_switch_project_root()
+        ).resolve()
+        return await run_frontend_auto_switch_forever(
+            app=app, project_root=project_root, startup_jobs=startup_jobs
+        )
+
+    return _run()
 
 
 def _prewarm_git_memory_on_startup() -> tuple[Any, int]:

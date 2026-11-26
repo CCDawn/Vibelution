@@ -783,6 +783,118 @@ def _publish_post_merge_frontend_build(
         print(f"post-merge frontend publish failed: {str(error)[:200]}", file=sys.stderr)
 
 
+# -- Post-merge human summary (what changed, how it takes effect) -------------
+
+
+_CHANGE_LAYER_LABELS = {
+    "frontend": "前端界面",
+    "backend": "后端",
+    "desktop_shell": "桌面壳",
+    "non_runtime": "文档/测试",
+    "version_projection": "版本结算",
+}
+
+
+def _summarize_changed_layers(buckets: dict[str, list[str]] | None) -> str:
+    """One human clause naming the non-empty change buckets (or "")."""
+    if buckets is None:
+        return ""
+    parts = [
+        f"{_CHANGE_LAYER_LABELS[bucket]} {len(paths)} 个文件"
+        for bucket, paths in buckets.items()
+        if paths
+    ]
+    return "、".join(parts)
+
+
+def _effect_action_for_buckets(buckets: dict[str, list[str]] | None) -> str:
+    """Human "how does this take effect" line, priority shell>backend>frontend."""
+    if buckets is None:
+        return "无法读取变更文件清单，稍后可用 scripts/code_freshness_report.py 核对哪层落后"
+    if buckets.get("desktop_shell"):
+        return "需更换桌面壳才能生效（新桌面壳正在后台预构建，重启桌面工作台加载）"
+    if buckets.get("backend"):
+        return "需重启后端才能生效"
+    if buckets.get("frontend"):
+        return "刷新工作台页面即可生效（运行中的工作台会自动切换到新界面，无需重启后端）"
+    if any(buckets.get(bucket) for bucket in ("non_runtime", "version_projection")):
+        return "无需任何动作（未触及运行时代码）"
+    return "无需任何动作"
+
+
+def _frontend_auto_switch_note(main_root: Path) -> str:
+    """Read-only note on whether the running instance already serves the new release."""
+    try:
+        from core.launcher.frontend_build import active_release_path
+        from core.web.services.code_freshness import read_running_code_fingerprint
+
+        import json
+
+        fingerprint = read_running_code_fingerprint(main_root) or {}
+        serving = str(fingerprint.get("servingFrontendRelease") or "").strip()
+        active = ""
+        try:
+            pointer = json.loads(active_release_path(main_root).read_text(encoding="utf-8"))
+            if isinstance(pointer, dict):
+                active = str(pointer.get("release") or "").strip()
+        except (OSError, ValueError, TypeError):
+            active = ""
+        if serving and active:
+            if serving == active:
+                return "前端自动切换：已生效（运行中的实例已在最新界面 release）。"
+            return (
+                f"前端自动切换：待执行——运行中的工作台会在几分钟内自动切到 {active}；"
+                "刷新页面即可看到。"
+            )
+        return "前端自动切换：本机未检测到运行中实例的界面指纹，下次启动工作台即用新界面。"
+    except Exception:  # noqa: BLE001 - the note is diagnostics, never a closeout failure
+        return ""
+
+
+def _print_post_merge_change_summary(
+    context: CloseoutContext,
+    *,
+    old_sha: str,
+    merge_sha: str,
+    publish_payload: dict[str, Any] | None = None,
+) -> None:
+    """After merge + version settlement, tell the human which layers changed.
+
+    Read-only by contract (``classify_changed_paths`` over the merged diff plus
+    two small fingerprint/pointer reads) and best-effort like the other
+    post-merge hooks: any failure costs bounded stderr lines and can never
+    change the closeout result.
+    """
+    if not merge_sha or not old_sha or merge_sha == old_sha:
+        return
+    try:
+        buckets: dict[str, list[str]] | None
+        try:
+            from core.web.services.code_freshness import classify_changed_paths
+
+            buckets = classify_changed_paths(
+                _merged_changed_paths(context.main_root, old_sha, merge_sha)
+            )
+        except Exception:  # noqa: BLE001 - a missing diff must not fail the summary
+            buckets = None
+        layers_clause = _summarize_changed_layers(buckets)
+        action_clause = _effect_action_for_buckets(buckets)
+        if not layers_clause:
+            layers_clause = "少量非运行时文件"
+        print(
+            f"合入影响摘要：本次改动涉及 {layers_clause}；生效方式：{action_clause}。",
+            file=sys.stderr,
+        )
+        if buckets and buckets.get("frontend") and not buckets.get("backend"):
+            note = _frontend_auto_switch_note(context.main_root)
+            if note:
+                print(note, file=sys.stderr)
+        if isinstance(publish_payload, dict) and publish_payload.get("ok", False):
+            print("版本结算：已同步并投影本次版本。", file=sys.stderr)
+    except Exception as error:  # noqa: BLE001 - summary must never fail closeout
+        print(f"post-merge change summary failed: {str(error)[:200]}", file=sys.stderr)
+
+
 # -- Post-merge version projection automation (development-standard §15) ----
 
 
@@ -1745,6 +1857,12 @@ def run_managed_closeout(
                 context,
                 merge_sha=merge_sha,
                 old_sha=pre_merge_sha,
+            )
+            _print_post_merge_change_summary(
+                context,
+                old_sha=pre_merge_sha,
+                merge_sha=merge_sha,
+                publish_payload=publish_payload or None,
             )
             cleanup_errors: list[str] = []
             if not retain_worktree:
