@@ -267,7 +267,13 @@ def _rebuild_stat_messages_snapshot(
         # Metrics still need canonical turn items, filtering and coalescing,
         # but never historical file checkpoints or per-turn work headers.
         include_display_metadata=False,
-        journal_projection=_SessionJournalProjection(normalized_session_id),
+        # The turn-item cache key must derive from the bundle-captured
+        # signature: a lazy re-read here could capture a newer generation
+        # than the snapshot skeleton and split the rebuild across two keys.
+        journal_projection=_SessionJournalProjection(
+            normalized_session_id,
+            entry_signature=signature,
+        ),
     )
     _store_ledger_projection_cache_entry(
         normalized_session_id,
@@ -395,9 +401,19 @@ def _clear_turn_item_cache() -> None:
 
 @dataclass
 class _SessionJournalProjection:
-    """One read's derived active paths; never retained across detail requests."""
+    """One read's derived active paths; never retained across detail requests.
+
+    ``entry_signature`` lets a rebuild-bundle caller hand down the signature
+    captured once at bundle entry; ``for_turn`` then derives the turn-item
+    cache key from that shared signature instead of re-reading the journal
+    signature mid-rebuild (a re-read could land on a newer generation than
+    the bundle's snapshot skeleton, splitting the bundle across two keys).
+    Standalone reads leave it ``None`` and capture the live signature once,
+    lazily, exactly as before.
+    """
 
     session_id: str
+    entry_signature: tuple[Any, ...] | None = None
     _items_events_by_turn: dict[str, list[Any]] | None = field(default=None, init=False)
     _order_events_by_turn: dict[str, list[Any]] = field(default_factory=dict, init=False)
     _signature: tuple[Any, ...] | None = field(default=None, init=False)
@@ -406,7 +422,10 @@ class _SessionJournalProjection:
         if session_id != self.session_id:
             raise ValueError("Journal projection belongs to a different session")
         if self._signature is None:
-            self._signature = tuple(_service()._session_conversation_events_signature(session_id))
+            if self.entry_signature is not None:
+                self._signature = tuple(self.entry_signature)
+            else:
+                self._signature = tuple(_service()._session_conversation_events_signature(session_id))
         # An empty journal path means the signature carries no identity at all:
         # caching on it would let one projection answer another session read.
         cacheable = bool(self._signature[0])

@@ -421,6 +421,87 @@ def test_rebuild_bundle_fills_one_skeleton_under_drifting_signatures(
     assert healed.get("stat_messages") is not None
 
 
+def test_rebuild_mid_append_lands_all_fields_on_entry_signature(
+    tmp_path, monkeypatch, running_sessions
+):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _append_turn(tmp_path, SESSION_ID, "turn-1", "中途提问。", "中途回答。")
+    session_service._session_detail_messages_with_window(
+        SESSION_ID,
+        message_limit=5,
+        before_message_index=0,
+        transcript_scope="all",
+    )
+    session_service._assistant_timeline_events_by_turn(SESSION_ID)
+    projection._LEDGER_PROJECTION_CACHE.clear()
+    projection._LEDGER_PROJECTION_SWR_DECISIONS.clear()
+
+    # The session appends a turn while the rebuild is running (hooked into the
+    # timeline step, just before the stat step). The bundle must still read the
+    # journal signature exactly once — at entry — and land all three stores on
+    # that entry signature, so the turn-item cache key and the snapshot
+    # skeleton stay one coherent generation instead of splitting mid-rebuild.
+    entry_signature = session_service._session_conversation_events_signature(SESSION_ID)
+    signature_reads: list[tuple] = []
+    original_signature_fn = session_service._session_conversation_events_signature
+    original_timeline = session_service._assistant_timeline_events_by_turn
+    append_done = threading.Event()
+
+    def _counting_signature(session_id):
+        signature = original_signature_fn(session_id)
+        signature_reads.append(signature)
+        return signature
+
+    def _timeline_with_mid_append(session_id, **kwargs):
+        if not append_done.is_set():
+            append_done.set()
+            _append_turn(tmp_path, SESSION_ID, "turn-2", "追加提问。", "追加回答。")
+        return original_timeline(session_id, **kwargs)
+
+    monkeypatch.setattr(
+        session_service, "_session_conversation_events_signature", _counting_signature
+    )
+    monkeypatch.setattr(
+        session_service, "_assistant_timeline_events_by_turn", _timeline_with_mid_append
+    )
+
+    cache_key = projection._ledger_projection_cache_key(SESSION_ID)
+    projection._run_ledger_projection_rebuild(SESSION_ID, cache_key)
+    _wait_rebuild_idle()
+
+    assert len(signature_reads) == 1, "a real mid-append rebuild reads the signature once"
+    assert tuple(signature_reads[0]) == tuple(entry_signature)
+    entry = projection._LEDGER_PROJECTION_CACHE.get(cache_key)
+    assert entry is not None
+    assert tuple(entry["signature"]) == tuple(entry_signature), (
+        "the bundle lands on the entry-captured signature despite the mid-append"
+    )
+    assert entry.get("messages") is not None
+    assert entry.get("timeline_events_by_turn") is not None
+    assert entry.get("stat_messages") is not None
+    assert entry.get("active_leaf_id") and entry.get("active_branch_id")
+
+    # A read under the entry signature hits the full snapshot: no field was
+    # wiped by a later step capturing its own signature.
+    hit = projection._ledger_projection_cache_entry(SESSION_ID, entry_signature)
+    assert hit is not None
+    assert hit.get("messages") is not None and hit.get("stat_messages") is not None
+    assert hit.get("timeline_events_by_turn") is not None
+
+    # Self-heal: the journal moved mid-rebuild, so the next live read misses and
+    # queues exactly one more rebuild that lands on the post-append signature.
+    stale = session_service._ledger_visible_messages_for_session(SESSION_ID)
+    assert len(stale) == 2, "the one-generation-behind bundle is served stale"
+    _wait_rebuild_idle()
+    fresh = session_service._ledger_visible_messages_for_session(SESSION_ID)
+    assert len(fresh) == 4
+    healed = projection._LEDGER_PROJECTION_CACHE.get(cache_key)
+    assert tuple(healed["signature"]) == original_signature_fn(SESSION_ID)
+    assert healed.get("messages") is not None
+    assert healed.get("timeline_events_by_turn") is not None
+    assert healed.get("stat_messages") is not None
+
+
 def test_recovery_candidates_are_staggered_not_burst(monkeypatch):
     recovered: list[str] = []
 
