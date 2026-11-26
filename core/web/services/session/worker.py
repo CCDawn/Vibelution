@@ -1559,6 +1559,16 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
             turn_id=turn_id,
         )
 
+    def pause_checker() -> str:
+        """Boundary-pause reason for the operator-restart harvest.
+
+        Kept strictly separate from ``interrupt_checker``: it never receives
+        the stop event and never reaches the model-stream cancel probe or the
+        tool cancel probe, so a pause only unwinds the turn at the agent's
+        run_loop step boundaries while in-flight calls finish.
+        """
+        return s._get_turn_control_pause_reason(turn_control)
+
     consumed_guidance_keys: set[str] = set()
 
     def guidance_provider() -> list[str]:
@@ -2257,6 +2267,9 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
                 stop_configurer = getattr(runtime_agent, "set_turn_interrupt_checker", None)
                 if callable(stop_configurer):
                     stop_configurer(interrupt_checker)
+                pause_configurer = getattr(runtime_agent, "set_turn_pause_checker", None)
+                if callable(pause_configurer):
+                    pause_configurer(pause_checker)
                 history_assembly_started_at = s._perf_counter()
                 raw_history_messages = list(context.get("history_messages") or [])
                 seedable_history_messages = s._history_messages_for_agent_seed(
@@ -3279,6 +3292,17 @@ def _run_session_continuation_loop(
                 turn_identity=canonical_turn_id,
                 chat_history=iteration_chat_history,
                 chat_history_ledger_fingerprint=chat_history_ledger_fingerprint,
+            )
+            # Boundary-pause settlement (operator restart): the agent unwound
+            # at a step boundary and every in-flight call has finished. Fold
+            # the pause increment into the result before the stop observation
+            # below — a stop that arrived meanwhile discards this result via
+            # the plain stopped_result path, so stop keeps absolute priority.
+            s.apply_session_turn_pause_settlement(
+                session_id,
+                result,
+                turn_control=turn_control,
+                turn_id=canonical_turn_id,
             )
             # 停止阶段：停止事件在本轮模型调用窗口内置位——provider abort
             # 观察器已切断在途 HTTP 流（Chat/Responses 取消监视共用该事件），

@@ -296,10 +296,13 @@ from .session.persist import (
 )
 from core.web.services.session.control import (
     request_stop_session_turn,
+    request_pause_session_turn,
+    apply_session_turn_pause_settlement,
     _persist_session_interrupted_snapshot,
     _append_stale_turn_interruption_if_session_inactive,
     _build_auto_continue_paused_result,
     _build_stopped_turn_result,
+    _get_turn_control_pause_reason,
 )
 from core.web.services.session.agent_sessions import (
     reset_all_agent_test_conversations,
@@ -1720,6 +1723,15 @@ class SessionTurnControl:
     stop_requested_at: str = ""
     stop_reason: str = ""
     released_to_user: bool = False
+    # Boundary pause (operator restart): a cooperative request the turn only
+    # observes at run_loop step boundaries. It never joins the stop event, the
+    # model-stream cancel probe or the tool cancel probe, so an in-flight model
+    # call or tool call always finishes before the turn pauses. Stop keeps
+    # absolute priority: a requested stop makes the pause a no-op, and a stop
+    # that arrives after a pending pause wins (hard stop as before).
+    pause_requested: bool = False
+    pause_requested_at: str = ""
+    pause_reason: str = ""
     stop_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1736,6 +1748,22 @@ class SessionTurnControl:
         # can already read the reason.
         self.stop_event.set()
 
+    def request_pause(self, reason: str) -> bool:
+        """Request a boundary pause; returns False when it cannot apply.
+
+        Rejected when a stop is already requested (stop always wins) or when a
+        pause is already pending (first pause wins). The pause never touches
+        ``stop_event``: waiters on that event are hard-stop paths only.
+        """
+
+        with self._lock:
+            if self.stop_requested or self.pause_requested:
+                return False
+            self.pause_requested = True
+            self.pause_requested_at = _now_timestamp()
+            self.pause_reason = str(reason or "").strip()
+            return True
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -1744,6 +1772,9 @@ class SessionTurnControl:
                 "stopRequestedAt": self.stop_requested_at,
                 "stopReason": self.stop_reason,
                 "releasedToUser": self.released_to_user,
+                "pauseRequested": self.pause_requested,
+                "pauseRequestedAt": self.pause_requested_at,
+                "pauseReason": self.pause_reason,
             }
 
     def mark_released_to_user(self) -> None:

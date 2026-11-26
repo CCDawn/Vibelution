@@ -120,6 +120,7 @@ def _as_single_turn_request(request: Any) -> AgentSingleTurnRequest:
             values.get("dynamic_runtime_context") or values.get("dynamicRuntimeContext")
         ),
         interrupt_checker=values.get("interrupt_checker") or values.get("interruptChecker"),
+        pause_checker=values.get("pause_checker") or values.get("pauseChecker"),
         runtime=runtime,
         prompt_cache_partition=_coerce_text(
             values.get("prompt_cache_partition") or values.get("promptCachePartition")
@@ -141,6 +142,7 @@ class AgentSingleTurnRequest:
     static_runtime_context: str = ""
     dynamic_runtime_context: str = ""
     interrupt_checker: InterruptChecker | None = None
+    pause_checker: InterruptChecker | None = None
     runtime: AgentTurnRuntimeRequest | None = None
     prompt_cache_partition: str = ""
 
@@ -223,6 +225,7 @@ def prepare_agent_turn(
     static_runtime_context: str = "",
     dynamic_runtime_context: str = "",
     interrupt_checker: InterruptChecker | None = None,
+    pause_checker: InterruptChecker | None = None,
     chat_history: list[dict[str, Any]] | None = None,
     chat_history_ledger_fingerprint: str = "",
 ) -> None:
@@ -287,6 +290,13 @@ def prepare_agent_turn(
     stop_configurer = getattr(agent, "set_turn_interrupt_checker", None)
     if callable(stop_configurer) and callable(interrupt_checker):
         stop_configurer(interrupt_checker)
+    # Boundary pause rides its own configurer and never the stop checker: the
+    # pause checker must stay outside the model-stream cancel probe, the tool
+    # cancel probe and the stop event, so in-flight calls finish before the
+    # turn pauses at a run_loop step boundary.
+    pause_configurer = getattr(agent, "set_turn_pause_checker", None)
+    if callable(pause_configurer):
+        pause_configurer(pause_checker if callable(pause_checker) else None)
 
     record_diagnostic = getattr(agent, "record_turn_preparation_diagnostic", None)
     if callable(record_diagnostic):
@@ -375,6 +385,7 @@ def run_existing_agent_single_turn(
     static_runtime_context: str = "",
     dynamic_runtime_context: str = "",
     interrupt_checker: InterruptChecker | None = None,
+    pause_checker: InterruptChecker | None = None,
     chat_history: list[dict[str, Any]] | None = None,
     chat_history_ledger_fingerprint: str = "",
 ) -> Any:
@@ -388,6 +399,7 @@ def run_existing_agent_single_turn(
         static_runtime_context=static_runtime_context,
         dynamic_runtime_context=dynamic_runtime_context,
         interrupt_checker=interrupt_checker,
+        pause_checker=pause_checker,
         chat_history=chat_history,
         chat_history_ledger_fingerprint=chat_history_ledger_fingerprint,
     )
@@ -449,6 +461,7 @@ def run_agent_single_turn(
         static_runtime_context=request.static_runtime_context,
         dynamic_runtime_context=request.dynamic_runtime_context,
         interrupt_checker=request.interrupt_checker,
+        pause_checker=request.pause_checker,
     )
 
     raw_result = _execute_existing_agent_single_turn(

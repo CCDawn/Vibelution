@@ -384,6 +384,15 @@ def _record_agent_tool_surface_event(*args, **kwargs):
 class TurnStopRequested(Exception):
     """Raised when the active single turn received a web stop request."""
 
+
+class TurnPauseRequested(Exception):
+    """Raised at a run_loop step boundary when a boundary pause is pending.
+
+    Unlike a stop, a pause is never observed inside a model call or a tool
+    call: only the run_loop boundaries raise it, so in-flight provider
+    streams and tool executions always finish before the turn pauses.
+    """
+
 # ============================================================================
 # Agent Runtime 主类
 # ============================================================================
@@ -576,6 +585,8 @@ class AgentRuntime:
         self._single_turn_mode_active: bool = False
         self._last_turn_metadata: Dict[str, Any] = {}
         self._turn_interrupt_checker = None
+        self._turn_pause_checker = None
+        self._turn_pending_tool_call_ids: List[str] = []
         self._turn_guidance_provider = None
         self._mental_model_enabled_override: Optional[bool] = None
         self._runtime_status_enabled_override: Optional[bool] = None
@@ -2944,6 +2955,8 @@ class AgentRuntime:
         self._recent_tool_records = []
         self._pending_lifecycle_action = None
         self._turn_interrupt_checker = None
+        self._turn_pause_checker = None
+        self._turn_pending_tool_call_ids = []
         self._turn_guidance_provider = None
         # Tool authorization is scoped to one turn.  A cached chat Agent keeps
         # its model transport and tool surface, but must never keep the prior
@@ -3539,6 +3552,10 @@ class AgentRuntime:
         turn_tool_names: List[str] = []
         delegated_this_turn = False
         round_return_ok = True
+        # Boundary-pause evidence: tool call ids captured by the model but not
+        # yet executed. Read by the TurnPauseRequested handler to record
+        # pendingToolCallIds; cleared once the captured calls executed.
+        self._turn_pending_tool_call_ids = []
         try:
             self._raise_if_turn_stop_requested()
             provider_replay_state = (
@@ -3551,6 +3568,7 @@ class AgentRuntime:
                 # TTFT 批七 C 段锚点：循环头（停止检查 + guidance rebind +
                 # 迭代推进）位于 totalPreflightMs 计时起点之前，此前完全无观测。
                 iteration_head_started_at = time.perf_counter()
+                self._turn_pending_tool_call_ids = []
                 self._raise_if_turn_stop_requested()
                 # Mid-turn steer: guidance submitted while this turn runs lands
                 # before the next model request instead of the next prompt build.
@@ -4160,6 +4178,13 @@ class AgentRuntime:
                     }
 
                 tool_calls = list(iteration_decision.tool_calls)
+                # Boundary-pause evidence: these calls arrived with the model
+                # response and are pending until execute_tools consumes them.
+                self._turn_pending_tool_call_ids = [
+                    str(tool_call.get("id") or "").strip()
+                    for tool_call in tool_calls
+                    if str(tool_call.get("id") or "").strip()
+                ]
                 response_tool_names = [
                     str(tool_call.get("name") or "").strip()
                     for tool_call in tool_calls
@@ -4276,6 +4301,9 @@ class AgentRuntime:
                     if executable_tool_calls
                     else None
                 )
+                # The captured calls have executed (a pause never interrupts
+                # them), so nothing is pending for the post-tool boundary.
+                self._turn_pending_tool_call_ids = []
                 # Tools (and tool blockers / validation notes) may change runtime state memory.
                 if executable_tool_calls or tool_calls:
                     self._mark_runtime_state_memory_dirty()
@@ -4328,6 +4356,24 @@ class AgentRuntime:
                 "stop_reason": str(stop_request or "").strip(),
             }
             ui.add_log("收到网页终止请求，本轮在安全点收束。", "WARN")
+        except TurnPauseRequested as pause_request:
+            # Boundary pause (operator restart): every in-flight model call and
+            # tool call already finished — only step boundaries raise this.
+            # The turn settles through the ordinary stopped path; the worker
+            # folds ``turn_pause`` into the terminal event's pause payload.
+            pause_reason = str(pause_request or "").strip()
+            self._last_turn_metadata = {
+                **dict(getattr(self, "_last_turn_metadata", {}) or {}),
+                "status": "stopped",
+                "stop_requested": True,
+                "stop_reason": pause_reason,
+                "turn_pause": {
+                    "reason": pause_reason,
+                    "iteration": max(0, int(getattr(round_state, "iteration", 0) or 0)),
+                    "pendingToolCallIds": list(getattr(self, "_turn_pending_tool_call_ids", []) or []),
+                },
+            }
+            ui.add_log("收到工作台重启请求，本轮已在步骤边界暂停。", "WARN")
         except Exception as e:
             # Keep failure sticky across finalize_round: consecutive_failures may still be 0
             # (e.g. subprocess.TimeoutExpired) while the turn must not look completed.
@@ -4838,7 +4884,12 @@ class AgentRuntime:
             hooks=AgentLlmTurnHooks(
                 get_ui=get_ui,
                 llm_cancel_context=_turn_llm_cancel_context,
-                raise_if_stop=self._raise_if_turn_stop_requested,
+                # Stop-only variant: the adapter invokes this inside streaming
+                # protocol callbacks and the provider attempt loop. A pause
+                # must never unwind there — it would abort an in-flight model
+                # stream (pause must wait for it) or fall into the provider
+                # retry planner instead of settling the turn.
+                raise_if_stop=lambda: self._raise_if_turn_stop_requested(pause=False),
                 current_stop_reason=self._current_turn_stop_reason,
                 get_llm_for_mode=self._get_llm_for_current_mode,
                 should_stream=self._should_stream_llm_for_turn,
@@ -5040,6 +5091,17 @@ class AgentRuntime:
                 owner=self,
             )
 
+    def set_turn_pause_checker(self, checker=None) -> None:
+        """Bind the boundary-pause checker for the running turn.
+
+        Deliberately minimal: unlike ``set_turn_interrupt_checker`` this never
+        joins the model-stream cancel probe, the tool cancel probe or the stop
+        event. A pause request must wait for the in-flight model call / tool
+        call to finish; it is observed only at the run_loop step boundaries.
+        """
+
+        self._turn_pause_checker = checker
+
     def set_turn_guidance_provider(self, provider=None) -> None:
         """Bind the host callback that drains new operator guidance for this turn.
 
@@ -5108,10 +5170,44 @@ class AgentRuntime:
             return ""
         return str(reason or "").strip()
 
-    def _raise_if_turn_stop_requested(self) -> None:
+    def _current_turn_pause_reason(self) -> str:
+        """Pending boundary-pause reason; empty when none applies.
+
+        Stop keeps absolute priority: the pause checker is consulted only when
+        the stop checker reports nothing, so a stop can never be downgraded to
+        a pause by a race between the two requests.
+        """
+
+        if self._current_turn_stop_reason():
+            return ""
+        checker = getattr(self, "_turn_pause_checker", None)
+        if not callable(checker):
+            return ""
+        try:
+            reason = checker()
+        except Exception:
+            return ""
+        return str(reason or "").strip()
+
+    def _raise_if_turn_stop_requested(self, *, pause: bool = True) -> None:
+        """Raise at a cooperative checkpoint: stop first, then boundary pause.
+
+        ``pause=False`` selects the stop-only variant for callers that must
+        never unwind on a pause — notably the LLM turn hooks, whose
+        ``raise_if_stop`` is invoked inside streaming protocol callbacks and
+        the provider attempt loop, where a pause exception would either abort
+        an in-flight model stream (forbidden) or fall into the provider retry
+        planner instead of settling the turn.
+        """
+
         reason = self._current_turn_stop_reason()
         if reason:
             raise TurnStopRequested(reason)
+        if not pause:
+            return
+        pause_reason = self._current_turn_pause_reason()
+        if pause_reason:
+            raise TurnPauseRequested(pause_reason)
 
     def run_loop(self, initial_prompt: str = None) -> None:
         policy = self._get_mode_policy()
@@ -5422,6 +5518,8 @@ class AgentRuntime:
             self._turn_allowed_tool_names = previous_turn_allowed_tool_names
             self._pending_supervised_case_id = None
             self._turn_interrupt_checker = None
+            self._turn_pause_checker = None
+            self._turn_pending_tool_call_ids = []
             self._turn_guidance_provider = None
             set_cancel_checker = getattr(getattr(self, "tool_executor", None), "set_cancel_checker", None)
             if callable(set_cancel_checker):

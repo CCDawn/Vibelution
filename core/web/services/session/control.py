@@ -146,6 +146,178 @@ def _stopped_turn_message(reason: str, *, lang: str, queued: bool = False) -> st
     )
 
 
+def _turn_pause_boundary_marker(reason: str, *, lang: str) -> str:
+    """Replay marker for a turn that paused at a step boundary.
+
+    The journal replays ``payload.marker`` verbatim as the turn_interrupted
+    system message, so this text is the resume instruction the model sees
+    after the restart. It must tell the model the in-flight calls finished
+    and the pending tool calls never started.
+    """
+
+    s = _service()
+    return s.text_for(
+        lang,
+        zh=(
+            "<turn_interrupted>\n"
+            "上一轮因工作台重启在步骤边界暂停：进行中的模型调用与工具调用已安全完成，"
+            "已记录的待执行工具调用尚未开始执行。继续时基于上文已完成的工具结果衔接任务，"
+            "不要重复已经完成的工具调用。\n"
+            "</turn_interrupted>"
+        ),
+        en=(
+            "<turn_interrupted>\n"
+            "The previous turn paused at a step boundary for a workbench restart: "
+            "in-flight model and tool calls finished safely, and the recorded pending "
+            "tool calls were never started. Continue from the tool results above and "
+            "do not repeat completed tool calls.\n"
+            "</turn_interrupted>"
+        ),
+    )
+
+
+def _get_turn_control_pause_reason(controller: Any | None) -> str:
+    """Pending boundary-pause reason for one turn; empty when none applies.
+
+    Stop keeps absolute priority: while a stop is requested the pause is
+    never reported, so the agent's stop-first check cannot be shadowed by a
+    stale pause request.
+    """
+
+    s = _service()
+    if controller is None:
+        return ""
+    snapshot = controller.snapshot()
+    if snapshot.get("stopRequested") or not snapshot.get("pauseRequested"):
+        return ""
+    return str(snapshot.get("pauseReason") or "").strip()
+
+
+def request_pause_session_turn(
+    session_id: str,
+    *,
+    reason: str = "",
+    expected_turn_id: str = "",
+) -> bool:
+    """Ask the active turn to pause at its next run_loop step boundary.
+
+    This is the cooperative half of the operator-restart harvest: the running
+    worker finishes its in-flight model call / tool call and then settles the
+    turn through the existing stopped path. It never aborts streams or tools
+    and never arms the stop settlement watchdog. Queued turns for the session
+    are cancelled immediately so a settled turn cannot hand the worker to a
+    queued turn mid-restart. Restart-resume markers are written here (same as
+    ``request_stop_session_turn``) so the marker no longer depends on which
+    path settles the turn.
+
+    Returns True when a pause request is now pending on the live turn.
+    """
+
+    s = _service()
+    conversation_id = str(session_id or "").strip()
+    if not conversation_id or not s._is_session_running(conversation_id):
+        return False
+    controller = s._get_session_turn_control(conversation_id)
+    if controller is None:
+        return False
+    normalized_expected_turn_id = str(expected_turn_id or "").strip()
+    if normalized_expected_turn_id and normalized_expected_turn_id != controller.turn_id:
+        return False
+    accepted = controller.request_pause(str(reason or "").strip())
+    # 排队轮照旧取消：暂停只作用于当前活动轮，排队的轮不允许在重启窗口里
+    # 接管 worker。与 stop 的排队取消共用同一登记点。
+    try:
+        s._cancel_queued_session_turn(conversation_id, str(controller.turn_id or ""))
+    except Exception:
+        pass
+    normalized_reason = str(reason or "").strip()
+    if accepted and normalized_reason in _RESTART_RESUME_REASONS:
+        try:
+            s.append_restart_resume_pending(conversation_id, str(controller.turn_id or ""))
+        except Exception:
+            pass
+    return accepted
+
+
+def apply_session_turn_pause_settlement(
+    session_id: str,
+    result: Any,
+    *,
+    turn_control: Any | None = None,
+    turn_id: str = "",
+) -> None:
+    """Fold an agent-reported boundary pause into the stopped result.
+
+    The agent records ``turn_pause`` metadata when it unwound at a step
+    boundary. The worker calls this right after the agent returns and before
+    any stop observation: if a stop has since been requested the pause is
+    dropped (the worker's stop path owns the turn), otherwise the result gains
+    the ``pause`` payload the persist path embeds into the terminal event, and
+    the pre-existing restart stop reason so the recovery candidate and retry
+    budget keep hitting the same keys as a hard restart stop.
+    """
+
+    s = _service()
+    if not isinstance(result, dict):
+        return
+    controller = turn_control if turn_control is not None else s._get_session_turn_control(session_id)
+    normalized_turn_id = str(
+        turn_id
+        or (str(getattr(controller, "turn_id", "") or "") if controller is not None else "")
+    ).strip()
+    if s._get_turn_control_stop_reason(controller) or s._get_session_stop_reason(session_id):
+        return
+    raw_pause = result.get("turn_pause")
+    if not isinstance(raw_pause, dict) or not raw_pause:
+        return
+    reason = str(
+        raw_pause.get("reason")
+        or (str(getattr(controller, "pause_reason", "") or "") if controller is not None else "")
+        or "electron_user_restart"
+    ).strip()
+    lang = s.get_web_language()
+    write_intent = False
+    model_selection: dict[str, Any] | None = None
+    try:
+        from .startup_recovery import interrupted_turn_resume_intent
+
+        intent = interrupted_turn_resume_intent(
+            s._load_session_conversation_events_cached(session_id),
+            turn_id=normalized_turn_id,
+        )
+        if isinstance(intent, dict):
+            write_intent = bool(intent.get("writeIntent"))
+            raw_selection = intent.get("modelSelection")
+            if isinstance(raw_selection, dict):
+                model_selection = dict(raw_selection)
+    except Exception:  # noqa: BLE001 - resume metadata must never break settlement
+        write_intent = False
+        model_selection = None
+    try:
+        pending_ids = [
+            str(item or "").strip()
+            for item in list(raw_pause.get("pendingToolCallIds") or [])
+            if str(item or "").strip()
+        ]
+        iteration = max(0, int(raw_pause.get("iteration") or 0))
+    except Exception:  # noqa: BLE001
+        pending_ids = []
+        iteration = 0
+    result["pause"] = {
+        "reason": reason,
+        "iteration": iteration,
+        "pendingToolCallIds": pending_ids,
+        "writeIntent": write_intent,
+        "modelSelection": model_selection,
+        "originalPromptTurnId": normalized_turn_id,
+        "pausedAt": s._now_timestamp(),
+        "marker": _turn_pause_boundary_marker(reason, lang=lang),
+    }
+    if not str(result.get("stop_reason") or result.get("stopReason") or "").strip():
+        result["stop_reason"] = reason
+    result["stop_requested"] = True
+
+
 def _service():
     from core.web.services import session_service
 

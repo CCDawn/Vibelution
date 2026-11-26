@@ -485,13 +485,25 @@ def _persist_session_turn_result(
         if isinstance(result, dict)
         else ""
     )
+    # Boundary-pause settle (operator restart): the worker folded the agent's
+    # turn_pause into result["pause"]. The settle rides the existing stop
+    # semantics (terminal turn_interrupted with the restart reason) even though
+    # no session-level stop was ever requested, and the pause payload plus its
+    # concrete resume marker ride the terminal event.
+    result_pause_payload = result.get("pause") if isinstance(result, dict) else None
+    pause_settled = isinstance(result_pause_payload, dict) and bool(result_pause_payload)
     challenge_deadline_cancelled = (
         result_stop_requested
         and result_stop_reason == _CHALLENGE_DEADLINE_PROBLEM_CODE
     )
     # A completed business cancellation keeps its outcome when a later
     # operator stop/restart is observed while the result is being persisted.
-    stop_requested = result_stop_requested and runtime_stop_requested and not challenge_deadline_cancelled
+    # A boundary-pause settle counts as stop-settled too: the turn must land
+    # the same terminal shape (turn_interrupted, restart reason) as a hard
+    # restart stop so recovery candidates and retry budgets keep matching.
+    stop_requested = (
+        result_stop_requested and runtime_stop_requested and not challenge_deadline_cancelled
+    ) or pause_settled
     stop_reason = (
         result_stop_reason
         if challenge_deadline_cancelled
@@ -1155,6 +1167,19 @@ def _persist_session_turn_result(
         if challenge_deadline_cancelled or stop_requested or final_status in {"stopped", "stopped_by_user"}
         else s.EVENT_TURN_COMPLETED
     )
+    # Boundary pause: the terminal payload carries the pause increment and its
+    # concrete resume hint replaces the generic interrupted marker, so the
+    # journal replay instructs the model instead of the generic text.
+    pause_terminal_payload = (
+        result_pause_payload
+        if pause_settled and terminal_event == s.EVENT_TURN_INTERRUPTED
+        else None
+    )
+    pause_terminal_marker = (
+        str(pause_terminal_payload.get("marker") or "").strip()
+        if isinstance(pause_terminal_payload, dict)
+        else ""
+    )
     committed_terminal = s._append_session_conversation_event(
         session_id,
         turn_id,
@@ -1164,10 +1189,15 @@ def _persist_session_turn_result(
             "resultStatus": result_status or "completed",
             "finalStatus": final_status,
             **({"reason": stop_reason or "user_stop"} if terminal_event == s.EVENT_TURN_INTERRUPTED else {}),
-            "marker": s.TURN_INTERRUPTED_MARKER if terminal_event == s.EVENT_TURN_INTERRUPTED else "",
+            "marker": (
+                pause_terminal_marker or s.TURN_INTERRUPTED_MARKER
+                if terminal_event == s.EVENT_TURN_INTERRUPTED
+                else ""
+            ),
             "errorType": error_type if runtime_failed else "",
             "summary": visible_assistant_text,
             "llmUsage": turn_llm_usage,
+            **({"pause": result_pause_payload} if pause_terminal_payload is not None else {}),
             **({"terminalProblemCode": terminal_problem_code} if terminal_problem_code else {}),
         },
         source="persist_session_turn_result",
