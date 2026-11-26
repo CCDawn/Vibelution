@@ -28,6 +28,15 @@ fallback — turns the runtime itself stamped ``turn_interrupted`` with
 hook that writes the marker, so without that fallback those turns waited for
 the operator to press continue.
 
+The sweep runs in two phases so idle history cannot slow a real resume down:
+phase one screens every candidate read-only (does this session own a turn
+that needs resuming, and/or an undrained queue?) on a bounded pool with a
+per-candidate timeout and a total deadline, with no stagger wait; phase two
+submits only the flagged candidates — priority sessions first without the
+stagger, the rest newest-ledger-first across the fixed stagger below. The
+acting pass re-runs the exact same per-session decision on fresh state, so
+the recovery rules and the per-resume behaviour are unchanged.
+
 The sweep is best-effort: any failure is counted and logged, never raised, so
 backend startup never blocks on recovery.
 """
@@ -41,7 +50,7 @@ import os
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from core.chat.turn_journal import (
     EVENT_SESSION_RECOVERY_RESUMED,
@@ -101,6 +110,45 @@ _SWEEP_MAX_WORKERS = 8
 # candidates come up across roughly (N-1) * this many seconds.
 _RECOVERY_STAGGER_SECONDS = 7.0
 
+# Two-phase sweep bounds. Phase one screens every candidate ("does this
+# session own a turn that needs resuming?") concurrently and without any
+# stagger; only then does phase two submit the few real resumes across the
+# fixed stagger. Screening is read-only (hint check + journal tail read, plus
+# a full journal load only for sessions with an open/interrupted turn), so the
+# per-candidate ceiling is generous headroom over the worst observed journal
+# parse (1.5-4.5s), and the total deadline keeps the whole screen phase under
+# about a minute even when many candidates need the wide read.
+_SCREEN_PER_CANDIDATE_TIMEOUT_SECONDS = 15.0
+_SCREEN_PER_CANDIDATE_TIMEOUT_ENV = "VIBELUTION_RECOVERY_SCREEN_TIMEOUT_SECONDS"
+_SCREEN_TOTAL_DEADLINE_SECONDS = 60.0
+_SCREEN_TOTAL_DEADLINE_ENV = "VIBELUTION_RECOVERY_SCREEN_DEADLINE_SECONDS"
+
+
+def _screen_per_candidate_timeout_seconds() -> float:
+    """Bounded wait for one candidate's phase-one screen."""
+
+    raw = str(os.environ.get(_SCREEN_PER_CANDIDATE_TIMEOUT_ENV) or "").strip()
+    if not raw:
+        return _SCREEN_PER_CANDIDATE_TIMEOUT_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _SCREEN_PER_CANDIDATE_TIMEOUT_SECONDS
+    return value if value > 0 else _SCREEN_PER_CANDIDATE_TIMEOUT_SECONDS
+
+
+def _screen_total_deadline_seconds() -> float:
+    """Wall-clock budget for the whole phase-one screen."""
+
+    raw = str(os.environ.get(_SCREEN_TOTAL_DEADLINE_ENV) or "").strip()
+    if not raw:
+        return _SCREEN_TOTAL_DEADLINE_SECONDS
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return _SCREEN_TOTAL_DEADLINE_SECONDS
+    return value if value > 0 else _SCREEN_TOTAL_DEADLINE_SECONDS
+
 
 def _service():
     from core.web.services import session_service
@@ -147,6 +195,17 @@ def _new_summary() -> dict[str, Any]:
         "workerCount": 1,
         "watermarkApplied": False,
         "durationMs": 0,
+        # Two-phase sweep fields (screen phase + acting-phase split).
+        "screenedSessionCount": 0,
+        "screenNeedsResumeCount": 0,
+        "screenNeedsDrainCount": 0,
+        "screenSkippedCount": 0,
+        "screenErrorCount": 0,
+        "screenTimeoutCount": 0,
+        "screenDeadlineExceeded": False,
+        "priorityCandidateCount": 0,
+        "screenSkipReasons": {},
+        "phaseScreenMs": 0,
     }
 
 
@@ -1102,7 +1161,27 @@ def _latest_marker_turn_id(events: list[Any], marker_turn_ids: set[str]) -> str:
     return ordered[-1] if ordered else ""
 
 
-def _recover_session_on_startup(
+class _RecoveryScreenTarget(NamedTuple):
+    """Read-only phase-one verdict for one candidate session.
+
+    ``actionable`` means the screen resolved an open/restart-interrupted turn
+    that the acting pass may resume. ``skip_reason`` labels every other
+    outcome for the phase-one skip accounting. ``queued_needs_drain`` is
+    recorded for every candidate past the external-task fence so a session
+    that only needs its queue drained still reaches the acting pass (a
+    running session must too: the drain trigger lives before the running
+    check in the original flow).
+    """
+
+    actionable: bool = False
+    open_turn_id: str = ""
+    events: Any = ()
+    journal_interrupt_evidence: bool = False
+    queued_needs_drain: bool = False
+    skip_reason: str = ""
+
+
+def _screen_session_recovery_target(
     s: Any,
     session_id: str,
     *,
@@ -1110,15 +1189,25 @@ def _recover_session_on_startup(
     summary: dict[str, Any],
     should_stop: Callable[[], bool] | None = None,
     active_turn_session_ids: set[str] | None = None,
-    pending_turn_ids: set[str] | None = None,
     pending_session_turn_ids: dict[str, set[str]] | None = None,
-    externally_managed_turns: frozenset[tuple[str, str]] = frozenset(),
-) -> None:
+    schedule_queued_drain: bool = True,
+) -> _RecoveryScreenTarget:
+    """Read-only half of ``_recover_session_on_startup``.
+
+    Resolves whether this session owns a turn the sweep may resume (and/or a
+    queue that must be drained) using the exact same skips, in the same
+    order, incrementing the same counters on ``summary`` as the acting pass
+    always did. It submits nothing: the acting pass calls it with
+    ``schedule_queued_drain=True`` and resumes the returned target, while the
+    phase-one screen calls it with the flag off so screening stays
+    side-effect free.
+    """
+
     if _shutdown_requested(should_stop):
-        return
+        return _RecoveryScreenTarget(skip_reason="stopped")
     if session_id in companion_session_ids:
         summary["companionSkipCount"] += 1
-        return
+        return _RecoveryScreenTarget(skip_reason="companion")
     summary["scannedSessionCount"] += 1
     conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
     if conversation is None:
@@ -1126,33 +1215,42 @@ def _recover_session_on_startup(
         # deleted, or a stale instance workspace). Counting them keeps
         # scannedSessionCount explainable against the visible session list.
         summary["unreadableSessionSkipCount"] += 1
-        return
+        return _RecoveryScreenTarget(skip_reason="unreadable_session")
     if _shutdown_requested(should_stop):
-        return
+        return _RecoveryScreenTarget(skip_reason="stopped")
     from core.web.services.external_agent.approval_binding import is_external_session
     if is_external_session(conversation):
         # External task authority and its approval bindings are process-local.
         # Never drain or resume this Session as an ordinary chat after restart.
         summary["externalTaskSkipCount"] = summary.get("externalTaskSkipCount", 0) + 1
-        return
+        return _RecoveryScreenTarget(skip_reason="external_task")
+    queued_needs_drain = False
     queued_rows = s._session_queued_turn_rows(conversation)
     if any(str(row.get("status") or "") in {"queued", "starting"} for row in queued_rows):
+        queued_needs_drain = True
         if _shutdown_requested(should_stop):
-            return
-        # The idle gate and stale-"starting" reset are built into the drain;
-        # after a restart nothing else re-triggers it.
-        s._schedule_session_queued_turn_drain(session_id)
-        summary["queuedDrainScheduledCount"] += 1
-        for row in queued_rows:
-            if str(row.get("status") or "") == "starting":
-                s._schedule_session_queued_turn_stale_retry(
-                    session_id,
-                    updated_at=str(row.get("updatedAt") or ""),
-                )
+            return _RecoveryScreenTarget(
+                queued_needs_drain=True, skip_reason="stopped"
+            )
+        if schedule_queued_drain:
+            # The idle gate and stale-"starting" reset are built into the drain;
+            # after a restart nothing else re-triggers it.
+            s._schedule_session_queued_turn_drain(session_id)
+            summary["queuedDrainScheduledCount"] += 1
+            for row in queued_rows:
+                if str(row.get("status") or "") == "starting":
+                    s._schedule_session_queued_turn_stale_retry(
+                        session_id,
+                        updated_at=str(row.get("updatedAt") or ""),
+                    )
     if s._is_session_running(session_id):
-        return
+        return _RecoveryScreenTarget(
+            queued_needs_drain=queued_needs_drain, skip_reason="running"
+        )
     if _shutdown_requested(should_stop):
-        return
+        return _RecoveryScreenTarget(
+            queued_needs_drain=queued_needs_drain, skip_reason="stopped"
+        )
     journal_interrupt_evidence = False
     if active_turn_session_ids is not None and session_id not in active_turn_session_ids:
         # A hard kill leaves neither an active chat_turn snapshot nor a shutdown
@@ -1166,7 +1264,9 @@ def _recover_session_on_startup(
             summary["tailSkippedCount"] += 1
             summary["noInterruptedTurnCount"] += 1
             summary["noActiveTurnSkipCount"] += 1
-            return
+            return _RecoveryScreenTarget(
+                queued_needs_drain=queued_needs_drain, skip_reason="no_open_turn"
+            )
         events = s._load_session_conversation_events_cached(session_id)
         open_turn_id = latest_open_turn_id(events)
         if not open_turn_id:
@@ -1194,7 +1294,9 @@ def _recover_session_on_startup(
         if not open_turn_id:
             summary["noInterruptedTurnCount"] += 1
             summary["noActiveTurnSkipCount"] += 1
-            return
+            return _RecoveryScreenTarget(
+                queued_needs_drain=queued_needs_drain, skip_reason="no_open_turn"
+            )
     else:
         marker_turn_ids = set((pending_session_turn_ids or {}).get(session_id) or ())
         if marker_turn_ids:
@@ -1206,14 +1308,20 @@ def _recover_session_on_startup(
             open_turn_id = _latest_marker_turn_id(events, marker_turn_ids)
             if not open_turn_id:
                 summary["noInterruptedTurnCount"] += 1
-                return
+                return _RecoveryScreenTarget(
+                    queued_needs_drain=queued_needs_drain,
+                    skip_reason="no_open_turn",
+                )
             summary["markerResumeCount"] += 1
         else:
             tail_decision, tail_resumed_skips = _tail_may_need_resume(s, session_id)
             summary["alreadyResumedSkipCount"] += tail_resumed_skips
             if tail_decision is False:
                 summary["tailSkippedCount"] += 1
-                return
+                return _RecoveryScreenTarget(
+                    queued_needs_drain=queued_needs_drain,
+                    skip_reason="no_open_turn",
+                )
             events = s._load_session_conversation_events_cached(session_id)
             open_turn_id = latest_open_turn_id(events)
             if not open_turn_id:
@@ -1228,16 +1336,51 @@ def _recover_session_on_startup(
                     journal_interrupt_evidence = True
                     summary["continuableResumeCount"] += 1
                 else:
-                    return
+                    return _RecoveryScreenTarget(
+                        queued_needs_drain=queued_needs_drain,
+                        skip_reason="no_open_turn",
+                    )
+    return _RecoveryScreenTarget(
+        actionable=True,
+        open_turn_id=open_turn_id,
+        events=events,
+        journal_interrupt_evidence=journal_interrupt_evidence,
+        queued_needs_drain=queued_needs_drain,
+    )
+
+
+def _recover_session_on_startup(
+    s: Any,
+    session_id: str,
+    *,
+    companion_session_ids: set[str],
+    summary: dict[str, Any],
+    should_stop: Callable[[], bool] | None = None,
+    active_turn_session_ids: set[str] | None = None,
+    pending_turn_ids: set[str] | None = None,
+    pending_session_turn_ids: dict[str, set[str]] | None = None,
+    externally_managed_turns: frozenset[tuple[str, str]] = frozenset(),
+) -> None:
+    target = _screen_session_recovery_target(
+        s,
+        session_id,
+        companion_session_ids=companion_session_ids,
+        summary=summary,
+        should_stop=should_stop,
+        active_turn_session_ids=active_turn_session_ids,
+        pending_session_turn_ids=pending_session_turn_ids,
+    )
+    if not target.actionable or _shutdown_requested(should_stop):
+        return
     _resume_interrupted_turn(
         s,
         session_id,
-        open_turn_id=open_turn_id,
-        events=events,
+        open_turn_id=target.open_turn_id,
+        events=target.events,
         summary=summary,
         should_stop=should_stop,
         pending_turn_ids=pending_turn_ids,
-        journal_interrupt_evidence=journal_interrupt_evidence,
+        journal_interrupt_evidence=target.journal_interrupt_evidence,
         externally_managed_turns=externally_managed_turns,
     )
 
@@ -1422,15 +1565,18 @@ def _run_session_candidates(
     pending_session_turn_ids: dict[str, set[str]] | None = None,
     externally_managed_turns: frozenset[tuple[str, str]] = frozenset(),
 ) -> list[dict[str, Any]]:
-    """Run one candidate per session, serially or on a staggered pool.
+    """Run one acting pass per already-screened session, staggered.
 
-    Each call gets a private summary so no counter is shared between threads;
-    the caller merges them afterwards into the same shape a serial sweep
-    produced. Sessions named by the restart marker or by an active turn are
-    submitted first and without the stagger: they are the work a restart
-    actually interrupted, so waiting behind idle history would turn a resume
-    into a multi-minute silence. The remaining candidates keep the rolling
-    stagger that protects journal projection rebuilds.
+    This is phase two of the sweep: ``session_ids`` are the candidates the
+    phase-one screen flagged as needing a resume and/or a queue drain, in
+    their final submission order. Each call gets a private summary so no
+    counter is shared between threads; the caller merges them afterwards into
+    the same shape a serial sweep produced. Sessions named by the restart
+    marker or by an active turn are submitted first and without the stagger:
+    they are the work a restart actually interrupted, so waiting behind idle
+    history would turn a resume into a multi-minute silence. The remaining
+    candidates keep the rolling stagger that protects journal projection
+    rebuilds.
     """
 
     def run_one(session_id: str) -> dict[str, Any]:
@@ -1490,6 +1636,174 @@ def _stagger_sleep(seconds: float) -> None:
     """Submit-gap between recovery candidates; module-level for testability."""
 
     time.sleep(seconds)
+
+
+class _ScreenRecord(NamedTuple):
+    """Phase-one outcome for one candidate: verdict, reason, private counters.
+
+    ``local`` is the candidate's own summary so the caller can merge its skip
+    counters for candidates the acting pass will not revisit (acted sessions
+    are re-screened there; merging both would double-count them). Timed-out
+    candidates have no summary at all — their screen never returned.
+    """
+
+    verdict: str  # "resume" | "drain" | "skip" | "error" | "timeout"
+    reason: str
+    local: dict[str, Any] | None = None
+
+
+def _screen_recovery_candidates(
+    s: Any,
+    candidates: list[str],
+    *,
+    worker_count: int,
+    companion_session_ids: set[str],
+    should_stop: Callable[[], bool] | None,
+    active_turn_session_ids: set[str] | None,
+    pending_session_turn_ids: dict[str, set[str]] | None,
+    summary: dict[str, Any],
+) -> dict[str, _ScreenRecord]:
+    """Phase one of the sweep: screen every candidate, submit nothing.
+
+    Every candidate gets the read-only "does this session own a resumable
+    turn / an undrained queue" verdict immediately — no stagger wait, no
+    submission, no model call, no projection rebuild. The screen runs on the
+    same bounded pool size as the acting pass, under a per-candidate timeout
+    and a total deadline: a candidate that misses either is skipped and
+    logged without touching the other candidates. Candidates lost to the
+    deadline are remembered in ``screenDeadlineExceeded``; one lost from a
+    priority session is also charged to ``errorCount`` by the caller so a
+    restart marker survives to the next startup.
+    """
+
+    def screen_one(session_id: str) -> _ScreenRecord:
+        local = _new_summary()
+        try:
+            target = _screen_session_recovery_target(
+                s,
+                session_id,
+                companion_session_ids=companion_session_ids,
+                summary=local,
+                should_stop=should_stop,
+                active_turn_session_ids=active_turn_session_ids,
+                pending_session_turn_ids=pending_session_turn_ids,
+                schedule_queued_drain=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - one bad screen never blocks the others
+            local["errorCount"] = int(local.get("errorCount") or 0) + 1
+            logger.warning(
+                "Session startup recovery screen failed for %s: %s",
+                session_id,
+                type(exc).__name__,
+            )
+            return _ScreenRecord("error", "error", local)
+        if target.actionable:
+            return _ScreenRecord("resume", "", local)
+        if target.queued_needs_drain:
+            return _ScreenRecord("drain", target.skip_reason, local)
+        return _ScreenRecord("skip", target.skip_reason or "no_open_turn", local)
+
+    records: dict[str, _ScreenRecord] = {}
+    if worker_count <= 1 or len(candidates) <= 1:
+        # Serial screen (single candidate or a one-slot pool). The deadline
+        # still applies between candidates; a per-candidate timeout cannot
+        # preempt a synchronous call and matches the pre-two-phase serial
+        # behaviour instead.
+        deadline = time.monotonic() + _screen_total_deadline_seconds()
+        for index, session_id in enumerate(candidates):
+            if time.monotonic() >= deadline:
+                summary["screenDeadlineExceeded"] = True
+                for remaining in candidates[index:]:
+                    records[remaining] = _ScreenRecord("timeout", "screen_deadline")
+                break
+            records[session_id] = screen_one(session_id)
+        return records
+
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    per_candidate_timeout = _screen_per_candidate_timeout_seconds()
+    deadline = time.monotonic() + _screen_total_deadline_seconds()
+    poll_seconds = min(0.1, max(0.01, per_candidate_timeout / 10.0))
+    started_at: dict[str, float] = {}
+    session_by_future: dict[Any, str] = {}
+    pending: set[Any] = set()
+    executor = ThreadPoolExecutor(
+        max_workers=worker_count, thread_name_prefix="session-recovery-screen"
+    )
+    try:
+        for session_id in candidates:
+            started_at[session_id] = time.monotonic()
+            future = executor.submit(screen_one, session_id)
+            session_by_future[future] = session_id
+            pending.add(future)
+        while pending:
+            done, pending = wait(
+                pending, timeout=poll_seconds, return_when=FIRST_COMPLETED
+            )
+            now = time.monotonic()
+            for future in done:
+                records[session_by_future[future]] = future.result()
+            for future in list(pending):
+                session_id = session_by_future[future]
+                if now - started_at[session_id] >= per_candidate_timeout:
+                    pending.discard(future)
+                    records[session_id] = _ScreenRecord(
+                        "timeout", "candidate_timeout"
+                    )
+                    logger.warning(
+                        "Session startup recovery screen timed out for %s "
+                        "after %.1fs",
+                        session_id,
+                        per_candidate_timeout,
+                    )
+            if pending and now >= deadline:
+                summary["screenDeadlineExceeded"] = True
+                for future in pending:
+                    records[session_by_future[future]] = _ScreenRecord(
+                        "timeout", "screen_deadline"
+                    )
+                pending.clear()
+    finally:
+        # Abandoned screens are read-only; never let one slow candidate hold
+        # the sweep (or the acting phase) hostage past its deadline.
+        executor.shutdown(wait=False, cancel_futures=True)
+    return records
+
+
+def _order_recovery_action_ids(
+    s: Any,
+    action_ids: list[str],
+    *,
+    priority_session_ids: set[str],
+) -> list[str]:
+    """Phase-two submission order: priority first, then newest ledger first.
+
+    Priority sessions (restart marker / active turn snapshots) keep the
+    queue-front, no-stagger treatment they always had. The rest submit newest
+    ledger first — the session the operator was most recently inside comes
+    back first — while the fixed stagger still spreads the projection
+    rebuilds between adjacent submissions. An unknown ledger mtime (``-1``)
+    sorts last; equal mtimes keep the runtime index order.
+    """
+
+    if len(action_ids) <= 1:
+        return list(action_ids)
+    priority = set(priority_session_ids or ())
+    ordered = [session_id for session_id in action_ids if session_id in priority]
+    regular = [session_id for session_id in action_ids if session_id not in priority]
+    if len(regular) > 1:
+        regular.sort(key=lambda session_id: -_ledger_modified_ns(s, session_id))
+    ordered.extend(regular)
+    return ordered
+
+
+def _format_screen_skip_reasons(reasons: Any) -> str:
+    """Compact, bounded ``reason=count`` list for the log and scene event."""
+
+    items = sorted(
+        (str(key), int(value or 0)) for key, value in dict(reasons or {}).items()
+    )
+    return ";".join(f"{key}={value}" for key, value in items[:12])
 
 
 def _merge_recovery_summaries(target: dict[str, Any], parts: list[dict[str, Any]]) -> None:
@@ -1567,16 +1881,22 @@ def recover_interrupted_session_turns_on_startup(
     exactly the pre-sweep status quo (interrupted turns stay interrupted,
     queues wait for the next natural trigger).
 
-    Two filters keep startup bounded on a large install:
+    Three filters keep startup bounded on a large install:
 
     - the resume-window / last-clean-sweep watermark bound which ledgers are
       even opened (a settled ledger cannot hold a turn this restart resumes);
-    - the surviving candidates run on a bounded pool instead of one serial
-      loop.
+    - phase one screens every surviving candidate read-only ("does this
+      session own a resumable turn / an undrained queue?") on a bounded pool
+      with a per-candidate timeout and a total deadline, without any stagger
+      wait;
+    - phase two submits only the flagged candidates: priority sessions first
+      without the stagger, the rest newest-ledger-first across the fixed
+      submission stagger that protects journal projection rebuilds.
 
-    Recovery semantics are unchanged: the same per-session decision function
-    runs for every inspected session, and a failing session is still counted
-    and logged rather than aborting the sweep.
+    Recovery semantics are unchanged: the acting pass re-runs the same
+    per-session decision function for every acted session (fresh state, same
+    skips, same resume), and a failing session is still counted and logged
+    rather than aborting the sweep.
     """
 
     global _SWEEP_IN_FLIGHT
@@ -1655,13 +1975,75 @@ def recover_interrupted_session_turns_on_startup(
             )
         )
         summary["workerCount"] = worker_count
+        # Phase one: screen every candidate read-only, concurrently, with no
+        # stagger. Only candidates that screen "needs resume" or "needs
+        # drain" reach phase two, so idle history no longer pays the fixed
+        # submission stagger that the projection-rebuild protection needs.
         _phase_start = time.perf_counter()
         resume_priority_session_ids = set(restart_pending_session_ids)
         if active_turn_session_ids:
             resume_priority_session_ids |= set(active_turn_session_ids)
-        results = _run_session_candidates(
+        summary["priorityCandidateCount"] = len(
+            resume_priority_session_ids & set(candidates)
+        )
+        records = _screen_recovery_candidates(
             s,
             candidates,
+            worker_count=worker_count,
+            companion_session_ids=companion_session_ids,
+            should_stop=should_stop,
+            active_turn_session_ids=active_turn_session_ids,
+            pending_session_turn_ids=restart_pending_map,
+            summary=summary,
+        )
+        summary["phaseScreenMs"] = int((time.perf_counter() - _phase_start) * 1000)
+        summary["screenedSessionCount"] = sum(
+            1 for record in records.values() if record.verdict != "timeout"
+        )
+        action_ids = [
+            session_id
+            for session_id in candidates
+            if records[session_id].verdict in {"resume", "drain"}
+        ]
+        summary["screenNeedsResumeCount"] = sum(
+            1 for record in records.values() if record.verdict == "resume"
+        )
+        summary["screenNeedsDrainCount"] = sum(
+            1 for record in records.values() if record.verdict == "drain"
+        )
+        # Phase-one counters count only for candidates the acting pass will
+        # not revisit: acted sessions are re-screened by the acting pass, and
+        # merging both would double-count their skips.
+        for session_id, record in records.items():
+            if record.verdict in {"resume", "drain"}:
+                continue
+            if record.local is not None:
+                _merge_recovery_summaries(summary, [record.local])
+            reason = record.reason or record.verdict
+            summary["screenSkipReasons"][reason] = (
+                int(summary["screenSkipReasons"].get(reason) or 0) + 1
+            )
+            if record.verdict == "skip":
+                summary["screenSkippedCount"] += 1
+            elif record.verdict == "error":
+                summary["screenErrorCount"] += 1
+            elif record.verdict == "timeout":
+                summary["screenTimeoutCount"] += 1
+                if session_id in resume_priority_session_ids:
+                    # A marker or active-turn session lost to the screen
+                    # deadline must stay pending for the next startup instead
+                    # of letting this sweep retire the restart marker.
+                    summary["errorCount"] = int(summary.get("errorCount") or 0) + 1
+        # Phase two: submit only what the screen flagged, priority sessions
+        # first without the stagger, the rest newest-ledger-first across the
+        # fixed submission stagger.
+        ordered_action_ids = _order_recovery_action_ids(
+            s, action_ids, priority_session_ids=resume_priority_session_ids
+        )
+        _phase_start = time.perf_counter()
+        results = _run_session_candidates(
+            s,
+            ordered_action_ids,
             worker_count=worker_count,
             companion_session_ids=companion_session_ids,
             should_stop=should_stop,
@@ -1673,6 +2055,22 @@ def recover_interrupted_session_turns_on_startup(
         )
         summary["phaseCandidatesMs"] = int((time.perf_counter() - _phase_start) * 1000)
         _merge_recovery_summaries(summary, results)
+        logger.info(
+            "Session startup recovery two-phase sweep: candidates=%s priority=%s "
+            "needsResume=%s needsDrain=%s screenSkipped=%s screenErrors=%s "
+            "screenTimeouts=%s screenMs=%s submitMs=%s resumed=%s skipReasons=%s",
+            summary.get("candidateCount"),
+            summary.get("priorityCandidateCount"),
+            summary.get("screenNeedsResumeCount"),
+            summary.get("screenNeedsDrainCount"),
+            summary.get("screenSkippedCount"),
+            summary.get("screenErrorCount"),
+            summary.get("screenTimeoutCount"),
+            summary.get("phaseScreenMs"),
+            summary.get("phaseCandidatesMs"),
+            summary.get("resumedCount"),
+            _format_screen_skip_reasons(summary.get("screenSkipReasons")),
+        )
     except Exception as exc:  # noqa: BLE001 - the sweep must never fail startup
         summary["errorCount"] = int(summary.get("errorCount") or 0) + 1
         logger.warning(
@@ -1797,6 +2195,30 @@ def _record_sweep_scene_event(s: Any, summary: dict[str, Any]) -> None:
                     0, int(summary.get("tailSkippedCount") or 0)
                 ),
                 "workerCount": max(1, int(summary.get("workerCount") or 1)),
+                "screenedSessionCount": max(
+                    0, int(summary.get("screenedSessionCount") or 0)
+                ),
+                "screenNeedsResumeCount": max(
+                    0, int(summary.get("screenNeedsResumeCount") or 0)
+                ),
+                "screenNeedsDrainCount": max(
+                    0, int(summary.get("screenNeedsDrainCount") or 0)
+                ),
+                "screenSkippedCount": max(
+                    0, int(summary.get("screenSkippedCount") or 0)
+                ),
+                "screenErrorCount": max(0, int(summary.get("screenErrorCount") or 0)),
+                "screenTimeoutCount": max(
+                    0, int(summary.get("screenTimeoutCount") or 0)
+                ),
+                "screenDeadlineExceeded": bool(summary.get("screenDeadlineExceeded")),
+                "priorityCandidateCount": max(
+                    0, int(summary.get("priorityCandidateCount") or 0)
+                ),
+                "phaseScreenMs": max(0, int(summary.get("phaseScreenMs") or 0)),
+                "screenSkipReasons": _format_screen_skip_reasons(
+                    summary.get("screenSkipReasons")
+                ),
                 "watermarkApplied": bool(summary.get("watermarkApplied")),
                 "errorCount": max(0, int(summary.get("errorCount") or 0)),
                 "durationMs": max(0, int(summary.get("durationMs") or 0)),
