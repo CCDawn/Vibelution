@@ -274,7 +274,10 @@ def test_hypothesis_objects_match_declared_sources():
     assert set(overrides) == ev.EXTERNAL_WRITE_OVERRIDE_TOOLS
     assert all(mode == "always" for mode in overrides.values())
     pa_overrides = personal_assistant_service.current_policy()["approvalOverrides"]
-    assert pa_overrides == {ev.PA_MESSAGE_OVERRIDE_TOOL: "never"}
+    assert pa_overrides.get(ev.PA_MESSAGE_OVERRIDE_TOOL) == "never"
+    assert {name for name, mode in pa_overrides.items() if mode == "never"} == {
+        ev.PA_MESSAGE_OVERRIDE_TOOL
+    }
 
 
 # ---------------------------------------------------------------------------

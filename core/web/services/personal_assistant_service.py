@@ -161,8 +161,12 @@ def current_policy() -> dict:
         # the real line of defense, so each send must not stall on a human
         # approval that times out fail-closed. Only this tool is exempted;
         # governed mutations (personal_assistant_manage_tool and friends) keep
-        # their per-call approval semantics untouched.
-        "approvalOverrides": {"agent_message_tool": "never"},
+        # their per-call approval semantics untouched, and run_test_for_tool is
+        # tightened to on_request because running repo tests executes code.
+        "approvalOverrides": {
+            "agent_message_tool": "never",
+            "run_test_for_tool": "on_request",
+        },
         "maxCallsPerTurn": _max_calls_per_turn(),
     }
 
@@ -416,6 +420,7 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         _PRE_ACTIONS_TOOLS,
         _PRE_DEV_TOOLS,
         (*_PRE_DEV_TOOLS, *_PRE_RESCUE_DEV_TOOLS),
+        TOOLS,
     ):
         bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",
             "allowedTools": list(toolset), "preferredTools": list(toolset),

@@ -845,11 +845,22 @@ def test_current_policy_exempts_only_agent_message_tool_from_approval(personal_e
     from core.authorization.tool_policy_models import TurnToolGrant
     from core.web.services import tool_catalog
 
+    expected_overrides = {
+        "agent_message_tool": "never",
+        "run_test_for_tool": "on_request",
+    }
     policy = service.current_policy()
-    assert policy["approvalOverrides"] == {"agent_message_tool": "never"}
+    assert policy["approvalOverrides"] == expected_overrides
+    # Only agent_message_tool is relaxed to never; the only other explicit
+    # override (run_test_for_tool) tightens approval rather than loosening it.
+    assert {name for name, mode in policy["approvalOverrides"].items() if mode == "never"} == {
+        "agent_message_tool"
+    }
+    assert set(policy["approvalOverrides"]) - {"agent_message_tool"} == {"run_test_for_tool"}
+    assert policy["approvalOverrides"]["run_test_for_tool"] == "on_request"
     row = service.create_personal_assistant()["assistant"]
     agent = directory.get_agent(row["agentId"])
-    assert agent["toolPolicy"]["approvalOverrides"] == {"agent_message_tool": "never"}
+    assert agent["toolPolicy"]["approvalOverrides"] == expected_overrides
     descriptors = [tool_catalog.build_tool_descriptor(name, args_schema={}) for name in service.TOOLS]
     decision = evaluate_tool_policy(
         agent_id=row["agentId"],
@@ -873,6 +884,9 @@ def test_current_policy_exempts_only_agent_message_tool_from_approval(personal_e
     # Dispatch sends immediately instead of stalling on a per-send approval.
     assert modes["agent_message_tool"] == "never"
     assert "agent_message_tool" in decision.executable_tools
+    # Running repo tests executes code and requires per-call approval.
+    assert modes["run_test_for_tool"] == "on_request"
+    assert "run_test_for_tool" in decision.executable_tools
     # Governed mutations keep their per-call approval semantics.
     assert modes["personal_assistant_manage_tool"] == "always"
 
@@ -896,7 +910,10 @@ def test_pre_approval_snapshot_upgrades_to_override_policy_and_stays_idempotent(
     assert service.get_personal_assistant()["assistant"]["setupStatus"] == "setup_required"
     assert service.create_personal_assistant()["assistant"]["setupStatus"] == "ready"
     upgraded = directory.get_agent(agent_id)["toolPolicy"]
-    assert upgraded["approvalOverrides"] == {"agent_message_tool": "never"}
+    assert upgraded["approvalOverrides"] == {
+        "agent_message_tool": "never",
+        "run_test_for_tool": "on_request",
+    }
     assert upgraded["allowedTools"] == list(service.TOOLS)
     # Upgrading is idempotent: a second reprovision writes nothing new.
     after = directory.load_state()

@@ -296,12 +296,53 @@ def test_native_bootstrap_upgrades_normalized_nine_tool_default_and_preserves_us
             directory.save_state(state)
 
             assert native.shutdown()['closed']
-            native.bootstrap(root)
-            upgraded = directory.get_agent(agent_id)['toolPolicy']
-            assert upgraded['allowedTools'] == expected_tools
-            assert upgraded['preferredTools'] == expected_tools
+            policy_writes = []
+            real_update = directory.update_agent_instance
+            def count_policy_writes(target_id, **kwargs):
+                if 'tool_policy' in kwargs:
+                    policy_writes.append(copy.deepcopy(kwargs['tool_policy']))
+                return real_update(target_id, **kwargs)
+            directory.update_agent_instance = count_policy_writes
+            try:
+                native.bootstrap(root)
+            finally:
+                directory.update_agent_instance = real_update
+
+            # Single write convergence: native.py upgrades once with current_policy's
+            # approvalOverrides and budget; personal.create_personal_assistant() does
+            # not write a second time, and _needs_default_policy_upgrade is False.
+            assert len(policy_writes) == 1
+            upgraded_agent = directory.get_agent(agent_id)
+            upgraded = upgraded_agent['toolPolicy']
+            expected_policy = directory.normalize_tool_policy(
+                {
+                    **personal.current_policy(),
+                    'allowedTools': expected_tools,
+                    'preferredTools': expected_tools,
+                },
+                policy_id,
+            )
+            assert {k: v for k, v in upgraded.items() if k != 'policyVersion'} == {
+                k: v for k, v in expected_policy.items() if k != 'policyVersion'
+            }
+            assert upgraded['approvalOverrides'] == personal.current_policy()['approvalOverrides']
             assert set(personal.DEV_TOOLS) <= set(upgraded['allowedTools'])
             assert upgraded['maxCallsPerTurn'] == personal.current_policy()['maxCallsPerTurn']
+            assert personal._needs_default_policy_upgrade(upgraded_agent) is False
+
+            # A subsequent bootstrap performs zero tool_policy writes.
+            assert native.shutdown()['closed']
+            second_writes = []
+            def count_second_writes(target_id, **kwargs):
+                if 'tool_policy' in kwargs:
+                    second_writes.append(kwargs['tool_policy'])
+                return real_update(target_id, **kwargs)
+            directory.update_agent_instance = count_second_writes
+            try:
+                native.bootstrap(root)
+            finally:
+                directory.update_agent_instance = real_update
+            assert second_writes == []
 
             # User-edited 9-tool policy (e.g. extra blockedTools or approvalOverrides) stays untouched.
             for mutation in (
@@ -381,6 +422,7 @@ def test_dev_tools_approval_classification_under_current_policy():
         "apply_diff_edit_tool": {"file_path": "README.md"},
         "write_file_tool": {"file_path": "README.md", "content": "x"},
         "cli_tool": {"command": "python -c 'print(1)'"},
+        "run_test_for_tool": {"source_path": "core/web/services/personal_assistant_service.py"},
         "personal_assistant_git_tool": {"action": "commit", "args_json": '{"message":"test"}'},
     }
     for name, sample_args in write_or_exec_approval.items():
@@ -397,7 +439,4 @@ def test_dev_tools_approval_classification_under_current_policy():
             is False
         ), f"{name} must not auto-approve under request_approval preset"
 
-    # Pin current catalog classification of run_test_for_tool (bounded mapped-test
-    # runner at MEDIUM tier: execute risk with approval="never" platform-wide).
-    assert approvals["run_test_for_tool"] == ("never", "execute")
-    assert set(service.DEV_TOOLS) == readonly_no_approval | set(write_or_exec_approval) | {"run_test_for_tool"}
+    assert set(service.DEV_TOOLS) == readonly_no_approval | set(write_or_exec_approval)

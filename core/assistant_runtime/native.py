@@ -237,7 +237,6 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     **personal.current_policy(),
                     "allowedTools": list(_initial_tools()),
                     "preferredTools": list(_initial_tools()),
-                    "approvalOverrides": {},
                 }
                 task = {
                     **personal.TASK,
@@ -294,14 +293,21 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         and existing.get("toolPolicyId") == policy_id and isinstance(policy, dict)):
                     target_tools = list(_initial_tools())
                     target_policy = {**personal.current_policy(), "allowedTools": target_tools,
-                                     "preferredTools": target_tools, "approvalOverrides": {}}
+                                     "preferredTools": target_tools}
                     pre_dev = (*_LEGACY_LAUNCHER_TOOLS, "personal_assistant_computer_observe_tool",
                                "personal_assistant_computer_action_tool")
                     pre_rescue = (*pre_dev, *(name for name in personal.DEV_TOOLS if name not in _OPTIONAL_RESCUE_TOOLS))
                     legacy_defaults = (
-                        {**personal.current_policy(), "allowedTools": list(toolset),
-                         "preferredTools": list(toolset), "approvalOverrides": {}}
-                        for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue)
+                        *(
+                            {**personal.current_policy(), "allowedTools": list(toolset),
+                             "preferredTools": list(toolset), "approvalOverrides": {}}
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, tuple(target_tools))
+                        ),
+                        *(
+                            {**personal.current_policy(), "allowedTools": list(toolset),
+                             "preferredTools": list(toolset)}
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue)
+                        ),
                     )
                     matches_legacy = any(
                         personal._matches_provisioning_snapshot(policy, base, policy_id)
