@@ -6,7 +6,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
+import time
 import weakref
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -18,6 +20,7 @@ from typing import Any
 from core.external_agent.contracts import (
     GUIDE_URI,
     GUIDE_VERSION,
+    TASK_ACTIVE_STATUSES,
     TASK_TERMINAL_STATUSES,
 )
 
@@ -70,6 +73,84 @@ class ExternalAgentTaskServiceDependencies:
     registered_approval_task: Callable[..., str] | None = None
     preview_bound_approval: Callable[..., dict[str, Any]] | None = None
     resolve_bound_approval: Callable[..., dict[str, Any]] | None = None
+    snapshot_live_output: Callable[[str], Any] | None = None
+
+
+@dataclass(frozen=True)
+class _CachedTaskProgress:
+    progress: dict[str, Any]
+    observed_updated_at: str
+    awaiting_approval: bool
+    turn_id: str
+    revision: int
+    live_backed: bool
+    cached_at_monotonic: float
+
+
+_PROGRESS_PHASES = frozenset(
+    {"thinking", "tool_calling", "answering", "awaiting_approval", "unknown"}
+)
+_PROGRESS_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}\Z")
+_PROGRESS_MAX_BYTES = 256
+_PROGRESS_CACHE_TTL_SECONDS = 2.5
+_ACTIVE_TOOL_STATUSES = frozenset(
+    {
+        "running",
+        "pending",
+        "queued",
+        "in_progress",
+        "submitted",
+        "tooling",
+        "started",
+        "executing",
+    }
+)
+_LIVE_TOOL_STAGES = frozenset(
+    {"tool", "tooling", "tool_call", "tool_calling", "tools", "executing_tool"}
+)
+_LIVE_ANSWERING_STAGES = frozenset(
+    {
+        "answering",
+        "responding",
+        "assistant_response",
+        "model_responding",
+        "streaming",
+        "output",
+        "final_answer",
+    }
+)
+_LIVE_THINKING_STAGES = frozenset(
+    {
+        "thinking",
+        "reasoning",
+        "model_thinking",
+        "server_thinking",
+        "model_request",
+        "model_queue",
+        "model_retry",
+        "model_transport",
+        "prepare",
+        "context_prepare",
+        "agent_prepare",
+        "history_restore",
+        "followup_prepare",
+        "prepare_prompt_snapshot",
+        "prepare_agent_context",
+        "prepare_agent_runtime",
+        "prepare_history_assembly",
+        "prepare_turn_start",
+        "prepare_completed",
+        "queued",
+        "working",
+        "initial",
+        "worker_loop",
+        "user_submit",
+        "request",
+    }
+)
+_DETAIL_EXPLICIT_THINKING_PHASES = frozenset(
+    {"thinking", "reasoning", "model_thinking", "server_thinking"}
+)
 
 
 _PROFILES = ("read_only", "workspace_write", "full_access")
@@ -134,10 +215,108 @@ def _clip(value: Any, limit: int) -> str:
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _attr_or_key(source: Any, *names: str) -> Any:
+    if isinstance(source, dict):
+        for name in names:
+            if name in source:
+                return source[name]
+        return None
+    for name in names:
+        if hasattr(source, name):
+            return getattr(source, name)
+    return None
+
+
+def _sanitize_tool_name(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if value in {".", ".."}:
+        return None
+    if not _PROGRESS_TOOL_NAME_RE.fullmatch(value):
+        return None
+    return value
+
+
+def _latest_iso_timestamp(*candidates: Any) -> str | None:
+    latest_dt: datetime | None = None
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        parsed = _parse_iso(raw)
+        if parsed is None:
+            continue
+        if latest_dt is None or parsed > latest_dt:
+            latest_dt = parsed
+    if latest_dt is None:
+        return None
+    return latest_dt.isoformat().replace("+00:00", "Z")
+
+
+def _extract_tool_call_stats(tool_calls: Any) -> tuple[bool, str | None, int]:
+    if not isinstance(tool_calls, list):
+        return False, None, 0
+    has_running = False
+    active_tool_name: str | None = None
+    completed = 0
+    for item in tool_calls:
+        if not isinstance(item, dict):
+            continue
+        raw_status = str(item.get("status") or "").strip().lower()
+        if raw_status in _ACTIVE_TOOL_STATUSES:
+            has_running = True
+            candidate = (
+                item.get("name") or item.get("toolName") or item.get("tool_name")
+            )
+            active_tool_name = _sanitize_tool_name(candidate)
+        else:
+            completed += 1
+    return has_running, active_tool_name, completed
+
+
+def _bound_progress_payload(
+    *,
+    phase: str,
+    active_tool_name: str | None,
+    completed_tool_calls: int,
+    last_activity_at: str | None,
+    awaiting_approval: bool,
+) -> dict[str, Any]:
+    normalized_phase = phase if phase in _PROGRESS_PHASES else "unknown"
+    sanitized_tool = _sanitize_tool_name(active_tool_name)
+    normalized_count = max(0, int(completed_tool_calls))
+    normalized_ts = _latest_iso_timestamp(last_activity_at)
+    payload: dict[str, Any] = {
+        "phase": normalized_phase,
+        "activeToolName": sanitized_tool,
+        "completedToolCalls": normalized_count,
+        "lastActivityAt": normalized_ts,
+        "awaitingApproval": bool(awaiting_approval),
+    }
+
+    def _byte_len(candidate: dict[str, Any]) -> int:
+        return len(json.dumps(candidate, ensure_ascii=False).encode("utf-8"))
+
+    if _byte_len(payload) > _PROGRESS_MAX_BYTES and normalized_ts:
+        parsed = _parse_iso(normalized_ts)
+        if parsed is not None:
+            payload["lastActivityAt"] = (
+                parsed.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            )
+    if _byte_len(payload) > _PROGRESS_MAX_BYTES:
+        payload["activeToolName"] = None
+    if _byte_len(payload) > _PROGRESS_MAX_BYTES:
+        payload["lastActivityAt"] = None
+    return payload
+
+
 def default_dependencies() -> ExternalAgentTaskServiceDependencies:
     from core.web.services import agent_directory_service, session_service
     from core.web.services.runtime_scene_service import record_runtime_scene_event
-    from core.web.services.session import tool_approvals
+    from core.web.services.session import live_output, tool_approvals
     from core.web.services.team import team_membership
     from core.web.services.external_agent.approval_binding import (
         register_external_session, registered_external_task, unregister_external_session,
@@ -159,6 +338,7 @@ def default_dependencies() -> ExternalAgentTaskServiceDependencies:
         registered_approval_task=registered_external_task,
         preview_bound_approval=tool_approvals.preview_external_task_approval,
         resolve_bound_approval=tool_approvals.resolve_external_task_approval,
+        snapshot_live_output=live_output.snapshot_session_live_output,
     )
 
 
@@ -204,6 +384,9 @@ class ExternalAgentTaskService:
         )
         self.approval_persist_enabled = bool(approval_persist_enabled)
         self._refresh_lock = threading.RLock()
+        self._progress_cache_lock = threading.Lock()
+        self._progress_cache: dict[str, _CachedTaskProgress] = {}
+        self._progress_cache_ttl_seconds = _PROGRESS_CACHE_TTL_SECONDS
         # Only build_default_service installs the trusted native admission seam.
         # Custom/injected services retain their existing dependency contract.
         self._native_start_admission = None
@@ -476,8 +659,13 @@ class ExternalAgentTaskService:
     def get_task(self, *, owner_id: str, task_id: str) -> dict[str, Any]:
         with self._refresh_lock:
             record = self._owned_task(owner_id, task_id)
-            record, approvals = self._refresh(record)
-        return self._public_task(record, pending_approvals=approvals)
+            record, approvals, detail = self._refresh_with_detail(record)
+            progress = self._resolve_progress(
+                record, pending_approvals=approvals, session_detail=detail
+            )
+        return self._public_task(
+            record, pending_approvals=approvals, progress=progress
+        )
 
     def get_task_for_request(self, *, owner_id: str, client_request_id: str,
                              include_private: bool = False) -> dict[str, Any]:
@@ -515,8 +703,16 @@ class ExternalAgentTaskService:
                         code="TASK_NOT_FOUND",
                     )
                 raise ExternalAgentAccessError("external Agent task was not found", code="TASK_NOT_FOUND")
-            record, approvals = self._refresh(record)
-        return self._public_task(record, pending_approvals=approvals, include_private=include_private)
+            record, approvals, detail = self._refresh_with_detail(record)
+            progress = self._resolve_progress(
+                record, pending_approvals=approvals, session_detail=detail
+            )
+        return self._public_task(
+            record,
+            pending_approvals=approvals,
+            include_private=include_private,
+            progress=progress,
+        )
 
     def resolve_approval(
         self,
@@ -1027,13 +1223,22 @@ class ExternalAgentTaskService:
     def _refresh(
         self, record: dict[str, Any]
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        latest, approvals, _ = self._refresh_with_detail(record)
+        return latest, approvals
+
+    def _refresh_with_detail(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         with self._task_lock(record["taskId"]):
             return self._refresh_locked(self.store.get_task(record["taskId"]))
 
-    def _refresh_locked(self, record):
+    def _refresh_locked(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any] | None]:
         status = str(record.get("status") or "")
         if status in TASK_TERMINAL_STATUSES:
-            return record, []
+            self._evict_progress_cache(str(record.get("taskId") or ""))
+            return record, [], None
         if status in {"cancelling", "stop_unconfirmed"}:
             refreshed = self._request_cancel(
                 record,
@@ -1042,10 +1247,10 @@ class ExternalAgentTaskService:
                 ),
                 reason_code=str(record.get("reasonCode") or "cancel_requested"),
             )
-            return refreshed, []
+            return refreshed, [], None
         session_id = str(record.get("sessionId") or "")
         if session_id and str(record.get("reasonCode") or "") in {"submission_pending", "continuation_submission_pending"}:
-            return self._request_cancel(record, terminal_status="cancelled", reason_code="submission_unconfirmed"), []
+            return self._request_cancel(record, terminal_status="cancelled", reason_code="submission_unconfirmed"), [], None
         if session_id and self.dependencies.registered_approval_task is not None:
             try:
                 bound_task = self.dependencies.registered_approval_task(
@@ -1062,8 +1267,8 @@ class ExternalAgentTaskService:
                 )
                 terminal = self._observed_terminal_phase(record, detail, require_anchor=True)
                 if terminal:
-                    return self._settle_observed_turn(record, detail, terminal), []
-                return self._request_cancel(record, terminal_status="cancelled", reason_code="restart_authorization_required"), []
+                    return self._settle_observed_turn(record, detail, terminal), [], detail
+                return self._request_cancel(record, terminal_status="cancelled", reason_code="restart_authorization_required"), [], detail
         try:
             self._require_eligible(
                 self.dependencies.get_agent(
@@ -1076,9 +1281,9 @@ class ExternalAgentTaskService:
                 terminal_status="cancelled",
                 reason_code="agent_eligibility_revoked",
             )
-            return revoked, []
+            return revoked, [], None
         if not session_id:
-            return record, []
+            return record, [], None
         approvals = [
             item
             for item in self.dependencies.list_approvals(session_id, status="pending")
@@ -1094,7 +1299,11 @@ class ExternalAgentTaskService:
                     expected_revision=int(latest["revision"]),
                     reason_code="approval_required",
                 )
-            return latest, approvals
+            return latest, approvals, None
+        if str(latest.get("status") or "") == "running":
+            live_snapshot = self._read_live_output_snapshot(latest)
+            if self._can_reuse_live_progress_without_detail(latest, live_snapshot):
+                return latest, [], None
         detail = self.dependencies.get_session_detail(
             session_id,
             message_limit=40,
@@ -1108,14 +1317,14 @@ class ExternalAgentTaskService:
                     expected_revision=int(latest["revision"]),
                     reason_code="approval_wait_cleared",
                 )
-            return latest, []
+            return latest, [], detail
         phase = self._session_phase(detail)
         if phase in _RESUMABLE_PHASES:
-            return self._continue_resumable_task(latest, detail), []
+            return self._continue_resumable_task(latest, detail), [], detail
         terminal = self._observed_terminal_phase(latest, detail)
         if terminal:
             latest = self._settle_observed_turn(latest, detail, terminal)
-        return latest, []
+        return latest, [], detail
 
     def _settle_observed_turn(self, record, detail, status):
         summary = self._result_summary(detail)
@@ -1431,12 +1640,309 @@ class ExternalAgentTaskService:
             ],
         }
 
+    def _evict_progress_cache(self, task_id: str) -> None:
+        normalized = str(task_id or "").strip()
+        if not normalized:
+            return
+        with self._progress_cache_lock:
+            self._progress_cache.pop(normalized, None)
+
+    def _read_live_output_snapshot(self, record: dict[str, Any]) -> Any | None:
+        reader = self.dependencies.snapshot_live_output
+        if not callable(reader):
+            return None
+        session_id = str(record.get("sessionId") or "").strip()
+        if not session_id:
+            return None
+        try:
+            snapshot = reader(session_id)
+        except Exception:  # noqa: BLE001 - progress observation must never break task refresh
+            return None
+        if snapshot is None:
+            return None
+        record_turn_id = str(record.get("turnId") or "").strip()
+        snap_turn_id = str(_attr_or_key(snapshot, "turn_id", "turnId") or "").strip()
+        if record_turn_id and snap_turn_id and snap_turn_id != record_turn_id:
+            return None
+        return snapshot
+
+    def _can_reuse_live_progress_without_detail(
+        self,
+        record: dict[str, Any],
+        live_snapshot: Any | None,
+    ) -> bool:
+        if live_snapshot is None:
+            return False
+        live_updated_at = _latest_iso_timestamp(
+            _attr_or_key(live_snapshot, "updated_at", "updatedAt")
+        )
+        if not live_updated_at:
+            return False
+        task_id = str(record.get("taskId") or "").strip()
+        if not task_id:
+            return False
+        now = _monotonic()
+        with self._progress_cache_lock:
+            cached = self._progress_cache.get(task_id)
+        if cached is None:
+            return False
+        return (
+            cached.live_backed
+            and not cached.awaiting_approval
+            and cached.revision == int(record.get("revision") or 0)
+            and cached.turn_id == str(record.get("turnId") or "").strip()
+            and cached.observed_updated_at == live_updated_at
+            and (now - cached.cached_at_monotonic) < self._progress_cache_ttl_seconds
+        )
+
+    @staticmethod
+    def _detail_updated_at(detail: dict[str, Any] | None) -> str | None:
+        if not isinstance(detail, dict):
+            return None
+        active_task = (
+            detail.get("activeTask")
+            if isinstance(detail.get("activeTask"), dict)
+            else {}
+        )
+        last_msg_ts: Any = None
+        messages = detail.get("messages")
+        if isinstance(messages, list):
+            for msg in reversed(messages):
+                if isinstance(msg, dict) and msg.get("timestamp"):
+                    last_msg_ts = msg.get("timestamp")
+                    break
+        return _latest_iso_timestamp(
+            detail.get("updatedAt"),
+            detail.get("lastActive"),
+            active_task.get("updatedAt"),
+            last_msg_ts,
+        )
+
+    def _resolve_progress(
+        self,
+        record: dict[str, Any],
+        *,
+        pending_approvals: list[dict[str, Any]] | None = None,
+        session_detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        status = str(record.get("status") or "")
+        task_id = str(record.get("taskId") or "").strip()
+        if status not in TASK_ACTIVE_STATUSES:
+            self._evict_progress_cache(task_id)
+            return None
+
+        approvals = list(pending_approvals or [])
+        awaiting_approval = bool(approvals)
+        turn_id = str(record.get("turnId") or "").strip()
+        revision = int(record.get("revision") or 0)
+        live_snapshot = self._read_live_output_snapshot(record)
+        live_updated_at = (
+            _latest_iso_timestamp(
+                _attr_or_key(live_snapshot, "updated_at", "updatedAt")
+            )
+            if live_snapshot is not None
+            else None
+        )
+        detail_updated_at = self._detail_updated_at(session_detail)
+        approval_updated_at = _latest_iso_timestamp(
+            *(
+                candidate
+                for item in approvals
+                if isinstance(item, dict)
+                for candidate in (item.get("updatedAt"), item.get("createdAt"))
+            )
+        )
+        source_updated_at = (
+            live_updated_at
+            or approval_updated_at
+            or detail_updated_at
+            or ""
+        )
+        now = _monotonic()
+        with self._progress_cache_lock:
+            cached = self._progress_cache.get(task_id)
+
+        if (
+            cached is not None
+            and cached.turn_id == turn_id
+            and cached.awaiting_approval == awaiting_approval
+            and (now - cached.cached_at_monotonic) < self._progress_cache_ttl_seconds
+        ):
+            if source_updated_at and cached.observed_updated_at == source_updated_at:
+                return dict(cached.progress)
+            if live_snapshot is None and session_detail is None and not awaiting_approval:
+                return dict(cached.progress)
+
+        prior_completed = (
+            int(cached.progress.get("completedToolCalls") or 0)
+            if cached is not None and cached.turn_id == turn_id
+            else 0
+        )
+        progress = self._build_progress(
+            record,
+            live_snapshot=live_snapshot,
+            session_detail=session_detail,
+            pending_approvals=approvals,
+            prior_completed_tool_calls=prior_completed,
+        )
+        observed_marker = source_updated_at or str(progress.get("lastActivityAt") or "")
+        entry = _CachedTaskProgress(
+            progress=dict(progress),
+            observed_updated_at=observed_marker,
+            awaiting_approval=awaiting_approval,
+            turn_id=turn_id,
+            revision=revision,
+            live_backed=live_snapshot is not None and bool(live_updated_at),
+            cached_at_monotonic=now,
+        )
+        if task_id:
+            with self._progress_cache_lock:
+                self._progress_cache[task_id] = entry
+        return progress
+
+    def _build_progress(
+        self,
+        record: dict[str, Any],
+        *,
+        live_snapshot: Any | None,
+        session_detail: dict[str, Any] | None,
+        pending_approvals: list[dict[str, Any]],
+        prior_completed_tool_calls: int = 0,
+    ) -> dict[str, Any]:
+        awaiting_approval = bool(pending_approvals)
+        phase = "unknown"
+        active_tool_name: str | None = None
+        completed_tool_calls = 0
+        activity_timestamps: list[Any] = []
+        for approval in pending_approvals:
+            if isinstance(approval, dict):
+                activity_timestamps.append(approval.get("updatedAt"))
+                activity_timestamps.append(approval.get("createdAt"))
+
+        if live_snapshot is not None:
+            tool_calls = _attr_or_key(live_snapshot, "tool_calls", "toolCalls")
+            has_running_tool, active_tool_name, completed_tool_calls = (
+                _extract_tool_call_stats(tool_calls)
+            )
+            activity_timestamps.append(
+                _attr_or_key(live_snapshot, "updated_at", "updatedAt")
+            )
+            stage = str(_attr_or_key(live_snapshot, "stage") or "").strip().lower()
+            has_content = bool(
+                str(_attr_or_key(live_snapshot, "content") or "").strip()
+            )
+            has_thought = bool(
+                str(_attr_or_key(live_snapshot, "thought") or "").strip()
+            )
+            if has_running_tool:
+                phase = "tool_calling"
+            elif stage in _LIVE_TOOL_STAGES:
+                phase = "tool_calling"
+            elif stage in _LIVE_ANSWERING_STAGES:
+                phase = "answering"
+            elif stage in _LIVE_THINKING_STAGES:
+                phase = "thinking"
+            elif has_content:
+                phase = "answering"
+            elif has_thought:
+                phase = "thinking"
+        elif isinstance(session_detail, dict):
+            activity_timestamps.append(self._detail_updated_at(session_detail))
+            turn_id = str(record.get("turnId") or "").strip()
+            raw_messages = session_detail.get("messages")
+            assistant_messages = [
+                msg
+                for msg in (raw_messages if isinstance(raw_messages, list) else [])
+                if isinstance(msg, dict)
+                and str(msg.get("role") or "").strip().lower() == "assistant"
+            ]
+            if turn_id:
+                matched = [
+                    msg
+                    for msg in assistant_messages
+                    if str(msg.get("turnId") or msg.get("turn_id") or "").strip()
+                    == turn_id
+                ]
+                if matched:
+                    assistant_messages = matched
+            all_tool_calls: list[dict[str, Any]] = []
+            for msg in assistant_messages:
+                msg_tools = msg.get("toolCalls")
+                if not isinstance(msg_tools, list):
+                    msg_tools = msg.get("tool_calls")
+                if isinstance(msg_tools, list):
+                    all_tool_calls.extend(
+                        item for item in msg_tools if isinstance(item, dict)
+                    )
+            has_running_tool, active_tool_name, completed_tool_calls = (
+                _extract_tool_call_stats(all_tool_calls)
+            )
+            last_msg = assistant_messages[-1] if assistant_messages else None
+            msg_stage = (
+                str(last_msg.get("streamStage") or "").strip().lower()
+                if isinstance(last_msg, dict)
+                else ""
+            )
+            has_content = bool(
+                isinstance(last_msg, dict)
+                and str(last_msg.get("content") or last_msg.get("text") or "").strip()
+            )
+            has_thought = bool(
+                isinstance(last_msg, dict)
+                and str(last_msg.get("thought") or "").strip()
+            )
+            detail_phase = str(
+                session_detail.get("currentPhase")
+                or self._session_phase(session_detail)
+                or ""
+            ).strip().lower()
+            if has_running_tool or detail_phase in _LIVE_TOOL_STAGES or msg_stage in _LIVE_TOOL_STAGES:
+                phase = "tool_calling"
+            elif detail_phase in _LIVE_ANSWERING_STAGES or msg_stage in _LIVE_ANSWERING_STAGES:
+                phase = "answering"
+            elif detail_phase in _DETAIL_EXPLICIT_THINKING_PHASES or msg_stage in _LIVE_THINKING_STAGES:
+                phase = "thinking"
+            elif has_content:
+                phase = "answering"
+            elif has_thought:
+                phase = "thinking"
+        elif awaiting_approval:
+            completed_tool_calls = max(0, int(prior_completed_tool_calls))
+
+        if awaiting_approval:
+            phase = "awaiting_approval"
+            if active_tool_name is None:
+                for approval in pending_approvals:
+                    if not isinstance(approval, dict):
+                        continue
+                    candidate = _sanitize_tool_name(approval.get("toolName"))
+                    if candidate is not None:
+                        active_tool_name = candidate
+                        break
+        elif phase != "tool_calling":
+            active_tool_name = None
+
+        last_activity_at = _latest_iso_timestamp(
+            *activity_timestamps
+        ) or _latest_iso_timestamp(
+            record.get("updatedAt"),
+            record.get("createdAt"),
+        )
+        return _bound_progress_payload(
+            phase=phase,
+            active_tool_name=active_tool_name,
+            completed_tool_calls=completed_tool_calls,
+            last_activity_at=last_activity_at,
+            awaiting_approval=awaiting_approval,
+        )
+
     def _public_task(
         self,
         record: dict[str, Any],
         *,
         pending_approvals: list[dict[str, Any]] | None = None,
         include_private: bool = False,
+        progress: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         status = str(record.get("status") or "")
         payload: dict[str, Any] = {
@@ -1462,6 +1968,18 @@ class ExternalAgentTaskService:
             "guideUri": GUIDE_URI,
             "guideVersion": GUIDE_VERSION,
         }
+        if status in TASK_ACTIVE_STATUSES:
+            resolved_progress = (
+                progress
+                if isinstance(progress, dict)
+                else self._resolve_progress(
+                    record,
+                    pending_approvals=pending_approvals,
+                    session_detail=None,
+                )
+            )
+            if isinstance(resolved_progress, dict):
+                payload["progress"] = resolved_progress
         if include_private:
             payload["_leaseId"] = str(record.get("leaseId") or "")
         return payload
@@ -1539,11 +2057,12 @@ class ExternalAgentTaskService:
             reason_code=reason_code,
             fields=fields,
         )
-        if (str(updated.get("status") or "") in TASK_TERMINAL_STATUSES
-                and updated.get("sessionId") and self.dependencies.unregister_approval_session is not None):
-            self.dependencies.unregister_approval_session(
-                task_id=updated["taskId"], session_id=updated["sessionId"], agent_id=updated["agentId"],
-            )
+        if str(updated.get("status") or "") in TASK_TERMINAL_STATUSES:
+            self._evict_progress_cache(str(updated.get("taskId") or ""))
+            if updated.get("sessionId") and self.dependencies.unregister_approval_session is not None:
+                self.dependencies.unregister_approval_session(
+                    task_id=updated["taskId"], session_id=updated["sessionId"], agent_id=updated["agentId"],
+                )
         self._record_event(
             "external_agent.task.state_transition",
             updated,
