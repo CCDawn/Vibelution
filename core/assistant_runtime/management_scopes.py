@@ -12,6 +12,7 @@ def read_scopes(action: str) -> list[str] | None:
         "agent_list": ["agents:directory:read"],
         "session_list": ["sessions:read"], "session_get": ["sessions:read"],
         "session_config_get": ["sessions:read"], "session_config_compare": ["sessions:read"],
+        "session_content_summary": ["sessions:read", "sessions:content:read"],
         "session_parameters_get": ["sessions:parameters:read", "sessions:read"],
         "team_list": ["teams:directory:read"], "team_get": ["teams:directory:read"],
         "team_result": ["teams:results:read"], "flow_result": ["teams:results:read"],

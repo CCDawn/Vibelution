@@ -144,6 +144,10 @@ class NativeAgentGateway:
         from .platform_overview import read_platform_overview
         return read_platform_overview(self, query)
 
+    def read_session_content_summary(self, session_id: str, query):
+        from .session_content import read_session_content_summary
+        return read_session_content_summary(self.project_root, self._owners(), query)
+
     def operation_receipts(self):
         from .operation_receipts import NativeOutcomeStore
         from .storage import management_home

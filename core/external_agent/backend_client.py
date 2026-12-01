@@ -885,6 +885,29 @@ class ManagedAgentBackendClient:
             raise BackendClientError("Platform overview query binding changed.", code="BACKEND_PROTOCOL_ERROR")
         return result
 
+    async def management_session_content_summary(self, **parameters) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from core.web.services.external_management.session_content_contracts import (
+            SessionContentSummaryQuery,
+            SessionContentSummaryResponse,
+        )
+        try:
+            query = SessionContentSummaryQuery.model_validate(parameters)
+        except ValidationError:
+            raise BackendClientError("Invalid Session content query.", code="INVALID_MANAGEMENT_REQUEST") from None
+        encoded = {
+            "max_turns": query.max_turns,
+            "max_message_chars": query.max_message_chars,
+            "max_total_chars": query.max_total_chars,
+        }
+        result = await self._management_directory_read(
+            "/sessions/" + quote(query.session_id, safe="") + "/content-summary?" + urlencode(encoded),
+            SessionContentSummaryResponse,
+        )
+        if result["sessionId"] != query.session_id:
+            raise BackendClientError("Session content query binding changed.", code="BACKEND_PROTOCOL_ERROR")
+        return result
+
     async def management_team_recovery(self, **parameters):
         from pydantic import ValidationError
         from core.web.services.external_management.team_recovery_contracts import TeamRecoveryQuery, TeamRecoveryResponse

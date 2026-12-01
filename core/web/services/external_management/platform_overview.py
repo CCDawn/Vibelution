@@ -169,26 +169,24 @@ def _collect_project_instances_count() -> dict[str, Any]:
 def _collect_active_operations_count(gateway: Any) -> dict[str, Any]:
     try:
         from . import runtime_operations
-        from .runtime_contracts import RUNTIME_KINDS
 
         by_kind: dict[str, int] = {}
         available_sources = 0
-        for kind in RUNTIME_KINDS:
+        for kind in runtime_operations.KINDS:
             try:
-                rows, _complete, _details = runtime_operations._source(gateway, kind)
-                active_rows = [
-                    row for row in rows
-                    if runtime_operations._project(kind, row).get("state") == "active"
-                ]
+                rows, coverage = runtime_operations._snapshot(gateway, kind)
+                active_rows = [row for row in rows if row.get("status") not in {"completed", "failed", "stopped",
+                    "cancelled", "timed_out", "settled", "idle", "empty"}]
                 by_kind[kind] = len(active_rows)
-                available_sources += 1
+                if coverage.get("state") != "unavailable":
+                    available_sources += 1
             except Exception:  # noqa: BLE001
                 continue
         if available_sources == 0:
             return {"available": False, "reason": "operations_unavailable"}
         return {
             "available": True,
-            "partial": available_sources < len(RUNTIME_KINDS),
+            "partial": available_sources < len(runtime_operations.KINDS),
             "total": sum(by_kind.values()),
             "byKind": {k: v for k, v in sorted(by_kind.items()) if v > 0},
         }

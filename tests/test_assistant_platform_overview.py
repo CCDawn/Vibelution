@@ -335,6 +335,29 @@ def test_platform_overview_budget_trimming_preserves_anomalies_and_counts():
     assert trimmed["dispatches"]["stuckOrFailedCount"] == 2
 
 
+def test_platform_overview_real_collectors_degrade_without_crash(tmp_path: Path, monkeypatch):
+    """Default sections with real collectors on an empty project: every sub-source degrades."""
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    gateway, _ = _make_gateway(project_root)
+    from core.llm import usage_ledger
+
+    monkeypatch.setattr(usage_ledger, "usage_ledger_path", lambda _root=None: tmp_path / "missing.sqlite3")
+
+    env = _make_env(tmp_path, monkeypatch, gateway=gateway)
+    with TestClient(env.app) as client:
+        resp = client.get(f"{PREFIX}/platform/overview", headers=env.headers)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["untrustedContent"] is True
+    assert data["sections"] == list(OVERVIEW_SECTIONS)
+    assert data["usage"]["status"] == "unavailable"
+    # The response always validates against the closed contract, stays in budget,
+    # and anomalies mention at least the usage unavailability.
+    assert len(json.dumps(data, ensure_ascii=False)) <= OVERVIEW_MAX_CHARS
+    assert any("用量" in item or "不可用" in item for item in data["anomalies"])
+
+
 def test_platform_overview_requires_scope_when_absent(tmp_path: Path, monkeypatch):
     env = _make_env(tmp_path, monkeypatch, scopes=["agents:read"])
     with TestClient(env.app) as client:

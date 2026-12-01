@@ -166,6 +166,7 @@ async def runtime_item(request: Request):
 from core.web.services.external_management.knowledge_catalog_contracts import KnowledgeCatalogQuery, KnowledgeCatalogResponse
 from core.web.services.external_management.platform_overview_contracts import PlatformOverviewQuery, PlatformOverviewResponse
 from core.web.services.external_management.research_contracts import ResearchReadQuery, ResearchReadResponse
+from core.web.services.external_management.session_content_contracts import SessionContentSummaryQuery, SessionContentSummaryResponse
 from core.web.services.external_management.team_recovery_contracts import TeamRecoveryQuery, TeamRecoveryResponse
 
 
@@ -186,6 +187,21 @@ async def platform_overview(request: Request, sections: str = "", error_window_h
             raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
         query["error_window_hours"] = int(values["error_window_hours"])
     return await _call(lambda: _service().read_platform_overview(*_credentials(request), query))
+
+
+@router.get("/sessions/{session_id}/content-summary", response_model=SessionContentSummaryResponse)
+async def read_session_content_summary(session_id: str, request: Request, max_turns: int = 5,
+                                       max_message_chars: int = 300, max_total_chars: int = 4000):
+    _require_control(request)
+    values = request.query_params
+    if (set(values) - SessionContentSummaryQuery.model_fields.keys() - {"session_id"}
+            or len(values.multi_items()) != len(values)
+            or any(not re.fullmatch(r"[0-9]{1,5}", values[key]) for key in
+                   ("max_turns", "max_message_chars", "max_total_chars") if key in values)):
+        raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
+    query = {"session_id": session_id, "max_turns": max_turns,
+             "max_message_chars": max_message_chars, "max_total_chars": max_total_chars}
+    return await _call(lambda: _service().read_session_content_summary(*_credentials(request), query))
 
 
 @router.get("/team-runs/recovery", response_model=TeamRecoveryResponse)

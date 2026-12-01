@@ -17,7 +17,7 @@ from .configuration_actions import CONFIGURATION_ACTION_MODELS, CONFIGURATION_AC
 from .team_lifecycle_contracts import TEAM_LIFECYCLE_ACTION_MODELS, TEAM_LIFECYCLE_ACTION_SCOPES, TEAM_LIFECYCLE_ACTION_HELP
 from .flow_contracts import FLOW_ACTION_MODELS, FLOW_ACTION_SCOPES, FLOW_ACTION_HELP, FLOW_SCOPES, FlowMutationResponse
 
-Scope = Literal["agents:read", "agents:create", "agents:create:files", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:results:read", "teams:directory:read", "rooms:read", "platform:describe", "platform:overview:read", "sessions:read", "sessions:pin", "sessions:parameters:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", "teams:flows:read", "teams:flows:write", "teams:flows:run", "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive", "agents:configuration:read", "agents:configuration:write", "sessions:create"]
+Scope = Literal["agents:read", "agents:create", "agents:create:files", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:results:read", "teams:directory:read", "rooms:read", "platform:describe", "platform:overview:read", "sessions:read", "sessions:pin", "sessions:parameters:read", "sessions:content:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", "teams:flows:read", "teams:flows:write", "teams:flows:run", "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive", "agents:configuration:read", "agents:configuration:write", "sessions:create"]
 # Add scopes at the end so legacy bootstrap prefixes keep their meaning.
 SCOPES = ("agents:read", "agents:create", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:directory:read", "rooms:read", "platform:describe", "sessions:read", "sessions:pin", "sessions:parameters:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:create:files", "teams:results:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control")
 SCOPES += ("teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write")
@@ -26,13 +26,14 @@ SCOPES += ("agents:dispatch-access:read", "agents:dispatch-access:write", "teams
 SCOPES += ("agents:configuration:read", "agents:configuration:write")
 SCOPES += ("sessions:create",)
 SCOPES += ("platform:overview:read",)
+SCOPES += ("sessions:content:read",)
 # Keep historical bind semantics and SDK defaults. New platform powers require
 # the existing explicit upgrade of the same authenticated operator subject.
 EXPLICIT_UPGRADE_SCOPES = frozenset({"agents:create:files", "teams:results:read", "agents:directory:read", "agents:purge",
     "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read",
     "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", *FLOW_SCOPES,
     "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive",
-    "agents:configuration:read", "agents:configuration:write", "sessions:create"})
+    "agents:configuration:read", "agents:configuration:write", "sessions:create", "sessions:content:read"})
 LAUNCHER_AUTHORITY_HEADER = "X-Vibelution-Launcher-Authority"
 _AVATAR_EXTENSION = r"(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|svg)"
 _AVATAR_PATH_PATTERN = r"^workspace/avatars/[A-Za-z0-9_.-]+\." + _AVATAR_EXTENSION + "$"

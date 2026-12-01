@@ -461,6 +461,26 @@ class ManagementService:
             raise ManagementError("INVALID_INPUT", 422) from None
         return self.native.read_session(query.session_id)
 
+    def read_session_content_summary(self, subject: str, capability: str, parameters: dict) -> dict:
+        from .session_content_contracts import SESSION_CONTENT_SCOPE, SessionContentSummaryQuery, SessionContentSummaryResponse
+        grant = self._authorize(subject, capability, "sessions:read")
+        self._authorize(subject, capability, SESSION_CONTENT_SCOPE)
+        try:
+            query = SessionContentSummaryQuery.model_validate(parameters)
+        except ValidationError:
+            raise ManagementError("INVALID_INPUT", 422) from None
+        try:
+            result = SessionContentSummaryResponse.model_validate(
+                self.native.read_session_content_summary(query.session_id, query)
+            ).model_dump()
+        except ManagementError:
+            raise
+        except (ValidationError, ValueError, TypeError, OSError, KeyError, RuntimeError):
+            raise ManagementError("SESSION_CONTENT_UNAVAILABLE", 503) from None
+        if self._authorize(subject, capability, "sessions:read") != grant:
+            raise ManagementError("AUTHORIZATION_CONFLICT", 409)
+        return result
+
     def read_session_config(self, subject: str, capability: str, session_id: str) -> dict:
         from .contracts import SessionMetadataQuery
         self._authorize(subject, capability, "sessions:read")

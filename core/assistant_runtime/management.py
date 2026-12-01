@@ -609,6 +609,9 @@ class ManagementAdapter:
         result = await self._call(project_id, lambda client: client.management_session(session_id=session_id))
         return {**result, "projectId": project_id}
 
+    async def session_content_summary(self, project_id: str, **parameters):
+        return await self._bound_read(project_id, lambda client: client.management_session_content_summary(**parameters))
+
     async def session_config(self, project_id: str, *, session_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
