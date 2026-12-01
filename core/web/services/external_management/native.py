@@ -140,6 +140,10 @@ class NativeAgentGateway:
         from .runtime_operations import read_operations
         return read_operations(self, query)
 
+    def read_platform_overview(self, query):
+        from .platform_overview import read_platform_overview
+        return read_platform_overview(self, query)
+
     def operation_receipts(self):
         from .operation_receipts import NativeOutcomeStore
         from .storage import management_home

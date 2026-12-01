@@ -476,6 +476,9 @@ class ManagementAdapter:
     async def runtime(self, project_id: str, operation: str, **parameters):
         return await self._bound_read(project_id, lambda client: client.management_runtime(operation, **parameters))
 
+    async def platform_overview(self, project_id: str, **parameters):
+        return await self._bound_read(project_id, lambda client: client.management_platform_overview(**parameters))
+
     async def team_recovery(self, project_id: str, **parameters):
         return await self._bound_read(project_id, lambda client: client.management_team_recovery(**parameters))
 

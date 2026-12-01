@@ -278,6 +278,23 @@ class ManagementService:
             raise ManagementError("AUTHORIZATION_CONFLICT", 409)
         return result
 
+    def read_platform_overview(self, subject: str, capability: str, parameters: dict) -> dict:
+        from .platform_overview_contracts import OVERVIEW_SCOPE, PlatformOverviewQuery, PlatformOverviewResponse
+        grant = self._authorize(subject, capability, OVERVIEW_SCOPE)
+        try:
+            query = PlatformOverviewQuery.model_validate(parameters)
+        except ValidationError:
+            raise ManagementError("INVALID_INPUT", 422) from None
+        try:
+            result = PlatformOverviewResponse.model_validate(self.native.read_platform_overview(query)).model_dump()
+        except ManagementError:
+            raise
+        except (ValidationError, ValueError, TypeError, OSError):
+            raise ManagementError("PLATFORM_OVERVIEW_UNAVAILABLE", 503) from None
+        if self._authorize(subject, capability, OVERVIEW_SCOPE) != grant:
+            raise ManagementError("AUTHORIZATION_CONFLICT", 409)
+        return result
+
     def read_knowledge_catalog(self, subject, capability, parameters):
         from .knowledge_catalog_contracts import KnowledgeCatalogQuery, KnowledgeCatalogResponse
         grant = self._authorize(subject, capability, "knowledge:catalog:read")

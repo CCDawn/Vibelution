@@ -164,8 +164,28 @@ async def runtime_item(request: Request):
 
 
 from core.web.services.external_management.knowledge_catalog_contracts import KnowledgeCatalogQuery, KnowledgeCatalogResponse
+from core.web.services.external_management.platform_overview_contracts import PlatformOverviewQuery, PlatformOverviewResponse
 from core.web.services.external_management.research_contracts import ResearchReadQuery, ResearchReadResponse
 from core.web.services.external_management.team_recovery_contracts import TeamRecoveryQuery, TeamRecoveryResponse
+
+
+@router.get("/platform/overview", response_model=PlatformOverviewResponse)
+async def platform_overview(request: Request, sections: str = "", error_window_hours: int = 24):
+    _require_control(request)
+    values = request.query_params
+    if set(values) - PlatformOverviewQuery.model_fields.keys() or len(values.multi_items()) != len(values):
+        raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
+    query: dict = {}
+    if "sections" in values:
+        raw_sections = values["sections"].strip()
+        if not raw_sections:
+            raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
+        query["sections"] = [part.strip() for part in raw_sections.split(",")]
+    if "error_window_hours" in values:
+        if not re.fullmatch(r"[0-9]{1,5}", values["error_window_hours"]):
+            raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
+        query["error_window_hours"] = int(values["error_window_hours"])
+    return await _call(lambda: _service().read_platform_overview(*_credentials(request), query))
 
 
 @router.get("/team-runs/recovery", response_model=TeamRecoveryResponse)

@@ -16,8 +16,8 @@ SCOPE = "legacy:receipts:read"
 OLD = sorted(["agents:avatar", "agents:create", "agents:read", "agents:update", "platform:describe",
               "sessions:read", "teams:read", "teams:run"])
 DEFAULT_MANAGEMENT_SCOPES = sorted(["agents:archive", "agents:avatar", "agents:create", "agents:read", "agents:update",
-    "legacy:receipts:read", "platform:describe", "rooms:read", "sessions:parameters:read", "sessions:pin",
-    "sessions:read", "teams:directory:read", "teams:read", "teams:run"])
+    "legacy:receipts:read", "platform:describe", "platform:overview:read", "rooms:read", "sessions:parameters:read",
+    "sessions:pin", "sessions:read", "teams:directory:read", "teams:read", "teams:run"])
 
 
 @pytest.fixture
@@ -327,7 +327,7 @@ async def test_sdk_closed_http_lost_ack_restart_and_late_receipt(env, monkeypatc
         await sdk.management_legacy_observer_create(**parameters)
     saved = deepcopy(sdk._state["management"])
     assert saved["clientId"].endswith(random_prefix + "a" * 42)
-    assert saved["scopes"] == DEFAULT_MANAGEMENT_SCOPES and len(saved["scopes"]) == 14
+    assert saved["scopes"] == DEFAULT_MANAGEMENT_SCOPES and len(saved["scopes"]) == 15
     assert "agents:create:files" not in saved["scopes"]
     env.service = env.restart()
     monkeypatch.setattr(env.route, "_SERVICE", env.service)

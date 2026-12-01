@@ -44,7 +44,7 @@ _INITIAL_SESSION_CREATE_PATH = _MANAGEMENT_PREFIX + "/authorization/session-crea
 # is known and the receipt can be reconciled read-only - not by the outer layer.
 _MANAGEMENT_WRITE_TIMEOUT_SECONDS = 25.0
 _MANAGEMENT_ACTIONS = frozenset({"agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "authorization_upgrade", "authorization_reduce", "authorization_revoke"}) | _PLATFORM_ACTIONS
-_MANAGEMENT_SCOPES = ["agents:archive", "agents:avatar", "agents:create", "agents:read", "agents:update", "legacy:receipts:read", "platform:describe", "rooms:read", "sessions:parameters:read", "sessions:pin", "sessions:read", "teams:directory:read", "teams:read", "teams:run"]
+_MANAGEMENT_SCOPES = ["agents:archive", "agents:avatar", "agents:create", "agents:read", "agents:update", "legacy:receipts:read", "platform:describe", "platform:overview:read", "rooms:read", "sessions:parameters:read", "sessions:pin", "sessions:read", "teams:directory:read", "teams:read", "teams:run"]
 # Historical grants without persisted scopes predate pin and archive. Freeze
 # their actual eight scopes; deriving this list from fresh scopes expands power.
 _LEGACY_MANAGEMENT_SCOPES = ["agents:avatar", "agents:create", "agents:read", "agents:update", "platform:describe", "sessions:read", "teams:read", "teams:run"]
@@ -864,6 +864,25 @@ class ManagedAgentBackendClient:
             raise BackendClientError("Invalid Flow result.", code="BACKEND_PROTOCOL_ERROR") from None
         if (result["requestId"], result["teamId"], result["flowId"], result["runId"]) != (request_id, team_id, flow_id, run_id):
             raise BackendClientError("Flow result identity changed.", code="BACKEND_PROTOCOL_ERROR")
+        return result
+
+    async def management_platform_overview(self, **parameters) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from core.web.services.external_management.platform_overview_contracts import (
+            PlatformOverviewQuery,
+            PlatformOverviewResponse,
+        )
+        try:
+            query = PlatformOverviewQuery.model_validate(parameters)
+        except ValidationError:
+            raise BackendClientError("Invalid platform overview query.", code="INVALID_MANAGEMENT_REQUEST") from None
+        encoded: dict[str, Any] = {"error_window_hours": query.error_window_hours}
+        if query.sections is not None:
+            encoded["sections"] = ",".join(query.sections)
+        suffix = "/platform/overview?" + urlencode(encoded)
+        result = await self._management_directory_read(suffix, PlatformOverviewResponse)
+        if query.sections is not None and result["sections"] != list(query.sections):
+            raise BackendClientError("Platform overview query binding changed.", code="BACKEND_PROTOCOL_ERROR")
         return result
 
     async def management_team_recovery(self, **parameters):

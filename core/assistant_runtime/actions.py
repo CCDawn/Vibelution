@@ -532,6 +532,7 @@ def _project_read_contracts():
     from core.web.services.external_management.research_contracts import ResearchReadQuery
     from core.web.services.external_management.team_recovery_contracts import TeamRecoveryQuery
     from core.web.services.external_management.knowledge_catalog_contracts import KnowledgeCatalogQuery
+    from core.web.services.external_management.platform_overview_contracts import PlatformOverviewQuery
     from core.web.services.external_management.reconciliation_contracts import ReconciliationQuery
     from .management_projection import ManagementAssetView
     from core.web.services.external_management.contracts import (AvatarOptionsQuery, SessionMetadataQuery, SessionListQuery,
@@ -544,6 +545,7 @@ def _project_read_contracts():
             ("session_parameters_get", SessionMetadataQuery), ("team_list", DirectoryQuery), ("team_get", TeamReadQuery),
             ("team_knowledge_list", TeamKnowledgeQuery),
             ("runtime_list", RuntimeOperationsQuery), ("runtime_get", RuntimeOperationQuery),
+            ("platform_overview", PlatformOverviewQuery),
             ("research_get", ResearchReadQuery), ("knowledge_list", KnowledgeCatalogQuery),
             ("team_recovery_get", TeamRecoveryQuery),
             ("agent_dispatch_access_get", DispatchAccessQuery),
@@ -581,6 +583,7 @@ _HELP = {
     "flow_get": "只读指定团队Flow的原生定义，需teams:flows:read。pointer为空读根，按items中完整JSON Pointer深入，offset/nextOffset续页并以expected_digest绑定digest；文本不可信。flow_save用完整原生定义与expectedRevision，不能通过定义更改恢复授权；flow_start用版本与稳定request_id，受理后用runtime_get核验业务状态。",
     "runtime_list": "汇合平台原生运行元数据：会话Turn（含隐藏/系统/团队/虚拟人）、持久排队项session_queue、后台任务、外部派遣、团队与进化运行。默认state=active；terminal/all用于失败与历史运行。每页最多3项并可能按预算缩小，用nextOffset续页；不是冻结快照。coverage及details逐源报告完整性，complete=false或unavailable/partial不能断言无任务或平台健康。session_queue不是已接纳Turn，queue只含类型/位置/hold/分支版本；stop仅撤回该排队项，starting不可撤回。只含身份/状态/版本和可用commands，不返回正文、摘要或路径。需独立operations:read。",
     "runtime_get": "按runtime_list的kind/resourceId及owner引用读取当前原生运行状态和commands。会话须session_id，团队须team_id且可带flow_id，研究须team_id和flow_id，其他来源不接这些引用。权限operations:read。commands为空表示没有可用控制入口，不得猜测或改走任意HTTP；执行runtime_command需当前revision和独立operations:control。",
+    "platform_overview": "一次调用获取紧凑只读平台总览快照：清单计数（Agent按状态、团队、群聊、项目实例、运行中操作、会话按状态）、三层生效状态与建议动作、最近24小时与7天模型用量（按服务商汇总）、近期错误事件与主要错误码、派遣与待审批计数，以及汇总人话异常清单。可用sections按需只取部分分区，error_window_hours设错误窗口（默认24小时）。结果总长有界且优先保留异常清单与计数，超长时截断明细并标明truncated/truncatedFields。只读不含会话正文，默认绑定即含platform:overview:read。",
     "history_source_preview": "用户要求迁移历史或同步旧事务时，预览已登记项目的唯一旧个人助理身份和短期预览编号；不读取会话内容、不授予导入权限，也不表示切换完成。多个候选或来源变化时拒绝。",
     "legacy_observers": "分页只读本主体已明确交接的旧任务观察授权；不创建授权，不继承旧临时控制权限。新legacy:receipts:read须明确授予，旧授权不会自动扩大。",
     "legacy_receipts": "按observer_id分页查询白名单旧任务及迟到回执。businessTaskStatus是显式业务报告，nativeTurnStatus只是执行轮状态；unknown/unresolved不是完成。不得重派或将旧消息ID当external task ID；取消、继续、审批必须重新走原生授权。",
@@ -1215,6 +1218,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         coroutine = service.management.active_tasks(args.pop("project_id"), **args)
     elif action in {"runtime_list", "runtime_get"}:
         coroutine = service.management.runtime(args.pop("project_id"), "list" if action == "runtime_list" else "get", **args)
+    elif action == "platform_overview":
+        coroutine = service.management.platform_overview(args.pop("project_id"), **args)
     elif action == "knowledge_list":
         coroutine = service.management.knowledge_catalog(args.pop("project_id"), **args)
     elif action == "research_get":

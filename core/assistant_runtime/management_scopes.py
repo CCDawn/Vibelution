@@ -29,6 +29,7 @@ def read_scopes(action: str) -> list[str] | None:
         "room_list": ["rooms:read"], "room_get": ["rooms:read"],
         "legacy_observers": ["legacy:receipts:read"], "legacy_receipts": ["legacy:receipts:read"],
         "api_catalog": ["platform:describe"], "api_describe": ["platform:describe"],
+        "platform_overview": ["platform:overview:read"],
     }.get(action)
 
 
