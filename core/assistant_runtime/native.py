@@ -282,24 +282,43 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         "delegationPolicy": {"allowSubagents": False, "allowWakeMessages": False},
                     },
                 )
-            # Upgrade only the exact previous Launcher default; user-edited or
+            # Upgrade only untouched previous Launcher defaults (or a stale
+            # turn budget on the current Launcher default); user-edited or
             # zero-tool policies remain untouched, and migration stays read-only.
             if existing is not None and not offline_migration:
                 agent_id = existing.get("agentId")
                 existing = directory.get_agent(agent_id) if agent_id else None
                 policy = existing.get("toolPolicy") if existing else None
                 policy_id = f"tool-{agent_id}"
-                old_default = {**personal.current_policy(), "allowedTools": list(_LEGACY_LAUNCHER_TOOLS),
-                               "preferredTools": list(_LEGACY_LAUNCHER_TOOLS), "approvalOverrides": {}}
                 if (existing is not None and existing.get("createdBy") == "user_personal_assistant"
-                        and existing.get("toolPolicyId") == policy_id and isinstance(policy, dict)
-                        and personal._matches_provisioning_snapshot(policy, old_default, policy_id)):
-                    directory.update_agent_instance(agent_id,
-                        tool_policy={**policy, "allowedTools": list(_initial_tools()), "preferredTools": list(_initial_tools())},
-                        expected_tool_policy_fingerprint=directory.tool_policy_fingerprint(policy))
+                        and existing.get("toolPolicyId") == policy_id and isinstance(policy, dict)):
+                    target_tools = list(_initial_tools())
+                    target_policy = {**personal.current_policy(), "allowedTools": target_tools,
+                                     "preferredTools": target_tools, "approvalOverrides": {}}
+                    pre_dev = (*_LEGACY_LAUNCHER_TOOLS, "personal_assistant_computer_observe_tool",
+                               "personal_assistant_computer_action_tool")
+                    pre_rescue = (*pre_dev, *(name for name in personal.DEV_TOOLS if name not in _OPTIONAL_RESCUE_TOOLS))
+                    legacy_defaults = (
+                        {**personal.current_policy(), "allowedTools": list(toolset),
+                         "preferredTools": list(toolset), "approvalOverrides": {}}
+                        for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue)
+                    )
+                    matches_legacy = any(
+                        personal._matches_provisioning_snapshot(policy, base, policy_id)
+                        for base in legacy_defaults
+                    )
+                    matches_stale_budget = (
+                        personal._matches_provisioning_snapshot(policy, target_policy, policy_id)
+                        and directory.normalize_tool_policy(policy, policy_id).get("maxCallsPerTurn")
+                        != target_policy["maxCallsPerTurn"]
+                    )
+                    if matches_legacy or matches_stale_budget:
+                        directory.update_agent_instance(agent_id,
+                            tool_policy=target_policy,
+                            expected_tool_policy_fingerprint=directory.tool_policy_fingerprint(policy))
             # Reuse native direct-Session provisioning/repair and its existing
             # preservation rules for user-authored profiles and tool policies.
-            result = personal.create_personal_assistant()
+            result = personal.create_personal_assistant(upgrade_default_policy=not offline_migration)
             _SESSION_ID = result["assistant"]["directSessionId"]
             _AGENT_ID = result["assistant"]["agentId"]
             _LIFECYCLE_GENERATION += 1

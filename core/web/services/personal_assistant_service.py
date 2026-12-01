@@ -95,13 +95,33 @@ DEV_TOOLS = (
     "personal_assistant_git_tool",
     "personal_assistant_startup_diagnosis_tool",
 )
-TOOLS = (*_PRE_ACTIONS_TOOLS, "personal_assistant_action_tool", *DEV_TOOLS)
+_PRE_DEV_TOOLS = (*_PRE_ACTIONS_TOOLS, "personal_assistant_action_tool")
+_PRE_RESCUE_DEV_TOOLS = tuple(
+    name
+    for name in DEV_TOOLS
+    if name not in {"personal_assistant_git_tool", "personal_assistant_startup_diagnosis_tool"}
+)
+_LAUNCHER_LEGACY_TOOLS = (
+    "personal_assistant_action_tool",
+    "personal_assistant_manage_tool",
+    "personal_affairs_tool",
+    "append_personal_memory_tool",
+    "supersede_personal_memory_tool",
+    "search_agent_private_memory_tool",
+    "compress_context_tool",
+)
+_LAUNCHER_COMPUTER_TOOLS = (
+    *_LAUNCHER_LEGACY_TOOLS,
+    "personal_assistant_computer_observe_tool",
+    "personal_assistant_computer_action_tool",
+)
+TOOLS = (*_PRE_DEV_TOOLS, *DEV_TOOLS)
 # Older provisioning toolsets that may still live in persisted snapshots; each
 # generation stays recognizable so explicit re-provisioning upgrades it to TOOLS.
 _TOOLSET_GENERATIONS = (
     _LEGACY_TOOLS + _DESKTOP_TOOLS,
     _PRE_COMPUTER_TOOLS,
-    _PRE_ACTIONS_TOOLS + ("personal_assistant_action_tool",),
+    _PRE_DEV_TOOLS,
 )
 
 
@@ -387,23 +407,59 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         _PRE_MESSAGES_TOOLS,
         _PRE_ACTIONS_TOOLS,
         TOOLS,
+        _LAUNCHER_LEGACY_TOOLS,
+        _LAUNCHER_COMPUTER_TOOLS,
     ):
         bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",
             "allowedTools": list(toolset), "preferredTools": list(toolset)})
-    bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",
-        "allowedTools": list(_PRE_ACTIONS_TOOLS), "preferredTools": list(_PRE_ACTIONS_TOOLS),
-        "approvalOverrides": {"agent_message_tool": "never"}})
+    for toolset in (
+        _PRE_ACTIONS_TOOLS,
+        _PRE_DEV_TOOLS,
+        (*_PRE_DEV_TOOLS, *_PRE_RESCUE_DEV_TOOLS),
+    ):
+        bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",
+            "allowedTools": list(toolset), "preferredTools": list(toolset),
+            "approvalOverrides": {"agent_message_tool": "never"}})
     return tuple(bases)
 
 
+def _normalize_policy_for_snapshot_compare(policy: dict, policy_id: str) -> dict:
+    """Normalize a tool policy for structural snapshot comparison.
+
+    Both stored snapshots and historical bases pass through
+    ``directory.normalize_tool_policy`` first. Version and turn-budget fields
+    (``policyVersion``, ``maxCallsPerTurn``, ``maxCallsPerTurnByModelFamily``)
+    are excluded, and absent vs empty ``approvalOverrides`` compare equal.
+    Structural fields (tool lists, scopes, rules, non-empty overrides, access
+    levels) stay strictly compared so user edits never match.
+    """
+    normalized = directory.normalize_tool_policy(policy, policy_id)
+    normalized.pop("policyVersion", None)
+    normalized.pop("maxCallsPerTurn", None)
+    normalized.pop("maxCallsPerTurnByModelFamily", None)
+    overrides = normalized.get("approvalOverrides")
+    if not overrides:
+        normalized.pop("approvalOverrides", None)
+    elif isinstance(overrides, dict):
+        cleaned_overrides = {
+            str(key).strip(): str(value).strip()
+            for key, value in overrides.items()
+            if str(key).strip()
+        }
+        if cleaned_overrides:
+            normalized["approvalOverrides"] = cleaned_overrides
+        else:
+            normalized.pop("approvalOverrides", None)
+    return normalized
+
+
 def _matches_provisioning_snapshot(policy: dict, base: dict, policy_id: str) -> bool:
-    """Structural equality ignoring policyVersion and the snapshotted budget."""
-    expected = directory.normalize_tool_policy(base, policy_id)
-    budget = policy.get("maxCallsPerTurn")
-    expected["maxCallsPerTurn"] = budget
-    expected.pop("policyVersion", None)
-    actual = {key: value for key, value in policy.items() if key != "policyVersion"}
-    return actual == expected
+    """Structural equality on normalized policies, ignoring version and budgets."""
+    if not isinstance(policy, dict) or not isinstance(base, dict):
+        return False
+    return _normalize_policy_for_snapshot_compare(
+        policy, policy_id
+    ) == _normalize_policy_for_snapshot_compare(base, policy_id)
 
 
 def _needs_default_policy_upgrade(agent: dict) -> bool:
@@ -424,9 +480,12 @@ def _needs_default_policy_upgrade(agent: dict) -> bool:
     policy = agent.get("toolPolicy")
     if not isinstance(policy, dict):
         return False
-    if _matches_provisioning_snapshot(policy, current_policy(), policy_id):
+    live_policy = current_policy()
+    if _matches_provisioning_snapshot(policy, live_policy, policy_id):
         # Same shape and the live budget: nothing to refresh.
-        return policy.get("maxCallsPerTurn") != current_policy()["maxCallsPerTurn"]
+        actual_budget = directory.normalize_tool_policy(policy, policy_id).get("maxCallsPerTurn")
+        live_budget = directory.normalize_tool_policy(live_policy, policy_id).get("maxCallsPerTurn")
+        return actual_budget != live_budget
     return any(
         _matches_provisioning_snapshot(policy, base, policy_id)
         for base in _provisioning_snapshot_bases()
@@ -489,7 +548,11 @@ def _validated_display_name(display_name: str) -> str:
     return name
 
 
-def create_personal_assistant(display_name: str = "个人助理") -> dict:
+def create_personal_assistant(
+    display_name: str = "个人助理",
+    *,
+    upgrade_default_policy: bool = True,
+) -> dict:
     name = _validated_display_name(display_name)
     with _LOCK:
         agent = _profile_agent()
@@ -533,7 +596,7 @@ def create_personal_assistant(display_name: str = "个人助理") -> dict:
                 tool_policy=current_policy(),
                 delegation_policy={"allowSubagents": False, "allowWakeMessages": False},
             )
-        elif _needs_default_policy_upgrade(agent):
+        elif upgrade_default_policy and _needs_default_policy_upgrade(agent):
             # Explicit provisioning upgrades only the unmodified legacy policy.
             # User-authored policies and profiles remain intact.
             directory.update_agent_instance(
