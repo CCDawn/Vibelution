@@ -158,6 +158,10 @@ class LauncherStatusResponse(LauncherJsonResponse):
     guardianAdapter: dict[str, Any] = Field(default_factory=dict)
     runtimeManager: dict[str, Any] = Field(default_factory=dict)
     lifecycleProof: dict[str, Any] = Field(default_factory=dict)
+    # Read-only projection of pending deferred workbench_restart intents
+    # ({owner, pendingCount, pending[<=20]}); the launcher never claims or
+    # settles intents here, lifecycle write paths stay in Electron main.
+    restartQueue: dict[str, Any] = Field(default_factory=dict)
     settings: dict[str, Any] = Field(default_factory=dict)
     overallState: str = ""
     observedState: str = ""

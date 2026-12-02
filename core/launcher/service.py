@@ -27,16 +27,18 @@ from config.public_config import (
     strip_runtime_model_capability_fields,
 )
 from config.toml_writer import dumps_public_config
-from core.runtime_manager import command_queue, ensure_daemon_running, is_daemon_running
+from core.runtime_manager import command_queue, electron_owns_main_line_queue, ensure_daemon_running, is_daemon_running
 from core.runtime_manager.constants import (
     EVENTS_PATH,
     INBOX_DIR,
     LAUNCHER_STATE_PATH,
     PROCESSING_DIR,
     PROJECT_ROOT,
+    RESTART_INTENTS_DIR,
     RESULTS_DIR,
     STATE_PATH,
 )
+from core.runtime_manager.restart_coordinator import list_pending_restart_intents
 from core.runtime_manager.evolution_store import load_active_run_snapshot
 from core.runtime_manager.process_identity import is_runtime_manager_process, recorded_process_owner_is_gone
 from core.runtime_manager.scene_logging import (
@@ -107,6 +109,9 @@ _WORKBENCH_WINDOW_MODE_DETAILS = {
 _RUNTIME_MANAGER_STATUS_FAST_PATH_MAX_AGE_SECONDS = 15.0
 _STATUS_OPEN_RECOVERY_MIN_AGE_SECONDS = 8.0
 _IN_FLIGHT_OPEN_PHASES = frozenset({"opening", "starting", "restarting", "restart"})
+# Bounded read-only projection of pending deferred restart intents.
+_RESTART_QUEUE_MAX_ITEMS = 20
+_RESTART_QUEUE_REASON_LIMIT = 200
 
 
 def _launcher_elapsed_ms(started_at: float) -> float:
@@ -542,6 +547,7 @@ def get_launcher_status() -> dict[str, Any]:
         "guardianAdapter": _guardian_adapter_from_workbench(runtime_manager=runtime_manager, workbench=workbench),
         "runtimeManager": runtime_manager,
         "lifecycleProof": lifecycle_proof,
+        "restartQueue": _restart_intent_queue_summary(),
         "frontend": _launcher_frontend_summary(),
         "settings": {
             "startup": get_launcher_startup_settings(),
@@ -2957,6 +2963,56 @@ def _command_summary(command: dict[str, Any]) -> dict[str, Any]:
         "activeWorkDeferCount": int(args.get("activeWorkDeferCount") or 0),
         "lastActiveWorkCount": int(args.get("lastActiveWorkCount") or args.get("queuedActiveWorkCount") or 0),
     }
+
+
+def _restart_intent_queue_summary() -> dict[str, Any]:
+    """Read-only projection of pending deferred ``workbench_restart`` intents.
+
+    Owner mirrors the fulfilment split from ADR 0009 via the same
+    ``electron_owns_main_line_queue`` verdict the daemon uses (``lifecycleProof``
+    does not carry main-line queue ownership itself). Strictly read-only: no
+    claim, no status write, and a missing or unreadable intents directory
+    degrades to an empty queue instead of failing the status payload.
+    """
+
+    owner = "daemon"
+    try:
+        if electron_owns_main_line_queue():
+            owner = "electron"
+    except Exception:
+        owner = "daemon"
+    intents: list[dict[str, Any]] = []
+    try:
+        if RESTART_INTENTS_DIR.is_dir():
+            intents = list_pending_restart_intents(target="workbench_restart")
+    except Exception:
+        intents = []
+    pending = [
+        {
+            "intentId": str(intent.get("intentId") or ""),
+            "target": str(intent.get("target") or ""),
+            "createdAt": str(intent.get("createdAt") or ""),
+            "updatedAt": str(intent.get("updatedAt") or ""),
+            "attempts": _restart_queue_int(intent.get("attempts")),
+            "failureCount": _restart_queue_int(intent.get("failureCount")),
+            "nextAllowedAt": str(intent.get("nextAllowedAt") or ""),
+            "requestedBy": str(intent.get("requestedBy") or ""),
+            "reason": _truncate(str(intent.get("reason") or ""), _RESTART_QUEUE_REASON_LIMIT),
+        }
+        for intent in intents[:_RESTART_QUEUE_MAX_ITEMS]
+    ]
+    return {
+        "owner": owner,
+        "pendingCount": len(intents),
+        "pending": pending,
+    }
+
+
+def _restart_queue_int(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _restart_queue_summary(

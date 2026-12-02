@@ -4233,3 +4233,143 @@ def test_lifecycle_concurrent_first_init_is_idempotent(tmp_path, monkeypatch):
         thread.join(timeout=30)
 
     assert errors == []
+
+
+def _pin_restart_queue_status_base(tmp_path, monkeypatch) -> None:
+    launcher_state_path = tmp_path / ".runtime" / "launcher" / "state.json"
+    launcher_state_path.parent.mkdir(parents=True, exist_ok=True)
+    launcher_state_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(launcher_service, "LAUNCHER_STATE_PATH", launcher_state_path)
+    _pin_empty_launcher_status_store(monkeypatch, tmp_path)
+    monkeypatch.setattr(launcher_service, "load_state", lambda: {
+        "runtimeState": "idle",
+        "managerPid": 0,
+        "stateVersion": 0,
+        "workbench": {
+            "desiredState": "closed",
+            "observedState": "closed",
+            "phase": "steady",
+        },
+    })
+    monkeypatch.setattr(launcher_service, "load_pid", lambda: 0)
+    monkeypatch.setattr(launcher_service, "_is_process_alive", lambda pid: False)
+    monkeypatch.setattr(launcher_service, "is_runtime_manager_process", lambda pid: False)
+    monkeypatch.setattr(launcher_service, "observe_workbench", lambda: {
+        "desiredState": "closed",
+        "observedState": "closed",
+        "phase": "steady",
+        "backendAlive": False,
+        "backendHealthy": False,
+        "backendObserved": False,
+        "browserManaged": True,
+        "browserWindowAlive": False,
+    })
+
+
+def _restart_queue_intent(intent_id: str, *, reason: str = "1 active work item(s) block lifecycle commands.") -> dict:
+    return {
+        "intentId": intent_id,
+        "target": "workbench_restart",
+        "reason": reason,
+        "requestedBy": "electron_main",
+        "sourceCommandId": "",
+        "status": "pending",
+        "createdAt": "2026-06-01T10:00:00+00:00",
+        "updatedAt": "2026-06-01T10:00:01+00:00",
+        "attempts": 2,
+        "failureCount": 1,
+        "lastError": "",
+        "nextAllowedAt": "",
+        "payload": {"action": "restart_workbench"},
+    }
+
+
+def test_launcher_status_exposes_restart_queue_with_electron_owner(tmp_path, monkeypatch):
+    _pin_restart_queue_status_base(tmp_path, monkeypatch)
+    monkeypatch.setattr(launcher_service, "electron_owns_main_line_queue", lambda: True)
+    monkeypatch.setattr(
+        launcher_service,
+        "list_pending_restart_intents",
+        lambda target="": [_restart_queue_intent("intent_a"), _restart_queue_intent("intent_b")],
+    )
+
+    payload = launcher_service.get_launcher_status()
+
+    restart_queue = payload["restartQueue"]
+    assert restart_queue["owner"] == "electron"
+    assert restart_queue["pendingCount"] == 2
+    assert [item["intentId"] for item in restart_queue["pending"]] == ["intent_a", "intent_b"]
+    item = restart_queue["pending"][0]
+    assert set(item) == {
+        "intentId",
+        "target",
+        "createdAt",
+        "updatedAt",
+        "attempts",
+        "failureCount",
+        "nextAllowedAt",
+        "requestedBy",
+        "reason",
+    }
+    assert item["target"] == "workbench_restart"
+    assert item["attempts"] == 2
+    assert item["failureCount"] == 1
+
+
+def test_launcher_status_restart_queue_is_bounded_and_truncated(tmp_path, monkeypatch):
+    _pin_restart_queue_status_base(tmp_path, monkeypatch)
+    monkeypatch.setattr(launcher_service, "electron_owns_main_line_queue", lambda: False)
+    intents = [
+        _restart_queue_intent(
+            f"intent_{index:02d}",
+            reason="x" * 500 if index == 0 else f"reason-{index}",
+        )
+        for index in range(25)
+    ]
+    monkeypatch.setattr(launcher_service, "list_pending_restart_intents", lambda target="": intents)
+
+    payload = launcher_service.get_launcher_status()
+
+    restart_queue = payload["restartQueue"]
+    assert restart_queue["owner"] == "daemon"
+    assert restart_queue["pendingCount"] == 25
+    assert len(restart_queue["pending"]) == 20
+    assert restart_queue["pending"][0]["intentId"] == "intent_00"
+    assert len(restart_queue["pending"][0]["reason"]) == 200
+    assert restart_queue["pending"][-1]["intentId"] == "intent_19"
+
+
+def test_launcher_status_restart_queue_is_empty_when_intents_dir_missing(tmp_path, monkeypatch):
+    _pin_restart_queue_status_base(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        launcher_service,
+        "RESTART_INTENTS_DIR",
+        tmp_path / ".runtime" / "runtime-manager" / "restart-intents",
+    )
+    monkeypatch.setattr(launcher_service, "electron_owns_main_line_queue", lambda: False)
+    monkeypatch.setattr(
+        launcher_service,
+        "list_pending_restart_intents",
+        lambda target="": pytest.fail("missing intents directory must not be scanned"),
+    )
+
+    payload = launcher_service.get_launcher_status()
+
+    assert payload["restartQueue"] == {"owner": "daemon", "pendingCount": 0, "pending": []}
+
+
+def test_launcher_status_restart_queue_survives_read_errors(tmp_path, monkeypatch):
+    _pin_restart_queue_status_base(tmp_path, monkeypatch)
+    intents_dir = tmp_path / ".runtime" / "runtime-manager" / "restart-intents"
+    intents_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(launcher_service, "RESTART_INTENTS_DIR", intents_dir)
+    monkeypatch.setattr(launcher_service, "electron_owns_main_line_queue", lambda: True)
+
+    def broken_list(target=""):
+        raise OSError("unreadable intents directory")
+
+    monkeypatch.setattr(launcher_service, "list_pending_restart_intents", broken_list)
+
+    payload = launcher_service.get_launcher_status()
+
+    assert payload["restartQueue"] == {"owner": "electron", "pendingCount": 0, "pending": []}
