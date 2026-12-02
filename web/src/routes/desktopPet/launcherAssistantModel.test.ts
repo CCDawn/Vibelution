@@ -1539,9 +1539,15 @@ describe("Launcher assistant composer surface model", () => {
 
   it("unlocks the confirmed model switch while its status readback is still pending", async () => {
     const status = { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" }, settings: { ok: true,
-      modelId: "m1", displayName: "助理", modelChoices: [{ modelId: "m1", label: "模型一", providerEnabled: true }, { modelId: "m2", label: "模型二", providerEnabled: true }],
+      modelId: "m1", displayName: "助理", supportsImageInput: false, modelChoices: [{ modelId: "m1", label: "模型一", providerEnabled: true }, { modelId: "m2", label: "模型二", providerEnabled: true }],
       preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } };
+    localStorage.setItem("vibelution.launcher-assistant.composer.v1:embedded:s", JSON.stringify({
+      version: 1, sessionId: "s", surface: "embedded",
+      snapshot: { draft: "查看图片", outstanding: null, acceptedTurnId: "", queuedAcceptance: null,
+        attachments: [{ id: "image-chip", artifactId: "user-image.png", filename: "image.png", contentType: "image/png", sizeBytes: 2, kind: "image" }] },
+    }));
     await renderAssistant(undefined, status, undefined, { embedded: true });
+    expect(conversation?.composerError).toContain("当前模型不支持图片输入");
     let finishReadback!: (value: unknown) => void;
     bridge.getLauncherAssistantStatus.mockImplementation(() => new Promise(resolve => { finishReadback = resolve; }));
     bridge.setLauncherAssistantModel.mockResolvedValue({ modelId: "m2" });
@@ -1552,6 +1558,9 @@ describe("Launcher assistant composer surface model", () => {
     const trigger = container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button');
     expect(trigger?.textContent).toBe("模型二");
     expect(trigger?.disabled).toBe(false);
+    expect(client?.getQueryData<{ settings: { supportsImageInput: unknown } }>(["launcher-assistant", "status"])?.settings.supportsImageInput).toBeNull();
+    expect(conversation?.composerError).toBe("");
+    expect(conversation?.composerAttachments).toHaveLength(1);
     expect(bridge.setLauncherAssistantModel).toHaveBeenCalledTimes(1);
     expect(bridge.sendLauncherAssistantMessage).not.toHaveBeenCalled();
     await act(async () => finishReadback({ ...status, settings: { ...status.settings, modelId: "m2" } }));

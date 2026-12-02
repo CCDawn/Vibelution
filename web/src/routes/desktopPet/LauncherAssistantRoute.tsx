@@ -919,7 +919,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       client.setQueryData<LauncherAssistantStatus>(statusKey, value => {
         if (!value?.settings || value.assistant.agentId !== expected.agentId
           || value.assistant.directSessionId !== expected.directSessionId) return value;
-        return { ...value, settings: { ...value.settings, modelId: receipt.modelId } };
+        return { ...value, settings: { ...value.settings, modelId: receipt.modelId,
+          supportsImageInput: value.settings.modelId === receipt.modelId ? value.settings.supportsImageInput : null } };
       });
       void client.invalidateQueries({ queryKey: statusKey, exact: true });
       void client.invalidateQueries({ queryKey: [launcherConversationApi.cacheKey, "config"], exact: true });
