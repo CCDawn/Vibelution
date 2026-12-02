@@ -28,25 +28,26 @@ from .platform_overview_contracts import (
 )
 from .state_snapshot import ExistingStateSnapshot
 
-_MAX_SESSION_SCAN = 10_000
 _TOP_ERROR_CODES_LIMIT = 10
 _TOP_PROVIDERS_LIMIT = 12
+_LIVE_RUNTIME_OPERATIONS_LIMIT = 200
 
 # Single-entry short-TTL cache for the scene event scan: two overview calls in
 # one assistant turn reuse the same bounded read instead of rescanning every
-# recent scene timeline. Keyed by project root + window start so a different
+# recent scene timeline. Keyed by project root + window hours so consecutive
+# calls within the 3s TTL hit despite wall-clock progression while a different
 # time window misses; the newest entry always wins.
 _SCENE_EVENT_CACHE_TTL_SECONDS = 3.0
 _SCENE_EVENT_CACHE_LOCK = threading.Lock()
-_SCENE_EVENT_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_SCENE_EVENT_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 
 
-def _scene_event_cache_key(project_root: Path, since_iso: str) -> tuple[str, str]:
+def _scene_event_cache_key(project_root: Path, max_hours: int) -> tuple[str, int]:
     try:
         root_key = os.path.normcase(str(project_root.resolve()))
     except OSError:
         root_key = os.path.normcase(str(project_root))
-    return (root_key, since_iso)
+    return (root_key, int(max_hours))
 
 
 def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> tuple[list[dict[str, Any]], int, bool]:
@@ -54,12 +55,11 @@ def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> 
     from core.web.services import runtime_scene_service
 
     cutoff = now - timedelta(hours=max_hours)
-    since_iso = cutoff.isoformat()
-    cache_key = _scene_event_cache_key(project_root, since_iso)
+    cache_key = _scene_event_cache_key(project_root, max_hours)
     with _SCENE_EVENT_CACHE_LOCK:
         cached = _SCENE_EVENT_CACHE.get(cache_key)
         if cached is not None and (time.monotonic() - cached["at"]) < _SCENE_EVENT_CACHE_TTL_SECONDS:
-            return cached["events"], cached["scenes_scanned"], True
+            return list(cached["events"]), cached["scenes_scanned"], True
 
     try:
         payload = runtime_scene_service.read_recent_scene_events(
@@ -217,17 +217,65 @@ def _collect_project_instances_count() -> dict[str, Any]:
         return {"available": False, "reason": "instances_unavailable"}
 
 
+_INACTIVE_OPERATION_STATUSES = frozenset({
+    "completed", "failed", "stopped", "cancelled", "timed_out", "settled", "idle", "empty",
+})
+
+
 def _collect_active_operations_count(gateway: Any) -> dict[str, Any]:
+    """Count active runtime operations by kind without full journal-directory scans.
+
+    Approximation: ``session_turn`` and ``session_queue`` are read once via
+    ``read_session_runtime_inventory(..., include_journal=False)`` (live
+    controller/scheduler + persisted queue metadata, bounded to 200 rows)
+    rather than walking up to 10,000 historical turn-journal directories on
+    disk; historical journal-only turns are not counted here.
+    """
     try:
+        from core.web.services import session_service
+
         from . import runtime_operations
 
         by_kind: dict[str, int] = {}
         available_sources = 0
+
+        try:
+            session_obs = session_service.read_session_runtime_inventory(
+                gateway.project_root,
+                max_rows=_LIVE_RUNTIME_OPERATIONS_LIMIT,
+                include_journal=False,
+            )
+            coverage_by_source = {
+                str(item.get("source") or ""): item
+                for item in (session_obs.get("sourceCoverage") or [])
+                if isinstance(item, dict)
+            }
+            if any(
+                coverage_by_source.get(src, {}).get("state") not in {None, "unavailable"}
+                for src in ("running_controller", "scheduler")
+            ):
+                available_sources += 1
+                by_kind["session_turn"] = sum(
+                    1
+                    for row in (session_obs.get("turns") or [])
+                    if isinstance(row, dict) and row.get("status") not in _INACTIVE_OPERATION_STATUSES
+                )
+            if coverage_by_source.get("persisted_queue", {}).get("state") not in {None, "unavailable"}:
+                available_sources += 1
+                by_kind["session_queue"] = sum(
+                    1
+                    for row in (session_obs.get("queues") or [])
+                    if isinstance(row, dict) and row.get("status") not in _INACTIVE_OPERATION_STATUSES
+                )
+        except Exception:  # noqa: BLE001
+            pass
+
         for kind in runtime_operations.KINDS:
+            if kind in {"session_turn", "session_queue"}:
+                continue
             try:
                 rows, coverage = runtime_operations._snapshot(gateway, kind)
-                active_rows = [row for row in rows if row.get("status") not in {"completed", "failed", "stopped",
-                    "cancelled", "timed_out", "settled", "idle", "empty"}]
+                active_rows = [row for row in rows if row.get("status") not in _INACTIVE_OPERATION_STATUSES]
                 by_kind[kind] = len(active_rows)
                 if coverage.get("state") != "unavailable":
                     available_sources += 1
@@ -246,8 +294,15 @@ def _collect_active_operations_count(gateway: Any) -> dict[str, Any]:
 
 
 def _collect_sessions_count(project_root: Path) -> dict[str, Any]:
+    """Count non-archived sessions via one read-only SQL ``GROUP BY status`` query.
+
+    Approximation: status buckets are derived strictly from the conversation
+    directory table's ``sessions.status`` column in a single aggregate query
+    without paginating rows or loading the full turn-journal runtime inventory.
+    Transient in-flight turn states not yet persisted to ``sessions.status`` are
+    not overlaid here.
+    """
     try:
-        from core.web.services import session_service
         from core.web.services.session import directory_runtime
 
         store = directory_runtime.get_open_directory_store()
@@ -255,58 +310,23 @@ def _collect_sessions_count(project_root: Path) -> dict[str, Any]:
         if store is None or root is None or Path(root).resolve() != project_root:
             return {"available": False, "reason": "session_directory_unavailable"}
 
-        running_ids: set[str] = set()
-        queued_ids: set[str] = set()
-        try:
-            inventory = session_service.read_session_runtime_inventory(project_root, max_rows=_MAX_SESSION_SCAN)
-            for turn in inventory.get("turns") or []:
-                if not isinstance(turn, dict):
-                    continue
-                sid = str(turn.get("sessionId") or "").strip()
-                status = str(turn.get("status") or "").strip().lower()
-                if not sid:
-                    continue
-                if status in {"running", "stopping", "in_progress", "streaming"}:
-                    running_ids.add(sid)
-                elif status == "queued":
-                    queued_ids.add(sid)
-        except Exception:  # noqa: BLE001
-            pass
-
+        grouped = store.repository.count_directory_by_status(include_hidden=True)
         by_status = {"running": 0, "queued": 0, "failed": 0, "ready": 0, "other": 0}
-        seen: set[str] = set()
-        before = None
-        while len(seen) < _MAX_SESSION_SCAN:
-            page = store.repository.list_directory_page(include_hidden=True, query="", limit=200, before=before)
-            batch = page.get("rows") if isinstance(page, dict) else None
-            if not isinstance(batch, list) or not batch:
-                break
-            for row in batch:
-                if not isinstance(row, dict):
-                    continue
-                sid = str(row.get("sessionId") or row.get("id") or "").strip()
-                if not sid or sid in seen:
-                    continue
-                seen.add(sid)
-                status = str(
-                    row.get("lastTurnStatus")
-                    or row.get("last_turn_status")
-                    or row.get("status")
-                    or ""
-                ).strip().lower()
-                if sid in running_ids or status in {"running", "stopping", "streaming", "in_progress"}:
-                    by_status["running"] += 1
-                elif sid in queued_ids or status == "queued":
-                    by_status["queued"] += 1
-                elif status in {"failed", "error", "timed_out"}:
-                    by_status["failed"] += 1
-                elif status in {"", "ready", "idle", "completed", "succeeded", "stopped", "cancelled"}:
-                    by_status["ready"] += 1
-                else:
-                    by_status["other"] += 1
-            if not page.get("hasMore") or not page.get("nextBefore"):
-                break
-            before = page.get("nextBefore")
+        for raw_status, count in grouped.items():
+            n = int(count)
+            if n <= 0:
+                continue
+            status = str(raw_status or "").strip().lower()
+            if status in {"running", "stopping", "streaming", "in_progress"}:
+                by_status["running"] += n
+            elif status == "queued":
+                by_status["queued"] += n
+            elif status in {"failed", "error", "timed_out"} or status.startswith("failed_"):
+                by_status["failed"] += n
+            elif status in {"", "ready", "idle", "completed", "succeeded", "stopped", "cancelled"}:
+                by_status["ready"] += n
+            else:
+                by_status["other"] += n
 
         return {
             "available": True,

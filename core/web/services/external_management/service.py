@@ -87,8 +87,15 @@ class ManagementService:
 
     @staticmethod
     def _default_read_backfill(grant: dict) -> set:
-        """Default read scopes a refresh may add, minus operator reductions."""
+        """Default read scopes a refresh may add for platform-level bindings, minus reductions.
+
+        Narrow single-resource subjects (which do not hold ``platform:describe``)
+        remain frozen so their bind recovery stays strictly idempotent.
+        """
         from .contracts import DEFAULT_READ_SCOPES
+        saved = set(grant.get("scopes") or [])
+        if "platform:describe" not in saved:
+            return set()
         reduced: set = set()
         for proof in (grant.get("scopeReductions") or {}).values():
             receipt = proof.get("receipt") if isinstance(proof, dict) else None

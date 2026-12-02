@@ -709,6 +709,21 @@ class SessionDao:
             next_cursor = directory_cursor_for_row(last)
         return {"rows": mapped, "nextCursor": next_cursor, "total": total}
 
+    def count_directory_by_status(self, *, include_hidden: bool = False) -> dict[str, int]:
+        """Return a single-query count of non-archived sessions grouped by status."""
+        where = ["archived_at_ms IS NULL"]
+        if not include_hidden:
+            where.append("hidden_from_index=0")
+        rows = self._connection.execute(
+            f"""
+            SELECT COALESCE(LOWER(TRIM(status)), '') AS normalized_status, COUNT(*)
+            FROM sessions
+            WHERE {' AND '.join(where)}
+            GROUP BY normalized_status
+            """
+        ).fetchall()
+        return {str(row[0] or ""): int(row[1]) for row in rows}
+
 
 class SessionEdgeDao:
     """Control-plane-only session lineage; transcript lineage remains journaled."""
@@ -1844,6 +1859,10 @@ class ConversationRepository:
     def list_directory_page(self, **values: Any) -> dict[str, Any]:
         with self._database.reader() as connection:
             return SessionDao(connection).list_directory_page(**values)
+
+    def count_directory_by_status(self, *, include_hidden: bool = False) -> dict[str, int]:
+        with self._database.reader() as connection:
+            return SessionDao(connection).count_directory_by_status(include_hidden=include_hidden)
 
     def list_child_sessions(self, parent_session_id: str) -> list[dict[str, Any]]:
         with self._database.reader() as connection:

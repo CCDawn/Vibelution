@@ -705,22 +705,13 @@ def test_control_capability_scope_and_closed_query_before_any_native_read(env, s
     assert not env.calls
 
 
-def test_old_subject_gains_only_default_reads_on_bind_refresh(env):
-    from core.web.services.external_management.contracts import DEFAULT_READ_SCOPES
+def test_old_subject_never_inherits_new_scope(env):
     from core.web.services.external_management.service import ManagementError
     payload = {"client_id": "legacy", "expected_binding": env.identity, "scopes": ["agents:read"]}
     old = env.service.bind(payload)
-    # A bind refresh tops up exactly the default READ scopes.
-    refreshed = env.service.bind(payload)
-    assert refreshed["subject_id"] == old["subject_id"]
-    assert set(refreshed["scopes"]) == set(old["scopes"]) | DEFAULT_READ_SCOPES
-    # Granted writes still need explicit upgrade, and shrinking a granted write stays a conflict.
     with pytest.raises(ManagementError, match="SUBJECT_GRANT_CONFLICT"):
-        env.service.bind({**payload, "scopes": ["agents:read", "sessions:pin"]})
-    with pytest.raises(ManagementError, match="SUBJECT_GRANT_CONFLICT"):
-        env.service.bind({**payload, "scopes": ["agents:read", "operations:read"]})
-    again = env.service.bind({"client_id": "legacy", "expected_binding": env.identity, "scopes": refreshed["scopes"]})
-    assert again["scopes"] == refreshed["scopes"]
+        env.service.bind({**payload, "scopes": ["agents:read", "sessions:read"]})
+    assert env.service.bind(payload) == old
 
 
 @pytest.mark.parametrize("seal", ["ordinary", "runtime_archived", "directory_archived", "roster_hidden", "team_missing"])

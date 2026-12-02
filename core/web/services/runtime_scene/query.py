@@ -1328,12 +1328,17 @@ def read_recent_scene_events(
     """Public bounded reader for recent scene timeline events.
 
     Read-only aggregation surface for cross-module callers (platform overview):
-    scans at most ``max_scenes`` newest scene packages, keeps at most
-    ``max_events_per_scene`` trailing events per scene, and drops events older
-    than the ``since`` cutoff (timezone-aware UTC datetime). Each projected row
-    carries only bounded diagnostic fields — event code, severity, timestamp
-    and provider — never raw event payloads, paths or message text. Sources
-    that cannot be read are reported as unavailable, never silently empty.
+    scans at most ``max_scenes`` newest scene packages by tail-reading each
+    scene timeline backwards from EOF (avoiding full-file parses on large
+    multi-dozen-MB timelines), keeps at most ``max_events_per_scene`` trailing
+    events per scene, and drops events older than the ``since`` cutoff
+    (timezone-aware UTC datetime). Approximation: only a bounded trailing window
+    of each scene timeline is read (at least ``max_events_per_scene`` complete
+    rows plus folding headroom); earlier events in the same scene are skipped.
+    Each projected row carries only bounded diagnostic fields — event code,
+    severity, timestamp and provider — never raw event payloads, paths or
+    message text. Sources that cannot be read are reported as unavailable,
+    never silently empty.
     """
     s = _service()
 
@@ -1346,6 +1351,8 @@ def read_recent_scene_events(
         return {"available": False, "reason": "scene_list_unavailable", "scenesScanned": 0, "events": []}
 
     max_per_scene = max(1, int(max_events_per_scene))
+    # Small headroom so work-run snapshot folding rarely under-fills max_per_scene.
+    tail_raw_limit = max_per_scene + min(max_per_scene, 500)
     projected: list[dict] = []
     scanned = 0
     for scene in scenes[: max(1, int(max_scenes))]:
@@ -1356,7 +1363,7 @@ def read_recent_scene_events(
             continue
         try:
             scene_dir = s._resolve_scene_dir(scene_id)
-            timeline = s._read_scene_timeline(scene_dir)
+            timeline = s._read_scene_timeline_tail(scene_dir, tail_raw_limit)
         except Exception:  # noqa: BLE001 -- one unreadable scene never blocks the others
             continue
         scanned += 1
@@ -1366,6 +1373,7 @@ def read_recent_scene_events(
             if not isinstance(event, dict):
                 continue
             event_ts = s._runtime_scene_event_datetime(event)
+            event_ts_utc = None
             if event_ts is not None:
                 event_ts_utc = (
                     event_ts.astimezone(timezone.utc) if event_ts.tzinfo is not None else event_ts.replace(tzinfo=timezone.utc)

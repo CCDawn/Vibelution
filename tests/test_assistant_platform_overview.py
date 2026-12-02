@@ -511,7 +511,12 @@ def test_scene_event_scan_cache_hits_within_ttl_and_keys_by_window(tmp_path: Pat
     overview_mod._SCENE_EVENT_CACHE.clear()
 
     first = overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
-    second = overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
+    # Consecutive calls within the 3s TTL hit even as wall-clock ``now`` advances.
+    second = overview_mod._scan_scene_events(
+        project_root,
+        max_hours=24,
+        now=now + timedelta(milliseconds=250),
+    )
     assert len(calls) == 1  # second call within TTL reuses the cached scan
     assert first == second and first[2] is True
 
@@ -525,6 +530,67 @@ def test_scene_event_scan_cache_hits_within_ttl_and_keys_by_window(tmp_path: Pat
     monkeypatch.setattr(overview_mod.time, "monotonic", lambda: real_monotonic() + 5)
     overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
     assert len(calls) == 3
+
+
+def test_collect_sessions_count_uses_single_status_aggregate_query(tmp_path: Path, monkeypatch):
+    from core.chat.conversation_store.repository import SessionDao
+    from core.web.services import session_service
+    from core.web.services.session import directory_runtime
+
+    project_root = (tmp_path / "project").resolve()
+    project_root.mkdir()
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                status TEXT,
+                archived_at_ms INTEGER,
+                hidden_from_index INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?)",
+            [
+                ("s1", "running", None, 0),
+                ("s2", "queued", None, 0),
+                ("s3", "failed", None, 0),
+                ("s4", "failed_runtime", None, 1),  # hidden non-archived still counted
+                ("s5", "ready", None, 0),
+                ("s6", "needs_continue", None, 0),
+                ("s7", "failed", 1700000000000, 0),  # archived excluded
+            ],
+        )
+
+        class _Repo:
+            def count_directory_by_status(self, *, include_hidden: bool = False):
+                return SessionDao(conn).count_directory_by_status(include_hidden=include_hidden)
+
+            def list_directory_page(self, **_kw):
+                raise AssertionError("pagination must not be called")
+
+        monkeypatch.setattr(directory_runtime, "get_open_directory_store", lambda: SimpleNamespace(repository=_Repo()))
+        monkeypatch.setattr(directory_runtime, "directory_store_project_root", lambda: project_root)
+        monkeypatch.setattr(
+            session_service,
+            "read_session_runtime_inventory",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("runtime inventory must not be called")),
+        )
+
+        # Verify DAO exclude-hidden option directly as well.
+        assert SessionDao(conn).count_directory_by_status(include_hidden=False)["failed"] == 1
+        assert "failed_runtime" not in SessionDao(conn).count_directory_by_status(include_hidden=False)
+
+        result = overview_mod._collect_sessions_count(project_root)
+        assert result == {
+            "available": True,
+            "total": 6,
+            "byStatus": {"running": 1, "queued": 1, "failed": 2, "ready": 1, "other": 1},
+        }
+    finally:
+        conn.close()
 
 
 @pytest.mark.anyio

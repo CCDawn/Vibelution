@@ -133,13 +133,20 @@ def _queued_rows(project_root: Path, *, max_rows: int) -> tuple[list[dict[str, A
         return [], _coverage("persisted_queue", unavailable=True, reason="read_failed")
 
 
-def read_session_runtime_inventory(project_root: Path, *, max_rows: int = 10000) -> dict[str, Any]:
+def read_session_runtime_inventory(
+    project_root: Path,
+    *,
+    max_rows: int = 10000,
+    include_journal: bool = True,
+) -> dict[str, Any]:
     """Closed observation over running/controller, scheduler and existing queues.
 
     Queues retain queueId: they are pre-Turn rows, and several notices may
     become one Turn while a control_notice opens no model Turn at all.
     No commands, Session hydration, index repair or admission occurs. Journal
-    bytes stay inside the native metadata inventory owner.
+    bytes stay inside the native metadata inventory owner. Pass
+    ``include_journal=False`` for lightweight live-only summaries that must not
+    walk historical turn-journal directories on disk.
     """
     if type(max_rows) is not int or not 1 <= max_rows <= 10000:
         raise ValueError("Invalid metadata inventory limit")
@@ -156,14 +163,15 @@ def read_session_runtime_inventory(project_root: Path, *, max_rows: int = 10000)
             facts, state = [], _coverage(source, unavailable=True, reason="read_failed")
         turns.extend(facts)
         coverage.append(state)
-    try:
-        from core.chat.turn_journal_inventory import read_turn_journal_inventory
-        journal = read_turn_journal_inventory(root, max_directories=max_rows)
-        turns.extend(journal["turns"])
-        coverage.append(_coverage("journal", invalid=journal["invalidCount"], truncated=journal["truncated"],
-                                  unavailable=journal["unavailable"], reason=journal["reason"]))
-    except Exception:
-        coverage.append(_coverage("journal", unavailable=True, reason="read_failed"))
+    if include_journal:
+        try:
+            from core.chat.turn_journal_inventory import read_turn_journal_inventory
+            journal = read_turn_journal_inventory(root, max_directories=max_rows)
+            turns.extend(journal["turns"])
+            coverage.append(_coverage("journal", invalid=journal["invalidCount"], truncated=journal["truncated"],
+                                      unavailable=journal["unavailable"], reason=journal["reason"]))
+        except Exception:
+            coverage.append(_coverage("journal", unavailable=True, reason="read_failed"))
     by_id: dict[tuple[str, str], dict[str, Any]] = {}
     for fact in turns:
         identity = (fact["sessionId"], fact["turnId"])

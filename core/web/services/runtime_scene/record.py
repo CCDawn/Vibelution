@@ -1286,6 +1286,97 @@ def _read_scene_lifecycle(scene_dir: Path, fallback_timeline: list[dict] | None 
     ]
 
 
+_TIMELINE_TAIL_CHUNK_BYTES = 256 * 1024
+_TIMELINE_TAIL_MAX_LINE_BYTES = 4 * 1024 * 1024
+
+
+def _decode_jsonl_line(raw: bytes, *, strip_bom: bool = False) -> dict | None:
+    if strip_bom and raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    try:
+        payload = json.loads(stripped.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _read_jsonl_tail_rows(
+    path: Path,
+    max_rows: int,
+    *,
+    chunk_bytes: int = _TIMELINE_TAIL_CHUNK_BYTES,
+    max_line_bytes: int = _TIMELINE_TAIL_MAX_LINE_BYTES,
+) -> list[dict]:
+    """Read at most ``max_rows`` trailing JSON object rows by scanning backwards.
+
+    Reads from EOF toward offset 0 in fixed-size binary chunks, decoding and
+    parsing only the bytes needed to gather ``max_rows`` valid JSON object
+    lines (or until the start of the file). Lines longer than ``chunk_bytes``
+    are stitched across chunk boundaries up to ``max_line_bytes``; a single
+    line exceeding ``max_line_bytes`` is skipped without unbounded buffering,
+    and an incomplete or corrupt trailing line is skipped cleanly.
+    """
+    limit = max(0, int(max_rows))
+    if limit == 0:
+        return []
+    step = max(1, int(chunk_bytes))
+    line_cap = max(1, int(max_line_bytes))
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            pos = handle.tell()
+            if pos <= 0:
+                return []
+            collected: list[dict] = []
+            trailing = b""
+            skipping_overlong = False
+            while pos > 0 and len(collected) < limit:
+                read_size = min(step, pos)
+                pos -= read_size
+                handle.seek(pos)
+                chunk = handle.read(read_size)
+                if not chunk:
+                    break
+                if skipping_overlong:
+                    nl = chunk.rfind(b"\n")
+                    if nl < 0:
+                        continue
+                    skipping_overlong = False
+                    # Everything after ``nl`` belonged to the overlong line;
+                    # ``chunk[:nl]`` ends right before that newline so we append
+                    # a synthetic newline to flush its trailing complete line.
+                    buf = chunk[:nl] + b"\n"
+                else:
+                    buf = chunk + trailing
+                parts = buf.split(b"\n")
+                for part in reversed(parts[1:]):
+                    if len(part) > line_cap:
+                        continue
+                    row = _decode_jsonl_line(part)
+                    if row is not None:
+                        collected.append(row)
+                        if len(collected) >= limit:
+                            break
+                head = parts[0]
+                if len(head) > line_cap:
+                    skipping_overlong = True
+                    trailing = b""
+                else:
+                    trailing = head
+            if pos == 0 and not skipping_overlong and len(collected) < limit and trailing:
+                if len(trailing) <= line_cap:
+                    row = _decode_jsonl_line(trailing, strip_bom=True)
+                    if row is not None:
+                        collected.append(row)
+            collected.reverse()
+            return collected
+    except OSError:
+        return []
+
+
 def _read_scene_timeline(scene_dir: Path) -> list[dict]:
     s = _service()
     timeline_rows = s._read_jsonl_file(scene_dir / s.TIMELINE_PATH)
@@ -1305,6 +1396,42 @@ def _read_scene_timeline(scene_dir: Path) -> list[dict]:
     for file_path in sorted(events_dir.glob("*.jsonl")):
         component = file_path.stem
         for entry in s._read_jsonl_file(file_path):
+            timeline.append(s._event_payload_to_client_item(entry, scene_dir, component))
+
+    timeline.sort(key=lambda item: (item["timestamp"], item["component"], item["seq"]))
+    return s._fold_repeated_work_run_snapshots(timeline)
+
+
+def _read_scene_timeline_tail(scene_dir: Path, max_events: int) -> list[dict]:
+    """Read only the trailing window of a scene timeline from EOF backwards.
+
+    Approximation: when a scene timeline exceeds ``max_events`` raw entries,
+    only the trailing window (up to ``max_events`` valid JSONL rows from
+    ``timeline.jsonl``, or per ``events/*.jsonl`` component file as fallback)
+    is read, parsed, sorted, and folded. Earlier events in the same scene are
+    not scanned.
+    """
+    s = _service()
+    limit = max(1, int(max_events))
+    timeline_path = scene_dir / s.TIMELINE_PATH
+    if timeline_path.exists():
+        timeline_rows = s._read_jsonl_tail_rows(timeline_path, limit)
+        if timeline_rows:
+            timeline = [
+                s._event_payload_to_client_item(entry, scene_dir, "timeline")
+                for entry in timeline_rows
+            ]
+            timeline.sort(key=lambda item: (item["timestamp"], item["component"], item["seq"]))
+            return s._fold_repeated_work_run_snapshots(timeline)
+
+    events_dir = scene_dir / "events"
+    timeline: list[dict] = []
+    if not events_dir.exists() or not events_dir.is_dir():
+        return timeline
+
+    for file_path in sorted(events_dir.glob("*.jsonl")):
+        component = file_path.stem
+        for entry in s._read_jsonl_tail_rows(file_path, limit):
             timeline.append(s._event_payload_to_client_item(entry, scene_dir, component))
 
     timeline.sort(key=lambda item: (item["timestamp"], item["component"], item["seq"]))
