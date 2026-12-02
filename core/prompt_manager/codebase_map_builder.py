@@ -23,7 +23,12 @@ from datetime import datetime
 from typing import Optional, List, Dict, Tuple
 
 from core.logging import debug as _debug_logger
-from core.prompt_manager.codebase_file_index import file_version, scan_python_file as _scan_file
+from core.prompt_manager.codebase_file_index import (
+    file_version,
+    load_python_snapshot,
+    save_python_snapshot,
+    scan_python_file as _scan_file,
+)
 
 _SCAN_DIRS = ["tools", "core", "tests", "config"]
 
@@ -341,6 +346,7 @@ def _scan_and_build_codebase_map(project_root: Optional[Path] = None, force: boo
         project_root = _resolve_project_root()
 
     files = _collect_python_files(project_root)
+    snapshot = load_python_snapshot(project_root, files)
     total_files = len(files)
 
     # 按目录分组，目录内按文件名排序
@@ -486,6 +492,7 @@ def _scan_and_build_codebase_map(project_root: Optional[Path] = None, force: boo
 
     # 写入 .meta 文件
     _write_meta(map_path, files, timestamp)
+    save_python_snapshot(snapshot, project_root, files)
 
     return content
 
@@ -718,11 +725,9 @@ def _do_rebuild():
 #
 # 冷构建真凶（批八 11.9s，实测本仓 ~12s）：进程内首次 get_codebase_map 时，
 # 任务视图评分（_score_file_relevance）要逐文件取 docstring/imports 做相关性
-# 打分；即使盘上 CODEBASE_MAP.md 仍然有效，进程内 codebase_file_index 的
-# AST 缓存也是空的，全仓 ~2900 个 .py 全部要现读现 parse。预热在后台 worker
-# （core/web/lifecycle 的 StartupJobGroup 守护线程）里提前走与正式构建完全
-# 相同的 get_codebase_map 路径付掉这笔成本；首个正式轮次命中温态（AST 缓存
-# + 任务视图签名缓存），内容产出路径零改动。
+# 打分；即使盘上 CODEBASE_MAP.md 仍然有效，也需要文件级派生元数据。后台预热
+# 与正式构建共用 get_codebase_map，优先复用与当前文件指纹匹配的持久索引，
+# 只有缺失或变化的条目需要重新解析。
 
 _warmup_done = False
 _warmup_state_lock = threading.Lock()
@@ -1026,6 +1031,7 @@ def _render_task_focused_view(
             _task_focused_view_cache.move_to_end(signature)
             return _task_focused_view_cache[signature]
 
+    snapshot = load_python_snapshot(project_root, files)
     context_text = "\n".join(
         part for part in [goal, state_memory_text] if part
     ).strip()
@@ -1062,6 +1068,7 @@ def _render_task_focused_view(
         lines.append(f"- 最近验证焦点: {attention['last_validation_summary']}")
 
     impact_chain = _build_impact_chain_view(top_files, files, project_root)
+    save_python_snapshot(snapshot, project_root, files)
 
     overview = _extract_markdown_section(full_content, "子系统概览")
     dependency = _extract_markdown_section(full_content, "核心依赖 (被依赖最多的模块 Top-10)")
