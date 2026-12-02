@@ -956,7 +956,12 @@ class ManagementService:
         return TeamResultResponse.model_validate(result).model_dump()
 
 
-def build_default_service(project_root: Path) -> ManagementService:
+def build_default_service(project_root: Path, *, storage_resolver=None) -> ManagementService:
+    """Use native routing by default; isolated readers may pin a target route.
+
+    The internal resolver supplies both runtime and data authority. It is not
+    an RPC parameter and does not skip any grant or migration-proof checks.
+    """
     from vibelution_storage import (
         instance_id_for_project,
         load_project_identity,
@@ -968,14 +973,19 @@ def build_default_service(project_root: Path) -> ManagementService:
     from .native import NativeAgentGateway
     from .storage import management_home, migrated_management_subject_exists
     root = Path(project_root).resolve()
-    store = management_home(root)
+
+    def storage():
+        return storage_resolver(root) if storage_resolver is not None else None
+
+    store = management_home(root, active_paths=storage())
 
     def identity():
-        if management_home(root) != store:
+        paths = storage()
+        if management_home(root, active_paths=paths) != store:
             raise ManagementError("TARGET_BINDING_CHANGED", 409)
         binding = {"projectId": load_project_identity(root).project_id, "instanceId": instance_id_for_project(root)}
         source = str(root).casefold()
-        data = str(resolve_project_data_home(root)).casefold()
+        data = str(paths.data if paths is not None else resolve_project_data_home(root)).casefold()
         store_runtime = store.parent
         signature = digest([source, data, str(store_runtime).casefold(), binding])
         # Preserve the authority on server-owned legacy records and their

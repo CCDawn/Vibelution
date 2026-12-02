@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
+import tomllib
+from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,6 +37,74 @@ def parameter_fingerprint(parameters):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
+@contextmanager
+def _source_read_context(project_root):
+    """Keep the dedicated host's own data override out of source reads."""
+    from core.infrastructure.native_runtime import assistant_native_root, is_launcher_assistant_process
+    if not is_launcher_assistant_process():
+        yield None
+        return
+
+    from config.paths import _resolve_operator_path, default_data_home
+    from config.public_config import CONFIG_PATH
+    from core.infrastructure import developer_sandbox
+    from .history_preview import _project_source_paths
+    from .migration_io import check_path, read_stable_file, verify_snapshot
+
+    root = Path(project_root).resolve()
+    if developer_sandbox._project_root(root) != root:
+        raise ValueError("Source project root is ambiguous")
+    config = read_stable_file(Path(CONFIG_PATH), 16 * 1024 * 1024)
+    own = (assistant_native_root() / "data").resolve()
+    public = tomllib.loads(config.raw.decode("utf-8"))
+    storage = public.get("storage", {})
+    if not isinstance(storage, dict) or not isinstance(storage.get("data_home", ""), str):
+        raise ValueError("Source storage configuration is invalid")
+    raw = storage.get("data_home", "").strip()
+    configured = _resolve_operator_path(raw, base_dir=config.path.parent) if raw else None
+    legacy_home = configured or default_data_home().resolve()
+
+    def selected():
+        paths = _project_source_paths(root, config.path, legacy_home=legacy_home)
+        data = (configured or paths.data).resolve()
+        if data == own or data.is_relative_to(own) or own.is_relative_to(data):
+            raise ValueError("Source and assistant storage overlap")
+        check_path(data / "workspace", missing_ok=True)
+        return replace(paths, data=data)
+
+    paths = selected()
+    developer_mode = public.get("launcher", {}).get("developer_mode", {}).get("enabled", False)
+
+    def resolve_storage(target):
+        verify_snapshot(config)
+        if Path(target).resolve() != root or selected() != paths:
+            raise ValueError("Source storage route changed")
+        if developer_mode and developer_sandbox._formal_runtime_root(root) != paths.runtime:
+            raise ValueError("Source sandbox runtime is ambiguous")
+        return paths
+
+    resolve_storage(root)
+    # This existing ContextVar is a per-read cache, not an authorization grant.
+    # Native grant checks and source/config fences remain independent.
+    with developer_sandbox.snapshot_formal_workspace_paths():
+        developer_sandbox._FORMAL_WORKSPACE_SNAPSHOT.get()[root] = paths.data / "workspace"
+
+        def bound_storage(target):
+            result = resolve_storage(target)
+            if developer_mode:
+                check_path(developer_sandbox._active_state_path(root), missing_ok=True)
+            lexical = developer_sandbox.existing_sandboxed_workspace_path(root, public_config=public)
+            check_path(lexical, missing_ok=True)
+            workspace = lexical.resolve()
+            if workspace == own or workspace.is_relative_to(own) or own.is_relative_to(workspace):
+                raise ValueError("Source and assistant workspace overlap")
+            return result
+
+        bound_storage(root)
+        yield bound_storage
+        bound_storage(root)
+
+
 def authorize_read(project_root, credential_path, scope):
     """Recheck the current subject at the native owner; never enroll or upgrade."""
     from core.external_agent.backend_client import _read_json
@@ -50,8 +120,11 @@ def authorize_read(project_root, credential_path, scope):
     if saved.get("revoked"):
         raise DispatchError("项目授权已撤销。", code="SUBJECT_REVOKED")
     try:
-        grant = build_default_service(root)._authorize(saved.get("subjectId", ""),
-            saved.get("capability", ""), scope, saved.get("binding"))
+        with _source_read_context(root) as resolver:
+            service = (build_default_service(root, storage_resolver=resolver) if resolver is not None
+                       else build_default_service(root))
+            grant = service._authorize(saved.get("subjectId", ""),
+                saved.get("capability", ""), scope, saved.get("binding"))
     except Exception as error:
         raise DispatchError("当前授权不允许读取该历史记录。",
                             code=getattr(error, "code", "SUBJECT_DENIED")) from None
@@ -60,6 +133,12 @@ def authorize_read(project_root, credential_path, scope):
 
 def read_flow_observation(project_root, request_id, association, *, verify, metadata_only=True):
     """Read existing native facts after the caller pins its registry and link."""
+    with _source_read_context(project_root):
+        return _read_flow_observation(project_root, request_id, association,
+                                      verify=verify, metadata_only=metadata_only)
+
+
+def _read_flow_observation(project_root, request_id, association, *, verify, metadata_only):
     from config.public_config import CONFIG_PATH
     from core.web.services.external_management.contracts import FlowResultQuery
     from core.web.services.external_management.flow_result import _read

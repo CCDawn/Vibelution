@@ -227,6 +227,174 @@ def test_current_native_read_scope_and_revocation_are_not_bypassed(recovery, mon
     assert revoked.value.code == "SUBJECT_REVOKED"
 
 
+@pytest.mark.parametrize("route", ["canonical", "migrated", "legacy"])
+def test_launcher_profile_override_cannot_replace_source_authority(tmp_path, monkeypatch, route):
+    import os
+    import subprocess
+    import sys
+    from core.assistant_runtime.receipt_recovery import authorize_read
+    from core.web.services.external_management.service import build_default_service
+    from vibelution_storage import resolve_project_storage_paths, storage_migration_state_path
+    import config.public_config as config
+
+    root = tmp_path / "project"
+    (root / ".vibelution").mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / ".vibelution/project.json").write_text(json.dumps({"schemaVersion": 1, "projectId": "test-project"}))
+    source = tmp_path / "source-data"
+    own = tmp_path / "assistant/data"
+    config_path = tmp_path / "operator.toml"
+    config_path.write_text("[storage]\ndata_home = " + json.dumps(source.as_posix()) + "\n")
+    monkeypatch.setattr(config, "CONFIG_PATH", config_path)
+    monkeypatch.setenv("VIBELUTION_CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("VIBELUTION_PROJECTS_HOME", str(tmp_path / "projects"))
+    monkeypatch.delenv("VIBELUTION_DATA_HOME", raising=False)
+    paths = resolve_project_storage_paths(root)
+    if route == "migrated":
+        marker = storage_migration_state_path(paths)
+        marker.parent.mkdir(parents=True)
+        marker.write_text(json.dumps({"schemaVersion": 1, "status": "completed",
+            "projectId": paths.project_id, "instanceId": paths.instance_id}))
+    elif route == "legacy":
+        (root / ".runtime").mkdir()
+        (root / ".runtime/existing.json").write_text("{}")
+    service = build_default_service(root)
+    binding = service.binding()["binding"]
+    grant = service.bind({"client_id": "source-reader", "expected_binding": binding, "scopes": ["teams:read"]})
+    credential = tmp_path / "credential.json"
+    credential.write_text(json.dumps({"projectRoot": str(root), "management": {
+        "subjectId": grant["subject_id"], "capability": grant["subject_capability"], "binding": binding}}))
+    own.mkdir(parents=True)
+    (own / "host-state.json").write_text("{}")
+    monkeypatch.setenv("VIBELUTION_PROCESS_ROLE", "launcher_assistant")
+    monkeypatch.setenv("VIBELUTION_ASSISTANT_NATIVE_ROOT", str(own.parent))
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(own))
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    monkeypatch.setattr("core.infrastructure.native_runtime.assistant_native_root", lambda: own.parent)
+    before = snapshot(tmp_path)
+    assert authorize_read(root, credential, "teams:read")
+    # Freeze the actual Launcher identity before any module imports, unlike a
+    # pytest-process environment patch made after native_runtime was imported.
+    probe = subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from core.infrastructure.native_runtime import is_launcher_assistant_process
+from core.assistant_runtime.receipt_recovery import authorize_read, _source_read_context
+from core.infrastructure.developer_sandbox import formal_workspace_path
+root, credential, source = map(Path, sys.argv[1:])
+assert is_launcher_assistant_process()
+assert authorize_read(root, credential, 'teams:read')
+with _source_read_context(root):
+    assert formal_workspace_path(root) == source / 'workspace'
+""", str(root), str(credential), str(source)], capture_output=True, text=True,
+        timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert probe.returncode == 0, probe.stderr
+    assert snapshot(tmp_path) == before
+    assert os.environ["VIBELUTION_DATA_HOME"] == str(own)
+    with pytest.raises(DispatchError) as denied:
+        authorize_read(root, credential, "teams:results:read")
+    assert denied.value.code == "SCOPE_DENIED"
+    config_path.write_text("[storage]\ndata_home = " + json.dumps((tmp_path / "changed").as_posix()) + "\n")
+    with pytest.raises(DispatchError) as changed:
+        authorize_read(root, credential, "teams:read")
+    assert changed.value.code == "TARGET_BINDING_CHANGED"
+    config_path.write_text("[storage]\ndata_home = " + json.dumps(source.as_posix()) + "\n")
+    from config.paths import resolve_configured_data_home
+    assert resolve_configured_data_home(config_path=config_path) == source
+    stamp = config_path.stat()
+    text = config_path.read_bytes().replace(b"source-data", b"other--data")
+    assert len(text) == stamp.st_size
+    config_path.write_bytes(text)
+    os.utime(config_path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    # Even when the existing generic resolver has a cached old value, this
+    # read must authorize the exact bytes in its new pinned config snapshot.
+    assert resolve_configured_data_home(config_path=config_path) == source
+    with pytest.raises(DispatchError) as cached:
+        authorize_read(root, credential, "teams:read")
+    assert cached.value.code == "TARGET_BINDING_CHANGED"
+    config_path.write_text("[storage]\ndata_home = " + json.dumps(own.as_posix()) + "\n")
+    with pytest.raises(DispatchError) as overlap:
+        authorize_read(root, credential, "teams:read")
+    assert overlap.value.code == "SUBJECT_DENIED"
+    config_path.write_text("[storage]\ndata_home = " + json.dumps(source.as_posix()) + "\n")
+    native_grant_path = service.store.path("subjects", grant["subject_id"])
+    native_grant = service.store.read(native_grant_path)
+    native_grant["revoked"] = True
+    service.store.write(native_grant_path, native_grant)
+    with pytest.raises(DispatchError) as revoked:
+        authorize_read(root, credential, "teams:read")
+    assert revoked.value.code == "SUBJECT_REVOKED"
+
+
+def test_launcher_source_context_rejects_inconsistent_sandbox_runtime(recovery, monkeypatch):
+    from core.assistant_runtime.receipt_recovery import _source_read_context
+    from dataclasses import replace
+    from vibelution_storage import ProjectStoragePaths
+    r = recovery
+    root = r.c.env.root
+    own = root / "profile/data"
+    paths = ProjectStoragePaths(project_root=root, project_id="project", instance_id="test",
+        projects_home=root, project_home=root, instance_home=root, data=root / "source",
+        runtime=root / "native-runtime", logs=root / "logs", memory=root / "memory", cache=root / "cache")
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    monkeypatch.setattr("core.infrastructure.native_runtime.assistant_native_root", lambda: own.parent)
+    routes = [paths]
+    monkeypatch.setattr("core.assistant_runtime.history_preview._project_source_paths", lambda *a, **kw: routes[0])
+    (root / "config.toml").write_text("[launcher.developer_mode]\nenabled = true\n")
+    monkeypatch.setattr("core.infrastructure.developer_sandbox._formal_runtime_root", lambda _: root / "wrong-runtime")
+    with pytest.raises(ValueError, match="sandbox runtime"):
+        with _source_read_context(root):
+            pytest.fail("Ambiguous runtime must not admit a source read")
+    monkeypatch.setattr("core.infrastructure.developer_sandbox._formal_runtime_root", lambda _: paths.runtime)
+    monkeypatch.setattr("core.infrastructure.developer_sandbox.existing_sandboxed_workspace_path",
+                        lambda *a, **kw: root / "safe-sandbox/workspace")
+    with _source_read_context(root) as resolver:
+        assert resolver(root) == paths
+        routes[0] = replace(paths, data=root / "changed")
+        with pytest.raises(ValueError, match="route changed"):
+            resolver(root)
+        routes[0] = paths
+
+
+@pytest.mark.parametrize("mutation", ["root_alias", "workspace_link", "sandbox_link"])
+def test_launcher_source_context_rejects_root_alias_and_workspace_link(recovery, monkeypatch, mutation):
+    import stat
+    from core.assistant_runtime.receipt_recovery import _source_read_context
+    from vibelution_storage import ProjectStoragePaths
+    r = recovery
+    root = r.c.env.root
+    data = root / "source-data"
+    data.mkdir()
+    paths = ProjectStoragePaths(project_root=root, project_id="project", instance_id="test",
+        projects_home=root, project_home=root, instance_home=root, data=data,
+        runtime=root / "native-runtime", logs=root / "logs", memory=root / "memory", cache=root / "cache")
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    monkeypatch.setattr("core.infrastructure.native_runtime.assistant_native_root", lambda: r.profile)
+    monkeypatch.setattr("core.assistant_runtime.history_preview._project_source_paths", lambda *a, **kw: paths)
+    if mutation == "root_alias":
+        monkeypatch.setattr("core.infrastructure.developer_sandbox._project_root", lambda _: root.parent)
+        expected = "root is ambiguous"
+    else:
+        if mutation == "sandbox_link":
+            (root / "config.toml").write_text("[launcher.developer_mode]\nenabled = true\n")
+            monkeypatch.setattr("core.infrastructure.developer_sandbox._formal_runtime_root", lambda _: paths.runtime)
+            (paths.runtime / "developer-mode").mkdir(parents=True)
+            linked = paths.runtime / "developer-mode"
+            monkeypatch.setattr("core.infrastructure.developer_sandbox._active_state_path", lambda _: linked / "active.json")
+        else:
+            linked = data / "workspace"
+        original = Path.lstat
+        def lstat(path, *args, **kwargs):
+            if path == linked:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+            return original(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "lstat", lstat)
+        expected = "linked_source"
+    with pytest.raises(ValueError, match=expected):
+        with _source_read_context(root):
+            pytest.fail("Ambiguous or linked source must not be admitted")
+
+
 def test_old_workspace_attempt_requires_unchanged_pin_and_native_journal(recovery):
     r = recovery
     # Simulate an old path-derived key while retaining its exact Session cause.

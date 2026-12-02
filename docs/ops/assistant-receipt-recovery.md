@@ -26,6 +26,8 @@
 
 ## 操作
 
+独立 Launcher 助理进程读取源项目时，使用同一 operator 配置解析目标数据目录和运行目录，重新核验后同时用于当前授权签名、管理库和原文读取。助理自身的数据目录覆盖不参与源项目路由，不修改进程环境；目标与助理数据目录重叠、配置变化或沙箱运行目录不一致时拒绝读取。普通工作台和独立恢复命令仍使用原来的原生存储解析。
+
 `scripts/recover_assistant_receipts.py --profile <assistant-profile> --project <integration-root> --project-id <registered-id> --source-session <original-session>` 默认预览。确认原生匹配后，加入 `--apply --backup-dir <task-backup-directory>` 才保存引用；备份只允许 Git common-dir 的 `vibelution-cache/task-runtime/assistant-receipt-recovery` 或系统临时目录的 `Vibelution/assistant-receipt-recovery` 子目录。恢复与关联清理共用跨进程锁，发布前重核墓碑、关联和来源。重复运行返回 `reused`，不再次写入。没有来源、没有原关联、指纹不一致、清理围栏、非终态与冲突证据均保留原状；单条原生源不可读不阻断其他独立记录。
 
 旧记录若仅有指纹而无可验证来源，不删除、不改成成功，也不以新请求号重试。启动前失败的旧会话错误只能作为核对线索，不能替代原生执行回执。

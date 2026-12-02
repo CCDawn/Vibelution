@@ -5,11 +5,13 @@ from pathlib import Path
 from core.assistant_runtime.migration_io import check_path
 
 
-def management_home(project_root: Path) -> Path:
+def management_home(project_root: Path, *, active_paths=None) -> Path:
     from vibelution_storage import resolve_active_project_storage_paths, resolve_project_storage_paths
 
     canonical = resolve_project_storage_paths(project_root)
-    active = resolve_active_project_storage_paths(project_root)
+    active = active_paths if active_paths is not None else resolve_active_project_storage_paths(project_root)
+    if active_paths is not None and active.project_root != project_root:
+        raise ValueError("Management storage belongs to another project")
     # The legacy-to-canonical transition is performed by the existing
     # quiesced, verified storage migration, including management receipts.
     runtime = active.runtime if active.runtime == project_root / ".runtime" else canonical.runtime
