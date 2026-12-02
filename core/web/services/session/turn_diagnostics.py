@@ -1351,24 +1351,20 @@ def _active_chat_turn_work_run_for_session(
         return None
     with s._RUNNING_SESSIONS_LOCK:
         active_turn_id = str(s._SESSION_ACTIVE_TURN_IDS.get(normalized_session_id) or "").strip()
-    candidates: list[dict[str, Any]] = []
-    if normalized_turn_id:
-        snapshot = s._WORK_RUN_STORE.load_snapshot("chat_turn", normalized_turn_id)
-        if isinstance(snapshot, dict):
-            candidates.append(snapshot)
-    if active_turn_id:
-        snapshot = s._WORK_RUN_STORE.load_snapshot("chat_turn", active_turn_id)
-        if isinstance(snapshot, dict):
-            candidates.append(snapshot)
-    active = s._WORK_RUN_STORE.load_active_snapshot("chat_turn")
-    if isinstance(active, dict):
-        candidates.append(active)
-    try:
-        candidates.extend(s._WORK_RUN_STORE.list_snapshots("chat_turn", limit=40))
-    except (OSError, ValueError):
-        pass
+    def candidates():
+        # Exact/local hits need neither the global index nor a history scan.
+        if normalized_turn_id:
+            yield s._WORK_RUN_STORE.load_snapshot("chat_turn", normalized_turn_id)
+        if active_turn_id and active_turn_id != normalized_turn_id:
+            yield s._WORK_RUN_STORE.load_snapshot("chat_turn", active_turn_id)
+        yield s._WORK_RUN_STORE.load_active_snapshot("chat_turn")
+        try:
+            yield from s._WORK_RUN_STORE.list_snapshots("chat_turn", limit=40)
+        except (OSError, ValueError):
+            pass
+
     seen_run_ids: set[str] = set()
-    for snapshot in candidates:
+    for snapshot in candidates():
         if not isinstance(snapshot, dict):
             continue
         run_id = str(snapshot.get("runId") or snapshot.get("roundId") or snapshot.get("id") or "").strip()

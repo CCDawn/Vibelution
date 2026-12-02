@@ -6,6 +6,8 @@
 权威授权：[`docs/agents/tool-authorization-entrypoints.md`](../docs/agents/tool-authorization-entrypoints.md) · 机器可读 baseline：`tests/fixtures/tool_authorization/`。
 Registry 元数据：`core/web/services/tool_catalog.py`（`TOOL_CATALOG`）· 工作台：`core/web/services/tool_registry_service.py`。
 
+AutoGLM token 的纯 HTTP 回环请求直接连接，不加载 TLS 证书库或环境代理，避免启动健康检查争用首轮发送/停止线程。仅识别 `localhost` 与回环 IP，不解析任意域名；配置的 HTTPS 或非回环地址保留原 HTTPX 校验与代理行为。超时、错误分类和工具可用性缓存不变。
+
 ---
 
 ## 注册与授权链（所有工具共用）

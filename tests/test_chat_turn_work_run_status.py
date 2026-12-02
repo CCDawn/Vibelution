@@ -13,6 +13,97 @@ from core.web.services.session.turn_diagnostics import (
     list_active_session_work_runs,
     load_chat_turn_work_run_summary,
 )
+from tests.helpers.web_chat_state import _seed_chat_state
+
+
+@pytest.mark.parametrize("owner", [None, "session-other", "session-live"])
+def test_idle_phase_only_checks_the_releasable_active_work_run(monkeypatch, owner):
+    active = None if owner is None else {
+        "runId": "turn-live", "sessionId": owner, "status": "running",
+        "updatedAt": "2026-12-02T12:00:00",
+    }
+
+    class IndexedStore:
+        def load_active_snapshot(self, kind):
+            assert kind == "chat_turn"
+            return active
+
+    def unexpected_history(*_args, **_kwargs):
+        raise AssertionError("idle cleanup must not scan unrelated recent WorkRuns")
+
+    released = []
+    monkeypatch.setattr(session_service, "_WORK_RUN_STORE", IndexedStore())
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _: False)
+    monkeypatch.setattr(session_service, "_is_session_stop_requested", lambda _: False)
+    monkeypatch.setattr(session_service, "_active_chat_turn_work_run_for_session", unexpected_history)
+    monkeypatch.setattr(session_service, "_release_stale_chat_turn_work_run", lambda **kw: released.append(kw))
+
+    assert session_service._conversation_phase("session-live", {"last_turn_status": "ready"}) == "ready"
+    assert len(released) == int(owner == "session-live")
+    if released:
+        assert released[0]["session_id"] == "session-live"
+        assert released[0]["finished_at"] == active["updatedAt"]
+
+
+@pytest.mark.parametrize("matching_legacy_run", [False, True])
+def test_idle_phase_preserves_ownerless_legacy_recovery(monkeypatch, matching_legacy_run):
+    class LegacyStore:
+        def load_active_snapshot(self, _kind):
+            return {"runId": "legacy", "status": "running"}
+
+    candidate = {"runId": "target", "sessionId": "session-live", "status": "running"}
+    looked_up = []
+    released = []
+
+    def lookup(session_id):
+        looked_up.append(session_id)
+        return candidate if matching_legacy_run else None
+
+    monkeypatch.setattr(session_service, "_WORK_RUN_STORE", LegacyStore())
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _: False)
+    monkeypatch.setattr(session_service, "_is_session_stop_requested", lambda _: False)
+    monkeypatch.setattr(session_service, "_active_chat_turn_work_run_for_session", lookup)
+    monkeypatch.setattr(session_service, "_release_stale_chat_turn_work_run", lambda **kw: released.append(kw))
+
+    assert session_service._conversation_phase("session-live", {"last_turn_status": "ready"}) == "ready"
+    assert looked_up == ["session-live"]
+    assert len(released) == int(matching_legacy_run)
+
+
+@pytest.mark.parametrize("tool_backed", [False, True])
+def test_detail_only_reads_recent_work_runs_for_tool_backed_tasks(monkeypatch, tmp_path, tool_backed):
+    scans = []
+
+    class RecentOnlyStore:
+        def load_snapshot(self, _kind, _run_id):
+            return None
+
+        def load_active_snapshot(self, _kind):
+            return None
+
+        def list_snapshots(self, kind, *, limit=None):
+            scans.append((kind, limit))
+            return [{"runId": "turn-recent", "sessionId": "session-live", "status": "running",
+                     "summary": "Still working", "updatedAt": "2026-12-02T12:00:00"}]
+
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(session_service.agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(session_service, "_WORK_RUN_STORE", RecentOnlyStore())
+    _seed_chat_state(tmp_path, active_task={
+        "task_id": "task-live", "status": "reading",
+        "latest_summary": "Reading task files",
+        "metadata": {"source": "task_tool" if tool_backed else "chat"},
+    })
+
+    detail = session_service.get_session_detail("session-live", include_secondary=False)
+
+    assert detail is not None
+    assert scans == ([("chat_turn", 40)] if tool_backed else [])
+    if tool_backed:
+        assert detail["activeTask"]["latestSummary"] == "Still working"
+        assert detail["activeTask"]["metadata"]["liveWorkRunId"] == "turn-recent"
+    else:
+        assert detail["activeTask"] is None
 
 
 def test_list_active_session_work_runs_does_not_read_chat_state(monkeypatch, tmp_path) -> None:
