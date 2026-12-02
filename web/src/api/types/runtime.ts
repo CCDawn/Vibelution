@@ -641,7 +641,7 @@ export type CodeFreshnessRequiredAction =
  * only). The backend may return more fields; extra fields are ignored. */
 export type CodeFreshnessAssistantHostPanel = {
   available: boolean;
-  reason: "host_not_running" | "fingerprint_unreadable" | "running_head_missing" | "packaged_or_other_source" | null;
+  reason: "host_not_running" | "fingerprint_unreadable" | "running_head_missing" | "packaged_or_other_source" | "covered_by_desktop_shell" | null;
   stale: boolean;
   runningHead: string | null;
   currentHead: string;

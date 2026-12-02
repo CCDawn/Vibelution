@@ -142,6 +142,13 @@ export function assistantHostBusyNote(lang: string): string {
     : "个人助理正在处理任务，结束后会自动重载。";
 }
 
+/** Shown after an explicit reload attempt failed for a non-busy reason. */
+export function assistantHostReloadFailedNote(lang: string): string {
+  return lang === "en"
+    ? "Failed to reload the personal assistant. You can try again later."
+    : "重载个人助理失败，可稍后重试";
+}
+
 export function updateBannerAssistantReloadLabel(lang: string): string {
   return lang === "en" ? "Reload personal assistant" : "重载个人助理";
 }

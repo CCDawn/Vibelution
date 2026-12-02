@@ -26,7 +26,7 @@ export const ASSISTANT_CODE_RELOAD_LOG_PREFIX = "ASSISTANT_CODE_RELOAD";
 export type AssistantCodeReloadFreshness = {
   assistantHost: {
     available: boolean;
-    reason: "host_not_running" | "fingerprint_unreadable" | "running_head_missing" | "packaged_or_other_source" | null;
+    reason: "host_not_running" | "fingerprint_unreadable" | "running_head_missing" | "packaged_or_other_source" | "covered_by_desktop_shell" | null;
     stale: boolean;
     runningHead: string | null;
     currentHead: string;

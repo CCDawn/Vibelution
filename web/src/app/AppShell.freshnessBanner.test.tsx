@@ -277,6 +277,31 @@ describe("assistant-host reload banner in the workbench shell", () => {
     expect(consoleWarn).not.toHaveBeenCalledWith("[update] assistant host reload failed", expect.anything());
   });
 
+  it("shows a retryable failure note when manual reload fails and clears it after a succeeding retry", async () => {
+    assistantInvoke
+      .mockRejectedValueOnce(new Error("ASSISTANT_HOST_RESTART_FAILED"))
+      .mockResolvedValueOnce({ restarted: true, state: "ready" });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke: assistantInvoke });
+    await mountShell({
+      health: { servingRelease: "release-serving", activeRelease: "release-serving" },
+      freshness: assistantHostFreshnessPayload(),
+    });
+    await waitForBanner("有更新");
+    await click("有更新");
+    const freshnessFetchesBefore = freshnessFetches;
+    await click("重载个人助理");
+    expect(consoleWarn).toHaveBeenCalledWith("[update] assistant host reload failed", "ASSISTANT_HOST_RESTART_FAILED");
+    expect(document.body.textContent).toContain("重载个人助理失败，可稍后重试");
+    expect(button("重载个人助理").disabled).toBe(false);
+    // Retry succeeds: clears the failure note and refreshes the freshness verdict.
+    await click("重载个人助理");
+    expect(assistantInvoke).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain("重载个人助理失败，可稍后重试");
+    await vi.waitFor(() => {
+      expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
+    }, { timeout: 10_000, interval: 250 });
+  });
+
   it("stays hidden when only the assistant layer is current (requiredAction none)", async () => {
     await mountShell({
       health: { servingRelease: "release-serving", activeRelease: "release-serving" },

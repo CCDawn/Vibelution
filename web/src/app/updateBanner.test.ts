@@ -4,6 +4,7 @@ import {
   UPDATE_BANNER_DISMISSED_STORAGE_KEY,
   assistantHostBusyNote,
   assistantHostReloadBannerCopy,
+  assistantHostReloadFailedNote,
   isUpdateBannerVerdict,
   isLauncherUpdateAvailable,
   updateRestartTarget,
@@ -232,6 +233,8 @@ describe("layered reload copy", () => {
     expect(updateBannerAssistantReloadLabel("en")).toBe("Reload personal assistant");
     expect(assistantHostBusyNote("zh")).toBe("个人助理正在处理任务，结束后会自动重载。");
     expect(assistantHostBusyNote("en")).toContain("automatically once idle");
+    expect(assistantHostReloadFailedNote("zh")).toBe("重载个人助理失败，可稍后重试");
+    expect(assistantHostReloadFailedNote("en")).toContain("Failed to reload the personal assistant");
   });
 
   it("reload copy promises a refresh instead of a restart, bilingually", () => {

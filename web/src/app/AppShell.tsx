@@ -65,6 +65,7 @@ import { useWorkbenchLifecycleActions } from "./useWorkbenchLifecycleActions";
 import {
   assistantHostBusyNote,
   assistantHostReloadBannerCopy,
+  assistantHostReloadFailedNote,
   updateRestartTarget,
   resolveUpdateRestartTarget,
   launcherUpdateBannerCopy,
@@ -1107,9 +1108,9 @@ export function AppShell() {
   // the dismissal must not outlive the page it belonged to.
   const [reloadNoticeDismissed, setReloadNoticeDismissed] = useState(false);
   // Assistant-host reload banner: same session-local dismissal rule, plus the
-  // pending/busy click state for the explicit "重载个人助理" button.
+  // pending/busy/failed click state for the explicit "重载个人助理" button.
   const [assistantReloadNoticeDismissed, setAssistantReloadNoticeDismissed] = useState(false);
-  const [assistantReloadState, setAssistantReloadState] = useState<"idle" | "pending" | "busy">("idle");
+  const [assistantReloadState, setAssistantReloadState] = useState<"idle" | "pending" | "busy" | "failed">("idle");
   const [switchAndReloadState, setSwitchAndReloadState] = useState<"idle" | "pending" | "needsRestart">("idle");
   const [returnNavigationStack, setReturnNavigationStack] = useState(() => readStoredReturnNavigationStack());
   const shutdownPromiseRef = useRef<Promise<void> | null>(null);
@@ -1623,7 +1624,9 @@ export function AppShell() {
       ? frontendSwitchRejectedNote(lang)
       : assistantReloadActionActive && assistantReloadState === "busy"
         ? assistantHostBusyNote(lang)
-        : activeWorkRestartNotice;
+        : assistantReloadActionActive && assistantReloadState === "failed"
+          ? assistantHostReloadFailedNote(lang)
+          : activeWorkRestartNotice;
   const dismissUpdateBanner = useCallback(() => {
     if (reloadActionActive) {
       setReloadNoticeDismissed(true);
@@ -1652,6 +1655,8 @@ export function AppShell() {
       }
       if (!outcome.restarted) {
         console.warn("[update] assistant host reload failed", outcome.state);
+        setAssistantReloadState("failed");
+        return;
       }
       setAssistantReloadState("idle");
       // Refresh the layered verdict so the banner reflects the new host state.
@@ -1659,7 +1664,7 @@ export function AppShell() {
     });
   }, [assistantReloadState, queryClient]);
   // Once the layered verdict stops asking for an assistant reload (reloaded,
-  // auto-reloaded, or the layer disappeared), drop the stale busy/pending click state.
+  // auto-reloaded, or the layer disappeared), drop the stale busy/failed/pending click state.
   useEffect(() => {
     if (!assistantReloadActionActive && assistantReloadState !== "idle") {
       setAssistantReloadState("idle");
@@ -3333,7 +3338,11 @@ export function AppShell() {
                     className={styles.updateBannerRestartButton}
                     onPress={reloadAssistantHost}
                     isDisabled={assistantReloadState === "pending"}
-                    title={assistantReloadState === "busy" ? assistantHostBusyNote(lang) : updateBannerAssistantReloadLabel(lang)}>
+                    title={assistantReloadState === "busy"
+                      ? assistantHostBusyNote(lang)
+                      : assistantReloadState === "failed"
+                        ? assistantHostReloadFailedNote(lang)
+                        : updateBannerAssistantReloadLabel(lang)}>
                     {updateBannerAssistantReloadLabel(lang)}
                   </VButton>
                 ) : (
