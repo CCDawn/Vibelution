@@ -97,6 +97,7 @@ import { startUserAction, type UserActionTracker } from "../../app/userActionTel
 import { isEditAcknowledged, rollbackEditResubmit } from "./chatEditResubmitState";
 import {
   resolveSessionStopTurnId,
+  stopTargetWasSuperseded,
   type DeferredStopIntent,
 } from "./chatStopTurnModel";
 
@@ -1137,8 +1138,8 @@ export function useChatComposerSubmitActions({
     requireCurrentRunningCheck = false,
   ) => {
     const currentDetail = queryClient.getQueryData<SessionDetail>(queryKeys.session(sessionId));
-    if (requireCurrentRunningCheck
-      && !isCurrentRunningSessionTurn(currentDetail, sessionId, acceptedTurnId)) {
+    if (stopTargetWasSuperseded(currentDetail, acceptedTurnId)
+      || (requireCurrentRunningCheck && !isCurrentRunningSessionTurn(currentDetail, sessionId, acceptedTurnId))) {
       discardDeferredStop(sessionId, pendingStop);
       return;
     }

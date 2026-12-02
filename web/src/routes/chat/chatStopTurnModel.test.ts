@@ -126,7 +126,7 @@ describe("chat stop turn model", () => {
   });
 
   it("restores the deferred pre-stop detail when the stop POST fails", () => {
-    const running = detail({ activeTurnId: "turn-2" });
+    const running = detail({ activeTurnId: "", status: "ready", currentPhase: "ready" });
     const deferredStopping = detail({
       activeTurnId: "turn-2",
       currentPhase: "stopping",
@@ -137,17 +137,18 @@ describe("chat stop turn model", () => {
     const target = resolveStopOptimisticTarget(
       { previousDetail: running, stoppingAt: "2026-01-01T00:00:05Z" },
       deferredStopping,
+      "turn-2",
       "2026-01-01T00:00:09Z",
     );
 
-    expect(target.previousDetail).toBe(running);
+    expect(target.previousDetail).toMatchObject({ activeTurnId: "turn-2", currentPhase: "running", stopRequested: false });
     expect(target.stoppingAt).toBe("2026-01-01T00:00:05Z");
   });
 
   it("falls back to the cached detail when the stop was not deferred", () => {
     const running = detail({ activeTurnId: "turn-2" });
 
-    const target = resolveStopOptimisticTarget(undefined, running, "2026-01-01T00:00:09Z");
+    const target = resolveStopOptimisticTarget(undefined, running, "turn-2", "2026-01-01T00:00:09Z");
 
     expect(target.previousDetail).toBe(running);
     expect(target.stoppingAt).toBe("2026-01-01T00:00:09Z");

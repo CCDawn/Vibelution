@@ -91,6 +91,7 @@ import { isEditAcknowledged, rollbackEditResubmit } from "./chatEditResubmitStat
 import {
   resolveStopOptimisticTarget,
   cancelCongestedQueriesForSessionStop,
+  stopTargetWasSuperseded,
   type StopTurnOptimisticContext,
 } from "./chatStopTurnModel";
 
@@ -365,7 +366,7 @@ export type ChatComposerTurnMutations = {
   editResubmitMutation: UseMutationResult<SessionDetail, Error, EditResubmitVariables, unknown>;
   regenerateMutation: UseMutationResult<SessionDetail, Error, RegenerateVariables, unknown>;
   switchHeadMutation: UseMutationResult<SessionDetail, Error, SwitchHeadVariables, unknown>;
-  stopTurnMutation: UseMutationResult<SessionDetail, Error, StopTurnVariables, unknown>;
+  stopTurnMutation: UseMutationResult<SessionDetail | null, Error, StopTurnVariables, unknown>;
   sessionGuidanceMutation: UseMutationResult<
     SessionDetail,
     Error,
@@ -620,8 +621,13 @@ export function useChatComposerTurnMutations({
             // to put a terminal/newer session back into running.
             return acceptedDetail;
           }
-          const ownedDetail = acceptedDetail?.stopRequested ? acceptedDetail : markSessionDetailRunning(acceptedDetail);
-          return ownedDetail ? { ...ownedDetail, activeTurnId: acceptedTurnId } : ownedDetail;
+          const ownedDetail = markSessionDetailRunning(acceptedDetail);
+          if (!ownedDetail) return ownedDetail;
+          return {
+            ...ownedDetail,
+            activeTurnId: acceptedTurnId,
+            currentPhase: acceptedDetail?.stopRequested ? acceptedDetail.currentPhase : ownedDetail.currentPhase,
+          };
         });
       }
       const acceptedDetail = queryClient.getQueryData<SessionDetail>(queryKeys.session(variables.sessionId));
@@ -1138,9 +1144,15 @@ export function useChatComposerTurnMutations({
   });
 
   const stopTurnMutation = useMutation({
-    mutationFn: async ({ sessionId, turnId }: StopTurnVariables) =>
-      stopSessionTurn(sessionId, turnId),
-    onMutate: async (variables: StopTurnVariables) => {
+    mutationFn: async ({ sessionId, turnId, deferredStop }: StopTurnVariables) => {
+      const current = queryClient.getQueryData<SessionDetail>(queryKeys.session(sessionId));
+      if (deferredStop && stopTargetWasSuperseded(current, turnId)) return null;
+      return stopSessionTurn(sessionId, turnId);
+    },
+    onMutate: (variables: StopTurnVariables): (StopTurnOptimisticContext & { telemetry: UserActionTracker }) | undefined => {
+      const key = queryKeys.session(variables.sessionId);
+      const current = queryClient.getQueryData<SessionDetail>(key);
+      if (stopTargetWasSuperseded(current, variables.turnId)) return;
       const telemetry = startUserAction("session_turn_stop", {
         sessionId: variables.sessionId,
         turnId: variables.turnId,
@@ -1148,28 +1160,31 @@ export function useChatComposerTurnMutations({
       // Abort congested in-flight queries without waiting for them: the stop
       // POST must not queue behind a slow detail/list fetch.
       void cancelCongestedQueriesForSessionStop(queryClient, variables.sessionId);
-      // Enter the stopping phase immediately; the POST only acknowledges the
-      // request and the worker publishes the authoritative stopped snapshot.
-      // A deferred stop already patched the UI at click time, so it re-applies
-      // the same intent while restoring the real pre-stop detail on failure.
+      // Patch only the current projection. The click-time snapshot is only
+      // used to recover the phase of the same turn on error.
       const target = resolveStopOptimisticTarget(
-        variables.deferredStop,
-        queryClient.getQueryData<SessionDetail>(queryKeys.session(variables.sessionId)),
-        new Date().toISOString(),
+        variables.deferredStop, current, variables.turnId, new Date().toISOString(),
       );
-      const previousDetail = target.previousDetail;
-      const stoppingAt = target.stoppingAt;
-      const optimisticDetail = markSessionDetailStopping(previousDetail, { requestedAt: stoppingAt });
-      if (optimisticDetail) {
-        queryClient.setQueryData(queryKeys.session(variables.sessionId), optimisticDetail);
+      if (!current?.stopRequested || current.stopRequestedAt === variables.deferredStop?.stoppingAt) {
+        queryClient.setQueryData<SessionDetail>(key, (latest) =>
+          stopTargetWasSuperseded(latest, variables.turnId)
+            ? latest
+            : markSessionDetailStopping(latest, { requestedAt: target.stoppingAt }),
+        );
+        return { telemetry, ...target };
       }
-      return { telemetry, previousDetail, stoppingAt };
+      return { telemetry };
     },
     onSuccess: (nextDetail, variables, context) => {
+      if (!nextDetail) return;
       context?.telemetry?.succeeded({
         sessionId: variables.sessionId,
         turnId: variables.turnId,
       });
+      const stopPending = nextDetail.stopRequested || nextDetail.currentPhase === "stopping";
+      const current = queryClient.getQueryData<SessionDetail>(queryKeys.session(variables.sessionId));
+      if (stopPending && (stopTargetWasSuperseded(current, variables.turnId)
+        || stopTargetWasSuperseded(current, nextDetail.activeTurnId ?? ""))) return;
       setSessionComposerErrors((current) => ({
         ...current,
         [variables.sessionId]: "",
@@ -1177,7 +1192,7 @@ export function useChatComposerTurnMutations({
       syncSessionDetail(nextDetail);
       // The stop receipt leaves execution owned. The stream, or detail polling
       // when disconnected, reconciles the committed stop before index refresh.
-      if (!nextDetail.stopRequested && nextDetail.currentPhase !== "stopping") {
+      if (!stopPending) {
         void chatWorkspaceCache.afterSessionChanged();
       }
     },
@@ -1186,15 +1201,20 @@ export function useChatComposerTurnMutations({
         sessionId: variables.sessionId,
         turnId: variables.turnId,
       });
+      const key = queryKeys.session(variables.sessionId);
+      const current = queryClient.getQueryData<SessionDetail>(key);
+      if (stopTargetWasSuperseded(current, variables.turnId)) return;
       // Clear the optimistic stopping patch only when nothing newer replaced it.
-      if (context?.stoppingAt) {
-        queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (current) => {
-          if (!current) {
-            return current;
-          }
-          return clearSessionDetailStopping(current, {
-            requestedAt: context.stoppingAt,
-            previous: context.previousDetail,
+      const stoppingAt = context?.stoppingAt;
+      if (stoppingAt) {
+        const previous = context?.previousDetail;
+        queryClient.setQueryData<SessionDetail>(key, (latest) => {
+          if (!latest) return latest;
+          return clearSessionDetailStopping(latest, {
+            requestedAt: stoppingAt,
+            previous: previous && latest.currentPhase !== "stopping"
+              ? { ...previous, currentPhase: latest.currentPhase }
+              : previous,
           });
         });
       }

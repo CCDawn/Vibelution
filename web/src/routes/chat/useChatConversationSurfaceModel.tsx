@@ -15,6 +15,7 @@ import type {
   ConversationTurnModelControl,
   ConversationViewProps,
 } from "../../components/conversation/conversationViewTypes";
+import { activeTurnStageLabel } from "../../components/conversation/conversationActiveTurnStatusPresentation";
 import type { TranslationKey } from "../../i18n/dictionary";
 import { resolveChatUserDisplayName } from "../chatCompactPanel";
 import { teamWorkspaceRoute } from "../teams/researchWorkspaceModel";
@@ -483,7 +484,7 @@ export function useChatConversationSurfaceModel({
       cancelComposerModeLabel: t("cancelEditMessage"),
       turnError: detail.lastTurnError,
       stopLabel: t("stop"),
-      stopPendingLabel: t("stopPending"),
+      stopPendingLabel: activeTurnStageLabel("stopping", lang),
       safeGuidanceLabel: t("safeGuidance"),
       safeGuidancePendingLabel: t("safeGuidancePending"),
       interruptGuidanceLabel: t("interruptGuidance"),

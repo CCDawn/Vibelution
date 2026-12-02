@@ -616,6 +616,7 @@ export async function uploadAttachmentsThenEditResubmit({
     }
     editSessionId = resolveComposerSessionId(activeSessionId);
     if (isModelParametersSavePendingNow()) {
+      restorePendingStopAfterUploadFailure(editSessionId);
       return;
     }
     editResubmitMutation.mutate({

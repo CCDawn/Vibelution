@@ -972,10 +972,9 @@ def _persist_session_interrupted_snapshot(
         and live_mental is None
     )
 
-    # Normalizing the visible transcript costs about a second on long sessions.
-    # Build it before taking the global chat-state lock; the in-lock check below
-    # stays atomic against the worker's own persist but only needs the raw tail.
-    messages = s._session_ledger_visible_messages(session_id)
+    # Stop settlement needs business history, without UI transcript enrichment.
+    # Read before the global chat-state lock; the atomic check needs only the tail.
+    messages = s._session_ledger_visible_messages(session_id, for_runtime=True)
     with s._CHAT_STATE_LOCK:
         conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
         if conversation is None:

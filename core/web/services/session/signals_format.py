@@ -1486,7 +1486,7 @@ def _session_ledger_last_message_is_stopped_turn(session_id: str) -> bool:
 
 
 def _session_ledger_visible_messages(
-    session_id: str, *, for_runtime: bool = False,
+    session_id: str, *, for_runtime: bool = False, events: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Read fresh journal-derived rows, omitting UI enrichment for runtime callers.
 
@@ -1497,7 +1497,8 @@ def _session_ledger_visible_messages(
     normalized_session_id = str(session_id or "").strip()
     if not normalized_session_id:
         return []
-    events = s._load_session_conversation_events_cached(normalized_session_id)
+    if events is None:
+        events = s._load_session_conversation_events_cached(normalized_session_id)
     if not events:
         return []
     language = s.get_web_language()

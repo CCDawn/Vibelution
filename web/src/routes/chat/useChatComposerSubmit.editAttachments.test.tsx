@@ -79,7 +79,7 @@ const imageAttachment: ComposerImageAttachment = {
   contentType: "image/png",
 };
 
-function Harness({ queryClient, sessionBusy = false, activeTurnId = "turn-1", activeSessionId = "session-1", targetAttachments, trayImages, withEditTarget = true }: {
+function Harness({ queryClient, sessionBusy = false, activeTurnId = "turn-1", activeSessionId = "session-1", targetAttachments, trayImages, withEditTarget = true, isModelParametersSavePending }: {
   queryClient: QueryClient;
   sessionBusy?: boolean;
   activeTurnId?: string;
@@ -88,6 +88,7 @@ function Harness({ queryClient, sessionBusy = false, activeTurnId = "turn-1", ac
   trayImages?: ComposerImageAttachment[];
   /** False exercises the direct-submit path instead of edit-resubmit. */
   withEditTarget?: boolean;
+  isModelParametersSavePending?: () => boolean;
 }) {
   const chatWorkspaceCache = useRef(createChatWorkspaceCache(queryClient)).current;
   const imageUploadInFlightRef = useRef<Record<string, boolean>>({});
@@ -167,6 +168,7 @@ function Harness({ queryClient, sessionBusy = false, activeTurnId = "turn-1", ac
     detail: detailRef.current,
     setMentalModelEnabledForNextTurn: () => undefined,
     setRuntimeStatusEnabledForNextTurn: () => undefined,
+    isModelParametersSavePending,
   });
 
   return (
@@ -477,6 +479,48 @@ describe("useChatComposerSubmit edit-resubmit attachments", () => {
       "session-1",
       "accepted-edit-turn",
     );
+  });
+
+  it("clears an edit upload stop intent when a model settings save blocks the POST", async () => {
+    const queryClient = new QueryClient();
+    const key = queryKeys.session("session-1");
+    queryClient.setQueryData(key, {
+      id: "session-1", status: "ready", currentPhase: "ready", messages: [],
+      stopRequested: false, stopRequestedAt: "",
+    });
+    let savePending = false;
+    let finishUpload!: (result: { artifactId: string }) => void;
+    apiMocks.uploadSessionImageAttachment.mockImplementationOnce(() => new Promise((resolve) => {
+      finishUpload = resolve;
+    }));
+    const isModelParametersSavePending = () => savePending;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const render = (activeTurnId: string, sessionBusy: boolean) => root?.render(
+      <QueryClientProvider client={queryClient}>
+        <Harness queryClient={queryClient} activeTurnId={activeTurnId} sessionBusy={sessionBusy}
+          isModelParametersSavePending={isModelParametersSavePending} />
+      </QueryClientProvider>,
+    );
+    await act(async () => render("", false));
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="submit"]')?.click());
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="stop"]')?.click());
+    expect(queryClient.getQueryData<SessionDetail>(key)?.currentPhase).toBe("stopping");
+
+    savePending = true;
+    await act(async () => finishUpload({ artifactId: "artifact-edit-1" }));
+    expect(apiMocks.editResubmitSessionMessage).not.toHaveBeenCalled();
+    expect(apiMocks.stopSessionTurn).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData<SessionDetail>(key)).toMatchObject({ currentPhase: "ready", stopRequested: false });
+
+    savePending = false;
+    queryClient.setQueryData<SessionDetail>(key, (detail) => detail && ({
+      ...detail, activeTurnId: "later-turn", status: "running", currentPhase: "running",
+    }));
+    await act(async () => render("later-turn", true));
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="stop"]')?.click());
+    expect(apiMocks.stopSessionTurn).toHaveBeenCalledExactlyOnceWith("session-1", "later-turn");
   });
 
   it("restores the pre-stop detail after upload failure across a session switch and keeps the next turn independent", async () => {

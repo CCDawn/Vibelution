@@ -446,6 +446,59 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(invalidateQueries).not.toHaveBeenCalled();
   });
 
+  it("sends the direct stop for a newer active-layer turn without painting the cached older turn", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    const olderProjection = { id: sessionId, status: "running", currentPhase: "thinking", activeTurnId: "older-turn" };
+    queryClient.setQueryData(key, olderProjection);
+    vi.mocked(stopSessionTurn).mockResolvedValueOnce({
+      id: sessionId, activeTurnId: "turn-1", currentPhase: "stopping", stopRequested: true,
+    } as SessionDetail);
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "", mode: "safe" }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="session-stop"]')?.click());
+    await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe("success"));
+
+    expect(stopSessionTurn).toHaveBeenCalledWith(sessionId, "turn-1");
+    expect(queryClient.getQueryData(key)).toEqual(olderProjection);
+  });
+
+  it.each(["settled", "replaced"] as const)("ignores a late stop acknowledgement after the stream has %s the turn", async (outcome) => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(key, { id: sessionId, status: "running", currentPhase: "thinking", activeTurnId: "turn-1" });
+    let acknowledge!: (response: SessionDetail) => void;
+    vi.mocked(stopSessionTurn).mockImplementationOnce(() => new Promise((resolve) => { acknowledge = resolve; }));
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "", mode: "safe" }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="session-stop"]')?.click());
+    expect(queryClient.getQueryData<SessionDetail>(key)?.currentPhase).toBe("stopping");
+    const projection = {
+      id: sessionId,
+      currentPhase: outcome === "settled" ? "ready" : "responding",
+      status: outcome === "settled" ? "completed" : "running",
+      activeTurnId: outcome === "settled" ? "" : "turn-2",
+      lastTurnTerminalTurnId: outcome === "settled" ? "turn-1" : "turn-previous",
+      terminalReason: "stopped_by_user",
+      stopRequested: false, stopRequestedAt: "", ledgerSeq: 12,
+    };
+    queryClient.setQueryData(key, projection);
+    await act(async () => acknowledge({
+      id: sessionId, activeTurnId: "turn-1", currentPhase: "stopping", stopRequested: true,
+    } as SessionDetail));
+    await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe("success"));
+
+    expect(queryClient.getQueryData(key)).toEqual(projection);
+  });
+
   it("steers the typed follow-up into the running turn instead of queueing it", async () => {
     const { mutations, submitTurn, guidance } = createMutations();
     await mount({

@@ -708,6 +708,41 @@ def test_persist_operator_stop_keeps_existing_ready_semantics(tmp_path, monkeypa
     assert "last_turn_terminal_problem_code" not in stored
 
 
+def test_late_operator_stop_keeps_completed_capture_history(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(session_service, "_is_session_stop_requested", lambda _sid: True)
+    monkeypatch.setattr(session_service, "ChatDatasetCaptureService", lambda **kw: SimpleNamespace(should_capture_mode=lambda mode: True))
+    _seed_running_session(tmp_path, "late-stop", "turn-current")
+    for turn_id in ("turn-old-a", "turn-old-b", "turn-current"):
+        session_service._append_session_conversation_event(
+            "late-stop", turn_id, session_service.EVENT_USER_MESSAGE,
+            payload={"content": turn_id}, source="test",
+        )
+        if turn_id != "turn-current":
+            session_service._append_session_conversation_event(
+                "late-stop", turn_id, session_service.EVENT_ASSISTANT_MESSAGE,
+                payload={"content": f"answer {turn_id}"}, source="test",
+            )
+    before = session_service._build_chat_turn_records_from_messages(
+        session_service._session_ledger_visible_messages("late-stop")
+    )
+    captured = []
+    monkeypatch.setattr(
+        session_service, "_capture_session_chat_candidate",
+        lambda sid, messages: captured.extend(session_service._build_chat_turn_records_from_messages(messages)),
+    )
+    receipt = persist._persist_session_turn_result(
+        "late-stop", {"status": "completed", "summary": "finished", "raw_output": "finished"},
+        turn_id="turn-current",
+    )
+    assert receipt["finalStatus"] == "completed"
+    assert len(before) == 2
+    assert captured[:2] == before
+    assert len(captured) == 3
+
+
 def test_persist_provider_failure_lands_usage_fact(tmp_path, monkeypatch) -> None:
     """A failed_provider turn carries its attempt's usage like a success does."""
 

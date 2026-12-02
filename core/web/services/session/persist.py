@@ -458,13 +458,10 @@ def _persist_session_turn_result(
         except Exception:
             pass
         return
-    # Dataset capture consumes assistant turnItems. Other settlement readers
-    # need only runtime fields; in particular a stopped turn is never captured.
-    needs_capture_projection = (
-        not runtime_stop_requested
-        and s.ChatDatasetCaptureService(project_root=s.PROJECT_ROOT).should_capture_mode("chat")
-    )
-    messages = s._session_ledger_visible_messages(session_id, for_runtime=not needs_capture_projection)
+    # Freeze the journal read so optional dataset capture uses this same history
+    # even if the worker records more events before the terminal commit.
+    history_events = s._load_session_conversation_events_cached(session_id)
+    messages = s._session_ledger_visible_messages(session_id, for_runtime=True, events=history_events)
     conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
     if conversation is None:
         return
@@ -1015,7 +1012,13 @@ def _persist_session_turn_result(
     tool_calls = s._normalize_message_tool_calls(s._extract_chat_tool_calls(result))
     feedback_event_count = len(s._normalize_message_feedback_events(feedback_events_for_result))
     if final_status == "completed":
-        capture_messages = [*messages, assistant_entry]
+        if s.ChatDatasetCaptureService(project_root=s.PROJECT_ROOT).should_capture_mode("chat"):
+            # A late stop can still finish successfully. Decide from the final
+            # verdict, not the stop flag, and retain rich historical answers.
+            capture_messages = [
+                *s._session_ledger_visible_messages(session_id, events=history_events),
+                assistant_entry,
+            ]
         agent_inbox_reply = s._build_agent_inbox_turn_reply(
             messages,
             assistant_text=assistant_text,

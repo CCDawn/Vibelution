@@ -20,11 +20,13 @@ describe("ordinary workbench continuation wiring", () => {
     const root = createRoot(host);
     const continueTurn = vi.fn();
     let handler: (() => void) | undefined;
+    let stopPendingLabel: string | undefined;
     function Harness() {
       const model = useChatConversationSurfaceModel({
         activeSessionId: "session-a",
         detail: { id: "session-a", title: "stopped", currentPhase: "ready", messages: [] },
-        t: (key: string) => key,
+        lang: "zh",
+        t: (key: string) => key === "stopPending" ? "终止中" : key,
         loadEarlierSessionMessagesMutation: { isPending: false },
         regenerateMutation: { isPending: false },
         switchHeadMutation: { isPending: false },
@@ -35,11 +37,13 @@ describe("ordinary workbench continuation wiring", () => {
         verifiedCompanionMode,
       } as unknown as ChatConversationSurfaceModelInput);
       handler = model?.composerChrome.onContinueTurn;
+      stopPendingLabel = model?.composerChrome.stopPendingLabel;
       return <button disabled={!handler} onClick={handler}>Continue</button>;
     }
     try {
       await act(() => root.render(<Harness />));
       expect(handler).toBe(enabled ? continueTurn : undefined);
+      expect(stopPendingLabel).toBe("正在停止");
       await act(() => host.querySelector("button")!.click());
       expect(continueTurn).toHaveBeenCalledTimes(enabled ? 1 : 0);
     } finally {

@@ -10,6 +10,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionDetail } from "../../api/types";
 import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
+import { stopTargetWasSuperseded } from "./chatStopTurnModel";
 import {
   bindActiveTurnLayerToTurnId,
   createOptimisticActiveTurnLayer,
@@ -86,7 +87,8 @@ export function isCurrentRunningSessionTurn(
   turnId: string,
 ): boolean {
   const normalizedTurnId = String(turnId || "").trim();
-  if (!detail || String(detail.id || "").trim() !== sessionId || !normalizedTurnId) return false;
+  if (!detail || String(detail.id || "").trim() !== sessionId || !normalizedTurnId
+    || stopTargetWasSuperseded(detail, normalizedTurnId)) return false;
   const turnLayer = createOptimisticActiveTurnLayer({ sessionId, turnId: normalizedTurnId, accepted: true });
   if (turnLayer && !settleActiveTurnLayerFromDetail(turnLayer, detail)) return false;
   // Stop click optimistically changes the phase to "stopping" before the

@@ -432,6 +432,83 @@ describe("useChatComposerSubmit blocked upload batch", () => {
     client.clear();
   });
 
+  it("keeps the accepted owner and new stream rows through a delayed, rejected stop", async () => {
+    const client = new QueryClient();
+    seedSessionDetail(client, "session-1");
+    const key = queryKeys.session("session-1");
+    let finishUpload!: (result: { artifactId: string }) => void;
+    let rejectStop!: (error: Error) => void;
+    uploadGate = () => new Promise((resolve) => { finishUpload = resolve; });
+    vi.mocked(stopSessionTurn).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStop = reject; }));
+    const mounted = mount(<MutationsWire queryClient={client}>{(mutations) =>
+      <Harness queryClient={client} attachments={[makeAttachment("good.png")]} mutations={mutations} />
+    }</MutationsWire>);
+    act(() => (mounted.querySelector('[data-testid="submit"]') as HTMLButtonElement).click());
+    act(() => (mounted.querySelector('[data-testid="stop"]') as HTMLButtonElement).click());
+    expect(stopSessionTurn).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishUpload({ artifactId: "uploaded-1" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(stopSessionTurn).toHaveBeenCalledExactlyOnceWith("session-1", "turn-accepted-1");
+    expect(client.getQueryData<SessionDetail>(key)).toMatchObject({
+      status: "running", currentPhase: "stopping", activeTurnId: "turn-accepted-1",
+    });
+    const row = optimisticRows(client, "session-1")[0];
+    expect(row).toMatchObject({ metadata: { turnId: "turn-accepted-1" }, attachments: [{ filename: "good.png" }] });
+    const streamRow = {
+      id: "assistant-stream", role: "assistant" as const, content: "partial answer",
+      turnId: "turn-accepted-1", status: "running", timestamp: "2026-09-28T00:00:01.000Z",
+    };
+    client.setQueryData<SessionDetail>(key, (detail) => detail && ({
+      ...detail, messages: [...detail.messages, streamRow],
+    }));
+
+    await act(async () => {
+      rejectStop(new Error("stop unavailable"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(client.getQueryData<SessionDetail>(key)).toMatchObject({
+      status: "running", currentPhase: "running", stopRequested: false, activeTurnId: "turn-accepted-1",
+      messages: expect.arrayContaining([row, streamRow]),
+    });
+    client.clear();
+  });
+
+  it.each(["settled", "replaced"] as const)("drops a deferred stop when the stream has %s the turn before the submit receipt", async (outcome) => {
+    const client = new QueryClient();
+    seedSessionDetail(client, "session-1");
+    const key = queryKeys.session("session-1");
+    let accept!: (result: SessionTurnAcceptedResponse) => void;
+    submitSessionMessageMock.mockImplementationOnce(() => new Promise((resolve) => { accept = resolve; }));
+    const mounted = mount(<MutationsWire queryClient={client}>{(mutations) =>
+      <Harness queryClient={client} attachments={[]} mutations={mutations} />
+    }</MutationsWire>);
+    await act(async () => {
+      (mounted.querySelector('[data-testid="submit"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (mounted.querySelector('[data-testid="stop"]') as HTMLButtonElement).click();
+    });
+    expect(client.getQueryData<SessionDetail>(key)?.currentPhase).toBe("stopping");
+    const projection = {
+      activeTurnId: outcome === "settled" ? "" : "turn-replacement",
+      status: outcome === "settled" ? "completed" : "running",
+      currentPhase: outcome === "settled" ? "ready" : "thinking",
+      terminalReason: "success", lastTurnTerminalTurnId: outcome === "settled" ? "turn-accepted-1" : "turn-previous",
+      stopRequested: false, stopRequestedAt: "", ledgerSeq: 12,
+    };
+    client.setQueryData<SessionDetail>(key, (detail) => detail && ({ ...detail, ...projection }));
+    await act(async () => {
+      accept({ turnId: "turn-accepted-1", acceptedAt: "2026-09-28T00:00:00.000Z" });
+    });
+
+    expect(stopSessionTurn).not.toHaveBeenCalled();
+    expect(client.getQueryData<SessionDetail>(key)).toMatchObject(projection);
+    client.clear();
+  });
+
   it("keeps message previews until canonical reconciliation and preserves newly added draft images", async () => {
     const client = new QueryClient();
     seedSessionDetail(client, "session-1");

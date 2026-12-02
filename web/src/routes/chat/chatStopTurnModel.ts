@@ -43,16 +43,37 @@ export type DeferredStopIntent = StopTurnOptimisticContext & {
   recoveredAcceptedTurnId?: string;
 };
 
+export function stopTargetWasSuperseded(detail: SessionDetail | undefined, turnId: string) {
+  const target = clean(turnId).replace(/^live:/, "");
+  const owner = clean(detail?.activeTurnId).replace(/^live:/, "");
+  const settled = clean(detail?.lastTurnTerminalTurnId).replace(/^live:/, "");
+  return Boolean(target && (settled === target || (owner && owner !== target)));
+}
+
 export function resolveStopOptimisticTarget(
   deferredStop: StopTurnOptimisticContext | undefined,
   cachedDetail: SessionDetail | undefined,
+  turnId: string,
   now: string,
 ): { previousDetail: SessionDetail | undefined; stoppingAt: string } {
   const deferredStoppingAt = clean(deferredStop?.stoppingAt);
-  if (deferredStoppingAt) {
-    return { previousDetail: deferredStop?.previousDetail, stoppingAt: deferredStoppingAt };
+  if (!cachedDetail || !deferredStoppingAt || cachedDetail.stopRequestedAt !== deferredStoppingAt) {
+    return { previousDetail: cachedDetail, stoppingAt: now };
   }
-  return { previousDetail: cachedDetail, stoppingAt: now };
+  // The target may only have become active after Escape. Roll back the local
+  // stop fields to that turn's phase and keep the accepted owner/transcript.
+  const beforeClick = deferredStop?.previousDetail;
+  return {
+    previousDetail: {
+      ...cachedDetail,
+      currentPhase: cachedDetail.currentPhase !== "stopping"
+        ? cachedDetail.currentPhase
+        : beforeClick?.activeTurnId === turnId ? beforeClick.currentPhase : "running",
+      stopRequested: false,
+      stopRequestedAt: "",
+    },
+    stoppingAt: deferredStoppingAt,
+  };
 }
 
 export function sessionStopRequestBody(turnId: string) {
