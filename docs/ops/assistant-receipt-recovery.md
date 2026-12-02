@@ -31,3 +31,13 @@
 `scripts/recover_assistant_receipts.py --profile <assistant-profile> --project <integration-root> --project-id <registered-id> --source-session <original-session>` 默认预览。确认原生匹配后，加入 `--apply --backup-dir <task-backup-directory>` 才保存引用；备份只允许 Git common-dir 的 `vibelution-cache/task-runtime/assistant-receipt-recovery` 或系统临时目录的 `Vibelution/assistant-receipt-recovery` 子目录。恢复与关联清理共用跨进程锁，发布前重核墓碑、关联和来源。重复运行返回 `reused`，不再次写入。没有来源、没有原关联、指纹不一致、清理围栏、非终态与冲突证据均保留原状；单条原生源不可读不阻断其他独立记录。
 
 旧记录若仅有指纹而无可验证来源，不删除、不改成成功，也不以新请求号重试。启动前失败的旧会话错误只能作为核对线索，不能替代原生执行回执。
+
+## 自动汇报账本的会话切换
+
+自动汇报恢复涉及 Launcher 私有巡检 owner，不改普通 Session、Journal、回执 DTO、任务入口或执行状态。前端继续消费原状态，只将服务不可用与已有汇报失败区分显示；测试覆盖身份边界、空账本备份、重复启动与中断恢复。
+
+同一助理的 direct session 改变后，只有严格有效、单段且 `entries=[]` 的旧账本可以自动迁移：先在原账本旁保存按内容指纹命名的 `deliveries.empty-<sha256>.json`，再原子写入当前已验证原生身份的空账本。备份复用且校验内容，写入中断可重复恢复。不同助理、非空记录、多段、坏 JSON、重复键或异常路径一律保持原状并拒绝启动巡检，不丢弃原去重与汇报令牌。恢复本身不产生事件、执行或模型调用，历史只读恢复引用继续排除自动汇报。
+
+通用运行目录可能再次列出同一历史流程。通用巡检生成候选和提交前都要按当前注册项目、团队、流程、原生运行编号精确匹配本地只读恢复引用，不依赖原请求的读取权限仍然有效。只排除对应历史运行；其他真实失败仍沿原生巡检汇报。关联不可读时不能据此授权一次新汇报。
+
+`patrol.state=unavailable` 表示自动汇报服务不可用，不代表已找到尚未汇报的结果。页面对此只提供只读重查；只有服务可用且原账本确有 unknown/failed/interrupted 待处理项，才显示“部分任务结果暂未汇报”和确认入口。

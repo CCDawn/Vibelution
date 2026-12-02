@@ -91,6 +91,31 @@ def snapshot(root):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def test_recovered_native_run_is_observation_only_in_both_patrol_lanes(recovery):
+    from core.assistant_runtime.runtime_watch import RuntimeWatchObserver, _reference
+    r = recovery
+    assert r.run(apply=True)["requests"][0]["state"] == "recovered"
+    run = r.c.run
+    identity = ("p", "team_run", run["id"], run["teamId"], run["flow"]["id"])
+    assert r.adapter.runtime_observation_only(*identity)
+    for field in (2, 3, 4):
+        different = list(identity)
+        different[field] = "unrelated"
+        assert not r.adapter.runtime_observation_only(*different)
+    assert not r.adapter.runtime_observation_only("p", "research_run", *identity[2:])
+    r.adapter._read_authorization = lambda *args: (_ for _ in ()).throw(ValueError("revoked"))
+    assert r.adapter.runtime_observation_only(*identity)
+    dispatch = SimpleNamespace(management=r.adapter, _project_read_binding=r.binding)
+    observer = RuntimeWatchObserver(dispatch, r.profile)
+    row = {"kind": "team_run", "resourceId": identity[2], "teamId": identity[3], "flowId": identity[4],
+           "status": "failed", "revision": "1"}
+    assert observer._observe("p", row, "binding", 10000) == []
+    observer._pass_guards["p"] = observer._guard("p")
+    old = observer._event(_reference("p", row), "terminal", "failed", ["old"], "binding")
+    assert not observer.current(old)
+    assert not r.calls
+
+
 def test_preview_and_repeated_refresh_use_original_result_without_any_backend(recovery):
     r = recovery
     from core.web.services.external_management.team_result import read_existing_attempt_result

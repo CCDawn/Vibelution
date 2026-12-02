@@ -1548,6 +1548,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       void client.invalidateQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
     }
   }, [client, deliveryAckPending]);
+  const deliveryUnavailable = status.data?.patrol?.state === "unavailable";
+  const deliveryUnreported = !deliveryUnavailable && ["unknown", "failed", "interrupted"]
+    .some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0);
   const notificationsHosted = usePublishLauncherNotices(expanded ? launcherAssistantPageNotices({
     lang,
     reads: [
@@ -1562,7 +1565,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       { label: lang === "zh" ? "助理头像" : "Assistant avatar", failed: readingAssistantAvatar && launcherNoticeReadFailed(assistantAvatar), pending: assistantAvatar.isFetching, error: assistantAvatar.error, retry: assistantAvatar.refetch },
     ],
     history: { missing: historyAttachments.missingGenerated, failed: historyAttachments.failed, pending: historyAttachments.pending, retry: historyAttachments.retry, refresh: detail.refetch },
-    deliveryUnreported: status.data?.patrol?.state === "unavailable" || ["unknown", "failed", "interrupted"].some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0),
+    deliveryUnreported,
+    deliveryUnavailable: deliveryUnavailable ? { pending: status.isFetching, retry: status.refetch } : undefined,
     deliveryAcknowledge: { pending: deliveryAckPending, run: () => acknowledgeDelivery() },
   }) : []);
   // Read-only context-usage ring from the native detail's usage projections.
@@ -1833,9 +1837,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     {!notificationsHosted && (readingAssets && (avatar.isError || background.isError) || readingAssistantAvatar && assistantAvatar.isError) ? <VStateSurface tone="error"
       title={lang === "zh" ? "部分外观图片暂不可用，聊天仍可使用" : "Some appearance images are unavailable; chat is ready"}
       actions={<VButton onClick={() => { if (readingAssets && avatar.isError) void avatar.refetch(); if (readingAssets && background.isError) void background.refetch(); if (readingAssistantAvatar && assistantAvatar.isError) void assistantAvatar.refetch(); }}>{copy.retry}</VButton>} /> : null}
-    {!notificationsHosted && (status.data?.patrol?.state === "unavailable" || ["unknown", "failed", "interrupted"].some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0))
-      ? <VStateSurface tone="error" title={lang === "zh" ? "部分任务结果暂未汇报，可在对话中让助理查询" : "Some task results have not been reported. Ask the assistant to check in chat."}
-        actions={<VButton isDisabled={deliveryAckPending} onClick={() => void acknowledgeDelivery()}>{lang === "zh" ? "已知晓" : "Acknowledge"}</VButton>} /> : null}
+    {!notificationsHosted && (deliveryUnavailable || deliveryUnreported)
+      ? <VStateSurface tone="error" title={deliveryUnavailable
+        ? (lang === "zh" ? "任务自动汇报暂不可用" : "Automatic task reporting is unavailable")
+        : (lang === "zh" ? "部分任务结果暂未汇报，可在对话中让助理查询" : "Some task results have not been reported. Ask the assistant to check in chat.")}
+        actions={deliveryUnavailable
+          ? <VButton isDisabled={status.isFetching} onClick={() => void status.refetch()}>{copy.retry}</VButton>
+          : <VButton isDisabled={deliveryAckPending} onClick={() => void acknowledgeDelivery()}>{lang === "zh" ? "已知晓" : "Acknowledge"}</VButton>} /> : null}
     {dispatchApproval && activePreviewError ? <VStateSurface tone="error" title={activePreviewError}
       actions={<VButton onClick={() => { setPreviewAttempt(value => value + 1); void dispatches.refetch(); }}>{copy.retry}</VButton>} /> : null}
     {selectedApprovalTarget && !approval ? <VStateSurface tone={dispatchApproval ? "info" : "unavailable"}

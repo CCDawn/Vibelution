@@ -81,6 +81,36 @@ def refresh(runtime, now):
     return asyncio.run(runtime._runtime.refresh(now=now))
 
 
+def test_recovered_run_is_excluded_from_runtime_events_and_last_moment_admission(platform, monkeypatch):
+    _, dispatch, runtime = platform
+    historical = operation(kind="team_run", status="failed")
+    live = {**historical, "resourceId": "another-run"}
+    dispatch.management.rows["team_run"] = [historical, live]
+    excluded = set()
+    calls = []
+    dispatch.management.runtime_observation_only = lambda project, kind, run, team, flow: (
+        (project, kind, run, team, flow) in excluded)
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", lambda **kw: calls.append(kw) or {"accepted": True})
+    old_event = next(e for e in refresh(runtime, 10000) if e["resourceId"] == historical["resourceId"])
+    excluded.add(("project-a", "team_run", historical["resourceId"], historical["teamId"], historical["flowId"]))
+    assert not runtime._runtime.current(old_event)
+    assert runtime.inspect([old_event], now=10000)["wake"] == "none"
+    assert not calls
+    events = refresh(runtime, 14000)
+    assert [e["resourceId"] for e in events] == ["another-run"]
+    assert runtime.inspect(events, now=14000)["wake"] == "accepted"
+    assert len(calls) == 1
+
+
+def test_unreadable_observation_classification_cannot_authorize_a_team_wake(platform):
+    _, dispatch, runtime = platform
+    dispatch.management.rows["team_run"] = [operation(kind="team_run", status="failed")]
+    def broken(*args):
+        raise OSError("association unavailable")
+    dispatch.management.runtime_observation_only = broken
+    assert refresh(runtime, 10000) == []
+
+
 def test_non_assistant_external_failure_uses_native_patrol_and_restart_dedup(platform, monkeypatch):
     root, dispatch, runtime = platform
     dispatch.management.rows["external_task"] = [operation(status="failed")]

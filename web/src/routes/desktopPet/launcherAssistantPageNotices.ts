@@ -32,6 +32,7 @@ export function launcherAssistantPageNotices(input: {
   appearance: LauncherNoticeRead[];
   history?: { missing: boolean; failed: boolean; pending?: boolean; retry: () => unknown; refresh: () => unknown };
   deliveryUnreported?: boolean;
+  deliveryUnavailable?: { pending: boolean; retry: () => unknown | Promise<unknown> };
   /** Ledger-only acknowledgment for the unreported-delivery banner; the notice
    * keeps its description and only gains the exit action. */
   deliveryAcknowledge?: { pending: boolean; run: () => unknown };
@@ -74,7 +75,14 @@ export function launcherAssistantPageNotices(input: {
       } }],
     });
   }
-  if (input.deliveryUnreported) notices.push({
+  if (input.deliveryUnavailable) notices.push({
+    id: "assistant-delivery-unavailable", kind: "delivery", tone: "warning",
+    title: zh ? "任务自动汇报暂不可用" : "Automatic task reporting is unavailable",
+    description: zh ? "任务记录仍保留，可刷新核对任务进度。" : "Task records are preserved. Refresh to check their progress.",
+    actions: [{ id: "refresh", label: zh ? "再试一次" : "Try again", pending: input.deliveryUnavailable.pending,
+      run: input.deliveryUnavailable.retry }],
+  });
+  else if (input.deliveryUnreported) notices.push({
     id: "assistant-delivery", kind: "delivery", tone: "warning",
     title: zh ? "部分任务结果暂未汇报" : "Some task results have not been reported",
     description: zh ? "可在对话中让助理核对原任务的状态。" : "Ask the assistant in chat to check the original task status.",

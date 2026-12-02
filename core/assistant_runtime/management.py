@@ -263,6 +263,38 @@ class ManagementAdapter:
         key = self._key(project_id, action, request_id)
         return "flowObservation" in self._read(self._root / (key + ".json"))
 
+    def runtime_observation_only(self, project_id, kind, resource_id, team_id, flow_id):
+        """Classify the same recovered run across the independent runtime lane.
+
+        Local links only: source outages or revoked read scopes must not turn a
+        historical observation into a fresh, potentially paid reporting event.
+        """
+        if kind != "team_run":
+            return False
+        from .management_discovery import _RequestReference
+        from .receipt_recovery import FlowObservation
+
+        projects = dict(self._projects)
+        if project_id not in projects:
+            raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
+        matched = False
+        for path in self._root.glob("*.json"):
+            record = self._read(path)
+            if "flowObservation" not in record:
+                continue
+            ref = _RequestReference.model_validate(record.get("reference"))
+            if ref.projectId != project_id:
+                continue
+            if ref.action != "flow_start" or path.stem != self._key(project_id, ref.action, ref.requestId):
+                raise DispatchError("Historical runtime binding changed.", code="MANAGEMENT_STATE_INVALID")
+            proof = FlowObservation.model_validate(record["flowObservation"])
+            if (proof.runId, proof.teamId, proof.flowId) == (resource_id, team_id, flow_id):
+                matched = True
+                break
+        if dict(self._projects) != projects:
+            raise DispatchError("Project authorization changed.", code="PROJECT_REGISTRY_RECONCILE_REQUIRED")
+        return matched
+
     def association_lock(self, key):
         from core.infrastructure.file_lock import cross_process_file_lock
         # No awaits while held. Contention fails closed without blocking the host.

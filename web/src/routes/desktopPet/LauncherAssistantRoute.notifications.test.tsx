@@ -154,6 +154,21 @@ afterEach(async () => {
 });
 
 describe("Launcher assistant hosted notifications", () => {
+  it("shows a delivery service failure without relabeling it as unreadable task progress", async () => {
+    await mount();
+    currentStatus = { ...currentStatus, patrol: { state: "unavailable", deliveryStates: {} } };
+    await act(async () => { await client.refetchQueries({ queryKey: ["launcher-assistant", "status"], exact: true }); });
+    await settle(); await click(trigger());
+    expect(panel().textContent).toContain("任务自动汇报暂不可用");
+    expect(panel().textContent).not.toContain("暂时查不到任务进度");
+    expect(panel().textContent).not.toContain("部分任务结果暂未汇报");
+    expect(panel().textContent).not.toContain("已知晓");
+    const previous = operations().length;
+    currentStatus = { ...currentStatus, patrol: { state: "ready", deliveryStates: {} } };
+    await click(panelButton("再试一次"));
+    expect(operations().slice(previous)).toEqual(["status"]);
+    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+  });
   it.each(["agentId", "directSessionId"] as const)("clears the previous identity's task-read warning after a healthy %s change", async field => {
     await mount({ initiallyFail: ["dispatches"] });
     expect(trigger().getAttribute("aria-label")).toContain("1 项提醒");

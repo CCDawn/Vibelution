@@ -6,6 +6,21 @@ function read(label: string, failed = true): LauncherNoticeRead {
 }
 
 describe("Launcher page-level notices", () => {
+  it("distinguishes an unavailable delivery service from an unreported result", async () => {
+    const retry = vi.fn();
+    const acknowledge = vi.fn();
+    const notices = launcherAssistantPageNotices({ lang: "zh", reads: [], appearance: [],
+      deliveryUnavailable: { pending: false, retry }, deliveryUnreported: true,
+      deliveryAcknowledge: { pending: false, run: acknowledge } });
+    expect(notices).toHaveLength(1);
+    expect(notices[0].title).toBe("任务自动汇报暂不可用");
+    expect(notices[0].actions?.[0]).toMatchObject({ label: "再试一次", pending: false });
+    await notices[0].actions?.[0].run();
+    expect(retry).toHaveBeenCalledOnce();
+    expect(acknowledge).not.toHaveBeenCalled();
+    const recovered = launcherAssistantPageNotices({ lang: "zh", reads: [], appearance: [], deliveryUnreported: false });
+    expect(recovered).toEqual([]);
+  });
   it("groups failed reads and retries only those readers, never image or healthy sources", async () => {
     const reads: LauncherNoticeRead[] = [
       { ...read("会话刷新"), feature: "conversation" },

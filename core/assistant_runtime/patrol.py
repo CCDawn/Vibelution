@@ -19,7 +19,7 @@ from typing import Any
 
 from core.external_agent.contracts import TASK_ACTIVE_STATUSES, TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
-from .migration_io import check_path, pinned_target_directory
+from .migration_io import check_path, pinned_target_directory, strict_json
 from .team_patrol import TeamPatrolObserver, team_event
 from .runtime_watch import RuntimeWatchObserver, runtime_event, management_event
 
@@ -83,6 +83,7 @@ class LauncherPatrol:
         self._teams = TeamPatrolObserver(dispatch)
         directory = self.root / "assistant_patrol"
         fresh = not directory.exists() and not directory.is_symlink()
+        empty_previous = None
         try:
             self._stack.enter_context(pinned_target_directory(directory, create=fresh))
             self._path = directory / "deliveries.json"
@@ -98,14 +99,23 @@ class LauncherPatrol:
                     check_path(path)
                     if path.stat().st_size > 4 * 1024 * 1024:
                         raise RuntimeError("patrol_state_invalid")
-                    segment = json.loads(path.read_text(encoding="utf-8"))
-                    if (not isinstance(segment, dict) or segment.get("schemaVersion") not in {1, 2}
-                            or segment.get("agentId") != agent_id or segment.get("sessionId") != session_id
+                    segment = strict_json(path.read_bytes())
+                    if (not isinstance(segment, dict) or type(segment.get("schemaVersion")) is not int
+                            or segment.get("schemaVersion") not in {1, 2} or segment.get("agentId") != agent_id
                             or set(segment) != {"schemaVersion", "agentId", "sessionId", "entries"}
                             or not isinstance(segment.get("entries"), list)
                             or len(segment["entries"]) > _MAX_ENTRIES
                             or index < len(paths) - 1 and len(segment["entries"]) != _MAX_ENTRIES):
                         raise RuntimeError("patrol_state_invalid")
+                    if segment.get("sessionId") != session_id:
+                        # Only a proved empty, single-segment ledger can move
+                        # with this same assistant. Nonempty histories retain
+                        # their original admission/deduplication identity.
+                        previous_session = segment.get("sessionId")
+                        if (len(paths) != 1 or segment["entries"] or not isinstance(previous_session, str)
+                                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", previous_session) is None):
+                            raise RuntimeError("patrol_state_invalid")
+                        empty_previous = segment
                     all_entries.extend(segment["entries"])
                     self._persisted[index] = self._encoded(segment)
                 self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": all_entries}
@@ -115,10 +125,31 @@ class LauncherPatrol:
             with _OWNER_LOCK:
                 if _OWNER is not None:
                     raise RuntimeError("patrol_owner_exists")
+                if empty_previous is not None:
+                    self._recover_empty_ledger(empty_previous)
                 _OWNER = self
         except BaseException:
             self._stack.close()
             raise
+
+    def _recover_empty_ledger(self, previous):
+        """Back up before replacing; an interrupted recovery can safely repeat.
+
+        This moves no delivery entries, tokens or events and schedules no work.
+        The fixed native identity and exclusive owner check precede this write.
+        """
+        digest = hashlib.sha256(self._encoded(previous).encode("utf-8")).hexdigest()
+        backup = self._path.with_name(f"deliveries.empty-{digest}.json")
+        check_path(backup, missing_ok=True)
+        if backup.exists():
+            if backup.stat().st_size > 4 * 1024 * 1024 or strict_json(backup.read_bytes()) != previous:
+                raise RuntimeError("patrol_state_invalid")
+        else:
+            atomic_write_json(backup, previous, sort_keys=True, indent=2, strict_replace=True)
+        check_path(self._path)
+        if strict_json(self._path.read_bytes()) != previous:
+            raise RuntimeError("patrol_state_invalid")
+        self._save()
 
     def _validate(self):
         state = self._state

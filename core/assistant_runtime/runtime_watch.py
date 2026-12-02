@@ -207,6 +207,8 @@ class RuntimeWatchObserver:
             try:
                 if event.get("kind") == "management_request" and self._observation_only(event):
                     return False
+                if event.get("kind") == "platform_runtime" and self._runtime_observation_only(event):
+                    return False
                 return bool(observed and observed[0] == event and time.monotonic() - observed[2] <= _FRESH_FOR
                             and self._guard(event["projectId"]) == observed[1])
             except Exception:
@@ -219,6 +221,17 @@ class RuntimeWatchObserver:
         except Exception:
             return True  # A vanished/corrupt local association cannot authorize a wake.
 
+    def _runtime_observation_only(self, row):
+        kind = row.get("runtimeKind", row.get("kind"))
+        if kind != "team_run":
+            return False
+        check = getattr(self.dispatch.management, "runtime_observation_only", None)
+        try:
+            return bool(callable(check) and check(row["projectId"], kind, row["resourceId"],
+                                                 row.get("teamId", ""), row.get("flowId", "")))
+        except Exception:
+            return True
+
     def _event(self, ref, issue, status, episode, binding):
         event = runtime_event({"kind": "platform_runtime", **ref, "issue": issue,
                                "status": status, "episode": _digest(episode)})
@@ -229,6 +242,8 @@ class RuntimeWatchObserver:
 
     def _observe(self, project, row, binding, now):
         ref = _reference(project, row)
+        if self._runtime_observation_only(ref):
+            return []
         status, revision = row.get("status"), row.get("revision")
         if not isinstance(status, str) or not _ID.fullmatch(status) or not isinstance(revision, str) or not 1 <= len(revision) <= 160:
             raise ValueError("runtime_watch_metadata_invalid")

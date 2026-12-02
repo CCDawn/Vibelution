@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import contextmanager
 from threading import Event, RLock
 from types import SimpleNamespace
@@ -71,6 +72,85 @@ def setup(tmp_path, monkeypatch):
     yield tmp_path, row, dispatch
     if patrol.owner() is not None:
         patrol.owner().close()
+
+
+@pytest.mark.parametrize("schema", [1, 2])
+def test_empty_old_session_ledger_is_backed_up_without_replaying(setup, monkeypatch, schema):
+    root, _, dispatch = setup
+    directory = root / "assistant_patrol"
+    directory.mkdir()
+    original = {"schemaVersion": schema, "agentId": "pa", "sessionId": "old-session", "entries": []}
+    path = directory / "deliveries.json"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", lambda **kw: pytest.fail("unexpected wake"))
+    runtime = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "schemaVersion": 2, "agentId": "pa", "sessionId": "session", "entries": []}
+    backups = list(directory.glob("deliveries.empty-*.json"))
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
+    assert not any(runtime.reconcile().values())
+    assert runtime.inspect([], now=10000)["wake"] == "none"
+    runtime.close()
+    reopened = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert not any(reopened.reconcile().values())
+    assert list(directory.glob("deliveries.empty-*.json")) == backups
+
+
+@pytest.mark.parametrize("change", ["agent", "entries", "segment", "duplicate", "schema", "session", "whitespace", "control"])
+def test_empty_ledger_recovery_refuses_unproven_or_nonempty_history(setup, change):
+    root, _, dispatch = setup
+    directory = root / "assistant_patrol"
+    directory.mkdir()
+    original = {"schemaVersion": 1, "agentId": "pa", "sessionId": "old-session", "entries": []}
+    if change == "agent":
+        original["agentId"] = "other"
+    elif change == "entries":
+        original["entries"] = [{"state": "unknown"}]
+    elif change == "schema":
+        original["schemaVersion"] = True
+    elif change == "session":
+        original["sessionId"] = ""
+    elif change == "whitespace":
+        original["sessionId"] = " \t"
+    elif change == "control":
+        original["sessionId"] = "old\nsession"
+    raw = json.dumps(original)
+    if change == "duplicate":
+        raw = raw.replace('"entries": []', '"entries": [{"state":"unknown"}], "entries": []')
+    path = directory / "deliveries.json"
+    path.write_text(raw, encoding="utf-8")
+    if change == "segment":
+        (directory / "deliveries.00000001.json").write_text(json.dumps(original), encoding="utf-8")
+    with pytest.raises((RuntimeError, ValueError)):
+        patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert path.read_text(encoding="utf-8") == raw
+    assert not list(directory.glob("deliveries.empty-*.json"))
+    assert patrol.owner() is None
+
+
+def test_empty_ledger_recovery_resumes_after_active_write_failure(setup, monkeypatch):
+    root, _, dispatch = setup
+    directory = root / "assistant_patrol"
+    directory.mkdir()
+    original = {"schemaVersion": 1, "agentId": "pa", "sessionId": "old-session", "entries": []}
+    path = directory / "deliveries.json"
+    path.write_text(json.dumps(original), encoding="utf-8")
+    write = patrol.atomic_write_json
+    def fail_active(target, *args, **kwargs):
+        if target == path:
+            raise OSError("interrupted")
+        return write(target, *args, **kwargs)
+    monkeypatch.setattr(patrol, "atomic_write_json", fail_active)
+    with pytest.raises(OSError):
+        patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert json.loads(path.read_text(encoding="utf-8")) == original
+    assert len(list(directory.glob("deliveries.empty-*.json"))) == 1
+    assert patrol.owner() is None
+    monkeypatch.setattr(patrol, "atomic_write_json", write)
+    runtime = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert not any(runtime.reconcile().values())
+    assert len(list(directory.glob("deliveries.empty-*.json"))) == 1
 
 
 def test_receipt_is_persisted_before_native_wake_and_prompt_is_scoped(setup, monkeypatch):
