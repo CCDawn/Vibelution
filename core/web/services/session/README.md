@@ -15,6 +15,13 @@ continues to come from the Journal context assembler. A stop acknowledgement is
 not terminal settlement, and stop observations record their location as
 `checkpoint` alongside the canonical `stage` name.
 
+Ordinary detail projection skips WorkRun task enrichment when no task-tool-backed
+active task consumes it. Idle cleanup checks the active index it can actually
+release; legacy ownerless entries retain matching-history recovery. WorkRun
+lookup returns an exact/local match before reading the global index or recent
+history, retaining the history fallback for cross-process recovery and task
+enrichment. These reads do not create a second lifecycle authority.
+
 `session_service.py` remains the **public import facade** for routes and other services
 (`from core.web.services.session_service import ...`). New hot-path logic should land in
 this package and be re-exported from the facade when it is part of the public API.

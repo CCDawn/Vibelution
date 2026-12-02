@@ -1680,6 +1680,8 @@ def test_reconcile_preserves_cross_process_turn_from_exact_snapshot_during_index
     monkeypatch,
     tmp_path,
 ):
+    fallback_reads = []
+
     class RacingWorkRunStore:
         def load_snapshot(self, _run_kind, run_id):
             if run_id == "turn-live":
@@ -1692,14 +1694,11 @@ def test_reconcile_preserves_cross_process_turn_from_exact_snapshot_during_index
             return None
 
         def load_active_snapshot(self, _run_kind):
-            return {
-                "runId": "turn-other",
-                "sessionId": "session-other",
-                "status": "running",
-            }
+            fallback_reads.append("active_index")
+            return None
 
         def list_snapshots(self, _run_kind, *, limit=None):
-            assert limit == 40
+            fallback_reads.append("recent_history")
             return []
 
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
@@ -1717,6 +1716,7 @@ def test_reconcile_preserves_cross_process_turn_from_exact_snapshot_during_index
         reason="detail_loaded_after_restart",
     )
 
+    assert fallback_reads == []
     assert [
         event.event_type
         for event in load_conversation_events(tmp_path, "session-live")

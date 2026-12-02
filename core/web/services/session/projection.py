@@ -1249,16 +1249,17 @@ def _build_session_detail_from_summary(
     )
     if not s._is_task_tool_backed_active_task(active_task):
         active_task = None
-    if reconcile_work_runs:
-        live_work_run = s._active_chat_turn_work_run_for_session(conversation["id"])
-    else:
-        # Active-index reads can prune stale entries. The resident Launcher
-        # owns the worker, so use its exact locally active turn instead.
-        active_turn_id = s._current_session_turn_id(conversation["id"])
-        live_work_run = s._WORK_RUN_STORE.load_snapshot("chat_turn", active_turn_id) if active_turn_id else None
-        if live_work_run is not None and live_work_run.get("sessionId") != conversation["id"]:
-            live_work_run = None
-    active_task = s._active_task_with_live_work_run(active_task, live_work_run)
+    if active_task is not None:
+        if reconcile_work_runs:
+            live_work_run = s._active_chat_turn_work_run_for_session(conversation["id"])
+        else:
+            # Active-index reads can prune stale entries. The resident Launcher
+            # owns the worker, so use its exact locally active turn instead.
+            active_turn_id = s._current_session_turn_id(conversation["id"])
+            live_work_run = s._WORK_RUN_STORE.load_snapshot("chat_turn", active_turn_id) if active_turn_id else None
+            if live_work_run is not None and live_work_run.get("sessionId") != conversation["id"]:
+                live_work_run = None
+        active_task = s._active_task_with_live_work_run(active_task, live_work_run)
     changed_files = list(active_task.get("changed_files") or []) if active_task else []
     read_files = list(active_task.get("read_files") or []) if active_task else []
     preview_tabs = list(active_task.get("preview_tabs") or []) if active_task else []
@@ -5738,8 +5739,17 @@ def _conversation_phase(
     # Process-local worker is gone. If a chat_turn work-run is still marked
     # active for this session, release it so shell/top-bar stop showing "running".
     if should_reconcile_work_runs:
-        stale_work_run = s._active_chat_turn_work_run_for_session(conversation_id)
+        # The releaser only operates on the global active entry. A recent
+        # snapshot cannot make a missing/other-session entry releasable.
+        stale_work_run = s._WORK_RUN_STORE.load_active_snapshot("chat_turn")
         if isinstance(stale_work_run, dict):
+            owner = str(stale_work_run.get("sessionId") or "").strip()
+            if not owner:
+                # Preserve matching-history recovery for legacy ownerless entries.
+                stale_work_run = s._active_chat_turn_work_run_for_session(conversation_id)
+            elif owner != conversation_id:
+                stale_work_run = None
+        if isinstance(stale_work_run, dict) and work_run_has_execution(stale_work_run):
             finished_at = str(stale_work_run.get("updatedAt") or s._now_timestamp()).strip() or s._now_timestamp()
             s._release_stale_chat_turn_work_run(
                 session_id=conversation_id,
