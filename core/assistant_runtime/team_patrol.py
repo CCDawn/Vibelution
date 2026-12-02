@@ -109,10 +109,15 @@ class TeamPatrolObserver:
         if (not isinstance(result, dict) or result.get("projectId") != row["projectId"]
                 or result.get("requestId") != row["requestId"] or result.get("action") != row["action"]):
             raise ValueError("team_patrol_receipt_invalid")
+        if result.get("observationOnly") is True and isinstance(result.get("flow"), dict):
+            # Cleanup shares this reader and still needs the native terminal run.
+            result = {**result, "teamRun": result["flow"]}
         return result
 
     def current(self, event):
         try:
+            if self._observation_only(event):
+                return False
             with self._lock:
                 observation = self._observations.get(_key(event))
             if (observation is None or observation[0] != event
@@ -125,6 +130,15 @@ class TeamPatrolObserver:
                         and any(_key(row) == _key(event) for row in rows))
         except Exception:
             return False
+
+    def _observation_only(self, row):
+        check = getattr(self.dispatch.management, "observation_only", None)
+        try:
+            return bool(callable(check) and check(row["projectId"],
+                row.get("action", row.get("originAction", "team_run")), row["requestId"]))
+        except Exception:
+            # A concurrent cleanup or unreadable local association is not a wake.
+            return True
 
     async def refresh(self, *, settled=(), priority=()):
         """Bound native reads, retaining fair progress through all reference pages."""
@@ -141,7 +155,8 @@ class TeamPatrolObserver:
         keys = {_key(row) for row in rows}
         with self._lock:
             self._observations = {key: value for key, value in self._observations.items() if key in keys}
-        candidates = [row for row in rows if _key(row) not in settled or _key(row) in priority]
+        candidates = [row for row in rows if not self._observation_only(row)
+                      and (_key(row) not in settled or _key(row) in priority)]
         urgent = [row for row in candidates if _key(row) in priority]
         remaining = [row for row in candidates if _key(row) not in priority]
         if remaining:
@@ -200,6 +215,9 @@ class TeamPatrolObserver:
                 or any(not isinstance(ack.get(key), str) or not _ID.fullmatch(ack[key])
                        for key in ("teamId", "flowId", "runId"))):
             raise ValueError("team_patrol_flow_ack_invalid")
+        if receipt.get("observationOnly") is True:
+            # This acknowledgement was just reread from the original native run.
+            return ack
         result = await self.dispatch.management.runtime(row["projectId"], "get", kind="team_run",
             resource_id=ack["runId"], team_id=ack["teamId"], flow_id=ack["flowId"])
         operation = result.get("operation") if isinstance(result, dict) else None

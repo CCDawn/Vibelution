@@ -161,18 +161,28 @@ def read_team_result(intents, request_id: str, project_root: Path) -> dict:
         return _unavailable()
 
 
-def read_attempt_result(state, root, attempt, *, verify_source):
+def read_attempt_result(state, root, attempt, *, verify_source, existing_repository=None,
+                        verify_prompt=False):
     """Read one exact workflow attempt's final Journal answer, without repair.
 
     Callers own request/run/roster validation. Their existing-only verifier runs
     before the final Session and Journal recheck, preserving the one-shot
     reader's authority-check order.
     """
-    store = directory_runtime.get_open_directory_store()
-    if store is None or directory_runtime.directory_store_project_root() is None or Path(directory_runtime.directory_store_project_root()).resolve() != root:
-        raise ValueError("session store unavailable")
-    row = store.repository.get_session(attempt["sessionId"], include_archived=False)
-    runtime = store.repository.get_session_runtime_state(attempt["sessionId"])
+    if existing_repository is None:
+        store = directory_runtime.get_open_directory_store()
+        if store is None or directory_runtime.directory_store_project_root() is None or Path(directory_runtime.directory_store_project_root()).resolve() != root:
+            raise ValueError("session store unavailable")
+        repository = store.repository
+
+        def verify_repository():
+            if (store is not directory_runtime.get_open_directory_store()
+                    or Path(directory_runtime.directory_store_project_root()).resolve() != root):
+                raise ValueError("session store changed")
+    else:
+        repository, verify_repository = existing_repository
+    row = repository.get_session(attempt["sessionId"], include_archived=False)
+    runtime = repository.get_session_runtime_state(attempt["sessionId"])
     from .workspace import _session_identity
     if not isinstance(row, dict) or not isinstance(runtime, dict) or _session_identity(row, runtime, attempt["sessionId"]) != attempt["agentId"]:
         raise ValueError("session owner mismatch")
@@ -183,17 +193,94 @@ def read_attempt_result(state, root, attempt, *, verify_source):
         raise ValueError("session task mismatch")
     journal_path = state.path("sessions", _safe_session_workspace_token(attempt["sessionId"]), "turn_journal.jsonl")
     events, stamp = _journal(journal_path)
+    if verify_prompt:
+        origins = [e for e in events if e.event_type == "user_message" and e.correlation_id == attempt["key"]]
+        if (len(origins) != 1 or not isinstance(origins[0].payload.get("content"), str)
+                or attempt.get("promptHash") != workflows.digest(origins[0].payload["content"])):
+            raise ValueError("original dispatch prompt mismatch")
     terminal, user_sequence = _lineage(events, attempt)
     answer = _answer(events, attempt, terminal, user_sequence)
     verify_source()
     state.verify_workspace()
-    if (store is not directory_runtime.get_open_directory_store()
-            or Path(directory_runtime.directory_store_project_root()).resolve() != root
-            or store.repository.get_session(attempt["sessionId"], include_archived=False) != row
-            or store.repository.get_session_runtime_state(attempt["sessionId"]) != runtime
+    verify_repository()
+    if (repository.get_session(attempt["sessionId"], include_archived=False) != row
+            or repository.get_session_runtime_state(attempt["sessionId"]) != runtime
             or ExistingStateSnapshot._path_token(journal_path)[1:] != stamp):
         raise ValueError("answer authority changed")
     return answer
+
+
+def read_existing_attempt_result(state, root, attempt, *, verify_source):
+    """Read a bounded private DB/WAL snapshot, never open live SQLite files.
+
+    SQLite may create WAL/SHM even with mode=ro. Only the disposable copy is
+    opened by SQLite; source namespace, bytes and native authorities are fenced.
+    """
+    import tempfile
+    from types import SimpleNamespace
+    from core.assistant_runtime.migration_io import check_path
+    from core.chat.conversation_store import runtime as sqlite_runtime
+    from core.chat.conversation_store.repository import SessionDao, WorkspaceChatStateDao
+
+    path = state.path("chat", "conversations.sqlite3")
+
+    def sources():
+        result = []
+        for candidate in (path, Path(str(path) + "-wal"), Path(str(path) + "-shm")):
+            try:
+                stat = candidate.lstat()
+            except FileNotFoundError:
+                result.append(None)
+            else:
+                check_path(candidate)
+                result.append((stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+                               getattr(stat, "st_birthtime_ns", stat.st_ctime_ns)))
+        return result
+
+    before = sources()
+    if before[0] is None or before[1] is not None and before[2] is None:
+        raise ValueError("existing session database unavailable")
+    with tempfile.TemporaryDirectory(prefix="vibelution-receipt-read-") as folder:
+        copied = Path(folder) / path.name
+        for original, target, limit in ((path, copied, 256 * 1024 * 1024),
+                (Path(str(path) + "-wal"), Path(str(copied) + "-wal"), 64 * 1024 * 1024)):
+            if original == path or before[1] is not None:
+                check_path(original)
+                with original.open("rb") as source, target.open("xb") as output:
+                    opened = os.fstat(source.fileno())
+                    stamp = lambda value: (value.st_dev, value.st_ino, value.st_size,
+                        value.st_mtime_ns, getattr(value, "st_birthtime_ns", value.st_ctime_ns))
+                    expected = before[0 if original == path else 1]
+                    if stamp(opened) != expected:
+                        raise ValueError("existing session database changed")
+                    if opened.st_size > limit or opened.st_nlink != 1:
+                        raise ValueError("existing session database budget or link invalid")
+                    copied_bytes = 0
+                    while chunk := source.read(min(1024 * 1024, limit - copied_bytes + 1)):
+                        copied_bytes += len(chunk)
+                        if copied_bytes > limit:
+                            raise ValueError("existing session database budget exceeded")
+                        output.write(chunk)
+                    if stamp(os.fstat(source.fileno())) != stamp(opened) or copied_bytes != opened.st_size:
+                        raise ValueError("existing session database changed")
+        if sources() != before:
+            raise ValueError("existing session database changed")
+        connection = sqlite_runtime.connect(str(copied), timeout=0.5)
+        try:
+            connection.execute("PRAGMA query_only=ON")
+            connection.execute("BEGIN")
+            repository = SimpleNamespace(
+                get_session=lambda sid, **kw: SessionDao(connection).get(sid, **kw),
+                get_session_runtime_state=lambda sid: WorkspaceChatStateDao(connection).get_one(sid))
+
+            def verify_repository():
+                if sources() != before:
+                    raise ValueError("existing session database changed")
+
+            return read_attempt_result(state, root, attempt, verify_source=verify_source,
+                                       existing_repository=(repository, verify_repository), verify_prompt=True)
+        finally:
+            connection.close()
 
 
 def _read_team_result(intents, request_id, root):

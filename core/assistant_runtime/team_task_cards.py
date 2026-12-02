@@ -180,11 +180,15 @@ async def read_team_task_cards(dispatch, assistant, *, cursor=None):
                     try:
                         if bindings[row["projectId"]] is None:
                             return
-                        receipt = await observer._read_receipt(row)
-                        if receipt.get("verified") is not True or receipt.get("status") != "completed":
-                            return
-                        run = (await observer._flow_run(row, receipt) if row["action"] == "flow_start"
-                               else receipt.get("teamRun"))
+                        read_observation = getattr(dispatch.management, "observed_flow_run", None)
+                        run = (await read_observation(row["projectId"], request_id=row["requestId"])
+                               if row["action"] == "flow_start" and callable(read_observation) else None)
+                        if run is None:
+                            receipt = await observer._read_receipt(row)
+                            if receipt.get("verified") is not True or receipt.get("status") != "completed":
+                                return
+                            run = (await observer._flow_run(row, receipt) if row["action"] == "flow_start"
+                                   else receipt.get("teamRun"))
                         if (not isinstance(run, dict) or any(not isinstance(run.get(key), str)
                                 or not _ID.fullmatch(run[key]) for key in ("teamId", "flowId", "runId", "status"))):
                             return
@@ -204,11 +208,22 @@ async def read_team_task_cards(dispatch, assistant, *, cursor=None):
                         project_name = project_display_name(bindings[row["projectId"]])
                         if project_name:
                             cards[index]["projectName"] = project_name
-                        cards[index]["title"] = await team_title(row["projectId"], run["teamId"])
+                        cards[index]["title"] = (_title(run["_title"]) if "_title" in run
+                                                  else await team_title(row["projectId"], run["teamId"]))
                         if cards[index]["title"]:
                             cards[index]["teamName"] = cards[index]["title"]
-                    except Exception:
-                        pass  # No target error, path, prompt or result body crosses this boundary.
+                    except Exception as error:
+                        # Closed, human-readable reasons only; never expose a
+                        # target exception, path, prompt or result body.
+                        reason = {
+                            "BACKEND_UNAVAILABLE": "源项目当前不可连接，未重新派单。",
+                            "RUNTIME_IDENTITY_MISMATCH": "源项目运行实例不匹配，未重新派单。",
+                            "REQUEST_UNAVAILABLE": "原管理身份下未找到启动回执，保留原请求编号。",
+                            "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE": "原管理身份已变化，尚不能核验该请求。",
+                            "FLOW_OBSERVATION_UNAVAILABLE": "原始运行证据暂不可核验，未重新派单。",
+                        }.get(getattr(error, "code", ""))
+                        if reason:
+                            cards[index]["error"] = reason
 
             # Reserve a small part of the same page budget for the local
             # after-scan, so a slow project does not discard healthy peers.

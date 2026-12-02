@@ -184,11 +184,12 @@ def _documentation_catalog_navigation(result: dict, project_id: str, parameters:
 
 
 class ManagementAdapter:
-    def __init__(self, profile_root: Path, projects, call, *, read_binding=None):
+    def __init__(self, profile_root: Path, projects, call, *, read_binding=None, read_authorization=None):
         self._root = Path(profile_root) / "assistant_management"
         self._project_provider = projects if callable(projects) else lambda: projects
         self._call = call
         self._read_binding = read_binding
+        self._read_authorization = read_authorization
         self._locks: dict[str, anyio.Lock] = {}
         self._recovery_plans: dict[tuple[str, str], tuple[list[str], str]] = {}
         try:
@@ -254,6 +255,18 @@ class ManagementAdapter:
     def list_requests(self, *, project_id=None, action="", offset=0, limit=10):
         from .management_discovery import list_requests
         return list_requests(self, project_id=project_id, action=action, offset=offset, limit=limit)
+
+    def observation_only(self, project_id, action, request_id):
+        """Local classification survives revocation and temporary source failure."""
+        if action != "flow_start":
+            return False
+        key = self._key(project_id, action, request_id)
+        return "flowObservation" in self._read(self._root / (key + ".json"))
+
+    def association_lock(self, key):
+        from core.infrastructure.file_lock import cross_process_file_lock
+        # No awaits while held. Contention fails closed without blocking the host.
+        return cross_process_file_lock(self._root / (key + ".json"), timeout=0)
 
     def _check_cleanup_fence(self, key):
         marker = self._root / "cleanup_tombstones" / (key + ".json")
@@ -397,10 +410,21 @@ class ManagementAdapter:
     async def receipt(self, project_id: str, *, action: str, request_id: str):
         key = self._key(project_id, action, request_id)
         record = self._read(self._root / (key + ".json"))
+        if action == "flow_start" and "flowObservation" in record:
+            run = await self.observed_flow_run(project_id, request_id=request_id)
+            return {"status": "completed", "action": action, "requestId": request_id,
+                    "verified": True, "reused": True, "projectId": project_id, "observationOnly": True,
+                    "flow": {"source": "native-flow-definition", "untrustedContent": True,
+                             "action": action, "verified": True, **{key: run[key] for key in
+                             ("teamId", "flowId", "runId", "status", "revision")}}}
         result = await self._call_original(project_id, record,
             lambda client: client.management_receipt(action=action, request_id=request_id),
             operation="management.receipt")
         return {**result, "projectId": project_id}
+
+    async def observed_flow_run(self, project_id: str, *, request_id: str):
+        from .receipt_recovery import observe
+        return await observe(self, project_id, request_id)
 
     async def flow_result(self, project_id: str, *, request_id: str, team_id: str, flow_id: str,
                           run_id: str, offset: int = 0, expected_hash: str | None = None):
@@ -414,9 +438,13 @@ class ManagementAdapter:
         record = self._read(path)
         if record.get("reference") != {"projectId": project_id, "action": "flow_start", "requestId": request_id}:
             raise DispatchError("Original flow association is unavailable.", code="MANAGEMENT_STATE_INVALID")
-        result = await self._call_original(project_id, record, lambda client: client.management_flow_result(
-            request_id=request_id, team_id=team_id, flow_id=flow_id, run_id=run_id),
-            operation="management.flow_result")
+        if "flowObservation" in record:
+            from .receipt_recovery import observe
+            result = await observe(self, project_id, request_id, metadata_only=False)
+        else:
+            result = await self._call_original(project_id, record, lambda client: client.management_flow_result(
+                request_id=request_id, team_id=team_id, flow_id=flow_id, run_id=run_id),
+                operation="management.flow_result")
         if any(result.get(field) != expected for field, expected in (
                 ("requestId", request_id), ("teamId", team_id), ("flowId", flow_id), ("runId", run_id))):
             raise DispatchError("Flow result identity changed.", code="FLOW_RESULT_UNAVAILABLE")

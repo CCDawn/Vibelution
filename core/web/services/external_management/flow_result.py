@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from core.assistant_runtime.migration_io import check_path
@@ -33,13 +34,22 @@ def read_flow_result(native, store, grant, request_id, query):
         return unavailable
 
 
-def _read(native, store, grant, request_id, query):
+def _read(native, store, grant, request_id, query, *, observation=None, metadata_only=False):
     root = Path(native.project_root).resolve()
-    state = ExistingStateSnapshot(root, native._owners(), pin_workspace=True)
     key = digest([grant["subject_id"], "flow_start", request_id])
-    request_path = store.path("requests", key)
-    check_path(request_path)
-    record = state.read_json(request_path, strict=True, max_bytes=64 * 1024)
+    if observation is None:
+        state = ExistingStateSnapshot(root, native._owners(), pin_workspace=True)
+        request_path = store.path("requests", key)
+        check_path(request_path)
+        record = state.read_json(request_path, strict=True, max_bytes=64 * 1024)
+
+        def verify_request():
+            if state.read_json(request_path, strict=True, max_bytes=64 * 1024) != record:
+                raise ValueError("original authority changed")
+    else:
+        # A Launcher-owned recovery link is an observation of a consumed old
+        # request, never a replacement grant or a newly admitted intent.
+        state, record, verify_request, attempts_fingerprint = observation
     parameters = FlowStart.model_validate(record["parameters"]).model_dump()
     marker = {"subjectType": "operator", "subjectId": grant["subject_id"], "requestKey": key,
               "requestFingerprint": digest(parameters)}
@@ -75,10 +85,17 @@ def _read(native, store, grant, request_id, query):
 
     def verify_source():
         state.verify_workspace()
-        if (state.read_json(request_path, strict=True, max_bytes=64 * 1024) != record
-                or state.read_json(teams_path, strict=True) != teams
+        verify_request()
+        if (state.read_json(teams_path, strict=True) != teams
                 or state.read_json(run_path, strict=True, max_bytes=_MAX_RUN_BYTES) != raw):
             raise ValueError("original authority changed")
+
+    if metadata_only:
+        verify_source()
+        return {"teamId": run["teamId"], "flowId": run["flow"]["id"], "runId": run_id,
+                "status": run["status"], "revision": run["revision"], "current": run["current"],
+                "stepCount": len(run["flow"]["steps"]), "attemptCount": len(run["attempts"]),
+                "_attemptsFingerprint": digest(raw["attempts"]), "_title": run["flow"]["name"]}
 
     if run["status"] != "completed":
         verify_source()
@@ -98,16 +115,27 @@ def _read(native, store, grant, request_id, query):
         if not attempts or attempts[-1] != run["attempts"][-1]:
             raise ValueError("final attempt unavailable")
         attempt = attempts[-1]
+        # Old workspace locations may have disappeared after migration. An
+        # explicit operator recovery pins the complete native attempt identity,
+        # while read_attempt_result still verifies its original Journal cause,
+        # runtime metadata, prompt hash, terminal turn and final answer. This
+        # exception is observation-only and never changes dispatch identity.
+        original_attempts = (observation is not None and attempts_fingerprint is not None
+                             and re.fullmatch(r"gw-[a-f0-9]{48}", attempt["key"])
+                             and re.fullmatch(r"[a-f0-9]{64}", attempt.get("promptHash", ""))
+                             and digest(raw["attempts"]) == attempts_fingerprint)
         members = matches[0].get("members")
         if (not isinstance(members, list) or sum(isinstance(row, dict) and row.get("agentId") == step["owner"]
                 and row.get("status") != "archived" for row in members) != 1
                 or attempt["agentId"] != step["owner"] or attempt["status"] != "completed"
                 or type(raw["attempts"][-1].get("number")) is not int or attempt["number"] != len(attempts)
-                or attempt["key"] != "gw-" + workflows.digest([str(run_path), run_id, step["id"], attempt["number"]])[:48]
+                or not original_attempts and attempt["key"] != "gw-" + workflows.digest(
+                    [str(run_path), run_id, step["id"], attempt["number"]])[:48]
                 or any(not isinstance(attempt[field], str) or not team_result._TOKEN.fullmatch(attempt[field])
                        for field in ("agentId", "sessionId", "turnId", "originTurnId"))):
             raise ValueError("final attempt identity mismatch")
-        answer = team_result.read_attempt_result(state, root, attempt, verify_source=verify_source)
+        reader = team_result.read_existing_attempt_result if observation is not None else team_result.read_attempt_result
+        answer = reader(state, root, attempt, verify_source=verify_source)
     cleaned = json.loads(project_tool_result_for_model(json.dumps({"text": answer["text"]}, ensure_ascii=False)))["text"]
     cleaned.encode("utf-8")  # Escaped invalid Unicode must not escape through HTTP/model serialization.
     return FlowResultResponse(requestId=request_id, teamId=query.team_id, flowId=query.flow_id, runId=run_id,

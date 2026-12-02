@@ -205,10 +205,19 @@ class RuntimeWatchObserver:
         with self._lock:
             observed = self._fresh.get(event["eventId"])
             try:
+                if event.get("kind") == "management_request" and self._observation_only(event):
+                    return False
                 return bool(observed and observed[0] == event and time.monotonic() - observed[2] <= _FRESH_FOR
                             and self._guard(event["projectId"]) == observed[1])
             except Exception:
                 return False
+
+    def _observation_only(self, row):
+        check = getattr(self.dispatch.management, "observation_only", None)
+        try:
+            return bool(callable(check) and check(row["projectId"], row["action"], row["requestId"]))
+        except Exception:
+            return True  # A vanished/corrupt local association cannot authorize a wake.
 
     def _event(self, ref, issue, status, episode, binding):
         event = runtime_event({"kind": "platform_runtime", **ref, "issue": issue,
@@ -466,6 +475,8 @@ class RuntimeWatchObserver:
                     or not isinstance(row.get("requestId"), str) or not _REQUEST_ID.fullmatch(row["requestId"])):
                 raise ValueError("runtime_watch_commands_invalid")
             if row["action"] == "team_run" or row["action"].startswith("authorization_"):
+                continue
+            if self._observation_only(row):
                 continue
             ref = _management_reference(project, row)
             key = _digest(["management_request", ref])

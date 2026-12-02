@@ -6,6 +6,7 @@ native identities. A partial deletion retains its local reference for retry.
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import secrets
 import time
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from core.external_agent.backend_client import BackendClientError
 from core.external_agent.contracts import TASK_ACTIVE_STATUSES, TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
+from core.infrastructure.file_lock import cross_process_file_lock
 from .dispatch import DispatchError, _bounded_native_request, _checked_task_receipt
 
 _REQUEST_PROOF_BUDGET = 25.0
@@ -35,6 +37,17 @@ _TEAM_UNOBSERVABLE_RECEIPT_CODES = {"REQUEST_UNAVAILABLE", "MANAGEMENT_IDENTITY_
 # check, so recognizing the same marker from another assistant session or
 # via the other removal mode is correct, not a bypass.
 _MARKER_IDENTITY_KEYS = ("schemaVersion", "kind", "projectId", "projectBinding")
+
+
+def _association_identity(path):
+    _size(path)
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            getattr(info, "st_birthtime_ns", info.st_ctime_ns)]
+
+
+def _association_fingerprint(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 class _Closed(BaseModel):
@@ -236,7 +249,7 @@ class TaskCleanup:
                 raise
         return self.dispatch._read(dispatch_id, require_authorized=False)
 
-    def _completed_plan(self, target, payload, path):
+    def _completed_plan(self, target, payload, path, *, pending_record=None):
         binding = self.dispatch._project_read_binding(target.projectId)
         marker = self._marker_path(target)
         try:
@@ -267,14 +280,26 @@ class TaskCleanup:
                         raise ValueError("cleanup_completion_unconfirmed")
         except (OSError, ValueError, TypeError):
             raise ValueError("cleanup_completion_unconfirmed") from None
-        if not _absent(path):
+        if not _absent(path) and pending_record is None:
             raise ValueError("cleanup_reference_changed")
+        if pending_record is not None:
+            if (target.kind != "team_run" or self.dispatch.management._read(path) != pending_record
+                    or data.get("associationIdentity") != _association_identity(path)
+                    or data.get("associationFingerprint") != _association_fingerprint(pending_record)
+                    or pending_record.get("reference") != {"projectId": target.projectId,
+                        "action": target.originAction, "requestId": target.requestId}):
+                raise ValueError("cleanup_reference_changed")
+            observation = pending_record.get("flowObservation")
+            if isinstance(observation, dict) and any(observation.get(key) != data.get(key)
+                    for key in ("teamId", "flowId", "runId")):
+                raise ValueError("cleanup_run_changed")
         # A generation-only registry bump (revoke/re-admit at the same root)
         # leaves the source observable; only a moved root hides it.
         if self.dispatch._project_read_binding(target.projectId)[1] != _read_root(binding):
             raise ValueError("cleanup_source_moved")
         retained = [{"kind": "deduplication_marker", "reason": "仅保留任务与身份标识的清理凭据，不保存任务内容。"}]
-        return {"path": path, "marker": marker, "markerData": data, "binding": binding, "alreadyDeleted": True}, {
+        return {"path": path, "marker": marker, "markerData": data, "binding": binding,
+                "alreadyDeleted": True, "pendingRecord": pending_record}, {
             "status": "ready", "estimatedBytes": 0, "resources": [], "retained": retained}
 
     async def _dispatch_terminal_proof(self, target, record):
@@ -399,6 +424,8 @@ class TaskCleanup:
                     raise
                 observed = {}
             observed_run = observed.get("teamRun") if isinstance(observed, dict) else None
+            if observed.get("observationOnly") is True and isinstance(observed_run, dict):
+                run = observed_run
             observed_statuses = [observed.get("status")] if isinstance(observed, dict) else []
             if isinstance(observed_run, dict):
                 observed_statuses.append(observed_run.get("status"))
@@ -527,6 +554,10 @@ class TaskCleanup:
             path = adapter._root / (key + ".json")
         if _absent(path):
             return self._completed_plan(target, payload, path)
+        if target.kind == "team_run" and not _absent(self._marker_path(target)):
+            # A prior atomic marker publication consumed this ID. Complete only
+            # its interrupted local unlink; never re-contact native execution.
+            return self._completed_plan(target, payload, path, pending_record=adapter._read(path))
         if target.localOnly:
             return await self._local_only_plan(target, path)
         if target.kind == "team_run":
@@ -645,6 +676,22 @@ class TaskCleanup:
                         key = adapter._key(target.projectId, target.originAction, target.requestId)
                         lock = adapter._locks.setdefault(key, anyio.Lock())
                     async with lock:
+                        if plan.get("pendingRecord") is not None:
+                            with cross_process_file_lock(plan["path"], timeout=0):
+                                current, summary = self._completed_plan(target, payload, plan["path"],
+                                    pending_record=plan["pendingRecord"])
+                                if (current["markerData"] != plan["markerData"]
+                                        or current["binding"][1] != _read_root(plan["binding"])):
+                                    raise ValueError("cleanup_reference_changed")
+                                self._identity(payload)
+                                local_paths = [plan["path"]]
+                                local_before = _size(plan["path"])
+                                plan["path"].unlink()
+                                item.update(status="deleted", alreadyDeleted=True, retained=summary["retained"])
+                            items.append(item)
+                            item["storageDeltaBytes"] = local_before
+                            item["releasedBytes"] = local_before
+                            continue
                         if not _absent(plan["path"]):
                             raise ValueError("cleanup_reference_changed")
                         current, summary = self._completed_plan(target, payload, plan["path"])
@@ -724,20 +771,26 @@ class TaskCleanup:
                         if (current is None or current["binding"][1] != _read_root(plan["binding"])
                                 or any(current[key] != plan[key] for key in fields)):
                             raise ValueError("cleanup_reference_changed")
-                        self._identity(payload)
-                        marker = self._marker_path(target)
-                        local_paths = [current["path"], marker]
-                        local_before = sum(_size(path) for path in local_paths if not _absent(path))
-                        # Same split as the dispatch marker: identity keys
-                        # fence replay, entry metadata is recorded only.
-                        marker_data = {**self._marker_scope(target, payload),
-                                       **dict(zip(("teamId", "flowId", "runId"), current["runBinding"]))}
-                        atomic_write_json(marker, marker_data, strict_replace=True)
-                        current["path"].unlink()
-                        item.update(status="deleted", retained=[*summary["retained"],
-                            {"kind": "deduplication_marker", "reason": "仅保留任务与身份标识的清理凭据，不保存任务内容。"}])
-                        if summary.get("sourceConfirmed"):
-                            item["sourceConfirmed"] = summary["sourceConfirmed"]
+                        with cross_process_file_lock(current["path"], timeout=0):
+                            if (not _absent(self._marker_path(target))
+                                    or adapter._read(current["path"]) != current["record"]):
+                                raise ValueError("cleanup_reference_changed")
+                            self._identity(payload)
+                            marker = self._marker_path(target)
+                            local_paths = [current["path"], marker]
+                            local_before = sum(_size(path) for path in local_paths if not _absent(path))
+                            # Same split as the dispatch marker: identity keys
+                            # fence replay, entry metadata is recorded only.
+                            marker_data = {**self._marker_scope(target, payload),
+                                           "associationIdentity": _association_identity(current["path"]),
+                                           "associationFingerprint": _association_fingerprint(current["record"]),
+                                           **dict(zip(("teamId", "flowId", "runId"), current["runBinding"]))}
+                            atomic_write_json(marker, marker_data, strict_replace=True)
+                            current["path"].unlink()
+                            item.update(status="deleted", retained=[*summary["retained"],
+                                {"kind": "deduplication_marker", "reason": "仅保留任务与身份标识的清理凭据，不保存任务内容。"}])
+                            if summary.get("sourceConfirmed"):
+                                item["sourceConfirmed"] = summary["sourceConfirmed"]
             except Exception as error:
                 item["status"] = "partial" if item["releasedBytes"] else "blocked"
                 item["failures"].append({"code": "TASK_CLEANUP_INCOMPLETE", "message": _failure_reason(error)})

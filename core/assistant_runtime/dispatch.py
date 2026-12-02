@@ -682,7 +682,8 @@ class DispatchService:
         self._dispatch_fence_owner: object | None = None
         from .management import ManagementAdapter
         self.management = ManagementAdapter(profile_root, self._admitted_projects, self._call,
-                                            read_binding=self._project_read_binding)
+                                            read_binding=self._project_read_binding,
+                                            read_authorization=self._authorize_receipt_observation)
         from .delegation import DelegationManager
         self.delegation = DelegationManager(self)
 
@@ -983,6 +984,11 @@ class DispatchService:
 
     def _credential_path(self, project_id: str, project_root: Path) -> Path:
         return self._root / "credentials" / f"{_digest(project_id + self._binding(project_root))}.json"
+
+    def _authorize_receipt_observation(self, project_id: str, scope: str):
+        from .receipt_recovery import authorize_read
+        root = self._project(project_id)
+        return authorize_read(root, self._credential_path(project_id, root), scope)
 
     def _recovery_wait_budget(
         self, project_id: str, *, code: str, reason: str = ""

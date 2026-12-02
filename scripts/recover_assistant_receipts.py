@@ -1,0 +1,214 @@
+"""Explicit operator repair of retained historical flow references; never replay."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from core.assistant_runtime.management import ManagementAdapter
+from core.assistant_runtime.migration_io import check_path, pinned_target_directory, validate_path
+from core.assistant_runtime.receipt_recovery import FlowObservation, parameter_fingerprint, read_flow_observation
+from core.infrastructure.atomic_io import atomic_write_json
+from core.web.services.external_management.flow_contracts import FlowStart
+from core.web.services.external_management.store import digest
+from core.web.services.team_workflow.generic import service as workflows
+
+
+def _json(value):
+    def unique(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("ambiguous_json")
+            result[key] = item
+        return result
+    return json.loads(value, object_pairs_hook=unique)
+
+
+def _stamp(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def reconcile(profile, project_root, project_id, source_session, *, apply=False, backup_dir=None):
+    """Journal text supplies candidates, frozen native identities supply proof."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", source_session):
+        raise ValueError("invalid_source_session")
+    profile, project_root = Path(profile).resolve(), Path(project_root).resolve()
+    path = profile / "data/workspace/sessions" / source_session / "turn_journal.jsonl"
+    check_path(path)
+    before = _stamp(path)
+    if before[2] > 64 * 1024 * 1024:
+        raise ValueError("journal_budget_exceeded")
+    raw = path.read_bytes()
+    if not raw.endswith(b"\n") or _stamp(path) != before:
+        raise ValueError("journal_changed_or_incomplete")
+    subjects = sorted(set(re.findall(rb"ops-[a-f0-9]{32}\b", raw)))
+    if len(subjects) > 128:
+        raise ValueError("subject_candidate_budget_exceeded")
+    adapter = ManagementAdapter(profile, {project_id: project_root}, None)
+    rows, starts, events, previous, planned = {}, {}, set(), -1, {}
+    for line in raw.splitlines():
+        event = _json(line)
+        if (event.get("sessionId") != source_session or event.get("eventId") in events
+                or not isinstance(event.get("eventId"), str) or not event["eventId"]
+                or type(event.get("sequence")) is not int or event["sequence"] <= previous):
+            raise ValueError("journal_identity_invalid")
+        previous = event["sequence"]
+        events.add(event["eventId"])
+        if len(events) > 30000:
+            raise ValueError("journal_event_budget_exceeded")
+        tool = event.get("payload", {}).get("toolCall", {})
+        if tool.get("name") != "personal_assistant_manage_tool":
+            continue
+        args = tool.get("arguments")
+        args = _json(args) if isinstance(args, str) else args
+        if not isinstance(args, dict) or not isinstance(args.get("arguments_json"), str):
+            continue
+        arguments = _json(args["arguments_json"])
+        action = args.get("action")
+        if arguments.get("project_id") != project_id or action not in {"flow_start", "team_run"}:
+            continue
+        request_id = arguments.get("request_id")
+        key = adapter._key(project_id, action, request_id)
+        association_path = adapter._root / (key + ".json")
+        if not association_path.exists():
+            continue  # Recovery cannot create a new association or consume a new ID.
+        call_id = tool.get("callId") or event.get("toolCallId")
+        if not isinstance(call_id, str) or not call_id:
+            continue
+        call_key = event.get("turnId"), call_id
+        if event["eventType"] == "tool_call_started":
+            starts[call_key] = args
+            continue
+        if event["eventType"] != "tool_result" or starts.get(call_key) != args:
+            continue
+        original = adapter._read(association_path)
+        parameters = {key: value for key, value in arguments.items() if key not in {"project_id", "request_id"}}
+        if parameter_fingerprint(parameters) != original["fingerprint"]:
+            continue
+        result = _json(tool["result"])
+        row = {"requestId": request_id, "action": action, "state": "unconfirmed"}
+        rows[request_id] = row
+        if action != "flow_start" or tool.get("status") != "done":
+            row["sourceError"] = result.get("code", "SOURCE_NOT_CONFIRMED")
+            continue
+        ack = result.get("flow", {})
+        if (result.get("projectId") != project_id or result.get("requestId") != request_id
+                or result.get("action") != action or result.get("status") != "completed"
+                or result.get("verified") is not True or ack.get("verified") is not True
+                or ack.get("action") != action or ack.get("source") != "native-flow-definition"):
+            continue
+        parameters = FlowStart.model_validate(parameters).model_dump()
+        proofs = []
+        for candidate in subjects:
+            subject = candidate.decode("ascii")
+            request_key = digest([subject, action, request_id])
+            native_key = "ops-flow-" + digest([str(project_root), action, request_key])
+            run_id = "run-" + workflows.digest([parameters["flow_id"], native_key])[:40]
+            if (ack.get("runId") != run_id or ack.get("teamId") != parameters["team_id"]
+                    or ack.get("flowId") != parameters["flow_id"]):
+                continue
+            proof = FlowObservation(schemaVersion=1, subjectId=subject, runId=run_id,
+                teamId=parameters["team_id"], flowId=parameters["flow_id"],
+                expectedRevision=parameters["expectedRevision"], sourceSessionId=source_session,
+                sourceEventId=event["eventId"]).model_dump(exclude_none=True)
+            updated = {**original, "reference": {"projectId": project_id, "action": action, "requestId": request_id},
+                       "flowObservation": proof}
+            try:
+                adapter._check_cleanup_fence(key)
+                metadata = read_flow_observation(project_root, request_id, updated, verify=lambda: None)
+            except Exception:
+                row["sourceError"] = "NATIVE_SOURCE_UNAVAILABLE"
+                continue
+            if metadata["status"] not in {"completed", "failed", "stopped"}:
+                continue  # This repair never adopts or resumes active execution.
+            proof["attemptsFingerprint"] = metadata["_attemptsFingerprint"]
+            try:
+                result_view = read_flow_observation(project_root, request_id, updated, verify=lambda: None,
+                                                    metadata_only=False)
+            except Exception:
+                result_view = {"status": "unavailable", "text": ""}
+            proofs.append((updated, metadata, result_view))
+        if len(proofs) != 1:
+            continue
+        updated, metadata, result_view = proofs[0]
+        if key in planned and planned[key][1] != updated:
+            raise ValueError("conflicting_start_proofs")
+        planned[key] = original, updated
+        row.update(state="reused" if original == updated else "recoverable", status=metadata["status"],
+                   runId=metadata["runId"], current=metadata["current"], stepCount=metadata["stepCount"],
+                   resultState=result_view["status"], resultChars=len(result_view["text"]),
+                   resultSha256=hashlib.sha256(result_view["text"].encode()).hexdigest())
+    if _stamp(path) != before:
+        raise ValueError("journal_changed")
+    if apply:
+        if backup_dir is None:
+            raise ValueError("backup_directory_required")
+        backup_dir = validate_path(backup_dir)
+        check_path(backup_dir, missing_ok=True)
+        from core.infrastructure.branch_workspace import _resolve_git_common_dir
+        allowed = [Path(tempfile.gettempdir()).resolve() / "Vibelution/assistant-receipt-recovery"]
+        try:
+            allowed.append(_resolve_git_common_dir(project_root)
+                / "vibelution-cache/task-runtime/assistant-receipt-recovery")
+        except (OSError, ValueError, RuntimeError):
+            pass
+        if not any(backup_dir.is_relative_to(root) for root in allowed):
+            raise ValueError("backup_directory_not_task_owned")
+        for key, (original, updated) in planned.items():
+            if original == updated:
+                continue
+            association_path = adapter._root / (key + ".json")
+            check_path(association_path)
+            with adapter.association_lock(key):
+                adapter._check_cleanup_fence(key)
+                if adapter._read(association_path) != original or _stamp(path) != before:
+                    raise ValueError("recovery_source_changed")
+                metadata = read_flow_observation(project_root, updated["reference"]["requestId"],
+                                                 updated, verify=lambda: None)
+                if (metadata["status"] not in {"completed", "failed", "stopped"}
+                        or metadata["_attemptsFingerprint"] != updated["flowObservation"]["attemptsFingerprint"]):
+                    raise ValueError("native_recovery_source_changed")
+                with pinned_target_directory(backup_dir, create=True):
+                    backup = backup_dir / (key + ".json")
+                    check_path(backup, missing_ok=True)
+                    if backup.exists() and _json(backup.read_bytes()) != original:
+                        raise ValueError("backup_conflict")
+                    if not backup.exists():
+                        atomic_write_json(backup, original, strict_replace=True)
+                    adapter._check_cleanup_fence(key)
+                    if adapter._read(association_path) != original or _stamp(path) != before:
+                        raise ValueError("recovery_source_changed")
+                    atomic_write_json(association_path, updated, strict_replace=True)
+                rows[updated["reference"]["requestId"]]["state"] = "recovered"
+    return {"applied": apply, "requests": list(rows.values()), "planned": len(planned)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--project", type=Path, required=True)
+    parser.add_argument("--project-id", required=True)
+    parser.add_argument("--source-session", required=True)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--backup-dir", type=Path)
+    args = parser.parse_args()
+    try:
+        result = reconcile(args.profile, args.project, args.project_id, args.source_session,
+                           apply=args.apply, backup_dir=args.backup_dir)
+        print(json.dumps(result, ensure_ascii=False))
+    except Exception as error:
+        print(json.dumps({"ok": False, "error": type(error).__name__}))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
