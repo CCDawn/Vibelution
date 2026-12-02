@@ -146,6 +146,21 @@ def test_run_title_generation_survives_failure(monkeypatch):
     title_generation._run_title_generation("session-a", "hi")
 
 
+@pytest.mark.parametrize("had_previous_user_message", [False, True])
+def test_manual_title_never_starts_generation(monkeypatch, had_previous_user_message):
+    def unexpected_thread(**_kwargs):
+        raise AssertionError("A custom title must not start a model worker")
+
+    monkeypatch.setattr(title_generation.threading, "Thread", unexpected_thread)
+    assert title_generation.maybe_schedule_session_title_generation(
+        "session-custom-title",
+        message="hi",
+        message_source="raw",
+        had_previous_user_message=had_previous_user_message,
+        title_still_placeholder=False,
+    ) is False
+
+
 def test_maybe_schedule_session_title_generation_skips_ineligible():
     assert (
         title_generation.maybe_schedule_session_title_generation(
@@ -161,6 +176,7 @@ def test_maybe_schedule_session_title_generation_skips_ineligible():
             "session-a",
             message="hi",
             message_source="supervised_evolution",
+            title_still_placeholder=True,
         )
         is False
     )
@@ -169,6 +185,7 @@ def test_maybe_schedule_session_title_generation_skips_ineligible():
             "session-a",
             message="   ",
             message_source="raw",
+            title_still_placeholder=True,
         )
         is False
     )
@@ -228,6 +245,7 @@ def test_maybe_schedule_session_title_generation_spawns_daemon_thread(monkeypatc
             "session-a",
             message="hi",
             message_source="raw",
+            title_still_placeholder=True,
         )
         is True
     )

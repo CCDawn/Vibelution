@@ -3,7 +3,8 @@
 
 Claim scope: after a real user message of an ordinary chat session, propose one
 short title with the session's dialogue model and CAS-write it only while the
-session still shows a placeholder title. The first message always tries once.
+session still shows a placeholder title. The first message tries once only
+while its title is still a placeholder.
 If that attempt fails and the title is still a placeholder, later user messages
 may retry a few times. Manual rename always wins.
 No transcript, journal, worker, or projection authority changes here.
@@ -234,14 +235,14 @@ def maybe_schedule_session_title_generation(
 ) -> bool:
     """Schedule one background title generation for a real user message.
 
-    The first raw message always schedules. Later messages schedule only while
-    the title is still a placeholder, and only up to
+    Raw messages schedule only while the title is still a placeholder. Later
+    messages schedule only up to
     ``SESSION_TITLE_PLACEHOLDER_RETRY_LIMIT`` extra attempts. The authoritative
     placeholder/child/manual-rename checks run again inside
     :func:`apply_generated_session_title`.
     """
 
-    if bool(had_previous_user_message) and not bool(title_still_placeholder):
+    if not bool(title_still_placeholder):
         return False
     normalized_source = str(message_source or "").strip() or "raw"
     if normalized_source != "raw":
