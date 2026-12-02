@@ -37,36 +37,43 @@ def _stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _cleanup_candidate(project_root, request_id, candidate):
-    """A hint supplies a point address; frozen native identity supplies proof."""
+def acknowledge_stopped_run(profile, project_root, project_id, team_id, flow_id, run_id, *, apply=False):
+    """Explicit operator acknowledgment, never a recovered request association."""
     from types import SimpleNamespace
     from config.public_config import CONFIG_PATH
     from core.assistant_runtime.receipt_recovery import _source_read_context
     from core.web.services.external_management.state_snapshot import ExistingStateSnapshot
     from core.web.services.team_workflow.generic.models import Flow
-    subject = candidate.get("subjectId", "")
-    if candidate.get("requestId") != request_id or not re.fullmatch(r"ops-[a-f0-9]{32}", subject):
-        raise ValueError("cleanup_candidate_unconfirmed")
-    query = FlowStart(team_id=candidate.get("teamId"), flow_id=candidate.get("flowId"), expectedRevision=1)
-    key = digest([subject, "flow_start", request_id])
-    native_key = "ops-flow-" + digest([str(project_root), "flow_start", key])
-    run_id = "run-" + workflows.digest([query.flow_id, native_key])[:40]
-    if candidate.get("runId") != run_id:
-        raise ValueError("cleanup_candidate_unconfirmed")
-    with _source_read_context(project_root):
-        state = ExistingStateSnapshot(project_root, SimpleNamespace(CONFIG_PATH=CONFIG_PATH), pin_workspace=True)
+    query = FlowStart(team_id=team_id, flow_id=flow_id, expectedRevision=1)
+    if not re.fullmatch(r"run-[a-f0-9]{40}", run_id):
+        raise ValueError("invalid_stopped_run")
+    root = Path(project_root).resolve()
+    adapter = ManagementAdapter(Path(profile).resolve(), {project_id: root}, None)
+    with _source_read_context(root):
+        state = ExistingStateSnapshot(root, SimpleNamespace(CONFIG_PATH=CONFIG_PATH), pin_workspace=True)
         path = state.path("teams", query.team_id, "generic-workflows", "runs", run_id + ".json")
-        check_path(path)
-        raw = state.read_json(path, strict=True, max_bytes=2 * 1024 * 1024)
-        flow = Flow.model_validate(raw.get("flow"))
-        if (raw.get("id") != run_id or raw.get("teamId") != query.team_id or flow.id != query.flow_id
-                or raw.get("status") not in {"completed", "failed", "stopped"}
-                or raw.get("_createFingerprint") != workflows.digest([flow.id, flow.revision, raw.get("values")])):
-            raise ValueError("cleanup_candidate_unconfirmed")
-    return {"runId": run_id, "teamId": query.team_id, "flowId": query.flow_id}
+        def read():
+            state.verify_workspace()
+            check_path(path)
+            record = state.read_json(path, strict=True, max_bytes=2 * 1024 * 1024)
+            flow = Flow.model_validate(record.get("flow"))
+            if (record.get("id") != run_id or record.get("teamId") != team_id or flow.id != flow_id
+                    or record.get("status") != "stopped" or record.get("stopRequested") is not True
+                    or workflows.supervised(record)
+                    or record.get("_createFingerprint") != workflows.digest([flow.id, flow.revision, record.get("values")])):
+                raise ValueError("stopped_run_unconfirmed")
+            state.verify_workspace()
+            return record
+        original = read()
+        if apply:
+            if read() != original:
+                raise ValueError("stopped_run_changed")
+            adapter.retain_runtime_observation(project_id, run_id, team_id, flow_id)
+            state.verify_workspace()
+    return {"applied": apply, "runId": run_id, "status": "stopped", "associationRecovered": False}
 
 
-def backfill_observations(profile, project_root, project_id, *, apply=False, cleanup_candidates=()):
+def backfill_observations(profile, project_root, project_id, *, apply=False):
     """Explicit upgrade before enabling patrol; never requires source access.
 
     Existing validated links and exact cleanup tombstones supply denial-only
@@ -87,7 +94,7 @@ def backfill_observations(profile, project_root, project_id, *, apply=False, cle
         if not stat.S_ISDIR(info.st_mode):
             raise ValueError("observation_backfill_unconfirmed")
         for path in folder.iterdir():  # Enumeration failures must not mean complete.
-            if path.suffix != ".json":
+            if path.suffix.casefold() != ".json":
                 continue
             check_path(path)
             if path.stat().st_size > 64 * 1024:
@@ -114,14 +121,6 @@ def backfill_observations(profile, project_root, project_id, *, apply=False, cle
                 if action != "flow_start":
                     continue
                 proof = record
-                if any(record.get(key) is None for key in ("runId", "teamId", "flowId")):
-                    candidates = [c for c in cleanup_candidates if c.get("requestId") == request]
-                    if len(candidates) != 1:
-                        raise ValueError("cleanup_candidate_required")
-                    proof = _cleanup_candidate(root, request, candidates[0])
-                    if any(record.get(key) is not None and record[key] != proof[key]
-                           for key in ("runId", "teamId", "flowId")):
-                        raise ValueError("cleanup_candidate_unconfirmed")
             else:
                 record = adapter._read(path)
                 if "flowObservation" not in record:
@@ -134,7 +133,7 @@ def backfill_observations(profile, project_root, project_id, *, apply=False, cle
                 if action != "flow_start":
                     raise ValueError("observation_backfill_unconfirmed")
                 proof = FlowObservation.model_validate(record["flowObservation"]).model_dump()
-            if path.stem != adapter._key(project_id, action, request):
+            if path.stem.casefold() != adapter._key(project_id, action, request):
                 raise ValueError("observation_backfill_unconfirmed")
             identity = tuple(proof.get(key) for key in ("runId", "teamId", "flowId"))
             if (not all(isinstance(value, str) for value in identity)
@@ -317,23 +316,20 @@ def main():
     parser.add_argument("--source-session")
     parser.add_argument("--backfill-observations", action="store_true",
                         help="Backfill existing links and cleanup markers before restoring automatic reports")
-    parser.add_argument("--cleanup-candidates", type=Path,
-                        help="Optional bounded JSON hints for tombstones lacking native run identities")
+    parser.add_argument("--acknowledge-stopped-run", help="Explicitly silence one settled ordinary native run: team/flow/run")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--backup-dir", type=Path)
     args = parser.parse_args()
     try:
+        if args.backfill_observations and args.acknowledge_stopped_run:
+            raise ValueError("conflicting_repair_modes")
         if args.backfill_observations:
-            candidates = []
-            if args.cleanup_candidates is not None:
-                check_path(args.cleanup_candidates)
-                if args.cleanup_candidates.stat().st_size > 64 * 1024:
-                    raise ValueError("cleanup_candidates_exceed_limit")
-                candidates = _json(args.cleanup_candidates.read_bytes())
-                if not isinstance(candidates, list) or len(candidates) > 128 or any(not isinstance(c, dict) for c in candidates):
-                    raise ValueError("cleanup_candidates_invalid")
-            result = backfill_observations(args.profile, args.project, args.project_id, apply=args.apply,
-                                           cleanup_candidates=candidates)
+            result = backfill_observations(args.profile, args.project, args.project_id, apply=args.apply)
+        elif args.acknowledge_stopped_run:
+            parts = args.acknowledge_stopped_run.split("/")
+            if len(parts) != 3:
+                raise ValueError("invalid_stopped_run")
+            result = acknowledge_stopped_run(args.profile, args.project, args.project_id, *parts, apply=args.apply)
         else:
             result = reconcile(args.profile, args.project, args.project_id, args.source_session,
                                apply=args.apply, backup_dir=args.backup_dir)

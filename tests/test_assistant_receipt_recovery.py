@@ -204,32 +204,63 @@ def test_backfill_does_not_claim_complete_for_unreadable_or_invalid_tombstones(r
     assert snapshot(r.profile) == stable
 
 
-def test_incomplete_cleanup_needs_native_deterministic_proof_without_recreating_reference(recovery):
+def test_backfill_includes_uppercase_extension_and_refuses_unidentified_history(recovery):
     from scripts.recover_assistant_receipts import backfill_observations
     from core.assistant_runtime.dispatch import DispatchService
     r = recovery
     r.run(apply=True)
-    proof = json.loads(r.path.read_bytes())["flowObservation"]
-    candidate = {"requestId": r.c.request_id, **{k: proof[k] for k in ("subjectId", "runId", "teamId", "flowId")}}
-    path, _ = r.adapter._runtime_observation_path("p", proof["runId"], proof["teamId"], proof["flowId"])
-    path.unlink()
-    tombstone = r.adapter._root / "cleanup_tombstones" / r.path.name
-    tombstone.parent.mkdir()
-    tombstone.write_text(json.dumps({"schemaVersion": 1, "kind": "team_run", "projectId": "p",
-        "projectBinding": DispatchService._binding(r.c.env.root), "originAction": "flow_start",
-        "requestId": r.c.request_id, "teamId": None, "flowId": None, "runId": None}))
-    r.path.unlink()
-    before = tombstone.read_bytes(), r.c.run_path.read_bytes(), r.c.journal.read_bytes()
-    with pytest.raises(ValueError, match="cleanup_candidate_required"):
+    r.path.rename(r.path.with_suffix(".JSON"))
+    assert backfill_observations(r.profile, r.c.env.root, "p")["observations"] == 1
+    folder = r.adapter._root / "cleanup_tombstones"
+    folder.mkdir()
+    (folder / r.path.with_suffix(".JSON").name).write_text(json.dumps({"schemaVersion": 1,
+        "kind": "team_run", "projectId": "p", "projectBinding": DispatchService._binding(r.c.env.root),
+        "originAction": "flow_start", "requestId": r.c.request_id, "runId": None, "teamId": None, "flowId": None}))
+    with pytest.raises(ValueError, match="observation_backfill_unconfirmed"):
         backfill_observations(r.profile, r.c.env.root, "p", apply=True)
-    with pytest.raises(ValueError, match="cleanup_candidate_unconfirmed"):
-        backfill_observations(r.profile, r.c.env.root, "p", apply=True,
-                              cleanup_candidates=[{**candidate, "subjectId": "ops-" + "0" * 32}])
-    assert not path.exists()
-    assert backfill_observations(r.profile, r.c.env.root, "p", apply=True, cleanup_candidates=[candidate])["complete"]
-    assert path.exists() and not r.path.exists()
-    assert before == (tombstone.read_bytes(), r.c.run_path.read_bytes(), r.c.journal.read_bytes())
+
+
+@pytest.mark.parametrize("status", ["stopped", "failed", "running"])
+def test_explicit_stopped_run_acknowledgment_never_recovers_an_association(recovery, status):
+    from scripts.recover_assistant_receipts import acknowledge_stopped_run
+    r = recovery
+    r.c.run.update(status=status, stopRequested=status == "stopped")
+    r.c.save_run()
+    args = (r.profile, r.c.env.root, "p", r.c.run["teamId"], r.c.run["flow"]["id"], r.c.run["id"])
+    native = r.c.run_path.read_bytes(), r.c.journal.read_bytes(), r.path.read_bytes()
+    if status != "stopped":
+        with pytest.raises(ValueError, match="stopped_run_unconfirmed"):
+            acknowledge_stopped_run(*args, apply=True)
+        assert not list((r.adapter._root / "runtime_observations").glob("*.json"))
+    else:
+        assert not acknowledge_stopped_run(*args)["associationRecovered"]
+        assert not list((r.adapter._root / "runtime_observations").glob("*.json"))
+        assert acknowledge_stopped_run(*args, apply=True)["applied"]
+        assert r.adapter.runtime_observation_only("p", "team_run", args[-1], args[-3], args[-2])
+        assert not r.adapter.runtime_observation_only("p", "team_run", "new-run", args[-3], args[-2])
+    assert native == (r.c.run_path.read_bytes(), r.c.journal.read_bytes(), r.path.read_bytes())
     assert not r.calls
+
+
+def test_stopped_acknowledgment_rechecks_source_before_publishing(recovery, monkeypatch):
+    from scripts.recover_assistant_receipts import acknowledge_stopped_run
+    from core.web.services.external_management.state_snapshot import ExistingStateSnapshot
+    r = recovery
+    r.c.run.update(status="stopped", stopRequested=True)
+    r.c.save_run()
+    read = ExistingStateSnapshot.read_json
+    calls = []
+    def changed(path, **kwargs):
+        raw = read(path, **kwargs)
+        if path == r.c.run_path:
+            calls.append(path)
+            if len(calls) > 1:
+                raw["revision"] += 1
+        return raw
+    monkeypatch.setattr(ExistingStateSnapshot, "read_json", staticmethod(changed))
+    with pytest.raises(ValueError, match="stopped_run_changed"):
+        acknowledge_stopped_run(r.profile, r.c.env.root, "p", r.c.run["teamId"], r.c.run["flow"]["id"], r.c.run["id"], apply=True)
+    assert not list((r.adapter._root / "runtime_observations").glob("*.json"))
 
 
 def test_marker_precedes_link_and_failed_link_can_resume(recovery, monkeypatch):
