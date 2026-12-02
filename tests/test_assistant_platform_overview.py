@@ -19,7 +19,11 @@ from core.external_agent.backend_client import ManagedAgentBackendClient, _MANAG
 from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
 from core.web.routes import launcher_assistant_management as route
 from core.web.services.external_management import platform_overview as overview_mod
-from core.web.services.external_management.contracts import EXPLICIT_UPGRADE_SCOPES, SCOPES
+from core.web.services.external_management.contracts import (
+    DEFAULT_READ_SCOPES,
+    EXPLICIT_UPGRADE_SCOPES,
+    SCOPES,
+)
 from core.web.services.external_management.platform_overview_contracts import (
     OVERVIEW_MAX_CHARS,
     OVERVIEW_SCOPE,
@@ -192,22 +196,26 @@ def test_platform_overview_full_response_shape_and_anomalies(tmp_path: Path, mon
     )
     scene_events = [
         {
-            "event": {"eventCode": "llm.invoke.failed", "fields": {"provider": "openai"}},
+            "eventCode": "llm.invoke.failed",
+            "provider": "openai",
             "timestamp": now - timedelta(hours=1),
             "severity": "error",
         },
         {
-            "event": {"eventCode": "llm.invoke.failed", "fields": {"provider": "openai"}},
+            "eventCode": "llm.invoke.failed",
+            "provider": "openai",
             "timestamp": now - timedelta(hours=2),
             "severity": "error",
         },
         {
-            "event": {"eventCode": "lifecycle.restart_failed", "fields": {}},
+            "eventCode": "lifecycle.restart_failed",
+            "provider": "",
             "timestamp": now - timedelta(hours=3),
             "severity": "error",
         },
         {
-            "event": {"eventCode": "dispatch.timeout", "fields": {}},
+            "eventCode": "dispatch.timeout",
+            "provider": "",
             "timestamp": now - timedelta(hours=4),
             "severity": "warning",
         },
@@ -364,6 +372,159 @@ def test_platform_overview_requires_scope_when_absent(tmp_path: Path, monkeypatc
         resp = client.get(f"{PREFIX}/platform/overview", headers=env.headers)
     assert resp.status_code == 403
     assert resp.json()["detail"]["code"] == "SCOPE_DENIED"
+
+
+# --- R3: a binding created before platform:overview:read existed -------------
+
+_PRE_OVERVIEW_DEFAULT_SCOPES = sorted(set(_MANAGEMENT_SCOPES) - {OVERVIEW_SCOPE})
+_LEGACY_PRE_PIN_SCOPES = sorted(["agents:avatar", "agents:create", "agents:read", "agents:update",
+    "platform:describe", "sessions:read", "teams:read", "teams:run"])
+
+
+def _bare_service(tmp_path: Path, gateway):
+    return ManagementService(
+        tmp_path / "management",
+        identity=lambda: TargetIdentity(dict(BINDING), "canonical-authority"),
+        native=gateway,
+    )
+
+
+def test_pre_existing_binding_gains_overview_scope_on_bind_refresh(tmp_path: Path, monkeypatch):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    gateway, _ = _make_gateway(project_root)
+    service = _bare_service(tmp_path, gateway)
+    monkeypatch.setattr(route, "_SERVICE", service)
+    app = FastAPI()
+    app.include_router(route.router, prefix="/api")
+    # Replicate a binding created before the overview scope existed.
+    grant = service.bind({"client_id": "legacy-assistant-client", "expected_binding": dict(BINDING),
+        "scopes": list(_PRE_OVERVIEW_DEFAULT_SCOPES)})
+    headers = {CONTROL_TOKEN_HEADER: get_control_token(), route.SUBJECT_HEADER: grant["subject_id"],
+        route.CAPABILITY_HEADER: grant["subject_capability"]}
+    with TestClient(app) as client:
+        denied = client.get(f"{PREFIX}/platform/overview", headers=headers)
+    assert denied.status_code == 403 and denied.json()["detail"]["code"] == "SCOPE_DENIED"
+
+    # Bind refresh with the SAME old scope list (a client that does not know
+    # the new scope) tops up the default read on the server, durably, without
+    # any authorization_upgrade.
+    refreshed = service.bind({"client_id": "legacy-assistant-client", "expected_binding": dict(BINDING),
+        "scopes": list(_PRE_OVERVIEW_DEFAULT_SCOPES)})
+    assert refreshed["subject_id"] == grant["subject_id"]
+    assert OVERVIEW_SCOPE in refreshed["scopes"]
+    persisted = service.store.read(service.store.path("subjects", grant["subject_id"]))
+    assert OVERVIEW_SCOPE in persisted["scopes"]
+    with TestClient(app) as client:
+        ok = client.get(f"{PREFIX}/platform/overview", headers=headers)
+    assert ok.status_code == 200 and ok.json()["untrustedContent"] is True
+
+
+def test_bind_refresh_never_adds_writes_explicit_or_reduced_scopes(tmp_path: Path):
+    gateway, _ = _make_gateway(tmp_path / "project")
+    gateway.project_root.mkdir()
+    service = _bare_service(tmp_path, gateway)
+    from core.web.services.external_management.service import ManagementError
+
+    # A pre-pin legacy subject gains only default reads, never writes.
+    grant = service.bind({"client_id": "old-eight-client", "expected_binding": dict(BINDING),
+        "scopes": list(_LEGACY_PRE_PIN_SCOPES)})
+    refreshed = service.bind({"client_id": "old-eight-client", "expected_binding": dict(BINDING),
+        "scopes": list(_LEGACY_PRE_PIN_SCOPES)})
+    assert set(refreshed["scopes"]) == set(_LEGACY_PRE_PIN_SCOPES) | DEFAULT_READ_SCOPES
+    persisted = service.store.read(service.store.path("subjects", grant["subject_id"]))
+    # No write scope outside the originally granted set was added.
+    assert not {"agents:archive", "sessions:pin"} & set(persisted["scopes"])
+    assert persisted["scopes"] == refreshed["scopes"]
+
+    # Explicit-upgrade scopes are rejected on refresh.
+    with pytest.raises(ManagementError) as escalated:
+        service.bind({"client_id": "old-eight-client", "expected_binding": dict(BINDING),
+            "scopes": sorted(set(_LEGACY_PRE_PIN_SCOPES) | {"operations:read"})})
+    assert escalated.value.code == "SUBJECT_GRANT_CONFLICT"
+
+    # Shrinking a granted write is still a conflict.
+    with pytest.raises(ManagementError) as narrowed:
+        service.bind({"client_id": "old-eight-client", "expected_binding": dict(BINDING),
+            "scopes": sorted(set(_LEGACY_PRE_PIN_SCOPES) - {"agents:create"})})
+    assert narrowed.value.code == "SUBJECT_GRANT_CONFLICT"
+
+    # A default read the operator explicitly reduced is never re-added.
+    reduced = {**persisted, "scopes": sorted(set(persisted["scopes"]) - {"rooms:read"}),
+        "scopeReductions": {"proof-1": {"receipt": {"authorization": {
+            "subjectId": grant["subject_id"], "previousScopes": persisted["scopes"],
+            "removedScopes": ["rooms:read"], "scopes": sorted(set(persisted["scopes"]) - {"rooms:read"}),
+            "grantRevision": 1, "revoked": False}}}}}
+    service.store.write(service.store.path("subjects", grant["subject_id"]), reduced)
+    after = service.bind({"client_id": "old-eight-client", "expected_binding": dict(BINDING),
+        "scopes": list(_LEGACY_PRE_PIN_SCOPES)})
+    assert "rooms:read" not in after["scopes"]
+    assert OVERVIEW_SCOPE in after["scopes"]
+
+
+@pytest.mark.anyio
+async def test_sdk_bind_refresh_saves_server_default_read_topup(tmp_path: Path, monkeypatch):
+    sdk = ManagedAgentBackendClient(tmp_path, state_path=tmp_path / "s.json")
+    binding = dict(BINDING)
+    sdk._state["management"] = {"clientId": "legacy_client_1234567890", "binding": binding,
+        "subjectId": "ops-1234567890abcdef", "capability": "a" * 48,
+        "scopes": list(_PRE_OVERVIEW_DEFAULT_SCOPES)}
+    requested_sentinel = {}
+
+    async def request(method, route_path, **kwargs):
+        if route_path.endswith("/binding"):
+            return {"protocolVersion": 1, "binding": binding}
+        body = kwargs["json_payload"]
+        requested_sentinel["scopes"] = body["scopes"]
+        # The server tops up exactly the default read; the client must accept it.
+        return {"protocolVersion": 1, "binding": binding,
+            "scopes": sorted(set(body["scopes"]) | {OVERVIEW_SCOPE}),
+            "subject_id": sdk._state["management"]["subjectId"],
+            "subject_capability": sdk._state["management"]["capability"]}
+
+    monkeypatch.setattr(sdk, "_request_json", request)
+    grant = await sdk._management_grant(require_existing=True)
+    assert requested_sentinel["scopes"] == _PRE_OVERVIEW_DEFAULT_SCOPES  # client never widens on its own
+    assert OVERVIEW_SCOPE in grant["scopes"]
+    assert sdk._state["management"]["scopes"] == grant["scopes"]
+
+
+# --- R2: single-entry short-TTL cache for the scene event scan ---------------
+
+
+def test_scene_event_scan_cache_hits_within_ttl_and_keys_by_window(tmp_path: Path, monkeypatch):
+    project_root = tmp_path / "project"
+    project_root.mkdir()
+    calls = []
+    payload = {"available": True, "scenesScanned": 2,
+        "events": [{"eventCode": "llm.invoke.failed", "severity": "error",
+            "timestamp": datetime(2026, 12, 1, 11, 0, 0, tzinfo=timezone.utc), "provider": "openai"}]}
+
+    def fake_reader(root, *, since, max_scenes, max_events_per_scene):
+        calls.append((str(root), since.isoformat(), max_scenes, max_events_per_scene))
+        return dict(payload)
+
+    from core.web.services import runtime_scene_service
+
+    monkeypatch.setattr(runtime_scene_service, "read_recent_scene_events", fake_reader)
+    now = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+    overview_mod._SCENE_EVENT_CACHE.clear()
+
+    first = overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
+    second = overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
+    assert len(calls) == 1  # second call within TTL reuses the cached scan
+    assert first == second and first[2] is True
+
+    # A different time window misses the single-entry cache.
+    overview_mod._scan_scene_events(project_root, max_hours=48, now=now)
+    assert len(calls) == 2
+    assert calls[1][1] != calls[0][1]
+
+    # After the TTL expires the scan runs again.
+    real_monotonic = overview_mod.time.monotonic
+    monkeypatch.setattr(overview_mod.time, "monotonic", lambda: real_monotonic() + 5)
+    overview_mod._scan_scene_events(project_root, max_hours=24, now=now)
+    assert len(calls) == 3
 
 
 @pytest.mark.anyio

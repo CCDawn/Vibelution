@@ -1314,6 +1314,87 @@ def _runtime_scene_user_action_signal_line(scene_dir: Path, *, event_cap: int = 
     return f"- 用户动作异常: {'; '.join(parts)}（用 user_action_telemetry_query_tool 查跨场景聚合）"
 
 
+RECENT_SCENE_EVENTS_MAX_SCENES = 10
+RECENT_SCENE_EVENTS_MAX_PER_SCENE = 2000
+
+
+def read_recent_scene_events(
+    project_root: Path | str,
+    *,
+    since: datetime | None = None,
+    max_scenes: int = RECENT_SCENE_EVENTS_MAX_SCENES,
+    max_events_per_scene: int = RECENT_SCENE_EVENTS_MAX_PER_SCENE,
+) -> dict:
+    """Public bounded reader for recent scene timeline events.
+
+    Read-only aggregation surface for cross-module callers (platform overview):
+    scans at most ``max_scenes`` newest scene packages, keeps at most
+    ``max_events_per_scene`` trailing events per scene, and drops events older
+    than the ``since`` cutoff (timezone-aware UTC datetime). Each projected row
+    carries only bounded diagnostic fields — event code, severity, timestamp
+    and provider — never raw event payloads, paths or message text. Sources
+    that cannot be read are reported as unavailable, never silently empty.
+    """
+    s = _service()
+
+    root = Path(project_root).resolve()
+    if Path(s.PROJECT_ROOT).resolve() != root:
+        return {"available": False, "reason": "project_root_mismatch", "scenesScanned": 0, "events": []}
+
+    scenes = list_runtime_scenes(limit=max(1, int(max_scenes)))
+    if not isinstance(scenes, list):
+        return {"available": False, "reason": "scene_list_unavailable", "scenesScanned": 0, "events": []}
+
+    max_per_scene = max(1, int(max_events_per_scene))
+    projected: list[dict] = []
+    scanned = 0
+    for scene in scenes[: max(1, int(max_scenes))]:
+        if not isinstance(scene, dict):
+            continue
+        scene_id = str(scene.get("runtimeSceneId") or "").strip()
+        if not scene_id:
+            continue
+        try:
+            scene_dir = s._resolve_scene_dir(scene_id)
+            timeline = s._read_scene_timeline(scene_dir)
+        except Exception:  # noqa: BLE001 -- one unreadable scene never blocks the others
+            continue
+        scanned += 1
+        if not isinstance(timeline, list):
+            continue
+        for event in timeline[-max_per_scene:]:
+            if not isinstance(event, dict):
+                continue
+            event_ts = s._runtime_scene_event_datetime(event)
+            if event_ts is not None:
+                event_ts_utc = (
+                    event_ts.astimezone(timezone.utc) if event_ts.tzinfo is not None else event_ts.replace(tzinfo=timezone.utc)
+                )
+                if since is not None and event_ts_utc < since:
+                    continue
+            severity = s._runtime_scene_event_severity(event)
+            fields = event.get("fields") if isinstance(event.get("fields"), dict) else {}
+            event_code = str(event.get("eventCode") or event.get("event_code") or "").strip()
+            if not event_code:
+                # Preserve the aggregation fallback chain for events without a
+                # canonical code (same order the platform overview used before
+                # this reader existed).
+                for key in ("errorCode", "code", "errorType"):
+                    fallback = fields.get(key)
+                    if isinstance(fallback, str) and fallback.strip():
+                        event_code = fallback.strip()
+                        break
+            projected.append(
+                {
+                    "eventCode": event_code,
+                    "severity": severity,
+                    "timestamp": event_ts_utc,
+                    "provider": str(fields.get("provider") or event.get("provider") or "").strip(),
+                }
+            )
+    return {"available": True, "scenesScanned": scanned, "events": projected}
+
+
 def list_runtime_scenes(limit: int = 80) -> list[dict]:
     """Return runtime scene summaries sorted by most recent first.
 

@@ -8,7 +8,10 @@ initializing, or repairing native state.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import threading
+import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,11 +28,59 @@ from .platform_overview_contracts import (
 )
 from .state_snapshot import ExistingStateSnapshot
 
-_MAX_SCENES_SCAN = 10
-_MAX_EVENTS_PER_SCENE = 2000
 _MAX_SESSION_SCAN = 10_000
 _TOP_ERROR_CODES_LIMIT = 10
 _TOP_PROVIDERS_LIMIT = 12
+
+# Single-entry short-TTL cache for the scene event scan: two overview calls in
+# one assistant turn reuse the same bounded read instead of rescanning every
+# recent scene timeline. Keyed by project root + window start so a different
+# time window misses; the newest entry always wins.
+_SCENE_EVENT_CACHE_TTL_SECONDS = 3.0
+_SCENE_EVENT_CACHE_LOCK = threading.Lock()
+_SCENE_EVENT_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _scene_event_cache_key(project_root: Path, since_iso: str) -> tuple[str, str]:
+    try:
+        root_key = os.path.normcase(str(project_root.resolve()))
+    except OSError:
+        root_key = os.path.normcase(str(project_root))
+    return (root_key, since_iso)
+
+
+def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> tuple[list[dict[str, Any]], int, bool]:
+    """Read bounded recent scene events through the public facade, with a 3s cache."""
+    from core.web.services import runtime_scene_service
+
+    cutoff = now - timedelta(hours=max_hours)
+    since_iso = cutoff.isoformat()
+    cache_key = _scene_event_cache_key(project_root, since_iso)
+    with _SCENE_EVENT_CACHE_LOCK:
+        cached = _SCENE_EVENT_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached["at"]) < _SCENE_EVENT_CACHE_TTL_SECONDS:
+            return cached["events"], cached["scenes_scanned"], True
+
+    try:
+        payload = runtime_scene_service.read_recent_scene_events(
+            project_root,
+            since=cutoff,
+            max_scenes=10,
+            max_events_per_scene=2000,
+        )
+    except Exception:  # noqa: BLE001 -- degraded availability, never a crash
+        payload = {"available": False, "scenesScanned": 0, "events": []}
+    events = payload.get("events") if isinstance(payload.get("events"), list) else []
+    scenes_scanned = payload.get("scenesScanned") if isinstance(payload.get("scenesScanned"), int) else 0
+    available = payload.get("available") is True
+    with _SCENE_EVENT_CACHE_LOCK:
+        _SCENE_EVENT_CACHE.clear()
+        _SCENE_EVENT_CACHE[cache_key] = {
+            "at": time.monotonic(),
+            "events": list(events),
+            "scenes_scanned": scenes_scanned,
+        }
+    return list(events), scenes_scanned, available
 
 
 def _utcnow() -> datetime:
@@ -318,50 +369,6 @@ def _collect_freshness(project_root: Path) -> dict[str, Any]:
         }
 
 
-def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> tuple[list[dict[str, Any]], int, bool]:
-    """Read bounded recent timeline events across the newest runtime scenes."""
-    try:
-        from core.web.services import runtime_scene_service as rss
-
-        if Path(rss.PROJECT_ROOT).resolve() != project_root:
-            return [], 0, False
-        scenes = rss.list_runtime_scenes(limit=_MAX_SCENES_SCAN)
-        if not isinstance(scenes, list):
-            return [], 0, False
-        cutoff = now - timedelta(hours=max_hours)
-        collected: list[dict[str, Any]] = []
-        scanned = 0
-        for scene in scenes[:_MAX_SCENES_SCAN]:
-            if not isinstance(scene, dict):
-                continue
-            scene_id = str(scene.get("runtimeSceneId") or "").strip()
-            if not scene_id:
-                continue
-            try:
-                scene_dir = rss._resolve_scene_dir(scene_id)
-                timeline = rss._read_scene_timeline(scene_dir)
-            except Exception:  # noqa: BLE001
-                continue
-            scanned += 1
-            if not isinstance(timeline, list):
-                continue
-            for event in timeline[-_MAX_EVENTS_PER_SCENE:]:
-                if not isinstance(event, dict):
-                    continue
-                ts = rss._runtime_scene_event_datetime(event)
-                if ts is not None:
-                    ts_utc = ts.astimezone(timezone.utc) if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
-                    if ts_utc < cutoff:
-                        continue
-                else:
-                    ts_utc = None
-                severity = rss._runtime_scene_event_severity(event)
-                collected.append({"event": event, "timestamp": ts_utc, "severity": severity})
-        return collected, scanned, True
-    except Exception:  # noqa: BLE001
-        return [], 0, False
-
-
 def _llm_failure_counts_from_events(
     events: list[dict[str, Any]],
     *,
@@ -375,13 +382,11 @@ def _llm_failure_counts_from_events(
         ts = item.get("timestamp")
         if ts is not None and ts < cutoff:
             continue
-        event = item.get("event") or {}
-        code = _safe_code(event.get("eventCode") or event.get("event_code") or "")
+        code = _safe_code(item.get("eventCode") or "")
         if _classify_error_category(code) != "llm":
             continue
         total += 1
-        fields = event.get("fields") if isinstance(event.get("fields"), dict) else {}
-        provider = _safe_code(fields.get("provider") or event.get("provider") or "unknown", max_len=64) or "unknown"
+        provider = _safe_code(item.get("provider") or "unknown", max_len=64) or "unknown"
         by_provider[provider] += 1
     return total, dict(by_provider)
 
@@ -551,16 +556,7 @@ def _collect_recent_errors(
         if severity != "error":
             continue
         error_count += 1
-        event = item.get("event") or {}
-        fields = event.get("fields") if isinstance(event.get("fields"), dict) else {}
-        code = _safe_code(
-            event.get("eventCode")
-            or event.get("event_code")
-            or fields.get("errorCode")
-            or fields.get("code")
-            or fields.get("errorType")
-            or "unknown_error"
-        ) or "unknown_error"
+        code = _safe_code(item.get("eventCode") or "unknown_error") or "unknown_error"
         code_counts[code] += 1
 
     top_codes = [

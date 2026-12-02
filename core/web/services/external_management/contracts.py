@@ -34,6 +34,13 @@ EXPLICIT_UPGRADE_SCOPES = frozenset({"agents:create:files", "teams:results:read"
     "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", *FLOW_SCOPES,
     "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive",
     "agents:configuration:read", "agents:configuration:write", "sessions:create", "sessions:content:read"})
+# Read-only scopes a default binding carries. Bindings created before new
+# default reads existed top up exactly this set on a bind refresh (minus
+# scopes an operator explicitly removed via authorization_reduce); writes and
+# explicit-upgrade scopes still require authorization_upgrade.
+DEFAULT_READ_SCOPES = frozenset({"agents:read", "teams:read", "teams:directory:read", "rooms:read",
+    "platform:describe", "platform:overview:read", "sessions:read", "sessions:parameters:read",
+    "legacy:receipts:read"})
 LAUNCHER_AUTHORITY_HEADER = "X-Vibelution-Launcher-Authority"
 _AVATAR_EXTENSION = r"(?:[pP][nN][gG]|[jJ][pP][gG]|[jJ][pP][eE][gG]|[wW][eE][bB][pP]|svg)"
 _AVATAR_PATH_PATTERN = r"^workspace/avatars/[A-Za-z0-9_.-]+\." + _AVATAR_EXTENSION + "$"

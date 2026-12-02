@@ -45,14 +45,21 @@ _INITIAL_SESSION_CREATE_PATH = _MANAGEMENT_PREFIX + "/authorization/session-crea
 _MANAGEMENT_WRITE_TIMEOUT_SECONDS = 25.0
 _MANAGEMENT_ACTIONS = frozenset({"agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "authorization_upgrade", "authorization_reduce", "authorization_revoke"}) | _PLATFORM_ACTIONS
 _MANAGEMENT_SCOPES = ["agents:archive", "agents:avatar", "agents:create", "agents:read", "agents:update", "legacy:receipts:read", "platform:describe", "platform:overview:read", "rooms:read", "sessions:parameters:read", "sessions:pin", "sessions:read", "teams:directory:read", "teams:read", "teams:run"]
-# Historical grants without persisted scopes predate pin and archive. Freeze
-# their actual eight scopes; deriving this list from fresh scopes expands power.
+# Base list for state files that predate persisted scopes. Their writes stay
+# frozen; the server tops up default READ scopes on bind refresh (see
+# DEFAULT_READ_SCOPES), so deriving request scopes from fresh lists is still
+# unnecessary and remains forbidden here.
 _LEGACY_MANAGEMENT_SCOPES = ["agents:avatar", "agents:create", "agents:read", "agents:update", "platform:describe", "sessions:read", "teams:read", "teams:run"]
 
 
 def _supported_management_scopes():
     from core.web.services.external_management.contracts import SCOPES
     return SCOPES
+
+
+def _default_read_scopes():
+    from core.web.services.external_management.contracts import DEFAULT_READ_SCOPES
+    return DEFAULT_READ_SCOPES
 
 
 class BackendClientError(RuntimeError):
@@ -260,14 +267,18 @@ class ManagedAgentBackendClient:
             subject = grant.get("subject_id")
             capability = grant.get("subject_capability")
             scopes = grant.get("scopes")
-            if grant.get("protocolVersion") != 1 or grant.get("binding") != binding or not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes) or scopes != requested_scopes or not (
-                isinstance(subject, str) and re.fullmatch(r"ops-[A-Za-z0-9_-]{10,128}", subject)
-                and isinstance(capability, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,256}", capability)
-            ):
+            if (grant.get("protocolVersion") != 1 or grant.get("binding") != binding or not isinstance(scopes, list)
+                or not all(isinstance(scope, str) for scope in scopes)
+                or not (isinstance(subject, str) and re.fullmatch(r"ops-[A-Za-z0-9_-]{10,128}", subject)
+                    and isinstance(capability, str) and re.fullmatch(r"[A-Za-z0-9_-]{32,256}", capability))
+                or not set(requested_scopes) <= set(scopes)
+                or (set(scopes) - set(requested_scopes)) - _default_read_scopes()):
                 # The live binding was fetched above and sent as expected_binding;
                 # a response contradicting it (or the requested scopes / subject
                 # format) is a server integrity failure and stays fail-closed.
-                # No reset can make a contradictory grant valid.
+                # No reset can make a contradictory grant valid. The server may
+                # top up exactly the default READ scopes (bind-refresh policy);
+                # anything else beyond the request is a protocol violation.
                 raise BackendClientError("Management grant response contradicts the current binding.", code="BACKEND_PROTOCOL_ERROR")
             if saved.get("subjectId") and saved["subjectId"] != subject:
                 # The server store was rebuilt or migrated and re-minted the
@@ -279,7 +290,7 @@ class ManagedAgentBackendClient:
                     "Recover by calling management_reset_credentials() once, then retry the action.",
                     code="MANAGEMENT_IDENTITY_ROTATED",
                 )
-            result = {"clientId": client_id, "binding": binding, "subjectId": subject, "capability": capability, "scopes": requested_scopes}
+            result = {"clientId": client_id, "binding": binding, "subjectId": subject, "capability": capability, "scopes": scopes}
             self._state["management"] = result
             self._save_state_locked()
             return result

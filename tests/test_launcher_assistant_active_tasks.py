@@ -70,7 +70,6 @@ async def test_native_sdk_action_requires_explicit_scope_and_keeps_original_subj
     sdk._state["management"] = {"clientId": "original_client_1234567890", "binding": env.binding, "scopes": _LEGACY_MANAGEMENT_SCOPES}
     _connect(sdk, env, monkeypatch)
     grant = await sdk._management_grant(require_existing=True)
-    before = deepcopy(sdk._state["management"])
     async def call(project, operation):
         assert project == "project"
         return await operation(sdk)
@@ -81,10 +80,13 @@ async def test_native_sdk_action_requires_explicit_scope_and_keeps_original_subj
         with pytest.raises(BackendClientError, match="target refused") as denied:
             await asyncio.to_thread(execute_action, "task_list", {"project_id": "project"})
         assert denied.value.code == "SCOPE_DENIED"
-        assert sdk._state["management"] == before
+        # The failed call's bind refresh topped up the default READ scopes.
+        before = deepcopy(sdk._state["management"])
+        assert "platform:overview:read" in before["scopes"]
+        assert set(grant["scopes"]) <= set(before["scopes"])
         with pytest.raises(ValueError):
             await asyncio.to_thread(execute_action, "task_list", {"project_id": "other"})
-        args = {"project_id": "project", "request_id": "grant-tasks", "expected_scopes": _LEGACY_MANAGEMENT_SCOPES, "add_scopes": ["tasks:read"]}
+        args = {"project_id": "project", "request_id": "grant-tasks", "expected_scopes": before["scopes"], "add_scopes": ["tasks:read"]}
         assert (await asyncio.to_thread(execute_action, "authorization_upgrade", args))["status"] == "approval_required"
         assert sdk._state["management"] == before
         receipt = await asyncio.to_thread(execute_action, "authorization_upgrade", args, governed=True)

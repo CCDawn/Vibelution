@@ -85,6 +85,21 @@ class ManagementService:
             raise ManagementError("TARGET_BINDING_CHANGED", 409)
         return current
 
+    @staticmethod
+    def _default_read_backfill(grant: dict) -> set:
+        """Default read scopes a refresh may add, minus operator reductions."""
+        from .contracts import DEFAULT_READ_SCOPES
+        reduced: set = set()
+        for proof in (grant.get("scopeReductions") or {}).values():
+            receipt = proof.get("receipt") if isinstance(proof, dict) else None
+            authorization = (receipt or {}).get("authorization") if isinstance(receipt, dict) else None
+            if not isinstance(authorization, dict) or authorization.get("revoked") is True:
+                continue
+            removed = authorization.get("removedScopes")
+            if isinstance(removed, list):
+                reduced.update(item for item in removed if isinstance(item, str))
+        return set(DEFAULT_READ_SCOPES) - reduced
+
     def bind(self, payload: dict) -> dict:
         try:
             request = BindSubject.model_validate(payload)
@@ -102,9 +117,24 @@ class ManagementService:
                 if grant and grant.get("revoked") is True:
                     raise ManagementError("SUBJECT_REVOKED")
                 if (not grant or grant.get("binding") != current.binding
-                    or not current.accepts(grant.get("authority"), index["subject_id"])
-                    or grant.get("scopes") != scopes):
+                    or not current.accepts(grant.get("authority"), index["subject_id"])):
                     raise ManagementError("SUBJECT_GRANT_CONFLICT", 409)
+                # A binding refresh silently gains new default READ scopes so
+                # bindings created before they existed stay usable without a
+                # manual upgrade. Granted writes and explicit-upgrade scopes
+                # can only change through authorization_upgrade, and scopes an
+                # operator explicitly reduced are never re-added.
+                saved_scopes = set(grant.get("scopes") or [])
+                requested_scopes = set(scopes)
+                backfill = self._default_read_backfill(grant)
+                if ((requested_scopes - saved_scopes) - backfill
+                        or (saved_scopes - requested_scopes) - backfill):
+                    raise ManagementError("SUBJECT_GRANT_CONFLICT", 409)
+                merged_scopes = sorted(saved_scopes | requested_scopes | backfill)
+                if merged_scopes != grant.get("scopes"):
+                    grant = {**grant, "scopes": merged_scopes}
+                    # The topped-up grant is durable before the refresh ACK.
+                    self.store.write(self.store.path("subjects", grant["subject_id"]), grant)
             else:
                 from .contracts import EXPLICIT_UPGRADE_SCOPES
                 if EXPLICIT_UPGRADE_SCOPES & set(scopes):
