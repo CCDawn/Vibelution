@@ -315,3 +315,97 @@ def test_stopped_build_waits_for_owned_prefetch_to_finish(tmp_path, monkeypatch,
     assert not thread.is_alive()
     assert not errors
     assert observed_stop == [True]
+
+
+@pytest.mark.parametrize("failure_stage", ["tool_policy", "prompt_template"])
+@pytest.mark.parametrize("request_stop", [False, True, "during_drain"])
+def test_context_failure_drains_owned_prefetch_and_preserves_stop(
+    tmp_path, monkeypatch, failure_stage, request_stop
+):
+    agent = _make_agent(tmp_path, monkeypatch)
+    agent["primaryMode"] = "research"
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    failing = threading.Event()
+    stopped = threading.Event()
+    completed = threading.Event()
+    outcomes = []
+    events = []
+    collecting = threading.Event()
+
+    def blocked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        finished.set()
+        return {"contextBlock": ""}
+
+    def fail(*args, **kwargs):
+        assert entered.wait(5)
+        if failure_stage == "prompt_template":
+            assert collecting.wait(5)
+        if request_stop is True:
+            stopped.set()
+        failing.set()
+        raise ValueError("context stage failed")
+
+    monkeypatch.setattr(context_engine, "_record_context_event", lambda code, **kwargs: events.append((code, kwargs)))
+    if failure_stage == "tool_policy":
+        monkeypatch.setattr(context_engine, "_build_research_organization_context_block", blocked)
+        monkeypatch.setattr(agent_directory_service, "resolve_tool_policy_for_agent", fail)
+        monkeypatch.setattr(context_engine, "_build_prompt_template_context_block", lambda *args, **kwargs: "")
+    else:
+        monkeypatch.setattr(context_engine, "_build_research_organization_context_block", lambda *args, **kwargs: {"contextBlock": ""})
+        monkeypatch.setattr(context_engine, "_build_prompt_template_context_block", fail)
+        monkeypatch.setattr(context_engine, "_agent_allows_public_structure_context", lambda agent: True)
+        monkeypatch.setattr(context_engine, "_build_public_structure_context_block", blocked)
+        original_submit = context_engine._submit_context_stage
+
+        def submit(produce):
+            holder = original_submit(produce)
+            if produce.__name__ != "_produce_prompt_template_context":
+                return holder
+
+            class CollectingResult:
+                def result(self):
+                    collecting.set()
+                    return holder.result()
+
+            return CollectingResult()
+
+        monkeypatch.setattr(context_engine, "_submit_context_stage", submit)
+
+    def build():
+        try:
+            context_engine.build_agent_context(
+                agent["agentId"], agent_snapshot=agent, session_id="session-context-failure",
+                interrupt_checker=lambda: "operator requested stop" if stopped.is_set() else "",
+            )
+        except Exception as exc:
+            outcomes.append((exc, finished.is_set()))
+        finally:
+            completed.set()
+
+    thread = threading.Thread(target=build)
+    thread.start()
+    try:
+        assert failing.wait(5)
+        assert not completed.wait(.05)
+        if request_stop == "during_drain":
+            stopped.set()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert len(outcomes) == 1
+    error, drained = outcomes[0]
+    assert drained
+    assert not any(code == "agent_runtime.resolved" for code, _ in events)
+    if request_stop:
+        assert isinstance(error, context_engine.AgentContextInterrupted)
+        interrupted = next(fields["fields"] for code, fields in events if code == "agent_runtime.context_interrupted")
+        assert interrupted["failureType"] == "ValueError"
+        assert interrupted["timings"]["interruptedPrefetchDrainMs"] >= 40
+    else:
+        assert isinstance(error, ValueError)
+        assert str(error) == "context stage failed"

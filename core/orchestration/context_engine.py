@@ -476,7 +476,17 @@ def build_agent_context(
     timings: dict[str, Any] = {}
     prefetched_stages: list[Any] = []
 
-    def _stop(stage: str) -> None:
+    def _drain_prefetch() -> int:
+        drain_started_at = _perf_counter()
+        for pending in prefetched_stages:
+            try:
+                pending.result()
+            except Exception:
+                # Collection must wait for every producer, including failures.
+                pass
+        return _elapsed_ms(drain_started_at)
+
+    def _stop(stage: str, *, failure_type: str = "") -> None:
         try:
             raise_if_agent_context_interrupted(
                 interrupt_checker,
@@ -485,15 +495,7 @@ def build_agent_context(
         except AgentContextInterrupted:
             # A prefetch can repair organization data. A stopped turn must not
             # leave that owned work running after its terminal receipt.
-            drain_started_at = _perf_counter()
-            for pending in prefetched_stages:
-                try:
-                    pending.result()
-                except Exception:
-                    # The requested stop owns the outcome; collection still
-                    # waits for every producer to finish, including failures.
-                    pass
-            timings["interruptedPrefetchDrainMs"] = _elapsed_ms(drain_started_at)
+            timings["interruptedPrefetchDrainMs"] = timings.get("interruptedPrefetchDrainMs", 0) + _drain_prefetch()
             timings["totalDurationMs"] = _elapsed_ms(context_started_at)
             _record_context_event(
                 "agent_runtime.context_interrupted",
@@ -503,6 +505,7 @@ def build_agent_context(
                     "sessionId": session_id,
                     "runId": run_id,
                     "stage": f"prepare_agent_context.{stage}",
+                    "failureType": failure_type,
                     "timings": {
                         key: value for key, value in timings.items()
                         if key.endswith("Ms") and isinstance(value, (int, float))
@@ -650,332 +653,343 @@ def build_agent_context(
         prefetched_stages.append(pending)
         return pending
 
-    f_research_org = submit_prefetch(_produce_research_org_context)
-    f_prompt_template = submit_prefetch(_produce_prompt_template_context)
-    f_project_agent_registry = submit_prefetch(_produce_project_agent_registry_context)
-    f_public_structure = submit_prefetch(_produce_public_structure_context)
+    try:
+        f_research_org = submit_prefetch(_produce_research_org_context)
+        f_prompt_template = submit_prefetch(_produce_prompt_template_context)
+        f_project_agent_registry = submit_prefetch(_produce_project_agent_registry_context)
+        f_public_structure = submit_prefetch(_produce_public_structure_context)
 
-    _stop("episodic_events")
-    stage_started_at = _perf_counter()
-    from core.web.services.agent_perception.access import allows_personal_prefetch
+        _stop("episodic_events")
+        stage_started_at = _perf_counter()
+        from core.web.services.agent_perception.access import allows_personal_prefetch
 
-    if bool(memory_policy.get("enabled", True)) and allows_personal_prefetch(agent):
-        from core.web.services.agent_directory import episodic_memory
-        from core.web.services.agent_directory.personal_memory_selection import (
-            select_prompt_personal_episodes,
-        )
-
-        episodic_events = select_prompt_personal_episodes(
-            episodic_memory.list_episodic_events(
-                normalized_agent_id, include_superseded=False
+        if bool(memory_policy.get("enabled", True)) and allows_personal_prefetch(agent):
+            from core.web.services.agent_directory import episodic_memory
+            from core.web.services.agent_directory.personal_memory_selection import (
+                select_prompt_personal_episodes,
             )
-        )
-    else:
-        # 记忆开关关闭：预取与投影保持同一语义，零接触 episodic JSONL；
-        # build_agent_runtime_context_block 对 disabled 也忽略 snapshot。
-        episodic_events = []
-    timings["episodicEventsMs"] = _elapsed_ms(stage_started_at)
-    _stop("group_context_events")
-    stage_started_at = _perf_counter()
-    group_events = agent_directory_service.list_group_context_events_for_agent(
-        normalized_agent_id,
-        limit=bounded_limit,
-        prompt_eligible_only=True,
-    )
-    timings["groupContextEventsMs"] = _elapsed_ms(stage_started_at)
-    _stop("inbox_messages")
-    stage_started_at = _perf_counter()
-    inbox_messages = agent_directory_service.list_agent_inbox_messages_for_agent(
-        normalized_agent_id,
-        limit=bounded_limit,
-        status="pending",
-        prompt_eligible_only=True,
-    )
-    timings["inboxMessagesMs"] = _elapsed_ms(stage_started_at)
-    _stop("runtime_context_block")
-    stage_started_at = _perf_counter()
-    # tool_policy 在此一次解析：静态半段的额度行与下方 packet 共用同一结果，
-    # 取代旧路径「整块渲染内部 + packet 尾部」的每回合二次解析。
-    _stop("tool_policy")
-    tool_policy_started_at = _perf_counter()
-    tool_policy = agent_directory_service.resolve_tool_policy_for_agent(normalized_agent_id)
-    timings["toolPolicyMs"] = _elapsed_ms(tool_policy_started_at)
-    _stop("runtime_static")
-    static_started_at = _perf_counter()
 
-    def _produce_agent_static_block() -> str:
-        # 静态半段（身份 / 记忆根 / 额度 / 知识授权 / persona / task）整体
-        # 放进冻结闭包：会话内冻结命中时，本渲染连同其中的额度解析一起跳过。
-        return "\n".join(
+            episodic_events = select_prompt_personal_episodes(
+                episodic_memory.list_episodic_events(
+                    normalized_agent_id, include_superseded=False
+                )
+            )
+        else:
+            # 记忆开关关闭：预取与投影保持同一语义，零接触 episodic JSONL；
+            # build_agent_runtime_context_block 对 disabled 也忽略 snapshot。
+            episodic_events = []
+        timings["episodicEventsMs"] = _elapsed_ms(stage_started_at)
+        _stop("group_context_events")
+        stage_started_at = _perf_counter()
+        group_events = agent_directory_service.list_group_context_events_for_agent(
+            normalized_agent_id,
+            limit=bounded_limit,
+            prompt_eligible_only=True,
+        )
+        timings["groupContextEventsMs"] = _elapsed_ms(stage_started_at)
+        _stop("inbox_messages")
+        stage_started_at = _perf_counter()
+        inbox_messages = agent_directory_service.list_agent_inbox_messages_for_agent(
+            normalized_agent_id,
+            limit=bounded_limit,
+            status="pending",
+            prompt_eligible_only=True,
+        )
+        timings["inboxMessagesMs"] = _elapsed_ms(stage_started_at)
+        _stop("runtime_context_block")
+        stage_started_at = _perf_counter()
+        # tool_policy 在此一次解析：静态半段的额度行与下方 packet 共用同一结果，
+        # 取代旧路径「整块渲染内部 + packet 尾部」的每回合二次解析。
+        _stop("tool_policy")
+        tool_policy_started_at = _perf_counter()
+        tool_policy = agent_directory_service.resolve_tool_policy_for_agent(normalized_agent_id)
+        timings["toolPolicyMs"] = _elapsed_ms(tool_policy_started_at)
+        _stop("runtime_static")
+        static_started_at = _perf_counter()
+
+        def _produce_agent_static_block() -> str:
+            # 静态半段（身份 / 记忆根 / 额度 / 知识授权 / persona / task）整体
+            # 放进冻结闭包：会话内冻结命中时，本渲染连同其中的额度解析一起跳过。
+            return "\n".join(
+                line
+                for line in agent_directory_service.build_agent_runtime_static_lines(
+                    normalized_agent_id,
+                    agent_snapshot=agent,
+                    memory_policy_snapshot=memory_policy,
+                    tool_policy_snapshot=tool_policy,
+                )
+                if line is not None
+            ).strip()
+
+        agent_static_context_block, agent_static_frozen = _session_frozen_context_block(
+            "agent_runtime",
+            agent_id=normalized_agent_id,
+            session_id=session_id,
+            produce=_produce_agent_static_block,
+            version=str(agent.get("_acceptedPromptConfigHash") or ""),
+        )
+        timings["agentRuntimeStaticFrozen"] = bool(agent_static_frozen)
+        timings["runtimeStaticMs"] = _elapsed_ms(static_started_at)
+        _stop("runtime_dynamic")
+        dynamic_started_at = _perf_counter()
+        # The dynamic half (episodes / group events / inbox / roster) stays
+        # per-turn fresh; only the static header bytes are session-frozen.
+        agent_dynamic_context_block = "\n".join(
             line
-            for line in agent_directory_service.build_agent_runtime_static_lines(
+            for line in agent_directory_service.build_agent_runtime_dynamic_lines(
                 normalized_agent_id,
+                limit=bounded_limit,
                 agent_snapshot=agent,
+                group_events_snapshot=group_events,
+                inbox_messages_snapshot=inbox_messages,
+                episodic_events_snapshot=episodic_events,
                 memory_policy_snapshot=memory_policy,
-                tool_policy_snapshot=tool_policy,
             )
             if line is not None
         ).strip()
+        timings["runtimeDynamicMs"] = _elapsed_ms(dynamic_started_at)
+        timings["runtimeContextBlockMs"] = _elapsed_ms(stage_started_at)
 
-    agent_static_context_block, agent_static_frozen = _session_frozen_context_block(
-        "agent_runtime",
-        agent_id=normalized_agent_id,
-        session_id=session_id,
-        produce=_produce_agent_static_block,
-        version=str(agent.get("_acceptedPromptConfigHash") or ""),
-    )
-    timings["agentRuntimeStaticFrozen"] = bool(agent_static_frozen)
-    timings["runtimeStaticMs"] = _elapsed_ms(static_started_at)
-    _stop("runtime_dynamic")
-    dynamic_started_at = _perf_counter()
-    # The dynamic half (episodes / group events / inbox / roster) stays
-    # per-turn fresh; only the static header bytes are session-frozen.
-    agent_dynamic_context_block = "\n".join(
-        line
-        for line in agent_directory_service.build_agent_runtime_dynamic_lines(
-            normalized_agent_id,
-            limit=bounded_limit,
-            agent_snapshot=agent,
-            group_events_snapshot=group_events,
-            inbox_messages_snapshot=inbox_messages,
-            episodic_events_snapshot=episodic_events,
-            memory_policy_snapshot=memory_policy,
-        )
-        if line is not None
-    ).strip()
-    timings["runtimeDynamicMs"] = _elapsed_ms(dynamic_started_at)
-    timings["runtimeContextBlockMs"] = _elapsed_ms(stage_started_at)
+        research_org_context_block = ""
+        research_org_frozen = False
+        if _agent_needs_research_organization_context(agent):
+            _stop("research_organization")
+            wait_started_at = _perf_counter()
+            research_result, elapsed_ms = f_research_org.result()
+            timings["researchOrgContextWaitMs"] = _elapsed_ms(wait_started_at)
+            research_org_context_block, research_org_frozen = research_result
+            timings["researchOrgContextFrozen"] = bool(research_org_frozen)
+            if research_org_frozen:
+                timings["researchOrgContextCacheHit"] = True
+                timings["researchOrgContextCacheAgeMs"] = 0
+            elif "cacheHit" in research_org_probe:
+                timings["researchOrgContextCacheHit"] = bool(research_org_probe.get("cacheHit"))
+                timings["researchOrgContextCacheAgeMs"] = research_org_probe.get("cacheAgeMs")
+            timings["researchOrgContextMs"] = elapsed_ms
+        else:
+            timings["researchOrgContextMs"] = 0
+            timings["researchOrgContextSkipped"] = True
+        prompt_context_block = ""
+        prompt_template_frozen = False
+        if include_prompt_template_context:
+            _stop("prompt_template")
+            wait_started_at = _perf_counter()
+            template_result, elapsed_ms = f_prompt_template.result()
+            timings["promptTemplateContextWaitMs"] = _elapsed_ms(wait_started_at)
+            prompt_context_block, prompt_template_frozen = template_result
+            timings["promptTemplateContextFrozen"] = bool(prompt_template_frozen)
+            timings["promptTemplateContextMs"] = elapsed_ms
+        else:
+            timings["promptTemplateContextMs"] = 0
+            timings["promptTemplateContextSkipped"] = True
+        # COMMON / SOUL / AGENTS are owned by PromptManager and session snapshots.
+        # ContextEngine must not inject a second, independently filtered AGENTS copy.
+        timings["projectRulesContextMs"] = 0
+        timings["projectRulesContextSkipped"] = True
+        project_agent_registry_context_block = ""
+        if _agent_allows_project_agent_registry_context(agent):
+            _stop("project_agent_registry")
+            wait_started_at = _perf_counter()
+            project_agent_registry_context_block, elapsed_ms = f_project_agent_registry.result()
+            timings["projectAgentRegistryContextWaitMs"] = _elapsed_ms(wait_started_at)
+            timings["projectAgentRegistryContextMs"] = elapsed_ms
+        else:
+            timings["projectAgentRegistryContextMs"] = 0
+            timings["projectAgentRegistryContextSkipped"] = True
+        public_structure_context_block = ""
+        public_structure_frozen = False
+        if _agent_allows_public_structure_context(agent):
+            _stop("public_structure")
+            wait_started_at = _perf_counter()
+            structure_result, elapsed_ms = f_public_structure.result()
+            timings["publicStructureContextWaitMs"] = _elapsed_ms(wait_started_at)
+            public_structure_context_block, public_structure_frozen = structure_result
+            timings["publicStructureContextFrozen"] = bool(public_structure_frozen)
+            timings["publicStructureContextMs"] = elapsed_ms
+        else:
+            timings["publicStructureContextMs"] = 0
+            timings["publicStructureContextSkipped"] = True
+        _stop("context_segments")
+        frozen_static_segments = [
+            segment_key
+            for segment_key, frozen_flag in (
+                ("agent_runtime", agent_static_frozen),
+                ("research_organization", research_org_frozen),
+                ("prompt_template", prompt_template_frozen),
+                ("public_structure", public_structure_frozen),
+            )
+            if frozen_flag
+        ]
+        if frozen_static_segments:
+            timings["staticContextFrozenSegments"] = list(frozen_static_segments)
+        context_segments = [
+            segment
+            for segment in (
+                _context_segment(
+                    "agent_runtime",
+                    agent_static_context_block,
+                    placement="cache_prefix",
+                    stability="agent_static",
+                ),
+                _context_segment(
+                    "research_organization",
+                    research_org_context_block,
+                    placement="cache_prefix",
+                    stability="project_static",
+                    cache_hit=timings.get("researchOrgContextCacheHit") if "researchOrgContextCacheHit" in timings else None,
+                ),
+                _context_segment(
+                    "prompt_template",
+                    prompt_context_block,
+                    placement="cache_prefix",
+                    stability="agent_static",
+                ),
+                _context_segment(
+                    "public_structure",
+                    public_structure_context_block,
+                    placement="cache_prefix",
+                    stability="project_static",
+                ),
+                _context_segment(
+                    "project_agent_registry",
+                    project_agent_registry_context_block,
+                    placement="volatile_turn",
+                    stability="turn_dynamic",
+                ),
+                _context_segment(
+                    "agent_messages",
+                    agent_dynamic_context_block,
+                    placement="volatile_turn",
+                    stability="turn_dynamic",
+                ),
+            )
+            if segment is not None
+        ]
+        # Trusted first-party Agent plugins append bounded segments. Providers fail
+        # closed and unbound/disabled Agents return no placeholder segment.
+        _stop("plugin_context")
+        plugin_started_at = _perf_counter()
+        try:
+            from core.agent_plugins.runtime_extensions import (
+                build_agent_plugin_prompt_segments,
+            )
 
-    research_org_context_block = ""
-    research_org_frozen = False
-    if _agent_needs_research_organization_context(agent):
-        _stop("research_organization")
-        wait_started_at = _perf_counter()
-        research_result, elapsed_ms = f_research_org.result()
-        timings["researchOrgContextWaitMs"] = _elapsed_ms(wait_started_at)
-        research_org_context_block, research_org_frozen = research_result
-        timings["researchOrgContextFrozen"] = bool(research_org_frozen)
-        if research_org_frozen:
-            timings["researchOrgContextCacheHit"] = True
-            timings["researchOrgContextCacheAgeMs"] = 0
-        elif "cacheHit" in research_org_probe:
-            timings["researchOrgContextCacheHit"] = bool(research_org_probe.get("cacheHit"))
-            timings["researchOrgContextCacheAgeMs"] = research_org_probe.get("cacheAgeMs")
-        timings["researchOrgContextMs"] = elapsed_ms
-    else:
-        timings["researchOrgContextMs"] = 0
-        timings["researchOrgContextSkipped"] = True
-    prompt_context_block = ""
-    prompt_template_frozen = False
-    if include_prompt_template_context:
-        _stop("prompt_template")
-        wait_started_at = _perf_counter()
-        template_result, elapsed_ms = f_prompt_template.result()
-        timings["promptTemplateContextWaitMs"] = _elapsed_ms(wait_started_at)
-        prompt_context_block, prompt_template_frozen = template_result
-        timings["promptTemplateContextFrozen"] = bool(prompt_template_frozen)
-        timings["promptTemplateContextMs"] = elapsed_ms
-    else:
-        timings["promptTemplateContextMs"] = 0
-        timings["promptTemplateContextSkipped"] = True
-    # COMMON / SOUL / AGENTS are owned by PromptManager and session snapshots.
-    # ContextEngine must not inject a second, independently filtered AGENTS copy.
-    timings["projectRulesContextMs"] = 0
-    timings["projectRulesContextSkipped"] = True
-    project_agent_registry_context_block = ""
-    if _agent_allows_project_agent_registry_context(agent):
-        _stop("project_agent_registry")
-        wait_started_at = _perf_counter()
-        project_agent_registry_context_block, elapsed_ms = f_project_agent_registry.result()
-        timings["projectAgentRegistryContextWaitMs"] = _elapsed_ms(wait_started_at)
-        timings["projectAgentRegistryContextMs"] = elapsed_ms
-    else:
-        timings["projectAgentRegistryContextMs"] = 0
-        timings["projectAgentRegistryContextSkipped"] = True
-    public_structure_context_block = ""
-    public_structure_frozen = False
-    if _agent_allows_public_structure_context(agent):
-        _stop("public_structure")
-        wait_started_at = _perf_counter()
-        structure_result, elapsed_ms = f_public_structure.result()
-        timings["publicStructureContextWaitMs"] = _elapsed_ms(wait_started_at)
-        public_structure_context_block, public_structure_frozen = structure_result
-        timings["publicStructureContextFrozen"] = bool(public_structure_frozen)
-        timings["publicStructureContextMs"] = elapsed_ms
-    else:
-        timings["publicStructureContextMs"] = 0
-        timings["publicStructureContextSkipped"] = True
-    _stop("context_segments")
-    frozen_static_segments = [
-        segment_key
-        for segment_key, frozen_flag in (
-            ("agent_runtime", agent_static_frozen),
-            ("research_organization", research_org_frozen),
-            ("prompt_template", prompt_template_frozen),
-            ("public_structure", public_structure_frozen),
-        )
-        if frozen_flag
-    ]
-    if frozen_static_segments:
-        timings["staticContextFrozenSegments"] = list(frozen_static_segments)
-    context_segments = [
-        segment
-        for segment in (
-            _context_segment(
-                "agent_runtime",
-                agent_static_context_block,
-                placement="cache_prefix",
-                stability="agent_static",
-            ),
-            _context_segment(
-                "research_organization",
-                research_org_context_block,
-                placement="cache_prefix",
-                stability="project_static",
-                cache_hit=timings.get("researchOrgContextCacheHit") if "researchOrgContextCacheHit" in timings else None,
-            ),
-            _context_segment(
-                "prompt_template",
-                prompt_context_block,
-                placement="cache_prefix",
-                stability="agent_static",
-            ),
-            _context_segment(
-                "public_structure",
-                public_structure_context_block,
-                placement="cache_prefix",
-                stability="project_static",
-            ),
-            _context_segment(
-                "project_agent_registry",
-                project_agent_registry_context_block,
-                placement="volatile_turn",
-                stability="turn_dynamic",
-            ),
-            _context_segment(
-                "agent_messages",
-                agent_dynamic_context_block,
-                placement="volatile_turn",
-                stability="turn_dynamic",
-            ),
-        )
-        if segment is not None
-    ]
-    # Trusted first-party Agent plugins append bounded segments. Providers fail
-    # closed and unbound/disabled Agents return no placeholder segment.
-    _stop("plugin_context")
-    plugin_started_at = _perf_counter()
-    try:
-        from core.agent_plugins.runtime_extensions import (
-            build_agent_plugin_prompt_segments,
-        )
-
-        for plugin_segment in build_agent_plugin_prompt_segments(
-            normalized_agent_id,
+            for plugin_segment in build_agent_plugin_prompt_segments(
+                normalized_agent_id,
+                session_id=session_id,
+                run_id=run_id,
+            ):
+                normalized_plugin_segment = _context_segment(
+                    _coerce_text(plugin_segment.get("key")).strip(),
+                    _coerce_text(plugin_segment.get("block")).strip(),
+                    placement=_coerce_text(plugin_segment.get("placement")).strip()
+                    or "volatile_turn",
+                    stability=_coerce_text(plugin_segment.get("stability")).strip()
+                    or "turn_dynamic",
+                    trust=_coerce_text(plugin_segment.get("trust")).strip(),
+                )
+                if normalized_plugin_segment is not None:
+                    context_segments.append(normalized_plugin_segment)
+        except AgentContextInterrupted:
+            raise
+        except Exception:
+            # Plugin context must never break ordinary Agent turns.
+            pass
+        timings["pluginContextMs"] = _elapsed_ms(plugin_started_at)
+        _stop("context_assembly")
+        assembly_started_at = _perf_counter()
+        if assembly_context is not None:
+            context_segments = _resolve_context_segments(
+                context_segments,
+                assembly_context,
+            )
+        static_context_block = _join_context_segments(context_segments, "cache_prefix")
+        dynamic_context_block = _join_context_segments(context_segments, "volatile_turn")
+        runtime_context_block = _join_context_blocks(static_context_block, dynamic_context_block)
+        # tool_policy 已在 runtime_context_block 段前一次性解析（额度行 + packet 共用）。
+        timings["staticContextChars"] = len(static_context_block)
+        timings["dynamicContextChars"] = len(dynamic_context_block)
+        timings["staticContextHash"] = _context_hash(static_context_block)
+        timings["dynamicContextHash"] = _context_hash(dynamic_context_block)
+        timings["contextSegmentCount"] = len(context_segments)
+        timings["contextAssemblyMs"] = _elapsed_ms(assembly_started_at)
+        _stop("context_packet")
+        packet_started_at = _perf_counter()
+        timings["totalDurationMs"] = _elapsed_ms(context_started_at)
+        packet = AgentContextPacket(
+            agent_id=normalized_agent_id,
+            agent_code=_coerce_text(_mapping_get(agent, "agentCode", "agent_code")).strip(),
+            display_name=_coerce_text(_mapping_get(agent, "displayName", "display_name")).strip(),
             session_id=session_id,
             run_id=run_id,
-        ):
-            normalized_plugin_segment = _context_segment(
-                _coerce_text(plugin_segment.get("key")).strip(),
-                _coerce_text(plugin_segment.get("block")).strip(),
-                placement=_coerce_text(plugin_segment.get("placement")).strip()
-                or "volatile_turn",
-                stability=_coerce_text(plugin_segment.get("stability")).strip()
-                or "turn_dynamic",
-                trust=_coerce_text(plugin_segment.get("trust")).strip(),
-            )
-            if normalized_plugin_segment is not None:
-                context_segments.append(normalized_plugin_segment)
-    except AgentContextInterrupted:
-        raise
-    except Exception:
-        # Plugin context must never break ordinary Agent turns.
-        pass
-    timings["pluginContextMs"] = _elapsed_ms(plugin_started_at)
-    _stop("context_assembly")
-    assembly_started_at = _perf_counter()
-    if assembly_context is not None:
-        context_segments = _resolve_context_segments(
-            context_segments,
-            assembly_context,
+            workspace_path=_coerce_text(_mapping_get(agent, "workspacePath", "workspace_path")).strip(),
+            dialogue_model_id=agent_directory_service.agent_dialogue_model_id(agent),
+            prompt_template_id=prompt_template_id,
+            role_key=_coerce_text(_mapping_get(agent, "roleKey", "role_key")).strip(),
+            memory_policy=memory_policy,
+            tool_policy=tool_policy,
+            group_context_events=group_events,
+            inbox_messages=inbox_messages,
+            episodic_events=episodic_events,
+            static_context_block=static_context_block,
+            dynamic_context_block=dynamic_context_block,
+            context_segments=context_segments,
+            context_block=runtime_context_block,
+            timings=dict(timings),
         )
-    static_context_block = _join_context_segments(context_segments, "cache_prefix")
-    dynamic_context_block = _join_context_segments(context_segments, "volatile_turn")
-    runtime_context_block = _join_context_blocks(static_context_block, dynamic_context_block)
-    # tool_policy 已在 runtime_context_block 段前一次性解析（额度行 + packet 共用）。
-    timings["staticContextChars"] = len(static_context_block)
-    timings["dynamicContextChars"] = len(dynamic_context_block)
-    timings["staticContextHash"] = _context_hash(static_context_block)
-    timings["dynamicContextHash"] = _context_hash(dynamic_context_block)
-    timings["contextSegmentCount"] = len(context_segments)
-    timings["contextAssemblyMs"] = _elapsed_ms(assembly_started_at)
-    _stop("context_packet")
-    packet_started_at = _perf_counter()
-    timings["totalDurationMs"] = _elapsed_ms(context_started_at)
-    packet = AgentContextPacket(
-        agent_id=normalized_agent_id,
-        agent_code=_coerce_text(_mapping_get(agent, "agentCode", "agent_code")).strip(),
-        display_name=_coerce_text(_mapping_get(agent, "displayName", "display_name")).strip(),
-        session_id=session_id,
-        run_id=run_id,
-        workspace_path=_coerce_text(_mapping_get(agent, "workspacePath", "workspace_path")).strip(),
-        dialogue_model_id=agent_directory_service.agent_dialogue_model_id(agent),
-        prompt_template_id=prompt_template_id,
-        role_key=_coerce_text(_mapping_get(agent, "roleKey", "role_key")).strip(),
-        memory_policy=memory_policy,
-        tool_policy=tool_policy,
-        group_context_events=group_events,
-        inbox_messages=inbox_messages,
-        episodic_events=episodic_events,
-        static_context_block=static_context_block,
-        dynamic_context_block=dynamic_context_block,
-        context_segments=context_segments,
-        context_block=runtime_context_block,
-        timings=dict(timings),
-    )
-    timings["contextPacketMs"] = _elapsed_ms(packet_started_at)
-    _stop("context_event")
-    event_started_at = _perf_counter()
-    _record_context_event(
-        "agent_runtime.resolved",
-        outcome="resolved",
-        fields={
-            "agentId": packet.agent_id,
-            "agentCode": packet.agent_code,
-            "sessionId": packet.session_id,
-            "runId": packet.run_id,
-            "dialogueModelId": packet.dialogue_model_id,
-            "promptTemplateId": packet.prompt_template_id,
-            "promptTemplateContextSkipped": bool(timings.get("promptTemplateContextSkipped")),
-            "roleKey": packet.role_key,
-            "groupContextEventCount": len(packet.group_context_events),
-            "inboxMessageCount": len(packet.inbox_messages),
-            "researchOrgContextIncluded": bool(research_org_context_block),
-            "researchOrgContextCacheHit": bool(timings.get("researchOrgContextCacheHit")),
-            "researchOrgContextCacheAgeMs": timings.get("researchOrgContextCacheAgeMs", 0),
-            "projectRulesContextIncluded": False,
-            "projectRulesContextOwner": "prompt_manager_or_session_snapshot",
-            "projectAgentRegistryContextIncluded": bool(project_agent_registry_context_block),
-            "publicStructureContextIncluded": bool(public_structure_context_block),
-            "staticContextChars": timings["staticContextChars"],
-            "dynamicContextChars": timings["dynamicContextChars"],
-            "staticContextHash": timings["staticContextHash"],
-            "dynamicContextHash": timings["dynamicContextHash"],
-            "staticContextFrozenSegments": timings.get("staticContextFrozenSegments", []),
-            "contextSegmentCount": timings["contextSegmentCount"],
-            "contextSegments": _context_segment_log_summary(context_segments),
-            "timings": {
-                key: value for key, value in timings.items()
-                if key.endswith("Ms") and isinstance(value, (int, float))
+        timings["contextPacketMs"] = _elapsed_ms(packet_started_at)
+        _stop("context_event")
+        event_started_at = _perf_counter()
+        _record_context_event(
+            "agent_runtime.resolved",
+            outcome="resolved",
+            fields={
+                "agentId": packet.agent_id,
+                "agentCode": packet.agent_code,
+                "sessionId": packet.session_id,
+                "runId": packet.run_id,
+                "dialogueModelId": packet.dialogue_model_id,
+                "promptTemplateId": packet.prompt_template_id,
+                "promptTemplateContextSkipped": bool(timings.get("promptTemplateContextSkipped")),
+                "roleKey": packet.role_key,
+                "groupContextEventCount": len(packet.group_context_events),
+                "inboxMessageCount": len(packet.inbox_messages),
+                "researchOrgContextIncluded": bool(research_org_context_block),
+                "researchOrgContextCacheHit": bool(timings.get("researchOrgContextCacheHit")),
+                "researchOrgContextCacheAgeMs": timings.get("researchOrgContextCacheAgeMs", 0),
+                "projectRulesContextIncluded": False,
+                "projectRulesContextOwner": "prompt_manager_or_session_snapshot",
+                "projectAgentRegistryContextIncluded": bool(project_agent_registry_context_block),
+                "publicStructureContextIncluded": bool(public_structure_context_block),
+                "staticContextChars": timings["staticContextChars"],
+                "dynamicContextChars": timings["dynamicContextChars"],
+                "staticContextHash": timings["staticContextHash"],
+                "dynamicContextHash": timings["dynamicContextHash"],
+                "staticContextFrozenSegments": timings.get("staticContextFrozenSegments", []),
+                "contextSegmentCount": timings["contextSegmentCount"],
+                "contextSegments": _context_segment_log_summary(context_segments),
+                "timings": {
+                    key: value for key, value in timings.items()
+                    if key.endswith("Ms") and isinstance(value, (int, float))
+                },
+                "source": "ContextEngine",
             },
-            "source": "ContextEngine",
-        },
-    )
-    timings["contextEventMs"] = _elapsed_ms(event_started_at)
-    _stop("complete")
-    timings["totalDurationMs"] = _elapsed_ms(context_started_at)
-    packet.timings.update(timings)
-    return packet
+        )
+        timings["contextEventMs"] = _elapsed_ms(event_started_at)
+        _stop("complete")
+        timings["totalDurationMs"] = _elapsed_ms(context_started_at)
+        packet.timings.update(timings)
+        return packet
+    except AgentContextInterrupted:
+        _drain_prefetch()
+        raise
+    except Exception as exc:
+        # A stage failure and a stop can arrive together. Stop remains the
+        # terminal outcome, but retain the failure type as bounded evidence.
+        _stop("context_failure", failure_type=type(exc).__name__)
+        timings["interruptedPrefetchDrainMs"] = _drain_prefetch()
+        _stop("context_failure", failure_type=type(exc).__name__)
+        raise
 
 
 def _build_research_organization_context_block(agent_id: str, *, limit: int = 6) -> dict[str, Any]:
