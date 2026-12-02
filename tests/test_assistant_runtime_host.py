@@ -1012,18 +1012,21 @@ def test_ready_publishes_running_code_fingerprint_with_all_fields(tmp_path, monk
     with TestClient(create_app(native=Native(), token="private-test-token",
                                on_ready=lambda: ready_called.append(1),
                                running_code_snapshot=snapshot),
-                    base_url="http://127.0.0.1") as client:
+                    base_url="http://127.0.0.1",
+                    headers={"Authorization": "Bearer private-test-token"}) as client:
         assert client.get("/health").json()["status"] == "ok"
         path = profile / "assistant-host-fingerprint.json"
         assert path.is_file(), "the fingerprint must exist while the host is ready"
         parsed = json.loads(path.read_text(encoding="utf-8"))
     assert ready_called == [1]
+    # The writer publishes the resolved source root; Windows temp dirs may be
+    # short-path aliases, so compare resolved identities.
     assert parsed == {
         "schemaVersion": 1,
         "role": "launcher_assistant",
         "runningHead": "abc123def456",
         "dirtyTreeDigest": "a" * 64,
-        "sourceRoot": str(tmp_path / "src"),
+        "sourceRoot": str((tmp_path / "src").resolve()),
         "pid": os.getpid(),
         "instanceId": "inst-1",
         "startedAt": "2026-01-01T00:00:00+00:00",
@@ -1046,7 +1049,8 @@ def test_fingerprint_write_failure_does_not_block_readiness(tmp_path):
     with TestClient(create_app(native=Native(), token="private-test-token",
                                on_ready=lambda: ready_called.append(1),
                                running_code_snapshot=snapshot),
-                    base_url="http://127.0.0.1") as client:
+                    base_url="http://127.0.0.1",
+                    headers={"Authorization": "Bearer private-test-token"}) as client:
         assert client.get("/health").json()["status"] == "ok"
     assert ready_called == [1]
     assert not (blocker / "profile" / "assistant-host-fingerprint.json").exists()
@@ -1057,6 +1061,7 @@ def test_app_without_running_code_snapshot_writes_nothing(tmp_path):
     profile = tmp_path / "assistant-profile"
     profile.mkdir()
     with TestClient(create_app(native=Native(), token="private-test-token"),
-                    base_url="http://127.0.0.1") as client:
+                    base_url="http://127.0.0.1",
+                    headers={"Authorization": "Bearer private-test-token"}) as client:
         assert client.get("/health").json()["status"] == "ok"
     assert list(profile.iterdir()) == []

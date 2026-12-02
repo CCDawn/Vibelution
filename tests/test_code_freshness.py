@@ -1234,15 +1234,18 @@ def _seed_host_snapshot(monkeypatch, tmp_path: Path, repo: Path, *, head: str, d
         instance_id="resolve-test",
         started_at="2026-01-01T00:00:00+00:00",
         identity={"runningHead": head, "runningBranch": "main",
-                  "dirty": False, "dirtyTreeDigest": digest or hashlib.sha256(b"").hexdigest()},
+                  "dirty": False, "dirtyTreeDigest": digest},
     )
+    # The seeded profile file is itself untracked tree content, so the runtime
+    # digest must be computed after the write instead of hard-coded: only an
+    # explicitly passed digest (e.g. the stale-digest case) is kept as-is.
+    real_digest = digest or code_freshness._dirty_tree_summary(repo)["dirtyTreeDigest"]
+    path = profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME
+    parsed = json.loads(path.read_text(encoding="utf-8"))
+    parsed["dirtyTreeDigest"] = real_digest
     if pid is not None:
-        # Rewrite the pid after publication, like a real fingerprint of a
-        # foreign process would carry.
-        path = profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME
-        parsed = json.loads(path.read_text(encoding="utf-8"))
         parsed["pid"] = pid
-        path.write_text(json.dumps(parsed), encoding="utf-8")
+    path.write_text(json.dumps(parsed), encoding="utf-8")
 
 
 def test_assistant_host_panel_current_when_head_and_digest_match(tmp_path, monkeypatch) -> None:
