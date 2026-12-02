@@ -6030,3 +6030,57 @@ def test_apply_fresh_session_metrics_passthrough_without_metrics():
     assert result[2] is stale_usage
     assert result[3] is None
     assert result[4] is stale_last_cache
+
+
+def test_code_freshness_route_publishes_assistant_host_layer(monkeypatch: pytest.MonkeyPatch):
+    """The assistantHost panel and layer survive the route DTO unchanged."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from core.web.routes import runtime as runtime_routes
+
+    def fake_resolve(*, project_root, fallback_snapshot=None):
+        return {
+            "schemaVersion": 1,
+            "verdict": "backend_behind",
+            "backend": {
+                "available": True, "behind": True, "behindCount": 1, "restartRequired": True,
+                "pathClassification": "available", "reason": "", "source": "fingerprint_file",
+                "running": None, "disk": None,
+                "changedPathCounts": {"frontend": 0, "desktop_shell": 0, "version_projection": 0,
+                                      "non_runtime": 0, "assistant_host": 0, "backend": 1},
+            },
+            "frontend": {"available": True, "stale": False, "reason": "", "builtFromCommit": "",
+                         "frontendTree": "", "buildKey": "", "servingBuildKey": "",
+                         "servingRelease": "", "activeRelease": ""},
+            "desktopShell": {"schemaVersion": 1, "available": False, "stale": False, "current": False,
+                             "reason": "missing_binary", "shellKind": "unpackaged", "action": "none",
+                             "unpackaged": {}, "packaged": {}},
+            "assistantHost": {
+                "available": True, "reason": None, "stale": True,
+                "runningHead": "hosthead000001", "currentHead": "currenthead0001",
+                "sourceRoot": "/repo", "pid": 4321, "startedAt": "2026-01-01T00:00:00+00:00",
+                "observedAt": "2026-01-02T00:00:00+00:00", "instanceId": "route-host",
+                "changedPathCounts": {"frontend": 0, "desktop_shell": 0, "version_projection": 0,
+                                      "non_runtime": 0, "assistant_host": 1, "backend": 0},
+            },
+            "layers": {
+                "frontend": {"current": True, "action": "none"},
+                "backend": {"current": False, "action": "restart_backend"},
+                "desktopShell": {"current": False, "action": "none"},
+                "assistantHost": {"current": False, "action": "reload_assistant_host"},
+            },
+            "requiredAction": "restart_backend",
+        }
+
+    monkeypatch.setattr(runtime_routes, "resolve_code_freshness", fake_resolve)
+    app = FastAPI()
+    app.include_router(runtime_routes.router, prefix="/api")
+    client = TestClient(app)
+    payload = client.get("/api/runtime/code-freshness").json()
+
+    assert payload["assistantHost"]["stale"] is True
+    assert payload["assistantHost"]["reason"] is None
+    assert payload["assistantHost"]["instanceId"] == "route-host"
+    assert payload["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
+    assert payload["requiredAction"] == "restart_backend"

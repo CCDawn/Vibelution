@@ -41,10 +41,23 @@ def _synthetic_freshness() -> dict:
             "current": True,
             "reason": "current",
         },
+        "assistantHost": {
+            "available": True,
+            "reason": None,
+            "stale": True,
+            "runningHead": "hosthead000001",
+            "currentHead": "currenthead0001",
+            "sourceRoot": "/repo",
+            "pid": 4321,
+            "startedAt": "2026-01-01T00:00:00+00:00",
+            "observedAt": "2026-01-02T00:00:00+00:00",
+            "changedPathCounts": {"assistant_host": 1, "backend": 0},
+        },
         "layers": {
             "frontend": {"current": False, "action": "reload_page"},
             "backend": {"current": False, "action": "restart_backend"},
             "desktopShell": {"current": True, "action": "none"},
+            "assistantHost": {"current": False, "action": "reload_assistant_host"},
         },
     }
 
@@ -55,7 +68,28 @@ def test_render_human_names_layers_and_actions() -> None:
     assert "release-old 落后于 release-new" in text
     assert "刷新页面即可生效" in text
     assert "桌面壳：最新" in text
+    assert "个人助理宿主：运行代码落后磁盘最新，需重载个人助理生效" in text
     assert "总体建议：重启后端生效" in text
+
+
+def test_render_human_names_assistant_host_reload_as_total_advice() -> None:
+    freshness = _synthetic_freshness()
+    freshness["requiredAction"] = "reload_assistant_host"
+    freshness["layers"]["backend"] = {"current": True, "action": "none"}
+    freshness["backend"] = {**freshness["backend"], "restartRequired": False, "behind": False, "behindCount": 0}
+    text = report.render_human({"mode": "offline", "freshness": freshness})
+    assert "总体建议：重载个人助理生效" in text
+
+
+def test_render_human_reports_unavailable_assistant_host_in_plain_language() -> None:
+    freshness = {
+        "verdict": "unknown",
+        "requiredAction": "none",
+        "assistantHost": {"available": False, "reason": "host_not_running", "stale": False},
+        "layers": {"assistantHost": {"current": True, "action": "none"}},
+    }
+    text = report.render_human({"mode": "offline", "freshness": freshness})
+    assert "个人助理宿主：无法确认（个人助理未在运行）" in text
 
 
 def test_render_human_reports_unavailable_panels() -> None:
@@ -184,3 +218,4 @@ def test_main_offline_human_output(tmp_path: Path, capsys: pytest.CaptureFixture
     out = capsys.readouterr().out
     assert "代码新鲜度报告" in out
     assert "后端" in out and "前端界面" in out and "桌面壳" in out
+    assert "个人助理宿主" in out

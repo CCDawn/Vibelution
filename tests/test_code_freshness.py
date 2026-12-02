@@ -736,13 +736,14 @@ def test_resolve_code_freshness_fast_path_replays_cache_without_git(tmp_path: Pa
     # schema must stay identically shaped on the replayed payload. The layered
     # fields are additive: the legacy panels keep their exact legacy keys, the
     # backend panel grows only changedPathCounts/restartRequired/pathClassification,
-    # and desktopShell/layers/requiredAction are new top-level surfaces.
+    # and desktopShell/assistantHost/layers/requiredAction are top-level surfaces.
     assert set(second) == {
         "schemaVersion",
         "verdict",
         "backend",
         "frontend",
         "desktopShell",
+        "assistantHost",
         "layers",
         "requiredAction",
     }
@@ -1071,3 +1072,328 @@ def test_resolve_code_freshness_fast_path_stays_outside_flight_gate(
     second = code_freshness.resolve_code_freshness(project_root=tmp_path)
     assert second == first
     assert code_freshness._FRESHNESS_FLIGHTS == {}, "fast-path hit must not touch the flight gate"
+
+
+# --- assistant host fingerprint (P1: shared capture, host writer) --------------
+
+
+def test_capture_running_code_identity_is_shared_by_both_fingerprints(tmp_path, monkeypatch) -> None:
+    seen: list[list[str]] = []
+
+    def fake_git(root, args):
+        seen.append(list(args))
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return "sharedhead0001"
+        if args[:2] == ["branch", "--show-current"]:
+            return "main"
+        if args[:2] == ["status", "--porcelain=v1"]:
+            return " M core/x.py"
+        return ""
+
+    monkeypatch.setattr(code_freshness, "_capture_git_text", fake_git)
+    identity = code_freshness.capture_running_code_identity(tmp_path)
+    assert identity == {
+        "runningHead": "sharedhead0001",
+        "runningBranch": "main",
+        "dirty": True,
+        "dirtyTreeDigest": hashlib.sha256(" M core/x.py".encode("utf-8")).hexdigest(),
+    }
+    # The backend writer consumes the same capture without its own git calls.
+    git_calls_before = len(seen)
+    result = code_freshness.write_running_code_fingerprint(project_root=tmp_path, source="test")
+    assert result["written"] is True
+    parsed = code_freshness.read_running_code_fingerprint(tmp_path)
+    assert parsed is not None
+    assert parsed["runningHead"] == identity["runningHead"]
+    assert parsed["dirtyTreeDigest"] == identity["dirtyTreeDigest"]
+    assert len(seen) == git_calls_before + 3, "the writer must reuse the capture, not re-walk differently"
+
+
+def test_capture_running_code_identity_without_git_reports_empty_head(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(code_freshness, "_capture_git_text", lambda root, args: "")
+    identity = code_freshness.capture_running_code_identity(tmp_path)
+    assert identity["runningHead"] == ""
+    assert identity["dirtyTreeDigest"] == hashlib.sha256(b"").hexdigest()
+
+
+def _host_profile(tmp_path: Path) -> Path:
+    profile = tmp_path / "assistant-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    return profile
+
+
+def _seed_host_fingerprint_env(monkeypatch, profile: Path) -> None:
+    monkeypatch.setenv(code_freshness.ASSISTANT_HOST_PROFILE_ROOT_ENV, str(profile))
+
+
+def test_write_assistant_host_fingerprint_roundtrip_fields(tmp_path, monkeypatch) -> None:
+    profile = _host_profile(tmp_path)
+    source = tmp_path / "src"
+    source.mkdir()
+    result = code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile,
+        source_root=source,
+        instance_id="inst-9",
+        started_at="2026-01-02T03:04:05+00:00",
+        identity={"runningHead": "hosthead00001", "runningBranch": "main",
+                  "dirty": False, "dirtyTreeDigest": "a" * 64},
+    )
+    assert result["written"] is True
+    assert list(profile.glob("*.tmp")) == [], "the atomic publish leaves no staging file"
+    parsed = json.loads((profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME).read_text(encoding="utf-8"))
+    assert parsed == {
+        "schemaVersion": 1,
+        "role": "launcher_assistant",
+        "runningHead": "hosthead00001",
+        "dirtyTreeDigest": "a" * 64,
+        "sourceRoot": str(source.resolve()),
+        "pid": os.getpid(),
+        "instanceId": "inst-9",
+        "startedAt": "2026-01-02T03:04:05+00:00",
+        "packaged": False,
+    }
+
+
+def test_write_assistant_host_fingerprint_packaged_shape(tmp_path) -> None:
+    profile = _host_profile(tmp_path)
+    result = code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile,
+        source_root=tmp_path,
+        instance_id="inst-packaged",
+        identity={"runningHead": "", "runningBranch": "", "dirty": False, "dirtyTreeDigest": ""},
+    )
+    assert result["written"] is True
+    parsed = json.loads((profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME).read_text(encoding="utf-8"))
+    assert parsed["packaged"] is True
+    assert parsed["runningHead"] == ""
+    assert parsed["dirtyTreeDigest"] == ""
+
+
+def test_write_assistant_host_fingerprint_failure_reports_without_raising(tmp_path) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    result = code_freshness.write_assistant_host_fingerprint(
+        profile_root=blocker / "profile",
+        source_root=tmp_path,
+        identity={"runningHead": "hosthead00001", "dirtyTreeDigest": "a" * 64},
+    )
+    assert result["written"] is False
+    assert result["errorType"]
+
+
+def test_assistant_host_stamp_joins_fingerprint_observation(tmp_path, monkeypatch) -> None:
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    missing = code_freshness._fingerprint_stamps(tmp_path)
+    assert any(
+        code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME in entry[0] and entry[2] == 0
+        for entry in missing
+    ), missing
+
+    code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile, source_root=tmp_path,
+        identity={"runningHead": "hosthead00001", "dirtyTreeDigest": "a" * 64},
+    )
+    present = code_freshness._fingerprint_stamps(tmp_path)
+    assert any(
+        code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME in entry[0] and entry[2] > 0
+        for entry in present
+    )
+    assert present != missing, "a published host fingerprint must change the observation"
+
+
+# --- assistant host panel (P3: resolve_assistant_host_freshness) ----------------
+
+
+def _git_init_repo(root: Path) -> str:
+    subprocess.run(["git", "init", "-b", "main"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "host@example.local"], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Host Test"], cwd=str(root), check=True, capture_output=True)
+    (root / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+    (root / "core" / "assistant_runtime").mkdir(parents=True)
+    (root / "core" / "assistant_runtime" / "host_mod.py").write_text("base\n", encoding="utf-8")
+    (root / "core" / "web").mkdir(parents=True)
+    (root / "core" / "web" / "svc.py").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "base"], cwd=str(root), check=True, capture_output=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _git_commit(root: Path) -> str:
+    subprocess.run(["git", "add", "."], cwd=str(root), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "change"], cwd=str(root), check=True, capture_output=True)
+    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _seed_host_snapshot(monkeypatch, tmp_path: Path, repo: Path, *, head: str, digest: str = "", pid: int | None = None) -> None:
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile,
+        source_root=repo,
+        instance_id="resolve-test",
+        started_at="2026-01-01T00:00:00+00:00",
+        identity={"runningHead": head, "runningBranch": "main",
+                  "dirty": False, "dirtyTreeDigest": digest or hashlib.sha256(b"").hexdigest()},
+    )
+    if pid is not None:
+        # Rewrite the pid after publication, like a real fingerprint of a
+        # foreign process would carry.
+        path = profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        parsed["pid"] = pid
+        path.write_text(json.dumps(parsed), encoding="utf-8")
+
+
+def test_assistant_host_panel_current_when_head_and_digest_match(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base)
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is True
+    assert panel["reason"] is None
+    assert panel["stale"] is False
+    assert panel["runningHead"] == base
+    assert panel["currentHead"] == base
+    assert panel["pid"] == os.getpid()
+    assert panel["instanceId"] == "resolve-test"
+    assert panel["changedPathCounts"]["assistant_host"] == 0
+    assert panel["changedPathCounts"]["backend"] == 0
+
+
+def test_assistant_host_panel_stale_when_assistant_bucket_changed(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    (tmp_path / "core" / "assistant_runtime" / "host_mod.py").write_text("changed\n", encoding="utf-8")
+    _git_commit(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base)
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is True
+    assert panel["stale"] is True
+    assert panel["changedPathCounts"]["assistant_host"] == 1
+    assert panel["changedPathCounts"]["backend"] == 0
+
+
+def test_assistant_host_panel_stale_when_shared_backend_code_changed(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    (tmp_path / "core" / "web" / "svc.py").write_text("changed\n", encoding="utf-8")
+    _git_commit(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base)
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["stale"] is True
+    assert panel["changedPathCounts"]["backend"] == 1
+    assert panel["changedPathCounts"]["assistant_host"] == 0
+
+
+def test_assistant_host_panel_stale_when_dirty_digest_differs(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base, digest="stale-digest")
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["stale"] is True
+    assert all(count == 0 for count in panel["changedPathCounts"].values())
+
+
+def test_assistant_host_panel_stale_when_running_head_was_rebased_away(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    _git_init_repo(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head="rebasedaway00000000000000000000000000000000")
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is True
+    assert panel["reason"] == "running_head_missing"
+    assert panel["stale"] is True
+
+
+def test_assistant_host_panel_missing_file_is_host_not_running(tmp_path, monkeypatch) -> None:
+    _seed_host_fingerprint_env(monkeypatch, _host_profile(tmp_path))
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "host_not_running"
+    assert panel["stale"] is False
+    assert panel["runningHead"] is None
+    assert panel["pid"] is None
+
+
+def test_assistant_host_panel_dead_pid_is_host_not_running(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base, pid=os.getpid() + 100000)
+    monkeypatch.setattr(code_freshness, "_assistant_host_pid_alive", lambda value: False)
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "host_not_running"
+
+
+def test_assistant_host_panel_corrupt_json_is_unreadable(tmp_path, monkeypatch) -> None:
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    (profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME).write_text("{not json", encoding="utf-8")
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "fingerprint_unreadable"
+
+
+def test_assistant_host_panel_wrong_role_is_unreadable(tmp_path, monkeypatch) -> None:
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    path = profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME
+    path.write_text(json.dumps({"schemaVersion": 1, "role": "something_else", "pid": os.getpid()}), encoding="utf-8")
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "fingerprint_unreadable"
+
+
+def test_assistant_host_panel_packaged_is_quiet(tmp_path, monkeypatch) -> None:
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile, source_root=tmp_path, instance_id="pkg",
+        identity={"runningHead": "", "runningBranch": "", "dirty": False, "dirtyTreeDigest": ""},
+    )
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "packaged_or_other_source"
+    assert panel["stale"] is False
+
+
+def test_assistant_host_panel_other_source_root_is_quiet(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    profile = _host_profile(tmp_path)
+    _seed_host_fingerprint_env(monkeypatch, profile)
+    code_freshness.write_assistant_host_fingerprint(
+        profile_root=profile, source_root=other, instance_id="foreign",
+        identity={"runningHead": base, "runningBranch": "main",
+                  "dirty": False, "dirtyTreeDigest": hashlib.sha256(b"").hexdigest()},
+    )
+    panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
+    assert panel["available"] is False
+    assert panel["reason"] == "packaged_or_other_source"
+
+
+def test_assistant_host_panel_reuses_injected_dirty_summary(tmp_path, monkeypatch) -> None:
+    code_freshness.reset_freshness_caches_for_tests()
+    base = _git_init_repo(tmp_path)
+    (tmp_path / "core" / "assistant_runtime" / "host_mod.py").write_text("changed\n", encoding="utf-8")
+    _git_commit(tmp_path)
+    _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base)
+    status_calls: list[list[str]] = []
+
+    def fake_git(root, args):
+        if args[:2] == ["status", "--porcelain=v1"]:
+            status_calls.append(list(args))
+            return ""
+        if args[:2] == ["rev-parse", "HEAD"]:
+            return subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True).stdout.strip()
+        return ""
+
+    monkeypatch.setattr(code_freshness, "_capture_git_text", fake_git)
+    panel = code_freshness.resolve_assistant_host_freshness(
+        project_root=tmp_path,
+        dirty_summary={"dirty": False, "dirtyTreeDigest": hashlib.sha256(b"").hexdigest()},
+    )
+    assert panel["stale"] is True
+    assert status_calls == [], "an injected dirty summary must suppress the second status walk"

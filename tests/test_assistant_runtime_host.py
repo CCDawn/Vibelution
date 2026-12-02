@@ -990,3 +990,73 @@ def test_host_history_cursor_is_bounded_and_stays_on_the_owned_session():
         assert response.json() == {"id": "native-session", "messages": [], "before": 61}
         for invalid in ("0", "-1", "1.5", "2147483648"):
             assert client.get(f"/api/assistant/session?before_message_index={invalid}", headers=headers).status_code == 422
+
+
+def test_ready_publishes_running_code_fingerprint_with_all_fields(tmp_path, monkeypatch):
+    """The host writes its code fingerprint before ready and never blocks on it."""
+    import json
+    import os
+
+    profile = tmp_path / "assistant-profile"
+    profile.mkdir()
+    monkeypatch.setenv("VIBELUTION_ASSISTANT_PROFILE_ROOT", str(profile))
+    ready_called = []
+    snapshot = {
+        "profileRoot": str(profile),
+        "sourceRoot": str(tmp_path / "src"),
+        "instanceId": "inst-1",
+        "startedAt": "2026-01-01T00:00:00+00:00",
+        "identity": {"runningHead": "abc123def456", "runningBranch": "main",
+                     "dirty": False, "dirtyTreeDigest": "a" * 64},
+    }
+    with TestClient(create_app(native=Native(), token="private-test-token",
+                               on_ready=lambda: ready_called.append(1),
+                               running_code_snapshot=snapshot),
+                    base_url="http://127.0.0.1") as client:
+        assert client.get("/health").json()["status"] == "ok"
+        path = profile / "assistant-host-fingerprint.json"
+        assert path.is_file(), "the fingerprint must exist while the host is ready"
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    assert ready_called == [1]
+    assert parsed == {
+        "schemaVersion": 1,
+        "role": "launcher_assistant",
+        "runningHead": "abc123def456",
+        "dirtyTreeDigest": "a" * 64,
+        "sourceRoot": str(tmp_path / "src"),
+        "pid": os.getpid(),
+        "instanceId": "inst-1",
+        "startedAt": "2026-01-01T00:00:00+00:00",
+        "packaged": False,
+    }
+
+
+def test_fingerprint_write_failure_does_not_block_readiness(tmp_path):
+    """An unwritable profile root only logs; ready and health stay intact."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    ready_called = []
+    snapshot = {
+        "profileRoot": str(blocker / "profile"),
+        "sourceRoot": str(tmp_path),
+        "instanceId": "inst-2",
+        "startedAt": "2026-01-01T00:00:00+00:00",
+        "identity": {"runningHead": "abc123def456", "dirtyTreeDigest": "a" * 64},
+    }
+    with TestClient(create_app(native=Native(), token="private-test-token",
+                               on_ready=lambda: ready_called.append(1),
+                               running_code_snapshot=snapshot),
+                    base_url="http://127.0.0.1") as client:
+        assert client.get("/health").json()["status"] == "ok"
+    assert ready_called == [1]
+    assert not (blocker / "profile" / "assistant-host-fingerprint.json").exists()
+
+
+def test_app_without_running_code_snapshot_writes_nothing(tmp_path):
+    """The fingerprint is opt-in per host wiring; plain apps stay untouched."""
+    profile = tmp_path / "assistant-profile"
+    profile.mkdir()
+    with TestClient(create_app(native=Native(), token="private-test-token"),
+                    base_url="http://127.0.0.1") as client:
+        assert client.get("/health").json()["status"] == "ok"
+    assert list(profile.iterdir()) == []

@@ -108,7 +108,16 @@ def test_runtime_models_publish_known_schema_fields() -> None:
             "workRuns",
             "lifecycleProof",
         },
-        RuntimeCodeFreshnessResponse: {"schemaVersion", "verdict", "backend", "frontend"},
+        RuntimeCodeFreshnessResponse: {
+            "schemaVersion",
+            "verdict",
+            "backend",
+            "frontend",
+            "desktopShell",
+            "assistantHost",
+            "layers",
+            "requiredAction",
+        },
         RuntimeLifecycleResponse: {
             "accepted",
             "mode",

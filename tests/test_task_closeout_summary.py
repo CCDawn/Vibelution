@@ -76,10 +76,12 @@ def test_summarize_changed_layers_names_only_nonempty_buckets() -> None:
         "desktop_shell": [],
         "version_projection": [],
         "non_runtime": ["docs/x.md", "tests/test_x.py"],
+        "assistant_host": ["core/assistant_runtime/host.py"],
     }
     text = closeout._summarize_changed_layers(buckets)
     assert "前端界面 1 个文件" in text
     assert "文档/测试 2 个文件" in text
+    assert "个人助理宿主 1 个文件" in text
     assert "后端" not in text
     assert closeout._summarize_changed_layers(None) == ""
 
@@ -97,12 +99,32 @@ def test_summarize_changed_layers_names_only_nonempty_buckets() -> None:
          "需更换桌面壳才能生效"),
         ({"frontend": [], "backend": [], "desktop_shell": [], "version_projection": ["VERSION"], "non_runtime": ["docs/a.md"]},
          "无需任何动作"),
+        ({"frontend": [], "backend": [], "desktop_shell": [], "version_projection": [], "non_runtime": [],
+          "assistant_host": ["core/assistant_runtime/host.py"]},
+         "重载个人助理即可生效"),
+        ({"frontend": [], "backend": ["core/x.py"], "desktop_shell": [], "version_projection": [], "non_runtime": [],
+          "assistant_host": ["core/assistant_runtime/host.py"]},
+         "需重启后端并重载个人助理才能生效"),
     ],
 )
 def test_effect_action_priority_shell_then_backend_then_frontend(
     buckets: dict[str, list[str]], clause: str
 ) -> None:
     assert clause in closeout._effect_action_for_buckets(buckets)
+
+
+def test_effect_action_assistant_host_reload_never_says_restart_backend() -> None:
+    buckets = {
+        "frontend": [],
+        "backend": [],
+        "desktop_shell": [],
+        "version_projection": [],
+        "non_runtime": [],
+        "assistant_host": ["scripts/assistant_host.py"],
+    }
+    clause = closeout._effect_action_for_buckets(buckets)
+    assert "重载个人助理" in clause
+    assert "重启后端" not in clause
 
 
 def test_effect_action_without_diff_points_to_report_script() -> None:
@@ -195,6 +217,28 @@ def test_print_summary_desktop_shell_reports_shell_replacement(
 
     err = capsys.readouterr().err
     assert "需更换桌面壳才能生效" in err
+
+
+def test_print_summary_assistant_host_only_reports_host_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Host-only changes must not tell the user to restart the backend."""
+    monkeypatch.setattr(
+        closeout,
+        "_merged_changed_paths",
+        lambda _root, _old, _new: ["core/assistant_runtime/host.py"],
+    )
+
+    closeout._print_post_merge_change_summary(
+        context(tmp_path), old_sha="old", merge_sha="new", publish_payload=None
+    )
+
+    err = capsys.readouterr().err
+    assert "个人助理宿主 1 个文件" in err
+    assert "重载个人助理即可生效" in err
+    assert "重启后端" not in err
 
 
 def test_print_summary_notes_version_settlement(

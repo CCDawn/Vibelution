@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,9 @@ def test_classify_buckets_each_known_surface() -> None:
             "web/package.json",
             "desktop/electron/src/main.ts",
             "core/web/services/code_freshness.py",
+            "core/assistant_runtime/host.py",
+            "core/assistant_runtime/native.py",
+            "scripts/assistant_host.py",
             "tests/test_code_freshness_layers.py",
             "docs/standards/development-standard.md",
             ".changelog/codex-something.md",
@@ -59,6 +63,11 @@ def test_classify_buckets_each_known_surface() -> None:
         "web/package-lock.json",
     ]
     assert buckets["desktop_shell"] == ["desktop/electron/src/main.ts"]
+    assert buckets["assistant_host"] == [
+        "core/assistant_runtime/host.py",
+        "core/assistant_runtime/native.py",
+        "scripts/assistant_host.py",
+    ]
     assert buckets["backend"] == ["core/web/services/code_freshness.py"]
     assert buckets["non_runtime"] == [
         "tests/test_code_freshness_layers.py",
@@ -68,6 +77,32 @@ def test_classify_buckets_each_known_surface() -> None:
         "web/src/app/panel.test.ts",
         "core/web/services/code_freshness.test.py",
     ]
+
+
+def test_classify_assistant_host_only_takes_host_only_paths() -> None:
+    """Host-only paths go to ``assistant_host``; shared runtime code stays backend.
+
+    ``core/assistant_runtime/`` and the host entry script serve only the
+    personal assistant host process; session/config/tool services (and any
+    unrecognized path) ship to both the backend and the host, so they must
+    keep demanding a backend restart.
+    """
+    buckets = code_freshness.classify_changed_paths(
+        [
+            "core/assistant_runtime/host.py",
+            "core/assistant_runtime/deep/nested/module.py",
+            "scripts/assistant_host.py",
+            "core/web/services/session_service.py",
+            "core/assistant_runtime/host.test.py",
+        ]
+    )
+    assert buckets["assistant_host"] == [
+        "core/assistant_runtime/host.py",
+        "core/assistant_runtime/deep/nested/module.py",
+        "scripts/assistant_host.py",
+    ]
+    assert buckets["backend"] == ["core/web/services/session_service.py"]
+    assert buckets["non_runtime"] == ["core/assistant_runtime/host.test.py"]
 
 
 def test_classify_is_conservative_for_unknown_paths() -> None:
@@ -127,8 +162,10 @@ def _init_repo_with_layered_commits(root: Path) -> tuple[str, str]:
     _git(root, "config", "user.name", "Freshness Test")
     # The runtime home for an identity-less test checkout is the repo's own
     # .runtime; keep fingerprint writes out of commits and diffs, like the
-    # real checkout's .gitignore does.
-    (root / ".gitignore").write_text(".runtime/\nweb/.vibelution-builds/\n", encoding="utf-8")
+    # real checkout's .gitignore does.  assistant-profile/ keeps the seeded
+    # assistant host fingerprint (written by _seed_stale_assistant_host) from
+    # dirtying the tree.
+    (root / ".gitignore").write_text(".runtime/\nweb/.vibelution-builds/\nassistant-profile/\n", encoding="utf-8")
     (root / "core" / "web").mkdir(parents=True)
     (root / "core" / "web" / "svc.py").write_text("print('base')\n", encoding="utf-8")
     (root / "README.md").write_text("base\n", encoding="utf-8")
@@ -212,6 +249,7 @@ def test_backend_panel_restart_required_false_for_version_only_drift(tmp_path: P
         "desktop_shell": 1,
         "version_projection": 4,
         "non_runtime": 2,
+        "assistant_host": 0,
         "backend": 0,
     }
 
@@ -547,6 +585,7 @@ def test_layers_prefer_replace_shell_over_everything(tmp_path: Path, monkeypatch
     (tmp_path / "core" / "web" / "svc.py").write_text("print('changed')\n", encoding="utf-8")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-m", "backend change")
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=base)
     releases = tmp_path / "web" / ".vibelution-builds"
     (releases / "active.json").write_text(
         json.dumps({"schemaVersion": 2, "release": "release-new", "buildKey": "key2"}),
@@ -577,6 +616,7 @@ def test_layers_prefer_replace_shell_over_everything(tmp_path: Path, monkeypatch
 
     assert result["verdict"] == "backend_and_frontend_behind"
     assert result["layers"]["desktopShell"] == {"current": False, "action": "replace_shell"}
+    assert result["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
     assert result["requiredAction"] == "replace_shell"
 
 
@@ -744,3 +784,165 @@ def test_git_commit_exists_is_cached_per_commit(tmp_path: Path, monkeypatch) -> 
     assert code_freshness.git_commit_exists(repo, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef") is False
     # Two commits, one git child each: the (root, commit) pair is asked once.
     assert len(calls) == 2
+
+
+# --- assistant host layer ------------------------------------------------------
+
+
+def _seed_stale_assistant_host(tmp_path: Path, monkeypatch, *, running_head: str) -> Path:
+    """Publish a host fingerprint that runs ``running_head`` from this checkout.
+
+    The profile directory sits inside the repo root but is gitignored by the
+    shared fixture, so seeding never dirties the tree the verdicts walk.
+    """
+    profile = tmp_path / "assistant-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(code_freshness.ASSISTANT_HOST_PROFILE_ROOT_ENV, str(profile))
+    path = profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME
+    path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "role": code_freshness.ASSISTANT_HOST_ROLE,
+                "runningHead": running_head,
+                "dirtyTreeDigest": hashlib.sha256(b"").hexdigest(),
+                "sourceRoot": str(tmp_path),
+                "pid": os.getpid(),
+                "instanceId": "layers-host",
+                "startedAt": "2026-01-01T00:00:00+00:00",
+                "packaged": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return profile
+
+
+def _assistant_only_commit(root: Path) -> str:
+    directory = root / "core" / "assistant_runtime"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "host_mod.py").write_text("assistant change\n", encoding="utf-8")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "assistant host only")
+    return _git(root, "rev-parse", "HEAD")
+
+
+def test_assistant_only_drift_maps_host_reload_without_backend_restart(tmp_path: Path, monkeypatch) -> None:
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _write_fingerprint(tmp_path, head=base)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    _assistant_only_commit(tmp_path)
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=second)
+
+    result = code_freshness.resolve_code_freshness(project_root=tmp_path)
+
+    # The legacy verdict keeps its exact semantics; only the layered surface
+    # learns about the host.
+    assert result["verdict"] == "backend_behind"
+    assert result["backend"]["restartRequired"] is False
+    assert result["layers"]["backend"] == {"current": True, "action": "none"}
+    assert result["assistantHost"]["available"] is True
+    assert result["assistantHost"]["stale"] is True
+    assert result["assistantHost"]["changedPathCounts"] == {
+        "frontend": 0,
+        "desktop_shell": 0,
+        "version_projection": 0,
+        "non_runtime": 0,
+        "assistant_host": 1,
+        "backend": 0,
+    }
+    assert result["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
+    assert result["requiredAction"] == "reload_assistant_host"
+
+
+def test_layers_assistant_host_absent_is_current_with_no_action(tmp_path: Path, monkeypatch) -> None:
+    """No host running: the panel stays quiet (stale=False, current=True)."""
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _write_fingerprint(tmp_path, head=base)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    monkeypatch.setenv(code_freshness.ASSISTANT_HOST_PROFILE_ROOT_ENV, str(tmp_path / "no-host-profile"))
+
+    result = code_freshness.resolve_code_freshness(project_root=tmp_path)
+
+    assert result["assistantHost"]["available"] is False
+    assert result["assistantHost"]["reason"] == "host_not_running"
+    assert result["assistantHost"]["stale"] is False
+    assert result["layers"]["assistantHost"] == {"current": True, "action": "none"}
+    assert result["requiredAction"] == "none"
+
+
+def test_required_action_prefers_restart_backend_over_host_reload(tmp_path: Path, monkeypatch) -> None:
+    """Shared runtime code: the backend restart reaches the host too."""
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _write_fingerprint(tmp_path, head=base)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    _assistant_only_commit(tmp_path)
+    (tmp_path / "core" / "web" / "svc.py").write_text("print('changed')\n", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "backend change")
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=base)
+
+    result = code_freshness.resolve_code_freshness(project_root=tmp_path)
+
+    assert result["layers"]["backend"] == {"current": False, "action": "restart_backend"}
+    assert result["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
+    assert result["requiredAction"] == "restart_backend"
+
+
+def test_required_action_prefers_host_reload_over_frontend_reload(tmp_path: Path, monkeypatch) -> None:
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    third = _assistant_only_commit(tmp_path)
+    # Backend current: the fingerprint head equals disk HEAD; the host still
+    # runs ``second`` so only the assistant bucket separates them.
+    _write_fingerprint(tmp_path, head=third)
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=second)
+    releases = tmp_path / "web" / ".vibelution-builds"
+    (releases / "active.json").write_text(
+        json.dumps({"schemaVersion": 2, "release": "release-new", "buildKey": "key2"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        code_freshness,
+        "evaluate_frontend_switch",
+        lambda **kwargs: {
+            "available": True,
+            "status": "ready",
+            "reason": "",
+            "servingRelease": "release-test",
+            "activeRelease": "release-new",
+        },
+    )
+
+    result = code_freshness.resolve_code_freshness(project_root=tmp_path)
+
+    assert result["verdict"] == "frontend_behind"
+    assert result["layers"]["backend"] == {"current": True, "action": "none"}
+    assert result["layers"]["frontend"] == {"current": False, "action": "reload_page"}
+    assert result["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
+    assert result["requiredAction"] == "reload_assistant_host"
+
+
+def test_host_fingerprint_change_invalidates_the_cached_verdict(tmp_path: Path, monkeypatch) -> None:
+    """A host restart rewrites its fingerprint; the next poll must not replay."""
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _write_fingerprint(tmp_path, head=base)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    third = _assistant_only_commit(tmp_path)
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=second)
+
+    stale_verdict = code_freshness.resolve_code_freshness(project_root=tmp_path)
+    assert stale_verdict["requiredAction"] == "reload_assistant_host"
+
+    # The host reloads (main stop+start) and now runs the current commit: the
+    # rewritten fingerprint must miss the observation cache immediately.
+    _seed_stale_assistant_host(tmp_path, monkeypatch, running_head=third)
+    fresh_verdict = code_freshness.resolve_code_freshness(project_root=tmp_path)
+    assert fresh_verdict["assistantHost"]["stale"] is False
+    assert fresh_verdict["layers"]["assistantHost"] == {"current": True, "action": "none"}
+    assert fresh_verdict["requiredAction"] == "none"

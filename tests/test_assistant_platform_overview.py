@@ -191,6 +191,7 @@ def test_platform_overview_full_response_shape_and_anomalies(tmp_path: Path, mon
                 "frontend": {"current": True, "action": "none"},
                 "backend": {"current": False, "action": "restart_backend"},
                 "desktopShell": {"current": True, "action": "none"},
+                "assistantHost": {"current": True, "action": "none"},
             },
         },
     )
@@ -247,6 +248,8 @@ def test_platform_overview_full_response_shape_and_anomalies(tmp_path: Path, mon
     assert data["inventory"]["sessions"]["byStatus"]["failed"] == 1
     assert data["freshness"]["requiredAction"] == "restart_backend"
     assert data["freshness"]["layers"]["backend"]["current"] is False
+    assert data["freshness"]["layers"]["assistantHost"]["current"] is True
+    assert data["freshness"]["layers"]["assistantHost"]["action"] == "none"
     assert data["usage"]["status"] == "available"
     assert data["usage"]["last24h"]["calls"] == 2
     assert data["usage"]["last24h"]["totalTokens"] == 550
@@ -653,3 +656,26 @@ async def test_platform_overview_end_to_end_client_adapter_and_action(tmp_path: 
             assert OVERVIEW_SCOPE in sdk._state["management"]["scopes"]
         finally:
             unbind_actions(dispatch)
+
+
+def test_collect_freshness_projects_assistant_host_layer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The freshness projection whitelists the assistantHost layer verbatim."""
+    from core.web.services import code_freshness as freshness_mod
+
+    raw = {
+        "verdict": "backend_behind",
+        "requiredAction": "reload_assistant_host",
+        "layers": {
+            "frontend": {"current": True, "action": "none"},
+            "backend": {"current": True, "action": "none"},
+            "desktopShell": {"current": True, "action": "none"},
+            "assistantHost": {"current": False, "action": "reload_assistant_host"},
+        },
+    }
+    monkeypatch.setattr(freshness_mod, "resolve_code_freshness", lambda *, project_root: raw)
+
+    overview = overview_mod._collect_freshness(tmp_path)
+
+    assert overview["status"] == "available"
+    assert overview["requiredAction"] == "reload_assistant_host"
+    assert overview["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
