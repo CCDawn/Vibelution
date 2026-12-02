@@ -36,6 +36,67 @@ def _stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
+def backfill_observations(profile, project_root, project_id, *, apply=False):
+    """Explicit upgrade before enabling patrol; never requires source access.
+
+    Existing validated links and exact cleanup tombstones supply denial-only
+    identities. Bad records stop migration; no missing evidence is called new.
+    """
+    from core.assistant_runtime.dispatch import DispatchService
+    from core.assistant_runtime.management_discovery import _RequestReference
+    from core.assistant_runtime.migration_io import strict_json
+    root = Path(project_root).resolve()
+    adapter = ManagementAdapter(Path(profile).resolve(), {project_id: root}, None)
+    planned, unlinked = [], 0
+    for folder, cleaned in ((adapter._root, False), (adapter._root / "cleanup_tombstones", True)):
+        check_path(folder, missing_ok=True)
+        for path in folder.glob("*.json"):
+            check_path(path)
+            if path.stat().st_size > 64 * 1024:
+                raise ValueError("observation_backfill_unconfirmed")
+            raw = path.read_bytes()
+            record = strict_json(raw)
+            if not isinstance(record, dict) or type(record.get("schemaVersion")) is not int or record["schemaVersion"] != 1:
+                raise ValueError("observation_backfill_unconfirmed")
+            if cleaned:
+                if record.get("projectId") != project_id or record.get("kind") != "team_run":
+                    continue
+                if record.get("projectBinding") != DispatchService._binding(root):
+                    continue  # A previous root must never suppress the current root.
+                action, request = record.get("originAction"), record.get("requestId")
+                if action != "flow_start":
+                    continue
+                proof = record
+            else:
+                record = adapter._read(path)
+                if "flowObservation" not in record:
+                    unlinked += int("reference" not in record)
+                    continue
+                ref = _RequestReference.model_validate(record.get("reference"))
+                if ref.projectId != project_id:
+                    continue
+                action, request = ref.action, ref.requestId
+                if action != "flow_start":
+                    raise ValueError("observation_backfill_unconfirmed")
+                proof = FlowObservation.model_validate(record["flowObservation"]).model_dump()
+            if path.stem != adapter._key(project_id, action, request):
+                raise ValueError("observation_backfill_unconfirmed")
+            identity = tuple(proof.get(key) for key in ("runId", "teamId", "flowId"))
+            if (not all(isinstance(value, str) for value in identity)
+                    or not re.fullmatch(r"run-[a-f0-9]{40}", identity[0])
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", identity[1])
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", identity[2])):
+                raise ValueError("observation_backfill_unconfirmed")
+            planned.append((path, raw, identity))
+    if apply:
+        for path, raw, identity in planned:
+            check_path(path)
+            if path.read_bytes() != raw:
+                raise ValueError("observation_backfill_source_changed")
+            adapter.retain_runtime_observation(project_id, *identity)
+    return {"applied": apply, "complete": True, "observations": len(planned), "unlinkedLegacy": unlinked}
+
+
 def reconcile(profile, project_root, project_id, source_session, *, apply=False, backup_dir=None):
     """Journal text supplies candidates, frozen native identities supply proof."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", source_session):
@@ -163,8 +224,6 @@ def reconcile(profile, project_root, project_id, source_session, *, apply=False,
         if not any(backup_dir.is_relative_to(root) for root in allowed):
             raise ValueError("backup_directory_not_task_owned")
         for key, (original, updated) in planned.items():
-            if original == updated:
-                continue
             association_path = adapter._root / (key + ".json")
             check_path(association_path)
             with adapter.association_lock(key):
@@ -176,6 +235,10 @@ def reconcile(profile, project_root, project_id, source_session, *, apply=False,
                 if (metadata["status"] not in {"completed", "failed", "stopped"}
                         or metadata["_attemptsFingerprint"] != updated["flowObservation"]["attemptsFingerprint"]):
                     raise ValueError("native_recovery_source_changed")
+                proof = updated["flowObservation"]
+                adapter.retain_runtime_observation(project_id, proof["runId"], proof["teamId"], proof["flowId"])
+                if original == updated:
+                    continue  # Preserve the original pre-recovery backup on marker backfill.
                 with pinned_target_directory(backup_dir, create=True):
                     backup = backup_dir / (key + ".json")
                     check_path(backup, missing_ok=True)
@@ -196,13 +259,18 @@ def main():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--project-id", required=True)
-    parser.add_argument("--source-session", required=True)
+    parser.add_argument("--source-session")
+    parser.add_argument("--backfill-observations", action="store_true",
+                        help="Backfill existing links and cleanup markers before restoring automatic reports")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--backup-dir", type=Path)
     args = parser.parse_args()
     try:
-        result = reconcile(args.profile, args.project, args.project_id, args.source_session,
-                           apply=args.apply, backup_dir=args.backup_dir)
+        if args.backfill_observations:
+            result = backfill_observations(args.profile, args.project, args.project_id, apply=args.apply)
+        else:
+            result = reconcile(args.profile, args.project, args.project_id, args.source_session,
+                               apply=args.apply, backup_dir=args.backup_dir)
         print(json.dumps(result, ensure_ascii=False))
     except Exception as error:
         print(json.dumps({"ok": False, "error": type(error).__name__}))

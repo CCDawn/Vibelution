@@ -264,36 +264,47 @@ class ManagementAdapter:
         return "flowObservation" in self._read(self._root / (key + ".json"))
 
     def runtime_observation_only(self, project_id, kind, resource_id, team_id, flow_id):
-        """Classify the same recovered run across the independent runtime lane.
-
-        Local links only: source outages or revoked read scopes must not turn a
-        historical observation into a fresh, potentially paid reporting event.
-        """
+        """Exact denial-only marker survives source outages and task cleanup."""
         if kind != "team_run":
             return False
-        from .management_discovery import _RequestReference
-        from .receipt_recovery import FlowObservation
-
-        projects = dict(self._projects)
-        if project_id not in projects:
-            raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        matched = False
-        for path in self._root.glob("*.json"):
-            record = self._read(path)
-            if "flowObservation" not in record:
-                continue
-            ref = _RequestReference.model_validate(record.get("reference"))
-            if ref.projectId != project_id:
-                continue
-            if ref.action != "flow_start" or path.stem != self._key(project_id, ref.action, ref.requestId):
-                raise DispatchError("Historical runtime binding changed.", code="MANAGEMENT_STATE_INVALID")
-            proof = FlowObservation.model_validate(record["flowObservation"])
-            if (proof.runId, proof.teamId, proof.flowId) == (resource_id, team_id, flow_id):
-                matched = True
-                break
-        if dict(self._projects) != projects:
+        from .migration_io import check_path
+        path, identity = self._runtime_observation_path(project_id, resource_id, team_id, flow_id)
+        check_path(path, missing_ok=True)
+        try:
+            path.lstat()
+            matched = True  # Even a corrupt exact marker cannot authorize a wake.
+        except FileNotFoundError:
+            matched = False
+        if self._runtime_observation_path(project_id, resource_id, team_id, flow_id) != (path, identity):
             raise DispatchError("Project authorization changed.", code="PROJECT_REGISTRY_RECONCILE_REQUIRED")
         return matched
+
+    def _runtime_observation_path(self, project_id, run_id, team_id, flow_id):
+        root = self._projects.get(project_id)
+        if root is None:
+            raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
+        identity = {"schemaVersion": 1, "projectId": project_id, "projectRoot": str(root).casefold(),
+                    "kind": "team_run", "runId": run_id, "teamId": team_id, "flowId": flow_id}
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        return self._root / "runtime_observations" / (key + ".json"), identity
+
+    def retain_runtime_observation(self, project_id, run_id, team_id, flow_id):
+        """Operator repair only; no results, authority, or execution state."""
+        from .migration_io import check_path, pinned_target_directory, strict_json
+        if (not re.fullmatch(r"run-[a-f0-9]{40}", run_id)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", team_id)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", flow_id)):
+            raise ValueError("invalid_runtime_observation")
+        path, identity = self._runtime_observation_path(project_id, run_id, team_id, flow_id)
+        with pinned_target_directory(path.parent, create=True):
+            check_path(path, missing_ok=True)
+            if path.exists():
+                if path.stat().st_size > 4096 or strict_json(path.read_bytes()) != identity:
+                    raise ValueError("runtime_observation_conflict")
+            else:
+                atomic_write_json(path, identity, strict_replace=True)
+            if self._runtime_observation_path(project_id, run_id, team_id, flow_id) != (path, identity):
+                raise ValueError("runtime_observation_project_changed")
 
     def association_lock(self, key):
         from core.infrastructure.file_lock import cross_process_file_lock

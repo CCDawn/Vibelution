@@ -116,6 +116,88 @@ def test_recovered_native_run_is_observation_only_in_both_patrol_lanes(recovery)
     assert not r.calls
 
 
+def test_unrelated_bad_or_removed_associations_do_not_suppress_new_runs(recovery, monkeypatch):
+    r = recovery
+    r.run(apply=True)
+    broken = r.adapter._root / ("a" * 64 + ".json")
+    broken.write_text("{broken", encoding="utf-8")
+    vanished = r.adapter._root / ("b" * 64 + ".json")
+    vanished.write_text("{}", encoding="utf-8")
+    read = r.adapter._read
+    def during_cleanup(path):
+        if path == vanished:
+            path.unlink(missing_ok=True)
+        return read(path)
+    monkeypatch.setattr(r.adapter, "_read", during_cleanup)
+    run = r.c.run
+    assert not r.adapter.runtime_observation_only("p", "team_run", "new-run", run["teamId"], run["flow"]["id"])
+    assert r.adapter.runtime_observation_only("p", "team_run", run["id"], run["teamId"], run["flow"]["id"])
+
+
+def test_explicit_backfill_covers_old_links_and_cleaned_tombstones_without_source(recovery, monkeypatch):
+    from scripts.recover_assistant_receipts import backfill_observations
+    from core.assistant_runtime.dispatch import DispatchService
+    r = recovery
+    r.run(apply=True)
+    run = r.c.run
+    args = ("p", run["id"], run["teamId"], run["flow"]["id"])
+    marker, _ = r.adapter._runtime_observation_path(*args)
+    marker.unlink()
+    before = r.path.read_bytes()
+    monkeypatch.setattr("scripts.recover_assistant_receipts.read_flow_observation", lambda *a, **kw: pytest.fail("source read"))
+    assert backfill_observations(r.profile, r.c.env.root, "p")["observations"] == 1
+    assert not marker.exists()
+    assert backfill_observations(r.profile, r.c.env.root, "p", apply=True)["complete"]
+    assert r.path.read_bytes() == before and r.adapter.runtime_observation_only("p", "team_run", *args[1:])
+    marker.unlink()
+    tombstone = r.adapter._root / "cleanup_tombstones" / r.path.name
+    tombstone.parent.mkdir()
+    tombstone.write_text(json.dumps({"schemaVersion": 1, "kind": "team_run", "projectId": "p",
+        "projectBinding": DispatchService._binding(r.c.env.root), "originAction": "flow_start",
+        "requestId": r.c.request_id, "runId": args[1], "teamId": args[2], "flowId": args[3]}))
+    r.path.unlink()
+    assert backfill_observations(r.profile, r.c.env.root, "p", apply=True)["observations"] == 1
+    marker.write_text("broken", encoding="utf-8")
+    assert r.adapter.runtime_observation_only("p", "team_run", *args[1:])
+    assert not r.adapter.runtime_observation_only("p", "team_run", "new-run", *args[2:])
+    assert not ManagementAdapter(r.profile, {"p": r.c.env.root / "moved"}, None).runtime_observation_only("p", "team_run", *args[1:])
+    assert not r.calls
+
+
+def test_backfill_refuses_bad_old_state_without_publishing_markers(recovery):
+    from scripts.recover_assistant_receipts import backfill_observations
+    r = recovery
+    r.run(apply=True)
+    for path in (r.adapter._root / "runtime_observations").glob("*.json"):
+        path.unlink()
+    (r.adapter._root / ("a" * 64 + ".json")).write_text("broken", encoding="utf-8")
+    with pytest.raises(ValueError):
+        backfill_observations(r.profile, r.c.env.root, "p", apply=True)
+    assert not list((r.adapter._root / "runtime_observations").glob("*.json"))
+
+
+def test_marker_precedes_link_and_failed_link_can_resume(recovery, monkeypatch):
+    import scripts.recover_assistant_receipts as repair
+    from core.assistant_runtime.migration_io import MigrationIOError
+    r = recovery
+    write = repair.atomic_write_json
+    def interrupted(path, *args, **kwargs):
+        if path == r.path:
+            raise OSError("interrupted link publish")
+        return write(path, *args, **kwargs)
+    monkeypatch.setattr(repair, "atomic_write_json", interrupted)
+    with pytest.raises(MigrationIOError):
+        r.run(apply=True)
+    run = r.c.run
+    assert "flowObservation" not in json.loads(r.path.read_text())
+    assert r.adapter.runtime_observation_only("p", "team_run", run["id"], run["teamId"], run["flow"]["id"])
+    monkeypatch.setattr(repair, "atomic_write_json", write)
+    assert r.run(apply=True)["requests"][0]["state"] == "recovered"
+    stable = snapshot(r.profile)
+    assert r.run(apply=True)["requests"][0]["state"] == "reused"
+    assert snapshot(r.profile) == stable
+
+
 def test_preview_and_repeated_refresh_use_original_result_without_any_backend(recovery):
     r = recovery
     from core.web.services.external_management.team_result import read_existing_attempt_result
@@ -509,6 +591,10 @@ def test_recovered_terminal_reference_can_still_be_cleaned_without_touching_nati
     assert result["items"][0]["status"] == "deleted" and not r.path.exists(), json.dumps(result)
     assert r.run(apply=True)["planned"] == 0
     assert not r.path.exists() and before == (r.c.run_path.read_bytes(), r.c.journal.read_bytes())
+    restarted = ManagementAdapter(r.profile, {"p": r.c.env.root}, None)
+    run = r.c.run
+    assert restarted.runtime_observation_only("p", "team_run", run["id"], run["teamId"], run["flow"]["id"])
+    assert not restarted.runtime_observation_only("p", "team_run", "new-run", run["teamId"], run["flow"]["id"])
     assert not r.calls
 
 
