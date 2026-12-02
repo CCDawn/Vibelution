@@ -49,6 +49,22 @@ describe("shared update freshness refresh", () => {
     expect(client.getQueryData(queryKeys.launcherFreshness())).toBe("new-shell");
   });
 
+  it("replaces an in-flight stale read after an assistant-host reload invalidation", async () => {
+    await mount();
+    // A slow pre-reload read is still pending when the host reload finishes:
+    // refreshUpdateFreshness (cancelRefetch) must discard it and land the
+    // fresh verdict instead.
+    let releaseStale!: (value: string) => void;
+    code.mockImplementation(() => new Promise<string>((resolve) => { releaseStale = resolve; }));
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.codeFreshness() }); });
+    code.mockResolvedValue("reloaded-verdict");
+    await act(async () => { await refreshUpdateFreshness(client); });
+    releaseStale("stale-verdict");
+    await vi.waitFor(() => {
+      expect(client.getQueryData(queryKeys.codeFreshness())).toBe("reloaded-verdict");
+    });
+  });
+
   it("refreshes both owners on focus and reuses concurrent focus reads", async () => {
     await mount();
     let finish!: (value: string) => void;

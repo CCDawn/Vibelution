@@ -167,4 +167,14 @@ describe("Assistant host restart bridge", () => {
     await expect(restartAssistantHost("config_apply")).resolves.toEqual({ restarted: false, state: "failed" });
     await expect(restartAssistantHost("config_apply")).resolves.toEqual({ restarted: false, state: "unknown" });
   });
+
+  it("forwards the code_reload reason and surfaces a busy host without throwing", async () => {
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ restarted: true, state: "ready" })
+      .mockRejectedValueOnce(new Error("Error invoking remote method 'assistant:invoke': Error: ASSISTANT_HOST_BUSY"));
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(restartAssistantHost("code_reload")).resolves.toEqual({ restarted: true, state: "ready" });
+    expect(invoke).toHaveBeenLastCalledWith({ operation: "restartHost", reason: "code_reload" });
+    await expect(restartAssistantHost("code_reload")).resolves.toEqual({ restarted: false, state: "ASSISTANT_HOST_BUSY" });
+  });
 });

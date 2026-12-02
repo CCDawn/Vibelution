@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   UPDATE_BANNER_DISMISSED_STORAGE_KEY,
+  assistantHostBusyNote,
+  assistantHostReloadBannerCopy,
   isUpdateBannerVerdict,
   isLauncherUpdateAvailable,
   updateRestartTarget,
@@ -13,6 +15,7 @@ import {
   readStoredUpdateBannerDismissedHead,
   shouldShowUpdateBanner,
   storeUpdateBannerDismissedHead,
+  updateBannerAssistantReloadLabel,
   updateBannerCopy,
   updateBannerHeadToken,
   updateBannerReloadLabel,
@@ -221,6 +224,16 @@ describe("updateBannerCopy", () => {
 });
 
 describe("layered reload copy", () => {
+  it("assistant-host reload copy names the host, not the page, bilingually", () => {
+    expect(assistantHostReloadBannerCopy("zh").title).toBe("个人助理需要重载才能用上新代码");
+    expect(assistantHostReloadBannerCopy("zh").detail).toContain("本页面不受影响");
+    expect(assistantHostReloadBannerCopy("en").title).toContain("Personal assistant");
+    expect(updateBannerAssistantReloadLabel("zh")).toBe("重载个人助理");
+    expect(updateBannerAssistantReloadLabel("en")).toBe("Reload personal assistant");
+    expect(assistantHostBusyNote("zh")).toBe("个人助理正在处理任务，结束后会自动重载。");
+    expect(assistantHostBusyNote("en")).toContain("automatically once idle");
+  });
+
   it("reload copy promises a refresh instead of a restart, bilingually", () => {
     expect(frontendReloadBannerCopy("zh").title).toBe("界面有更新，刷新即可生效");
     expect(frontendReloadBannerCopy("zh").detail).toContain("不需要重启");

@@ -18,6 +18,7 @@ C# shim 在 packaged Electron 存在时把命令转发给 Electron（second-inst
 
 - 产品重启 wall-clock 基线约 **7.3s**。Electron 在场时对照墙钟，不要再用 daemon `restart_initial_observation_ms` 当产品口径（该探针只在文件队列仍执行 restart 时出现）。
 - 改 LLM/agent 代码后通常需要 restart 才能进运行时。
+- 个人助理宿主的代码重载是例外：宿主空闲时 Electron 主进程自动 stop+start（同一版本组合只一次），忙碌时不打扰，顶栏也提供「重载个人助理」按钮；无需重启工作台或桌面壳。
 - Windows 禁止可见控制台弹窗路径（见开发标准 §8.0）。
 
 ## `[runtime]`

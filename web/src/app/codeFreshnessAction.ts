@@ -86,6 +86,10 @@ export function resolvePageFreshnessAction({
     const needsSwitchFirst = Boolean(servingRelease && activeRelease && servingRelease !== activeRelease);
     return { action: "reload_page", needsSwitchFirst, reloadedFromSwitch: false };
   }
+  // "reload_assistant_host" and "none" need nothing from THIS page: only the
+  // resident assistant host is stale, and the workbench topbar owns that
+  // reload button. The document-level stale-release check below still applies
+  // so a switched-elsewhere document still asks for its plain reload.
 
   // Nothing is required by the layers, but the backend may already serve a
   // newer frontend than the one this tab was loaded from (a switch ran while

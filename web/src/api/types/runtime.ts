@@ -634,7 +634,23 @@ export type CodeFreshnessRequiredAction =
   | "none"
   | "reload_page"
   | "restart_backend"
+  | "reload_assistant_host"
   | "replace_shell";
+
+/** Workbench observation of the resident personal-assistant host (desktop
+ * only). The backend may return more fields; extra fields are ignored. */
+export type CodeFreshnessAssistantHostPanel = {
+  available: boolean;
+  reason: "host_not_running" | "fingerprint_unreadable" | "running_head_missing" | "packaged_or_other_source" | null;
+  stale: boolean;
+  runningHead: string | null;
+  currentHead: string;
+  sourceRoot: string | null;
+  pid: number | null;
+  startedAt: string | null;
+  observedAt: string;
+  changedPathCounts: { backend: number; assistant_host: number };
+};
 
 export type CodeFreshnessLayerState = {
   current: boolean;
@@ -691,11 +707,14 @@ export type CodeFreshness = {
     stale?: boolean;
     action?: CodeFreshnessRequiredAction;
   };
+  /** Desktop-only layer; absent on backends before the assistant-host layer. */
+  assistantHost?: CodeFreshnessAssistantHostPanel;
   /** Layered verdict; missing entirely on backends older than the layer split. */
   layers?: {
     frontend: CodeFreshnessLayerState;
     backend: CodeFreshnessLayerState;
     desktopShell: CodeFreshnessLayerState;
+    assistantHost?: CodeFreshnessLayerState;
   };
   /** Minimal action across shell > backend > frontend; absent on older backends. */
   requiredAction?: CodeFreshnessRequiredAction;

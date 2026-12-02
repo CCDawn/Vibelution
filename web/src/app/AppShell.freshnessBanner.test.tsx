@@ -21,6 +21,8 @@ let container: HTMLDivElement | undefined;
 let mountedRouter: ReturnType<typeof createMemoryRouter> | undefined;
 let switchResponses: Array<Record<string, unknown>>;
 let consoleWarn: ReturnType<typeof vi.fn>;
+let assistantInvoke: ReturnType<typeof vi.fn>;
+let freshnessFetches: number;
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 
@@ -39,6 +41,32 @@ function freshnessPayload(requiredAction: string, verdict = "current") {
   };
 }
 
+/** Layered payload where only the assistant-host layer is stale. */
+function assistantHostFreshnessPayload() {
+  return {
+    ...freshnessPayload("reload_assistant_host"),
+    frontend: { available: true, stale: false, reason: "", builtFromCommit: "", frontendTree: "" },
+    assistantHost: {
+      available: true,
+      reason: null,
+      stale: true,
+      runningHead: "b".repeat(40),
+      currentHead: "c".repeat(40),
+      sourceRoot: "D:/dev-projects/Vibelution",
+      pid: 900,
+      startedAt: "2026-12-01T00:00:00Z",
+      observedAt: "2026-12-01T01:00:00Z",
+      changedPathCounts: { backend: 0, assistant_host: 3 },
+    },
+    layers: {
+      frontend: { current: true, action: "none" },
+      backend: { current: true, action: "none" },
+      desktopShell: { current: true, action: "none" },
+      assistantHost: { current: false, action: "reload_assistant_host" },
+    },
+  };
+}
+
 /** Minimal chat route: reports startup readiness like real route surfaces do. */
 function ReportingChatRoute() {
   const reportReady = React.useContext(WorkbenchStartupReadyContext);
@@ -49,6 +77,7 @@ function ReportingChatRoute() {
 async function mountShell(options: { health: Record<string, unknown>; freshness: Record<string, unknown> }) {
   seedControlTokenForTests();
   setBrowserTelemetryStartupPending(true);
+  freshnessFetches = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), window.location.origin);
     const path = url.pathname;
@@ -56,7 +85,10 @@ async function mountShell(options: { health: Record<string, unknown>; freshness:
       return json(switchResponses.shift() ?? { status: "unavailable", reason: "exhausted" });
     }
     if (path === "/api/health") return json({ status: "ok", routesReady: true, ...options.health });
-    if (path === "/api/runtime/code-freshness") return json(options.freshness);
+    if (path === "/api/runtime/code-freshness") {
+      freshnessFetches += 1;
+      return json(options.freshness);
+    }
     if (path === "/api/platform-version") return json({ currentVersion: "3.6.1", build: 12 });
     // Shell surfaces need minimal shapes, mirroring AppShell.startup stubs.
     if (path.includes("companion-activity") || path.includes("companion-bindings")) return json([]);
@@ -110,6 +142,7 @@ async function waitForBanner(text: string) {
 beforeEach(() => {
   switchResponses = [];
   consoleWarn = vi.fn();
+  assistantInvoke = vi.fn();
   vi.spyOn(console, "warn").mockImplementation(consoleWarn);
 });
 afterEach(async () => {
@@ -202,5 +235,55 @@ describe("layered freshness banner in the workbench shell", () => {
       .some((item) => item.textContent?.trim() === "待刷新");
     expect(triggerGone).toBe(true);
     expect(document.body.querySelector("[data-badge-action='refresh']")).toBeTruthy();
+  });
+});
+
+describe("assistant-host reload banner in the workbench shell", () => {
+  it("offers the assistant reload button, reloads the host, and refetches freshness on success", async () => {
+    assistantInvoke.mockResolvedValue({ restarted: true, state: "ready" });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke: assistantInvoke });
+    await mountShell({
+      health: { servingRelease: "release-serving", activeRelease: "release-serving" },
+      freshness: assistantHostFreshnessPayload(),
+    });
+    // The page itself needs nothing, so the topbar reads "有更新", not "待刷新".
+    await waitForBanner("有更新");
+    expect(document.body.querySelector("[data-badge-action='restart']")).toBeNull();
+    expect(document.body.querySelector("[data-badge-action='refresh']")).toBeNull();
+    await click("有更新");
+    expect(document.body.textContent).toContain("个人助理需要重载才能用上新代码");
+    const freshnessFetchesBefore = freshnessFetches;
+    await click("重载个人助理");
+    expect(assistantInvoke).toHaveBeenCalledExactlyOnceWith({ operation: "restartHost", reason: "code_reload" });
+    // Success invalidates the freshness verdict so the banner re-evaluates.
+    await vi.waitFor(() => {
+      expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
+    }, { timeout: 10_000, interval: 250 });
+  });
+
+  it("keeps the banner with an auto-reload note when the host is busy", async () => {
+    assistantInvoke.mockResolvedValue({ restarted: false, state: "ASSISTANT_HOST_BUSY" });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke: assistantInvoke });
+    await mountShell({
+      health: { servingRelease: "release-serving", activeRelease: "release-serving" },
+      freshness: assistantHostFreshnessPayload(),
+    });
+    await waitForBanner("有更新");
+    await click("有更新");
+    expect(document.body.textContent).toContain("个人助理需要重载才能用上新代码");
+    await click("重载个人助理");
+    expect(document.body.textContent).toContain("个人助理正在处理任务，结束后会自动重载");
+    // No freshness refetch was demanded by a busy outcome.
+    expect(consoleWarn).not.toHaveBeenCalledWith("[update] assistant host reload failed", expect.anything());
+  });
+
+  it("stays hidden when only the assistant layer is current (requiredAction none)", async () => {
+    await mountShell({
+      health: { servingRelease: "release-serving", activeRelease: "release-serving" },
+      freshness: { ...assistantHostFreshnessPayload(), requiredAction: "none" },
+    });
+    await waitForBanner("v3.6.1");
+    expect(container!.textContent).not.toContain("个人助理需要重载");
+    expect(container!.textContent).not.toContain("有更新");
   });
 });

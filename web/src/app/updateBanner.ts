@@ -118,6 +118,34 @@ export function frontendReloadBannerCopy(lang: string): { title: string; detail:
     };
 }
 
+/**
+ * Layered freshness: only the resident personal-assistant host is behind the
+ * merged code. This page stays as it is; the reload is a host restart done by
+ * the desktop shell, never a page refresh or a workbench restart.
+ */
+export function assistantHostReloadBannerCopy(lang: string): { title: string; detail: string } {
+  return lang === "en"
+    ? {
+      title: "Personal assistant needs a reload to pick up new code",
+      detail: "The personal assistant is still running the older code. Reload it to apply the merged changes; this page stays usable as is.",
+    }
+    : {
+      title: "个人助理需要重载才能用上新代码",
+      detail: "个人助理还在运行旧代码。重载它即可应用已合入的改动；本页面不受影响。",
+    };
+}
+
+/** Shown after a reload attempt was refused because the host is busy. */
+export function assistantHostBusyNote(lang: string): string {
+  return lang === "en"
+    ? "The personal assistant is working; it will reload automatically once idle."
+    : "个人助理正在处理任务，结束后会自动重载。";
+}
+
+export function updateBannerAssistantReloadLabel(lang: string): string {
+  return lang === "en" ? "Reload personal assistant" : "重载个人助理";
+}
+
 /** Copy after the hot switch was rejected: the restart path is the only one left. */
 export function frontendSwitchRejectedNote(lang: string): string {
   return lang === "en"

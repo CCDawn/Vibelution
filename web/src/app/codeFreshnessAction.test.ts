@@ -64,6 +64,22 @@ describe("resolvePageFreshnessAction — layered requiredAction", () => {
     })).toEqual({ action: "restart_backend" });
   });
 
+  it("reload_assistant_host needs nothing from this page", () => {
+    expect(resolvePageFreshnessAction({
+      freshness: freshnessWithLayers("reload_assistant_host"),
+      health: health({ servingRelease: "release-a", activeRelease: "release-a" }),
+      loadedRelease: "release-a",
+    })).toEqual({ action: "none" });
+  });
+
+  it("reload_assistant_host still honors a switched-elsewhere document reload", () => {
+    expect(resolvePageFreshnessAction({
+      freshness: freshnessWithLayers("reload_assistant_host"),
+      health: health({ servingRelease: "release-new", activeRelease: "release-new" }),
+      loadedRelease: "release-old",
+    })).toEqual({ action: "reload_page", needsSwitchFirst: false, reloadedFromSwitch: true });
+  });
+
   it("reload_page with a pending switch asks to switch first", () => {
     expect(resolvePageFreshnessAction({
       freshness: freshnessWithLayers("reload_page"),

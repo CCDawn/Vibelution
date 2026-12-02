@@ -26,7 +26,7 @@ import {
   setFetchJsonFailureReporter,
   type FetchJsonFailureReport,
 } from "../api/client";
-import { fetchConfigBootstrap } from "../api/config";
+import { fetchConfigBootstrap, restartAssistantHost } from "../api/config";
 import { fetchGitStatus } from "../api/git";
 import { listProjectAgentBusTimeline } from "../api/projectAgentBus";
 import { runtimeTaskMenuItem, type RuntimeTaskMenuItem } from "./runtimeTaskMenu";
@@ -63,6 +63,8 @@ import {
 } from "./workbenchLifecycleActions";
 import { useWorkbenchLifecycleActions } from "./useWorkbenchLifecycleActions";
 import {
+  assistantHostBusyNote,
+  assistantHostReloadBannerCopy,
   updateRestartTarget,
   resolveUpdateRestartTarget,
   launcherUpdateBannerCopy,
@@ -72,6 +74,7 @@ import {
   readStoredUpdateBannerDismissedHead,
   shouldShowUpdateBanner,
   storeUpdateBannerDismissedHead,
+  updateBannerAssistantReloadLabel,
   updateBannerCopy,
   updateBannerDismissLabel,
   updateBannerReloadLabel,
@@ -1103,6 +1106,10 @@ export function AppShell() {
   // Reload notices stay session-local: a refresh re-evaluates from scratch and
   // the dismissal must not outlive the page it belonged to.
   const [reloadNoticeDismissed, setReloadNoticeDismissed] = useState(false);
+  // Assistant-host reload banner: same session-local dismissal rule, plus the
+  // pending/busy click state for the explicit "重载个人助理" button.
+  const [assistantReloadNoticeDismissed, setAssistantReloadNoticeDismissed] = useState(false);
+  const [assistantReloadState, setAssistantReloadState] = useState<"idle" | "pending" | "busy">("idle");
   const [switchAndReloadState, setSwitchAndReloadState] = useState<"idle" | "pending" | "needsRestart">("idle");
   const [returnNavigationStack, setReturnNavigationStack] = useState(() => readStoredReturnNavigationStack());
   const shutdownPromiseRef = useRef<Promise<void> | null>(null);
@@ -1552,6 +1559,9 @@ export function AppShell() {
     : pageFreshnessAction;
   const effectiveAction = effectiveFreshnessAction.action;
   const reloadActionActive = effectiveAction === "reload_page";
+  // Only the resident assistant host is behind: this page needs nothing, the
+  // topbar owns the explicit reload button.
+  const assistantReloadActionActive = effectiveAction === "reload_assistant_host";
   useEffect(() => {
     if (metaLoadedRelease) return;
     const serving = backendHealthQuery.data?.servingRelease?.trim();
@@ -1569,6 +1579,7 @@ export function AppShell() {
   const updateBannerVisible = updatePreparationActive
     || launcherShellUpdate
     || (reloadActionActive && !reloadNoticeDismissed)
+    || (assistantReloadActionActive && !assistantReloadNoticeDismissed)
     || (effectiveAction !== "none" && !reloadActionActive
       && (legacyBannerChannelActive || switchRejectedRestartDemand));
   const updateBannerText = updatePreparationActive
@@ -1577,7 +1588,9 @@ export function AppShell() {
       ? launcherUpdateBannerCopy(lang)
       : effectiveAction === "replace_shell"
         ? launcherUpdateBannerCopy(lang)
-        : reloadActionActive
+        : effectiveAction === "reload_assistant_host"
+          ? assistantHostReloadBannerCopy(lang)
+          : reloadActionActive
           ? frontendReloadBannerCopy(lang)
           : // Legacy verdicts keep their historical copy when a restart is advised.
             updateBannerVerdict === "frontend_behind"
@@ -1608,15 +1621,50 @@ export function AppShell() {
     ? ""
     : switchRejectedRestartDemand
       ? frontendSwitchRejectedNote(lang)
-      : activeWorkRestartNotice;
+      : assistantReloadActionActive && assistantReloadState === "busy"
+        ? assistantHostBusyNote(lang)
+        : activeWorkRestartNotice;
   const dismissUpdateBanner = useCallback(() => {
     if (reloadActionActive) {
       setReloadNoticeDismissed(true);
       return;
     }
+    if (assistantReloadActionActive) {
+      setAssistantReloadNoticeDismissed(true);
+      return;
+    }
     setUpdateBannerDismissedHead(updateBannerDiskHead);
     storeUpdateBannerDismissedHead(updateBannerDiskHead);
-  }, [reloadActionActive, updateBannerDiskHead]);
+  }, [assistantReloadActionActive, reloadActionActive, updateBannerDiskHead]);
+  const reloadAssistantHost = useCallback(() => {
+    if (assistantReloadState === "pending") return;
+    setAssistantReloadState("pending");
+    void restartAssistantHost("code_reload").then((outcome) => {
+      if (outcome === null) {
+        // No assistant bridge on this surface: nothing to reload here.
+        setAssistantReloadState("idle");
+        return;
+      }
+      if (outcome.state === "ASSISTANT_HOST_BUSY") {
+        // The host is mid-task: keep the banner with the auto-reload note.
+        setAssistantReloadState("busy");
+        return;
+      }
+      if (!outcome.restarted) {
+        console.warn("[update] assistant host reload failed", outcome.state);
+      }
+      setAssistantReloadState("idle");
+      // Refresh the layered verdict so the banner reflects the new host state.
+      void refreshUpdateFreshness(queryClient);
+    });
+  }, [assistantReloadState, queryClient]);
+  // Once the layered verdict stops asking for an assistant reload (reloaded,
+  // auto-reloaded, or the layer disappeared), drop the stale busy/pending click state.
+  useEffect(() => {
+    if (!assistantReloadActionActive && assistantReloadState !== "idle") {
+      setAssistantReloadState("idle");
+    }
+  }, [assistantReloadActionActive, assistantReloadState]);
   const switchAndReloadPage = useCallback(() => {
     setSwitchAndReloadState("pending");
     switchFrontendToActiveRelease()
@@ -3279,6 +3327,14 @@ export function AppShell() {
                     isDisabled={switchAndReloadState === "pending"}
                     title={updateBannerReloadActionLabel}>
                     {updateBannerReloadActionLabel}
+                  </VButton>
+                ) : assistantReloadActionActive ? (
+                  <VButton type="button" variant="secondary"
+                    className={styles.updateBannerRestartButton}
+                    onPress={reloadAssistantHost}
+                    isDisabled={assistantReloadState === "pending"}
+                    title={assistantReloadState === "busy" ? assistantHostBusyNote(lang) : updateBannerAssistantReloadLabel(lang)}>
+                    {updateBannerAssistantReloadLabel(lang)}
                   </VButton>
                 ) : (
                   <VButton type="button" variant="secondary"

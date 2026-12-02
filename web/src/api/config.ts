@@ -276,15 +276,17 @@ export function hasAssistantHostRestartBridge(): boolean {
 }
 
 /** Best-effort restart of the resident personal-assistant host. This is how a
- * saved provider config reaches the running host (B1) and the explicit user
- * exit when the respawn budget is exhausted (B5); the host then re-reads
- * config.toml and refreshes API keys from the persisted user registry.
- * Returns null when no assistant bridge exists (plain browser) — nothing to
- * restart, and the next host start reads the fresh config anyway. Errors are
- * returned, never thrown: a failed restart must not fail the config save
- * that triggered it. */
+ * saved provider config reaches the running host (B1), the explicit user
+ * exit when the respawn budget is exhausted (B5), and the topbar code-reload
+ * button (reason "code_reload"). `code_reload` never interrupts a working
+ * host: the bridge answers ASSISTANT_HOST_BUSY, which is surfaced as
+ * `{ restarted: false, state: "ASSISTANT_HOST_BUSY" }` through the existing
+ * bounded-code mapping. Returns null when no assistant bridge exists (plain
+ * browser) — nothing to restart, and the next host start reads the fresh
+ * config anyway. Errors are returned, never thrown: a failed restart must not
+ * fail the config save that triggered it. */
 export async function restartAssistantHost(
-  reason: "config_apply" | "user_request",
+  reason: "config_apply" | "user_request" | "code_reload",
 ): Promise<AssistantHostRestartOutcome | null> {
   const bridge = (globalThis as { vibelutionLauncherAssistant?: { invoke?: (payload: unknown) => Promise<unknown> } }).vibelutionLauncherAssistant;
   if (typeof bridge?.invoke !== "function") return null;

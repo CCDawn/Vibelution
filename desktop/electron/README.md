@@ -95,3 +95,7 @@ Unpackaged 更新也遵循同一顺序：`ensure-latest-launcher` 仅构建到 `
 工作台窗口关闭与后台资源确认是两个独立事实，定案见 [ADR 0014](../../docs/adr/0014-workbench-window-close-keeps-background-retirement.md)。窗口及时响应后，既有 Electron 托盘宿主继续管理首次捕获的 Job、输出 drain、端口与前端构建进程；未全部确认时 Launcher 保留“停止中”，不能因窗口消失或一次空观察而显示已关闭。进程真正退出、输出排空及端口关闭后才提交完成，旧操作须通过身份和 epoch 检查；正常退出整个桌面壳仍须等待后台收口。
 
 后台单次状态读取和命令有界，窗口预算不会销毁已接纳的回收 owner。临时读取故障保持 pending，明确的新身份才使旧完成写入失效。宿主崩溃后的持久 stopping 仅表示仍需复核，不能凭它宣称已完成；这与正常托盘常驻回收的验收不同。
+
+## 个人助理宿主代码重载
+
+仓库直跑形态下，合入只影响个人助理的代码后，宿主仍跑旧代码；重载 = 主进程 `stop()` 再 `start()`（`restartForUser`，reason `code_reload`），只有 Electron 主进程能做（ADR 0012/0013）。触发有两条路：宿主空闲时的自动重载（`src/assistant/codeReloadWatch.ts`，默认 60 秒查一次工作台 `GET /api/runtime/code-freshness`，`layers.assistantHost` 报过期且生命周期 idle 才重载；同一「版本组合」只自动重载一次，10 分钟内最多 3 次）和顶栏「重载个人助理」按钮（经 `restartHost` IPC 的 `code_reload` reason）。宿主忙碌（active/unknown/unobservable）绝不打扰：按钮收到 `ASSISTANT_HOST_BUSY`，顶栏提示结束后会自动重载。接线见 `src/main.ts` 的宿主构造处；忙碌不打扰、不弹任何窗口。
