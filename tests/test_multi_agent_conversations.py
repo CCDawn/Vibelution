@@ -2384,7 +2384,15 @@ def test_agent_inbox_message_wake_skips_busy_target_without_consuming(tmp_path, 
     pending = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending")
     assert [item["messageId"] for item in pending] == [payload["messageId"]]
     detail = session_service.get_session_detail(beta["id"])
-    assert detail["messages"] == []
+    # A pending receipt is a read-time UI row, not a consumed inbox message or
+    # a native transcript item. Keep the busy-target assertion at that boundary.
+    assert len(detail["messages"]) == 1
+    receipt = detail["messages"][0]
+    assert receipt["turnId"] == ""
+    assert receipt["metadata"]["pendingReceipt"] is True
+    assert receipt["metadata"]["messageId"] == payload["messageId"]
+    assert session_service.get_session_detail(beta["id"], include_secondary=False)["messages"] == []
+    assert agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="consumed") == []
 
 
 def test_agent_inbox_busy_message_wakes_once_after_session_release(tmp_path, monkeypatch):
