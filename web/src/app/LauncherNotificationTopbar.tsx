@@ -67,8 +67,10 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
   }, [notices, pendingActions]);
   const warning = notices.some(notice => notice.tone === "warning");
   const connection = notices.some(notice => notice.kind === "connection" && notice.tone === "warning");
+  const taskProgress = notices.find(notice => notice.kind === "task-progress" && notice.tone === "warning");
   const heading = zh ? "运行提醒" : "Runtime notices";
   const label = connection ? (zh ? "刷新没成功" : "Refresh failed")
+    : taskProgress ? taskProgress.title
     : warning ? (zh ? "有异常" : "Attention needed")
       : notices.length ? heading : (zh ? "暂无异常" : "No issues reported");
   const countLabel = zh ? `${groups.length} 项提醒` : `${groups.length} ${groups.length === 1 ? "notice" : "notices"}`;
@@ -104,8 +106,8 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
           const source = group.sources[0];
           const actions = group.sources.flatMap(notice => notice.actions?.map(action => ({ notice, action })) ?? []);
           const pending = actions.some(item => item.action.pending || pendingActions.has(actionKey(item)));
-          const reading = Boolean(group.features.length);
-          const title = pending && reading ? (zh ? "正在刷新…" : "Refreshing…") : groupTitle(group, zh);
+          const reading = source.kind === "connection" && Boolean(group.features.length);
+          const title = reading ? (pending ? (zh ? "正在刷新…" : "Refreshing…") : groupTitle(group, zh)) : source.title;
           const shown = expanded.has(group.id);
           const contentId = `${detailsId}-${index}`;
           const diagnostic = group.sources.map(notice => notice.details).filter(Boolean).join("\n").slice(0, 2_000);

@@ -20,6 +20,7 @@ import {
   isLauncherControlPlaneNotReady,
   launcherEndpoint,
   LauncherControlPlaneNotReadyError,
+  openLauncherModelConnection,
   reattachLauncherSupervisor,
   restartLauncherBundle,
   requestWorkbenchShellUpdate,
@@ -45,6 +46,98 @@ function stubLauncherIpcBridge(invoke: (payload: unknown) => Promise<LauncherIpc
     launcherInvoke: invoke,
   });
 }
+
+describe("launcher model settings navigation", () => {
+  const timeoutMessage = "模型设置打开较慢，请查看工作台；稍后可重试。";
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("returns immediately on a native acknowledgement and releases the timer", async () => {
+    vi.useFakeTimers();
+    const openWorkbenchConfig = vi.fn().mockResolvedValue({ open: true });
+    const fetchMock = vi.fn();
+    vi.stubGlobal("vibelutionLauncher", { openWorkbenchConfig });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(openLauncherModelConnection()).resolves.toBeUndefined();
+
+    expect(openWorkbenchConfig).toHaveBeenCalledExactlyOnceWith();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ends the caller's wait after 15 seconds if native never acknowledges", async () => {
+    vi.useFakeTimers();
+    const openWorkbenchConfig = vi.fn(() => new Promise<void>(() => {}));
+    vi.stubGlobal("vibelutionLauncher", { openWorkbenchConfig });
+
+    const outcome = expect(openLauncherModelConnection()).rejects.toThrow(timeoutMessage);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await outcome;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("shares the native request across callers and retries until a late acknowledgement", async () => {
+    vi.useFakeTimers();
+    let acknowledge!: () => void;
+    const nativeOpen = new Promise<void>((resolve) => { acknowledge = resolve; });
+    const openWorkbenchConfig = vi.fn().mockReturnValueOnce(nativeOpen).mockResolvedValue(undefined);
+    vi.stubGlobal("vibelutionLauncher", { openWorkbenchConfig });
+
+    const first = expect(openLauncherModelConnection()).rejects.toThrow(timeoutMessage);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const second = expect(openLauncherModelConnection()).rejects.toThrow(timeoutMessage);
+    await vi.advanceTimersByTimeAsync(14_000);
+    await first;
+    expect(vi.getTimerCount()).toBe(1);
+
+    const retry = openLauncherModelConnection();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await second;
+    expect(openWorkbenchConfig).toHaveBeenCalledTimes(1);
+
+    acknowledge();
+    await expect(retry).resolves.toBeUndefined();
+    await expect(openLauncherModelConnection()).resolves.toBeUndefined();
+    expect(openWorkbenchConfig).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up after a native rejection and allows reopening", async () => {
+    vi.useFakeTimers();
+    const openWorkbenchConfig = vi.fn().mockRejectedValueOnce(new Error("native unavailable")).mockResolvedValue(undefined);
+    vi.stubGlobal("vibelutionLauncher", { openWorkbenchConfig });
+
+    await expect(openLauncherModelConnection()).rejects.toThrow("native unavailable");
+    expect(vi.getTimerCount()).toBe(0);
+
+    await expect(openLauncherModelConnection()).resolves.toBeUndefined();
+    expect(openWorkbenchConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles a native rejection after the only caller has timed out", async () => {
+    vi.useFakeTimers();
+    let rejectOpen!: (error: Error) => void;
+    const nativeOpen = new Promise<void>((_resolve, reject) => { rejectOpen = reject; });
+    const openWorkbenchConfig = vi.fn().mockReturnValueOnce(nativeOpen).mockResolvedValue(undefined);
+    vi.stubGlobal("vibelutionLauncher", { openWorkbenchConfig });
+
+    const outcome = expect(openLauncherModelConnection()).rejects.toThrow(timeoutMessage);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await outcome;
+    rejectOpen(new Error("native unavailable"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(openLauncherModelConnection()).resolves.toBeUndefined();
+    expect(openWorkbenchConfig).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("launcher api helpers", () => {
   it("reads only the current checkout identity for a workbench title", async () => {

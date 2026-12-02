@@ -1537,6 +1537,75 @@ describe("Launcher assistant composer surface model", () => {
     expect(bridge.sendLauncherAssistantMessage).not.toHaveBeenCalled();
   });
 
+  it("unlocks the confirmed model switch while its status readback is still pending", async () => {
+    const status = { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" }, settings: { ok: true,
+      modelId: "m1", displayName: "助理", modelChoices: [{ modelId: "m1", label: "模型一", providerEnabled: true }, { modelId: "m2", label: "模型二", providerEnabled: true }],
+      preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } };
+    await renderAssistant(undefined, status, undefined, { embedded: true });
+    let finishReadback!: (value: unknown) => void;
+    bridge.getLauncherAssistantStatus.mockImplementation(() => new Promise(resolve => { finishReadback = resolve; }));
+    bridge.setLauncherAssistantModel.mockResolvedValue({ modelId: "m2" });
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button')?.click());
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(node => node.textContent === "模型二")!;
+    await act(async () => option.click());
+    await settle(); await settle();
+    const trigger = container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button');
+    expect(trigger?.textContent).toBe("模型二");
+    expect(trigger?.disabled).toBe(false);
+    expect(bridge.setLauncherAssistantModel).toHaveBeenCalledTimes(1);
+    expect(bridge.sendLauncherAssistantMessage).not.toHaveBeenCalled();
+    await act(async () => finishReadback({ ...status, settings: { ...status.settings, modelId: "m2" } }));
+  });
+
+  it("does not roll back a confirmed model when an older poll finishes late", async () => {
+    const status = { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" }, settings: { ok: true,
+      modelId: "m1", displayName: "助理", modelChoices: [{ modelId: "m1", label: "模型一", providerEnabled: true }, { modelId: "m2", label: "模型二", providerEnabled: true }],
+      preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } };
+    await renderAssistant(undefined, status, undefined, { embedded: true });
+    let finishOld!: (value: unknown) => void;
+    let finishNew!: (value: unknown) => void;
+    bridge.getLauncherAssistantStatus
+      .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+      .mockImplementation(() => new Promise(resolve => { finishNew = resolve; }));
+    let oldPoll!: Promise<unknown>;
+    await act(async () => { oldPoll = client!.refetchQueries({ queryKey: ["launcher-assistant", "status"], exact: true }); });
+    bridge.setLauncherAssistantModel.mockResolvedValue({ modelId: "m2" });
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button')?.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(node => node.textContent === "模型二")!.click());
+    await settle(); await settle();
+    await act(async () => { finishOld(status); await oldPoll; });
+    await settle();
+    expect(container?.querySelector('[data-launcher-assistant-model-control] button')?.textContent).toBe("模型二");
+    await act(async () => finishNew({ ...status, settings: { ...status.settings, modelId: "m2" } }));
+  });
+
+  it("labels the settings navigation while waiting instead of pretending to save the model", async () => {
+    let finishOpen!: () => void;
+    const openWorkbenchConfig = vi.fn(() => new Promise<void>(resolve => { finishOpen = resolve; }));
+    const globals = globalThis as { vibelutionLauncher?: unknown };
+    const previousBridge = globals.vibelutionLauncher;
+    globals.vibelutionLauncher = { openWorkbenchConfig };
+    try {
+      await renderAssistant(undefined, { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" },
+        settings: { ok: true, modelId: "test-model-x", displayName: "助理",
+          preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } }, undefined, { embedded: true });
+      await act(async () => container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button')?.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "模型设置")!.click());
+      await settle();
+      const trigger = container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button');
+      expect(trigger?.textContent).toBe("正在打开模型设置…");
+      expect(trigger?.disabled).toBe(true);
+      expect(bridge.setLauncherAssistantModel).not.toHaveBeenCalled();
+      await act(async () => finishOpen());
+      await settle();
+      expect(trigger?.textContent).toBe("test-model-x");
+      expect(trigger?.disabled).toBe(false);
+    } finally {
+      if (previousBridge === undefined) delete globals.vibelutionLauncher;
+      else globals.vibelutionLauncher = previousBridge;
+    }
+  });
+
   it("loads earlier native history and retains it when the recent window refreshes", async () => {
     const messages = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, i) => ({ id: `s-message-${start + i}`, role: "user", content: String(start + i), timestamp: "2026-11-03T02:00:00Z" }));
     const page = (start: number, end: number) => ({ id: "s", status: "ready", currentPhase: "ready", activeBranchId: "branch", ledgerSeq: 5,

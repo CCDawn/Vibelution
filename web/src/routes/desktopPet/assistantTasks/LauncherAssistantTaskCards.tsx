@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { getLauncherAssistantDispatches, getLauncherAssistantStatus, getLauncherAssistantTeamRuns } from "../../../api/launcherAssistant";
 import { assistantDispatchKeepalivePending, projectAssistantDispatchTasks, type AssistantDispatchTask } from "./assistantDispatchTasks";
-import { assistantTeamRunPageNeedsRefresh, projectAssistantTeamRunTasks, retainAssistantTeamRunDisplay, type AssistantTask, type AssistantTeamRunObservationPage } from "./assistantTeamRunTasks";
+import { assistantTeamRunPageHasUnknownRows, assistantTeamRunPageHasUnverifiedProgress, projectAssistantTeamRunTasks, retainAssistantTeamRunDisplay, type AssistantTask, type AssistantTeamRunObservationPage } from "./assistantTeamRunTasks";
 import { assistantTaskErrorProbeInterval, ASSISTANT_TASK_KEEPALIVE_INTERVAL_MS } from "./assistantTaskProbes";
 import { taskCleanupTargets, taskGroup, taskTime, useAssistantTaskCleanup, type AssistantCleanupCollection, type AssistantCleanupSourceError } from "./assistantTaskCleanup";
 import { LauncherTaskCleanupDialog } from "./LauncherTaskCleanupDialog";
@@ -35,11 +35,9 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   const [shown, setShown] = useState(PAGE_SIZE);
   const [confirmedIdentity, setConfirmedIdentity] = useState("");
   const activeView = useRef({ mounted: false, identity: "", canAct: false });
-  // First-failure anchors of the two feed reads. query.state only exposes the
-  // LAST error time, while the bounded probe cadence must grow across
-  // consecutive failures and reset on any success or identity change. A retry
-  // fetch must NOT reset the anchor: react-query optimistically reports a
-  // no-data error query as non-error while its retry is in flight.
+  // Anchor each probe window to the first failed read or unknown team row.
+  // Reset on verified recovery or identity change. A pending retry may move a
+  // no-data query out of error before the result arrives.
   const dispatchProbeStartedAt = useRef<number | null>(null);
   const teamProbeStartedAt = useRef<number | null>(null);
   const probeIdentity = useRef("");
@@ -140,23 +138,26 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
     getNextPageParam: page => page.nextCursor ?? undefined,
     enabled: teamEnabled, retry: false, staleTime: 0,
     refetchOnWindowFocus: false, refetchOnReconnect: false, refetchIntervalInBackground: false,
-    // Same bounded error probe as the dispatch feed, gated on `teamEnabled`.
     refetchInterval: query => {
       if (!teamEnabled) return false;
-      if (query.state.status === "error") return assistantTaskErrorProbeInterval(teamProbeStartedAt.current, Date.now());
-      return query.state.status === "success"
-        && projectAssistantTeamRunTasks(query.state.data?.pages.flatMap(page => page.teamRuns) ?? [])
-          .tasks.some(task => task.shouldPoll) ? 3_000 : false;
+      const { data, status } = query.state;
+      if (status === "pending") return false;
+      if (status === "success" && projectAssistantTeamRunTasks(data?.pages.flatMap(page => page.teamRuns) ?? [])
+        .tasks.some(task => task.shouldPoll)) return 3_000;
+      // Legacy coverage gaps cannot recover through observation retries.
+      return status === "error" || data?.pages.some(assistantTeamRunPageHasUnknownRows)
+        ? assistantTaskErrorProbeInterval(teamProbeStartedAt.current, Date.now()) : false;
     },
   });
   useEffect(() => {
     if (dispatches.isSuccess) dispatchProbeStartedAt.current = null;
     else if (dispatches.isError) dispatchProbeStartedAt.current = dispatchProbeStartedAt.current ?? Date.now();
   }, [dispatches.isSuccess, dispatches.isError, identity]);
+  const teamHasUnknownRows = teamRuns.data?.pages.some(assistantTeamRunPageHasUnknownRows);
   useEffect(() => {
-    if (teamRuns.isSuccess) teamProbeStartedAt.current = null;
-    else if (teamRuns.isError) teamProbeStartedAt.current = teamProbeStartedAt.current ?? Date.now();
-  }, [teamRuns.isSuccess, teamRuns.isError, identity]);
+    if (teamRuns.isError || teamHasUnknownRows) teamProbeStartedAt.current ??= Date.now();
+    else if (teamRuns.isSuccess) teamProbeStartedAt.current = null;
+  }, [teamRuns.isSuccess, teamRuns.isError, teamHasUnknownRows, identity]);
   // A degraded feed (a row-level receipt observation failed) refreshes once the
   // moment the view is readable again after a hide, instead of waiting for the
   // slow keepalive tick. Initial mounts read through the query itself.
@@ -176,7 +177,7 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
   const teamFeed = projectAssistantTeamRunTasks(teamPages.flatMap(page => page.teamRuns), { sourceAvailable: !status.isError && !teamRuns.isError });
   const tasks: AssistantTask[] = [...feed.tasks.map(task => ({ ...task, kind: "dispatch" as const })), ...teamFeed.tasks]
     .sort((left, right) => taskTime(right) - taskTime(left) || left.id.localeCompare(right.id));
-  const teamPartial = teamPages.some(assistantTeamRunPageNeedsRefresh)
+  const teamPartial = teamPages.some(assistantTeamRunPageHasUnverifiedProgress)
     || teamFeed.invalidRecords > 0 || teamFeed.tasks.some(task => task.conflictingObservations);
   const historyIncomplete = teamPages.some(page => !page.coverage.historyComplete);
   const legacyUnrecoverable = Math.max(0, ...teamPages.map(page => page.coverage.legacyUnrecoverable));

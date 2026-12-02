@@ -37,6 +37,9 @@ export function isLauncherProjectNotSelected(error: unknown): boolean {
   return error instanceof LauncherProjectNotSelectedError || (error instanceof Error && error.message === "LAUNCHER_PROJECT_NOT_SELECTED");
 }
 type LauncherWindowActions = { returnToDesktop?: () => Promise<void>; selectProject?: () => Promise<{ connected: boolean }>; openWorkbenchConfig?: () => Promise<unknown> };
+const MODEL_CONNECTION_OPEN_TIMEOUT_MS = 15_000;
+const pendingModelConnectionOpens = new WeakMap<LauncherWindowActions, Promise<unknown>>();
+
 function launcherWindowActions(): LauncherWindowActions {
   const bridge = (globalThis as { vibelutionLauncher?: LauncherWindowActions }).vibelutionLauncher;
   if (!bridge) throw new Error("请在桌面 Launcher 中使用此操作。");
@@ -58,10 +61,29 @@ export function selectLauncherProject(): Promise<{ connected: boolean }> {
  * never routes through the assistant conversation; older desktop shells without
  * the bridge degrade to an explicit update prompt like returnToDesktop.
  */
-export function openLauncherModelConnection(): Promise<void> {
+export async function openLauncherModelConnection(): Promise<void> {
   const bridge = launcherWindowActions();
-  if (!bridge.openWorkbenchConfig) return Promise.reject(new Error("当前 Launcher 需要更新后才能打开模型连接。"));
-  return bridge.openWorkbenchConfig().then(() => undefined);
+  if (!bridge.openWorkbenchConfig) throw new Error("当前 Launcher 需要更新后才能打开模型连接。");
+
+  // A renderer deadline only bounds the caller's wait. Keep the IPC registered
+  // until the native request settles so retries share the same navigation.
+  let pending = pendingModelConnectionOpens.get(bridge);
+  if (!pending) {
+    pending = bridge.openWorkbenchConfig().finally(() => pendingModelConnectionOpens.delete(bridge));
+    pendingModelConnectionOpens.set(bridge, pending);
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("模型设置打开较慢，请查看工作台；稍后可重试。"));
+    }, MODEL_CONNECTION_OPEN_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([pending, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

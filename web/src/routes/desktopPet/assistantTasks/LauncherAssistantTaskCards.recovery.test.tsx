@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LauncherAssistantDispatch, LauncherAssistantStatus, LauncherAssistantTeamRun, LauncherAssistantTeamRunsPage } from "../../../api/launcherAssistant";
 import { LauncherNotificationProvider, useLauncherNotices, type LauncherNotice } from "../../../app/LauncherNotifications";
+import { LauncherNotificationTopbar } from "../../../app/LauncherNotificationTopbar";
 import { LauncherAssistantTaskCards } from "./LauncherAssistantTaskCards";
 import { postBrowserTelemetry } from "../../../app/browserTelemetry";
 vi.mock("../../../app/browserTelemetry", async importOriginal => {
@@ -26,8 +27,9 @@ function team(overrides: Partial<LauncherAssistantTeamRun> = {}): LauncherAssist
 }
 function page(teamRuns: LauncherAssistantTeamRun[] = []): LauncherAssistantTeamRunsPage {
   return { schemaVersion: 1, assistant: { agentId: "assistant-1", directSessionId: "session-1" }, teamRuns,
-    offset: 0, total: teamRuns.length, nextCursor: null, state: "partial",
-    coverage: { kind: "local_associations", historyComplete: false, legacyUnrecoverable: 2, invalidRecords: 0 } };
+    offset: 0, total: teamRuns.length, nextCursor: null,
+    state: teamRuns.some(row => row.readState === "unknown") ? "partial" : "ready",
+    coverage: { kind: "local_associations", historyComplete: false, legacyUnrecoverable: 0, invalidRecords: 0 } };
 }
 function terminalDispatches(): LauncherAssistantDispatch[] {
   return ["succeeded", "succeeded", "timed_out", "failed"].map((status, index) => ({
@@ -46,9 +48,10 @@ function Observe() { notices = useLauncherNotices(); model = useLauncherTasks();
 async function settle() {
   for (let index = 0; index < 5; index += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1); });
 }
-async function render() {
+async function render(showTopbar = false) {
   await act(async () => root.render(<QueryClientProvider client={client}><LauncherNotificationProvider>
     <LauncherAssistantTaskCards><LauncherTaskModelControls/><LauncherAssistantTaskSidebar/><Observe/></LauncherAssistantTaskCards>
+    {showTopbar ? <LauncherNotificationTopbar lang="zh"/> : null}
   </LauncherNotificationProvider></QueryClientProvider>));
   await settle();
 }
@@ -64,7 +67,7 @@ function expectReadOnly() {
 }
 function expectConflictWarning() {
   expect(notices).toHaveLength(1);
-  expect(notices[0]).toMatchObject({ features: ["tasks"], title: "暂时查不到任务进度" });
+  expect(notices[0]).toMatchObject({ kind: "task-progress", features: ["tasks"], title: "部分任务进度待核对" });
   expect(model!.partial).toBe(true);
   const tasks = model!.tasks.filter(task => task.kind === "team_run");
   expect(tasks).toHaveLength(1);
@@ -249,7 +252,9 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expectReadOnly();
   });
 
-  it("keeps the live zero-team legacy gap quiet without hiding four terminal dispatch receipts", async () => {
+  it("keeps a legacy-only coverage gap quiet without hiding terminal dispatches or starting probes", async () => {
+    currentPage.state = "partial";
+    currentPage.coverage.legacyUnrecoverable = 2;
     const original = structuredClone(currentPage);
     await render();
     expect(notices).toEqual([]);
@@ -275,6 +280,8 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
 
   it("does not warn when a legacy gap accompanies a ready team observation", async () => {
     currentPage = page([team()]);
+    currentPage.state = "partial";
+    currentPage.coverage.legacyUnrecoverable = 2;
     await render();
     expect(notices).toEqual([]);
     expect(model!.partial).toBe(false);
@@ -283,13 +290,31 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expect(host.textContent).toContain("已结束 5");
   });
 
+  it("labels a successful partial snapshot in the actual topbar and preserves its original task rows", async () => {
+    const originalRequests = ["request-1", "request-2", "request-3", "request-4"];
+    currentPage = page(originalRequests.map(requestId => team({ requestId, readState: "unknown",
+      status: null, observedAt: null, teamId: null, flowId: null, runId: null, revision: null })));
+    currentPage.coverage.legacyUnrecoverable = 2;
+    await render(true);
+
+    expect(client.getQueryState(TEAM_KEY)?.status).toBe("success");
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label*="查看详情"]')!;
+    expect(trigger.textContent?.trim()).toBe("部分任务进度待核对");
+    expect(trigger.getAttribute("aria-label")).toContain("1 项提醒");
+    expect(notices[0].description).toContain("部分旧任务缺少关联记录");
+    expect(model!.tasks.filter(task => task.kind === "team_run").map(task => task.requestId).sort()).toEqual(originalRequests);
+    expect(model!.tasks.filter(task => task.state === "unknown")).toHaveLength(4);
+    expect(model!.tasks.filter(task => task.kind === "dispatch")).toHaveLength(4);
+    expectReadOnly();
+  });
+
   it("keeps same-page ready aliases with conflicting statuses visible until a consistent manual refresh", async () => {
     currentPage = page([team(), team({ requestId: "request-2", originAction: "flow_start", status: "failed", revision: "r2" })]);
     await render();
     expect(cachedPage()).toEqual(currentPage);
     expect(cachedPage().teamRuns.every(row => row.readState === "ready")).toBe(true);
     expectConflictWarning();
-    await refresh();
+    await act(async () => { await notices[0].actions![0].run(); }); await settle();
     expectConflictWarning();
     expectReadOnly();
 
@@ -346,16 +371,15 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expect(client.getQueryData<InfiniteData<AssistantTeamRunObservationPage>>(TEAM_KEY)?.pages).toEqual([firstPage, secondPage]);
   });
 
-  it.each(["unknown", "invalid"] as const)("retains a real %s warning until manual refresh obtains ready observations", async reason => {
-    currentPage = reason === "unknown" ? page([team({ readState: "unknown", status: null, observedAt: null,
-      teamId: null, flowId: null, runId: null, revision: null })]) : page();
-    if (reason === "invalid") currentPage.coverage.invalidRecords = 1;
+  it("keeps invalid records visible for a read-only manual refresh", async () => {
+    currentPage = page();
+    currentPage.state = "partial";
+    currentPage.coverage.invalidRecords = 1;
     await render();
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ features: ["tasks"], title: "暂时查不到任务进度" });
+    expect(notices[0]).toMatchObject({ kind: "task-progress", features: ["tasks"], title: "部分任务进度待核对" });
     expect(model!.partial).toBe(true);
     expect(cachedPage()).toEqual(currentPage);
-    if (reason === "unknown") expect(host.querySelector('article[data-task-kind="team_run"]')?.getAttribute("data-task-state")).toBe("unknown");
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000); }); await settle();
     expect(teamReads()).toBe(1);
     await refresh();
@@ -373,11 +397,52 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expectReadOnly();
   });
 
-  it("withdraws a real transport warning when the existing automatic probe reads a recovered source", async () => {
-    teamReply = async () => { throw new Error("team transport unavailable"); };
+  it("automatically rereads unknown rows and recovers within the original backoff window", async () => {
+    currentPage = page([team()]);
     await render();
+    const originalId = model!.tasks.find(task => task.kind === "team_run")!.id;
+    currentPage = page([team({ readState: "unknown", status: null, observedAt: null,
+      teamId: null, flowId: null, runId: null, revision: null })]);
+    await refresh();
+    expect(notices[0]).toMatchObject({ kind: "task-progress", title: "部分任务进度待核对" });
+    expect(model!.tasks).toContainEqual(expect.objectContaining({ id: originalId, state: "unknown",
+      lastKnown: expect.objectContaining({ runId: "run-1" }) }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();
+    expect(teamReads()).toBe(3);
+    expect(notices).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();
+    expect(teamReads()).toBe(3);
+    currentPage = page([team()]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();
+    expect(teamReads()).toBe(4);
+    expect(notices).toEqual([]);
+    expect(model!.tasks).toContainEqual(expect.objectContaining({ id: originalId, state: "awaiting_verification" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); await settle();
+    expect(teamReads()).toBe(4);
+    expectReadOnly();
+  });
+
+  it("stops unknown-row probes after five unsuccessful rereads", async () => {
+    currentPage = page([team({ readState: "unknown", status: null, observedAt: null })]);
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); await settle();
+    expect(teamReads()).toBe(6);
+    expect(notices[0]).toMatchObject({ kind: "task-progress" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); }); await settle();
+    expect(teamReads()).toBe(6);
+    expectReadOnly();
+  });
+
+  it.each(["transport", "contract"])("withdraws a real %s warning on the first successful probe", async failure => {
+    teamReply = async () => {
+      if (failure === "transport") throw new Error("team transport unavailable");
+      return { ...currentPage, total: -1 };
+    };
+    await render(true);
     expect(teamReads()).toBe(1);
     expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ kind: "connection" });
+    expect(host.querySelector('button[aria-label*="查看详情"]')?.textContent?.trim()).toBe("刷新没成功");
     expect(model!.teamUnavailable).toBe(true);
     teamReply = async () => currentPage;
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();

@@ -8,11 +8,20 @@ export const useLauncherTasks=()=>useContext(LauncherTaskContext);
 
 /** The shared task owner publishes once for both desktop and mobile navigation. */
 export function usePublishLauncherTaskNotices(model:LauncherTaskModel,lang:"zh"|"en"){
- const warning=model.unavailable||model.teamUnavailable||model.partial||model.invalid>0;
- usePublishLauncherNotices(warning?[{
+ const zh=lang==="zh";
+ const readFailed=model.unavailable||model.teamUnavailable;
+ const unverified=model.partial||model.invalid>0;
+ const legacyGap=(model.legacyUnrecoverable??0)>0;
+ const actions=[{id:"refresh",label:zh?"再试一次":"Try again",pending:model.refreshing,run:model.refresh}];
+ const progressDetails=(zh?"部分任务的最新状态暂时无法核实，已核实的信息仍可查看。":"The latest status of some tasks could not be verified. Previously verified information is still available.")
+  +(legacyGap?(zh?"部分旧任务缺少关联记录，历史进度无法补查。":" Some older tasks lack association records, so their historical progress cannot be recovered."):"");
+ usePublishLauncherNotices(readFailed?[{
   id:"assistant-task-status",kind:"connection",tone:"warning",features:["tasks"],
-  title:lang==="zh"?"暂时查不到任务进度":"Task progress is unavailable",
-  description:lang==="zh"?"稍后再试一次。":"Try again in a moment.",
-  actions:[{id:"refresh",label:lang==="zh"?"再试一次":"Try again",pending:model.refreshing,run:model.refresh}],
+  title:zh?"暂时查不到任务进度":"Task progress is unavailable",
+  description:zh?"稍后再试一次。":"Try again in a moment.",actions,
+ }]:unverified?[{
+  id:"assistant-task-progress",kind:"task-progress",tone:"warning",features:["tasks"],
+  title:zh?"部分任务进度待核对":"Some task progress needs verification",
+  description:progressDetails,actions,
  }]:[]);
 }

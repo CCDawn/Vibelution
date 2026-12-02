@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LauncherAssistantTeamRun, LauncherAssistantTeamRunsPage } from "../../../api/launcherAssistant";
-import { assistantTeamRunPageNeedsRefresh, projectAssistantTeamRunTasks, retainAssistantTeamRunDisplay } from "./assistantTeamRunTasks";
+import { assistantTeamRunPageHasUnverifiedProgress, projectAssistantTeamRunTasks, retainAssistantTeamRunDisplay } from "./assistantTeamRunTasks";
 
 function run(overrides: Partial<LauncherAssistantTeamRun> = {}): LauncherAssistantTeamRun {
   return { projectId: "project-1", requestId: "request-1", originAction: "team_run", teamId: "team-1", flowId: "flow-1",
@@ -36,7 +36,7 @@ describe("assistant team run projection", () => {
     const observed = { ...page([...rows]), state,
       coverage: { kind: "local_associations" as const, historyComplete: false as const, legacyUnrecoverable: legacy, invalidRecords: invalid } };
     const before = structuredClone(observed);
-    expect(assistantTeamRunPageNeedsRefresh(observed)).toBe(needsRefresh);
+    expect(assistantTeamRunPageHasUnverifiedProgress(observed)).toBe(needsRefresh);
     expect(observed).toEqual(before);
   });
 

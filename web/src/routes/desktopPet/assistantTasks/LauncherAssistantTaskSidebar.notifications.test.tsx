@@ -46,12 +46,13 @@ describe("task sidebar notifications",()=>{
   await render(model({partial:true,historyIncomplete:true,legacyUnrecoverable:2,refresh}));
   expect(host.textContent).not.toMatch(/部分团队关联|可显示的历史有限|旧关联无法恢复/);
   expect(notices).toHaveLength(1);
-  expect(notices[0]).toMatchObject({title:"暂时查不到任务进度",description:"稍后再试一次。",features:["tasks"]});
+  expect(notices[0]).toMatchObject({kind:"task-progress",title:"部分任务进度待核对",features:["tasks"]});
   expect(notices[0].actions![0].label).toBe("再试一次");
   await notices[0].actions![0].run();
   expect(refresh).toHaveBeenCalledOnce();
   await render(model({teamUnavailable:true,refreshing:true,refresh}));
   expect(notices).toHaveLength(1);
+  expect(notices[0]).toMatchObject({kind:"connection",title:"暂时查不到任务进度"});
   expect(notices[0].actions![0].pending).toBe(true);
   await render(model());
   expect(notices).toEqual([]);
@@ -59,7 +60,7 @@ describe("task sidebar notifications",()=>{
  it.each([{partial:true},{invalid:1}])("describes incomplete task reads without claiming a network outage: %o",async warning=>{
   await render(model(warning));
   expect(notices).toHaveLength(1);
-  expect(notices[0]).toMatchObject({title:"暂时查不到任务进度",features:["tasks"]});
+  expect(notices[0]).toMatchObject({kind:"task-progress",title:"部分任务进度待核对",features:["tasks"]});
   expect(`${notices[0].title} ${notices[0].description} ${notices[0].actions![0].label}`).not.toMatch(/网络|断开|连接/);
  });
  it("keeps a failed task read visible during retry and uses plain English copy",async()=>{

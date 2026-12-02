@@ -991,22 +991,22 @@ describe("Launcher assistant task cards", () => {
     expect(teamReads()).toBe(reads + 5); // capped: no retry storm past the budget
   });
 
-  it("keeps partial unknown observations manual and suspends known active team reads when hidden", async () => {
+  it("rereads partial unknown observations and suspends active team reads when hidden", async () => {
     status.teamRunsVersion = 1;
     rows = [];
     teamReply = async () => teamPage([teamRun({ status: null, observedAt: null, readState: "unknown" })], { state: "partial" });
     await render();
     expect(container.textContent).toContain("部分团队关联或状态暂无法核验");
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
-    expect(teamReads()).toBe(1);
+    expect(teamReads()).toBe(3);
     teamReply = async () => teamPage([teamRun({ status: "running" })]);
     await click("刷新");
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();
-    expect(teamReads()).toBe(3);
+    expect(teamReads()).toBe(5);
     visibility = "hidden";
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
-    expect(teamReads()).toBe(3);
+    expect(teamReads()).toBe(5);
   });
 
   it("uses the existing show-more action for local cards and then cursor pagination", async () => {
@@ -1134,7 +1134,7 @@ describe("Launcher assistant task cards", () => {
     expect(card.getAttribute("data-task-state")).toBe("unknown");
     expect(card.textContent).toContain("团队周报");
     await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
-    expect(teamReads()).toBe(2);
+    expect(teamReads()).toBe(4);
     await click("刷新");
     expect(card.textContent).toContain("团队周报");
     teamReply = async () => teamPage([teamRun({ title: "更新后的周报", status: "completed", revision: "r2", observedAt: "2026-11-02T02:00:00Z" })]);

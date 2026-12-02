@@ -151,6 +151,29 @@ describe("Launcher notification topbar", () => {
     expect(button("Try again")).toBeTruthy();
   });
 
+  it("shows partial task progress and unreported results as separate notices", async () => {
+    const readTasks = vi.fn();
+    const progress: LauncherNotice = { id: "task-progress", kind: "task-progress", tone: "warning",
+      title: "部分任务进度待核对", description: "已核实的信息仍可查看。", features: ["tasks"], actions: [retryAction(readTasks)] };
+    const delivery: LauncherNotice = { id: "delivery", kind: "delivery", tone: "warning",
+      title: "部分任务结果暂未汇报", description: "可在对话中让助理核对原任务的状态。" };
+    await render([progress, delivery]);
+    expect(trigger().getAttribute("aria-label")).toContain("部分任务进度待核对, 2 项提醒");
+    expect(trigger().textContent).not.toContain("刷新没成功");
+    await click(trigger());
+    expect(panel()?.querySelectorAll("li")).toHaveLength(2);
+    expect(panel()?.textContent).toContain(delivery.title);
+    await click(panel()!.querySelector<HTMLButtonElement>('button[aria-controls]')!);
+    expect(panel()?.textContent).toContain(progress.description);
+    await click(button("再试一次"));
+    expect(readTasks).toHaveBeenCalledOnce();
+
+    await render([progress, delivery, connection]);
+    expect(trigger().getAttribute("aria-label")).toContain("刷新没成功, 3 项提醒");
+    expect(panel()?.querySelectorAll("li")).toHaveLength(3);
+    expect(panel()?.textContent).toContain(progress.title);
+  });
+
   it("keeps keyboard focus on a live control when a retry becomes pending or disappears", async () => {
     let resolve!: () => void;
     await render([{ ...connection, actions: [retryAction(() => new Promise<void>(done => { resolve = done; }))] }]);

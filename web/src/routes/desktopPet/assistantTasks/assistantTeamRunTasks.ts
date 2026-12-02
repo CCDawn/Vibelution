@@ -19,11 +19,13 @@ export type AssistantTeamRunObservationPage = Omit<LauncherAssistantTeamRunsPage
   teamRuns: AssistantTeamRunObservation[];
 };
 
-/** Native `partial` includes historical coverage gaps as well as current read
- * failures. Re-reading cannot restore legacy references; preserve that metadata
- * without presenting a successful current read as a connection failure. */
-export function assistantTeamRunPageNeedsRefresh(page: AssistantTeamRunObservationPage): boolean {
-  if (page.coverage.invalidRecords > 0 || page.teamRuns.some(row => row.readState !== "ready")) return true;
+export function assistantTeamRunPageHasUnknownRows(page: AssistantTeamRunObservationPage): boolean {
+  return page.teamRuns.some(row => row.readState === "unknown");
+}
+
+/** Legacy coverage is tracked separately from current observations. */
+export function assistantTeamRunPageHasUnverifiedProgress(page: AssistantTeamRunObservationPage): boolean {
+  if (page.coverage.invalidRecords > 0 || assistantTeamRunPageHasUnknownRows(page)) return true;
   return page.state === "partial" && page.coverage.legacyUnrecoverable === 0;
 }
 

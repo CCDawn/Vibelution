@@ -12,7 +12,7 @@ export type LauncherNoticeAction = {
 };
 export type LauncherNotice = {
   id: string;
-  kind: "connection" | "appearance" | "history" | "theme" | "delivery";
+  kind: "connection" | "task-progress" | "appearance" | "history" | "theme" | "delivery";
   tone: "warning" | "info";
   title: string;
   description: string;

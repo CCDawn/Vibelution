@@ -15,6 +15,7 @@ import {
   uploadLauncherUserSecret,
   readLauncherAttachment, subscribeLauncherAssistantSessionEvent,
   launcherAssistantBudgetQueryKey,
+  type LauncherAssistantStatus,
 } from "../../api/launcherAssistant";
 import { openLauncherModelConnection } from "../../api/launcher";
 import type { ConversationMessage, SessionDetail, SessionReferenceAttachment } from "../../api/types";
@@ -889,27 +890,41 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   }
 
   const modelConfigGate = useRef(false);
-  const [modelConfigPending, setModelConfigPending] = useState(false);
+  const [modelConfigAction, setModelConfigAction] = useState<"settings" | "model" | null>(null);
+  const modelConfigPending = modelConfigAction !== null;
   async function openModelConnection() {
     if (modelConfigGate.current) return;
     modelConfigGate.current = true;
-    setModelConfigPending(true);
+    setModelConfigAction("settings");
     setFeedback("");
     try { await openLauncherModelConnection(); }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
-    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
+    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigAction(null); }
   }
   async function changeModel(modelId: string) {
     if (modelConfigGate.current || !modelId || hasExecutionOwnership(resolveSessionActivity(latestDetail.current || {}).execution)) return;
+    const expected = status.data?.assistant;
     modelConfigGate.current = true;
-    setModelConfigPending(true);
+    setModelConfigAction("model");
     setFeedback("");
     try {
-      await setLauncherAssistantModel(modelId);
-      await status.refetch();
+      const receipt = await setLauncherAssistantModel(modelId);
+      const statusKey = ["launcher-assistant", "status"] as const;
+      const current = client.getQueryData<LauncherAssistantStatus>(statusKey);
+      if (!mounted.current || !expected || current?.assistant.agentId !== expected.agentId
+        || current.assistant.directSessionId !== expected.directSessionId) return;
+      // The native write receipt confirms the binding. An old in-flight poll
+      // must not replace it, and a slow readback must not hold the model lock.
+      await client.cancelQueries({ queryKey: statusKey, exact: true });
+      client.setQueryData<LauncherAssistantStatus>(statusKey, value => {
+        if (!value?.settings || value.assistant.agentId !== expected.agentId
+          || value.assistant.directSessionId !== expected.directSessionId) return value;
+        return { ...value, settings: { ...value.settings, modelId: receipt.modelId } };
+      });
+      void client.invalidateQueries({ queryKey: statusKey, exact: true });
       void client.invalidateQueries({ queryKey: [launcherConversationApi.cacheKey, "config"], exact: true });
     } catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
-    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
+    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigAction(null); }
   }
 
   const historyAttachments = useLauncherAttachmentHistory(detail.data?.messages || [], sessionId, reading && status.data?.attachmentVersion === 1, visibleMessageIds);
@@ -1792,6 +1807,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       composerModelControl={status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
         modelId={status.data.settings?.modelId || ""} modelDisplay={modelDisplay}
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
+        pendingLabel={modelConfigAction === "settings" ? (lang === "zh" ? "正在打开模型设置…" : "Opening model settings…") : undefined}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending}
         onModelChange={modelId => void changeModel(modelId)}
         onOpenSettings={embedded ? () => void openModelConnection() : undefined} /> : undefined}
