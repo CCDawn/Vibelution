@@ -95,8 +95,88 @@ _NATIVE_REQUEST_TIMEOUT = 30.0
 _RECEIPT_FIELDS = frozenset({
     "taskId", "status", "effectivePermissionProfile", "createdAt", "updatedAt",
     "completedAt", "resultSummary", "error", "pendingApprovals", "pollAfterMs",
-    "shouldPoll", "guideUri", "guideVersion",
+    "shouldPoll", "guideUri", "guideVersion", "progress",
 })
+_PROGRESS_FIELDS = frozenset({
+    "phase", "activeToolName", "completedToolCalls", "lastActivityAt", "awaitingApproval",
+})
+_PROGRESS_PHASES = frozenset({
+    "thinking", "tool_calling", "answering", "awaiting_approval", "unknown",
+})
+_PROGRESS_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}\Z")
+_PROGRESS_ISO_TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:[Zz]|[+-]\d{2}:\d{2})\Z"
+)
+_PROGRESS_MAX_BYTES = 256
+
+
+def _sanitize_receipt_progress(raw: Any, *, status: str) -> dict[str, Any] | None:
+    """Strictly validate an optional bounded task progress object; drop wholesale on any defect."""
+    if status in TASK_TERMINAL_STATUSES:
+        return None
+    if not isinstance(raw, dict) or set(raw.keys()) != _PROGRESS_FIELDS:
+        return None
+    phase = raw["phase"]
+    if type(phase) is not str or phase not in _PROGRESS_PHASES:
+        return None
+    active_tool_name = raw["activeToolName"]
+    if active_tool_name is not None:
+        if (
+            type(active_tool_name) is not str
+            or active_tool_name in {".", ".."}
+            or not _PROGRESS_TOOL_NAME_RE.fullmatch(active_tool_name)
+        ):
+            return None
+    completed_tool_calls = raw["completedToolCalls"]
+    if type(completed_tool_calls) is not int or completed_tool_calls < 0:
+        return None
+    last_activity_at = raw["lastActivityAt"]
+    if last_activity_at is not None:
+        if (
+            type(last_activity_at) is not str
+            or not _PROGRESS_ISO_TIMESTAMP_RE.fullmatch(last_activity_at)
+        ):
+            return None
+        try:
+            datetime.fromisoformat(
+                last_activity_at.replace("Z", "+00:00").replace("z", "+00:00")
+            )
+        except ValueError:
+            return None
+    awaiting_approval = raw["awaitingApproval"]
+    if type(awaiting_approval) is not bool:
+        return None
+    cleaned = {
+        "phase": phase,
+        "activeToolName": active_tool_name,
+        "completedToolCalls": completed_tool_calls,
+        "lastActivityAt": last_activity_at,
+        "awaitingApproval": awaiting_approval,
+    }
+    try:
+        encoded_size = len(json.dumps(cleaned, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        return None
+    if encoded_size > _PROGRESS_MAX_BYTES:
+        return None
+    return cleaned
+
+
+def _extract_receipt(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Project whitelisted receipt fields with strict validation for optional progress."""
+    receipt = {
+        key: deepcopy(value)
+        for key, value in payload.items()
+        if key in _RECEIPT_FIELDS and key != "progress"
+    }
+    if "progress" in payload:
+        progress = _sanitize_receipt_progress(
+            payload.get("progress"),
+            status=str(receipt.get("status") or ""),
+        )
+        if progress is not None:
+            receipt["progress"] = progress
+    return receipt
 # Records rejected with these codes can never be acted on by stop/cancel/
 # renew/reap; they are the only rows the explicit dismiss exit archives.
 _CORRUPT_DISMISS_CODES = frozenset({"DISPATCH_STATE_CORRUPT", "DISPATCH_STATE_SHAPE_INVALID"})
@@ -1210,7 +1290,7 @@ class DispatchService:
                                     if self._registry_gate_generation != terminal_registry_generation:
                                         raise DispatchError("Project registry changed.", code="PROJECT_REGISTRY_RECONCILE_REQUIRED")
                                 payload = await _checked_task_receipt(client, task_id)
-                                record["receipt"] = {key: deepcopy(value) for key, value in payload.items() if key in _RECEIPT_FIELDS}
+                                record["receipt"] = _extract_receipt(payload)
                                 record["lastError"] = None
                                 self._save(record)
                                 outcomes[record["dispatchId"]] = self._public(record)
@@ -1230,7 +1310,7 @@ class DispatchService:
                                 return
                             payload = await _checked_task_receipt(client, task_id)
                             record["nativeTaskId"] = task_id
-                            record["receipt"] = {key: deepcopy(value) for key, value in payload.items() if key in _RECEIPT_FIELDS}
+                            record["receipt"] = _extract_receipt(payload)
                             record["lastError"] = None
                             self._save(record)
                             try:
@@ -1500,7 +1580,7 @@ class DispatchService:
             self._save(record)
             raise
         record["nativeTaskId"] = task_id
-        record["receipt"] = {key: deepcopy(value) for key, value in payload.items() if key in _RECEIPT_FIELDS}
+        record["receipt"] = _extract_receipt(payload)
         record["lastError"] = None
         self._save(record)
         return self._public(record)
