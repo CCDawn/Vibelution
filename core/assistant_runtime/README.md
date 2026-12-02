@@ -25,9 +25,12 @@ is captured early at startup with the same helper the workbench backend uses,
 workbench backend and `scripts/code_freshness_report.py` read that file to
 judge the `assistantHost` freshness layer in
 `GET /api/runtime/code-freshness`; a failed write is logged and never blocks
-readiness. The fingerprint is a judgment input only: reloading a stale host is
-done by Electron main stopping and starting it. The host never reloads itself
-and never writes workbench lifecycle state (ADR 0012/0013).
+readiness. Only the repository-run shape is judged: a packaged host runs the
+desktop shell's own verified payload, which updates with the shell itself, so
+the panel reports `covered_by_desktop_shell` and leaves the verdict to the
+desktopShell layer. The fingerprint is a judgment input only: reloading a
+stale host is done by Electron main stopping and starting it. The host never
+reloads itself and never writes workbench lifecycle state (ADR 0012/0013).
 
 ## Platform management
 

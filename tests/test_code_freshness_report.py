@@ -92,6 +92,27 @@ def test_render_human_reports_unavailable_assistant_host_in_plain_language() -> 
     assert "个人助理宿主：无法确认（个人助理未在运行）" in text
 
 
+def test_render_human_packaged_assistant_host_defers_to_shell_line() -> None:
+    freshness = {
+        "verdict": "current",
+        "requiredAction": "none",
+        "assistantHost": {
+            "available": True,
+            "reason": "covered_by_desktop_shell",
+            "stale": False,
+            "runningHead": None,
+            "pid": 4321,
+            "startedAt": "2026-01-01T00:00:00+00:00",
+            "observedAt": "2026-01-02T00:00:00+00:00",
+            "changedPathCounts": {"assistant_host": 0, "backend": 0},
+        },
+        "layers": {"assistantHost": {"current": True, "action": "none"}},
+    }
+    text = report.render_human({"mode": "offline", "freshness": freshness})
+    assert "个人助理宿主：打包版随桌面壳更新（是否落后见桌面壳一行）" in text
+    assert "个人助理宿主：无法确认" not in text
+
+
 def test_render_human_reports_unavailable_panels() -> None:
     freshness = {
         "verdict": "unknown",

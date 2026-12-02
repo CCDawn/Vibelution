@@ -946,3 +946,42 @@ def test_host_fingerprint_change_invalidates_the_cached_verdict(tmp_path: Path, 
     assert fresh_verdict["assistantHost"]["stale"] is False
     assert fresh_verdict["layers"]["assistantHost"] == {"current": True, "action": "none"}
     assert fresh_verdict["requiredAction"] == "none"
+
+
+def test_layers_packaged_assistant_host_is_current_and_quiet(tmp_path: Path, monkeypatch) -> None:
+    """A packaged host runs the shell's own payload; the layer affirms coverage.
+
+    No "unknown" line and no action: the desktopShell layer already judges
+    those bytes, so the host panel reports covered_by_desktop_shell.
+    """
+    _isolate_git_env(monkeypatch)
+    base, second = _init_repo_with_layered_commits(tmp_path)
+    _write_fingerprint(tmp_path, head=base)
+    _seed_current_frontend(tmp_path, monkeypatch)
+    profile = tmp_path / "assistant-profile"
+    profile.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv(code_freshness.ASSISTANT_HOST_PROFILE_ROOT_ENV, str(profile))
+    (profile / code_freshness.ASSISTANT_HOST_FINGERPRINT_NAME).write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "role": code_freshness.ASSISTANT_HOST_ROLE,
+                "runningHead": "",
+                "dirtyTreeDigest": "",
+                "sourceRoot": str(tmp_path / "payload-source"),
+                "pid": os.getpid(),
+                "instanceId": "pkg-host",
+                "startedAt": "2026-01-01T00:00:00+00:00",
+                "packaged": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    result = code_freshness.resolve_code_freshness(project_root=tmp_path)
+
+    assert result["assistantHost"]["available"] is True
+    assert result["assistantHost"]["reason"] == "covered_by_desktop_shell"
+    assert result["assistantHost"]["stale"] is False
+    assert result["layers"]["assistantHost"] == {"current": True, "action": "none"}
+    assert result["requiredAction"] == "none"

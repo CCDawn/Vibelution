@@ -133,6 +133,10 @@ def render_layer_line(label: str, panel: dict[str, Any], layer: dict[str, Any]) 
         # so an unavailable panel explains itself in plain language.
         reason = ASSISTANT_HOST_REASON_LABELS.get(reason, reason or "没有可用数据")
         return f"{label}：无法确认（{reason}）"
+    if panel.get("reason") == "covered_by_desktop_shell":
+        # Packaged host: its code updates with the desktop shell itself, so the
+        # shell line above already answers "is it behind".
+        return f"{label}：打包版随桌面壳更新（是否落后见桌面壳一行）"
     if action == "restart_backend":
         behind = panel.get("behindCount")
         behind_text = f"落后 {behind} 个提交" if isinstance(behind, int) and behind > 0 else "落后磁盘最新代码"

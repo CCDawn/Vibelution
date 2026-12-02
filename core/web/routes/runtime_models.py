@@ -92,6 +92,15 @@ class RuntimeSummaryResponse(BaseModel):
 
 
 class RuntimeCodeFreshnessResponse(BaseModel):
+    """Layered running-code freshness verdict.
+
+    ``assistantHost`` judges the personal assistant host in the repository-run
+    shape only (reload belongs to Electron main); a packaged host runs the
+    shell's own verified payload, reported as ``reason:
+    covered_by_desktop_shell`` with ``stale: false`` because the desktopShell
+    layer already covers those bytes.
+    """
+
     model_config = ConfigDict(extra="allow")
 
     schemaVersion: int = 0

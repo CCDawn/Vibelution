@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from core.infrastructure.no_console_git import run_git
+from core.infrastructure.process_liveness import is_pid_alive
 from core.runtime_manager.process_identity import capture_process_identity
 from vibelution_storage import (
     ProjectStorageMigrationStateError,
@@ -1264,29 +1265,6 @@ def write_assistant_host_fingerprint(
     return result
 
 
-def _assistant_host_pid_alive(pid: Any) -> bool:
-    """True unless the recorded host PID is proven gone.
-
-    A probe failure keeps the fingerprint readable instead of flapping the
-    panel to ``host_not_running``; PID reuse is self-correcting because a
-    restarted host rewrites the whole snapshot at ready.
-    """
-    try:
-        normalized = int(pid or 0)
-    except (TypeError, ValueError):
-        return False
-    if normalized <= 0:
-        return False
-    try:
-        import psutil
-    except ImportError:
-        return True
-    try:
-        return bool(psutil.pid_exists(normalized))
-    except Exception:  # noqa: BLE001 - liveness is advisory, never a crash path
-        return True
-
-
 def resolve_assistant_host_freshness(
     *,
     project_root: Path | str,
@@ -1296,11 +1274,16 @@ def resolve_assistant_host_freshness(
 
     The host is a separate process only Electron main may stop and restart
     (ADR 0012/0013), so this panel only judges and reports; the reload action
-    belongs to the supervisor.  Shared runtime code (session, tools, config,
-    ...) ships in the ``backend`` bucket, so backend-bucket drift marks the
-    host stale too — restarting the backend alone would leave the host on old
-    code.  ``dirty_summary`` lets the combined resolver reuse its throttled
-    dirty walk instead of paying a second one per poll.
+    belongs to the supervisor.  A packaged payload runs the desktop shell's
+    own verified bundle, which updates with the shell itself, so the panel
+    affirms ``covered_by_desktop_shell`` instead of adding an unknown line —
+    the desktopShell layer already judges those bytes.  ``packaged_or_other_
+    source`` stays for a foreign checkout running its own repository host.
+    Shared runtime code (session, tools, config, ...) ships in the
+    ``backend`` bucket, so backend-bucket drift marks the host stale too —
+    restarting the backend alone would leave the host on old code.
+    ``dirty_summary`` lets the combined resolver reuse its throttled dirty
+    walk instead of paying a second one per poll.
     """
     root = Path(project_root)
     current_head = _capture_git_text(root, ["rev-parse", "HEAD"])
@@ -1340,28 +1323,9 @@ def resolve_assistant_host_freshness(
         return unavailable("fingerprint_unreadable")
     source_root = str(parsed.get("sourceRoot") or "").strip()
     try:
-        same_source = bool(source_root) and os.path.normcase(
-            str(Path(source_root).resolve())
-        ) == os.path.normcase(str(root.resolve()))
-    except OSError:
-        same_source = False
-    if bool(parsed.get("packaged")) or not same_source:
-        # A packaged payload or a different checkout: this backend cannot judge
-        # its freshness from the repository, so the panel stays quiet instead
-        # of nagging.
-        return unavailable("packaged_or_other_source", fingerprint=parsed)
-    try:
-        pid = int(parsed.get("pid") or 0)
+        recorded_pid = int(parsed.get("pid") or 0)
     except (TypeError, ValueError):
-        pid = 0
-    if pid <= 0 or not _assistant_host_pid_alive(pid):
-        # Missing file and a dead PID mean the same thing for the user: there
-        # is no host to reload, so no prompt.
-        return unavailable("host_not_running")
-    running_head = str(parsed.get("runningHead") or "").strip()
-    running_digest = str(parsed.get("dirtyTreeDigest") or "").strip()
-    if not running_head:
-        return unavailable("fingerprint_unreadable", fingerprint=parsed)
+        recorded_pid = 0
 
     def panel(*, reason: str | None, stale: bool, counts: dict[str, int]) -> dict[str, Any]:
         return {
@@ -1371,12 +1335,40 @@ def resolve_assistant_host_freshness(
             "runningHead": running_head,
             "currentHead": current_head,
             "sourceRoot": source_root or None,
-            "pid": pid,
+            "pid": recorded_pid or None,
             "startedAt": str(parsed.get("startedAt") or "").strip() or None,
             "observedAt": observed_at,
             "instanceId": str(parsed.get("instanceId") or "").strip() or None,
             "changedPathCounts": dict(counts),
         }
+
+    if bool(parsed.get("packaged")):
+        # The packaged host runs the desktop shell's own verified payload, so
+        # its code updates exactly when the shell does — already judged by the
+        # desktopShell layer.  Affirm that coverage rather than reporting an
+        # ambiguous "unknown" line on every packaged-machine report.
+        running_head = None
+        return panel(reason="covered_by_desktop_shell", stale=False, counts=_empty_changed_path_counts())
+    try:
+        same_source = bool(source_root) and os.path.normcase(
+            str(Path(source_root).resolve())
+        ) == os.path.normcase(str(root.resolve()))
+    except OSError:
+        same_source = False
+    if not same_source:
+        # Not packaged, yet running a different checkout than this backend:
+        # this repository cannot judge that host, so stay quiet.
+        return unavailable("packaged_or_other_source", fingerprint=parsed)
+    if recorded_pid <= 0 or not is_pid_alive(recorded_pid):
+        # Missing file and a dead PID mean the same thing for the user: there
+        # is no host to reload, so no prompt.  An inconclusive probe keeps the
+        # fingerprint readable; PID reuse self-corrects because a restarted
+        # host rewrites the whole snapshot at ready.
+        return unavailable("host_not_running")
+    running_head = str(parsed.get("runningHead") or "").strip()
+    running_digest = str(parsed.get("dirtyTreeDigest") or "").strip()
+    if not running_head:
+        return unavailable("fingerprint_unreadable", fingerprint=parsed)
 
     head_missing = running_head != current_head and not git_commit_exists(root, running_head)
     if head_missing:

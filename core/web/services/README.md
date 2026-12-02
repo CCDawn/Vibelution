@@ -74,7 +74,7 @@
 | `frontend` | 运行中的界面 release vs active release | `reload_page` / `restart_backend` |
 | `backend` | 工作台后端运行指纹 vs 磁盘 HEAD | `restart_backend` |
 | `desktopShell` | 桌面壳（Electron bundle/asar） | `replace_shell` |
-| `assistantHost` | 个人助理宿主进程指纹（`assistant-host-fingerprint.json`） | `reload_assistant_host`（由 Electron 主进程 stop+start 完成） |
+| `assistantHost` | 个人助理宿主进程指纹（`assistant-host-fingerprint.json`），仅仓库直跑形态判定；打包版随桌面壳更新，报 `covered_by_desktop_shell` 不单独判定 | `reload_assistant_host`（由 Electron 主进程 stop+start 完成） |
 
 `requiredAction` 优先级：`replace_shell` > `restart_backend` > `reload_assistant_host` > `reload_page` > `none`。变更路径分桶见 `classify_changed_paths`（`assistant_host` 桶只收仅影响个人助理宿主的路径）。
 

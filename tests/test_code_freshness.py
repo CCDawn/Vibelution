@@ -1319,7 +1319,7 @@ def test_assistant_host_panel_dead_pid_is_host_not_running(tmp_path, monkeypatch
     code_freshness.reset_freshness_caches_for_tests()
     base = _git_init_repo(tmp_path)
     _seed_host_snapshot(monkeypatch, tmp_path, tmp_path, head=base, pid=os.getpid() + 100000)
-    monkeypatch.setattr(code_freshness, "_assistant_host_pid_alive", lambda value: False)
+    monkeypatch.setattr(code_freshness, "is_pid_alive", lambda value: False)
     panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
     assert panel["available"] is False
     assert panel["reason"] == "host_not_running"
@@ -1344,17 +1344,29 @@ def test_assistant_host_panel_wrong_role_is_unreadable(tmp_path, monkeypatch) ->
     assert panel["reason"] == "fingerprint_unreadable"
 
 
-def test_assistant_host_panel_packaged_is_quiet(tmp_path, monkeypatch) -> None:
+def test_assistant_host_panel_packaged_is_covered_by_desktop_shell(tmp_path, monkeypatch) -> None:
+    """A packaged host runs the shell's own payload: affirm the coverage.
+
+    The desktopShell layer already judges those bytes, so the host panel stays
+    available and quiet instead of adding an "unknown" line to every report.
+    """
     profile = _host_profile(tmp_path)
     _seed_host_fingerprint_env(monkeypatch, profile)
     code_freshness.write_assistant_host_fingerprint(
-        profile_root=profile, source_root=tmp_path, instance_id="pkg",
+        profile_root=profile, source_root=tmp_path / "payload-source", instance_id="pkg",
+        started_at="2026-01-01T00:00:00+00:00",
         identity={"runningHead": "", "runningBranch": "", "dirty": False, "dirtyTreeDigest": ""},
     )
     panel = code_freshness.resolve_assistant_host_freshness(project_root=tmp_path)
-    assert panel["available"] is False
-    assert panel["reason"] == "packaged_or_other_source"
+    assert panel["available"] is True
+    assert panel["reason"] == "covered_by_desktop_shell"
     assert panel["stale"] is False
+    assert panel["runningHead"] is None
+    assert panel["pid"] == os.getpid()
+    assert panel["startedAt"] == "2026-01-01T00:00:00+00:00"
+    assert panel["sourceRoot"] == str((tmp_path / "payload-source").resolve())
+    assert panel["observedAt"]
+    assert panel["changedPathCounts"] == code_freshness._empty_changed_path_counts()
 
 
 def test_assistant_host_panel_other_source_root_is_quiet(tmp_path, monkeypatch) -> None:
