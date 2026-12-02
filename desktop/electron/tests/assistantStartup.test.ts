@@ -120,6 +120,7 @@ function projectEntryFixture() {
   const initialSettings = { assistant: true, workspaceRoot: "", configPath: "private-config", pythonPath: "" };
   Object.assign(context, {
     projectControlPlaneStartup: null, projectControlPlaneLaunchSettings: null,
+    launcherModelSettingsWorker: null, launcherModelSettingsSwitch: Promise.resolve(),
     projectControlPlaneAutomaticLifecycle: true,
     windowProvider: null, launcherBootstrap: null, pendingProjectRoot: "",
     launcherControlPlaneReady: Promise.resolve(),
@@ -142,7 +143,7 @@ function projectEntryFixture() {
     notifyDesktopTray: vi.fn(), process: { env: {}, resourcesPath: "resources" },
   });
   context.app.whenReady = vi.fn(async () => undefined);
-  const functions = ["ensureProjectControlPlane", "applyPendingProjectSlot", "applyPendingProjectSlotImpl"].map(name =>
+  const functions = ["closeLauncherModelSettingsWorker", "ensureProjectControlPlane", "applyPendingProjectSlot", "applyPendingProjectSlotImpl"].map(name =>
     ast.statements.find(node => isFunctionDeclaration(node) && node.name?.text === name)?.getFullText(ast) || "").join("\n");
   runInNewContext(transpileModule(`${functions}\nglobalThis.ensureProject=typeof ensureProjectControlPlane === 'undefined' ? undefined : ensureProjectControlPlane;`, {
     compilerOptions: { target: ScriptTarget.ES2022 },
@@ -1385,6 +1386,8 @@ describe("resident assistant startup", () => {
 
   it("intercepts app quit before a host exists and waits for recovery to retire", async () => {
     const { context, host, paths } = fixture();
+    // This fixture has no model-settings worker; that independent exit lane is drained.
+    context.launcherModelSettingsExitReady = true;
     context.process.env.VIBELUTION_INITIAL_MIGRATION_EXPERIMENT = "1";
     context.InitialMigrationResults = vi.fn(function () { return {}; });
     context.verifyInitialMigrationResult = vi.fn();
