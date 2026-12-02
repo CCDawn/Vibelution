@@ -7637,14 +7637,16 @@ function stopLauncherStateFileHints(): void {
 async function invokeLauncherModelSettings(payload: unknown) {
   const access = launcherModelSettingsSwitch.then(async () => {
     if (shutdownApproved) return null;
+    const env = desktopEnvironment();
     const input = {
       workspaceRoot: createDesktopPathsForApp().workspaceRoot,
-      pythonPath: desktopPythonPath(),
+      pythonPath: String(env.VIBELUTION_PYTHON_PATH || env.PYTHON || "").trim(),
       operatorConfigPath: launcherBootstrap?.operatorConfigPath
-        || String(desktopEnvironment().VIBELUTION_CONFIG_PATH || "").trim(),
+        || String(env.VIBELUTION_CONFIG_PATH || "").trim(),
+      env,
     };
     if (!input.pythonPath || !input.operatorConfigPath) return null;
-    const scope = JSON.stringify(input);
+    const scope = JSON.stringify([input.workspaceRoot, input.pythonPath, input.operatorConfigPath]);
     if (launcherModelSettingsWorker?.scope !== scope) {
       await launcherModelSettingsWorker?.client.close();
       launcherModelSettingsWorker = null;
@@ -7661,11 +7663,12 @@ async function invokeLauncherModelSettings(payload: unknown) {
   };
 }
 
-async function closeLauncherModelSettingsWorker(): Promise<void> {
+async function closeLauncherModelSettingsWorker(installContext?: () => void): Promise<void> {
   const closing = launcherModelSettingsSwitch.then(async () => {
     const owned = launcherModelSettingsWorker;
     launcherModelSettingsWorker = null;
     await owned?.client.close();
+    if (!shutdownApproved) installContext?.();
   });
   launcherModelSettingsSwitch = closing.then(() => undefined, () => undefined);
   await closing;
@@ -8070,12 +8073,14 @@ async function ensureProjectControlPlane(workspaceRoot = "", managementOnly = fa
     projectControlPlaneAutomaticLifecycle = !managementOnly;
     projectControlPlaneRecoveryNotBefore = managementOnly ? Date.now() : undefined;
     if (deferred) {
-      await closeLauncherModelSettingsWorker();
-      projectControlPlaneLaunchSettings = resolveDeferredProjectLaunchSettings({
-        env: process.env, cliArgs: desktopCliArgs, resourcesRoot: process.resourcesPath,
-        userDataRoot: app.getPath("userData"),
-      }, workspaceRoot, current.configPath);
+      await closeLauncherModelSettingsWorker(() => {
+        projectControlPlaneLaunchSettings = resolveDeferredProjectLaunchSettings({
+          env: process.env, cliArgs: desktopCliArgs, resourcesRoot: process.resourcesPath,
+          userDataRoot: app.getPath("userData"),
+        }, workspaceRoot, current.configPath);
+      });
     }
+    if (shutdownApproved) return false;
     const paths = createDesktopPathsForApp();
     if (deferred) {
       deferredWorkspace = paths.workspaceRoot;
@@ -8094,7 +8099,7 @@ async function ensureProjectControlPlane(workspaceRoot = "", managementOnly = fa
     if (launcherBootstrap === null && windowProvider === null) {
       try { if (deferredWorkspace) releaseElectronDesktopShellOwner(deferredWorkspace); }
       catch { console.warn("ASSISTANT_PROJECT_OWNER_RELEASE_FAILED"); }
-      projectControlPlaneLaunchSettings = null;
+      await closeLauncherModelSettingsWorker(() => { projectControlPlaneLaunchSettings = null; });
       projectControlPlaneStartup = null;
     }
     throw error;

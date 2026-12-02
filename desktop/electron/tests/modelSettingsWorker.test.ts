@@ -6,7 +6,9 @@ import { ModelSettingsWorkerClient, type ModelSettingsWorkerSpawn } from "../src
 
 type RequestFrame = { id: string; payload: unknown };
 
-function harness({ exitOnEof = true, exitOnKill = true } = {}) {
+function harness({
+  exitOnEof = true, exitOnKill = true, env, pythonPath = "C:/Python/python.exe",
+}: { exitOnEof?: boolean; exitOnKill?: boolean; env?: NodeJS.ProcessEnv; pythonPath?: string } = {}) {
   function createChild() {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -39,14 +41,18 @@ function harness({ exitOnEof = true, exitOnKill = true } = {}) {
   });
   const client = new ModelSettingsWorkerClient({
     workspaceRoot: "C:/Vibelution",
-    pythonPath: "C:/Python/python.exe",
+    pythonPath,
     operatorConfigPath: "C:/Operator/config.toml",
+    env,
     spawnImpl,
   });
   return { client, children, spawnImpl };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 describe("ModelSettingsWorkerClient", () => {
   it("spawns lazily, sends credentials only on stdin, and matches out-of-order replies", async () => {
@@ -85,6 +91,37 @@ describe("ModelSettingsWorkerClient", () => {
     });
     await client.close();
     expect(worker.child.kill).not.toHaveBeenCalled();
+  });
+
+  it("spawns with the selected environment snapshot without reintroducing parent Python paths", async () => {
+    vi.stubEnv("PYTHONPATH", "C:/OldPython/imports");
+    vi.stubEnv("PYTHONHOME", "C:/OldPython");
+    vi.stubEnv("HOME", "C:/OldProfile");
+    const env = { HOME: "C:/SelectedProfile", VIBELUTION_DATA_HOME: "C:/SelectedData" };
+    const { client, children, spawnImpl } = harness({ env });
+    const pending = client.invoke({ action: "workspace" });
+    const spawnedEnv = spawnImpl.mock.calls[0][2].env;
+    expect(spawnedEnv.HOME).toBe("C:/SelectedProfile");
+    expect(spawnedEnv.VIBELUTION_DATA_HOME).toBe("C:/SelectedData");
+    expect(spawnedEnv.PYTHONPATH).toBeUndefined();
+    expect(spawnedEnv.PYTHONHOME).toBeUndefined();
+    expect(spawnedEnv.PYTHONIOENCODING).toBe("utf-8");
+    children[0].reply(0, null);
+    await pending;
+    await client.close();
+  });
+
+  it.each([
+    ["C:/Python/pythonw.exe", "C:/Python/python.exe"],
+    ["C:\\Python\\PYTHONW.EXE", "C:\\Python\\python.exe"],
+  ])("uses the stdio-capable sibling of %s", async (pythonPath, expected) => {
+    const { client, children, spawnImpl } = harness({ pythonPath });
+    const pending = client.invoke({ action: "workspace" });
+    expect(spawnImpl.mock.calls[0][0]).toBe(expected);
+    expect(spawnImpl.mock.calls[0][2].windowsHide).toBe(true);
+    children[0].reply(0, null);
+    await pending;
+    await client.close();
   });
 
   it("rejects oversized byte-counted requests before starting a worker", async () => {

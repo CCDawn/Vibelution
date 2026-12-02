@@ -26,7 +26,7 @@ function workerOwner() {
     LAUNCHER_IPC_HOST_NOT_READY: "LAUNCHER_IPC_HOST_NOT_READY",
     createDesktopPathsForApp: () => ({ workspaceRoot: scope.root }),
     desktopPythonPath: () => scope.python,
-    desktopEnvironment: () => ({ VIBELUTION_CONFIG_PATH: scope.config }),
+    desktopEnvironment: () => ({ VIBELUTION_CONFIG_PATH: scope.config, VIBELUTION_PYTHON_PATH: scope.python }),
     ModelSettingsWorkerClient: class {
       invoke = vi.fn(async payload => ({ ok: true, payload }));
       close = vi.fn(async () => undefined);
@@ -64,7 +64,8 @@ describe("Launcher model settings main wiring", () => {
       owner.invokeLauncherModelSettings({ action: "preview" }),
     ]);
     expect(clients).toHaveLength(1);
-    expect(clients[0].input).toEqual({ workspaceRoot: scope.root, pythonPath: scope.python, operatorConfigPath: scope.config });
+    expect(clients[0].input).toEqual({ workspaceRoot: scope.root, pythonPath: scope.python, operatorConfigPath: scope.config,
+      env: { VIBELUTION_CONFIG_PATH: scope.config, VIBELUTION_PYTHON_PATH: scope.python } });
     expect(clients[0].invoke).toHaveBeenCalledTimes(2);
     await owner.closeLauncherModelSettingsWorker();
     expect(clients[0].close).toHaveBeenCalledOnce();
@@ -94,6 +95,38 @@ describe("Launcher model settings main wiring", () => {
       ok: false, error: { code: "LAUNCHER_IPC_HOST_NOT_READY" },
     });
     expect(clients).toHaveLength(0);
+  });
+
+  it("publishes a changed scope before admitting a request queued during drain", async () => {
+    const { owner, clients, scope } = workerOwner();
+    await owner.invokeLauncherModelSettings({ action: "workspace" });
+    let release!: () => void;
+    clients[0].close.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const changing = owner.closeLauncherModelSettingsWorker(() => { scope.config = "C:/other/config.toml"; });
+    const queuedSave = owner.invokeLauncherModelSettings({ action: "apply" });
+    await vi.waitFor(() => expect(clients[0].close).toHaveBeenCalledOnce());
+    expect(clients).toHaveLength(1);
+    release();
+    await Promise.all([changing, queuedSave]);
+    expect(clients).toHaveLength(2);
+    expect(clients[1].input).toMatchObject({ operatorConfigPath: "C:/other/config.toml" });
+    expect(clients[1].invoke).toHaveBeenCalledWith({ action: "apply" });
+    await owner.closeLauncherModelSettingsWorker();
+  });
+
+  it("does not install a deferred context when shutdown is approved during drain", async () => {
+    const { owner, clients, bindings } = workerOwner();
+    await owner.invokeLauncherModelSettings({ action: "workspace" });
+    let release!: () => void;
+    clients[0].close.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const install = vi.fn();
+    const changing = owner.closeLauncherModelSettingsWorker(install);
+    await vi.waitFor(() => expect(clients[0].close).toHaveBeenCalledOnce());
+    bindings.shutdownApproved = true;
+    release();
+    await changing;
+    expect(install).not.toHaveBeenCalled();
+    await expect(owner.invokeLauncherModelSettings({ action: "workspace" })).resolves.toMatchObject({ ok: false });
   });
 
   it("waits for configuration persistence before the direct shell exit", async () => {

@@ -89,6 +89,7 @@ export class ModelSettingsWorkerClient {
     workspaceRoot: string;
     pythonPath: string;
     operatorConfigPath: string;
+    env?: NodeJS.ProcessEnv;
     spawnImpl?: ModelSettingsWorkerSpawn;
   }) {}
 
@@ -147,13 +148,15 @@ export class ModelSettingsWorkerClient {
   }
 
   private startWorker(): Worker {
-    const { workspaceRoot, pythonPath, operatorConfigPath, spawnImpl = spawn } = this.input;
-    const child = spawnImpl(pythonPath, [
+    const { workspaceRoot, pythonPath, operatorConfigPath, env, spawnImpl = spawn } = this.input;
+    // pythonw has no standard streams. The direct hidden spawn suppresses the console.
+    const stdioPythonPath = pythonPath.replace(/(^|[\\/])pythonw\.exe$/i, "$1python.exe");
+    const child = spawnImpl(stdioPythonPath, [
       "-u", join(workspaceRoot, "scripts", "launcher_model_settings_worker.py"),
       "--workspace", workspaceRoot, "--config", operatorConfigPath,
     ], {
       cwd: workspaceRoot,
-      env: pythonBridgeEnv(),
+      env: pythonBridgeEnv(env),
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "ignore"],
