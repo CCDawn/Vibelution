@@ -22,6 +22,11 @@ DEFERRED_RESTART_INTENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 # retry loop has recorded failureCount >= 3 the request stays failed and must
 # not be executed again by any fulfilment owner.
 DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT = 3
+# Must stay above Electron's MAIN_LINE_COMMAND_DEADLINE_MS (900_000 ms,
+# desktop/electron/src/process/workbenchLifecycle.ts): a claim still inside
+# that window belongs to a live fulfilment pass, so only claims outliving it
+# are treated as abandoned by their fulfilment owner.
+DEFERRED_RESTART_CLAIMED_STALE_MS = 20 * 60 * 1000
 
 
 def now_iso() -> str:
@@ -218,6 +223,49 @@ def _intent_int(value: object) -> int:
         return max(0, int(value or 0))
     except (TypeError, ValueError):
         return 0
+
+
+def settle_stale_claimed_restart_intents(
+    *,
+    stale_after_ms: int = DEFERRED_RESTART_CLAIMED_STALE_MS,
+    now: datetime | None = None,
+) -> list[str]:
+    """Settle ``workbench_restart`` claims abandoned by a dead fulfilment owner.
+
+    Neither the pending scan (``list_pending_restart_intents``) nor Electron's
+    terminal prune touches claimed files, so a claimant that exits between
+    claiming and settling would leave the intent claimed forever: never
+    fulfilled, never expired. Claims inside ``stale_after_ms`` stay untouched
+    because an in-flight Electron main-line command can legitimately hold one
+    (its deadline is below this threshold), and ``self_evolution_run`` claims
+    keep their own fulfilment semantics. ``updatedAt`` anchors the age; a
+    missing or unparsable value falls back to ``createdAt``, and an intent
+    with neither is left alone.
+    """
+
+    settled: list[str] = []
+    current = now or datetime.now(timezone.utc)
+    for path in sorted(RESTART_INTENTS_DIR.glob("*.json")):
+        intent = _read_intent(path)
+        if not intent or str(intent.get("status") or "") != "claimed":
+            continue
+        if str(intent.get("target") or "") != "workbench_restart":
+            continue
+        reference = _parse_intent_timestamp(intent.get("updatedAt")) or _parse_intent_timestamp(
+            intent.get("createdAt")
+        )
+        if reference is None:
+            continue
+        if (current - reference).total_seconds() * 1000.0 <= stale_after_ms:
+            continue
+        _settle_restart_intent(
+            intent,
+            status="failed",
+            message="认领后超过 20 分钟未落定，履行者可能已退出。",
+            event_code="restart.intent.failed",
+        )
+        settled.append(str(intent.get("intentId") or ""))
+    return settled
 
 
 def complete_restart_intent(intent_id: str, *, status: str = "completed", message: str = "") -> dict[str, Any]:

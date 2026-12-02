@@ -331,3 +331,137 @@ def test_claim_without_gates_keeps_legacy_behaviour(monkeypatch, tmp_path) -> No
     assert claimed["intentId"] == "intent_legacy"
     assert claimed["status"] == "claimed"
     assert claimed["attempts"] == 1
+
+
+def test_stale_claimed_intent_is_failed_without_restart(monkeypatch, tmp_path) -> None:
+    intents_dir, events = _pin_intent_store(monkeypatch, tmp_path)
+    stale_at = (_now() - timedelta(minutes=30)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_stale_claim", created_at=stale_at, status="claimed")
+    )
+
+    settled = restart_coordinator.settle_stale_claimed_restart_intents(now=_now())
+
+    assert settled == ["intent_stale_claim"]
+    stored = json.loads((intents_dir / "intent_stale_claim.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "failed"
+    assert "履行者" in str(stored.get("message") or "")
+    assert any(event_type == "restart.intent.failed" for event_type, _payload in events)
+    # The intent left the pending pipeline entirely, so no restart can run from it.
+    assert restart_coordinator.list_pending_restart_intents(target="workbench_restart") == []
+
+
+def test_fresh_claimed_intent_is_left_untouched(monkeypatch, tmp_path) -> None:
+    intents_dir, events = _pin_intent_store(monkeypatch, tmp_path)
+    updated_at = (_now() - timedelta(minutes=5)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_live_claim", created_at=updated_at, status="claimed")
+    )
+
+    settled = restart_coordinator.settle_stale_claimed_restart_intents(now=_now())
+
+    assert settled == []
+    stored = json.loads((intents_dir / "intent_live_claim.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "claimed"
+    assert stored["updatedAt"] == updated_at
+    assert not any(event_type == "restart.intent.failed" for event_type, _payload in events)
+
+
+def test_self_evolution_claimed_intent_is_left_untouched(monkeypatch, tmp_path) -> None:
+    intents_dir, _events = _pin_intent_store(monkeypatch, tmp_path)
+    stale_at = (_now() - timedelta(minutes=30)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_stale_evolution", created_at=stale_at, status="claimed", target="self_evolution_run")
+    )
+
+    settled = restart_coordinator.settle_stale_claimed_restart_intents(now=_now())
+
+    assert settled == []
+    stored = json.loads((intents_dir / "intent_stale_evolution.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "claimed"
+
+
+def test_stale_claim_age_falls_back_to_created_at(monkeypatch, tmp_path) -> None:
+    intents_dir, events = _pin_intent_store(monkeypatch, tmp_path)
+    stale_created_at = (_now() - timedelta(minutes=30)).isoformat()
+    intent = _intent("intent_claim_no_updated", created_at=stale_created_at, status="claimed")
+    intent.pop("updatedAt")
+    restart_coordinator._write_intent(intent)
+
+    settled = restart_coordinator.settle_stale_claimed_restart_intents(now=_now())
+
+    assert settled == ["intent_claim_no_updated"]
+    stored = json.loads((intents_dir / "intent_claim_no_updated.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "failed"
+    assert any(event_type == "restart.intent.failed" for event_type, _payload in events)
+
+
+def test_claim_without_any_timestamps_is_left_untouched(monkeypatch, tmp_path) -> None:
+    intents_dir, _events = _pin_intent_store(monkeypatch, tmp_path)
+    intent = _intent("intent_claim_no_dates", created_at=(_now() - timedelta(minutes=30)).isoformat(), status="claimed")
+    intent.pop("updatedAt")
+    intent.pop("createdAt")
+    restart_coordinator._write_intent(intent)
+
+    settled = restart_coordinator.settle_stale_claimed_restart_intents(now=_now())
+
+    assert settled == []
+    stored = json.loads((intents_dir / "intent_claim_no_dates.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "claimed"
+
+
+def test_daemon_reaps_stale_claims_before_claiming(monkeypatch) -> None:
+    order: list[str] = []
+
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: False)
+    monkeypatch.setattr(
+        daemon_module,
+        "settle_stale_claimed_restart_intents",
+        lambda **kwargs: order.append("sweep") or [],
+    )
+    monkeypatch.setattr(
+        daemon_module,
+        "claim_next_restart_intent",
+        lambda **kwargs: order.append("claim") or None,
+    )
+    instance = object.__new__(_daemon_class())
+
+    instance._process_deferred_restart_intent(electron_owns_queue=False)
+
+    assert order == ["sweep", "claim"]
+
+
+def test_daemon_does_not_reap_when_electron_owns_queue(monkeypatch) -> None:
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: True)
+    monkeypatch.setattr(
+        daemon_module,
+        "settle_stale_claimed_restart_intents",
+        lambda **kwargs: pytest.fail("Electron-owned queue must not trigger the stale claim sweep"),
+    )
+    instance = object.__new__(_daemon_class())
+
+    instance._process_deferred_restart_intent(electron_owns_queue=True)
+
+
+def test_daemon_sweep_failure_does_not_block_claim(monkeypatch) -> None:
+    events: list[tuple[str, dict]] = []
+    claims: list[dict] = []
+
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: False)
+
+    def broken_sweep(**kwargs):
+        raise OSError("unreadable intents directory")
+
+    monkeypatch.setattr(daemon_module, "settle_stale_claimed_restart_intents", broken_sweep)
+    monkeypatch.setattr(daemon_module, "_append_event", lambda event_type, payload: events.append((event_type, payload)))
+    monkeypatch.setattr(
+        daemon_module,
+        "claim_next_restart_intent",
+        lambda **kwargs: claims.append(kwargs) or None,
+    )
+    instance = object.__new__(_daemon_class())
+
+    instance._process_deferred_restart_intent(electron_owns_queue=False)
+
+    assert claims, "claim pass must continue after a sweep failure"
+    assert any(event_type == "restart.intent.stale_claim_sweep_failed" for event_type, _payload in events)

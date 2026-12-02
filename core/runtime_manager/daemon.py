@@ -64,6 +64,7 @@ from .restart_coordinator import (
     DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
     claim_next_restart_intent,
     complete_restart_intent,
+    settle_stale_claimed_restart_intents,
 )
 from .scene_logging import append_runtime_manager_file_event, enforce_runtime_scene_retention_on_startup, record_runtime_manager_scene_event, runtime_manager_event_phase
 from .state_store import clear_pid, default_state, load_pid, load_state, now_iso, save_pid, save_state
@@ -3631,6 +3632,27 @@ class RuntimeManagerDaemon:
             electron_owns_queue = electron_owns_main_line_queue()
         if electron_owns_queue:
             return
+        # Reap claims abandoned by a fulfilment owner that died between
+        # claiming and settling (neither the pending scan nor Electron's
+        # terminal prune touches claimed files) before looking for new work.
+        # A sweep failure is logged and otherwise ignored: the fulfilment loop
+        # must keep running.
+        try:
+            settled_stale_claims = settle_stale_claimed_restart_intents()
+        except Exception as exc:  # noqa: BLE001 - sweep failure must not kill the loop
+            try:
+                _append_event(
+                    "restart.intent.stale_claim_sweep_failed",
+                    {"errorType": type(exc).__name__, "message": str(exc)[:240]},
+                )
+            except Exception:
+                pass
+        else:
+            if settled_stale_claims:
+                _append_event(
+                    "restart.intent.stale_claims_settled",
+                    {"count": len(settled_stale_claims), "intentIds": settled_stale_claims[:10]},
+                )
         intent = claim_next_restart_intent(
             target="workbench_restart",
             expire_after_ms=DEFERRED_RESTART_INTENT_MAX_AGE_MS,
