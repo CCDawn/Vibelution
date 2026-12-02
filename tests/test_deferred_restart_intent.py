@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
 from core.runtime_manager import daemon as daemon_module
+from core.runtime_manager import restart_coordinator
 
 
 def _daemon_class():
@@ -86,3 +92,242 @@ def test_unsupported_deferred_action_fails_closed(monkeypatch) -> None:
 
     assert completed["intentId"] == "intent_test_2"
     assert completed["status"] == "failed"
+
+
+def test_deferred_intent_is_not_claimed_when_electron_owns_queue(monkeypatch) -> None:
+    claims: list[dict] = []
+    completed: dict[str, object] = {}
+
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: True)
+    monkeypatch.setattr(
+        daemon_module,
+        "claim_next_restart_intent",
+        lambda **kwargs: claims.append(kwargs) or None,
+    )
+    monkeypatch.setattr(
+        daemon_module,
+        "complete_restart_intent",
+        lambda intent_id, **kwargs: completed.update({"intentId": intent_id, **kwargs}) or {},
+    )
+    instance = object.__new__(_daemon_class())
+    instance._handle_command = lambda payload: pytest.fail(  # type: ignore[method-assign]
+        "daemon must not restart while Electron owns the main-line queue"
+    )
+
+    instance._process_deferred_restart_intent(electron_owns_queue=True)
+
+    assert claims == []
+    assert completed == {}
+
+
+def test_deferred_gate_defaults_to_live_ownership_check(monkeypatch) -> None:
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: True)
+    monkeypatch.setattr(
+        daemon_module,
+        "claim_next_restart_intent",
+        lambda **kwargs: pytest.fail("Electron-owned queue must not reach the intent claim"),
+    )
+    instance = object.__new__(_daemon_class())
+
+    instance._process_deferred_restart_intent()
+
+
+def test_deferred_intent_is_fulfilled_when_electron_does_not_own_queue(monkeypatch) -> None:
+    claimed = [
+        {
+            "intentId": "intent_test_daemon_owner",
+            "target": "workbench_restart",
+            "reason": "1 active work item(s) block lifecycle commands.",
+            "requestedBy": "electron_main",
+            "sourceCommandId": "cmd-43",
+            "payload": {"action": "restart_workbench"},
+        }
+    ]
+    completed: dict[str, object] = {}
+    handled: list[dict[str, object]] = []
+
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: False)
+    monkeypatch.setattr(
+        daemon_module,
+        "claim_next_restart_intent",
+        lambda **kwargs: claimed.pop(0) if claimed else None,
+    )
+    monkeypatch.setattr(
+        daemon_module,
+        "complete_restart_intent",
+        lambda intent_id, **kwargs: completed.update({"intentId": intent_id, **kwargs}) or {},
+    )
+    instance = object.__new__(_daemon_class())
+    instance._handle_command = lambda payload: handled.append(payload) or {"ok": True, "message": "handed off"}  # type: ignore[method-assign]
+
+    instance._process_deferred_restart_intent(electron_owns_queue=False)
+
+    assert handled and handled[0]["type"] == "restart_workbench"
+    assert completed["intentId"] == "intent_test_daemon_owner"
+    assert completed["status"] == "completed"
+
+
+def test_deferred_claim_requests_expiry_and_failure_gates(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    monkeypatch.setattr(daemon_module, "electron_owns_main_line_queue", lambda: False)
+
+    def fake_claim(**kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(daemon_module, "claim_next_restart_intent", fake_claim)
+    instance = object.__new__(_daemon_class())
+
+    instance._process_deferred_restart_intent(electron_owns_queue=False)
+
+    assert captured["target"] == "workbench_restart"
+    assert captured["expire_after_ms"] == restart_coordinator.DEFERRED_RESTART_INTENT_MAX_AGE_MS
+    assert captured["max_failure_count"] == restart_coordinator.DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT
+
+
+def _pin_intent_store(monkeypatch, tmp_path):
+    intents_dir = tmp_path / "restart-intents"
+    intents_dir.mkdir(parents=True, exist_ok=True)
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(restart_coordinator, "RESTART_INTENTS_DIR", intents_dir)
+    monkeypatch.setattr(restart_coordinator, "ensure_runtime_manager_dirs", lambda: None)
+    monkeypatch.setattr(
+        restart_coordinator,
+        "append_runtime_manager_file_event",
+        lambda event_type, payload, **kwargs: events.append((event_type, payload))
+        or "2026-01-01T00:00:00+00:00",
+    )
+    monkeypatch.setattr(restart_coordinator, "record_runtime_manager_scene_event", lambda *args, **kwargs: None)
+    return intents_dir, events
+
+
+def _intent(
+    intent_id: str,
+    *,
+    created_at: str,
+    status: str = "pending",
+    failure_count: int = 0,
+    next_allowed_at: str = "",
+    target: str = "workbench_restart",
+) -> dict[str, object]:
+    return {
+        "intentId": intent_id,
+        "target": target,
+        "reason": "1 active work item(s) block lifecycle commands.",
+        "requestedBy": "electron_main",
+        "sourceCommandId": "",
+        "status": status,
+        "createdAt": created_at,
+        "updatedAt": created_at,
+        "attempts": 0,
+        "failureCount": failure_count,
+        "lastError": "",
+        "nextAllowedAt": next_allowed_at,
+        "payload": {"action": "restart_workbench"},
+    }
+
+
+def _now() -> datetime:
+    return datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def test_claim_settles_expired_intent_without_executing(monkeypatch, tmp_path) -> None:
+    intents_dir, events = _pin_intent_store(monkeypatch, tmp_path)
+    old_created_at = (_now() - timedelta(days=8)).isoformat()
+    fresh_created_at = (_now() - timedelta(hours=1)).isoformat()
+    restart_coordinator._write_intent(_intent("intent_old", created_at=old_created_at))
+    restart_coordinator._write_intent(_intent("intent_fresh", created_at=fresh_created_at))
+
+    claimed = restart_coordinator.claim_next_restart_intent(
+        target="workbench_restart",
+        expire_after_ms=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+        max_failure_count=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+        now=_now(),
+    )
+
+    assert claimed is not None
+    assert claimed["intentId"] == "intent_fresh"
+    assert claimed["status"] == "claimed"
+    expired_payload = json.loads((intents_dir / "intent_old.json").read_text(encoding="utf-8"))
+    assert expired_payload["status"] == "expired"
+    assert "expired" in str(expired_payload.get("message") or "")
+    assert any(event_type == "restart.intent.expired" for event_type, _payload in events)
+    # The fresh intent is claimed, not expired, and no restart command ran here.
+    assert not any(event_type == "restart.intent.failed" for event_type, _payload in events)
+
+
+def test_claim_skips_future_next_allowed_at_without_touching_intent(monkeypatch, tmp_path) -> None:
+    intents_dir, _events = _pin_intent_store(monkeypatch, tmp_path)
+    created_at = (_now() - timedelta(minutes=5)).isoformat()
+    next_allowed_at = (_now() + timedelta(seconds=10)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_deferred", created_at=created_at, next_allowed_at=next_allowed_at)
+    )
+
+    claimed = restart_coordinator.claim_next_restart_intent(
+        target="workbench_restart",
+        expire_after_ms=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+        max_failure_count=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+        now=_now(),
+    )
+
+    assert claimed is None
+    stored = json.loads((intents_dir / "intent_deferred.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "pending"
+    assert stored["updatedAt"] == created_at
+    assert stored["attempts"] == 0
+
+
+def test_claim_when_next_allowed_at_window_has_opened(monkeypatch, tmp_path) -> None:
+    _intents_dir, _events = _pin_intent_store(monkeypatch, tmp_path)
+    created_at = (_now() - timedelta(minutes=5)).isoformat()
+    next_allowed_at = (_now() - timedelta(seconds=1)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_ready", created_at=created_at, next_allowed_at=next_allowed_at)
+    )
+
+    claimed = restart_coordinator.claim_next_restart_intent(
+        target="workbench_restart",
+        expire_after_ms=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+        max_failure_count=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+        now=_now(),
+    )
+
+    assert claimed is not None
+    assert claimed["intentId"] == "intent_ready"
+
+
+def test_claim_settles_retry_exhausted_intent_as_failed(monkeypatch, tmp_path) -> None:
+    intents_dir, events = _pin_intent_store(monkeypatch, tmp_path)
+    created_at = (_now() - timedelta(minutes=5)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_exhausted", created_at=created_at, failure_count=3)
+    )
+
+    claimed = restart_coordinator.claim_next_restart_intent(
+        target="workbench_restart",
+        expire_after_ms=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+        max_failure_count=restart_coordinator.DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+        now=_now(),
+    )
+
+    assert claimed is None
+    stored = json.loads((intents_dir / "intent_exhausted.json").read_text(encoding="utf-8"))
+    assert stored["status"] == "failed"
+    assert any(event_type == "restart.intent.failed" for event_type, _payload in events)
+
+
+def test_claim_without_gates_keeps_legacy_behaviour(monkeypatch, tmp_path) -> None:
+    _intents_dir, _events = _pin_intent_store(monkeypatch, tmp_path)
+    created_at = (_now() - timedelta(days=30)).isoformat()
+    restart_coordinator._write_intent(
+        _intent("intent_legacy", created_at=created_at, failure_count=9)
+    )
+
+    claimed = restart_coordinator.claim_next_restart_intent(target="workbench_restart")
+
+    assert claimed is not None
+    assert claimed["intentId"] == "intent_legacy"
+    assert claimed["status"] == "claimed"
+    assert claimed["attempts"] == 1

@@ -10767,6 +10767,47 @@ def test_daemon_processes_pending_self_evolution_restart_intent(monkeypatch):
     ]
 
 
+def test_self_evolution_restart_intent_still_processed_when_electron_owns_queue(monkeypatch):
+    runtime_daemon = daemon.RuntimeManagerDaemon()
+    events: list[tuple[str, dict]] = []
+    completions: list[tuple[str, str, str]] = []
+    claims: list[str] = []
+    intent = {
+        "intentId": "intent-self-electron",
+        "target": "self_evolution_run",
+        "reason": "code_update",
+        "payload": {"runId": "web-self-456"},
+    }
+
+    monkeypatch.setattr(daemon, "electron_owns_main_line_queue", lambda: True)
+    monkeypatch.setattr(
+        daemon,
+        "claim_next_restart_intent",
+        lambda target="": claims.append(target) or (intent if target == "self_evolution_run" else None),
+    )
+    monkeypatch.setattr(
+        daemon.self_evolution_control_service,
+        "_LOCAL_FULFILL_SELF_EVOLUTION_RESTART",
+        lambda claimed: {
+            "runId": "web-self-456",
+            "message": "queued",
+            "snapshot": {"runId": "web-self-456", "status": "queued"},
+        },
+    )
+    monkeypatch.setattr(
+        daemon,
+        "complete_restart_intent",
+        lambda intent_id, status="completed", message="": completions.append((intent_id, status, message)) or {},
+    )
+    monkeypatch.setattr(daemon, "_append_event", lambda event_type, payload: events.append((event_type, payload)))
+
+    runtime_daemon._process_self_evolution_restart_intent()
+
+    assert claims == ["self_evolution_run"]
+    assert completions == [("intent-self-electron", "completed", "queued")]
+    assert events and events[0][0] == "self_evolution.restarted_from_intent"
+
+
 def test_handle_close_workbench_does_not_short_circuit_when_backend_port_is_still_owned(monkeypatch):
     runtime_daemon = daemon.RuntimeManagerDaemon()
     state = {

@@ -13,6 +13,16 @@ from core.infrastructure.atomic_io import atomic_write_json
 from .constants import EVENTS_PATH, RESTART_INTENTS_DIR, ensure_runtime_manager_dirs
 from .scene_logging import append_runtime_manager_file_event, record_runtime_manager_scene_event, truncate_event_text
 
+# Mirrors DEFERRED_RESTART_INTENT_MAX_AGE_MS in
+# desktop/electron/src/lifecycle/deferredRestartIntents.ts: a pending intent
+# older than 7 days has lost its "restart when the active work ends" promise
+# and must be settled expired instead of fired.
+DEFERRED_RESTART_INTENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+# Mirrors the shared deferred-restart intent contract: once the Electron-side
+# retry loop has recorded failureCount >= 3 the request stays failed and must
+# not be executed again by any fulfilment owner.
+DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT = 3
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -72,8 +82,35 @@ def list_pending_restart_intents(*, target: str = "") -> list[dict[str, Any]]:
     return intents
 
 
-def claim_next_restart_intent(*, target: str = "") -> dict[str, Any] | None:
+def claim_next_restart_intent(
+    *,
+    target: str = "",
+    expire_after_ms: int = 0,
+    max_failure_count: int = 0,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Claim the oldest claimable pending intent for ``target``.
+
+    Optional gates (used by the daemon's deferred ``workbench_restart``
+    fulfilment only; the default keeps the historical behaviour for other
+    callers, including ``self_evolution_run``):
+    - ``expire_after_ms``: settle pending intents older than this (``createdAt``
+      distance) as ``expired`` instead of claiming them;
+    - ``max_failure_count``: settle pending intents whose ``failureCount``
+      reached this limit as ``failed`` instead of claiming them;
+    - a future ``nextAllowedAt`` is always honoured: such intents are skipped
+      untouched until their retry window opens.
+    """
+
     intents = list_pending_restart_intents(target=target)
+    if not intents:
+        return None
+    intents = _filter_claimable_intents(
+        intents,
+        expire_after_ms=expire_after_ms,
+        max_failure_count=max_failure_count,
+        now=now or datetime.now(timezone.utc),
+    )
     if not intents:
         return None
     intent = intents[0]
@@ -90,6 +127,97 @@ def claim_next_restart_intent(*, target: str = "") -> dict[str, Any] | None:
         },
     )
     return intent
+
+
+def _filter_claimable_intents(
+    intents: list[dict[str, Any]],
+    *,
+    expire_after_ms: int,
+    max_failure_count: int,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Drop intents that must not be claimed right now, settling terminal ones."""
+
+    claimable: list[dict[str, Any]] = []
+    for intent in intents:
+        created_at = _parse_intent_timestamp(intent.get("createdAt"))
+        if expire_after_ms > 0 and created_at is not None:
+            if (now - created_at).total_seconds() * 1000.0 > expire_after_ms:
+                _settle_restart_intent(
+                    intent,
+                    status="expired",
+                    message="Pending deferred restart expired without restarting the workbench.",
+                    event_code="restart.intent.expired",
+                )
+                continue
+        # nextAllowedAt is part of the shared intent contract (Electron writes
+        # it after a rejected attempt); an empty or unparseable value stays
+        # immediately claimable.
+        next_allowed_at = _parse_intent_timestamp(intent.get("nextAllowedAt"))
+        if next_allowed_at is not None and next_allowed_at > now:
+            continue
+        if max_failure_count > 0 and _intent_int(intent.get("failureCount")) >= max_failure_count:
+            _settle_restart_intent(
+                intent,
+                status="failed",
+                message=(
+                    f"Deferred restart reached the failure limit ({max_failure_count}) "
+                    "without restarting the workbench."
+                ),
+                event_code="restart.intent.failed",
+            )
+            continue
+        claimable.append(intent)
+    return claimable
+
+
+def _settle_restart_intent(
+    intent: dict[str, Any],
+    *,
+    status: str,
+    message: str,
+    event_code: str,
+) -> None:
+    """Persist a terminal intent state without loading it again by id."""
+
+    intent["status"] = status
+    intent["updatedAt"] = now_iso()
+    if message:
+        intent["message"] = truncate_event_text(message, limit=500)
+    _write_intent(intent)
+    _append_restart_event(
+        event_code,
+        {
+            "intentId": str(intent.get("intentId") or ""),
+            "target": str(intent.get("target") or ""),
+            "status": status,
+            "message": truncate_event_text(message, limit=240),
+        },
+    )
+
+
+def _parse_intent_timestamp(value: object) -> datetime | None:
+    """Parse an intent ISO 8601 timestamp; missing or invalid values return None."""
+
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _intent_int(value: object) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def complete_restart_intent(intent_id: str, *, status: str = "completed", message: str = "") -> dict[str, Any]:

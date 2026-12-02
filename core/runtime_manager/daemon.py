@@ -59,7 +59,12 @@ from .process_identity import (
     # Kept as a module attribute: tests monkeypatch this alias.
     runtime_manager_command_line_for_pid as _runtime_manager_command_line_for_pid,  # noqa: F401
 )
-from .restart_coordinator import claim_next_restart_intent, complete_restart_intent
+from .restart_coordinator import (
+    DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+    DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+    claim_next_restart_intent,
+    complete_restart_intent,
+)
 from .scene_logging import append_runtime_manager_file_event, enforce_runtime_scene_retention_on_startup, record_runtime_manager_scene_event, runtime_manager_event_phase
 from .state_store import clear_pid, default_state, load_pid, load_state, now_iso, save_pid, save_state
 from . import evolution_control, work_run_store
@@ -2730,16 +2735,20 @@ class RuntimeManagerDaemon:
                     startup_reconcile_scheduled = True
                     continue
 
-                if not should_run_workbench_idle_reconcile():
+                # One ownership verdict per loop iteration: the marker check
+                # below is the single input for both the idle-reconcile split
+                # and the deferred-restart fulfilment gate.
+                electron_owns_queue = not should_run_workbench_idle_reconcile()
+                if electron_owns_queue:
                     self._process_self_evolution_restart_intent()
-                    self._process_deferred_restart_intent()
+                    self._process_deferred_restart_intent(electron_owns_queue=electron_owns_queue)
                     time.sleep(DAEMON_LOOP_INTERVAL_SECONDS)
                     continue
 
                 probe = self._take_idle_reconcile_probe()
                 if probe is not None:
                     self._process_self_evolution_restart_intent()
-                    self._process_deferred_restart_intent()
+                    self._process_deferred_restart_intent(electron_owns_queue=electron_owns_queue)
                     state = self._reconcile_observation(
                         load_state(),
                         observation=probe["observation"],
@@ -3610,8 +3619,23 @@ class RuntimeManagerDaemon:
         state["residualProcesses"] = residual_processes
         return state
 
-    def _process_deferred_restart_intent(self) -> None:
-        intent = claim_next_restart_intent(target="workbench_restart")
+    def _process_deferred_restart_intent(self, *, electron_owns_queue: bool | None = None) -> None:
+        # ADR 0009 single-fulfilment gate: while Electron main holds the
+        # main-line queue, its deferred-restart fulfilment poll
+        # (desktop/electron/src/lifecycle/deferredRestartIntents.ts) owns
+        # workbench_restart intents. Claiming here would race that poll on the
+        # same intent file, so the daemon only steps in when the desktop shell
+        # is gone. self_evolution_restart intents stay exempt (see
+        # _process_self_evolution_restart_intent).
+        if electron_owns_queue is None:
+            electron_owns_queue = electron_owns_main_line_queue()
+        if electron_owns_queue:
+            return
+        intent = claim_next_restart_intent(
+            target="workbench_restart",
+            expire_after_ms=DEFERRED_RESTART_INTENT_MAX_AGE_MS,
+            max_failure_count=DEFERRED_RESTART_INTENT_MAX_FAILURE_COUNT,
+        )
         if not intent:
             return
         intent_id = str(intent.get("intentId") or "").strip()
