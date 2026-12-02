@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 from core.web.services.external_management.contracts import SCOPES, Scope
 
 from . import action_tiers
-from .dispatch import DispatchError
+from .dispatch import DispatchError, recovery_cancel_scope
 from .dispatch_approval import DispatchWrite, MAX_WRITE_TASK_CHARS
 from .task_source import TaskSelector
 
@@ -874,6 +874,15 @@ def _arm_identity_drift(project_id) -> None:
             _drift_armed_projects.add(project_id)
 
 
+def _record_restart_window(service, project_id) -> None:
+    """Open the project's post-restart recovery window on the dispatch service."""
+    if not isinstance(project_id, str) or not project_id:
+        return
+    recorder = getattr(service, "record_restart_window", None)
+    if callable(recorder):
+        recorder(project_id)
+
+
 def _launcher_executable() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", "")) / "Vibelution" / "Launcher" / "VibelutionLauncher.exe"
 
@@ -1340,6 +1349,14 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             return await service.wait_for_result(record, remaining) if remaining > 0 else record
 
         coroutine = read_original()
+    if cancel_checker is not None:
+        inner_coroutine = coroutine
+
+        async def _with_recovery_cancel_scope():
+            with recovery_cancel_scope(cancel_checker):
+                return await inner_coroutine
+
+        coroutine = _with_recovery_cancel_scope()
     future = asyncio.run_coroutine_threadsafe(coroutine, loop)
     try:
         # A management POST alone may use 25s, followed by an authenticated
@@ -1388,12 +1405,17 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             for row in value.get("skippedProjects") or []:
                 if isinstance(row, dict) and isinstance(row.get("recovery"), dict):
                     _arm_identity_drift(row.get("projectId"))
-        if action == "project_lifecycle" and isinstance(value, dict) and value.get("state") == "unknown":
-            receipt, hint = _maybe_launcher_restart_fallback(service, args, value)
-            if receipt is not None:
-                return receipt
-            if hint:
-                value = {**value, "launcherFallbackHint": hint}
+        if action == "project_lifecycle" and isinstance(value, dict):
+            if value.get("state") == "unknown":
+                receipt, hint = _maybe_launcher_restart_fallback(service, args, value)
+                if receipt is not None:
+                    if args.get("operation") == "restart":
+                        _record_restart_window(service, request_project_id)
+                    return receipt
+                if hint:
+                    value = {**value, "launcherFallbackHint": hint}
+            if args.get("operation") == "restart" and value.get("state") != "rejected":
+                _record_restart_window(service, request_project_id)
         return value
     except TimeoutError as exc:
         if action in managed:
@@ -1411,6 +1433,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         if action == "project_lifecycle" and isinstance(args, dict) and args.get("operation") == "restart":
             receipt, hint = _maybe_launcher_restart_fallback(service, args, {"state": "unknown", "code": "timeout"})
             if receipt is not None:
+                _record_restart_window(service, request_project_id)
                 return receipt
             message += hint
         raise ValueError(message) from exc

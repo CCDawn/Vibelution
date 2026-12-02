@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import stat
@@ -13,7 +14,7 @@ import anyio
 from core.external_agent.backend_client import BackendClientError
 from core.infrastructure.atomic_io import atomic_write_json
 
-from .dispatch import DispatchError
+from .dispatch import DispatchError, can_retry_on_backend_recovery
 
 
 def _legacy_page(rows, project_id, *, offset, limit, field, observer_id=None):
@@ -190,6 +191,31 @@ class ManagementAdapter:
         self._read_binding = read_binding
         self._locks: dict[str, anyio.Lock] = {}
         self._recovery_plans: dict[tuple[str, str], tuple[list[str], str]] = {}
+        try:
+            call_params = inspect.signature(call).parameters
+        except (TypeError, ValueError):
+            call_params = {}
+        has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in call_params.values())
+        self._call_accepts_operation = has_var_kw or "operation" in call_params
+        self._call_accepts_retry = has_var_kw or "retry_on_backend_recovery" in call_params
+
+    async def _invoke_call(self, project_id: str, action, *, operation: str):
+        """Route every management backend call through the centralized retry allowlist."""
+        retry = can_retry_on_backend_recovery(operation)
+        if self._call_accepts_operation:
+            return await self._call(
+                project_id,
+                action,
+                retry_on_backend_recovery=retry,
+                operation=operation,
+            )
+        if self._call_accepts_retry:
+            return await self._call(
+                project_id,
+                action,
+                retry_on_backend_recovery=retry,
+            )
+        return await self._call(project_id, action)
 
     @property
     def _projects(self):
@@ -249,11 +275,11 @@ class ManagementAdapter:
             raise DispatchError("原请求属于已失效的管理身份，执行结果待确认。保留原编号，不重新提交。",
                                 code="ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE")
 
-    async def _call_original(self, project_id, record, action):
+    async def _call_original(self, project_id, record, action, *, operation: str = "management.original"):
         async def run(client):
             self._check_epoch(client, record)
             return await action(client)
-        return await self._call(project_id, run)
+        return await self._invoke_call(project_id, run, operation=operation)
 
     async def recover(self, project_id: str, *, turn_id: str, request_id: str, scopes: list[str]):
         if project_id not in self._projects:
@@ -263,8 +289,12 @@ class ManagementAdapter:
         if plan is None or plan[0] != scopes:
             raise DispatchError("本轮缺少匹配的授权核对结果，请一次核对本次任务的权限。",
                                 code="RECOVERY_PLAN_UNAVAILABLE")
-        result = await self._call(project_id, lambda client: client.management_recover(
-            request_id=request_id, scopes=scopes, challenge=plan[1]))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_recover(
+                request_id=request_id, scopes=scopes, challenge=plan[1]),
+            operation="management.recover",
+        )
         self._recovery_plans.pop(plan_key, None)
         return {**result, "projectId": project_id}
 
@@ -286,7 +316,8 @@ class ManagementAdapter:
                     raise DispatchError("Request ID belongs to different parameters.", code="MANAGEMENT_CONFLICT")
                 try:
                     result = await self._call_original(project_id, record,
-                        lambda client: client.management_receipt(action=action, request_id=request_id))
+                        lambda client: client.management_receipt(action=action, request_id=request_id),
+                        operation="management.invoke_receipt_check")
                     team = result.get("teamRun")
                     resumable = (action == "team_run" and result.get("status") == "unknown"
                         and result.get("resumeAllowed") is True
@@ -347,7 +378,7 @@ class ManagementAdapter:
                 self._check_epoch(client, record)
                 return await submit(require_existing=True)
             try:
-                result = await self._call(project_id, execute)
+                result = await self._invoke_call(project_id, execute, operation="management.invoke")
             except DispatchError as exc:
                 if never_replay and exc.code == "SCOPE_DENIED":
                     record["admissionDenied"] = "SCOPE_DENIED"
@@ -359,7 +390,8 @@ class ManagementAdapter:
         key = self._key(project_id, action, request_id)
         record = self._read(self._root / (key + ".json"))
         result = await self._call_original(project_id, record,
-            lambda client: client.management_receipt(action=action, request_id=request_id))
+            lambda client: client.management_receipt(action=action, request_id=request_id),
+            operation="management.receipt")
         return {**result, "projectId": project_id}
 
     async def flow_result(self, project_id: str, *, request_id: str, team_id: str, flow_id: str,
@@ -375,7 +407,8 @@ class ManagementAdapter:
         if record.get("reference") != {"projectId": project_id, "action": "flow_start", "requestId": request_id}:
             raise DispatchError("Original flow association is unavailable.", code="MANAGEMENT_STATE_INVALID")
         result = await self._call_original(project_id, record, lambda client: client.management_flow_result(
-            request_id=request_id, team_id=team_id, flow_id=flow_id, run_id=run_id))
+            request_id=request_id, team_id=team_id, flow_id=flow_id, run_id=run_id),
+            operation="management.flow_result")
         if any(result.get(field) != expected for field, expected in (
                 ("requestId", request_id), ("teamId", team_id), ("flowId", flow_id), ("runId", run_id))):
             raise DispatchError("Flow result identity changed.", code="FLOW_RESULT_UNAVAILABLE")
@@ -395,7 +428,8 @@ class ManagementAdapter:
         binding = self._read_binding(project_id)
         record = self._read(self._root / (self._key(project_id, "team_run", request_id) + ".json"))
         result = await self._call_original(project_id, record,
-            lambda client: client.management_team_result(request_id=request_id))
+            lambda client: client.management_team_result(request_id=request_id),
+            operation="management.team_result")
         identity = {key: result[key] for key in ("status", "text", "truncated")}
         digest = hashlib.sha256(json.dumps(identity, ensure_ascii=True, sort_keys=True).encode("ascii")).hexdigest()
         if expected_hash is not None and expected_hash != digest:
@@ -425,19 +459,27 @@ class ManagementAdapter:
     async def agent(self, project_id: str, *, agent_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_agent(agent_id=agent_id))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_agent(agent_id=agent_id), operation="management.agent"
+        )
         return {**result, "projectId": project_id}
 
     async def agent_purge_preview(self, project_id: str, *, agent_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_agent_purge_preview(agent_id=agent_id))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_agent_purge_preview(agent_id=agent_id),
+            operation="management.agent_purge_preview",
+        )
         return {**result, "projectId": project_id}
 
     async def avatar_options(self, project_id: str, **query):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_avatar_options(**query))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_avatar_options(**query), operation="management.avatar_options"
+        )
         return {**result, "projectId": project_id}
 
     async def agent_list(self, project_id: str, **parameters):
@@ -446,7 +488,9 @@ class ManagementAdapter:
         binding = self._read_binding(project_id)
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_agent_list(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_agent_list(**parameters), operation="management.agent_list"
+        )
         page = {**result, "projectId": project_id, "agents": []}
         for row in result["agents"]:
             candidate = {**page, "agents": [*page["agents"], row]}
@@ -464,36 +508,54 @@ class ManagementAdapter:
     async def session_list(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_session_list(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_session_list(**parameters), operation="management.session_list"
+        )
         return {**result, "projectId": project_id}
 
     async def active_tasks(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_active_tasks(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_active_tasks(**parameters), operation="management.active_tasks"
+        )
         return {**result, "projectId": project_id}
 
     async def runtime(self, project_id: str, operation: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_runtime(operation, **parameters))
+        return await self._bound_read(
+            project_id, lambda client: client.management_runtime(operation, **parameters), operation="management.runtime"
+        )
 
     async def platform_overview(self, project_id: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_platform_overview(**parameters))
+        return await self._bound_read(
+            project_id,
+            lambda client: client.management_platform_overview(**parameters),
+            operation="management.platform_overview",
+        )
 
     async def team_recovery(self, project_id: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_team_recovery(**parameters))
+        return await self._bound_read(
+            project_id,
+            lambda client: client.management_team_recovery(**parameters),
+            operation="management.team_recovery",
+        )
 
-    async def _bound_read(self, project_id, reader):
+    async def _bound_read(self, project_id, reader, *, operation: str = "management.bound_read"):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
         before = self._read_binding(project_id) if self._read_binding else self._projects[project_id]
-        result = await self._call(project_id, reader)
+        result = await self._invoke_call(project_id, reader, operation=operation)
         after = self._read_binding(project_id) if self._read_binding else self._projects.get(project_id)
         if project_id not in self._projects or before != after:
             raise DispatchError("Project authorization changed.", code="PROJECT_BINDING_CHANGED")
         return {**result, "projectId": project_id}
 
     async def knowledge_catalog(self, project_id: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_knowledge_catalog(**parameters))
+        return await self._bound_read(
+            project_id,
+            lambda client: client.management_knowledge_catalog(**parameters),
+            operation="management.knowledge_catalog",
+        )
 
     async def reconciliation(self, project_id: str, **parameters):
         async def read(client):
@@ -503,20 +565,26 @@ class ManagementAdapter:
                 self._check_epoch(client, self._read(path))
             return await client.management_reconciliation(**parameters)
 
-        return await self._bound_read(project_id, read)
+        return await self._bound_read(project_id, read, operation="management.reconciliation")
 
     async def research(self, project_id: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_research(**parameters))
+        return await self._bound_read(
+            project_id, lambda client: client.management_research(**parameters), operation="management.research"
+        )
 
     async def asset(self, project_id: str, operation: str, **parameters):
         if operation == "dispatch-access":
-            return await self._bound_read(project_id, lambda client: client.management_asset(operation, **parameters))
+            return await self._bound_read(
+                project_id, lambda client: client.management_asset(operation, **parameters), operation="management.asset"
+            )
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
         from .management_projection import ManagementAssetView, project_management_asset
         view = ManagementAssetView.model_validate({key: parameters.pop(key) for key in tuple(parameters)
             if key in ManagementAssetView.model_fields})
-        result = await self._bound_read(project_id, lambda client: client.management_asset(operation, **parameters))
+        result = await self._bound_read(
+            project_id, lambda client: client.management_asset(operation, **parameters), operation="management.asset"
+        )
         result = {key: value for key, value in result.items() if key != "projectId"}
         action = {"team": "team_asset_get", "team-archive": "team_archive_preview", "tool-policy": "agent_tool_policy_get", "knowledge-acl": "knowledge_acl_get",
                   "agent-config": "agent_config_get", "agent-prompt": "agent_prompt_get", "tool-policy-inspect": "agent_tool_policy_inspect"}[operation]
@@ -525,26 +593,36 @@ class ManagementAdapter:
     async def flow(self, project_id: str, operation: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_flow(operation, **parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_flow(operation, **parameters), operation="management.flow"
+        )
         return {**result, "projectId": project_id}
 
     async def source(self, project_id: str, operation: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_source(operation, **parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_source(operation, **parameters), operation="management.source"
+        )
         return _source_model_page(project_id, operation, result)
 
     async def team_list(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_team_list(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_team_list(**parameters), operation="management.team_list"
+        )
         return {**result, "projectId": project_id}
 
     async def authorization_status(self, project_id: str, *, planned_scopes: list[str] | None = None, turn_id: str = ""):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
         parameters = {"planned_scopes": planned_scopes} if planned_scopes else {}
-        result = await self._call(project_id, lambda client: client.management_authorization_status(**parameters))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_authorization_status(**parameters),
+            operation="management.authorization_status_read_only",
+        )
         challenge = result.pop("recovery_challenge", None)
         if turn_id and planned_scopes:
             key = (project_id, turn_id)
@@ -559,7 +637,11 @@ class ManagementAdapter:
     async def legacy_observers(self, project_id: str, *, offset=0, limit=3):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_legacy_observers())
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_legacy_observers(),
+            operation="management.legacy_observers",
+        )
         rows = [{key: row[key] for key in ("observerId", "status", "sourceAgentId", "sourceSessionId")}
                 | {"whitelistedMessageCount": len(row["legacyMessageIds"]), "actions": ["read_receipt"]}
                 for row in result["observers"]]
@@ -568,7 +650,11 @@ class ManagementAdapter:
     async def legacy_receipts(self, project_id: str, *, observer_id: str, offset=0, limit=3):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_legacy_receipts(observer_id))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_legacy_receipts(observer_id),
+            operation="management.legacy_receipts",
+        )
         rows = [{key: value for key, value in row.items() if key != "receipts"} for row in result["dispatches"]]
         return _legacy_page(rows, project_id, offset=offset, limit=limit,
                             field="dispatches", observer_id=observer_id)
@@ -576,52 +662,80 @@ class ManagementAdapter:
     async def team(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_team(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_team(**parameters), operation="management.team"
+        )
         return {**result, "projectId": project_id}
 
     async def team_knowledge(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_team_knowledge(**parameters))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_team_knowledge(**parameters),
+            operation="management.team_knowledge",
+        )
         return {**result, "projectId": project_id}
 
     async def room_list(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_room_list(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_room_list(**parameters), operation="management.room_list"
+        )
         return {**result, "projectId": project_id}
 
     async def room(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_room(**parameters))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_room(**parameters), operation="management.room"
+        )
         return {**result, "projectId": project_id}
 
     async def session_parameters(self, project_id: str, **parameters):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_session_parameters(**parameters))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_session_parameters(**parameters),
+            operation="management.session_parameters",
+        )
         return {**result, "projectId": project_id}
 
     async def session(self, project_id: str, *, session_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_session(session_id=session_id))
+        result = await self._invoke_call(
+            project_id, lambda client: client.management_session(session_id=session_id), operation="management.session"
+        )
         return {**result, "projectId": project_id}
 
     async def session_content_summary(self, project_id: str, **parameters):
-        return await self._bound_read(project_id, lambda client: client.management_session_content_summary(**parameters))
+        return await self._bound_read(
+            project_id,
+            lambda client: client.management_session_content_summary(**parameters),
+            operation="management.session_content_summary",
+        )
 
     async def session_config(self, project_id: str, *, session_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_session_config(session_id=session_id))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_session_config(session_id=session_id),
+            operation="management.session_config",
+        )
         return {**result, "projectId": project_id}
 
     async def session_config_compare(self, project_id: str, *, session_id: str):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
-        result = await self._call(project_id, lambda client: client.management_session_config_compare(session_id=session_id))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_session_config_compare(session_id=session_id),
+            operation="management.session_config_compare",
+        )
         return {**result, "projectId": project_id}
 
     async def documentation(self, project_id: str, **parameters):
@@ -632,7 +746,15 @@ class ManagementAdapter:
 
             # Local view fields never become HTTP/SDK parameters or permissions.
             query = DocumentationNodeQuery.model_validate(parameters)
-            result = await self._call(project_id, lambda client: client.management_documentation(operation_id=query.operation_id))
+            result = await self._invoke_call(
+                project_id,
+                lambda client: client.management_documentation(operation_id=query.operation_id),
+                operation="management.documentation",
+            )
             return project_documentation_node(result, project_id, query)
-        result = await self._call(project_id, lambda client: client.management_documentation(**parameters))
+        result = await self._invoke_call(
+            project_id,
+            lambda client: client.management_documentation(**parameters),
+            operation="management.documentation",
+        )
         return _documentation_catalog_navigation(result, project_id, parameters)

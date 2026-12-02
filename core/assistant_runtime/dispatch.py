@@ -15,8 +15,10 @@ import json
 import os
 import re
 import stat
+import time
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +37,242 @@ from core.external_agent.contracts import TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
 
 _PROJECT_DISCOVERY_SECONDS = 4.0
+_RESTART_RECOVERY_WINDOW_SECONDS = 60.0
+_RECOVERY_WAIT_MAX_SECONDS = 10.0
+_RECOVERY_FAST_FAIL_MAX_SECONDS = 2.5
+_RECOVERY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0, 3.0)
+_RECOVERY_CANCEL_POLL_SECONDS = 0.05
+_RECOVERY_RETRY_ERROR_CODES = frozenset({"BACKEND_UNAVAILABLE", "RUNTIME_IDENTITY_MISMATCH"})
+
+# Centralized read-only allowlist for bounded backend-recovery retry.
+# Write/side-effecting operations (management.invoke, dispatch/start_task,
+# dispatch_write, cancel, approvals, contact_reply, project_lifecycle,
+# management.recover, authorization_status with pendingRecovery, etc.) MUST
+# NEVER appear here.
+READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
+    # ManagementAdapter._bound_read family
+    "management.bound_read",
+    "management.runtime",
+    "management.platform_overview",
+    "management.team_recovery",
+    "management.knowledge_catalog",
+    "management.reconciliation",
+    "management.research",
+    "management.asset",
+    "management.session_content_summary",
+    # Explicitly allowlisted ManagementAdapter read queries
+    "management.agent_list",
+    "management.agent",
+    "management.agent_purge_preview",
+    "management.session_list",
+    "management.active_tasks",
+    "management.avatar_options",
+    "management.receipt",
+    "management.team_result",
+    "management.flow_result",
+    "management.documentation",
+    "management.authorization_status_read_only",
+    "management.legacy_observers",
+    "management.legacy_receipts",
+    # DispatchService read queries
+    "dispatch.discover",
+    "dispatch.available_projects",
+    "dispatch.reconcile_read_only",
+})
+
+_RECOVERY_CANCEL_CHECKER: ContextVar[Callable[[], Any] | None] = ContextVar(
+    "assistant_recovery_cancel_checker", default=None
+)
+
+
+def can_retry_on_backend_recovery(operation: str | None) -> bool:
+    """Return True only when ``operation`` is in the centralized read-only allowlist."""
+    return isinstance(operation, str) and operation in READ_ONLY_RECOVERY_RETRY_OPERATIONS
+
+
+@contextmanager
+def recovery_cancel_scope(cancel_checker: Callable[[], Any] | None):
+    """Bind a synchronous cancel checker for any recovery wait in this async context."""
+    token = _RECOVERY_CANCEL_CHECKER.set(cancel_checker)
+    try:
+        yield
+    finally:
+        _RECOVERY_CANCEL_CHECKER.reset(token)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+def _is_cancelled(cancel_checker: Callable[[], Any] | None) -> bool:
+    if not callable(cancel_checker):
+        return False
+    try:
+        return bool(cancel_checker())
+    except Exception:  # noqa: BLE001 - a broken checker must not crash recovery paths
+        return False
+
+
+async def _sleep_with_cancel(
+    seconds: float,
+    *,
+    cancel_checker: Callable[[], Any] | None,
+) -> bool:
+    """Sleep up to ``seconds``; return False promptly if ``cancel_checker`` fires."""
+    if seconds <= 0:
+        return not _is_cancelled(cancel_checker)
+    if not callable(cancel_checker):
+        await anyio.sleep(seconds)
+        return True
+    poll = max(0.005, float(_RECOVERY_CANCEL_POLL_SECONDS))
+    end = _monotonic() + seconds
+    while True:
+        if _is_cancelled(cancel_checker):
+            return False
+        remaining = end - _monotonic()
+        if remaining <= 0:
+            return True
+        await anyio.sleep(min(remaining, poll))
+
+
+async def _await_with_cancel(
+    awaitable: Awaitable[Any],
+    *,
+    timeout_seconds: float,
+    cancel_checker: Callable[[], Any] | None,
+) -> tuple[bool, Any]:
+    """Run ``awaitable`` within ``timeout_seconds``; abort promptly on ``cancel_checker``."""
+    if _is_cancelled(cancel_checker) or timeout_seconds <= 0:
+        close = getattr(awaitable, "close", None)
+        if callable(close):
+            close()
+        return False, None
+    if not callable(cancel_checker):
+        try:
+            with anyio.fail_after(timeout_seconds):
+                return True, await awaitable
+        except TimeoutError:
+            return False, None
+
+    poll = max(0.005, float(_RECOVERY_CANCEL_POLL_SECONDS))
+    done = False
+    outcome: Any = None
+    captured_exc: BaseException | None = None
+
+    async def run_target(scope: anyio.CancelScope) -> None:
+        nonlocal done, outcome, captured_exc
+        try:
+            outcome = await awaitable
+            done = True
+        except BaseException as exc:
+            if isinstance(exc, anyio.get_cancelled_exc_class()):
+                raise
+            captured_exc = exc
+        finally:
+            scope.cancel()
+
+    async def watch_cancel(scope: anyio.CancelScope) -> None:
+        while True:
+            if _is_cancelled(cancel_checker):
+                scope.cancel()
+                return
+            await anyio.sleep(poll)
+
+    with anyio.move_on_after(timeout_seconds):
+        async with anyio.create_task_group() as group:
+            group.start_soon(run_target, group.cancel_scope)
+            group.start_soon(watch_cancel, group.cancel_scope)
+    if captured_exc is not None:
+        raise captured_exc
+    return done, outcome
+
+
+async def _wait_for_either_event(
+    first: anyio.Event,
+    second: anyio.Event,
+    *,
+    timeout_seconds: float,
+    cancel_checker: Callable[[], Any] | None,
+) -> None:
+    if first.is_set() or second.is_set() or timeout_seconds <= 0 or _is_cancelled(cancel_checker):
+        return
+    poll = max(0.005, float(_RECOVERY_CANCEL_POLL_SECONDS))
+
+    async def wait_event(ev: anyio.Event, scope: anyio.CancelScope) -> None:
+        await ev.wait()
+        scope.cancel()
+
+    async def watch_cancel(scope: anyio.CancelScope) -> None:
+        while True:
+            if _is_cancelled(cancel_checker):
+                scope.cancel()
+                return
+            await anyio.sleep(poll)
+
+    with anyio.move_on_after(timeout_seconds):
+        async with anyio.create_task_group() as group:
+            group.start_soon(wait_event, first, group.cancel_scope)
+            group.start_soon(wait_event, second, group.cancel_scope)
+            if callable(cancel_checker):
+                group.start_soon(watch_cancel, group.cancel_scope)
+
+
+def _state_file_has_pending_recovery(state_path: Path) -> bool:
+    try:
+        if state_path.is_file():
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                management = raw.get("management")
+                if isinstance(management, dict) and management.get("pendingRecovery"):
+                    return True
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
+
+
+def _has_pending_management_recovery(client: Any, state_path: Path) -> bool:
+    """Detect the side-effecting pendingRecovery branch of authorization_status."""
+    state = getattr(client, "_state", None)
+    if isinstance(state, Mapping):
+        management = state.get("management")
+        if isinstance(management, Mapping) and management.get("pendingRecovery"):
+            return True
+    if getattr(client, "has_pending_recovery", False):
+        return True
+    return _state_file_has_pending_recovery(state_path)
+
+
+class _RecoveryFlight:
+    """Project-scoped singleflight health probe shared by concurrent read-only waits."""
+
+    def __init__(
+        self,
+        *,
+        project_id: str,
+        project_root: Path,
+        state_path: Path,
+        initial_error: "DispatchError",
+        initial_reason: str,
+        started_at: float,
+        deadline: float,
+    ) -> None:
+        self.project_id = project_id
+        self.project_root = project_root
+        self.state_path = state_path
+        self.initial_error = initial_error
+        self.initial_reason = initial_reason
+        self.started_at = started_at
+        self.deadline = deadline
+        self.done = anyio.Event()
+        self.handoff = anyio.Event()
+        self.recovered = False
+        self.leader_active = False
+        self.waiters = 0
+        self.backoff_index = 0
+        self.probe_count = 0
+
+
+_JOIN_RECOVERY_FLIGHT = object()
 # Identity drift is cleared by restarting the project through ``project_lifecycle``:
 # that action travels host -> Electron main -> runtime manager and never calls the
 # drifted project backend, and the restarted backend re-snapshots the checkout HEAD.
@@ -435,6 +673,8 @@ class DispatchService:
         self._dispatch_locks: dict[str, anyio.Lock] = {}
         self._project_locks: dict[str, anyio.Lock] = {}
         self._active_project_clients: dict[str, _ActiveProjectClient] = {}
+        self._restart_windows: dict[str, float] = {}
+        self._recovery_flights: dict[str, _RecoveryFlight] = {}
         self._dispatch_admission = anyio.Lock()
         self._dispatch_state = RLock()
         self._task_card_agent_labels: dict[tuple[str, tuple[int, Path], str], str] = {}
@@ -708,9 +948,262 @@ class DispatchService:
                 roots.append(resolved)
         return tuple(roots)
 
+    def record_restart_window(
+        self, project_id: str, *, duration_seconds: float | None = None
+    ) -> float:
+        """Record an in-process post-restart recovery window for ``project_id``."""
+        if not isinstance(project_id, str) or not project_id:
+            return 0.0
+        duration = (
+            float(_RESTART_RECOVERY_WINDOW_SECONDS)
+            if duration_seconds is None
+            else max(0.0, float(duration_seconds))
+        )
+        deadline = _monotonic() + duration
+        with self._dispatch_state:
+            existing = self._restart_windows.get(project_id, 0.0)
+            if deadline > existing:
+                self._restart_windows[project_id] = deadline
+            return self._restart_windows[project_id]
+
+    def in_restart_recovery_window(self, project_id: str) -> bool:
+        """Return True while ``project_id`` is inside its post-restart recovery window."""
+        if not isinstance(project_id, str) or not project_id:
+            return False
+        now = _monotonic()
+        with self._dispatch_state:
+            deadline = self._restart_windows.get(project_id)
+            if deadline is None:
+                return False
+            if now < deadline:
+                return True
+            self._restart_windows.pop(project_id, None)
+            return False
+
+    def _credential_path(self, project_id: str, project_root: Path) -> Path:
+        return self._root / "credentials" / f"{_digest(project_id + self._binding(project_root))}.json"
+
+    def _recovery_wait_budget(
+        self, project_id: str, *, code: str, reason: str = ""
+    ) -> float:
+        """Choose bounded recovery wait budget using the project's restart window.
+
+        - Inside the post-restart recovery window (~60s): wait up to 10s for
+          both BACKEND_UNAVAILABLE and RUNTIME_IDENTITY_MISMATCH.
+        - Outside the restart window:
+          * RUNTIME_IDENTITY_MISMATCH is real drift (nobody is restarting), so
+            fail fast immediately (0s) and preserve ``recovery`` for upper
+            approval-gated restart.
+          * BACKEND_UNAVAILABLE with ``runtime_descriptor_missing`` is an
+            offline/unstarted project, so fail fast immediately (0s).
+          * Other transient BACKEND_UNAVAILABLE errors get a short fast-fail
+            budget (<= 2.5s) to absorb brief external restarts without blocking.
+        """
+        if code not in _RECOVERY_RETRY_ERROR_CODES:
+            return 0.0
+        if self.in_restart_recovery_window(project_id):
+            return max(0.0, min(float(_RECOVERY_WAIT_MAX_SECONDS), 10.0))
+        if code == "RUNTIME_IDENTITY_MISMATCH":
+            return 0.0
+        if reason == "runtime_descriptor_missing":
+            return 0.0
+        return max(0.0, min(float(_RECOVERY_FAST_FAIL_MAX_SECONDS), float(_RECOVERY_WAIT_MAX_SECONDS), 10.0))
+
+    def _active_recovery_flight(
+        self, project_id: str, project_root: Path
+    ) -> _RecoveryFlight | None:
+        flight = self._recovery_flights.get(project_id)
+        if flight is None or flight.done.is_set() or flight.project_root != project_root:
+            return None
+        return flight
+
+    async def _wait_for_backend_recovery(
+        self,
+        project_id: str,
+        project_root: Path,
+        state_path: Path,
+        *,
+        initial_error: DispatchError,
+        initial_reason: str = "",
+        budget_seconds: float,
+        cancel_checker: Callable[[], Any] | None = None,
+        existing_flight: _RecoveryFlight | None = None,
+    ) -> bool:
+        """Project-level singleflight health wait outside ``_project_locks[project_id]``.
+
+        Never holds the project lock, never mutates credentials or triggers a
+        restart, and never touches restart escape-hatch state. Uses only fresh
+        lightweight probe clients calling ``diagnostics()``.
+        """
+        hard_cap = max(0.0, min(float(_RECOVERY_WAIT_MAX_SECONDS), 10.0))
+        effective_budget = max(0.0, min(float(budget_seconds), hard_cap))
+        if effective_budget <= 0.0 or _is_cancelled(cancel_checker):
+            return False
+
+        now = _monotonic()
+        caller_deadline = now + effective_budget
+        flight = existing_flight if (
+            existing_flight is not None
+            and not existing_flight.done.is_set()
+            and existing_flight.project_root == project_root
+        ) else self._active_recovery_flight(project_id, project_root)
+        if flight is None:
+            flight = _RecoveryFlight(
+                project_id=project_id,
+                project_root=project_root,
+                state_path=state_path,
+                initial_error=initial_error,
+                initial_reason=initial_reason,
+                started_at=now,
+                deadline=caller_deadline,
+            )
+            self._recovery_flights[project_id] = flight
+        else:
+            flight_cap = flight.started_at + hard_cap
+            flight.deadline = max(flight.deadline, min(flight_cap, caller_deadline))
+
+        flight.waiters += 1
+        try:
+            while not flight.done.is_set():
+                if _is_cancelled(cancel_checker):
+                    return False
+                now = _monotonic()
+                if now >= flight.deadline:
+                    flight.recovered = False
+                    flight.done.set()
+                    return False
+                if now >= caller_deadline:
+                    return False
+
+                if not flight.leader_active:
+                    flight.leader_active = True
+                    flight.handoff = anyio.Event()
+                    try:
+                        while not flight.done.is_set():
+                            if _is_cancelled(cancel_checker):
+                                return False
+                            now = _monotonic()
+                            if now >= flight.deadline:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if now >= caller_deadline:
+                                return False
+
+                            backoff = _RECOVERY_BACKOFF_SECONDS or (1.0,)
+                            delay = max(
+                                0.0,
+                                float(backoff[min(flight.backoff_index, len(backoff) - 1)]),
+                            )
+                            remaining_flight = flight.deadline - now
+                            if remaining_flight <= 0:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if delay >= remaining_flight and flight.probe_count > 0:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if delay >= remaining_flight and flight.probe_count == 0:
+                                sleep_for = min(remaining_flight * 0.5, max(0.0, caller_deadline - now))
+                            else:
+                                sleep_for = min(delay, remaining_flight, max(0.0, caller_deadline - now))
+                            flight.backoff_index += 1
+
+                            if not await _sleep_with_cancel(sleep_for, cancel_checker=cancel_checker):
+                                return False
+                            if flight.done.is_set():
+                                return flight.recovered
+                            if _is_cancelled(cancel_checker):
+                                return False
+                            now = _monotonic()
+                            if now >= flight.deadline:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if now >= caller_deadline:
+                                return False
+
+                            try:
+                                current_root = self._project(project_id, require_available=False)
+                            except DispatchError:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if current_root != project_root:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+
+                            probe_budget = min(flight.deadline - now, caller_deadline - now)
+                            if probe_budget <= 0:
+                                if now >= flight.deadline:
+                                    flight.recovered = False
+                                    flight.done.set()
+                                return False
+
+                            probe_client = self._client_factory(project_root, state_path=state_path)
+                            flight.probe_count += 1
+                            try:
+                                completed, _ = await _await_with_cancel(
+                                    probe_client.diagnostics(),
+                                    timeout_seconds=probe_budget,
+                                    cancel_checker=cancel_checker,
+                                )
+                            except BackendClientError as exc:
+                                probe_code = (
+                                    re.sub(r"[^A-Z0-9_]", "_", str(exc.code).upper())[:80]
+                                    or "BACKEND_ERROR"
+                                )
+                                if probe_code in _RECOVERY_RETRY_ERROR_CODES:
+                                    continue
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            except DispatchError:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+
+                            if completed:
+                                flight.recovered = True
+                                flight.done.set()
+                                return True
+                            if _is_cancelled(cancel_checker):
+                                return False
+                            if _monotonic() >= flight.deadline:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            if _monotonic() >= caller_deadline:
+                                return False
+                    finally:
+                        if not flight.done.is_set():
+                            flight.leader_active = False
+                            flight.handoff.set()
+                    return flight.recovered if flight.done.is_set() else False
+
+                remaining_caller = min(caller_deadline - now, flight.deadline - now)
+                await _wait_for_either_event(
+                    flight.done,
+                    flight.handoff,
+                    timeout_seconds=remaining_caller,
+                    cancel_checker=cancel_checker,
+                )
+            return flight.recovered
+        finally:
+            flight.waiters -= 1
+            if flight.done.is_set() or flight.waiters <= 0:
+                if self._recovery_flights.get(project_id) is flight:
+                    self._recovery_flights.pop(project_id, None)
+
     async def discover(self, project_id: str, *, limit: int = 50) -> dict[str, Any]:
         """Discover using the native eligibility of the authenticated task transport."""
-        payload = await self._call(project_id, lambda client: client.list_agents(limit=limit))
+        payload = await self._call(
+            project_id,
+            lambda client: client.list_agents(limit=limit),
+            operation="dispatch.discover",
+        )
         context = payload.get("dispatchContext", "external")
         scope = "launcher_local_dispatchable" if context == "launcher_local" else "externally_dispatchable"
         return {**payload, "projectId": project_id, "scope": scope, "dispatchContext": context, "catalogComplete": False}
@@ -728,19 +1221,89 @@ class DispatchService:
         skipped = {key: {"projectId": key, "code": "PROJECT_CHECK_TIMEOUT",
                          "message": "项目可用性检查超时，本轮已跳过；不要自动重试。"} for key in project_ids}
         limiter = anyio.CapacityLimiter(8)
+        allow_retry = can_retry_on_backend_recovery("dispatch.available_projects")
+        cancel_checker = _RECOVERY_CANCEL_CHECKER.get()
+        any_in_window = any(self.in_restart_recovery_window(key) for key in project_ids)
+        discovery_seconds = (
+            max(float(_PROJECT_DISCOVERY_SECONDS), min(float(_RECOVERY_WAIT_MAX_SECONDS), 10.0))
+            if any_in_window
+            else float(_PROJECT_DISCOVERY_SECONDS)
+        )
+        discovery_deadline = _monotonic() + discovery_seconds
 
         async def check(key):
             async with limiter:
                 try:
                     root = self._project(key)
+                    state_path = self._credential_path(key, root)
+                    if allow_retry:
+                        existing = self._active_recovery_flight(key, root)
+                        if existing is not None:
+                            budget = min(
+                                self._recovery_wait_budget(
+                                    key,
+                                    code=existing.initial_error.code,
+                                    reason=existing.initial_reason,
+                                ),
+                                max(0.0, discovery_deadline - _monotonic()),
+                            )
+                            recovered = await self._wait_for_backend_recovery(
+                                key,
+                                root,
+                                state_path,
+                                initial_error=existing.initial_error,
+                                initial_reason=existing.initial_reason,
+                                budget_seconds=budget,
+                                cancel_checker=cancel_checker,
+                                existing_flight=existing,
+                            )
+                            if recovered:
+                                if self._project(key) == root:
+                                    available.add(key)
+                                    skipped.pop(key, None)
+                                return
+                            initial = existing.initial_error
+                            skipped[key] = {
+                                "projectId": key,
+                                "code": initial.code,
+                                "message": str(initial),
+                                **({"recovery": deepcopy(initial.recovery)} if initial.recovery is not None else {}),
+                            }
+                            return
                     # Diagnostics only reads identity. Do not rotate the shared
                     # task client or wait for its shielded heartbeat borrowers.
-                    client = self._client_factory(root, state_path=self._root / "credentials" / f"{_digest(key + self._binding(root))}.json")
+                    client = self._client_factory(root, state_path=state_path)
                     await client.diagnostics()
                 except BackendClientError as exc:
                     code = exc.code if exc.code in {*_BACKEND_CODE_MESSAGES, "BACKEND_PROTOCOL_ERROR"} else "BACKEND_ERROR"
                     recovery = _identity_recovery(exc, key)
-                    skipped[key] = {"projectId": key, "code": code, "message": _backend_error_message(exc),
+                    message = _backend_error_message(exc)
+                    reason = str(getattr(exc, "reason", "") or "")
+                    if allow_retry and code in _RECOVERY_RETRY_ERROR_CODES:
+                        budget = min(
+                            self._recovery_wait_budget(key, code=code, reason=reason),
+                            max(0.0, discovery_deadline - _monotonic()),
+                        )
+                        if budget > 0.0 and not _is_cancelled(cancel_checker):
+                            recovered = await self._wait_for_backend_recovery(
+                                key,
+                                root,
+                                state_path,
+                                initial_error=DispatchError(message, code=code, recovery=recovery),
+                                initial_reason=reason,
+                                budget_seconds=budget,
+                                cancel_checker=cancel_checker,
+                            )
+                            if recovered:
+                                try:
+                                    if self._project(key) == root:
+                                        available.add(key)
+                                        skipped.pop(key, None)
+                                        return
+                                except DispatchError as bind_exc:
+                                    skipped[key] = {"projectId": key, "code": bind_exc.code, "message": str(bind_exc)}
+                                    return
+                    skipped[key] = {"projectId": key, "code": code, "message": message,
                                     **({"recovery": recovery} if recovery is not None else {})}
                 except DispatchError as exc:
                     skipped[key] = {"projectId": key, "code": exc.code, "message": str(exc)}
@@ -748,7 +1311,7 @@ class DispatchService:
                     available.add(key)
                     skipped.pop(key, None)
 
-        with anyio.move_on_after(_PROJECT_DISCOVERY_SECONDS):
+        with anyio.move_on_after(discovery_seconds):
             async with anyio.create_task_group() as tasks:
                 for key in project_ids:
                     tasks.start_soon(check, key)
@@ -870,11 +1433,15 @@ class DispatchService:
             # key. Records from before this field exist count as minted-absent
             # (False) but the marking below heals them from the shared ledger.
             require_existing = bool(record.get("capabilityMinted"))
-            return await self._update(record, self._mark_minted_capability(record, lambda client: client.start_task(
-                agent_id=agent_id, task=task, permission_profile=permission_profile,
-                client_request_id=record["clientRequestId"], title=title,
-                require_existing_capability=require_existing,
-            )))
+            return await self._update(
+                record,
+                self._mark_minted_capability(record, lambda client: client.start_task(
+                    agent_id=agent_id, task=task, permission_profile=permission_profile,
+                    client_request_id=record["clientRequestId"], title=title,
+                    require_existing_capability=require_existing,
+                )),
+                operation="dispatch.start_task",
+            )
 
     async def dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
                                    task: str | None = None, task_source: dict | None = None, title: str = "") -> dict:
@@ -936,17 +1503,29 @@ class DispatchService:
                 # start it. A heartbeat never resubmits a prompt.
                 return self._public(record)
 
+            existing_receipt = record.get("receipt")
+            already_terminal = (
+                not unconfirmed
+                and isinstance(existing_receipt, dict)
+                and existing_receipt.get("status") in TASK_TERMINAL_STATUSES
+            )
+
             async def query(client: Any) -> dict[str, Any]:
                 if unconfirmed:
                     found = await _bounded_native_request(client.get_task_for_request(client_request_id=record["clientRequestId"]))
                     task_id = str(found.get("taskId") or "")
                 else:
                     task_id = record["nativeTaskId"]
-                await _bounded_native_request(client.heartbeat_task(task_id=task_id))
+                if not already_terminal:
+                    await _bounded_native_request(client.heartbeat_task(task_id=task_id))
                 return await _checked_task_receipt(client, task_id)
 
             try:
-                return await self._update(record, query)
+                return await self._update(
+                    record,
+                    query,
+                    operation="dispatch.reconcile_read_only" if not unconfirmed else "dispatch.reconcile_unconfirmed",
+                )
             except DispatchError as exc:
                 if unconfirmed and exc.code in {"TASK_NOT_FOUND", "UNKNOWN_REQUEST"}:
                     # The request might never have reached the backend. Keep
@@ -1038,7 +1617,7 @@ class DispatchService:
                         raise DispatchError("Approval result is unconfirmed; refresh the task.", code="APPROVAL_UNCONFIRMED")
                     return await _checked_task_receipt(client, task_id)
 
-                return await self._update(record, decline)
+                return await self._update(record, decline, operation="dispatch.decline_approval")
 
     async def preview_bound_approval(self, dispatch_id: str, *, task_id: str, approval_id: str) -> dict[str, Any]:
         async with self._dispatch_lock(dispatch_id):
@@ -1054,7 +1633,7 @@ class DispatchService:
                     raise DispatchError("Approval preview identity changed.", code="APPROVAL_CONFLICT")
                 return result
             # Do not persist complete arguments in dispatch receipts.
-            return await self._call(record["projectId"], preview)
+            return await self._call(record["projectId"], preview, operation="dispatch.preview_approval")
 
     async def decide_bound_approval(self, dispatch_id: str, *, task_id: str, approval_id: str,
                                     revision: str, decision: str) -> dict[str, Any]:
@@ -1074,7 +1653,7 @@ class DispatchService:
                             or result.get("approvalId") != approval_id or result.get("decision") != decision):
                         raise DispatchError("Approval outcome is unconfirmed.", code="APPROVAL_UNCONFIRMED")
                     return {"dispatchId": dispatch_id, "taskId": task_id, "approvalId": approval_id, "revision": revision, "decision": decision}
-                return await self._call(record["projectId"], decide)
+                return await self._call(record["projectId"], decide, operation="dispatch.decide_approval")
 
     async def _resolve_approval(
         self, dispatch_id: str, *, approval_id: str, decision: str, expected_revision: str, reason: str,
@@ -1090,7 +1669,7 @@ class DispatchService:
                 )
                 return await client.get_task(task_id=record["nativeTaskId"])
 
-            return await self._update(record, resolve)
+            return await self._update(record, resolve, operation="dispatch.resolve_approval")
 
     async def cancel(self, dispatch_id: str, *, project_id: str | None = None,
                      expected_task_id: str | None = None) -> dict[str, Any]:
@@ -1107,7 +1686,11 @@ class DispatchService:
             if (project_id is not None and record.get("projectId") != project_id
                 or expected_task_id is not None and record.get("nativeTaskId") != expected_task_id):
                 raise DispatchError("Native task binding changed; refresh its original receipt.", code="DISPATCH_CONFLICT")
-            return await self._update(record, lambda client: client.cancel_task(task_id=record["nativeTaskId"]))
+            return await self._update(
+                record,
+                lambda client: client.cancel_task(task_id=record["nativeTaskId"]),
+                operation="dispatch.cancel",
+            )
 
     async def dismiss_corrupt(self, dispatch_id: str, *, confirmed: bool, reason: str = "") -> dict[str, Any]:
         """Archive an unreadable or shape-invalid record after explicit confirmation.
@@ -1379,7 +1962,7 @@ class DispatchService:
 
                 if records:
                     try:
-                        await self._call(project_id, run)
+                        await self._call(project_id, run, operation="dispatch.refresh_batch")
                     except Exception as exc:
                         code = exc.code if isinstance(exc, DispatchError) else "BACKEND_UNAVAILABLE"
                         for row in records:
@@ -1444,21 +2027,34 @@ class DispatchService:
                 records.append(self._public(record))
         return records
 
-    async def _call(self, project_id: str, action: Callable[[Any], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
-        project_root = self._project(project_id)
+    async def _call_once(
+        self,
+        project_id: str,
+        project_root: Path,
+        state_path: Path,
+        action: Callable[[Any], Awaitable[dict[str, Any]]],
+        *,
+        check_pending_recovery: bool = False,
+        allow_join_flight: bool = False,
+    ) -> tuple[Any, DispatchError | None, str, str, bool, _RecoveryFlight | None]:
+        """Run one locked backend call and always release ``_project_locks[project_id]`` on exit."""
         async with self._project_locks.setdefault(project_id, anyio.Lock()):
             if self._project(project_id) != project_root:
                 raise DispatchError("Project binding changed before admission.", code="PROJECT_BINDING_CHANGED")
+            if allow_join_flight:
+                active_flight = self._active_recovery_flight(project_id, project_root)
+                if active_flight is not None:
+                    return _JOIN_RECOVERY_FLIGHT, None, "", "", False, active_flight
             # Reconstructing re-reads the native credential ledger and Launcher
             # descriptor, including changed token/URL/revision after a restart.
             # No MCP lifecycle or shutdown is entered when this object expires.
             # ``None`` only if the factory itself raised; the timeout reconcile
             # branch below must never see an unbound name.
             client: Any = None
-            client = self._client_factory(
-                project_root,
-                state_path=self._root / "credentials" / f"{_digest(project_id + self._binding(project_root))}.json",
-            )
+            has_pending_recovery = False
+            client = self._client_factory(project_root, state_path=state_path)
+            if check_pending_recovery:
+                has_pending_recovery = _has_pending_management_recovery(client, state_path)
             try:
                 await _bounded_native_request(client.diagnostics())
                 if self._project(project_id, require_available=False) != project_root:
@@ -1477,11 +2073,13 @@ class DispatchService:
                                 client._state = client._load_state()
                     if self._active_project_clients.get(project_id) is previous:
                         self._active_project_clients.pop(project_id, None)
+                    if check_pending_recovery and not has_pending_recovery:
+                        has_pending_recovery = _has_pending_management_recovery(client, state_path)
                 slot = _ActiveProjectClient(client) if isinstance(client, ManagedAgentBackendClient) else None
                 if slot is not None:
                     self._active_project_clients[project_id] = slot
                 try:
-                    return await action(client)
+                    return await action(client), None, "", "", has_pending_recovery, None
                 finally:
                     if slot is not None:
                         # Stop new borrows before waiting. Otherwise staggered
@@ -1497,15 +2095,133 @@ class DispatchService:
                             if self._active_project_clients.get(project_id) is slot:
                                 slot.closing = False
             except BackendClientError as exc:
+                if check_pending_recovery and not has_pending_recovery:
+                    has_pending_recovery = _has_pending_management_recovery(client, state_path)
                 code = re.sub(r"[^A-Z0-9_]", "_", str(exc.code).upper())[:80] or "BACKEND_ERROR"
                 if code == "BACKEND_TIMEOUT" and client is not None:
                     receipt = await self._reconcile_after_timeout(client, exc)
                     if receipt is not None:
-                        return receipt
-                raise DispatchError(
-                    _backend_error_message(exc), code=code,
+                        return receipt, None, "", "", has_pending_recovery, None
+                dispatch_error = DispatchError(
+                    _backend_error_message(exc),
+                    code=code,
                     recovery=_identity_recovery(exc, project_id),
-                ) from None
+                )
+                return None, dispatch_error, code, str(getattr(exc, "reason", "") or ""), has_pending_recovery, None
+
+    async def _call(
+        self,
+        project_id: str,
+        action: Callable[[Any], Awaitable[dict[str, Any]]],
+        *,
+        retry_on_backend_recovery: bool = False,
+        operation: str | None = None,
+        cancel_checker: Callable[[], Any] | None = None,
+    ) -> dict[str, Any]:
+        project_root = self._project(project_id)
+        state_path = self._credential_path(project_id, project_root)
+        # Centralized read-only allowlist is the sole authority whenever an
+        # operation name is supplied; direct callers default to False.
+        allow_retry = (
+            can_retry_on_backend_recovery(operation)
+            if operation is not None
+            else bool(retry_on_backend_recovery)
+        )
+        check_pending_recovery = operation == "management.authorization_status_read_only"
+        effective_cancel = (
+            cancel_checker if cancel_checker is not None else _RECOVERY_CANCEL_CHECKER.get()
+        )
+        can_pre_join = allow_retry and not check_pending_recovery
+
+        async def _join_and_retry(existing: _RecoveryFlight) -> dict[str, Any]:
+            if existing.done.is_set():
+                recovered = existing.recovered
+            else:
+                budget = self._recovery_wait_budget(
+                    project_id,
+                    code=existing.initial_error.code,
+                    reason=existing.initial_reason,
+                )
+                recovered = await self._wait_for_backend_recovery(
+                    project_id,
+                    project_root,
+                    state_path,
+                    initial_error=existing.initial_error,
+                    initial_reason=existing.initial_reason,
+                    budget_seconds=budget,
+                    cancel_checker=effective_cancel,
+                    existing_flight=existing,
+                )
+            if not recovered:
+                raise DispatchError(
+                    str(existing.initial_error),
+                    code=existing.initial_error.code,
+                    recovery=deepcopy(existing.initial_error.recovery),
+                )
+            retry_result, retry_error, _, _, _, _ = await self._call_once(
+                project_id,
+                project_root,
+                state_path,
+                action,
+                check_pending_recovery=False,
+                allow_join_flight=False,
+            )
+            if retry_error is not None:
+                raise retry_error
+            return retry_result
+
+        if can_pre_join:
+            existing = self._active_recovery_flight(project_id, project_root)
+            if existing is not None:
+                return await _join_and_retry(existing)
+
+        result, initial_error, code, reason, has_pending_recovery, joined_flight = await self._call_once(
+            project_id,
+            project_root,
+            state_path,
+            action,
+            check_pending_recovery=check_pending_recovery,
+            allow_join_flight=can_pre_join,
+        )
+        if result is _JOIN_RECOVERY_FLIGHT and joined_flight is not None:
+            return await _join_and_retry(joined_flight)
+        if initial_error is None:
+            return result
+
+        if (
+            not allow_retry
+            or has_pending_recovery
+            or code not in _RECOVERY_RETRY_ERROR_CODES
+        ):
+            raise initial_error
+
+        budget = self._recovery_wait_budget(project_id, code=code, reason=reason)
+        if budget <= 0.0 or _is_cancelled(effective_cancel):
+            raise initial_error
+
+        recovered = await self._wait_for_backend_recovery(
+            project_id,
+            project_root,
+            state_path,
+            initial_error=initial_error,
+            initial_reason=reason,
+            budget_seconds=budget,
+            cancel_checker=effective_cancel,
+        )
+        if not recovered:
+            raise initial_error
+
+        retry_result, retry_error, _, _, _, _ = await self._call_once(
+            project_id,
+            project_root,
+            state_path,
+            action,
+            check_pending_recovery=False,
+            allow_join_flight=False,
+        )
+        if retry_error is not None:
+            raise retry_error
+        return retry_result
 
     @staticmethod
     async def _reconcile_after_timeout(client: Any, exc: BackendClientError) -> dict[str, Any] | None:
@@ -1569,9 +2285,15 @@ class DispatchService:
 
         return submit
 
-    async def _update(self, record: dict[str, Any], action: Callable[[Any], Awaitable[dict[str, Any]]]) -> dict[str, Any]:
+    async def _update(
+        self,
+        record: dict[str, Any],
+        action: Callable[[Any], Awaitable[dict[str, Any]]],
+        *,
+        operation: str | None = None,
+    ) -> dict[str, Any]:
         try:
-            payload = await self._call(record["projectId"], action)
+            payload = await self._call(record["projectId"], action, operation=operation)
             task_id = str(payload.get("taskId") or "")
             if not task_id or (record.get("nativeTaskId") and task_id != record["nativeTaskId"]):
                 raise DispatchError("Invalid native task reference.", code="BACKEND_PROTOCOL_ERROR")
@@ -1657,4 +2379,10 @@ class DispatchService:
         return result
 
 
-__all__ = ["DispatchError", "DispatchService"]
+__all__ = [
+    "DispatchError",
+    "DispatchService",
+    "READ_ONLY_RECOVERY_RETRY_OPERATIONS",
+    "can_retry_on_backend_recovery",
+    "recovery_cancel_scope",
+]
