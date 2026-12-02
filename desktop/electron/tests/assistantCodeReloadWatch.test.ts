@@ -1,4 +1,5 @@
 /** Dependency-injected coverage for the idle assistant-host code-reload watch. */
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
   ASSISTANT_CODE_RELOAD_INTERVAL_MS,
@@ -266,6 +267,22 @@ describe("parseAssistantCodeFreshness", () => {
       { assistantHost: assistantHostPanel(), layers: { assistantHost: { current: false, action: "restart_everything" } } }]) {
       expect(parseAssistantCodeFreshness(value)).toBeNull();
     }
+  });
+});
+
+/** Source contract: the watch is wired in the Electron main process. */
+describe("main.ts wiring contract", () => {
+  it("starts the watch with the resident host and stops it inside stopLauncherAssistant", () => {
+    const source = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+    // Started with the resident host, fed from the orchestrated workbench URL.
+    expect(source).toContain("assistantCodeReloadWatch = startAssistantCodeReloadWatch({");
+    expect(source).toContain("fetchFreshness: defaultFetchAssistantCodeFreshness({ port: assistantWatchPort })");
+    // Stopped and cleared inside the assistant stop path, not only at exit.
+    const stopStart = source.indexOf("async function stopLauncherAssistant");
+    expect(stopStart).toBeGreaterThan(-1);
+    const stopBody = source.slice(stopStart, source.indexOf("\n}\n", stopStart));
+    expect(stopBody).toContain("assistantCodeReloadWatch?.stop()");
+    expect(stopBody).toContain("assistantCodeReloadWatch = null");
   });
 });
 

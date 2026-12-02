@@ -29,6 +29,7 @@ import {
 } from "./cli/desktopCli.js";
 import { IPC_CHANNELS } from "./ipc.js";
 import { AssistantHost } from "./assistant/assistantHost.js";
+import { defaultFetchAssistantCodeFreshness, startAssistantCodeReloadWatch, type AssistantCodeReloadWatchHandle } from "./assistant/codeReloadWatch.js";
 import { acquireAssistantLifecycleLease, combineAssistantActiveWork, type AssistantLifecycleLease } from "./assistant/lifecycleGuard.js";
 import { startAssistantEventPump } from "./assistant/assistantEventPump.js";
 import { InitialMigrationResults } from "./assistant/initialMigrationResults.js";
@@ -639,6 +640,9 @@ const localDebuggingEnabled = configureLocalDebugging(app, desktopLaunchArgv,
 if (lockDecision.action === "continue_as_primary") configureWindowsNotificationIdentity(app);
 
 let launcherAssistantHost: AssistantHost | null = null;
+/** Idle code-reload watch for the resident assistant host; lives with the
+ * resident stack and stops with it (stopLauncherAssistant). */
+let assistantCodeReloadWatch: AssistantCodeReloadWatchHandle | null = null;
 let launcherAssistantWindow: AssistantWindow | null = null;
 let launcherAssistantBrowser: AssistantBrowser | null = null;
 const themeProjection = new ThemeProjectionTracker();
@@ -1646,6 +1650,25 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
           }, appearanceControl: true, browserControl: true, initialMigrationControl,
         });
         launcherAssistantHost = host;
+        // Idle code-reload watch: when merged assistant-only code lands, the
+        // watch asks the workbench code-freshness layer and reloads this host
+        // while it is idle (never interrupts a working host). The watch holds
+        // this same host instance — restartForUser stops and starts
+        // generations on it, so the reference stays valid across reloads.
+        assistantCodeReloadWatch?.stop();
+        let assistantWatchPort = 0;
+        try { assistantWatchPort = Number(new URL(resolveOrchestratedWorkbenchUrl()).port || 0); }
+        catch { assistantWatchPort = 0; }
+        if (assistantWatchPort > 0) {
+          assistantCodeReloadWatch = startAssistantCodeReloadWatch({
+            host: {
+              state: () => host.snapshot().state,
+              lifecycleStatus: () => host.lifecycleStatus(),
+              reload: () => host.reloadForCode(),
+            },
+            fetchFreshness: defaultFetchAssistantCodeFreshness({ port: assistantWatchPort }),
+          });
+        }
         launcherAssistantWindow = new AssistantWindow(paths, host, () => shutdownApproved, requestOpenLauncherFromAssistant);
         // Resident host session-event pump: light envelopes only, fanned out to
         // the float and the launcher control window. Host retirement aborts the
@@ -1869,6 +1892,8 @@ async function stopLauncherAssistant(): Promise<void> {
         }
       }
       stopLauncherAssistantReminders = null;
+      assistantCodeReloadWatch?.stop();
+      assistantCodeReloadWatch = null;
       launcherAssistantBrowser?.dispose();
       launcherAssistantBrowser = null;
       launcherAssistantExitReady = true;
