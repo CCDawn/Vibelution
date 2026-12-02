@@ -28,7 +28,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import vibelution_storage
+from config import paths, public_config
 from core.infrastructure import agent_session, git_memory
+from core.logging.logger import LOG_ROOT
 from core.prompt_manager import codebase_map_builder as cmb
 
 root = Path(sys.argv[1])
@@ -46,14 +48,52 @@ def track(source, filename="<unknown>", *args, **kwargs):
     return parse(source, filename, *args, **kwargs)
 ast.parse = track
 view = cmb.get_codebase_map(current_goal="feature", state_memory="private task state")
-print(json.dumps({"parsed": parsed, "view": view}))
+print(json.dumps({
+    "parsed": parsed,
+    "view": view,
+    "paths": {
+        "config": str(public_config.CONFIG_PATH),
+        "config_home": str(paths.resolve_config_home()),
+        "data": str(paths.resolve_data_home()),
+        "projects": str(vibelution_storage.resolve_projects_home()),
+        "logs": LOG_ROOT,
+    },
+}))
 '''
 
 
 def _fresh_process(project):
+    private = project.parent / "private"
+    config_home = private / "config"
+    temp = private / "tmp"
+    for directory in (config_home, temp):
+        directory.mkdir(parents=True, exist_ok=True)
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith("VIBELUTION_") and "API_KEY" not in key.upper()
+    }
+    env.update({
+        "HOME": str(private / "user"),
+        "USERPROFILE": str(private / "user"),
+        "LOCALAPPDATA": str(private / "local"),
+        "APPDATA": str(private / "roaming"),
+        "TEMP": str(temp),
+        "TMP": str(temp),
+        "TMPDIR": str(temp),
+        "VIBELUTION_CONFIG_HOME": str(config_home),
+        "VIBELUTION_CONFIG_PATH": str(config_home / "config.toml"),
+        "VIBELUTION_DATA_HOME": str(private / "data"),
+        "VIBELUTION_PROJECTS_HOME": str(private / "projects"),
+        # Give import-time logging a fixture project identity, even when the
+        # repository running the test is a primary checkout with legacy logs.
+        "VIBELUTION_PROCESS_ROLE": "launcher_assistant",
+        "VIBELUTION_ASSISTANT_NATIVE_ROOT": str(project),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
     proc = subprocess.run(
         [sys.executable, "-c", _VIEW_SCRIPT, str(project)],
         cwd=_REPO_ROOT,
+        env=env,
         capture_output=True,
         text=True,
         check=True,
@@ -80,10 +120,39 @@ def _snapshot_path(project):
     return next((project.parent / "cache").rglob("*.json"))
 
 
-def test_fresh_process_reuses_metadata_with_valid_markdown(project):
+def test_fresh_process_reuses_metadata_with_valid_markdown(project, monkeypatch):
+    identity = project / ".vibelution" / "project.json"
+    identity.parent.mkdir()
+    identity.write_text('{"schemaVersion":1,"projectId":"snapshot-test"}', encoding="utf-8")
+    inherited = project.parent / "inherited"
+    # Simulate operator overrides without ever letting the unfixed subprocess
+    # resolve a real operator path.
+    for name, path in {
+        "HOME": inherited / "user",
+        "USERPROFILE": inherited / "user",
+        "LOCALAPPDATA": inherited / "local",
+        "APPDATA": inherited / "roaming",
+        "VIBELUTION_CONFIG_PATH": inherited / "config" / "config.toml",
+        "VIBELUTION_CONFIG_HOME": inherited / "config",
+        "VIBELUTION_DATA_HOME": inherited / "data",
+        "VIBELUTION_PROJECTS_HOME": inherited / "projects",
+        "VIBELUTION_ASSISTANT_NATIVE_ROOT": project,
+    }.items():
+        monkeypatch.setenv(name, str(path))
+    monkeypatch.setenv("VIBELUTION_PROCESS_ROLE", "launcher_assistant")
+
     baseline = _fresh_process(project)
     restored = _fresh_process(project)
 
+    private = project.parent / "private"
+    for process in (baseline, restored):
+        resolved = {key: Path(value) for key, value in process["paths"].items()}
+        assert resolved["config"] == private / "config" / "config.toml"
+        assert resolved["config_home"] == private / "config"
+        assert resolved["data"] == private / "data"
+        assert resolved["projects"] == private / "projects"
+        assert resolved["logs"].is_relative_to(private / "projects")
+        assert resolved["logs"].name == "logs"
     assert sorted(baseline["parsed"]) == ["core/feature.py", "core/helper.py"]
     assert restored["view"] == baseline["view"]
     assert "feature description" in restored["view"]
