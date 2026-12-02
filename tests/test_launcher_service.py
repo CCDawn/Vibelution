@@ -4319,10 +4319,11 @@ def test_launcher_status_exposes_restart_queue_with_electron_owner(tmp_path, mon
 def test_launcher_status_restart_queue_is_bounded_and_truncated(tmp_path, monkeypatch):
     _pin_restart_queue_status_base(tmp_path, monkeypatch)
     monkeypatch.setattr(launcher_service, "electron_owns_main_line_queue", lambda: False)
+    exact_limit_reason = "y" * 200
     intents = [
         _restart_queue_intent(
             f"intent_{index:02d}",
-            reason="x" * 500 if index == 0 else f"reason-{index}",
+            reason="x" * 500 if index == 0 else (exact_limit_reason if index == 1 else f"reason-{index}"),
         )
         for index in range(25)
     ]
@@ -4335,7 +4336,10 @@ def test_launcher_status_restart_queue_is_bounded_and_truncated(tmp_path, monkey
     assert restart_queue["pendingCount"] == 25
     assert len(restart_queue["pending"]) == 20
     assert restart_queue["pending"][0]["intentId"] == "intent_00"
-    assert len(restart_queue["pending"][0]["reason"]) == 200
+    assert len(restart_queue["pending"][0]["reason"]) <= 200
+    assert restart_queue["pending"][0]["reason"].endswith("...")
+    assert restart_queue["pending"][1]["reason"] == exact_limit_reason
+    assert restart_queue["pending"][2]["reason"] == "reason-2"
     assert restart_queue["pending"][-1]["intentId"] == "intent_19"
 
 

@@ -2997,7 +2997,7 @@ def _restart_intent_queue_summary() -> dict[str, Any]:
             "failureCount": _restart_queue_int(intent.get("failureCount")),
             "nextAllowedAt": str(intent.get("nextAllowedAt") or ""),
             "requestedBy": str(intent.get("requestedBy") or ""),
-            "reason": _truncate(str(intent.get("reason") or ""), _RESTART_QUEUE_REASON_LIMIT),
+            "reason": _truncate_restart_reason(intent.get("reason"), _RESTART_QUEUE_REASON_LIMIT),
         }
         for intent in intents[:_RESTART_QUEUE_MAX_ITEMS]
     ]
@@ -3006,6 +3006,17 @@ def _restart_intent_queue_summary() -> dict[str, Any]:
         "pendingCount": len(intents),
         "pending": pending,
     }
+
+
+def _truncate_restart_reason(value: object, limit: int = _RESTART_QUEUE_REASON_LIMIT) -> str:
+    """Keep reason within ``limit`` total characters (unlike ``_truncate``, which appends '...' past limit)."""
+
+    text = str(value or "")
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[: max(0, limit)]
+    return text[: limit - 3] + "..."
 
 
 def _restart_queue_int(value: object) -> int:
