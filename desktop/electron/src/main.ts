@@ -114,6 +114,7 @@ import {
 } from "./notifications/humanAttentionNotifications.js";
 import { createDesktopPaths, resolveDesktopBundleRoot, resolveDesktopEntryCatalogPath, type DesktopPaths } from "./paths.js";
 import { fetchLauncherControlToken, runDesktopActionOnce } from "./protocol/desktopActionClient.js";
+import { ModelSettingsWorkerClient } from "./process/modelSettingsWorker.js";
 import { BackendControlTokenOwner } from "./protocol/backendControlToken.js";
 import { PROJECT_SLOT_LIFECYCLE_COMMANDS, planProjectSlot, projectSlotWindowAction } from "./protocol/applyProjectSlot.js";
 import {
@@ -125,6 +126,7 @@ import {
 } from "./protocol/launcherControlClient.js";
 import {
   createLauncherIpcHost,
+  LAUNCHER_IPC_HOST_NOT_READY,
   type LauncherIpcInvokePayload,
   type OrchestratedBranchInstanceResult,
   type OrchestratedLifecycleResult
@@ -377,6 +379,10 @@ let desktopSessionRevision = 0;
 let desktopControlRecoveryPromise: Promise<void> | null = null;
 let shutdownApproved = false;
 let launcherIpcHost: ReturnType<typeof createLauncherIpcHost> | null = null;
+let launcherModelSettingsWorker: { scope: string; client: ModelSettingsWorkerClient } | null = null;
+let launcherModelSettingsSwitch: Promise<void> = Promise.resolve();
+let launcherModelSettingsExitReady = false;
+let launcherModelSettingsExitPromise: Promise<void> | null = null;
 let resolveLauncherControlPlaneReady: (() => void) | null = null;
 const launcherControlPlaneReady = new Promise<void>((resolve) => {
   resolveLauncherControlPlaneReady = resolve;
@@ -1931,6 +1937,7 @@ function resumeLauncherAssistantAfterCancelledExit(): Promise<void> {
 
 async function exitDesktopShellProcess(): Promise<void> {
   await stopLauncherAssistant();
+  await closeLauncherModelSettingsWorker();
   app.exit(0);
 }
 
@@ -7627,11 +7634,49 @@ function stopLauncherStateFileHints(): void {
   launcherStateStatSignatures.clear();
 }
 
+async function invokeLauncherModelSettings(payload: unknown) {
+  const access = launcherModelSettingsSwitch.then(async () => {
+    if (shutdownApproved) return null;
+    const input = {
+      workspaceRoot: createDesktopPathsForApp().workspaceRoot,
+      pythonPath: desktopPythonPath(),
+      operatorConfigPath: launcherBootstrap?.operatorConfigPath
+        || String(desktopEnvironment().VIBELUTION_CONFIG_PATH || "").trim(),
+    };
+    if (!input.pythonPath || !input.operatorConfigPath) return null;
+    const scope = JSON.stringify(input);
+    if (launcherModelSettingsWorker?.scope !== scope) {
+      await launcherModelSettingsWorker?.client.close();
+      launcherModelSettingsWorker = null;
+      if (shutdownApproved) return null;
+      launcherModelSettingsWorker = { scope, client: new ModelSettingsWorkerClient(input) };
+    }
+    return launcherModelSettingsWorker.client;
+  });
+  launcherModelSettingsSwitch = access.then(() => undefined, () => undefined);
+  const client = await access;
+  return client ? await client.invoke(payload) : {
+    ok: false as const,
+    error: { code: LAUNCHER_IPC_HOST_NOT_READY, message: "本地模型配置服务尚未就绪。" },
+  };
+}
+
+async function closeLauncherModelSettingsWorker(): Promise<void> {
+  const closing = launcherModelSettingsSwitch.then(async () => {
+    const owned = launcherModelSettingsWorker;
+    launcherModelSettingsWorker = null;
+    await owned?.client.close();
+  });
+  launcherModelSettingsSwitch = closing.then(() => undefined, () => undefined);
+  await closing;
+}
+
 function resolveLauncherIpcHost() {
   if (launcherIpcHost !== null) {
     return launcherIpcHost;
   }
   launcherIpcHost = createLauncherIpcHost({
+    invokeModelSettings: invokeLauncherModelSettings,
     resolveContext: async () => {
       if (launcherBootstrap === null) {
         return null;
@@ -8025,6 +8070,7 @@ async function ensureProjectControlPlane(workspaceRoot = "", managementOnly = fa
     projectControlPlaneAutomaticLifecycle = !managementOnly;
     projectControlPlaneRecoveryNotBefore = managementOnly ? Date.now() : undefined;
     if (deferred) {
+      await closeLauncherModelSettingsWorker();
       projectControlPlaneLaunchSettings = resolveDeferredProjectLaunchSettings({
         env: process.env, cliArgs: desktopCliArgs, resourcesRoot: process.resourcesPath,
         userDataRoot: app.getPath("userData"),
@@ -8577,6 +8623,14 @@ app.on("open-url", (event, rawUrl) => {
 
 app.on("before-quit", (event) => {
   if (assistantOnly) shutdownApproved = true;
+  if (shutdownApproved && !launcherModelSettingsExitReady) {
+    event.preventDefault();
+    launcherModelSettingsExitPromise ??= closeLauncherModelSettingsWorker().then(() => {
+      launcherModelSettingsExitReady = true;
+      app.quit();
+    }).catch(() => { console.warn("MODEL_SETTINGS_WORKER_CLOSE_FAILED"); });
+    return;
+  }
   if (shutdownApproved && launcherAssistantStarting && !launcherAssistantExitReady) {
     event.preventDefault();
     void stopLauncherAssistant().then(() => app.quit()).catch(() => console.warn("ASSISTANT_STOP_FAILED"));
