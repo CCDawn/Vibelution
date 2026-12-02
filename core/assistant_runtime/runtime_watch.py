@@ -39,6 +39,9 @@ _FRESH_FOR = 60.0
 _STALL_AFTER = 2 * 3600
 _BLOCK_AFTER = 5 * 60
 _FAIL_AFTER = 2 * 60
+_READ_AUTHORITY_UNAVAILABLE = {"SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
+    "TARGET_BINDING_CHANGED", "AUTHORIZATION_CONFLICT", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE", "MANAGEMENT_IDENTITY_ROTATED"}
+_SUBJECT_AUTHORITY_UNAVAILABLE = _READ_AUTHORITY_UNAVAILABLE - {"SCOPE_DENIED", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"}
 
 
 def _digest(value):
@@ -110,6 +113,9 @@ class RuntimeWatchObserver:
         self._path = directory / "runtime-watch.json"
         self._lock = threading.RLock()
         self._fresh = {}
+        self._runtime_fresh = set()
+        self._runtime_denied = set()
+        self._subject_denied = set()
         self._pass_guards = {}
         self._pending_management = None
         self.status = {"state": "unknown"}
@@ -200,11 +206,16 @@ class RuntimeWatchObserver:
                 if projects.get(item["projectId"]) == item["binding"]}
         self._fresh = {key: value for key, value in self._fresh.items()
                        if value[0]["projectId"] in projects and self.current(value[0])}
+        self._runtime_fresh.intersection_update(self._fresh)
 
     def current(self, event):
         with self._lock:
             observed = self._fresh.get(event["eventId"])
             try:
+                if event["eventId"] in self._runtime_fresh and event["projectId"] in self._runtime_denied:
+                    return False
+                if event.get("kind") == "management_request" and event["projectId"] in self._subject_denied:
+                    return False
                 if event.get("kind") == "management_request" and self._observation_only(event):
                     return False
                 if event.get("kind") == "platform_runtime" and self._runtime_observation_only(event):
@@ -232,12 +243,32 @@ class RuntimeWatchObserver:
         except Exception:
             return True
 
-    def _event(self, ref, issue, status, episode, binding):
+    def _deny_runtime_reads(self, project, code=None):
+        self._runtime_denied.add(project)
+        if code in _SUBJECT_AUTHORITY_UNAVAILABLE:
+            self._subject_denied.add(project)
+            for event_id, observation in list(self._fresh.items()):
+                if observation[0]["projectId"] == project and observation[0].get("kind") == "management_request":
+                    self._fresh.pop(event_id, None)
+        for event_id in list(self._runtime_fresh):
+            observation = self._fresh.get(event_id)
+            if observation and observation[0]["projectId"] == project:
+                self._fresh.pop(event_id, None)
+                self._runtime_fresh.discard(event_id)
+        for source in self._state["sources"].values():
+            if source["projectId"] == project and "ref" not in source and (
+                    source["runtimeKind"] in KINDS or project in self._subject_denied and source["runtimeKind"] == "commands"):
+                source.update(coverage="unavailable", failures=0)
+                source.pop("failedAt", None)
+
+    def _event(self, ref, issue, status, episode, binding, *, runtime_read=False):
         event = runtime_event({"kind": "platform_runtime", **ref, "issue": issue,
                                "status": status, "episode": _digest(episode)})
         if event is None:
             raise ValueError("runtime_watch_event_invalid")
         self._fresh[event["eventId"]] = event, self._pass_guards[ref["projectId"]], time.monotonic()
+        if runtime_read:
+            self._runtime_fresh.add(event["eventId"])
         return event
 
     def _observe(self, project, row, binding, now):
@@ -275,7 +306,7 @@ class RuntimeWatchObserver:
             issue = "attention_required"
         elif status in _ACTIVE and item["samples"] >= 3 and now - item["changedAt"] >= _STALL_AFTER:
             issue = "no_progress"
-        return [] if issue is None else [self._event(ref, issue, status, [key, issue, item["changedAt"]], binding)]
+        return [] if issue is None else [self._event(ref, issue, status, [key, issue, item["changedAt"]], binding, runtime_read=True)]
 
     def _failure(self, source, now, *, coverage=False):
         source["failures"] = source.get("failures", 0) + 1
@@ -293,7 +324,8 @@ class RuntimeWatchObserver:
                "flowId": "source-coverage" if kind == "research_run" else ""}
         issue = "coverage_unavailable" if coverage else "read_failed"
         return [self._event(ref, issue, "unavailable", [source["projectId"], source["runtimeKind"], issue,
-                                                     ref["resourceId"], source["failedAt"]], source["binding"])]
+                                                     ref["resourceId"], source["failedAt"]], source["binding"],
+                            runtime_read="ref" not in source)]
 
     def _dispatch_errors(self, rows, projects, now):
         """A stale receipt with lastError cannot masquerade as a fresh terminal."""
@@ -453,7 +485,12 @@ class RuntimeWatchObserver:
         refs = {key: ref[field] for key, field in (("session_id", "sessionId"), ("team_id", "teamId"), ("flow_id", "flowId"))
                 if ref[field] and (ref["runtimeKind"] in {"team_run", "research_run"} and field in {"teamId", "flowId"}
                                   or ref["runtimeKind"] in {"session_turn", "session_queue"} and field == "sessionId")}
-        detail = await self.dispatch.management.runtime(project, "get", kind=ref["runtimeKind"], resource_id=ref["resourceId"], **refs)
+        try:
+            detail = await self.dispatch.management.runtime(project, "get", kind=ref["runtimeKind"], resource_id=ref["resourceId"], **refs)
+        except Exception as error:
+            if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
+                self._deny_runtime_reads(project, error.code)
+            raise
         if (not isinstance(detail, dict) or detail.get("projectId") != project or not isinstance(detail.get("operation"), dict)
                 or _reference(project, detail["operation"]) != ref or self._guard(project) != self._pass_guards[project]):
             raise ValueError("runtime_watch_command_target_changed")
@@ -462,7 +499,7 @@ class RuntimeWatchObserver:
         settled = (status in _TERMINAL if command == "stop" else status == "paused" if command == "pause"
                    else status in {"running", "queued"} if command == "resume" else False)
         if settled:
-            events.append(self._event(ref, "control_settled", status, [request_id, command], item["binding"]))
+            events.append(self._event(ref, "control_settled", status, [request_id, command], item["binding"], runtime_read=True))
         return events
 
     async def _commands(self, project, source, now):
@@ -483,7 +520,7 @@ class RuntimeWatchObserver:
         # Advance before any target read: one unreadable request cannot keep
         # later references out of the lane, including across host restarts.
         source["offset"] = following or 0
-        events = []
+        events, denied = [], False
         for row in page["requests"]:
             if (not isinstance(row, dict) or set(row) != {"projectId", "action", "requestId"}
                     or row.get("projectId") != project or row.get("action") not in ACTION_MODELS
@@ -504,12 +541,18 @@ class RuntimeWatchObserver:
             self._pending_management = item
             try:
                 events.extend(await self._request(project, ref, item, now))
-            except Exception:
-                events.extend(self._management_failure(item, now))
+            except Exception as error:
+                if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
+                    denied = True
+                    self._clear_management_event(ref)
+                    item.update(status="unavailable", failures=0, lastSeen=now)
+                    item.pop("failedAt", None)
+                else:
+                    events.extend(self._management_failure(item, now))
             self._pending_management = None
         source.pop("failedAt", None)
         source["failures"] = 0
-        source["coverage"] = "available" if page.get("status", "ok") == "ok" else "partial"
+        source["coverage"] = "available" if not denied and page.get("status", "ok") == "ok" else "partial"
         source["lastSeen"] = now
         return events
 
@@ -519,6 +562,8 @@ class RuntimeWatchObserver:
             self.status = {"state": "unavailable"}
             return []
         projects = self._authorized()
+        self._runtime_denied.clear()
+        self._subject_denied.clear()
         self._pass_guards = {}
         for project in list(projects):
             try:
@@ -551,7 +596,9 @@ class RuntimeWatchObserver:
                     source["coverage"] = "unknown"
                     source["scanFromZero"], source["scanComplete"] = False, False
                     # A moving snapshot is ordinary progress, not a failing source.
-                    if getattr(error, "code", None) != "RUNTIME_SNAPSHOT_CHANGED":
+                    if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
+                        self._deny_runtime_reads(project, error.code)
+                    elif getattr(error, "code", None) != "RUNTIME_SNAPSHOT_CHANGED":
                         if kind != "commands":
                             source["offset"] = 0
                         events.extend(self._failure(source, observed))

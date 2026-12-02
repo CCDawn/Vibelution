@@ -81,6 +81,114 @@ def refresh(runtime, now):
     return asyncio.run(runtime._runtime.refresh(now=now))
 
 
+@pytest.mark.parametrize("code", ["SCOPE_DENIED", "TARGET_BINDING_CHANGED", "SUBJECT_REVOKED", "MANAGEMENT_IDENTITY_ROTATED"])
+def test_runtime_authority_denial_invalidates_other_kinds_without_paid_failure(platform, monkeypatch, code):
+    _, dispatch, runtime = platform
+    dispatch.management.rows["external_task"] = [operation(status="failed")]
+    event = next(e for e in refresh(runtime, 10000) if e["runtimeKind"] == "external_task")
+    assert runtime._runtime.current(event)
+    original = dispatch.management.runtime
+    async def denied(project, mode, **query):
+        if query["kind"] == "team_run":
+            error = RuntimeError("no runtime read authority")
+            error.code = code
+            raise error
+        return await original(project, mode, **query)
+    monkeypatch.setattr(dispatch.management, "runtime", denied)
+    calls = []
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", lambda **kw: calls.append(kw))
+    for now in (10200, 10400, 10600, 10800):
+        assert refresh(runtime, now) == []
+        assert not runtime._runtime.current(event)
+        assert runtime.inspect([], now=now)["wake"] == "none"
+    assert not calls and runtime.platform_observation["state"] == "partial"
+    monkeypatch.setattr(dispatch.management, "runtime", original)
+    assert any(e["resourceId"] == "external-1" for e in refresh(runtime, 11000))
+
+
+def test_runtime_denial_preserves_independent_dispatch_and_queue_ack_evidence(platform):
+    from core.assistant_runtime.runtime_watch import _reference
+    _, dispatch, runtime = platform
+    observer = runtime._runtime
+    refresh(runtime, 10000)
+    ref = _reference("project-a", operation())
+    independent = observer._event(ref, "read_failed", "unavailable", ["dispatch"], observer._binding("project-a"))
+    queue = _reference("project-a", operation(kind="session_queue", status="cancelled"))
+    ack = observer._event(queue, "control_settled", "cancelled", ["queue-cas"], observer._binding("project-a"))
+    live = observer._event(ref, "terminal", "failed", ["read"], observer._binding("project-a"), runtime_read=True)
+    dispatch.project_ids = lambda: ("project-a", "project-b")
+    observer._pass_guards["project-b"] = observer._guard("project-b")
+    other_ref = _reference("project-b", operation())
+    other = observer._event(other_ref, "terminal", "failed", ["other-project"], observer._binding("project-b"), runtime_read=True)
+    observer._deny_runtime_reads("project-a")
+    assert observer.current(independent) and observer.current(ack) and observer.current(other)
+    assert not observer.current(live)
+
+
+@pytest.mark.parametrize("code", ["SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
+    "TARGET_BINDING_CHANGED", "AUTHORIZATION_CONFLICT", "MANAGEMENT_IDENTITY_ROTATED"])
+def test_current_subject_denial_retracts_same_pass_management_review(platform, monkeypatch, code):
+    _, dispatch, runtime = platform
+    observer = runtime._runtime
+    ref = {"projectId": "project-a", "action": "flow_save", "requestId": "old"}
+    dispatch.management.requests = [ref]
+    async def receipt(*args, **kwargs):
+        return {**ref, "verified": False, "status": "unknown"}
+    async def reconciliation(*args, **kwargs):
+        return {**ref, "state": "requires_review", "evidence": "none", "code": "NATIVE_OUTCOME_REQUIRES_REVIEW",
+                "verified": False, "requiresReview": True, "target": {}, "untrustedContent": True}
+    monkeypatch.setattr(dispatch.management, "receipt", receipt)
+    monkeypatch.setattr(dispatch.management, "reconciliation", reconciliation, raising=False)
+    prior = refresh(runtime, 10000)[0]
+    original = dispatch.management.runtime
+    async def denied(project, mode, **query):
+        if query["kind"] == "team_run":
+            error = RuntimeError("current subject unavailable")
+            error.code = code
+            raise error
+        return await original(project, mode, **query)
+    monkeypatch.setattr(dispatch.management, "runtime", denied)
+    for now in (10200, 10400):
+        observer._state["cursor"] = len(runtime_watch.KINDS)  # Commands precede the current-grant refusal.
+        events = refresh(runtime, now)
+        if code == "SCOPE_DENIED":
+            assert [event["kind"] for event in events] == ["management_request"]
+            assert observer.current(prior)
+        else:
+            assert events == [] and not observer.current(prior)
+            assert runtime.inspect(events, now=now)["wake"] == "none"
+
+
+@pytest.mark.parametrize("runtime_get", [False, True])
+def test_command_denial_does_not_rewake_requires_review_or_hide_other_authority(platform, monkeypatch, runtime_get):
+    from core.assistant_runtime.runtime_watch import _digest, _reference
+    _, dispatch, runtime = platform
+    observer = runtime._runtime
+    refresh(runtime, 10000)
+    ref = {"projectId": "project-a", "action": "runtime_command" if runtime_get else "flow_save", "requestId": "old"}
+    dispatch.management.requests = [ref]
+    item = {"projectId": "project-a", "runtimeKind": "management_request", "binding": observer._binding("project-a"),
+            "ref": ref, "status": "requires_review", "changedAt": 10000, "failures": 3, "failedAt": 10000}
+    observer._state["rows"][_digest(["management_request", ref])] = item
+    stale = observer._management_issue(item)[0]
+    source_ref = _reference("project-a", operation())
+    other = observer._event(source_ref, "terminal", "failed", ["other-kind"], observer._binding("project-a"), runtime_read=True)
+    async def denied(*a, **kw):
+        error = RuntimeError("authority unavailable")
+        error.code = "SCOPE_DENIED" if runtime_get else "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"
+        raise error
+    if runtime_get:
+        dispatch.management.command = {"operation": operation(status="failed"), "command": "stop"}
+        monkeypatch.setattr(dispatch.management, "runtime", denied)
+    else:
+        monkeypatch.setattr(dispatch.management, "receipt", denied)
+    source = {"projectId": "project-a", "runtimeKind": "commands", "binding": observer._binding("project-a"), "offset": 0}
+    assert asyncio.run(observer._commands("project-a", source, 10200)) == []
+    assert not observer.current(stale)
+    assert observer.current(other) is (not runtime_get)
+    assert item["failures"] == 0 and "failedAt" not in item and source["coverage"] == "partial"
+
+
 def test_recovered_run_is_excluded_from_runtime_events_and_last_moment_admission(platform, monkeypatch):
     _, dispatch, runtime = platform
     historical = operation(kind="team_run", status="failed")
