@@ -39,24 +39,49 @@ function validPayload(overrides: Partial<LauncherIpcInvokePayload> = {}): Launch
 }
 
 describe("createLauncherIpcHost", () => {
-  it("uses the persistent Launcher service for model settings without admitting a lifecycle command", async () => {
+  it("routes model settings to its main-owned worker while the platform and old HTTP host are absent", async () => {
     const orchestrateLifecycle = vi.fn();
     const orchestrateLauncherApi = vi.fn();
-    const fetchImpl = vi.fn(async () => jsonResponse({ publicConfig: { llm: {} }, baseHash: "saved" }));
+    const resolveContext = vi.fn(async () => null);
+    const fetchImpl = vi.fn();
+    const invokeModelSettings = vi.fn(async () => ({ ok: true as const,
+      payload: { publicConfig: { llm: {} }, baseHash: "saved" } }));
     const host = createLauncherIpcHost({
-      resolveContext: async () => ({ launcherOrigin: "http://127.0.0.1:8765", controlToken: "test-token" }),
-      orchestrateLifecycle, orchestrateLauncherApi, fetchImpl,
+      resolveContext, invokeModelSettings, orchestrateLifecycle, orchestrateLauncherApi, fetchImpl,
     });
     const result = await host.invoke(validPayload({ path: "settings/models",
       init: { method: "POST", body: { action: "workspace" } } }));
     expect(result.ok).toBe(true);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("http://127.0.0.1:8765/api/launcher/settings/models");
-    expect(new Headers(init.headers).get("X-Vibelution-Control-Token")).toBe("test-token");
-    expect(JSON.parse(String(init.body))).toEqual({ action: "workspace" });
+    expect(invokeModelSettings).toHaveBeenCalledExactlyOnceWith({ action: "workspace" });
+    expect(resolveContext).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
     expect(orchestrateLifecycle).not.toHaveBeenCalled();
     expect(orchestrateLauncherApi).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to HTTP when the model settings worker is unavailable", async () => {
+    const resolveContext = vi.fn();
+    const fetchImpl = vi.fn();
+    const host = createLauncherIpcHost({ resolveContext, fetchImpl });
+    const result = await host.invoke(validPayload({ path: "settings/models",
+      init: { method: "POST", body: { action: "workspace" } } }));
+    expect(result).toMatchObject({ ok: false, error: { code: LAUNCHER_IPC_HOST_NOT_READY } });
+    expect(resolveContext).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid model-settings methods and redacts unexpected worker exceptions", async () => {
+    const invokeModelSettings = vi.fn().mockRejectedValue(new Error("private-draft-key"));
+    const host = createLauncherIpcHost({ resolveContext: vi.fn(), invokeModelSettings });
+    for (const init of [{ method: "GET" as const }, { method: "POST" as const, body: [] }]) {
+      expect(await host.invoke(validPayload({ path: "settings/models", init })))
+        .toMatchObject({ ok: false, error: { code: "LAUNCHER_IPC_INVALID_PAYLOAD" } });
+    }
+    expect(invokeModelSettings).not.toHaveBeenCalled();
+    const result = await host.invoke(validPayload({ path: "settings/models",
+      init: { method: "POST", body: { action: "workspace" } } }));
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("private-draft-key");
   });
 
   it("keeps the model settings path closed to nested paths and query parameters", async () => {

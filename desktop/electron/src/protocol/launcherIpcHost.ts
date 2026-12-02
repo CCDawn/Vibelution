@@ -111,8 +111,8 @@ function wantsCleanupMetadata(path: string): boolean {
 
 function isLauncherApiPath(path: string): boolean {
   // This endpoint is a closed local configuration protocol, not a proxy to
-  // Workbench routes. Keep it on the persistent Launcher service so pending
-  // credential capabilities survive between draft operations and apply.
+  // Workbench routes. A dedicated main-owned worker retains draft credential
+  // capabilities without attaching to the retired Python HTTP control plane.
   if (path.startsWith("settings/models")) return path === "settings/models";
   const raw = launcherApiRoute(path);
   if (!raw) {
@@ -233,6 +233,7 @@ export function createLauncherIpcHost(input: {
   orchestrateLifecycle?: (operation: string, payload: LauncherIpcInvokePayload) => Promise<OrchestratedLifecycleResult>;
   orchestrateBranchInstance?: (operation: string, payload: LauncherIpcInvokePayload) => Promise<OrchestratedBranchInstanceResult>;
   orchestrateLauncherApi?: (path: string, payload: LauncherIpcInvokePayload) => Promise<unknown>;
+  invokeModelSettings?: (payload: unknown) => Promise<LauncherIpcInvokeResult>;
   restartLatestShell?: () => Promise<OrchestratedLifecycleResult>;
   resolveLocalStatus?: () => unknown;
   resolveLocalBranchInstances?: () => unknown;
@@ -258,6 +259,20 @@ export function createLauncherIpcHost(input: {
         );
       }
       const apiRoute = launcherApiRoute(normalized.path);
+      if (apiRoute === "settings/models") {
+        if (normalized.init?.method !== "POST" || !normalized.init.body
+            || typeof normalized.init.body !== "object" || Array.isArray(normalized.init.body)) {
+          return launcherIpcError(LAUNCHER_IPC_INVALID_PAYLOAD, "Model settings requires a POST request object.");
+        }
+        if (!input.invokeModelSettings) {
+          return launcherIpcError(LAUNCHER_IPC_HOST_NOT_READY, "Model settings service is not ready.");
+        }
+        try {
+          return await input.invokeModelSettings(normalized.init.body);
+        } catch {
+          return launcherIpcError(LAUNCHER_IPC_NETWORK_ERROR, "模型设置服务暂时不可用，请重新读取。");
+        }
+      }
       if (apiRoute === "restart-latest-shell" && input.restartLatestShell) {
         try {
           return { ok: true, payload: await input.restartLatestShell() };
@@ -382,10 +397,7 @@ export function createLauncherIpcHost(input: {
           fetchImpl,
           resource: `${new URL(context.launcherOrigin).origin}/api/launcher/${normalized.path}`,
           operation: `launcher ipc ${normalized.path}`,
-          requestTimeoutMs: input.requestTimeoutMs ?? (apiRoute === "settings/models"
-            ? (["discoverProvider", "testLlm", "testDecisionModel", "checkModelCapabilities"].includes(
-                String((init.body as { action?: unknown } | undefined)?.action)) ? 120_000 : 15_000)
-            : undefined),
+          requestTimeoutMs: input.requestTimeoutMs,
           init: {
             method,
             headers,
