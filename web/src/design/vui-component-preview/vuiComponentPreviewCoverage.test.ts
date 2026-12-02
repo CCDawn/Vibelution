@@ -100,6 +100,10 @@ const previewExemptDesignSections = new Set([
   // queries; update state and its restart action are owned by Launcher IPC.
   "LauncherProjectRoute",
   "LauncherUpdatesRoute",
+  // Route-owned ConfigRoute composition requires the trusted Launcher model
+  // settings transport. Its real-route read/edit/save tests and isolated
+  // browser acceptance cover it without giving the gallery access to credentials.
+  "LauncherModelSettingsRoute",
   // Launcher-owned route compositions, not standalone VUI exports. Native
   // version/update state, settings drafts, instance lifecycles and maintenance
   // plans are covered by their interaction tests and the isolated real-route
