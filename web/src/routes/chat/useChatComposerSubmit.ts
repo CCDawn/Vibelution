@@ -22,9 +22,7 @@ import type {
   SessionReferenceAttachment,
   SessionTurnAcceptedResponse,
 } from "../../api/types";
-import type { RuntimeSummary } from "../../api/types/runtime";
 import type { TranslationKey } from "../../i18n/dictionary";
-import { removeChatTurnFromRuntimeSummary } from "./chatActiveWorkCache";
 import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
 import {
   bindActiveTurnLayerToTurnId,
@@ -99,7 +97,6 @@ import { startUserAction, type UserActionTracker } from "../../app/userActionTel
 import { isEditAcknowledged, rollbackEditResubmit } from "./chatEditResubmitState";
 import {
   resolveSessionStopTurnId,
-  cancelCongestedQueriesForSessionStop,
   type DeferredStopIntent,
 } from "./chatStopTurnModel";
 
@@ -576,7 +573,7 @@ export function useChatComposerSubmitActions({
   });
 
   const handleSubmitTurn = useCallback(() => {
-    if (!activeSessionId || isModelParametersSavePendingNow()) {
+    if (!activeSessionId || sessionStopping || isModelParametersSavePendingNow()) {
       return;
     }
     // Optimistic create shells are local-only until the server id is rebased.
@@ -1043,27 +1040,21 @@ export function useChatComposerSubmitActions({
   }, [activeSessionId, sessionBusy, switchHeadMutation]);
 
   const handleStopTurn = useCallback(() => {
-    if (!activeSessionId || sessionStopping) {
+    if (!activeSessionId || sessionStopping || pendingStopAfterAcceptRef.current.has(activeSessionId)
+      || (stopTurnMutation.isPending && stopTurnMutation.variables?.sessionId === activeSessionId)) {
       return;
     }
+    const uploadingSubmissionId = pendingUploadSubmissionRef.current.get(activeSessionId);
     const submitPending = Boolean(
       (submitTurnMutation.isPending && submitTurnMutation.variables?.sessionId === activeSessionId)
       || (editResubmitMutation.isPending && editResubmitMutation.variables?.sessionId === activeSessionId)
       || (regenerateMutation.isPending && regenerateMutation.variables?.sessionId === activeSessionId)
     );
-    if (!sessionBusy && !submitPending) {
+    if (!sessionBusy && !submitPending && !uploadingSubmissionId) {
       return;
     }
-    void cancelCongestedQueriesForSessionStop(queryClient, activeSessionId);
     const turnId = resolveSessionStopTurnId(detail, activeTurnId);
     if (!turnId) {
-      const sessionKey = queryKeys.session(activeSessionId);
-      const previousDetail = queryClient.getQueryData<SessionDetail>(sessionKey);
-      const stoppingAt = new Date().toISOString();
-      const optimisticDetail = markSessionDetailStopping(previousDetail, { requestedAt: stoppingAt });
-      if (optimisticDetail) {
-        queryClient.setQueryData(sessionKey, optimisticDetail);
-      }
       // A submission that is still uploading is also "not accepted yet": its
       // stop has to wait for the turn that upload will create. Only a turn that
       // is genuinely running, with no submission pending, can be stopped blind.
@@ -1071,13 +1062,22 @@ export function useChatComposerSubmitActions({
       // never seen it, so a blind stop would be addressed to nothing. Only a
       // real running turn with no submission behind it can be stopped blind.
       const optimisticLayerTurnId = (activeTurnId ?? "").startsWith("optimistic-");
-      if (!submitPending && !optimisticLayerTurnId && !pendingUploadSubmissionRef.current.has(activeSessionId)) {
+      if (!submitPending && !optimisticLayerTurnId && !uploadingSubmissionId) {
         // The turn is already running; the server resolves the live turn from
         // the session when this layer has no id for it. Waiting for an
         // acceptance that is never coming left the button painting a stopping
         // phase while the backend kept streaming.
         stopTurnMutation.mutate({ sessionId: activeSessionId, turnId: "" });
         return;
+      }
+      // Deferred stops enter the stopping phase before the POST has a turn id.
+      const sessionKey = queryKeys.session(activeSessionId);
+      void queryClient.cancelQueries({ queryKey: sessionKey, exact: true });
+      const previousDetail = queryClient.getQueryData<SessionDetail>(sessionKey);
+      const stoppingAt = new Date().toISOString();
+      const optimisticDetail = markSessionDetailStopping(previousDetail, { requestedAt: stoppingAt });
+      if (optimisticDetail) {
+        queryClient.setQueryData(sessionKey, optimisticDetail);
       }
       const pendingSubmissionId = submitTurnMutation.isPending
         && submitTurnMutation.variables?.sessionId === activeSessionId
@@ -1088,7 +1088,7 @@ export function useChatComposerSubmitActions({
           : regenerateMutation.isPending
             && regenerateMutation.variables?.sessionId === activeSessionId
             ? regenerateMutation.variables.clientSubmissionId
-            : pendingUploadSubmissionRef.current.get(activeSessionId);
+            : uploadingSubmissionId;
       pendingStopAfterAcceptRef.current.set(activeSessionId, {
         sessionId: activeSessionId,
         previousDetail,

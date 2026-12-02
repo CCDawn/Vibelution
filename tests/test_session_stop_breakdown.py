@@ -118,3 +118,27 @@ def test_logging_without_stages_is_a_no_op(caplog):
         control.log_session_stop_breakdown("session-empty", "turn-empty")
 
     assert not [record for record in caplog.records if "session_stop_breakdown" in record.getMessage()]
+
+
+def test_worker_checkpoint_records_stop_observation_before_persist(monkeypatch):
+    from core.web.services import session_service
+    from core.web.services.session import worker
+
+    turn_control = session_service.SessionTurnControl(session_id="checkpoint", turn_id="turn-a")
+    turn_control.request_stop("operator requested stop")
+    observed_at_persist = []
+    monkeypatch.setattr(session_service, "_record_session_turn_lifecycle_event", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        session_service, "_persist_session_turn_result",
+        lambda *a, **kw: observed_at_persist.extend(
+            control._session_stop_stages_for_projection("checkpoint", "turn-a")
+        ),
+    )
+
+    assert worker._abort_session_turn_for_stop(
+        session_id="checkpoint", turn_id="turn-a", turn_control=turn_control,
+        stage="before_prepare", mental_model_enabled=False, context={}, finish_worker=False,
+    ) is True
+    assert [(row["stage"], row.get("checkpoint")) for row in observed_at_persist] == [
+        ("stop_observed", "before_prepare"),
+    ]

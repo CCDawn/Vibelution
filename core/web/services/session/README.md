@@ -5,6 +5,16 @@ Prefer editing a **slice module** over growing `session_service.py` when possibl
 
 Canonical product flow: `docs/agents/conversation-flow-map.md`.
 
+Admission and stopped-turn persistence read fresh journal-derived history with
+`_session_ledger_visible_messages(..., for_runtime=True)`. This keeps business
+metadata, branch selection, guidance and history-seed filtering while skipping
+timeline, transcript, turn-item and header enrichment. Runtime and display cache
+entries are isolated by project, revision and purpose. Detail DTOs and successful
+dataset capture retain the complete display projection; canonical model history
+continues to come from the Journal context assembler. A stop acknowledgement is
+not terminal settlement, and stop observations record their location as
+`checkpoint` alongside the canonical `stage` name.
+
 `session_service.py` remains the **public import facade** for routes and other services
 (`from core.web.services.session_service import ...`). New hot-path logic should land in
 this package and be re-exported from the facade when it is part of the public API.

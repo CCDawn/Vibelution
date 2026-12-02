@@ -65,11 +65,11 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     expect(disconnected).not.toContain("思考中");
   });
 
-  it("keeps stopping and counted retry feedback when the work disclosure owns progress", () => {
+  it("keeps counted retries but lets the work disclosure own the stop status", () => {
     const stopping = renderToStaticMarkup(<ConversationActiveTurnStatusNote
       lang="zh" phase="stopping" advisoriesOnly message={{ status: "running" }}
     />);
-    expect(stopping).toContain("正在终止");
+    expect(stopping).toBe("");
     const retry = renderToStaticMarkup(<ConversationActiveTurnStatusNote
       lang="zh" advisoriesOnly message={{
         turnItems: [{ type: "retry", status: "running", sequence: 1, revision: 1,
@@ -98,7 +98,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     expect(html).not.toContain("aria-label=");
   });
 
-  it("shows 正在终止 on the first paint when the session is stopping", () => {
+  it("shows a stop-specific icon and no turn timer on the first stopping paint", () => {
     const html = renderToStaticMarkup(
       <ConversationActiveTurnStatusNote
         lang="zh"
@@ -114,7 +114,10 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="stopping"');
-    expect(html).toContain("正在终止");
+    expect(html).toContain("正在停止");
+    expect(html).toContain("lucide-circle-stop");
+    expect(html).not.toContain("lucide-brain");
+    expect(html).not.toContain("3 秒");
     expect(html).not.toContain("处理中");
   });
 

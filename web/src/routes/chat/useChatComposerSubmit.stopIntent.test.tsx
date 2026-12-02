@@ -173,6 +173,7 @@ describe("useChatComposerSubmitActions stop intent", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const running = runningDetail({ activeTurnId: "turn-2" });
     queryClient.setQueryData(queryKeys.session("session-1"), running);
+    const cancelQueries = vi.spyOn(queryClient, "cancelQueries");
     const stopMutate = vi.fn();
     const options = baseOptions(queryClient, stopMutate, {
       activeTurnId: "turn-2",
@@ -195,6 +196,22 @@ describe("useChatComposerSubmitActions stop intent", () => {
       sessionId: "session-1",
       turnId: "turn-2",
     });
+    expect(cancelQueries).not.toHaveBeenCalled();
+  });
+
+  it("lets the mutation capture the pre-stop phase when the server must resolve the turn", async () => {
+    const queryClient = new QueryClient();
+    const running = runningDetail();
+    queryClient.setQueryData(queryKeys.session("session-1"), running);
+    const stopMutate = vi.fn();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root?.render(<Host options={baseOptions(queryClient, stopMutate, { detail: running })} />));
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="stop"]')?.click());
+
+    expect(queryClient.getQueryData(queryKeys.session("session-1"))).toBe(running);
+    expect(stopMutate).toHaveBeenCalledExactlyOnceWith({ sessionId: "session-1", turnId: "" });
   });
 
   it("keeps a deferred stop scoped across a session switch until its late acceptance arrives", async () => {

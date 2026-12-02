@@ -294,7 +294,7 @@ export function activeTurnStageLabel(stage: string, lang: "zh" | "en" | string) 
     case "running":
       return zh ? "处理中" : "Working";
     case "stopping":
-      return zh ? "正在终止" : "Stopping";
+      return zh ? "正在停止" : "Stopping";
     default:
       return zh ? "处理中" : "Working";
   }
@@ -378,7 +378,7 @@ export function formatActiveTurnHeartbeatText(
   } else {
     head = activeTurnStageLabel(stage, lang);
   }
-  if (elapsedSeconds == null || !Number.isFinite(elapsedSeconds)) {
+  if (stage === "stopping" || elapsedSeconds == null || !Number.isFinite(elapsedSeconds)) {
     return head;
   }
   const totalSeconds = Math.floor(elapsedSeconds);

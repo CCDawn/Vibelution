@@ -1,5 +1,5 @@
 import { useNowTick } from "../../app/useNowTick";
-import { CheckCircle2, ChevronRight, CircleAlert, CircleDot } from "lucide-react";
+import { CheckCircle2, ChevronRight, CircleAlert, CircleDot, CircleStop } from "lucide-react";
 import React, {
   Children,
   type CSSProperties,
@@ -14,7 +14,7 @@ import React, {
 import type { CodexTranscriptCell } from "./codexTranscriptCells";
 import { VButton } from "../vui";
 import { conversationToolPresentationLabel } from "./conversationToolPresentation";
-import { activeTurnElapsedSeconds } from "./conversationActiveTurnStatusPresentation";
+import { activeTurnElapsedSeconds, activeTurnStageLabel } from "./conversationActiveTurnStatusPresentation";
 import {
   codexTranscriptToolDurationSeconds,
   codexTranscriptToolArguments,
@@ -183,6 +183,7 @@ export function processLabel(
   stopping = false,
 ) {
   const state = processState(cells, messageOrder, turnStreaming);
+  if (stopping && state === "running") return activeTurnStageLabel("stopping", language);
   const labels = language === "zh"
     ? {
       completed: "已处理",
@@ -190,7 +191,6 @@ export function processLabel(
       failed: "工具失败",
       running: "工作中",
       runningWithDuration: "工作中",
-      stopping: "正在停止",
     }
     : {
       completed: "Processed",
@@ -198,7 +198,6 @@ export function processLabel(
       failed: "Tool failed",
       running: "Working",
       runningWithDuration: "Working for",
-      stopping: "Stopping",
     };
   const duration = processDuration(cells);
   // Live work uses the turn clock; a sum of tool durations cannot describe a
@@ -216,12 +215,7 @@ export function processLabel(
   // process summary never carries a retry row or a retry note.
   const retryFreeCells = cells.filter((cell) => !isRetryCell(cell));
   const traceLength = retryFreeCells.length;
-  // A stop request freezes the summary. The agent is still unwinding whatever
-  // tool call it was in, so 'Working for N' kept the clock climbing after the
-  // user had already asked it to stop.
-  const headline = stopping && state === "running"
-    ? labels.stopping
-    : durationLabel
+  const headline = durationLabel
     ? state === "completed"
       ? labels.completedWithDuration
       : state === "running"
@@ -312,12 +306,11 @@ export function ConversationProcessDisclosure({
   const lastRecordFocusRef = useRef<EventTarget | null>(null);
   // A settled disclosure has no counter to update, so it must not keep a
   // timer alive; the shared clock only runs while this surface needs it.
-  // A stop request freezes the clock: the turn has not ended yet, but nothing
-  // is progressing, and a climbing timer read as "the stop did not work".
-  const stopping = String(activeStage ?? "") === "stopping";
+  // The work clock does not measure how long a stop request has been pending.
+  const stopping = running && activeStage === "stopping";
   const clockActive = running && !stopping && activeTurnElapsedSeconds(turnStartedAt, Date.now()) !== null;
   const nowMs = useNowTick(clockActive, 1_000, turnStartedAt);
-  const elapsedSeconds = running ? activeTurnElapsedSeconds(turnStartedAt, nowMs) : null;
+  const elapsedSeconds = clockActive ? activeTurnElapsedSeconds(turnStartedAt, nowMs) : null;
   const {
     expanded,
     handleContentTransitionEnd,
@@ -389,7 +382,7 @@ export function ConversationProcessDisclosure({
   }
 
   if (presentation === "flow") {
-    const StatusIcon = running ? CircleDot : state === "failed" ? CircleAlert : CheckCircle2;
+    const StatusIcon = stopping ? CircleStop : running ? CircleDot : state === "failed" ? CircleAlert : CheckCircle2;
     return (
       <div
         className={styles.flow}

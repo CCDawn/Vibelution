@@ -136,6 +136,7 @@ describe("ChatConversationComposerBridge", () => {
     { name: "busy", state: { sessionBusy: true }, pending: false, actionDisabled: false },
     { name: "submit pending", state: { submitPending: true }, pending: true, actionDisabled: true },
     { name: "stopping", state: { sessionStopping: true }, pending: true, actionDisabled: true },
+    { name: "stop RPC pending without a detail snapshot", state: { stopPending: true }, pending: true, actionDisabled: true },
     { name: "busy with pending submit", state: { sessionBusy: true, submitPending: true }, pending: true, actionDisabled: true },
     { name: "busy while stop is pending", state: { sessionBusy: true, stopPending: true }, pending: true, actionDisabled: true },
     { name: "busy with submit pending and stopping", state: { sessionBusy: true, submitPending: true, sessionStopping: true }, pending: true, actionDisabled: true },
@@ -162,8 +163,7 @@ describe("ChatConversationComposerBridge", () => {
     expect(state.actionMode).toBe("stop");
     expect(state.pending).toBe(true);
     expect(state.actionDisabled).toBe(true);
-    // ZCode followUpQueue placeholder: a running turn never blanks the composer.
-    expect(state.placeholder).toBe(labels.sessionBusyQueuePlaceholder);
+    expect(state.placeholder).toBe(labels.messageInputPlaceholder);
   });
 
   it("flips the busy placeholder to the append hint once queue items exist", () => {

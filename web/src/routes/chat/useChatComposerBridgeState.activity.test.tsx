@@ -38,6 +38,17 @@ describe("composer consumes the Session ownership contract", () => {
     expect(composer(snapshot).conversationComposer.actionMode).toBe("continue");
     expect(composer({ ...snapshot, status: "paused" }).conversationComposer.actionMode).toBe("stop");
   });
+  it("keeps a draft editable and sending blocked while stop is acknowledged", () => {
+    const state = composer({
+      status: "running", currentPhase: "stopping", activeTurnId: "t", stopRequested: true,
+      stopStages: [{ stage: "provider_aborted", at: "2026-12-02T00:00:00Z" }],
+    }, "next draft");
+    expect(state.conversationComposer.guidance).toBe("");
+    expect(state.conversationComposer.disabled).toBe(false);
+    expect(state.conversationComposer.actionMode).toBe("stop");
+    expect(state.conversationComposer.actionDisabledByState).toBe(true);
+    expect(state.conversationComposer.value).toBe("next draft");
+  });
   it("releases the exact committed owner and preserves a new owner", () => {
     const terminal = { activeTurnId: "t", lastTurnTerminalTurnId: "t", terminalReason: "stopped_by_user" };
     expect(composer(terminal, "next").conversationComposer.actionMode).toBe("send");

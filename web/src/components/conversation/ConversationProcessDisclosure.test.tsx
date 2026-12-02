@@ -98,6 +98,17 @@ describe("ConversationProcessDisclosure", () => {
     expect(processLabel([processCell("running")], "zh", undefined, true, null, null))
       .toBe("工作中");
   });
+  it("shows a single stop status without the elapsed work duration", () => {
+    const html = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[processCell("running")]} language="zh" presentation="flow"
+        activeStage="stopping" turnStreaming turnStartedAt={new Date(Date.now() - 65_000).toISOString()}>
+        <span>运行记录</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(html).toContain("正在停止");
+    expect(html).toContain("lucide-circle-stop");
+    expect(html).not.toContain("1 分 5 秒");
+  });
   it("renders a completed process collapsed with only its state and duration", () => {
     const html = renderToStaticMarkup(
       <ConversationProcessDisclosure cells={[processCell("completed")]} language="zh">

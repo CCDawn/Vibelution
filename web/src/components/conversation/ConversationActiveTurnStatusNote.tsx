@@ -1,5 +1,5 @@
 import { useNowTick } from "../../app/useNowTick";
-import { Brain, ChevronRight, RotateCw } from "lucide-react";
+import { Brain, ChevronRight, CircleStop, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { VButton, VNativeButton, VStatusChip } from "../vui";
@@ -66,8 +66,9 @@ export function ConversationActiveTurnStatusNote({
   // must not hold a clock: an idle clock is a render per second for text that
   // cannot change.
   const heartbeatActive = activeTurnStageBarPhase(displayStage) === "thinking";
-  const nowMs = useNowTick(!companionMode && !heartbeatActive);
   const streamState = useActiveTurnStreamState();
+  const nowMs = useNowTick(!companionMode && !heartbeatActive
+    && (!stopping || streamState.streamConnected === false));
   // ZCode keeps the reasoning block collapsed while streaming, so the row shows
   // one preview line and the full text only on an explicit open.
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
@@ -110,7 +111,7 @@ export function ConversationActiveTurnStatusNote({
   }, [stage]);
 
   const langKey = lang === "en" ? "en" : "zh";
-  const elapsedSeconds = activeTurnElapsedSeconds(message.timestamp, nowMs);
+  const elapsedSeconds = stopping ? null : activeTurnElapsedSeconds(message.timestamp, nowMs);
   const thinkingSegmentSeconds = activeTurnStageSegmentSeconds({
     stage,
     segmentStartedAtMs: thinkingSegmentStartedAtRef.current
@@ -126,7 +127,7 @@ export function ConversationActiveTurnStatusNote({
     ? null
     : visibleActiveTurnRetryProgress(retryProgress);
   const heartbeatText = displayStage === "stopping"
-    ? formatActiveTurnHeartbeatText("stopping", elapsedSeconds, lang)
+    ? formatActiveTurnHeartbeatText("stopping", null, lang)
     : companionMode
       ? (lang === "en" ? "Typing…" : "正在输入…")
       : formatActiveTurnHeartbeatText(stage, thinkingSegmentSeconds ?? elapsedSeconds, lang, retryProgress);
@@ -136,7 +137,7 @@ export function ConversationActiveTurnStatusNote({
   // becomes a second focal point that never settles.
   // ZCode shows the shimmering label alone while the reasoning stream is live;
   // the duration belongs to the settled block, not to the wait. Other stages
-  // (queued / requesting / generating / stopping) keep their counter.
+  // (queued / requesting / generating) keep their counter.
   const visibleDuration = heartbeatActive ? "" : heartbeatDuration;
   // 排队时补一句原因和位置：只有秒数的「排队中」无法区分限流和卡死。
   const queueNote = displayStage === "queued" ? resolveActiveTurnQueueNote(message) : "";
@@ -230,7 +231,7 @@ export function ConversationActiveTurnStatusNote({
     streamState.reconnectSessionStream?.();
   };
   const reconnectLabel = dictionaryChat[langKey].reconnectStream;
-  const showHeartbeat = !advisoriesOnly || companionMode || stopping || Boolean(visibleRetryProgress);
+  const showHeartbeat = !advisoriesOnly || companionMode || Boolean(visibleRetryProgress);
   if (!showHeartbeat && disconnectSeconds === null && !showNoOutputStall && !routeFallback) {
     return null;
   }
@@ -251,7 +252,12 @@ export function ConversationActiveTurnStatusNote({
     >
       {!companionMode && showHeartbeat ? <span className={styles.label}>{resolvedStatusLabel}</span> : null}
       <div className={styles.body}>
-        {showHeartbeat ? (
+        {showHeartbeat && stopping ? (
+          <span className={styles.textRow} data-testid="active-turn-heartbeat">
+            <CircleStop className={styles.icon} size={16} aria-hidden="true" />
+            <span className={styles.textHead}>{heartbeatHead}</span>
+          </span>
+        ) : showHeartbeat ? (
           <VNativeButton
             className={styles.textRow}
             aria-expanded={canExpandThinking ? thinkingExpanded : undefined}

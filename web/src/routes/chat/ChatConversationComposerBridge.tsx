@@ -173,13 +173,14 @@ export function buildConversationComposerBridgeState(
   const hasReferences = input.references.length > 0;
   const canContinue = input.continueAvailable && !isEditingMessage && !hasDraftContent && !hasAttachments && !hasReferences
     && !input.followupQueue?.length;
-  const actionMode = input.sessionBusy || input.submitPending || input.sessionStopping ? "stop" : canContinue ? "continue" : "send";
-  const pending = input.submitPending || input.stopPending || input.sessionStopping;
+  const stopPending = input.stopPending || input.sessionStopping;
+  const actionMode = input.sessionBusy || input.submitPending || stopPending ? "stop" : canContinue ? "continue" : "send";
+  const pending = input.submitPending || stopPending;
   const disabled = Boolean(input.readOnly) || !hasSession
     || input.submitPending;
   const actionDisabled = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
-      ? input.submitPending || input.sessionStopping || input.stopPending
+      ? input.submitPending || stopPending
       : input.submitPending || (actionMode !== "continue" && !hasDraftContent && !hasAttachments && !hasReferences)
   );
   // Structural lock only: an empty draft is never decided here. The island
@@ -187,7 +188,7 @@ export function buildConversationComposerBridgeState(
   // the debounced mirror that produces input.value.
   const actionDisabledByState = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
-      ? input.submitPending || input.sessionStopping || input.stopPending
+      ? input.submitPending || stopPending
       : input.submitPending
   );
   // ZCode chatPlaceholder tri-state parity: while a turn runs the composer
@@ -201,7 +202,7 @@ export function buildConversationComposerBridgeState(
     ? input.labels.readOnlySession ?? input.labels.loadingSession
     : !hasSession
     ? input.labels.loadingSession
-    : input.sessionBusy && !input.sessionStopping && !input.guidance
+    : input.sessionBusy && !stopPending && !input.guidance
       ? (input.followupQueue?.length
         ? input.labels.sessionBusyQueuedPlaceholder
         : input.labels.sessionBusyQueuePlaceholder)
@@ -229,7 +230,7 @@ export function buildConversationComposerBridgeState(
     modeTargetPreview: isEditingMessage ? input.editTargetPreview?.trim() ?? "" : "",
     pending,
     submitPending: input.submitPending,
-    stopPending: input.stopPending || input.sessionStopping,
+    stopPending,
     placeholder,
     references: [...input.references],
     safeGuidancePending: input.safeGuidancePending,

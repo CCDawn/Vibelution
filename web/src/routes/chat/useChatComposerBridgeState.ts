@@ -7,7 +7,6 @@ import type {
   SessionReferenceAttachment,
 } from "../../api/types";
 import type { ComposerQueueItem } from "../../components/conversation/composerFollowupQueueModel";
-import { resolveStopStageLabel } from "./stopStageLabel";
 
 function guidanceDeliveryNotice(
   delivery: "guide" | "queue" | "interrupt" | "dropped" | undefined,
@@ -204,8 +203,6 @@ export function useChatComposerBridgeState({
     lang,
   });
   const composerStopPending = (stopTurnMutation.isPending && stopMutationMatchesActiveSession) || sessionStopping;
-  // While a stop is settling the composer names the hop it is waiting on, so a
-  // long tool teardown reads as progress instead of a frozen "stopping".
   // A delivery receipt is one-shot: it speaks only for the session that
   // submitted it, only while that turn still runs, and only briefly. A settled
   // turn must not leave a stale "inserted" line in the composer.
@@ -219,9 +216,6 @@ export function useChatComposerBridgeState({
     && guidanceDeliveryNoticeAgeMs <= 10_000
       ? guidanceDeliveryNotice(sessionGuidanceMutation.data?.guidanceDelivery, lang)
       : "";
-  const stopStageGuidance = sessionStopping
-    ? resolveStopStageLabel(detail?.stopStages, lang)
-    : "";
   const composerSafeGuidancePending =
     sessionGuidanceMutation.isPending
     && guidanceMutationMatchesActiveSession
@@ -238,7 +232,7 @@ export function useChatComposerBridgeState({
       editTargetPreview: resolvedEditTarget?.original,
       error: activeComposerError,
       followupQueue: activeFollowupQueue,
-      guidance: stopStageGuidance || guidanceDeliveryNoticeText || activeImageInputGuidance,
+      guidance: guidanceDeliveryNoticeText || activeImageInputGuidance,
       imageAttachments: activeImageAttachments,
       imageInputUnsupported: activeAgentImageInputUnsupported,
       interruptGuidancePending: composerInterruptGuidancePending,
@@ -282,8 +276,8 @@ export function useChatComposerBridgeState({
       composerInterruptGuidancePending,
       composerSafeGuidancePending,
       composerStopPending,
-      stopStageGuidance,
       guidanceDeliveryNoticeText,
+      activeImageInputGuidance,
       sessionBusy,
       sessionStopping,
       submitPending,

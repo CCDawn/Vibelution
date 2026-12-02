@@ -2,9 +2,7 @@ import type { ReactNode, RefObject } from "react";
 import { ChevronDown, LoaderCircle, TerminalSquare } from "lucide-react";
 
 import type { ConversationMessage, SessionTurnError } from "../../api/types";
-import {
-  assistantTurnIsStreaming,
-} from "../../routes/chatTurnProtocol";
+import { assistantTurnIsInFlight, assistantTurnIsStreaming } from "../../routes/chatTurnProtocol";
 import {
   buildCodexTranscriptTimelineNodes,
   createCodexTranscriptToolActivity,
@@ -369,6 +367,7 @@ export function createConversationCodexSurface({
     companionVisibleSpeech = "",
   ) {
     const turnStreaming = assistantTurnIsStreaming(message);
+    const stopping = phase === "stopping" && assistantTurnIsInFlight(message);
     const visibleCells = projectVisibleTranscriptCells(cells, turnStreaming);
     const companionSpeech = isCompanionMode ? companionVisibleSpeech.trim() : "";
     const companionErrors = isCompanionMode
@@ -509,9 +508,9 @@ export function createConversationCodexSurface({
               || turnWorkForceExpand(message)
               || processCells.some(conversationToolActivityNeedsAttention))}
             onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
-            turnStreaming={assistantTurnIsStreaming(message)}
+            turnStreaming={turnStreaming || stopping}
             turnStartedAt={(message as ConversationMessage & { turnStartedAt?: string }).turnStartedAt || message.timestamp}
-            activeStage={phase === "stopping" ? "stopping" : resolveActiveTurnProgressStage(message)}
+            activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
             workSummary={transcriptWorkSummary}
             segments={processSegments.map((segment) => ({
               key: segment.key,

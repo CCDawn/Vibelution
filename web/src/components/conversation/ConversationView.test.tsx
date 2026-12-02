@@ -147,6 +147,7 @@ function renderConversation(
     processDisplayMode?: ConversationProcessDisplayMode;
     useDefaultProcessDisplayMode?: boolean;
     activeTurnMessage?: ConversationMessage;
+    phase?: string;
     sessionWorkspacePath?: string;
     onSwitchMessageVersion?: (message: ConversationMessage, targetNodeId: string) => void;
     onForkSessionFromNode?: (
@@ -190,7 +191,7 @@ function renderConversation(
       <ConversationView
         sessionId="session-1"
         title="Session"
-        phase="ready"
+        phase={options.phase ?? "ready"}
         composerVariant={options.composerVariant}
         messages={messages}
         activeTurnMessage={options.activeTurnMessage}
@@ -330,6 +331,28 @@ describe("ConversationView active-turn responding stage (defect 7b)", () => {
 });
 
 describe("ConversationView stop feedback", () => {
+  it.each([
+    ["running", false], ["running", true], ["pending", true],
+  ] as const)("shows one visible stop status for %s turn with work trail: %s", (status, hasWork) => {
+    const message = {
+      id: "session-1-message-active-turn-current",
+      role: "assistant",
+      timestamp: new Date(Date.now() - 65_000).toISOString(),
+      turnId: "turn-current",
+      status,
+      turnItems: hasWork ? [{
+        id: "work-commentary", itemId: "work-commentary", sessionId: "session-1",
+        turnId: "turn-current", version: 3, type: "agent_message", status: "running",
+        channel: "commentary", phase: "commentary", text: "正在查找相关文件。", revision: 1, sequence: 1,
+      }] : [],
+      metadata: { kind: "session_active_turn_layer", processStage: "thinking" },
+    } as unknown as ConversationMessage;
+    const html = renderConversation([], { activeTurnMessage: message, phase: "stopping", showComposer: false });
+    expect(html.match(/>正在停止</g)).toHaveLength(1);
+    expect(html).not.toContain("1 分 5 秒");
+    expect(html).not.toContain("lucide-brain");
+    expect(html.includes('data-codex-process-work-status="true"')).toBe(hasWork);
+  });
   it("shows a visible stopping label while the stop action is pending", () => {
     const html = renderConversation([], {
       showComposer: true,

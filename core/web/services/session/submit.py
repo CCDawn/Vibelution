@@ -1892,7 +1892,7 @@ def submit_session_message(
                 active_turn_id=partial_submission_turn_id,
                 reason="new_turn_submitted",
             )
-        previous_messages = s._session_ledger_visible_messages(conversation_id)
+        previous_messages = s._session_ledger_visible_messages(conversation_id, for_runtime=True)
         submit_timing_fields["ledgerReconcileMs"] = s._elapsed_ms(ledger_started_at)
         prepare_started_at = s._perf_counter()
         conversation = s.load_session_chat_state(s.PROJECT_ROOT, conversation_id)

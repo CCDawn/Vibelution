@@ -104,6 +104,7 @@ import type {
   ConversationPermissionControl,
   ConversationTurnModelControl as ConversationTurnModelControlModel,
 } from "./conversationViewTypes";
+import { activeTurnStageLabel } from "./conversationActiveTurnStatusPresentation";
 import { useComposerPromptSuggestion } from "./useComposerPromptSuggestion";
 import styles from "./ConversationView.styles";
 
@@ -125,7 +126,7 @@ export type UseConversationComposerInput = {
   composerActionDisabled?: boolean;
   composerActionMode?: "send" | "stop" | "continue";
   composerPending: boolean;
-  /** The stop request RPC is in flight; keeps stop copy dominant over queueing. */
+  /** Stop is pending until the session confirms the turn has settled. */
   composerStopPending?: boolean;
   /** The queue/send submit RPC is in flight while the turn keeps running. */
   composerSubmitPending?: boolean;
@@ -357,7 +358,7 @@ export function useConversationComposer({
     submitPendingLabel,
     fallbackStop: t("stop"),
     fallbackSend: t("send"),
-    fallbackStopPending: t("stopPending"),
+    fallbackStopPending: activeTurnStageLabel("stopping", lang),
     fallbackSendPending: t("sendPending"),
     stopPendingActive: composerStopPending,
     submitPendingActive: composerSubmitPending,
@@ -373,7 +374,7 @@ export function useConversationComposer({
     failureNotice: t("editMessageFailureRerunNotice"),
   });
   const runningGuidanceActionsEnabled = resolvedActionMode === "stop";
-  const primaryAction = resolveComposerPrimaryAction({
+  const primaryAction = composerStopPending ? "stop" : resolveComposerPrimaryAction({
     actionMode: resolvedActionMode,
     composerValue,
     hasAttachments: hasComposerAttachments,
@@ -402,12 +403,11 @@ export function useConversationComposer({
   const resolvedInterruptGuidanceHint = t("interruptGuidanceHint");
   const primaryPending = Boolean(composerPending || composerSubmitPending || composerStopPending
     || composerSafeGuidancePending || composerInterruptGuidancePending);
-  // ZCode keeps the prompt editable while the send is being acknowledged; only
-  // the primary button spins. Stop/guidance confirmations still lock the input
-  // because the draft is already riding that mutation.
-  const composerInputDisabled = (primaryPending && !composerSubmitPending)
-    || (composerDisabled && resolvedActionMode !== "stop");
-  const primaryPendingLabel = composerStopPending ? (stopPendingLabel ?? t("stopPending"))
+  // A stop holds the send action while the next draft stays editable.
+  const composerInputDisabled = (primaryPending && !composerSubmitPending && !composerStopPending)
+    || Boolean(composerStopPending && (composerSafeGuidancePending || composerInterruptGuidancePending))
+    || (composerDisabled && (resolvedActionMode !== "stop" || Boolean(composerStopPending && !composerSubmitPending)));
+  const primaryPendingLabel = composerStopPending ? (stopPendingLabel ?? activeTurnStageLabel("stopping", lang))
     : composerSubmitPending ? (submitPendingLabel ?? t("sendPending"))
     : composerInterruptGuidancePending ? resolvedInterruptGuidancePendingLabel
     : composerSafeGuidancePending ? resolvedSafeGuidancePendingLabel : resolvedPendingLabel;
@@ -1398,15 +1398,16 @@ export function useConversationComposer({
               }
               // Yield-aware Esc→stop: ghost/slash/typeahead branches above
               // return when they consume Escape; this fallback only fires when
-              // the key is still unclaimed and a turn is running. Repeats are
-              // deduped downstream by the sessionStopping stop guard.
+              // the key is still unclaimed. The stop can wait for a pending
+              // submission to receive its server-issued turn id.
               if (
                 shouldStopComposerOnEscape({
                   key: event.key,
                   defaultPrevented: event.defaultPrevented,
                   composing: event.nativeEvent.isComposing,
                   actionMode: resolvedActionMode,
-                  hasStopHandler: Boolean(onStop) && !primaryPending,
+                  hasStopHandler: Boolean(onStop) && !composerStopPending
+                    && (!primaryPending || Boolean(composerSubmitPending)),
                   ghostVisible: Boolean(composerPromptSuggestion.ghost),
                   slashSuggestionsOpen: showSlashSuggestions,
                   referenceTypeaheadOpen: showReferenceSuggestions,
@@ -1439,7 +1440,7 @@ export function useConversationComposer({
                   // Bare Enter hands it to the queue channel instead of swallowing the key,
                   // so typing + Enter never waits for the ACK round trip.
                   if (
-                    composerSubmitPending
+                    composerSubmitPending && !composerStopPending
                     && (composerValue.trim() || hasComposerAttachments || hasComposerReferences)
                   ) {
                     handleQueueSubmit();

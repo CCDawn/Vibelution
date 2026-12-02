@@ -78,6 +78,7 @@ describe("composer Escape stop interaction", () => {
   async function renderEscapeStopComposer(options: {
     onStop: () => void;
     initialActionMode?: "send" | "stop";
+    submitPending?: boolean;
   }) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -118,7 +119,8 @@ describe("composer Escape stop interaction", () => {
             composerValue={value}
             composerPlaceholder=""
             composerDisabled={false}
-            composerPending={false}
+            composerPending={Boolean(options.submitPending)}
+            composerSubmitPending={options.submitPending}
             composerActionMode={actionMode}
             composerReferenceOptions={referenceOptions}
             onComposerChange={setValue}
@@ -176,6 +178,16 @@ describe("composer Escape stop interaction", () => {
       pressEscape(textarea);
     });
     expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets Escape request a deferred stop while the submit is awaiting acceptance", async () => {
+    const onStop = vi.fn();
+    const textarea = await renderEscapeStopComposer({ onStop, submitPending: true });
+    const primary = container?.querySelector<HTMLButtonElement>('[data-testid="composer-primary-action"]');
+    expect(primary?.getAttribute("aria-label")).toBe("发送中");
+    expect(primary?.disabled).toBe(true);
+    await act(async () => pressEscape(textarea));
+    expect(onStop).toHaveBeenCalledOnce();
   });
 
   it("never stops in send mode", async () => {

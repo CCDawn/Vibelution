@@ -11,7 +11,7 @@ import type {
   SessionReferenceAttachment,
   SessionTurnAcceptedResponse,
 } from "../../api/types";
-import { submitSessionMessage, uploadSessionImageAttachment } from "../../api/chat";
+import { stopSessionTurn, submitSessionMessage, uploadSessionImageAttachment } from "../../api/chat";
 import { submitVirtualHumanConversationMessage } from "../../api/virtualHumanLife";
 import {
   createChatWorkspaceCache,
@@ -45,6 +45,9 @@ vi.mock("../../api/chat", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/chat")>();
   return {
     ...actual,
+    stopSessionTurn: vi.fn(async (id: string, turnId: string) => ({
+      id, activeTurnId: turnId, currentPhase: "stopping", stopRequested: true,
+    }) as SessionDetail),
     uploadSessionImageAttachment: vi.fn(async (_sessionId: string, attachment: ComposerImageAttachment) => {
       if (attachment.filename.includes("bad")) {
         throw new Error("upload rejected for bad.png");
@@ -233,6 +236,7 @@ function Harness({
       <output data-testid="tray">{JSON.stringify((sessionImageAttachments[activeSessionId] ?? []).map(({ id, filename, previewUrl, uploadStatus, artifactId }) => ({ id, filename, previewUrl, uploadStatus, artifactId })))}</output>
       <output data-testid="references">{JSON.stringify(sessionReferenceAttachments[activeSessionId] ?? [])}</output>
       <button type="button" data-testid="submit" onClick={() => actions.handleSubmitTurn()}>submit</button>
+      <button type="button" data-testid="stop" onClick={() => actions.handleStopTurn()}>stop</button>
       <button type="button" data-testid="add-next" onClick={() => actions.handleAddComposerAttachments([new File(["next"], "next.png", { type: "image/png" })])}>add</button>
       <button type="button" data-testid="add-later" onClick={() => actions.handleAddComposerAttachments([new File(["later"], "later.png", { type: "image/png" })])}>add later</button>
       {allowSessionSwitch && <>
@@ -387,6 +391,44 @@ describe("useChatComposerSubmit blocked upload batch", () => {
     expect(submitSessionMessageMock).not.toHaveBeenCalled();
     await act(async () => { finish({ artifactId: "uploaded-1" }); await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(submitSessionMessageMock).toHaveBeenCalledWith("session-1", expect.objectContaining({ attachmentIds: ["uploaded-1"] }));
+    client.clear();
+  });
+
+  it.each([true, false])("settles a deferred stop after an attachment upload (success: %s)", async (succeeds) => {
+    const client = new QueryClient();
+    seedSessionDetail(client, "session-1");
+    const key = queryKeys.session("session-1");
+    client.setQueryData<SessionDetail>(key, (detail) => ({
+      ...detail!, status: "ready", activeTurnId: "", lastTurnTerminalTurnId: "turn-previous",
+    }));
+    let settleUpload!: () => void;
+    uploadGate = () => new Promise((resolve, reject) => {
+      settleUpload = () => succeeds ? resolve({ artifactId: "uploaded-1" }) : reject(new Error("upload failed"));
+    });
+    const mounted = mount(<MutationsWire queryClient={client}>{(mutations) =>
+      <Harness queryClient={client} attachments={[makeAttachment("good.png")]} mutations={mutations} />
+    }</MutationsWire>);
+    act(() => (mounted.querySelector('[data-testid="submit"]') as HTMLButtonElement).click());
+    act(() => (mounted.querySelector('[data-testid="stop"]') as HTMLButtonElement).click());
+    expect(client.getQueryData<SessionDetail>(key)?.currentPhase).toBe("stopping");
+    expect(stopSessionTurn).not.toHaveBeenCalled();
+    expect(submitSessionMessageMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      settleUpload();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    if (succeeds) {
+      expect(submitSessionMessageMock).toHaveBeenCalledOnce();
+      expect(stopSessionTurn).toHaveBeenCalledExactlyOnceWith("session-1", "turn-accepted-1");
+    } else {
+      expect(submitSessionMessageMock).not.toHaveBeenCalled();
+      expect(stopSessionTurn).not.toHaveBeenCalled();
+      expect(client.getQueryData<SessionDetail>(key)?.currentPhase).toBe("ready");
+      expect(mounted.querySelector('[data-testid="draft"]')?.textContent).toBe("带图提问");
+      expect(mounted.querySelector('[data-testid="tray"]')?.textContent).toContain("good.png");
+      expect(optimisticRows(client, "session-1")).toHaveLength(0);
+    }
     client.clear();
   });
 

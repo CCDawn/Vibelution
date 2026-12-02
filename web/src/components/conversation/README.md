@@ -12,6 +12,14 @@ The turn-navigator directory and live current-turn index live in
 `useConversationTurnNav.ts`. Pure presentation, timeline projection, and tool
 rendering should live outside the shell.
 
+During an ordinary chat stop, the existing process disclosure owns the primary
+“正在停止” label when it is visible; otherwise the active-turn status note owns
+it. Stopping uses a stop icon and omits the whole-turn elapsed counter. The
+composer keeps the next draft editable while sending remains blocked until the
+native turn settles. Escape during upload or submission records a deferred stop
+for the server-issued turn ID. A 202 stop receipt preserves execution ownership;
+SSE or disconnected polling reconciles the terminal state before index refresh.
+
 ## 30-second routing (Agent reading map)
 
 | You are changing… | Open first |

@@ -458,7 +458,13 @@ def _persist_session_turn_result(
         except Exception:
             pass
         return
-    messages = s._session_ledger_visible_messages(session_id)
+    # Dataset capture consumes assistant turnItems. Other settlement readers
+    # need only runtime fields; in particular a stopped turn is never captured.
+    needs_capture_projection = (
+        not runtime_stop_requested
+        and s.ChatDatasetCaptureService(project_root=s.PROJECT_ROOT).should_capture_mode("chat")
+    )
+    messages = s._session_ledger_visible_messages(session_id, for_runtime=not needs_capture_projection)
     conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
     if conversation is None:
         return

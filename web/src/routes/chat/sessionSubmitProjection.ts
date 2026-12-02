@@ -14,7 +14,9 @@ export function isLocalQueuedSubmit(row: SessionQueuedTurn) {
 
 /** Transport-independent paint only. A local row never proves native admission. */
 export function beginSessionSubmit(detail: SessionDetail | undefined, input: OptimisticUserMessageInput, queued = false) {
-  return queued ? detail : markSessionDetailRunning(appendOptimisticUserMessage(detail, input));
+  if (queued) return detail;
+  const preview = appendOptimisticUserMessage(detail, input);
+  return preview?.stopRequested ? preview : markSessionDetailRunning(preview);
 }
 
 export function acceptSessionSubmit(

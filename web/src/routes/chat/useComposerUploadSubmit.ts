@@ -198,9 +198,13 @@ export function useSubmitTurnWithAttachments({
         }));
       }
       if (!queuedBehindActiveTurn && (content || references.length || previewAttachments.length)) {
-        queryClient.setQueryData<SessionDetail>(queryKeys.session(sessionId), (detailState) =>
-          markSessionDetailRunning(appendOptimisticUserMessage(detailState, { sessionId, content, references, clientSubmissionId, attachments: previewAttachments })),
-        );
+        queryClient.setQueryData<SessionDetail>(queryKeys.session(sessionId), (detailState) => {
+          const preview = appendOptimisticUserMessage(detailState, {
+            sessionId, content, references, clientSubmissionId, attachments: previewAttachments,
+          });
+          // Upload paints the draft, while the submit mutation owns native turn activity.
+          return companionAgentId ? markSessionDetailRunning(preview) : preview;
+        });
         if (immediatePreview) {
           setActiveTurnLayersBySession?.((current) => setActiveTurnLayerForSession(current, sessionId,
             createOptimisticActiveTurnLayer({ sessionId, clientSubmissionId, accepted: false }),

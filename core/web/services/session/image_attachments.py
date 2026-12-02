@@ -406,7 +406,7 @@ def _find_session_attachment_metadata(conversation: dict[str, Any] | None, artif
     if not normalized_artifact_id:
         return {}
     conversation_id = str(conversation.get("conversation_id") or conversation.get("id") or "").strip()
-    for message in reversed(s._session_ledger_visible_messages(conversation_id)):
+    for message in reversed(s._session_ledger_visible_messages(conversation_id, for_runtime=True)):
         if not isinstance(message, dict):
             continue
         for attachment in s._normalize_message_attachments(message.get("attachments") or []):
@@ -438,7 +438,7 @@ def _find_recent_user_image_attachment(conversation: dict[str, Any] | None) -> d
     if not isinstance(conversation, dict):
         return {}
     conversation_id = str(conversation.get("conversation_id") or conversation.get("id") or "").strip()
-    for message in reversed(s._session_ledger_visible_messages(conversation_id)):
+    for message in reversed(s._session_ledger_visible_messages(conversation_id, for_runtime=True)):
         if not isinstance(message, dict):
             continue
         if str(message.get("role") or "").strip().lower() != "user":

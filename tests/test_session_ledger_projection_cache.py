@@ -38,7 +38,7 @@ class _State:
         def visible(_events):
             return ([dict(message) for message in state.raw_messages], "leaf", "branch")
 
-        def normalize(_session_id: str, items):
+        def normalize(_session_id: str, items, **kwargs):
             state.normalize_calls += 1
             return [dict(item, normalized=True) for item in items]
 
@@ -91,6 +91,82 @@ def test_empty_session_short_circuits(monkeypatch) -> None:
     assert signals_format._session_ledger_visible_messages("") == []
     assert signals_format._session_ledger_visible_messages("session-empty") == []
     assert state.normalize_calls == 0
+
+
+def test_runtime_and_display_cache_entries_remain_separate(monkeypatch):
+    state = _State()
+    state.install(monkeypatch)
+    modes = []
+
+    def normalize(_session_id, items, **kwargs):
+        modes.append(kwargs)
+        return [dict(item, presentation=kwargs.get("include_turn_items", True)) for item in items]
+
+    monkeypatch.setattr(session_service, "_normalize_messages", normalize)
+    runtime = signals_format._session_ledger_visible_messages("session-cache", for_runtime=True)
+    display = signals_format._session_ledger_visible_messages("session-cache")
+    assert runtime[0]["presentation"] is False
+    assert display[0]["presentation"] is True
+    assert signals_format._session_ledger_visible_messages("session-cache", for_runtime=True) == runtime
+    assert len(modes) == 2
+
+
+def test_cache_does_not_share_rows_between_project_roots(monkeypatch, tmp_path):
+    state = _State()
+    state.install(monkeypatch)
+    for mode in (False, True):
+        monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path / "project-a")
+        state.raw_messages = [{"role": "user", "content": "project-a"}]
+        first = signals_format._session_ledger_visible_messages("shared-id", for_runtime=mode)
+        monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path / "project-b")
+        state.raw_messages = [{"role": "user", "content": "project-b"}]
+        second = signals_format._session_ledger_visible_messages("shared-id", for_runtime=mode)
+        assert first[0]["content"] == "project-a"
+        assert second[0]["content"] == "project-b"
+
+
+def test_large_snapshot_copy_does_not_hold_the_shared_cache_lock(monkeypatch):
+    state = _State()
+    state.install(monkeypatch)
+    original = signals_format.copy.deepcopy
+
+    def copy_without_shared_lock(value):
+        assert not signals_format._SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_LOCK.locked()
+        return original(value)
+
+    monkeypatch.setattr(signals_format.copy, "deepcopy", copy_without_shared_lock)
+    assert signals_format._session_ledger_visible_messages("session-cache")
+    assert signals_format._session_ledger_visible_messages("session-cache")
+
+
+def test_runtime_projection_preserves_business_rows_without_ui_enrichment(tmp_path, monkeypatch):
+    from tests.test_agent_config_workspace_service import _use_tmp_project_root
+
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    raw = [
+        {"role": "user", "content": "start", "timestamp": "2026-12-02T00:00:00Z",
+         "metadata": {"turnId": "turn-a", "clientSubmissionId": "submission-a"}, "nodeId": "node-a"},
+        {"role": "assistant", "content": "saved answer", "timestamp": "2026-12-02T00:00:01Z",
+         "metadata": {"turnId": "turn-a", "llmUsage": {"inputTokens": 12}}},
+        {"role": "user", "content": "continue", "timestamp": "2026-12-02T00:00:02Z",
+         "metadata": {"turnId": "turn-b", "clientSubmissionId": "submission-b"}},
+    ]
+    expected = session_service._normalize_messages("runtime-projection", raw)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("runtime history must not build UI presentation")
+
+    for name in ("_build_session_turn_items_projection", "_assistant_timeline_events_by_turn",
+                 "_build_codex_transcript_projection", "_assistant_turn_header_fields"):
+        monkeypatch.setattr(session_service, name, unexpected)
+    runtime = session_service._normalize_messages(
+        "runtime-projection", raw, include_timeline=False, transcript_scope="none",
+        include_display_metadata=False, include_turn_items=False,
+    )
+    assert session_service._history_messages_for_agent_seed(runtime) == session_service._history_messages_for_agent_seed(expected)
+    assert [(m["id"], m["role"], m.get("nodeId"), m.get("metadata")) for m in runtime] == [
+        (m["id"], m["role"], m.get("nodeId"), m.get("metadata")) for m in expected
+    ]
 
 
 def test_stop_tail_probe_reads_the_raw_tail_without_normalizing(monkeypatch) -> None:

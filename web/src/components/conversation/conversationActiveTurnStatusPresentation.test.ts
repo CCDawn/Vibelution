@@ -35,7 +35,7 @@ describe("conversationActiveTurnStatusPresentation", () => {
     expect(activeTurnStageLabel("server_thinking", "en")).toBe("Thinking");
     expect(activeTurnStageLabel("model_request", "zh")).toBe("请求模型");
     expect(activeTurnStageLabel("working", "zh")).toBe("处理中");
-    expect(activeTurnStageLabel("stopping", "zh")).toBe("正在终止");
+    expect(activeTurnStageLabel("stopping", "zh")).toBe("正在停止");
     expect(activeTurnStageLabel("stopping", "en")).toBe("Stopping");
     expect(activeTurnStageLabel("thinking", "en")).toBe("Thinking");
     expect(activeTurnStageLabel("queued", "zh")).toBe("排队中");
@@ -45,7 +45,7 @@ describe("conversationActiveTurnStatusPresentation", () => {
 
   it("builds heartbeat text with elapsed seconds", () => {
     expect(formatActiveTurnHeartbeatText("model_thinking", 12, "zh")).toBe("思考中 · 12 秒");
-    expect(formatActiveTurnHeartbeatText("stopping", 3, "zh")).toBe("正在终止 · 3 秒");
+    expect(formatActiveTurnHeartbeatText("stopping", 3, "zh")).toBe("正在停止");
     expect(formatActiveTurnHeartbeatText("agent_prepare", null, "en")).toBe("Preparing agent");
   });
 

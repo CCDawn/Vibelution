@@ -90,17 +90,25 @@ describe("one composer action across native hosts", () => {
     await view.render({ composerPending: true, composerSubmitPending: true });
     expect(view.primary().getAttribute("aria-label")).toBe("发送中");
     expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
-    // Stop/guidance confirmations still lock the input; only send ACK is exempt.
-    await view.render({ composerPending: false, composerSubmitPending: false, composerStopPending: true });
-    expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(true);
+    await view.render({ composerPending: true, composerSubmitPending: false, composerStopPending: true });
+    expect(container.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false);
   });
 
   it("keeps stop confirmation dominant over a simultaneous submit", async () => {
     const view = await composer({ composerActionMode: "stop", composerPending: true, composerSubmitPending: true, composerStopPending: true });
-    expect(view.primary().getAttribute("aria-label")).toBe("终止中");
+    await view.render({ composerValue: "next draft" });
+    expect(view.primary().getAttribute("aria-label")).toBe("正在停止");
+    expect(view.primary().dataset.composerAction).toBe("stop");
     expect(view.primary().disabled).toBe(true);
-    await act(async () => view.primary().click());
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea.disabled).toBe(false);
+    await act(async () => {
+      view.primary().click();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
     expect(view.onStop).not.toHaveBeenCalled();
+    expect(view.onSubmit).not.toHaveBeenCalled();
+    expect(view.onSafeGuidance).not.toHaveBeenCalled();
   });
 
   it.each(["attachment", "reference"])("queues a %s-only draft by click and Enter instead of dropping its payload", async kind => {

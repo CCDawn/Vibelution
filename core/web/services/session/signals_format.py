@@ -635,7 +635,7 @@ def _image_context_request_for_retry(
     if not isinstance(conversation, dict):
         return {}
     conversation_id = str(conversation.get("conversation_id") or conversation.get("id") or "").strip()
-    for item in reversed(s._session_ledger_visible_messages(conversation_id)[-8:]):
+    for item in reversed(s._session_ledger_visible_messages(conversation_id, for_runtime=True)[-8:]):
         if not isinstance(item, dict) or str(item.get("role") or "").strip().lower() != "user":
             continue
         request = s._image_context_request_from_user_message(item)
@@ -1485,7 +1485,14 @@ def _session_ledger_last_message_is_stopped_turn(session_id: str) -> bool:
     return s._latest_assistant_message_is_stop([message])
 
 
-def _session_ledger_visible_messages(session_id: str) -> list[dict[str, Any]]:
+def _session_ledger_visible_messages(
+    session_id: str, *, for_runtime: bool = False,
+) -> list[dict[str, Any]]:
+    """Read fresh journal-derived rows, omitting UI enrichment for runtime callers.
+
+    Runtime rows retain the existing business fields and history-seed semantics;
+    they are never returned as a detail DTO or used for dataset capture.
+    """
     s = _service()
     normalized_session_id = str(session_id or "").strip()
     if not normalized_session_id:
@@ -1494,27 +1501,34 @@ def _session_ledger_visible_messages(session_id: str) -> list[dict[str, Any]]:
     if not events:
         return []
     language = s.get_web_language()
-    cache_key = (normalized_session_id, _session_events_revision(events), language)
+    cache_key = (str(s.PROJECT_ROOT), normalized_session_id, _session_events_revision(events), language, for_runtime)
     now = time.monotonic()
     with _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_LOCK:
         cached = _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE.get(cache_key)
         if cached is not None:
             cached["last_access"] = now
             cached_messages = cached.get("messages")
-            # Callers own the list they receive (submit stores it on the turn
-            # context while other readers inspect it), so never hand out the
-            # cache's own object graph.
-            return copy.deepcopy(cached_messages) if isinstance(cached_messages, list) else []
+    if cached is not None:
+        # The cache owns an immutable snapshot. Copy outside the global lock so
+        # a large detail response cannot stall another session's runtime read.
+        return copy.deepcopy(cached_messages) if isinstance(cached_messages, list) else []
     from .turn_steer import restore_guidance_display_messages
 
     raw_messages, _active_leaf_id, _active_branch_id = s.visible_messages_with_branch_info(events)
     messages = s._normalize_messages(
         normalized_session_id,
         restore_guidance_display_messages(raw_messages, events),
+        **({
+            "include_timeline": False,
+            "transcript_scope": "none",
+            "include_display_metadata": False,
+            "include_turn_items": False,
+        } if for_runtime else {}),
     )
+    cached_messages = copy.deepcopy(messages)
     with _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_LOCK:
         _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE[cache_key] = {
-            "messages": copy.deepcopy(messages),
+            "messages": cached_messages,
             "last_access": now,
         }
         while len(_SESSION_LEDGER_VISIBLE_MESSAGES_CACHE) > _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_ENTRIES:

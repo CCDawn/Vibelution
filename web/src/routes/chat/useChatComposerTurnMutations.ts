@@ -32,9 +32,7 @@ import type {
   SessionTurnAcceptedResponse,
   UserConversationMessage,
 } from "../../api/types";
-import type { RuntimeSummary } from "../../api/types/runtime";
 import type { TranslationKey } from "../../i18n/dictionary";
-import { removeChatTurnFromRuntimeSummary } from "./chatActiveWorkCache";
 import {
   bindActiveTurnLayerToTurnId,
   createOptimisticActiveTurnLayer,
@@ -622,8 +620,8 @@ export function useChatComposerTurnMutations({
             // to put a terminal/newer session back into running.
             return acceptedDetail;
           }
-          const runningDetail = markSessionDetailRunning(acceptedDetail);
-          return runningDetail ? { ...runningDetail, activeTurnId: acceptedTurnId } : runningDetail;
+          const ownedDetail = acceptedDetail?.stopRequested ? acceptedDetail : markSessionDetailRunning(acceptedDetail);
+          return ownedDetail ? { ...ownedDetail, activeTurnId: acceptedTurnId } : ownedDetail;
         });
       }
       const acceptedDetail = queryClient.getQueryData<SessionDetail>(queryKeys.session(variables.sessionId));
@@ -1165,20 +1163,7 @@ export function useChatComposerTurnMutations({
       if (optimisticDetail) {
         queryClient.setQueryData(queryKeys.session(variables.sessionId), optimisticDetail);
       }
-      // The shell active-work indicator is driven by the runtime summary poll;
-      // patch it now so a stopped turn leaves the list at click time.
-      const runtimeKey = queryKeys.runtimeSummary();
-      const previousRuntime = queryClient.getQueryData<RuntimeSummary>(runtimeKey);
-      if (previousRuntime) {
-        const nextRuntime = removeChatTurnFromRuntimeSummary(previousRuntime, {
-          sessionId: variables.sessionId,
-          turnId: variables.turnId,
-        });
-        if (nextRuntime && nextRuntime !== previousRuntime) {
-          queryClient.setQueryData(runtimeKey, nextRuntime);
-        }
-      }
-      return { telemetry, previousDetail, stoppingAt, previousRuntime };
+      return { telemetry, previousDetail, stoppingAt };
     },
     onSuccess: (nextDetail, variables, context) => {
       context?.telemetry?.succeeded({
@@ -1190,7 +1175,11 @@ export function useChatComposerTurnMutations({
         [variables.sessionId]: "",
       }));
       syncSessionDetail(nextDetail);
-      void chatWorkspaceCache.afterSessionChanged();
+      // The stop receipt leaves execution owned. The stream, or detail polling
+      // when disconnected, reconciles the committed stop before index refresh.
+      if (!nextDetail.stopRequested && nextDetail.currentPhase !== "stopping") {
+        void chatWorkspaceCache.afterSessionChanged();
+      }
     },
     onError: (error, variables, context) => {
       context?.telemetry?.failed(error, {
@@ -1213,9 +1202,6 @@ export function useChatComposerTurnMutations({
         ...current,
         [variables.sessionId]: describeError(error, t("stopFailed")),
       }));
-      if (context?.previousRuntime) {
-        queryClient.setQueryData(queryKeys.runtimeSummary(), context.previousRuntime);
-      }
       void chatWorkspaceCache.afterDirectTurnFailed(variables.sessionId);
     },
   });

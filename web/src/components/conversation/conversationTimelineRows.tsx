@@ -966,14 +966,18 @@ export function createConversationTimelineRows({
                       agentRenderState.processSectionIds,
                     )
                     : null;
-            const showCompactActiveTurnPlaceholder = shouldRenderCompactActiveTurnPlaceholder(message, {
-              showResponseBlock,
-              hasFeedbackTimeline,
-              hasActiveProcess: hasRunningToolOperation,
-              turnErrorMessage,
-              // The visible work disclosure owns routine progress; its advisories remain below.
-              hasCodexSurface: Boolean(displayPlan.shouldRenderCodexSurface),
-            });
+            const hasVisibleWorkDisclosure = Boolean(codexTranscript?.hasWorkDisclosure);
+            const stoppingActiveTurn = phase === "stopping" && assistantTurnIsInFlight(message);
+            const showCompactActiveTurnPlaceholder = stoppingActiveTurn
+              ? !hasVisibleWorkDisclosure && !turnErrorMessage
+              : shouldRenderCompactActiveTurnPlaceholder(message, {
+                showResponseBlock,
+                hasFeedbackTimeline,
+                hasActiveProcess: hasRunningToolOperation,
+                turnErrorMessage,
+                // The visible work disclosure owns routine progress; its advisories remain below.
+                hasCodexSurface: Boolean(displayPlan.shouldRenderCodexSurface),
+              });
             // Prefer compact active-turn note over projected turnStatus for in-flight shells.
             const turnStatusNode = !companionMode && !showCompactActiveTurnPlaceholder
               && !displayPlan.suppressProjectedTurnStatus
@@ -983,7 +987,6 @@ export function createConversationTimelineRows({
                 <span className={styles.turnStatusText}>{noFinalAnswerStatusText}</span>
               </div>
             ) : null;
-            const hasVisibleWorkDisclosure = Boolean(codexTranscript?.hasWorkDisclosure);
             // ZCode reasoning-preview source: the newest projected reasoning cell
             // for this message is the live thinking lane. It feeds the preview
             // line and the expandable body behind the waiting heartbeat.

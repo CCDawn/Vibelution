@@ -16,6 +16,7 @@ import {
   listSessionQueuedTurns,
   removeSessionQueuedTurn,
   sendNowSessionQueuedTurn,
+  stopSessionTurn,
   submitSessionGuidance,
   submitSessionMessage,
   updateSessionQueuedTurn,
@@ -33,6 +34,9 @@ import type { ComposerImageAttachment } from "./chatComposerSubmitModel";
 vi.mock("./chatSubmitTelemetry", () => ({
   postSubmitTelemetry: vi.fn(),
 }));
+vi.mock("../../app/userActionTelemetry", () => ({
+  startUserAction: () => ({ succeeded: vi.fn(), failed: vi.fn(), blocked: vi.fn() }),
+}));
 
 vi.mock("../../api/chat", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/chat")>();
@@ -43,6 +47,7 @@ vi.mock("../../api/chat", async (importOriginal) => {
     updateSessionQueuedTurn: vi.fn(async () => []),
     sendNowSessionQueuedTurn: vi.fn(async () => ({ queuedTurns: [], stopRequested: true })),
     uploadSessionImageAttachment: vi.fn(async () => ({ artifactId: "artifact-1" })),
+    stopSessionTurn: vi.fn(),
     submitSessionGuidance: vi.fn(async () => ({ id: "session-1" }) as SessionDetail),
     submitSessionMessage: vi.fn(async () => {
       throw new Error("submitSessionMessage not stubbed for this test");
@@ -270,7 +275,7 @@ type MutationsHarnessProps = {
   };
 };
 
-/** Mounts the real turn mutations so guidance onSuccess cache behavior runs. */
+/** Runs the actual stop and guidance mutation cache handlers. */
 function MutationsHarness({ queryClient, guidanceVars }: MutationsHarnessProps) {
   const mutations = useChatComposerTurnMutations({
     queryClient,
@@ -291,13 +296,16 @@ function MutationsHarness({ queryClient, guidanceVars }: MutationsHarnessProps) 
     setSessionEditTargets: () => undefined,
   });
   return (
-    <button
-      type="button"
-      data-testid="guide"
-      onClick={() => mutations.sessionGuidanceMutation.mutate(guidanceVars)}
-    >
-      guide
-    </button>
+    <>
+      <button type="button" data-testid="guide" onClick={() => mutations.sessionGuidanceMutation.mutate(guidanceVars)}>
+        guide
+      </button>
+      <button type="button" data-testid="session-stop" onClick={() => mutations.stopTurnMutation.mutate({
+        sessionId: guidanceVars.sessionId, turnId: "turn-1",
+      })}>
+        stop
+      </button>
+    </>
   );
 }
 
@@ -415,6 +423,28 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       container?.querySelector<HTMLOutputElement>('[data-testid="cached-queue"]')?.textContent ?? "[]",
     ) as string[];
   }
+
+  it("keeps the active turn owned and avoids broad refetches after a stop acknowledgement", async () => {
+    const sessionId = "session-1";
+    const queryClient = new QueryClient();
+    const ack = { id: sessionId, currentPhase: "stopping", stopRequested: true, activeTurnId: "turn-1" };
+    vi.mocked(stopSessionTurn).mockResolvedValueOnce(ack as SessionDetail);
+    queryClient.setQueryData(queryKeys.session(sessionId), { id: sessionId, status: "running", currentPhase: "running" });
+    const workRun = { sessionId, turnId: "turn-1" };
+    queryClient.setQueryData(queryKeys.runtimeSummary(), { workRuns: { active: { chat_turn: workRun } } });
+    const invalidateQueries = vi.spyOn(queryClient, "invalidateQueries");
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "", mode: "safe" }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="session-stop"]')?.click());
+
+    await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe("success"));
+    expect(queryClient.getQueryData(queryKeys.session(sessionId))).toMatchObject(ack);
+    expect(queryClient.getQueryData(queryKeys.runtimeSummary())).toMatchObject({ workRuns: { active: { chat_turn: workRun } } });
+    expect(invalidateQueries).not.toHaveBeenCalled();
+  });
 
   it("steers the typed follow-up into the running turn instead of queueing it", async () => {
     const { mutations, submitTurn, guidance } = createMutations();

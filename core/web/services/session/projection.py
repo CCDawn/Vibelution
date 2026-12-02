@@ -2212,6 +2212,7 @@ def _normalize_messages(
     transcript_scope: Any = "all",
     include_timeline: bool = True,
     include_display_metadata: bool = True,
+    include_turn_items: bool = True,
     journal_projection: _SessionJournalProjection | None = None,
 ) -> list[dict[str, Any]]:
     s = _service()
@@ -2434,7 +2435,7 @@ def _normalize_messages(
                     tool_calls=tool_calls,
                     streaming=is_streaming_message,
                 )
-            if role == "assistant":
+            if role == "assistant" and include_turn_items:
                 turn_items = s._build_session_turn_items_projection(
                     session_id=conversation_id,
                     turn_id=turn_id,
@@ -2557,7 +2558,7 @@ def _normalize_messages(
             if role == "assistant" and str(metadata.get("kind") or "").strip() == "turn_error":
                 entry["content"] = s._complete_turn_error_visible_content(entry["content"], metadata)
         if role == "assistant":
-            if not turn_items:
+            if not turn_items and include_turn_items:
                 turn_items = s._build_session_turn_items_projection(
                     session_id=conversation_id,
                     turn_id=turn_id,

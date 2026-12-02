@@ -1324,13 +1324,13 @@ def _abort_session_turn_for_stop(
     if not stop_reason:
         return False
     # 停止阶段：协作检查点观察到停止（provider abort / 检查点到达后的统一
-    # 收敛点；stage 字段保留具体检查点名）。
+    # 收敛点；checkpoint 字段保留具体检查点名）。
     try:
         _stop_control._record_session_stop_stage(
             session_id,
             turn_id,
             _stop_control.SESSION_STOP_STAGE_STOP_OBSERVED,
-            stage=str(stage or "").strip(),
+            checkpoint=str(stage or "").strip(),
         )
     except Exception:
         pass
@@ -3357,6 +3357,15 @@ def _run_session_continuation_loop(
         llm_elapsed_ms = s._elapsed_ms(llm_started_at)
         return_stop_reason = s._get_turn_control_stop_reason(turn_control) or s._get_session_stop_reason(session_id)
         if return_stop_reason:
+            try:
+                _stop_control._record_session_stop_stage(
+                    session_id,
+                    str(getattr(turn_control, "turn_id", "") or ""),
+                    _stop_control.SESSION_STOP_STAGE_STOP_OBSERVED,
+                    checkpoint="agent_return",
+                )
+            except Exception:
+                pass
             s._record_session_turn_lifecycle_event(
                 session_id,
                 "stop_observed",

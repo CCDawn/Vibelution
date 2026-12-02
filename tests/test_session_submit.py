@@ -1043,9 +1043,10 @@ def test_new_turn_ledger_io_runs_outside_chat_state_lock(tmp_path: Path, monkeyp
         assert kwargs.get("reason") == "new_turn_submitted"
         assert target_session_id == session_id
 
-    def fake_visible(target_session_id):
+    def fake_visible(target_session_id, *, for_runtime=False):
         held_during_ledger.append(("visible", _chat_state_lock_held()))
         assert target_session_id == session_id
+        assert for_runtime is True
         return []
 
     monkeypatch.setattr(session_service, "_reconcile_stale_session_ledger", fake_reconcile)
@@ -1357,7 +1358,7 @@ def test_parallel_session_submits_do_not_serialize_on_ledger_io(tmp_path: Path, 
         accepted_timings.append(dict(timing_fields))
 
     monkeypatch.setattr(session_service, "_reconcile_stale_session_ledger", slow_reconcile)
-    monkeypatch.setattr(session_service, "_session_ledger_visible_messages", lambda session_id: [])
+    monkeypatch.setattr(session_service, "_session_ledger_visible_messages", lambda session_id, **kwargs: [])
     monkeypatch.setattr(session_service, "_schedule_session_turn", lambda context: None)
     monkeypatch.setattr(session_service, "_record_session_turn_accepted_event", capture_accepted)
 

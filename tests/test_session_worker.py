@@ -2387,6 +2387,11 @@ def test_continuation_loop_stop_at_agent_return_carries_usage(tmp_path, monkeypa
     assert result["status"] == "stopped"
     assert result["llm_usage"]["input_tokens"] == 80
     assert result["llm_usage"]["output_tokens"] == 40
+    from core.web.services.session import control
+
+    stages = control._session_stop_stages_for_projection("session-stop-usage", turn_control.turn_id)
+    assert any(row["stage"] == "stop_observed" and row.get("checkpoint") == "agent_return" for row in stages)
+    control._clear_session_stop_stages("session-stop-usage", turn_control.turn_id)
 
 
 def test_continuation_loop_preflight_stop_keeps_last_observed_usage(tmp_path, monkeypatch) -> None:
