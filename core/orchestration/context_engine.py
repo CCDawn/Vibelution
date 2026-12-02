@@ -948,6 +948,10 @@ def build_agent_context(
                 "agentCode": packet.agent_code,
                 "sessionId": packet.session_id,
                 "runId": packet.run_id,
+                "timings": {
+                    key: value for key, value in timings.items()
+                    if key.endswith("Ms") and isinstance(value, (int, float))
+                },
                 "dialogueModelId": packet.dialogue_model_id,
                 "promptTemplateId": packet.prompt_template_id,
                 "promptTemplateContextSkipped": bool(timings.get("promptTemplateContextSkipped")),
@@ -968,10 +972,6 @@ def build_agent_context(
                 "staticContextFrozenSegments": timings.get("staticContextFrozenSegments", []),
                 "contextSegmentCount": timings["contextSegmentCount"],
                 "contextSegments": _context_segment_log_summary(context_segments),
-                "timings": {
-                    key: value for key, value in timings.items()
-                    if key.endswith("Ms") and isinstance(value, (int, float))
-                },
                 "source": "ContextEngine",
             },
         )
