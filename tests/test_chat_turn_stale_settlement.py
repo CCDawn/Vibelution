@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Event
 
 import pytest
 
@@ -326,6 +328,73 @@ def _persist_running_turn(turn_id: str, session_id: str, *, started_at: datetime
         },
         active_run_id=turn_id,
     )
+
+
+def test_startup_serializes_work_run_scan_and_settlement_with_next_turn_writer(tmp_path, monkeypatch):
+    _install_tmp_work_run_store(tmp_path, monkeypatch)
+    now = datetime.now(timezone.utc)
+    session_id = "session-racing-drain"
+    old_turn_id = "old-turn"
+    next_turn_id = "next-turn"
+    _persist_running_turn(old_turn_id, session_id, started_at=now - timedelta(minutes=30), updated_at=now - timedelta(minutes=20))
+    session_service.save_session_chat_state(tmp_path, session_id, {"last_turn_status": "running"})
+    queue_released = Event()
+    writer_attempted = Event()
+    store = session_service._WORK_RUN_STORE
+    load_active = type(store).load_active_snapshot
+    scan_lock_results = []
+
+    def persist_next_turn():
+        session_service.save_session_chat_state(tmp_path, session_id, {"last_turn_status": "running"})
+        _persist_running_turn(next_turn_id, session_id, started_at=now, updated_at=now)
+
+    def run_queued_writer():
+        assert queue_released.wait(5)
+        lock = session_service._CHAT_STATE_LOCK
+        try:
+            with lock.bounded(0):
+                persist_next_turn()
+        except TimeoutError:
+            writer_attempted.set()
+            with lock:
+                persist_next_turn()
+        finally:
+            writer_attempted.set()
+
+    def schedule_drain(released_session_id):
+        assert released_session_id == session_id
+        queue_released.set()
+        assert writer_attempted.wait(5)
+
+    def can_take_lock_from_other_thread():
+        try:
+            with session_service._CHAT_STATE_LOCK.bounded(0):
+                return True
+        except TimeoutError:
+            return False
+
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", schedule_drain)
+    monkeypatch.setattr(session_service, "notify_parent_session_of_child_return", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(session_service.agent_directory_service, "scan_wakeable_agent_inbox_messages", lambda: {})
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        def inspect_candidate_read(instance, run_kind):
+            if instance is store and run_kind == "chat_turn" and not scan_lock_results:
+                scan_lock_results.append(executor.submit(can_take_lock_from_other_thread).result(timeout=5))
+            return load_active(instance, run_kind)
+
+        monkeypatch.setattr(type(store), "load_active_snapshot", inspect_candidate_read)
+        writer = executor.submit(run_queued_writer)
+        summary = session_service.recover_wakeable_agent_inbox_messages_on_startup()
+        writer.result(timeout=5)
+
+    assert summary["errorCount"] == 0
+    assert scan_lock_results == [False]
+    assert session_service._WORK_RUN_STORE.load_snapshot("chat_turn", old_turn_id)["status"] == "stopped"
+    assert session_service._WORK_RUN_STORE.load_active_snapshot("chat_turn")["runId"] == next_turn_id
+    latest = session_service.load_session_chat_state(tmp_path, session_id)
+    assert latest["last_turn_status"] == "running"
+    assert not latest.get("runtime_notices")
 
 
 def test_reconcile_young_unowned_snapshot_is_not_settled(tmp_path, monkeypatch):

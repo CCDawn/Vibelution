@@ -31,6 +31,7 @@ from core.orchestration.output_boundary import (
 CHAT_STATE_VERSION = 1
 DEFAULT_CHAT_CONVERSATION_ID = "default"
 DEFAULT_CHAT_CONVERSATION_TITLE = "默认对话"
+UNFINISHED_SESSION_RUNTIME_STATUSES = frozenset({"queued", "running", "stopping"})
 # The transaction body legitimately holds the lock across bounded store
 # budgets (a 5s writer result plus a 5s store close) that stretch on a loaded
 # machine, and the pre-helper implementation blocked without any bound. 180s
@@ -359,21 +360,30 @@ def load_chat_state(project_root: Path) -> dict[str, Any]:
             path = _legacy_chat_state_source_path(project_root)
             if path is None:
                 return {}
-            try:
-                from core.chat.conversation_store import LegacyChatStateImporter
+            if _import_legacy_chat_state(repository, project_root, path):
+                return repository.get_chat_state()
+            return {}
 
-                LegacyChatStateImporter(repository).import_file(
-                    path,
-                    project_root=project_root,
-                )
-            except Exception as exc:
-                if isinstance(exc, (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError)):
-                    _backup_corrupt_chat_state(path, exc)
-                    _bump_chat_state_write_epoch()
-                    return {}
-                raise
-            _bump_chat_state_write_epoch()
-            return repository.get_chat_state()
+
+class LegacyChatStateImportFailure(Exception):
+    """The legacy import failed and the compatibility backup was attempted."""
+
+
+def _import_legacy_chat_state(
+    repository: Any, project_root: Path, path: Path, *, raise_on_error: bool = False,
+) -> bool:
+    from core.chat.conversation_store import LegacyChatStateImporter
+
+    try:
+        LegacyChatStateImporter(repository).import_file(path, project_root=project_root)
+    except (OSError, ValueError) as exc:
+        _backup_corrupt_chat_state(path, exc)
+        _bump_chat_state_write_epoch()
+        if raise_on_error:
+            raise LegacyChatStateImportFailure from exc
+        return False
+    _bump_chat_state_write_epoch()
+    return True
 
 
 def save_chat_state(
@@ -535,6 +545,25 @@ def list_session_runtime_ids(project_root: Path) -> list[str]:
 
     with _chat_state_repository(project_root) as repository:
         return list(repository.list_session_runtime_ids())
+
+
+def list_unfinished_session_runtime_ids(project_root: Path) -> list[str]:
+    """Find repair candidates from native metadata, retrying a missed legacy import."""
+
+    with _chat_state_repository(project_root) as repository:
+        if repository.get_existing_chat_state_session_count() is None:
+            path = _legacy_chat_state_source_path(project_root)
+            if path is not None:
+                with chat_state_transaction(project_root):
+                    if repository.get_existing_chat_state_session_count() is None:
+                        _import_legacy_chat_state(repository, project_root, path, raise_on_error=True)
+        session_ids = repository.list_session_runtime_ids()
+        states = repository.get_session_terminal_states(session_ids)
+    return [
+        session_id for session_id in session_ids
+        if states.get(session_id, {}).get("last_turn_status", "").strip().lower()
+        in UNFINISHED_SESSION_RUNTIME_STATUSES
+    ]
 
 
 def list_orphan_session_runtime_rows(project_root: Path) -> list[dict[str, Any]]:

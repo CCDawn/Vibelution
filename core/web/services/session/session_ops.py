@@ -1111,7 +1111,7 @@ def _repair_stale_running_conversation(conversation: dict[str, Any]) -> bool:
     s = _service()
     conversation_id = str(conversation.get("conversation_id") or "").strip()
     persisted_status = str(conversation.get("last_turn_status") or "").strip().lower()
-    if persisted_status not in {"queued", "running", "stopping"}:
+    if persisted_status not in s.UNFINISHED_SESSION_RUNTIME_STATUSES:
         return False
     if conversation_id and s._is_session_running(conversation_id):
         return False
@@ -1221,8 +1221,7 @@ def _persist_dirty_session_runtime_rows(
         save_session_chat_states(s.PROJECT_ROOT, batch_rows, activate_session_id=activate)
 
 
-def _repair_stale_running_conversations(payload: dict[str, Any]) -> dict[str, Any]:
-    """Clear persisted running state when no in-memory worker owns it."""
+def _reconcile_stale_running_conversation_work_runs() -> None:
     s = _service()
     try:
         s.reconcile_stale_chat_turn_work_runs()
@@ -1232,6 +1231,11 @@ def _repair_stale_running_conversations(payload: dict[str, Any]) -> dict[str, An
             tag="RECONCILE",
         )
 
+
+def _repair_stale_running_conversations(payload: dict[str, Any]) -> dict[str, Any]:
+    """Clear persisted running state when no in-memory worker owns it."""
+    s = _service()
+    s._reconcile_stale_running_conversation_work_runs()
     conversations = payload.get("conversations")
     if not isinstance(conversations, list):
         return payload

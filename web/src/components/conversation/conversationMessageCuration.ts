@@ -1,4 +1,15 @@
-import type { SessionMessageCurationAction, SessionMessageCurationItem } from "../../api/types";
+import type { ConversationMessage, SessionMessageCurationAction, SessionMessageCurationItem } from "../../api/types";
+import { assistantTurnIsStreaming } from "../../routes/chatTurnProtocol";
+import { isAgentInboxMessage, isGroupRoomTranscriptMessage, isTurnErrorMessage } from "./conversationMessagePredicates";
+
+export function isMessageCurationEligible(message: ConversationMessage, answerText: string | undefined): boolean {
+  return message.role === "assistant"
+    && Boolean(answerText?.trim())
+    && !assistantTurnIsStreaming(message)
+    && !isTurnErrorMessage(message)
+    && !isAgentInboxMessage(message)
+    && !isGroupRoomTranscriptMessage(message);
+}
 
 /**
  * Pure model for the in-conversation SFT dataset curation actions

@@ -1322,15 +1322,24 @@ def _record_session_llm_usage_event(
         "provider": str((normalized or {}).get("provider") or "").strip(),
         "model": str((normalized or {}).get("model") or "").strip(),
     }
-    event_code = "conversation.llm_usage.recorded" if observed else "conversation.llm_usage.missing"
+    if observed:
+        usage_outcome = "recorded"
+        message = "Conversation turn LLM usage recorded."
+    elif source == "not_called":
+        usage_outcome = "not_called"
+        message = "Conversation turn did not call an LLM."
+    else:
+        usage_outcome = "missing"
+        message = "Conversation turn LLM usage missing."
+    event_code = f"conversation.llm_usage.{usage_outcome}"
     try:
         result = s.record_runtime_scene_event(
             "conversation",
             "llm_usage",
             event_code,
-            level="info" if observed else "warning",
-            outcome="recorded" if observed else "missing",
-            message="Conversation turn LLM usage recorded." if observed else "Conversation turn LLM usage missing.",
+            level="warning" if usage_outcome == "missing" else "info",
+            outcome=usage_outcome,
+            message=message,
             fields=fields,
             child_log_path=f"conversations/{s._safe_session_workspace_token(str(session_id or '').strip())}-turns.jsonl",
             child_log_payload=fields,

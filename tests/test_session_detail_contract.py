@@ -553,8 +553,47 @@ def test_persist_turn_result_records_missing_llm_usage_without_estimate(tmp_path
     assert detail["llmUsage"]["inputTokens"] == 0
     assert any(
         event["args"][:3] == ("conversation", "llm_usage", "conversation.llm_usage.missing")
+        and event["kwargs"]["level"] == "warning"
+        and event["kwargs"]["outcome"] == "missing"
         for event in events
     )
+
+
+def test_persist_pre_model_stop_records_not_called_usage_without_warning(tmp_path, monkeypatch):
+    _seed_chat_state(tmp_path, task_status="done")
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        session_service,
+        "record_runtime_scene_event",
+        lambda *args, **kwargs: events.append({"args": args, "kwargs": kwargs}) or {"accepted": True},
+    )
+    session_service._set_session_running("session-live", True, turn_id="turn-before-model")
+    result = session_service._build_stopped_turn_result("operator requested stop")
+    result["llm_usage"] = {"source": "not_called"}
+
+    receipt = session_service._persist_session_turn_result("session-live", result, turn_id="turn-before-model")
+
+    assert receipt["finalStatus"] == "stopped"
+    terminals = [
+        event for event in load_conversation_events(tmp_path, "session-live")
+        if event.event_type in {
+            session_service.EVENT_TURN_COMPLETED,
+            session_service.EVENT_TURN_FAILED,
+            session_service.EVENT_TURN_INTERRUPTED,
+        }
+    ]
+    assert len(terminals) == 1
+    assert terminals[0].event_type == session_service.EVENT_TURN_INTERRUPTED
+    assert terminals[0].payload["llmUsage"]["source"] == "not_called"
+    detail = session_service.get_session_detail("session-live")
+    assert detail["llmUsage"]["source"] == "not_called"
+    assert detail["llmUsage"]["totalTokens"] == 0
+    usage_events = [event for event in events if event["args"][:2] == ("conversation", "llm_usage")]
+    assert len(usage_events) == 1
+    assert usage_events[0]["args"][2] == "conversation.llm_usage.not_called"
+    assert usage_events[0]["kwargs"]["level"] == "info"
+    assert usage_events[0]["kwargs"]["outcome"] == "not_called"
 
 
 def test_record_session_llm_usage_warns_when_runtime_scene_rejects_event(monkeypatch):

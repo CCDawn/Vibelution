@@ -52,6 +52,7 @@ import {
 import {
   applyOptimisticCuration,
   buildMessageCurationMap,
+  isMessageCurationEligible,
   resolveMessageCurationState,
   type MessageCurationDecision,
 } from "./conversationMessageCuration";
@@ -97,6 +98,8 @@ import { projectConversationDisplayMessages } from "./conversationDisplayMessage
 import {
   imageArtifactForMessage,
   isAgentInboxMessage,
+  isCliAgentLifecycleMessage,
+  isSessionRecoveryResumedMessage,
   isSteerGuidanceMessage,
   isTurnErrorMessage,
 } from "./conversationMessagePredicates";
@@ -168,7 +171,7 @@ import { createConversationOperationGroups } from "./conversationOperationGroups
 import { createConversationOperationRows } from "./conversationOperationRows";
 import { createConversationReActRows } from "./conversationReActRows";
 import { createConversationResponseBlocks } from "./conversationResponseBlocks";
-import { createConversationSpecialRows } from "./conversationSpecialRows";
+import { conversationCompressionDividerTone, createConversationSpecialRows } from "./conversationSpecialRows";
 import { createConversationTimelineItems } from "./conversationTimelineItems";
 import { createConversationTimelineRows } from "./conversationTimelineRows";
 import { useComputerUseResults } from "./useComputerUseResults";
@@ -530,24 +533,6 @@ export const ConversationView = React.memo(function ConversationView({
     action: SessionMessageCurationAction;
     message: string;
   } | null>(null);
-  const messageCurationQuery = useQuery({
-    queryKey: runtimeApi ? [runtimeApi.cacheKey, "curation", sessionId] : queryKeys.sessionMessageCuration(sessionId),
-    queryFn: () => (runtimeApi?.fetchMessageCuration ?? fetchSessionMessageCuration)(sessionId),
-    // Curation decorates loaded messages; its queue scan must not compete with
-    // the initial transcript request while there is nothing to annotate yet.
-    enabled: Boolean(sessionId) && !companionMode && !transcriptPending,
-  });
-  const serverMessageCurationMap = useMemo(
-    () => buildMessageCurationMap(messageCurationQuery.data?.items ?? []),
-    [messageCurationQuery.data],
-  );
-  const messageCurationMap = useMemo(() => {
-    if (curationOverrides.size === 0) {
-      return serverMessageCurationMap;
-    }
-    return new Map([...serverMessageCurationMap, ...curationOverrides]);
-  }, [curationOverrides, serverMessageCurationMap]);
-
   // A session switch must not inherit the previous session's optimistic writes.
   useEffect(() => {
     setCurationOverrides(new Map());
@@ -876,6 +861,35 @@ export const ConversationView = React.memo(function ConversationView({
     }
     return renderStates;
   }, [agentThread]);
+  const canLoadMessageCuration = Boolean(sessionId) && !companionMode && !transcriptPending;
+  const hasCuratableAnswer = useMemo(() => (
+    canLoadMessageCuration && activeTimelineMessages.some((message) => {
+      const answerText = agentRenderStatesByMessageId.get(message.id)?.sectionState.answerText;
+      if (!isMessageCurationEligible(message, answerText)) {
+        return false;
+      }
+      // A compression divider can accompany the turn body. Standalone
+      // lifecycle and recovery notices replace it.
+      const isStandaloneNotice = isCliAgentLifecycleMessage(message) || isSessionRecoveryResumedMessage(message);
+      return !isStandaloneNotice || Boolean(conversationCompressionDividerTone(message));
+    })
+  ), [canLoadMessageCuration, activeTimelineMessages, agentRenderStatesByMessageId]);
+  const messageCurationQuery = useQuery({
+    queryKey: runtimeApi ? [runtimeApi.cacheKey, "curation", sessionId] : queryKeys.sessionMessageCuration(sessionId),
+    queryFn: () => (runtimeApi?.fetchMessageCuration ?? fetchSessionMessageCuration)(sessionId),
+    // Scan the queue once the projected transcript has an answer to annotate.
+    enabled: hasCuratableAnswer,
+  });
+  const serverMessageCurationMap = useMemo(
+    () => buildMessageCurationMap(messageCurationQuery.data?.items ?? []),
+    [messageCurationQuery.data],
+  );
+  const messageCurationMap = useMemo(() => {
+    if (curationOverrides.size === 0) {
+      return serverMessageCurationMap;
+    }
+    return new Map([...serverMessageCurationMap, ...curationOverrides]);
+  }, [curationOverrides, serverMessageCurationMap]);
   const agentOperationGroupsByMessageId = useMemo(() => {
     const operationGroupsByMessageId = new Map<string, AgentMessageOperationGroups>();
     for (const agentMessage of agentThread.messages) {

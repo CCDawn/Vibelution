@@ -1312,7 +1312,7 @@ def _abort_session_turn_for_stop(
     context: dict[str, Any],
     finish_worker: bool,
 ) -> bool:
-    """Persist a user stop if the controller already requested one.
+    """Persist a user stop at a checkpoint before the first model request.
 
     ``finish_worker=True`` is for aborting *before* the main ``try/finally``
     so running-state cleanup still happens. Inside that ``try``, leave
@@ -1351,9 +1351,13 @@ def _abort_session_turn_for_stop(
         if finish_worker:
             _finish_session_turn_worker(session_id, turn_id, turn_control)
         return True
+    stopped_result = s._build_stopped_turn_result(stop_reason)
+    # These preparation checkpoints have not entered the model loop. Preserve
+    # that provenance instead of reporting a missing provider usage receipt.
+    stopped_result["llm_usage"] = {"source": "not_called"}
     s._persist_session_turn_result(
         session_id,
-        s._build_stopped_turn_result(stop_reason),
+        stopped_result,
         mental_model_enabled=mental_model_enabled,
         active_task_hint=context.get("active_task"),
         user_message_source=str(context.get("user_message_source") or "").strip(),
@@ -2555,9 +2559,12 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
                             "stopReason": trim_lines(preflight_stop_reason, max_lines=2),
                         },
                     )
+                    # History seeding still precedes the first model request.
+                    stopped_result = s._build_stopped_turn_result(preflight_stop_reason)
+                    stopped_result["llm_usage"] = {"source": "not_called"}
                     s._persist_session_turn_result(
                         session_id,
-                        s._build_stopped_turn_result(preflight_stop_reason),
+                        stopped_result,
                         mental_model_enabled=mental_model_enabled,
                         active_task_hint=context.get("active_task"),
                         user_message_source=str(context.get("user_message_source") or "").strip(),

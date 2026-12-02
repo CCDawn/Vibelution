@@ -5,9 +5,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { dictionary } from "../../i18n/dictionary";
+import { fetchSessionMessageCuration } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import { ConversationView } from "./ConversationView";
-import type { SessionMessageCurationAction, SessionMessageCurationMutationResponse } from "../../api/types";
+import type {
+  AssistantConversationTurn,
+  ConversationMessage,
+  SessionMessageCurationAction,
+  SessionMessageCurationMutationResponse,
+} from "../../api/types";
+import type { ConversationViewProps } from "./conversationViewTypes";
 
 vi.mock("./LazyConversationMarkdownRenderer", async () => {
   const { ConversationMarkdownRenderer } = await import("./ConversationMarkdownRenderer");
@@ -59,10 +66,9 @@ vi.mock("../../api/chat", async (importOriginal) => {
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const ASSISTANT_MESSAGE = {
+const ASSISTANT_MESSAGE: AssistantConversationTurn = {
   id: "message-curation-1",
   role: "assistant",
-  content: "答案正文",
   timestamp: "2026-05-22T00:01:00Z",
   turnId: "turn-1",
   status: "completed",
@@ -83,7 +89,35 @@ const ASSISTANT_MESSAGE = {
       terminal: true,
     },
   ],
-} as unknown as import("../../api/types").ConversationMessage;
+};
+
+const USER_MESSAGE: ConversationMessage = {
+  id: "curation-user",
+  role: "user",
+  content: "请回答",
+  timestamp: "2026-05-22T00:00:00Z",
+};
+
+const STREAMING_PLACEHOLDER: AssistantConversationTurn = {
+  ...ASSISTANT_MESSAGE,
+  status: "running",
+  turnItems: [],
+};
+
+const PARTIAL_ANSWER: AssistantConversationTurn = {
+  ...ASSISTANT_MESSAGE,
+  status: "running",
+  turnItems: [{ ...ASSISTANT_MESSAGE.turnItems[0], status: "running", terminal: false }],
+};
+
+const STOPPED_ANSWER: AssistantConversationTurn = {
+  ...PARTIAL_ANSWER,
+  status: "failed",
+  metadata: { interrupted: true },
+  turnItems: [{ ...PARTIAL_ANSWER.turnItems[0], status: "failed" }],
+};
+
+type TranscriptProps = Pick<ConversationViewProps, "messages" | "activeTurnMessage" | "hasEarlierMessages" | "companionMode">;
 
 describe("message curation feedback (excerpt granularity comms)", () => {
   let root: Root | null = null;
@@ -99,16 +133,18 @@ describe("message curation feedback (excerpt granularity comms)", () => {
     root = null;
     container = null;
     setCuration.mockReset();
+    vi.mocked(fetchSessionMessageCuration).mockClear();
   });
 
-  async function renderCurationComposer() {
+  async function renderCurationComposer(initialTranscript: TranscriptProps = { messages: [ASSISTANT_MESSAGE] }) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     queryClient.setQueryData(queryKeys.configPublic(), { language: "zh" });
     queryClient.setQueryData(["i18n", "dictionary-domains", "core,chat"], dictionary);
+    queryClient.setQueryData(queryKeys.runtimeTasks("", "session-curation"), { running: [] });
 
-    function Harness() {
+    function Harness(transcript: TranscriptProps) {
       const [value, setValue] = useState("");
       return (
         <QueryClientProvider client={queryClient}>
@@ -116,7 +152,7 @@ describe("message curation feedback (excerpt granularity comms)", () => {
             sessionId="session-curation"
             title="Session"
             phase="ready"
-            messages={[ASSISTANT_MESSAGE]}
+            {...transcript}
             showHeader={false}
             showSessionOverview={false}
             showComposer
@@ -136,14 +172,13 @@ describe("message curation feedback (excerpt granularity comms)", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    await act(async () => {
-      root?.render(<Harness />);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    return container;
+    async function renderTranscript(transcript: TranscriptProps) {
+      await act(async () => {
+        root?.render(<Harness {...transcript} />);
+      });
+    }
+    await renderTranscript(initialTranscript);
+    return renderTranscript;
   }
 
   function includeButton(): HTMLButtonElement {
@@ -152,6 +187,64 @@ describe("message curation feedback (excerpt granularity comms)", () => {
     if (!button) throw new Error("curation include button not mounted");
     return button;
   }
+
+  it.each([
+    { name: "an empty transcript", transcript: { messages: [] } },
+    { name: "only a user message", transcript: { messages: [USER_MESSAGE] } },
+    { name: "a streaming placeholder", transcript: { messages: [USER_MESSAGE], activeTurnMessage: STREAMING_PLACEHOLDER } },
+    { name: "a companion answer", transcript: { messages: [ASSISTANT_MESSAGE], companionMode: true } },
+  ])("skips the curation GET for $name", async ({ transcript }) => {
+    await renderCurationComposer(transcript);
+    expect(fetchSessionMessageCuration).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "agent_inbox_message",
+    "group_room_transcript",
+    "turn_error",
+    "cli_agent_lifecycle",
+    "session_recovery_resumed",
+  ])("skips the curation GET for a %s row", async (kind) => {
+    await renderCurationComposer({ messages: [{ ...ASSISTANT_MESSAGE, metadata: { kind } }] });
+    expect(fetchSessionMessageCuration).not.toHaveBeenCalled();
+  });
+
+  it("loads curation when streamed answer text settles", async () => {
+    const renderTranscript = await renderCurationComposer({ messages: [USER_MESSAGE], activeTurnMessage: PARTIAL_ANSWER });
+    expect(fetchSessionMessageCuration).not.toHaveBeenCalled();
+
+    await renderTranscript({ messages: [USER_MESSAGE, ASSISTANT_MESSAGE] });
+
+    expect(fetchSessionMessageCuration).toHaveBeenCalledExactlyOnceWith("session-curation");
+    expect(includeButton()).not.toBeNull();
+  });
+
+  it("loads curation for a copyable partial answer after a stop", async () => {
+    const renderTranscript = await renderCurationComposer({ messages: [USER_MESSAGE], activeTurnMessage: PARTIAL_ANSWER });
+    expect(fetchSessionMessageCuration).not.toHaveBeenCalled();
+
+    await renderTranscript({ messages: [USER_MESSAGE, STOPPED_ANSWER] });
+
+    expect(fetchSessionMessageCuration).toHaveBeenCalledExactlyOnceWith("session-curation");
+    expect(includeButton()).not.toBeNull();
+  });
+
+  it("loads curation as soon as a history page supplies the first settled answer", async () => {
+    const renderTranscript = await renderCurationComposer({ messages: [USER_MESSAGE], hasEarlierMessages: true });
+    expect(fetchSessionMessageCuration).not.toHaveBeenCalled();
+
+    await renderTranscript({ messages: [ASSISTANT_MESSAGE, USER_MESSAGE] });
+
+    expect(fetchSessionMessageCuration).toHaveBeenCalledExactlyOnceWith("session-curation");
+    expect(includeButton()).not.toBeNull();
+  });
+
+  it("loads curation on initial render of settled history", async () => {
+    await renderCurationComposer();
+
+    expect(fetchSessionMessageCuration).toHaveBeenCalledExactlyOnceWith("session-curation");
+    expect(includeButton()).not.toBeNull();
+  });
 
   it("announces excerpt-granularity tooltips before the first click", () => {
     // The tooltip must say what gets curated: the excerpt from the session

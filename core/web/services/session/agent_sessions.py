@@ -3785,12 +3785,27 @@ def recover_wakeable_agent_inbox_messages_on_startup() -> dict[str, Any]:
     repair_started_at: float | None = None
     agent_scan_started_at: float | None = None
     try:
-        # A restarted process owns no in-memory turns, so repair stale persisted
-        # turn markers before submitting recovered inbox work to the scheduler.
+        # Repair stale turn markers before dispatching inbox work. Candidate
+        # status may change after the metadata scan, so reread each row under
+        # the mutation lock (which also owns the cross-process transaction).
         repair_started_at = s._perf_counter()
-        with s._CHAT_STATE_LOCK, s.chat_state_transaction(s.PROJECT_ROOT):
-            payload = s.load_chat_state(s.PROJECT_ROOT)
-            s._repair_stale_running_conversations(payload)
+        try:
+            candidates = s.list_unfinished_session_runtime_ids(s.PROJECT_ROOT)
+        except s.LegacyChatStateImportFailure as exc:
+            candidates = []
+            summary["errorCount"] += 1
+            summary["errorTypeCounts"][type(exc.__cause__).__name__] = 1
+        # WorkRun recovery must hold the mutation lock from owner discovery
+        # through settlement so a queued turn cannot race the old row write.
+        with s._CHAT_STATE_LOCK:
+            s._reconcile_stale_running_conversation_work_runs()
+        for session_id in candidates:
+            if s._is_session_running(session_id):
+                continue
+            with s._CHAT_STATE_LOCK:
+                conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
+                if conversation is not None and s._repair_stale_running_conversation(conversation):
+                    s.save_session_chat_state(s.PROJECT_ROOT, session_id, conversation)
         summary["repairDurationMs"] = s._elapsed_ms(repair_started_at)
 
         agent_scan_started_at = s._perf_counter()
@@ -3838,7 +3853,9 @@ def recover_wakeable_agent_inbox_messages_on_startup() -> dict[str, Any]:
         summary["agentScanDurationMs"] = s._elapsed_ms(agent_scan_started_at)
     except Exception as exc:
         summary["errorCount"] += 1
-        summary["errorTypeCounts"][type(exc).__name__] = 1
+        error_type = type(exc).__name__
+        error_counts = summary["errorTypeCounts"]
+        error_counts[error_type] = error_counts.get(error_type, 0) + 1
         if repair_started_at is not None and not summary["repairDurationMs"]:
             summary["repairDurationMs"] = s._elapsed_ms(repair_started_at)
         if agent_scan_started_at is not None and not summary["agentScanDurationMs"]:

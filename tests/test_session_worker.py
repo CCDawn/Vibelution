@@ -1149,6 +1149,13 @@ def test_run_session_turn_stop_during_history_assembly_aborts_before_run(monkeyp
 
     _install_full_prepare_reach_harness(monkeypatch, tmp_path, calls=calls, lifecycle=lifecycle)
     monkeypatch.setattr(session_service, "assemble_conversation_context", stop_mid_assembly)
+    stopped_results: list[dict] = []
+
+    def persist_pre_model_stop(_session_id, result, **_kwargs):
+        calls.append("stopped")
+        stopped_results.append(result)
+
+    monkeypatch.setattr(session_service, "_persist_session_turn_result", persist_pre_model_stop)
 
     worker._run_session_turn_impl(
         {
@@ -1167,6 +1174,30 @@ def test_run_session_turn_stop_during_history_assembly_aborts_before_run(monkeyp
     assert stop_stages == ["prepare_history_assembly"]
     assert "continuation" not in calls
     assert calls == ["stopped"]
+    assert stopped_results[0]["llm_usage"] == {"source": "not_called"}
+
+
+def test_run_session_turn_stop_after_history_seed_has_not_called_usage(monkeypatch, tmp_path) -> None:
+    calls, lifecycle, results = [], [], []
+    control = session_service.SessionTurnControl(session_id="session-1", turn_id="turn-1")
+    _install_full_prepare_reach_harness(monkeypatch, tmp_path, calls=calls, lifecycle=lifecycle)
+
+    def stop_after_seed(_session_id, phase, **kwargs):
+        lifecycle.append((phase, kwargs))
+        if phase == "history_assembled":
+            control.request_stop("operator requested stop")
+
+    monkeypatch.setattr(session_service, "_record_session_turn_lifecycle_event", stop_after_seed)
+    monkeypatch.setattr(session_service, "_persist_session_turn_result", lambda _sid, result, **_kw: results.append(result))
+    worker._run_session_turn_impl({
+        "session_id": "session-1", "turn_id": "turn-1",
+        "turn_control": control, "user_message": "hello",
+    })
+
+    assert "continuation" not in calls
+    assert [kwargs["fields"]["stage"] for phase, kwargs in lifecycle if phase == "stop_observed"] == ["preflight"]
+    assert len(results) == 1
+    assert results[0]["llm_usage"] == {"source": "not_called"}
 
 
 @pytest.mark.parametrize("receipt,record_fails", [

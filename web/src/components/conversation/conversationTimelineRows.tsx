@@ -74,7 +74,7 @@ import {
   isStreamingStatusPlaceholderContent,
 } from "./conversationInternalStatus";
 import { latestAgentMentalPart } from "./conversationMentalState";
-import { resolveMessageCurationState, type MessageCurationDecision } from "./conversationMessageCuration";
+import { isMessageCurationEligible, resolveMessageCurationState, type MessageCurationDecision } from "./conversationMessageCuration";
 import {
   imageArtifactForMessage,
   isAgentInboxMessage,
@@ -782,10 +782,9 @@ export function createConversationTimelineRows({
               : null;
             // SFT curation actions share the copy affordance's gate and stay
             // out of companion/inbox/group surfaces by contract.
-            const messageCurationGate = messageCurationEnabled && Boolean(copyableAnswerText)
+            const messageCurationGate = messageCurationEnabled
               && !companionMode
-              && !agentInboxMessage
-              && !groupTranscriptMessage;
+              && isMessageCurationEligible(message, responseText);
             const messageCurationDecision = messageCurationGate
               ? resolveMessageCurationState(messageCurationMap, message.id)
               : null;
