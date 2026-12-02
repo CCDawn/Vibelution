@@ -1,8 +1,10 @@
 import importlib
+import ssl
 import sys
 import threading
 import time
 import types
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
@@ -220,6 +222,77 @@ def test_check_autoglm_token_service_returns_structured_status(monkeypatch):
         "tokenUrl": web_search_tool._TOKEN_URL,
         "searchApiCalled": False,
     }
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "[::1]"])
+def test_plain_loopback_token_request_skips_tls_trust_store_and_proxy_setup(monkeypatch, host):
+    monkeypatch.setattr(web_search_tool, "_TOKEN_URL", f"http://{host}:53699/get_token")
+    real_client = httpx.Client
+
+    def forbidden_trust_store(*args, **kwargs):
+        raise AssertionError("plain local HTTP must not load TLS certificate stores")
+
+    monkeypatch.setattr(ssl, "create_default_context", forbidden_trust_store)
+
+    def client(**kwargs):
+        assert kwargs["trust_env"] is False
+        context = kwargs["verify"]
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.check_hostname is True
+        assert context.cert_store_stats()["x509_ca"] == 0
+        # Exercise real HTTPX construction, including proxy transports.
+        with real_client(**kwargs):
+            pass
+        return FakeClient(lambda method, url, **kw: httpx.Response(
+            200, request=httpx.Request(method, url), text="local-test-token"
+        ))
+
+    monkeypatch.setattr(web_search_tool.httpx, "Client", client)
+    assert web_search_tool._get_bearer_token(timeout=0.25) == "Bearer local-test-token"
+
+
+@pytest.mark.parametrize("url", [
+    "https://localhost/get_token", "https://example.com/get_token",
+    "http://example.com/get_token", "http://localhost.example.com/get_token",
+])
+def test_configured_https_or_nonlocal_token_request_preserves_client_defaults(monkeypatch, url):
+    monkeypatch.setattr(web_search_tool, "_TOKEN_URL", url)
+    options = []
+
+    def client(**kwargs):
+        options.append(kwargs)
+        return FakeClient(lambda method, target, **kw: httpx.Response(
+            200, request=httpx.Request(method, target), text="configured-test-token"
+        ))
+
+    monkeypatch.setattr(web_search_tool.httpx, "Client", client)
+    assert web_search_tool._get_bearer_token(timeout=0.25) == "Bearer configured-test-token"
+    assert options == [{"timeout": 0.25}]
+
+
+def test_loopback_token_request_connects_directly_with_environment_proxy(monkeypatch):
+    class TokenHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"local-test-token")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), TokenHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(web_search_tool, "_TOKEN_URL", f"http://127.0.0.1:{server.server_port}/get_token")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("NO_PROXY", "")
+    try:
+        assert web_search_tool._get_bearer_token(timeout=0.5) == "Bearer local-test-token"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+    assert not thread.is_alive()
 
 
 def test_autoglm_token_url_can_be_overridden_by_environment(monkeypatch):

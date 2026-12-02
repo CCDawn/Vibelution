@@ -14,6 +14,7 @@ API 协议（参考 C:\\Users\\17533\\.agents\\skills\\autoglm-websearch\\SKILL.
 from __future__ import annotations
 
 import io
+import ipaddress
 import os
 import json
 import time
@@ -21,6 +22,7 @@ import hashlib
 import base64
 import html as html_lib
 import re
+import ssl
 import threading
 from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 from typing import List, Dict, Any, Callable
@@ -323,7 +325,21 @@ def _get_bearer_token(*, timeout: float | None = None) -> str:
     """从本地服务获取 Bearer token"""
     request_timeout = _TOKEN_TIMEOUT if timeout is None else timeout
     try:
-        with httpx.Client(timeout=request_timeout) as client:
+        options: dict[str, Any] = {"timeout": request_timeout}
+        endpoint = urlparse(_TOKEN_URL)
+        host = endpoint.hostname or ""
+        loopback = host == "localhost"
+        if not loopback:
+            try:
+                loopback = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                pass
+        if endpoint.scheme == "http" and loopback:
+            # Plain loopback HTTP needs neither proxy discovery nor CA loading.
+            # Keep certificate/hostname checks enabled and redirects disabled;
+            # configured HTTPS and nonlocal endpoints retain HTTPX defaults.
+            options.update(trust_env=False, verify=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+        with httpx.Client(**options) as client:
             response = client.get(_TOKEN_URL)
             response.raise_for_status()
             token = response.text.strip()
