@@ -22,6 +22,12 @@ lookup returns an exact/local match before reading the global index or recent
 history, retaining the history fallback for cross-process recovery and task
 enrichment. These reads do not create a second lifecycle authority.
 
+Submit acceptance, context assembly, result persistence and detail reads each
+reuse `snapshot_formal_workspace_paths` for the duration of that bounded call.
+Formal storage routing refreshes on the next call; sandbox selection, seeding
+and containment checks retain per-path behavior. No scope spans the full turn
+worker or an SSE connection.
+
 `session_service.py` remains the **public import facade** for routes and other services
 (`from core.web.services.session_service import ...`). New hot-path logic should land in
 this package and be re-exported from the facade when it is part of the public API.

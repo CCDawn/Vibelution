@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from core.chat.session_activity import activity_outcome, execution_owns_turn
 from core.runtime_manager.work_run_status import resolve_work_run_activity, work_run_has_execution
+from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 
 import json
 import logging
@@ -759,6 +760,7 @@ def _build_session_list_data(
     )
 
 
+@snapshot_formal_workspace_paths()
 def get_session_detail(
     session_id: str,
     *,

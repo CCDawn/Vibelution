@@ -17,6 +17,7 @@ from typing import Any, TypedDict
 from .control import _stopped_turn_message
 
 from core.chat.turn_journal import TERMINAL_EVENTS, turn_has_terminal_event
+from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 from core.web.services.session.turn_failure_classification import classify_turn_failure
 
 
@@ -374,6 +375,7 @@ def _session_turn_canonical_final_answer_text(session_id: str, turn_id: str) -> 
     return ""
 
 
+@snapshot_formal_workspace_paths()
 def _persist_session_turn_result(
     session_id: str,
     result: Any,

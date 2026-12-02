@@ -20,6 +20,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Any
 
 from core.chat.session_catalog import notify_session_catalog_dirty
+from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 from core.chat.turn_journal import (
     TERMINAL_EVENTS,
     TurnJournalPostTerminalWriteError,
@@ -1629,6 +1630,7 @@ def _empty_session_submit_error(s: Any, lang: str) -> Any:
     )
 
 
+@snapshot_formal_workspace_paths()
 def submit_session_message(
     session_id: str,
     content: str,

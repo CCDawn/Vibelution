@@ -457,6 +457,7 @@ class SubAgentContextPacket:
     parent_context: AgentContextPacket | None = None
 
 
+@developer_sandbox.snapshot_formal_workspace_paths()
 def build_agent_context(
     agent_id: str,
     *,
