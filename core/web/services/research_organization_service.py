@@ -161,8 +161,22 @@ def get_research_organization_canvas_graph() -> dict[str, Any]:
 def build_research_organization_context_block(agent_id: str, *, limit: int = 6) -> str:
     """Return a compact read-only org view for Agents that belong to the research org graph."""
 
-    organization = get_research_organization()
     normalized_agent_id = _clean_id(agent_id)
+    graph = _read_organization()
+    nodes = graph.get("agents") or []
+    if not any(
+        _clean_id(node.get("agentId")) == normalized_agent_id for node in nodes
+    ):
+        # A nonmember needs no organization prompt. Do not repair/project the
+        # whole directory just to return an empty block. Core candidates still
+        # use the normal repair path: mode bindings can elect a graph outsider.
+        try:
+            agent = get_agent(normalized_agent_id)
+        except AgentNotFoundError:
+            return ""
+        if not _agent_core_role(agent or {}):
+            return ""
+    organization = get_research_organization()
     agents = [
         item for item in list(organization.get("agents") or [])
         if isinstance(item, dict) and _clean_id(item.get("agentId"))

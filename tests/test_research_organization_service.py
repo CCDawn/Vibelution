@@ -460,6 +460,64 @@ def test_research_organization_context_block_is_filtered_to_connected_subgraph(o
     assert f"agentId={outsider_agent['agentId']} " not in block
 
 
+@pytest.mark.parametrize("graph_state", ["initialized", "missing", "incomplete"])
+def test_context_nonmember_skips_organization_repair(org_workspace, monkeypatch, graph_state):
+    if graph_state != "missing":
+        research_organization_service.get_research_organization()
+    if graph_state == "incomplete":
+        graph = org_workspace.read_research_organization()
+        graph["agents"] = [node for node in graph["agents"] if node["role"] != "capability_steward"]
+        org_workspace.write_research_organization(graph)
+    outsider = agent_directory_service.create_agent_instance(
+        display_name="图外研究员", primary_mode="research", role_key="research_specialist"
+    )
+    path = org_workspace.get_research_organization_path()
+    before = path.read_bytes() if path.exists() else None
+
+    def unexpected_repair(*args, **kwargs):
+        pytest.fail("nonmember prompt must not repair or project the organization")
+
+    monkeypatch.setattr(research_organization_service, "_ensure_default_organization", unexpected_repair)
+    monkeypatch.setattr(research_organization_service, "_organization_to_api", unexpected_repair)
+    monkeypatch.setattr(research_organization_service, "_write_organization", unexpected_repair)
+
+    assert research_organization_service.build_research_organization_context_block(outsider["agentId"]) == ""
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+def test_context_core_candidate_still_initializes_missing_organization(org_workspace, monkeypatch):
+    assert not org_workspace.get_research_organization_path().exists()
+    candidate = agent_directory_service.create_agent_instance(
+        display_name="初始 CEO", primary_mode="research", role_key="research_ceo",
+        metadata={"systemRole": "ceo"},
+    )
+    monkeypatch.setattr(research_organization_service, "_research_mode_agent_ids", lambda: [candidate["agentId"]])
+    block = research_organization_service.build_research_organization_context_block(candidate["agentId"])
+    assert "Research Organization Context" in block
+    assert {node["role"] for node in org_workspace.read_research_organization()["agents"]} >= {
+        "ceo", "organization_advisor", "capability_steward"
+    }
+
+
+def test_context_missing_agent_has_no_organization_side_effect(org_workspace):
+    assert research_organization_service.build_research_organization_context_block("missing-agent") == ""
+    assert not org_workspace.get_research_organization_path().exists()
+
+
+def test_context_graph_outsider_core_candidate_still_resolves(org_workspace, monkeypatch):
+    research_organization_service.get_research_organization()
+    candidate = agent_directory_service.create_agent_instance(
+        display_name="新 CEO", primary_mode="research", role_key="research_ceo",
+        metadata={"systemRole": "ceo"},
+    )
+    monkeypatch.setattr(research_organization_service, "_research_mode_agent_ids", lambda: [candidate["agentId"]])
+
+    block = research_organization_service.build_research_organization_context_block(candidate["agentId"])
+
+    assert "Research Organization Context" in block
+    assert candidate["agentId"] in block
+
+
 def test_user_message_bypasses_edges_and_wakes_target(org_workspace, monkeypatch):
     org = research_organization_service.get_research_organization()
     _, advisor, _ = _core_agents(org)

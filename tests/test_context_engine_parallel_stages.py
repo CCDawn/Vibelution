@@ -161,3 +161,157 @@ def test_interrupt_checkpoint_is_unchanged_under_parallel(tmp_path, monkeypatch)
     assert stages == ["episodic"]
     assert exc_info.value.stage == "prepare_agent_context.group_context_events"
     assert exc_info.value.reason == "operator requested stop"
+
+
+@pytest.mark.parametrize(
+    ("slow_method", "expected_stage", "timing_key"),
+    [
+        ("resolve_tool_policy_for_agent", "runtime_static", "toolPolicyMs"),
+        ("build_agent_runtime_static_lines", "runtime_dynamic", "runtimeStaticMs"),
+        ("build_agent_runtime_dynamic_lines", "context_segments", "runtimeDynamicMs"),
+        ("plugin_context", "context_assembly", "pluginContextMs"),
+    ],
+)
+def test_stop_during_late_context_stage_does_not_publish_packet(
+    tmp_path, monkeypatch, slow_method, expected_stage, timing_key
+):
+    from core.agent_plugins import runtime_extensions
+
+    agent = _make_agent(tmp_path, monkeypatch)
+    stopped = threading.Event()
+    events = []
+    owner = runtime_extensions if slow_method == "plugin_context" else agent_directory_service
+    name = "build_agent_plugin_prompt_segments" if slow_method == "plugin_context" else slow_method
+    original = getattr(owner, name)
+
+    def stop_at_return(*args, **kwargs):
+        result = original(*args, **kwargs)
+        stopped.set()
+        return result
+
+    monkeypatch.setattr(owner, name, stop_at_return)
+    monkeypatch.setattr(context_engine, "_record_context_event", lambda code, **kwargs: events.append((code, kwargs)))
+
+    with pytest.raises(context_engine.AgentContextInterrupted) as caught:
+        context_engine.build_agent_context(
+            agent["agentId"], session_id="session-late-stop", run_id="turn-late-stop",
+            agent_snapshot=agent, include_prompt_template_context=False,
+            interrupt_checker=lambda: "operator requested stop" if stopped.is_set() else "",
+        )
+
+    assert caught.value.stage == f"prepare_agent_context.{expected_stage}"
+    assert not any(code == "agent_runtime.resolved" for code, _ in events)
+    interrupted = next(fields["fields"] for code, fields in events if code == "agent_runtime.context_interrupted")
+    assert interrupted["timings"][timing_key] >= 0
+    assert interrupted["timings"]["totalDurationMs"] >= 0
+
+
+@pytest.mark.parametrize("parallel", ["0", "1"])
+def test_stop_during_memory_policy_does_not_start_prefetch(tmp_path, monkeypatch, parallel):
+    agent = _make_agent(tmp_path, monkeypatch)
+    stopped = threading.Event()
+    entered = []
+    monkeypatch.setenv("VIBELUTION_CONTEXT_PARALLEL_STAGES", parallel)
+
+    def request_stop(*args, **kwargs):
+        stopped.set()
+        return {}
+
+    def submit(produce):
+        entered.append(produce)
+        raise AssertionError("stopped context must not start prefetch")
+
+    monkeypatch.setattr(agent_directory_service, "resolve_memory_policy_for_agent", request_stop)
+    monkeypatch.setattr(context_engine, "_submit_context_stage", submit)
+    with pytest.raises(context_engine.AgentContextInterrupted) as caught:
+        context_engine.build_agent_context(
+            agent["agentId"], agent_snapshot=agent,
+            interrupt_checker=lambda: "operator requested stop" if stopped.is_set() else "",
+        )
+    assert caught.value.stage == "prepare_agent_context.context_prefetch"
+    assert entered == []
+
+
+def test_serial_prefetch_stop_does_not_start_remaining_producers(tmp_path, monkeypatch):
+    agent = _make_agent(tmp_path, monkeypatch)
+    agent["primaryMode"] = "research"
+    stopped = threading.Event()
+    entered = []
+    monkeypatch.setenv("VIBELUTION_CONTEXT_PARALLEL_STAGES", "0")
+
+    def stop_at_first(*args, **kwargs):
+        entered.append("research")
+        stopped.set()
+        return {"contextBlock": ""}
+
+    def unexpected(*args, **kwargs):
+        entered.append("unexpected")
+        raise AssertionError("stopped context must not start remaining producers")
+
+    monkeypatch.setattr(context_engine, "_build_research_organization_context_block", stop_at_first)
+    monkeypatch.setattr(context_engine, "_build_prompt_template_context_block", unexpected)
+    monkeypatch.setattr(context_engine, "_build_project_agent_registry_context_block", unexpected)
+    monkeypatch.setattr(context_engine, "_build_public_structure_context_block", unexpected)
+    with pytest.raises(context_engine.AgentContextInterrupted) as caught:
+        context_engine.build_agent_context(
+            agent["agentId"], agent_snapshot=agent,
+            interrupt_checker=lambda: "operator requested stop" if stopped.is_set() else "",
+        )
+    assert caught.value.stage == "prepare_agent_context.context_prefetch"
+    assert entered == ["research"]
+
+
+@pytest.mark.parametrize("prefetch_fails", [False, True])
+def test_stopped_build_waits_for_owned_prefetch_to_finish(tmp_path, monkeypatch, prefetch_fails):
+    agent = _make_agent(tmp_path, monkeypatch)
+    agent["primaryMode"] = "research"
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    stopped = threading.Event()
+    completed = threading.Event()
+    errors = []
+    observed_stop = []
+
+    def prefetch(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        finished.set()
+        if prefetch_fails:
+            raise ValueError("prefetch failed during stop")
+        return {"contextBlock": ""}
+
+    def request_stop(*args, **kwargs):
+        assert entered.wait(5)
+        stopped.set()
+        return {}
+
+    monkeypatch.setattr(context_engine, "_build_research_organization_context_block", prefetch)
+    monkeypatch.setattr(agent_directory_service, "resolve_tool_policy_for_agent", request_stop)
+    monkeypatch.setattr(context_engine, "_record_context_event", lambda *args, **kwargs: None)
+
+    def build():
+        try:
+            context_engine.build_agent_context(
+                agent["agentId"], agent_snapshot=agent, session_id="session-prefetch-stop",
+                include_prompt_template_context=False,
+                interrupt_checker=lambda: "operator requested stop" if stopped.is_set() else "",
+            )
+        except context_engine.AgentContextInterrupted:
+            observed_stop.append(finished.is_set())
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            completed.set()
+
+    thread = threading.Thread(target=build)
+    thread.start()
+    try:
+        assert stopped.wait(5)
+        assert not completed.wait(.05)
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    assert not errors
+    assert observed_stop == [True]

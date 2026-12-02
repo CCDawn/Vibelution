@@ -474,12 +474,43 @@ def build_agent_context(
 
     context_started_at = _perf_counter()
     timings: dict[str, Any] = {}
+    prefetched_stages: list[Any] = []
 
     def _stop(stage: str) -> None:
-        raise_if_agent_context_interrupted(
-            interrupt_checker,
-            stage=f"prepare_agent_context.{stage}",
-        )
+        try:
+            raise_if_agent_context_interrupted(
+                interrupt_checker,
+                stage=f"prepare_agent_context.{stage}",
+            )
+        except AgentContextInterrupted:
+            # A prefetch can repair organization data. A stopped turn must not
+            # leave that owned work running after its terminal receipt.
+            drain_started_at = _perf_counter()
+            for pending in prefetched_stages:
+                try:
+                    pending.result()
+                except Exception:
+                    # The requested stop owns the outcome; collection still
+                    # waits for every producer to finish, including failures.
+                    pass
+            timings["interruptedPrefetchDrainMs"] = _elapsed_ms(drain_started_at)
+            timings["totalDurationMs"] = _elapsed_ms(context_started_at)
+            _record_context_event(
+                "agent_runtime.context_interrupted",
+                outcome="stopped",
+                fields={
+                    "agentId": normalized_agent_id,
+                    "sessionId": session_id,
+                    "runId": run_id,
+                    "stage": f"prepare_agent_context.{stage}",
+                    "timings": {
+                        key: value for key, value in timings.items()
+                        if key.endswith("Ms") and isinstance(value, (int, float))
+                    },
+                    "source": "ContextEngine",
+                },
+            )
+            raise
     normalized_agent_id = _coerce_text(agent_id).strip()
     bounded_limit = _bounded_limit(limit, default=6)
     session_id = _coerce_text(session_id).strip()
@@ -613,10 +644,16 @@ def build_agent_context(
             produce=produce,
         )
 
-    f_research_org = _submit_context_stage(_produce_research_org_context)
-    f_prompt_template = _submit_context_stage(_produce_prompt_template_context)
-    f_project_agent_registry = _submit_context_stage(_produce_project_agent_registry_context)
-    f_public_structure = _submit_context_stage(_produce_public_structure_context)
+    def submit_prefetch(produce: Any) -> Any:
+        _stop("context_prefetch")
+        pending = _submit_context_stage(produce)
+        prefetched_stages.append(pending)
+        return pending
+
+    f_research_org = submit_prefetch(_produce_research_org_context)
+    f_prompt_template = submit_prefetch(_produce_prompt_template_context)
+    f_project_agent_registry = submit_prefetch(_produce_project_agent_registry_context)
+    f_public_structure = submit_prefetch(_produce_public_structure_context)
 
     _stop("episodic_events")
     stage_started_at = _perf_counter()
@@ -663,6 +700,8 @@ def build_agent_context(
     tool_policy_started_at = _perf_counter()
     tool_policy = agent_directory_service.resolve_tool_policy_for_agent(normalized_agent_id)
     timings["toolPolicyMs"] = _elapsed_ms(tool_policy_started_at)
+    _stop("runtime_static")
+    static_started_at = _perf_counter()
 
     def _produce_agent_static_block() -> str:
         # 静态半段（身份 / 记忆根 / 额度 / 知识授权 / persona / task）整体
@@ -686,6 +725,9 @@ def build_agent_context(
         version=str(agent.get("_acceptedPromptConfigHash") or ""),
     )
     timings["agentRuntimeStaticFrozen"] = bool(agent_static_frozen)
+    timings["runtimeStaticMs"] = _elapsed_ms(static_started_at)
+    _stop("runtime_dynamic")
+    dynamic_started_at = _perf_counter()
     # The dynamic half (episodes / group events / inbox / roster) stays
     # per-turn fresh; only the static header bytes are session-frozen.
     agent_dynamic_context_block = "\n".join(
@@ -701,13 +743,16 @@ def build_agent_context(
         )
         if line is not None
     ).strip()
+    timings["runtimeDynamicMs"] = _elapsed_ms(dynamic_started_at)
     timings["runtimeContextBlockMs"] = _elapsed_ms(stage_started_at)
 
     research_org_context_block = ""
     research_org_frozen = False
     if _agent_needs_research_organization_context(agent):
         _stop("research_organization")
+        wait_started_at = _perf_counter()
         research_result, elapsed_ms = f_research_org.result()
+        timings["researchOrgContextWaitMs"] = _elapsed_ms(wait_started_at)
         research_org_context_block, research_org_frozen = research_result
         timings["researchOrgContextFrozen"] = bool(research_org_frozen)
         if research_org_frozen:
@@ -724,7 +769,9 @@ def build_agent_context(
     prompt_template_frozen = False
     if include_prompt_template_context:
         _stop("prompt_template")
+        wait_started_at = _perf_counter()
         template_result, elapsed_ms = f_prompt_template.result()
+        timings["promptTemplateContextWaitMs"] = _elapsed_ms(wait_started_at)
         prompt_context_block, prompt_template_frozen = template_result
         timings["promptTemplateContextFrozen"] = bool(prompt_template_frozen)
         timings["promptTemplateContextMs"] = elapsed_ms
@@ -738,7 +785,9 @@ def build_agent_context(
     project_agent_registry_context_block = ""
     if _agent_allows_project_agent_registry_context(agent):
         _stop("project_agent_registry")
+        wait_started_at = _perf_counter()
         project_agent_registry_context_block, elapsed_ms = f_project_agent_registry.result()
+        timings["projectAgentRegistryContextWaitMs"] = _elapsed_ms(wait_started_at)
         timings["projectAgentRegistryContextMs"] = elapsed_ms
     else:
         timings["projectAgentRegistryContextMs"] = 0
@@ -747,13 +796,16 @@ def build_agent_context(
     public_structure_frozen = False
     if _agent_allows_public_structure_context(agent):
         _stop("public_structure")
+        wait_started_at = _perf_counter()
         structure_result, elapsed_ms = f_public_structure.result()
+        timings["publicStructureContextWaitMs"] = _elapsed_ms(wait_started_at)
         public_structure_context_block, public_structure_frozen = structure_result
         timings["publicStructureContextFrozen"] = bool(public_structure_frozen)
         timings["publicStructureContextMs"] = elapsed_ms
     else:
         timings["publicStructureContextMs"] = 0
         timings["publicStructureContextSkipped"] = True
+    _stop("context_segments")
     frozen_static_segments = [
         segment_key
         for segment_key, frozen_flag in (
@@ -811,6 +863,8 @@ def build_agent_context(
     ]
     # Trusted first-party Agent plugins append bounded segments. Providers fail
     # closed and unbound/disabled Agents return no placeholder segment.
+    _stop("plugin_context")
+    plugin_started_at = _perf_counter()
     try:
         from core.agent_plugins.runtime_extensions import (
             build_agent_plugin_prompt_segments,
@@ -832,9 +886,14 @@ def build_agent_context(
             )
             if normalized_plugin_segment is not None:
                 context_segments.append(normalized_plugin_segment)
+    except AgentContextInterrupted:
+        raise
     except Exception:
         # Plugin context must never break ordinary Agent turns.
         pass
+    timings["pluginContextMs"] = _elapsed_ms(plugin_started_at)
+    _stop("context_assembly")
+    assembly_started_at = _perf_counter()
     if assembly_context is not None:
         context_segments = _resolve_context_segments(
             context_segments,
@@ -849,6 +908,9 @@ def build_agent_context(
     timings["staticContextHash"] = _context_hash(static_context_block)
     timings["dynamicContextHash"] = _context_hash(dynamic_context_block)
     timings["contextSegmentCount"] = len(context_segments)
+    timings["contextAssemblyMs"] = _elapsed_ms(assembly_started_at)
+    _stop("context_packet")
+    packet_started_at = _perf_counter()
     timings["totalDurationMs"] = _elapsed_ms(context_started_at)
     packet = AgentContextPacket(
         agent_id=normalized_agent_id,
@@ -871,6 +933,9 @@ def build_agent_context(
         context_block=runtime_context_block,
         timings=dict(timings),
     )
+    timings["contextPacketMs"] = _elapsed_ms(packet_started_at)
+    _stop("context_event")
+    event_started_at = _perf_counter()
     _record_context_event(
         "agent_runtime.resolved",
         outcome="resolved",
@@ -899,9 +964,17 @@ def build_agent_context(
             "staticContextFrozenSegments": timings.get("staticContextFrozenSegments", []),
             "contextSegmentCount": timings["contextSegmentCount"],
             "contextSegments": _context_segment_log_summary(context_segments),
+            "timings": {
+                key: value for key, value in timings.items()
+                if key.endswith("Ms") and isinstance(value, (int, float))
+            },
             "source": "ContextEngine",
         },
     )
+    timings["contextEventMs"] = _elapsed_ms(event_started_at)
+    _stop("complete")
+    timings["totalDurationMs"] = _elapsed_ms(context_started_at)
+    packet.timings.update(timings)
     return packet
 
 

@@ -22,6 +22,12 @@ Agent 单轮编排的现有 SSOT。新逻辑优先扩这里的模块，不要在
 | `runtime_goal.py` | 运行目标包 |
 | `intent_alignment.py` | 意图对齐工件 store（§3）/ 判定段：规则预筛、回执解析与落账、packet 组装（§4）/ `intent_alignment_card` / `intent_alignment_merge` 确定性工具 handler（§3.5.2，注册面在 `tools/Key_Tools.py`）。被动数据服务 + 确定性 handler，不进单轮调用链（仅 worker gate 注入 packet 与写后刷新）；非 turn coordinator，不在 Gate 2-4 `DO_NOT_CREATE` 禁设范围。设计文档：`docs/plans/2026-10-18-intent-alignment-module.md` |
 
+### 上下文准备与停止
+
+`context_engine.build_agent_context` 在策略、静态/动态内容、预取收集、插件、组装与发布边界复用原生 Turn 的停止检查。停止退出前等待本轮已启动的预取完成，避免后台仍在修复数据时会话已显示结束。成功和中断事件均记录有界数字耗时；`*WaitMs` 区分预取等待，`interruptedPrefetchDrainMs` 表示停止时的收尾等待。
+
+图外且不属于受保护核心角色的 Agent 使用空的研究组织上下文，不为一次上下文读取初始化或修复研究组织。成员、受保护核心候选与显式组织管理入口继续由原组织服务维护。
+
 ## Gate 1 候选抽取
 
 | 模块 | 职责 | 生产入口 |
