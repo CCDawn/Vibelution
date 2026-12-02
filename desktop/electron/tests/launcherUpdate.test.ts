@@ -90,6 +90,7 @@ describe("guarded local Launcher update", () => {
       stopMainRuntimeForApprovedShutdown: vi.fn().mockResolvedValue(undefined),
       stopIsolatedInstancesForApprovedShutdown: vi.fn().mockResolvedValue(undefined),
       stopLauncherAssistant: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      closeLauncherModelSettingsWorker: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
       scheduleCurrentDesktopShellRefresh: vi.fn().mockResolvedValue(undefined),
       // Exiting is simulated; no real windows or child processes are touched.
       setTimeout: (callback: () => void) => { callback(); },
@@ -118,6 +119,8 @@ describe("guarded local Launcher update", () => {
     await exiting;
     expect(input.app.exit).toHaveBeenCalledExactlyOnceWith(0);
     expect(input.stopLauncherAssistant.mock.invocationCallOrder[0])
+      .toBeLessThan(input.closeLauncherModelSettingsWorker.mock.invocationCallOrder[0]);
+    expect(input.closeLauncherModelSettingsWorker.mock.invocationCallOrder[0])
       .toBeLessThan(input.app.exit.mock.invocationCallOrder[0]);
   });
 
@@ -318,6 +321,7 @@ describe("guarded local Launcher update", () => {
   it("only schedules and exits automatic refresh after both non-interrupting stops", async () => {
     const input = automaticRefreshHarness();
     expect(await input.refresh("open")).toBe(true);
+    await vi.waitFor(() => expect(input.app.exit).toHaveBeenCalledOnce());
     expect(input.inspectCurrentDesktopShellLaunchReadiness.mock.invocationCallOrder[0])
       .toBeLessThan(input.inspectCurrentDesktopShell.mock.invocationCallOrder[0]);
     expect(input.inspectCurrentDesktopShell.mock.invocationCallOrder[0])
@@ -596,13 +600,14 @@ describe("guarded local Launcher update", () => {
       ensureLatestLauncher: async () => { events.push("prepare"); },
       scheduleCurrentDesktopShellRefresh: schedule,
       stopLauncherAssistant: async () => { events.push("drain-assistant"); },
+      closeLauncherModelSettingsWorker: async () => { events.push("drain-settings"); },
     };
     const code = transpileModule(desktopExitHelper(main) + main.slice(begin, end) + "\nglobalThis.restart = exitAndRelaunchLauncherShell;", {
       compilerOptions: { target: ScriptTarget.ES2022 },
     }).outputText;
     runInNewContext(code, sandbox);
     await (sandbox.restart as () => Promise<void>)();
-    expect(events).toEqual(["prepare", "schedule", "drain-assistant", "exit"]);
+    expect(events).toEqual(["prepare", "schedule", "drain-assistant", "drain-settings", "exit"]);
     // The replacement shell carries the start lifecycle so it restores the
     // workbench/backend instead of coming up as a bare tray.
     expect(schedule).toHaveBeenCalledWith("start", { force: true, shellKind: "unpackaged" });
