@@ -55,6 +55,7 @@ const stateRefresh = stateStore.arguments[0].getFullText(ast);
 function fixture() {
   const host = { start: vi.fn(async () => undefined), stop: vi.fn(async () => undefined) };
   const window = { open: vi.fn(async () => undefined) };
+  const assistantCodeReloadStop = vi.fn();
   const projectSnapshot = { schemaVersion: 1, revision: 0, projects: {} };
   let pendingStart: Promise<unknown> = Promise.resolve();
   const projects = {
@@ -76,6 +77,10 @@ function fixture() {
     launcherAssistantResume: null, launcherAssistantPaths: null,
     launcherAssistantHost: null, launcherAssistantWindow: null, launcherAssistantBrowser: null, showAssistantStartupWait: null, dismissAssistantStartupWait: null, flushAssistantMigrationFeedback: null, assistantMigrationPending: false,
     launcherAssistantProjects: null, stopLauncherAssistantReminders: null, pendingAssistantOpen: null,
+    assistantCodeReloadWatch: null,
+    startAssistantCodeReloadWatch: vi.fn(() => ({ stop: assistantCodeReloadStop })),
+    defaultFetchAssistantCodeFreshness: vi.fn(() => vi.fn(async () => ({ schemaVersion: 3 }))),
+    resolveOrchestratedWorkbenchUrl: vi.fn(() => "http://127.0.0.1:8000"), URL,
     projectAdmissionExperiment: false,
     projectAdmission: null, legacyReminderAdmission: null,
     launcherAssistantExitReady: false, desktopTray: null, assistantOnly: true, shutdownApproved: false,
@@ -110,7 +115,7 @@ function fixture() {
   runInNewContext(transpileModule(`${declarations}\n${assistantOpenDeclaration}\n${secondInstanceRegistration}\nglobalThis.start=startLauncherAssistant;globalThis.stop=stopLauncherAssistant;globalThis.resume=resumeLauncherAssistantAfterCancelledExit;`, {
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText, context);
-  return { context, host, window, projects, projectSnapshot, paths: { resourcesRoot: "resources", workspaceRoot: "", userDataRoot: "private", desktopBundleRoot: "bundle" } };
+  return { context, host, window, projects, projectSnapshot, assistantCodeReloadStop, paths: { resourcesRoot: "resources", workspaceRoot: "", userDataRoot: "private", desktopBundleRoot: "bundle" } };
 }
 
 function projectEntryFixture() {
@@ -265,6 +270,18 @@ describe("resident assistant followed by an ordinary project entry", () => {
 });
 
 describe("resident assistant startup", () => {
+  it("starts the idle code-reload watch with the resident host and stops it on teardown", async () => {
+    const { context, paths, assistantCodeReloadStop } = fixture();
+    await context.start(paths);
+    // The watch starts once per resident stack with the workbench port from
+    // the orchestrated URL; its tick never runs during this test.
+    expect(context.startAssistantCodeReloadWatch).toHaveBeenCalledOnce();
+    expect(context.defaultFetchAssistantCodeFreshness).toHaveBeenCalledWith({ port: 8000 });
+    expect(assistantCodeReloadStop).not.toHaveBeenCalled();
+    await context.stop();
+    expect(assistantCodeReloadStop).toHaveBeenCalledOnce();
+  });
+
   it("wires reference snapshots only through the private native host context and forwards a known negative ACK", async () => {
     const { context, projects, paths } = fixture();
     const document = { snapshot: { schemaVersion: 1, revision: 0, complete: true, projects: [] }, check: vi.fn(), release: vi.fn() };
