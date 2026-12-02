@@ -400,6 +400,18 @@ def _shadow_outcome(policy_id: str, gate: str, outcome: str) -> ShadowHypothesis
     )
 
 
+def _sandbox_containment_unverified_for_current_runtime() -> bool:
+    """Replica of tool_approvals._sandbox_containment_unverified_for_current_runtime."""
+
+    try:
+        from core.infrastructure.codex_cli_sandbox import windows_offline_shell_unverified
+
+        return bool(windows_offline_shell_unverified())
+    except Exception:
+        # 探测失败从不静默自动批准执行；与真实链同口径 fail-closed。
+        return True
+
+
 def _can_auto_approve(
     *,
     permission_preset: str,
@@ -417,7 +429,7 @@ def _can_auto_approve(
     if permission_preset == "request_approval":
         return tool_name in _CLI_SHELL_TOOLS and _is_safe_readonly_git_cli(tool_args)
     if tool_name in _SANDBOX_CONTAINED_TOOLS:
-        return True
+        return not _sandbox_containment_unverified_for_current_runtime()
     if tool_name in _WORKSPACE_PATH_TOOLS:
         return _workspace_path_call_is_contained(tool_name, tool_args)
     return False
