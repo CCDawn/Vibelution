@@ -3738,4 +3738,135 @@ describe("queueDeferredRestartIntent", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("coalesces a repeated blocked restart into the single existing pending intent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vibelution-deferred-restart-coalesce-"));
+    try {
+      const first = queueDeferredRestartIntent(dir, {
+        reason: "first blocked restart",
+        sourceCommandId: "cmd-1"
+      });
+      expect(first).not.toBeNull();
+      const firstPath = first!.path;
+      const created = JSON.parse(readFileSync(firstPath, "utf-8")) as Record<string, unknown>;
+      expect(created.attempts).toBe(0);
+
+      const second = queueDeferredRestartIntent(dir, {
+        reason: "second blocked restart",
+        sourceCommandId: "cmd-2",
+        requestedBy: "electron_main"
+      });
+      expect(second?.intentId).toBe(first?.intentId);
+      expect(second?.path).toBe(first?.path);
+      // Exactly one registration remains for this workspace.
+      expect(readdirSync(join(dir, ".runtime", "runtime-manager", "restart-intents"))
+        .filter((name) => name.endsWith(".json"))).toHaveLength(1);
+      const updated = JSON.parse(readFileSync(firstPath, "utf-8")) as Record<string, unknown>;
+      expect(updated).toMatchObject({
+        reason: "second blocked restart",
+        sourceCommandId: "cmd-2",
+        status: "pending",
+        createdAt: created.createdAt,
+        attempts: 0,
+        failureCount: 0
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("restart bounce points back at the fulfilment pass's own intent (R2)", () => {
+  function bounceHarness(workspaceRoot: string) {
+    return {
+      workspaceRoot,
+      pythonPath: join(workspaceRoot, ".venv", "Scripts", "python.exe"),
+      operation: "restart" as const,
+      command: { commandId: "cmd_bounced_restart", type: "restart" as const, operation: "restart" as const, noBrowser: true },
+      spawnImpl: () => {
+        throw new Error("spawn must not run for a bounced restart");
+      },
+      readState: () => ({ backendPid: 51, backendCreateTime: 1, backendExecutable: "C:/Python/pythonw.exe", backendPort: 8000 }),
+      writeState: () => undefined,
+      ensureFrontend: async () => undefined,
+      listActiveWork: async () => [{ kind: "chat_turn", runId: "run-bounce", status: "running", sessionId: "s1" }],
+      connect: async () => true,
+      fetchHealth: async () => ({ status: 200, json: async () => ({ status: "ok", routesReady: true }) }),
+      // The registered backend handle stays alive, so the guard keeps vetoing.
+      pidAlive: (pid: number) => pid === 51,
+      killPid: () => undefined,
+      captureProcessIdentity: async ({ pid }: { pid: number }) => ({
+        pid,
+        createTime: 1,
+        executable: "C:/Python/pythonw.exe"
+      })
+    };
+  }
+
+  it("returns restart_queued on the claimed intent without queueing a duplicate", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-restart-bounce-"));
+    try {
+      const intentsDir = join(root, ".runtime", "runtime-manager", "restart-intents");
+      mkdirSync(intentsDir, { recursive: true });
+      const claimedId = "intent_ts_claimed_bounce";
+      writeFileSync(join(intentsDir, `${claimedId}.json`), JSON.stringify({
+        intentId: claimedId,
+        target: "workbench_restart",
+        status: "claimed",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        attempts: 1,
+        payload: { action: "restart_workbench" }
+      }), "utf8");
+
+      const result = await executeMainLineWorkbench({
+        ...bounceHarness(root),
+        deferredRestartIntentId: claimedId
+      });
+      expect(result).toMatchObject({ accepted: true, code: "restart_queued", restartIntentId: claimedId });
+      // The claimed registration is still the only one: no duplicate was queued.
+      expect(readdirSync(intentsDir).filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("queues a fresh intent when no bounce id is supplied", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-restart-queue-"));
+    try {
+      const result = await executeMainLineWorkbench(bounceHarness(root));
+      expect(result).toMatchObject({ accepted: true, code: "restart_queued" });
+      expect(String(result.restartIntentId || "")).not.toBe("");
+      expect(readdirSync(join(root, ".runtime", "runtime-manager", "restart-intents"))
+        .filter((name) => name.endsWith(".json"))).toHaveLength(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to queueing when the bounce id points at a terminal intent", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-restart-bounce-terminal-"));
+    try {
+      const intentsDir = join(root, ".runtime", "runtime-manager", "restart-intents");
+      mkdirSync(intentsDir, { recursive: true });
+      const doneId = "intent_ts_done";
+      writeFileSync(join(intentsDir, `${doneId}.json`), JSON.stringify({
+        intentId: doneId,
+        target: "workbench_restart",
+        status: "completed",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        payload: { action: "restart_workbench" }
+      }), "utf8");
+      const result = await executeMainLineWorkbench({
+        ...bounceHarness(root),
+        deferredRestartIntentId: doneId
+      });
+      expect(result).toMatchObject({ accepted: true, code: "restart_queued" });
+      expect(result.restartIntentId).not.toBe(doneId);
+      expect(readdirSync(intentsDir).filter((name) => name.endsWith(".json"))).toHaveLength(2);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

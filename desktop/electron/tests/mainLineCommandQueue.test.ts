@@ -566,4 +566,21 @@ describe("mainLineCommandQueue close backoff", () => {
     await queue.submit({ operation: "stop", execute });
     expect(execute).toHaveBeenCalledTimes(3);
   });
+
+  it("carries the deadline retirement field through join and backoff coalescing", async () => {
+    let clock = Date.parse("2026-08-20T10:00:00Z");
+    const retirement = { pid: 4242, reason: "verified deadline retirement" };
+    const retired: MainLineLifecycleResult = { ...ok("stop", "cmd_deadline_retired"), deadlineRetirement: retirement };
+    const execute = vi.fn().mockImplementation(() => Promise.resolve(retired));
+    const queue = createMainLineCommandQueue({ now: () => clock });
+    // A joined close projects the same settled result, so the control plane
+    // keeps seeing the retirement behind an absorbed retry.
+    const joined = await queue.submit({ operation: "stop", execute });
+    expect(joined.deadlineRetirement).toEqual(retirement);
+    clock += 1_000;
+    const coalesced = await queue.submit({ operation: "stop", execute });
+    expect(coalesced.code).toBe("close_backoff_coalesced");
+    expect(coalesced.deadlineRetirement).toEqual(retirement);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
 });

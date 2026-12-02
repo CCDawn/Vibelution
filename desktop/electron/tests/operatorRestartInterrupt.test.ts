@@ -36,4 +36,30 @@ describe("operator restart interrupt intent", () => {
     expect(condition).toContain('provenance === "operator"');
     expect(condition).not.toContain("forwarded");
   });
+
+  it("grants deadline retirement only to operator-proven provenance", () => {
+    const anchor = mainSource.indexOf('operatorInitiated: provenance === "operator"');
+    expect(anchor).toBeGreaterThanOrEqual(0);
+    const wiring = mainSource.slice(anchor, anchor + 160);
+    expect(wiring).toContain('provenance === "operator"');
+    expect(wiring).toContain('provenance === "operator-restart"');
+    expect(wiring).not.toContain("forwarded");
+    expect(wiring).not.toContain("assistant");
+    // The approved desktop-shell shutdown is an operator decision too.
+    expect(mainSource).toContain("operatorInitiated: true");
+  });
+
+  it("threads the deferred restart intent id from the fulfilment pass to the lifecycle queue", () => {
+    const fulfillAnchor = mainSource.indexOf("async function runDeferredRestartFulfillmentOnce");
+    expect(fulfillAnchor).toBeGreaterThanOrEqual(0);
+    const fulfillBody = mainSource.slice(fulfillAnchor, fulfillAnchor + 2500);
+    // The submission carries the claimed intent id so a bounce reuses it.
+    expect(fulfillBody).toContain("intentId");
+    expect(fulfillBody).toContain('interruptActiveWork ? "operator-restart" : "forwarded"');
+    // The orchestration entry accepts and forwards the id as its last parameter.
+    const lifecycleAnchor = mainSource.indexOf("async function orchestrateLauncherLifecycle(");
+    const signature = mainSource.slice(lifecycleAnchor, mainSource.indexOf("): Promise<OrchestratedLifecycleResult>", lifecycleAnchor));
+    expect(signature).toContain("deferredRestartIntentId");
+    expect(mainSource).toContain("...(deferredRestartIntentId ? { deferredRestartIntentId } : {})");
+  });
 });

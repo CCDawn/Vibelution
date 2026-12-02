@@ -124,6 +124,42 @@ describe("mainLineCommandEvidence", () => {
     }
   });
 
+  it("carries the deadline retirement fields into the record and the supervisor event", async () => {
+    const { root, runtimeManagerDir } = makeRuntimeTree();
+    try {
+      const startedAtMs = Date.parse("2026-08-20T10:00:00Z");
+      const record = await recordMainLineCommandSettlement({
+        workspaceRoot: root,
+        runtimeManagerDir,
+        command: restartCommand("cmd_20260820T100004Z_44444444"),
+        result: {
+          schemaVersion: 1,
+          accepted: true,
+          operation: "stop",
+          deadlineRetirement: { pid: 4242, reason: "deadline retirement verified and terminated the backend" }
+        },
+        startedAtMs,
+        settledAtMs: startedAtMs + 50
+      });
+      expect(record?.deadlineRetirement).toEqual({
+        pid: 4242,
+        reason: "deadline retirement verified and terminated the backend"
+      });
+      const persisted = JSON.parse(
+        readFileSync(mainLineCommandResultPath(runtimeManagerDir, "cmd_20260820T100004Z_44444444"), "utf8")
+      );
+      expect(persisted.deadlineRetirement).toMatchObject({ pid: 4242 });
+      const fallbackPath = join(root, ".runtime", "launcher", "electron-supervisor-events.jsonl");
+      const fallback = readFileSync(fallbackPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(fallback.at(-1)).toMatchObject({
+        eventCode: MAIN_LINE_SETTLEMENT_EVENT_CODE,
+        fields: { deadlineRetirementPid: 4242 }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("never overwrites an existing result for the same commandId", async () => {
     const { root, runtimeManagerDir } = makeRuntimeTree();
     try {

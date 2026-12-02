@@ -1,14 +1,16 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import workRunCases from "../../../tests/fixtures/work_run_activity_cases.json";
 
 import {
   ACTIVE_WORK_STALE_SNAPSHOT_GRACE_MS,
   activeWorkPayloadBlocks,
+  evaluateLifecycleActiveWorkBlock,
   finalizeWorkRunsForStoppedBackend,
-  listActiveWorkRuns
+  listActiveWorkRuns,
+  registeredBackendTreePids
 } from "../src/process/activeWorkGuard.js";
 
 const tempRoots: string[] = [];
@@ -110,5 +112,102 @@ describe("activeWorkGuard", () => {
 
     expect(readFileSync(indexPath, "utf8")).toBe(indexBefore);
     expect(readFileSync(runPath, "utf8")).toBe(runBefore);
+  });
+});
+
+describe("registeredBackendTreePids", () => {
+  it("collects only the positive backend tree handles", () => {
+    expect(registeredBackendTreePids({
+      backendPid: 51,
+      backendLaunchPid: "not-a-number",
+      spawnPid: 0,
+      browserWindowPid: 77
+    })).toEqual([51]);
+  });
+});
+
+describe("evaluateLifecycleActiveWorkBlock", () => {
+  const blockingRun = { kind: "chat_turn", runId: "run-1", status: "running", sessionId: "s1" };
+
+  it("blocks on active work and stays blocked without guard observations", async () => {
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "restart",
+      listActiveWork: async () => [blockingRun]
+    });
+    expect(decision).toMatchObject({
+      blocked: true,
+      code: "active_work_blocked",
+      activeWorkRuns: [blockingRun]
+    });
+    await expect(evaluateLifecycleActiveWorkBlock({
+      operation: "stop",
+      listActiveWork: async () => []
+    })).resolves.toEqual({ blocked: false, activeWorkRuns: [] });
+  });
+
+  it("releases the block through the dead-backend escape and settles the snapshots once", async () => {
+    let runs: unknown[] = [blockingRun];
+    const settle = vi.fn(() => { runs = []; });
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "restart",
+      listActiveWork: async () => runs,
+      readRegisteredBackendPids: () => [4242, 4243],
+      pidAlive: () => false,
+      settleActiveWorkOnDeadBackend: settle
+    });
+    expect(decision).toEqual({ blocked: false, activeWorkRuns: [] });
+    expect(settle).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("keeps the veto while any registered backend handle is alive", async () => {
+    const settle = vi.fn();
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "stop",
+      listActiveWork: async () => [blockingRun],
+      readRegisteredBackendPids: () => [4242],
+      pidAlive: (pid) => pid === 4242,
+      settleActiveWorkOnDeadBackend: settle
+    });
+    expect(decision.blocked).toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("keeps the veto when there is no registered handle to prove death", async () => {
+    const settle = vi.fn();
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "stop",
+      listActiveWork: async () => [blockingRun],
+      readRegisteredBackendPids: () => [],
+      pidAlive: () => false,
+      settleActiveWorkOnDeadBackend: settle
+    });
+    expect(decision.blocked).toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("keeps the veto when the launcher state cannot be read", async () => {
+    const settle = vi.fn();
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "stop",
+      listActiveWork: async () => [blockingRun],
+      readRegisteredBackendPids: () => { throw new Error("state unavailable"); },
+      pidAlive: () => false,
+      settleActiveWorkOnDeadBackend: settle
+    });
+    expect(decision.blocked).toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("stays blocked when the post-escape re-read still reports active work", async () => {
+    const settle = vi.fn();
+    const decision = await evaluateLifecycleActiveWorkBlock({
+      operation: "restart",
+      listActiveWork: async () => [blockingRun],
+      readRegisteredBackendPids: () => [4242],
+      pidAlive: () => false,
+      settleActiveWorkOnDeadBackend: settle
+    });
+    expect(decision.blocked).toBe(true);
+    expect(settle).toHaveBeenCalledOnce();
   });
 });
