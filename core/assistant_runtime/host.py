@@ -528,8 +528,13 @@ class NativeFacade:
 
     def bootstrap(self):
         from . import native
-        result = native.bootstrap(self.root, **(
-            {"managed_source_turns": self._dispatch.managed_source_turns} if self._dispatch is not None else {}))
+        kwargs: dict[str, Any] = {}
+        if self._dispatch is not None:
+            kwargs["managed_source_turns"] = self._dispatch.managed_source_turns
+            list_dispatches = getattr(self._dispatch, "list_dispatches", None)
+            if callable(list_dispatches):
+                kwargs["list_dispatches"] = list_dispatches
+        result = native.bootstrap(self.root, **kwargs)
         self.assistant = result["assistant"]
         with self._snapshot_lock:
             self._identity_generation += 1

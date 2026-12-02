@@ -9,7 +9,7 @@ with project transport decided by [ADR 0013](../../docs/adr/0013-launcher-assist
 | --- | --- |
 | Electron main | Project registry, own child Job, generation, credential, window and validated IPC |
 | `scripts/assistant_host.py` | Fix process role/root before native imports, profile lock, private loopback server |
-| `native.py` | Existing Agent/Session provisioning, idempotent submit, native startup recovery and drain |
+| `native.py` | Existing Agent/Session provisioning, bootstrap direct-session rotation (idle-gated, disabled during offline migration, before identity freeze), idempotent submit, native startup recovery and drain |
 | `host.py` | Narrow private HTTP transport; no public token, arbitrary Session or generic proxy |
 | `actions.py` | Bind the canonical assistant tool to the host's event loop and authorized project IDs |
 | `dispatch.py` | Native task associations and bounded receipts; separate native credentials per project |

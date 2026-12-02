@@ -980,3 +980,19 @@ def update_personal_assistant_model(model_id: str) -> dict:
                 _text("个人助理已归档，请在 Agent 管理中确认是否恢复。", "The personal assistant is archived. Confirm whether to restore it in Agent management.")
             )
         return {"model": _model_settings(agent)}
+
+
+def maybe_rotate_personal_assistant_session_on_bootstrap(
+    *,
+    list_dispatches=None,
+    offline_migration: bool = False,
+) -> dict:
+    """Evaluate and rotate a heavy personal-assistant direct Session at startup."""
+    from core.web.services.personal_assistant_session_rotation import (
+        maybe_rotate_personal_assistant_session_on_bootstrap as _rotate,
+    )
+
+    return _rotate(
+        list_dispatches=list_dispatches,
+        offline_migration=offline_migration,
+    )

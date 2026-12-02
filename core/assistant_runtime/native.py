@@ -176,9 +176,15 @@ def _projection() -> dict[str, Any]:
 
 
 def bootstrap(root: Path | str, *,
-              managed_source_turns: Callable[[str, str], frozenset[tuple[str, str]]] | None = None) -> dict[str, Any]:
+              managed_source_turns: Callable[[str, str], frozenset[tuple[str, str]]] | None = None,
+              list_dispatches: Callable[[], Sequence[Mapping[str, Any]]] | None = None) -> dict[str, Any]:
     """Open one fixed native directory and explicitly provision its singleton."""
-    return _bootstrap(root, offline_migration=False, managed_source_turns=managed_source_turns)
+    return _bootstrap(
+        root,
+        offline_migration=False,
+        managed_source_turns=managed_source_turns,
+        list_dispatches=list_dispatches,
+    )
 
 
 def bootstrap_for_offline_migration(root: Path | str) -> dict[str, Any]:
@@ -202,7 +208,8 @@ def _configure_tool_budgets() -> None:
 
 
 def _bootstrap(root: Path | str, *, offline_migration: bool,
-               managed_source_turns: Callable[[str, str], frozenset[tuple[str, str]]] | None = None) -> dict[str, Any]:
+               managed_source_turns: Callable[[str, str], frozenset[tuple[str, str]]] | None = None,
+               list_dispatches: Callable[[], Sequence[Mapping[str, Any]]] | None = None) -> dict[str, Any]:
     global _STARTED, _SESSION_ID, _AGENT_ID, _OFFLINE_MIGRATION, _LIFECYCLE_GENERATION
     expected = assistant_native_root()
     requested = Path(root)
@@ -325,6 +332,15 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
             # Reuse native direct-Session provisioning/repair and its existing
             # preservation rules for user-authored profiles and tool policies.
             result = personal.create_personal_assistant(upgrade_default_policy=not offline_migration)
+            # Rotate an oversized or near-cap direct Session once at bootstrap,
+            # strictly before process-level identity (_SESSION_ID / _AGENT_ID)
+            # is frozen. Offline migration remains strictly read-only.
+            if not offline_migration:
+                rotation = personal.maybe_rotate_personal_assistant_session_on_bootstrap(
+                    list_dispatches=list_dispatches,
+                )
+                if rotation.get("rotated") and isinstance(rotation.get("assistant"), dict):
+                    result = {"assistant": rotation["assistant"]}
             _SESSION_ID = result["assistant"]["directSessionId"]
             _AGENT_ID = result["assistant"]["agentId"]
             _LIFECYCLE_GENERATION += 1

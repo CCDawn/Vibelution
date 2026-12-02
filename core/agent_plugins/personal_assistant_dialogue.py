@@ -79,13 +79,28 @@ class PersonalAssistantDialogueRuntimeExtension:
             ]
         except Exception:  # noqa: BLE001 - optional prompt provider fails closed
             return []
-        return [{
+        segments = [{
             "key": "personal_assistant_dialogue",
             "block": "## 个人助理对话偏好\n" + "\n".join(instructions),
             "placement": "volatile_turn",
             "stability": "turn_dynamic",
             "trust": "operator_controlled",
         }]
+        try:
+            from core.web.services.personal_assistant_session_rotation import (
+                build_handoff_prompt_segment,
+            )
+
+            handoff_segment = build_handoff_prompt_segment(
+                normalized_agent_id,
+                session_id=normalized_session_id,
+                run_id=run_id,
+            )
+            if handoff_segment is not None:
+                segments.append(handoff_segment)
+        except Exception:  # noqa: BLE001 - handoff injection fails closed without breaking dialogue
+            pass
+        return segments
 
     def filter_tool_names(
         self, agent_id: str, tool_names: list[str], *,
