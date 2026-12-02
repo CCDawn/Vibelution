@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -36,7 +37,36 @@ def _stamp(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def backfill_observations(profile, project_root, project_id, *, apply=False):
+def _cleanup_candidate(project_root, request_id, candidate):
+    """A hint supplies a point address; frozen native identity supplies proof."""
+    from types import SimpleNamespace
+    from config.public_config import CONFIG_PATH
+    from core.assistant_runtime.receipt_recovery import _source_read_context
+    from core.web.services.external_management.state_snapshot import ExistingStateSnapshot
+    from core.web.services.team_workflow.generic.models import Flow
+    subject = candidate.get("subjectId", "")
+    if candidate.get("requestId") != request_id or not re.fullmatch(r"ops-[a-f0-9]{32}", subject):
+        raise ValueError("cleanup_candidate_unconfirmed")
+    query = FlowStart(team_id=candidate.get("teamId"), flow_id=candidate.get("flowId"), expectedRevision=1)
+    key = digest([subject, "flow_start", request_id])
+    native_key = "ops-flow-" + digest([str(project_root), "flow_start", key])
+    run_id = "run-" + workflows.digest([query.flow_id, native_key])[:40]
+    if candidate.get("runId") != run_id:
+        raise ValueError("cleanup_candidate_unconfirmed")
+    with _source_read_context(project_root):
+        state = ExistingStateSnapshot(project_root, SimpleNamespace(CONFIG_PATH=CONFIG_PATH), pin_workspace=True)
+        path = state.path("teams", query.team_id, "generic-workflows", "runs", run_id + ".json")
+        check_path(path)
+        raw = state.read_json(path, strict=True, max_bytes=2 * 1024 * 1024)
+        flow = Flow.model_validate(raw.get("flow"))
+        if (raw.get("id") != run_id or raw.get("teamId") != query.team_id or flow.id != query.flow_id
+                or raw.get("status") not in {"completed", "failed", "stopped"}
+                or raw.get("_createFingerprint") != workflows.digest([flow.id, flow.revision, raw.get("values")])):
+            raise ValueError("cleanup_candidate_unconfirmed")
+    return {"runId": run_id, "teamId": query.team_id, "flowId": query.flow_id}
+
+
+def backfill_observations(profile, project_root, project_id, *, apply=False, cleanup_candidates=()):
     """Explicit upgrade before enabling patrol; never requires source access.
 
     Existing validated links and exact cleanup tombstones supply denial-only
@@ -50,7 +80,15 @@ def backfill_observations(profile, project_root, project_id, *, apply=False):
     planned, unlinked = [], 0
     for folder, cleaned in ((adapter._root, False), (adapter._root / "cleanup_tombstones", True)):
         check_path(folder, missing_ok=True)
-        for path in folder.glob("*.json"):
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("observation_backfill_unconfirmed")
+        for path in folder.iterdir():  # Enumeration failures must not mean complete.
+            if path.suffix != ".json":
+                continue
             check_path(path)
             if path.stat().st_size > 64 * 1024:
                 raise ValueError("observation_backfill_unconfirmed")
@@ -59,6 +97,15 @@ def backfill_observations(profile, project_root, project_id, *, apply=False):
             if not isinstance(record, dict) or type(record.get("schemaVersion")) is not int or record["schemaVersion"] != 1:
                 raise ValueError("observation_backfill_unconfirmed")
             if cleaned:
+                if (record.get("kind") != "team_run"
+                        or not isinstance(record.get("projectId"), str)
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", record["projectId"])
+                        or not isinstance(record.get("projectBinding"), str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", record["projectBinding"])
+                        or record.get("originAction") not in {"flow_start", "team_run"}
+                        or not isinstance(record.get("requestId"), str)
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", record["requestId"])):
+                    raise ValueError("observation_backfill_unconfirmed")
                 if record.get("projectId") != project_id or record.get("kind") != "team_run":
                     continue
                 if record.get("projectBinding") != DispatchService._binding(root):
@@ -67,6 +114,14 @@ def backfill_observations(profile, project_root, project_id, *, apply=False):
                 if action != "flow_start":
                     continue
                 proof = record
+                if any(record.get(key) is None for key in ("runId", "teamId", "flowId")):
+                    candidates = [c for c in cleanup_candidates if c.get("requestId") == request]
+                    if len(candidates) != 1:
+                        raise ValueError("cleanup_candidate_required")
+                    proof = _cleanup_candidate(root, request, candidates[0])
+                    if any(record.get(key) is not None and record[key] != proof[key]
+                           for key in ("runId", "teamId", "flowId")):
+                        raise ValueError("cleanup_candidate_unconfirmed")
             else:
                 record = adapter._read(path)
                 if "flowObservation" not in record:
@@ -262,12 +317,23 @@ def main():
     parser.add_argument("--source-session")
     parser.add_argument("--backfill-observations", action="store_true",
                         help="Backfill existing links and cleanup markers before restoring automatic reports")
+    parser.add_argument("--cleanup-candidates", type=Path,
+                        help="Optional bounded JSON hints for tombstones lacking native run identities")
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--backup-dir", type=Path)
     args = parser.parse_args()
     try:
         if args.backfill_observations:
-            result = backfill_observations(args.profile, args.project, args.project_id, apply=args.apply)
+            candidates = []
+            if args.cleanup_candidates is not None:
+                check_path(args.cleanup_candidates)
+                if args.cleanup_candidates.stat().st_size > 64 * 1024:
+                    raise ValueError("cleanup_candidates_exceed_limit")
+                candidates = _json(args.cleanup_candidates.read_bytes())
+                if not isinstance(candidates, list) or len(candidates) > 128 or any(not isinstance(c, dict) for c in candidates):
+                    raise ValueError("cleanup_candidates_invalid")
+            result = backfill_observations(args.profile, args.project, args.project_id, apply=args.apply,
+                                           cleanup_candidates=candidates)
         else:
             result = reconcile(args.profile, args.project, args.project_id, args.source_session,
                                apply=args.apply, backup_dir=args.backup_dir)

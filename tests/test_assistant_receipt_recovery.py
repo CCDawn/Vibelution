@@ -176,6 +176,62 @@ def test_backfill_refuses_bad_old_state_without_publishing_markers(recovery):
     assert not list((r.adapter._root / "runtime_observations").glob("*.json"))
 
 
+@pytest.mark.parametrize("fault", ["file", "enumeration", "binding", "action"])
+def test_backfill_does_not_claim_complete_for_unreadable_or_invalid_tombstones(recovery, monkeypatch, fault):
+    from scripts.recover_assistant_receipts import backfill_observations
+    r = recovery
+    r.run(apply=True)
+    folder = r.adapter._root / "cleanup_tombstones"
+    if fault == "file":
+        folder.write_text("not a directory", encoding="utf-8")
+    else:
+        folder.mkdir()
+        if fault == "enumeration":
+            iterdir = Path.iterdir
+            def denied(path):
+                if path == folder:
+                    raise PermissionError("cannot enumerate")
+                return iterdir(path)
+            monkeypatch.setattr(Path, "iterdir", denied)
+        else:
+            record = {"schemaVersion": 1, "kind": "team_run", "projectId": "p",
+                      "projectBinding": "0" * 64, "originAction": "flow_start", "requestId": "old"}
+            record.pop("projectBinding" if fault == "binding" else "originAction")
+            (folder / ("a" * 64 + ".json")).write_text(json.dumps(record))
+    stable = snapshot(r.profile)
+    with pytest.raises((OSError, ValueError)):
+        backfill_observations(r.profile, r.c.env.root, "p", apply=True)
+    assert snapshot(r.profile) == stable
+
+
+def test_incomplete_cleanup_needs_native_deterministic_proof_without_recreating_reference(recovery):
+    from scripts.recover_assistant_receipts import backfill_observations
+    from core.assistant_runtime.dispatch import DispatchService
+    r = recovery
+    r.run(apply=True)
+    proof = json.loads(r.path.read_bytes())["flowObservation"]
+    candidate = {"requestId": r.c.request_id, **{k: proof[k] for k in ("subjectId", "runId", "teamId", "flowId")}}
+    path, _ = r.adapter._runtime_observation_path("p", proof["runId"], proof["teamId"], proof["flowId"])
+    path.unlink()
+    tombstone = r.adapter._root / "cleanup_tombstones" / r.path.name
+    tombstone.parent.mkdir()
+    tombstone.write_text(json.dumps({"schemaVersion": 1, "kind": "team_run", "projectId": "p",
+        "projectBinding": DispatchService._binding(r.c.env.root), "originAction": "flow_start",
+        "requestId": r.c.request_id, "teamId": None, "flowId": None, "runId": None}))
+    r.path.unlink()
+    before = tombstone.read_bytes(), r.c.run_path.read_bytes(), r.c.journal.read_bytes()
+    with pytest.raises(ValueError, match="cleanup_candidate_required"):
+        backfill_observations(r.profile, r.c.env.root, "p", apply=True)
+    with pytest.raises(ValueError, match="cleanup_candidate_unconfirmed"):
+        backfill_observations(r.profile, r.c.env.root, "p", apply=True,
+                              cleanup_candidates=[{**candidate, "subjectId": "ops-" + "0" * 32}])
+    assert not path.exists()
+    assert backfill_observations(r.profile, r.c.env.root, "p", apply=True, cleanup_candidates=[candidate])["complete"]
+    assert path.exists() and not r.path.exists()
+    assert before == (tombstone.read_bytes(), r.c.run_path.read_bytes(), r.c.journal.read_bytes())
+    assert not r.calls
+
+
 def test_marker_precedes_link_and_failed_link_can_resume(recovery, monkeypatch):
     import scripts.recover_assistant_receipts as repair
     from core.assistant_runtime.migration_io import MigrationIOError
