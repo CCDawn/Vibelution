@@ -82,6 +82,7 @@ import {
   isCurrentRunningSessionTurn,
   readbackSubmitAcceptance,
   reconcileAcceptedSubmitActiveTurnLayer,
+  submitAcknowledgementOwnsLayer,
   useAcceptedSubmitProjectionReadback,
 } from "./chatSubmitAcceptanceReadback";
 import { removeOptimisticUserMessagePaint } from "./chatSessionPaintCache";
@@ -615,10 +616,15 @@ export function useChatComposerTurnMutations({
           || exactSubmitTurnId(currentDetail, variables.clientSubmissionId);
         queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (detailState) => {
           const acceptedDetail = acceptSessionSubmit(detailState, variables, { turnId: acceptedTurnId });
-          if (!acceptedTurnId || !isCurrentRunningSessionTurn(acceptedDetail, variables.sessionId, acceptedTurnId)) {
-            // SSE may have committed this turn (or a later one) before the HTTP
-            // receipt arrived. A receipt is acceptance evidence, not authority
-            // to put a terminal/newer session back into running.
+          const activeLayer = companionAgentId ? undefined : activeTurnLayersStore?.getSnapshot()[variables.sessionId];
+          if (activeLayer) {
+            const ownsLayer = submitAcknowledgementOwnsLayer(activeLayer, variables.clientSubmissionId, acceptedTurnId);
+            // SSE can advance the live layer before the detail snapshot catches up.
+            if (!ownsLayer || activeLayer.status === "completed" || activeLayer.status === "failed") return acceptedDetail;
+          }
+          if (!isCurrentRunningSessionTurn(
+            acceptedDetail, variables.sessionId, acceptedTurnId, companionAgentId ? undefined : variables.clientSubmissionId,
+          )) {
             return acceptedDetail;
           }
           const ownedDetail = markSessionDetailRunning(acceptedDetail);

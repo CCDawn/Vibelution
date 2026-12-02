@@ -9,8 +9,10 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionDetail } from "../../api/types";
+import { messageSequenceOrder } from "../../components/conversation/conversationMessageOrder";
+import { isLiveOverlayMessage } from "../../components/conversation/conversationMessagePredicates";
+import { editMessageTurnId } from "./chatEditResubmitState";
 import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
-import { stopTargetWasSuperseded } from "./chatStopTurnModel";
 import {
   bindActiveTurnLayerToTurnId,
   createOptimisticActiveTurnLayer,
@@ -81,27 +83,82 @@ export function exactAcceptedSubmitTurnId(
   return taskTurnId.startsWith("live:") ? taskTurnId.slice("live:".length) : taskTurnId;
 }
 
+function acknowledgementFollowsTerminalTurn(
+  detail: SessionDetail,
+  turnId: string,
+  terminalTurnId: string,
+  clientSubmissionId: string,
+): boolean {
+  if (!terminalTurnId) return false;
+  const messages = detail.messages ?? [];
+  const acknowledged = messages.find((message) => (
+    message.role === "user"
+    && message.metadata?.optimisticUserMessage === true
+    && message.metadata.pending === false
+    && message.metadata.clientSubmissionId === clientSubmissionId
+    && editMessageTurnId(message).replace(/^live:/, "") === turnId
+  ));
+  if (!acknowledged) return false;
+  const acknowledgedOrder = messageSequenceOrder(acknowledged);
+  if (!Number.isFinite(acknowledgedOrder)) return false;
+
+  // Before the request, the local submit puts its optimistic row at the next
+  // journal position. Only treat a terminal snapshot as stale if its turn
+  // precedes that position and no canonical user row has reached it.
+  let hasTerminalEvidence = false;
+  for (const message of messages) {
+    if (message.metadata?.optimisticUserMessage === true || isLiveOverlayMessage(message)) continue;
+    const belongsToTerminalTurn = editMessageTurnId(message).replace(/^live:/, "") === terminalTurnId;
+    if ((belongsToTerminalTurn || message.role === "user") && messageSequenceOrder(message) >= acknowledgedOrder) {
+      return false;
+    }
+    hasTerminalEvidence ||= belongsToTerminalTurn;
+  }
+  return hasTerminalEvidence;
+}
+
 export function isCurrentRunningSessionTurn(
   detail: SessionDetail | undefined,
   sessionId: string,
   turnId: string,
+  acknowledgedClientSubmissionId?: string,
 ): boolean {
-  const normalizedTurnId = String(turnId || "").trim();
-  if (!detail || String(detail.id || "").trim() !== sessionId || !normalizedTurnId
-    || stopTargetWasSuperseded(detail, normalizedTurnId)) return false;
+  const normalizedTurnId = String(turnId || "").trim().replace(/^live:/, "");
+  if (!detail || String(detail.id || "").trim() !== sessionId || !normalizedTurnId) return false;
+  const terminalTurnId = String(detail.lastTurnTerminalTurnId || "").trim().replace(/^live:/, "");
+  if (terminalTurnId === normalizedTurnId) return false;
   const turnLayer = createOptimisticActiveTurnLayer({ sessionId, turnId: normalizedTurnId, accepted: true });
   if (turnLayer && !settleActiveTurnLayerFromDetail(turnLayer, detail)) return false;
-  // Stop click optimistically changes the phase to "stopping" before the
-  // deferred request can be sent. Keep that exact, still-busy turn eligible.
-  if (!sessionOwnsExecution(detail)) return false;
   const activeTurnId = String(detail.activeTurnId || "").trim().replace(/^live:/, "");
   const activeTaskTurnId = String(
     detail.activeTask?.metadata?.turnId ?? detail.activeTask?.metadata?.turn_id ?? "",
   ).trim().replace(/^live:/, "");
-  if (activeTurnId && activeTurnId !== normalizedTurnId) return false;
-  if (activeTaskTurnId && activeTaskTurnId !== normalizedTurnId) return false;
+  const conflictingOwners = [activeTurnId, activeTaskTurnId].filter((id) => id && id !== normalizedTurnId);
+  if (conflictingOwners.some((id) => id !== terminalTurnId)) return false;
+  if (conflictingOwners.length > 0 || !sessionOwnsExecution(detail)) {
+    return Boolean(acknowledgedClientSubmissionId
+      && acknowledgementFollowsTerminalTurn(detail, normalizedTurnId, terminalTurnId, acknowledgedClientSubmissionId));
+  }
+  // Stop click optimistically changes the phase to "stopping" before the
+  // deferred request can be sent. Keep that exact, still-busy turn eligible.
   if (activeTurnId || activeTaskTurnId) return true;
   return latestUserTurnId(detail) === normalizedTurnId;
+}
+
+export function submitAcknowledgementOwnsLayer(
+  layer: ActiveTurnLayerState,
+  clientSubmissionId: string,
+  turnId: string,
+): boolean {
+  if (turnId && layer.turnId === turnId) return true;
+  // A delta can inherit the previous layer's submission ID. Once bound to a
+  // real turn, only that turn's acknowledgement can claim the layer.
+  return layer.clientSubmissionId === clientSubmissionId
+    && (layer.turnId === "optimistic" || layer.turnId.startsWith("optimistic-"))
+    && layer.status === "pending"
+    && layer.processStage === "sending"
+    && layer.ledgerSeq === 0
+    && layer.turnItems.length === 0;
 }
 
 export function reconcileAcceptedSubmitActiveTurnLayer(
@@ -116,10 +173,8 @@ export function reconcileAcceptedSubmitActiveTurnLayer(
   },
 ): Record<string, ActiveTurnLayerState> {
   const layer = current[input.sessionId];
-  const submissionOwnsLayer = layer?.clientSubmissionId === input.clientSubmissionId;
-  const turnOwnsLayer = Boolean(layer && input.turnId && layer.turnId === input.turnId);
   if (input.queued) {
-    return submissionOwnsLayer
+    return layer && submitAcknowledgementOwnsLayer(layer, input.clientSubmissionId, "")
       ? setActiveTurnLayerForSession(current, input.sessionId, undefined)
       : current;
   }
@@ -131,7 +186,7 @@ export function reconcileAcceptedSubmitActiveTurnLayer(
   }
 
   // A late receipt must not replace the layer for a later submission/turn.
-  if (layer && !submissionOwnsLayer && !turnOwnsLayer) return current;
+  if (layer && !submitAcknowledgementOwnsLayer(layer, input.clientSubmissionId, input.turnId)) return current;
   const boundLayerBeforeAcceptance = layer
     ? bindActiveTurnLayerToTurnId(layer, input.turnId)
     : undefined;
@@ -161,7 +216,8 @@ export function reconcileAcceptedSubmitActiveTurnLayer(
   if (boundLayer && (boundLayer.status === "completed" || boundLayer.status === "failed" || boundLayer.turnItems.length > 0)) {
     return setActiveTurnLayerForSession(current, input.sessionId, boundLayer);
   }
-  if (!isCurrentRunningSessionTurn(input.detail, input.sessionId, input.turnId)) {
+  const acknowledgedSubmissionId = layer?.clientSubmissionId === input.clientSubmissionId ? input.clientSubmissionId : undefined;
+  if (!isCurrentRunningSessionTurn(input.detail, input.sessionId, input.turnId, acknowledgedSubmissionId)) {
     return setActiveTurnLayerForSession(current, input.sessionId, undefined);
   }
   return setActiveTurnLayerForSession(current, input.sessionId, matchingLayer);

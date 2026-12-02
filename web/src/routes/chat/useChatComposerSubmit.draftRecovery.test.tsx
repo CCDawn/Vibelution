@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionDetail, SessionTurnAcceptedResponse } from "../../api/types";
 import { stopSessionTurn, submitSessionMessage, uploadSessionImageAttachment } from "../../api/chat";
-import { createOptimisticActiveTurnLayer, type ActiveTurnLayerState } from "../chatActiveTurnLayer";
+import { createOptimisticActiveTurnLayer, mergeAssistantDeltaIntoActiveTurnLayer, type ActiveTurnLayerState } from "../chatActiveTurnLayer";
 import { createActiveTurnLayersStore } from "./activeTurnLayersStore";
 import { createChatWorkspaceCache } from "../chatWorkspaceCache";
 import { useChatComposerSubmitActions, useChatComposerTurnMutations } from "./useChatComposerSubmit";
@@ -723,6 +723,74 @@ describe("failed composer draft recovery", () => {
     });
     expect(controls.activeTurnLayer?.clientSubmissionId).toBe("newer-submission");
   });
+
+  it.each(["later running turn", "same completed turn", "later turn carrying the first submission ID"] as const)(
+    "does not write a running cache owner over a streamed %s while detail lags",
+    async (streamedState) => {
+      let resolveReceipt!: (receipt: SessionTurnAcceptedResponse) => void;
+      vi.mocked(submitSessionMessage).mockImplementation(() => new Promise((resolve) => {
+        resolveReceipt = resolve;
+      }));
+      const client = mount();
+      const key = queryKeys.session(sid);
+      const stopped = {
+        ...terminalDetail(sid, "previous-submission", "previous-turn"),
+        status: "stopped",
+        currentPhase: "stopped",
+        activeTurnId: "previous-turn",
+        lastTurnTerminalTurnId: "previous-turn",
+        terminalReason: "stopped",
+      };
+      stopped.messages = stopped.messages.map((message, index) => ({
+        ...message,
+        metadata: { ...message.metadata, messageIndex: index + 1 },
+      }));
+      client.setQueryData(key, stopped);
+
+      await act(async () => controls.submit());
+      await flushMutationMicrotasks();
+      const submissionId = vi.mocked(submitSessionMessage).mock.calls[0]![1].clientSubmissionId!;
+      const acceptedTurnId = "accepted-turn";
+      const laterTurn = streamedState !== "same completed turn";
+      const streamedLayer: ActiveTurnLayerState = streamedState === "later turn carrying the first submission ID"
+        ? mergeAssistantDeltaIntoActiveTurnLayer(controls.activeTurnLayer, {
+          type: "assistant_delta",
+          sessionId: sid,
+          turnId: "later-turn",
+          ledgerSeq: stopped.ledgerSeq! + 1,
+          stage: "answering",
+          updatedAt: "2026-10-12T00:00:03.000Z",
+          done: false,
+        })!
+        : {
+          ...createOptimisticActiveTurnLayer({
+            sessionId: sid,
+            turnId: laterTurn ? "later-turn" : acceptedTurnId,
+            clientSubmissionId: laterTurn ? "later-submission" : submissionId,
+          })!,
+          status: laterTurn ? "running" : "completed",
+          ledgerSeq: stopped.ledgerSeq! + 1,
+        };
+      if (streamedState === "later turn carrying the first submission ID") {
+        expect(streamedLayer.clientSubmissionId).toBe(submissionId);
+      }
+      act(() => {
+        client.setQueryData<SessionDetail>(key, (current) => ({ ...stopped, messages: current!.messages }));
+        controls.setActiveTurnLayer(streamedLayer);
+      });
+      await act(async () => {
+        resolveReceipt(acceptedReceipt(sid, submissionId, acceptedTurnId));
+        await Promise.resolve();
+      });
+      await flushMutationMicrotasks();
+
+      const detail = client.getQueryData<SessionDetail>(key);
+      expect(detail).toMatchObject({ status: "stopped", currentPhase: "stopped", activeTurnId: "previous-turn" });
+      expect(detail?.messages.find((message) => message.metadata?.clientSubmissionId === submissionId)?.metadata)
+        .toMatchObject({ pending: false, turnId: acceptedTurnId });
+      expect(controls.activeTurnLayer).toBe(streamedLayer);
+    },
+  );
 
   it("performs one delayed canonical readback and retires a terminal accepted layer", async () => {
     vi.useFakeTimers();
