@@ -120,6 +120,7 @@ async def _sleep_with_cancel(
 ) -> bool:
     """Sleep up to ``seconds``; return False promptly if ``cancel_checker`` fires."""
     if seconds <= 0:
+        await anyio.sleep(0)
         return not _is_cancelled(cancel_checker)
     if not callable(cancel_checker):
         await anyio.sleep(seconds)
@@ -1108,10 +1109,10 @@ class DispatchService:
                                 sleep_for = min(remaining_flight * 0.5, max(0.0, caller_deadline - now))
                             else:
                                 sleep_for = min(delay, remaining_flight, max(0.0, caller_deadline - now))
-                            flight.backoff_index += 1
 
                             if not await _sleep_with_cancel(sleep_for, cancel_checker=cancel_checker):
                                 return False
+                            flight.backoff_index += 1
                             if flight.done.is_set():
                                 return flight.recovered
                             if _is_cancelled(cancel_checker):
@@ -1161,6 +1162,10 @@ class DispatchService:
                                 flight.done.set()
                                 return False
                             except DispatchError:
+                                flight.recovered = False
+                                flight.done.set()
+                                return False
+                            except Exception:  # noqa: BLE001 - unexpected probe failure falls back to original error
                                 flight.recovered = False
                                 flight.done.set()
                                 return False

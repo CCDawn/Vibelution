@@ -196,8 +196,16 @@ class ManagementAdapter:
         except (TypeError, ValueError):
             call_params = {}
         has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in call_params.values())
-        self._call_accepts_operation = has_var_kw or "operation" in call_params
-        self._call_accepts_retry = has_var_kw or "retry_on_backend_recovery" in call_params
+        retry_param = call_params.get("retry_on_backend_recovery")
+        op_param = call_params.get("operation")
+        self._call_accepts_retry = has_var_kw or (
+            retry_param is not None
+            and retry_param.kind is inspect.Parameter.KEYWORD_ONLY
+        )
+        self._call_accepts_operation = self._call_accepts_retry and (
+            has_var_kw
+            or (op_param is not None and op_param.kind is inspect.Parameter.KEYWORD_ONLY)
+        )
 
     async def _invoke_call(self, project_id: str, action, *, operation: str):
         """Route every management backend call through the centralized retry allowlist."""

@@ -42,7 +42,7 @@ def _fast_recovery_timings(
 
 def _make_service(tmp_path: Path, factory: Any, *, project_id: str = "project-a") -> DispatchService:
     project_root = tmp_path / "project"
-    project_root.mkdir(exist_ok=True)
+    project_root.mkdir(parents=True, exist_ok=True)
     return DispatchService(
         tmp_path / "profile",
         {project_id: project_root},
@@ -452,11 +452,12 @@ async def test_five_concurrent_read_only_requests_share_one_singleflight_probe(
         await lock_gate.wait()
         results.append(await service.management.agent_list("project-a"))
 
-    async with anyio.create_task_group() as group:
-        for _ in range(5):
-            group.start_soon(worker)
-        await anyio.sleep(0.01)
-        lock_gate.set()
+    with anyio.fail_after(1.5):
+        async with anyio.create_task_group() as group:
+            for _ in range(5):
+                group.start_soon(worker)
+            await anyio.sleep(0.01)
+            lock_gate.set()
 
     assert len(results) == 5
     assert all(row["agents"] == [{"agentId": "coder"}] for row in results)
@@ -464,6 +465,7 @@ async def test_five_concurrent_read_only_requests_share_one_singleflight_probe(
     # Exactly 1 initial failure + 1 shared singleflight probe while down (no 5x amplification).
     assert diag_down_calls == 2
     assert len(probe_calls_seen) == 1
+    assert service._recovery_flights == {}
 
 
 @pytest.mark.anyio
@@ -519,13 +521,15 @@ async def test_recovery_wait_releases_project_lock_and_does_not_block_same_proje
     async def run_read() -> None:
         outcome.append(await slow_read())
 
-    async with anyio.create_task_group() as group:
-        group.start_soon(run_read)
-        group.start_soon(short_same_project_op)
+    with anyio.fail_after(1.5):
+        async with anyio.create_task_group() as group:
+            group.start_soon(run_read)
+            group.start_soon(short_same_project_op)
 
     assert project_lock_was_free_during_wait is True
     assert short_op_completed_during_wait is True
     assert outcome == [{"agentId": "coder", "projectId": "project-a"}]
+    assert service._recovery_flights == {}
 
 
 @pytest.mark.asyncio
@@ -677,11 +681,14 @@ async def test_cancel_checker_aborts_recovery_wait_promptly(
         timer.start()
         started = time.monotonic()
         try:
-            result = await asyncio.to_thread(
-                execute_action,
-                "agent_list",
-                {"project_id": "project-a"},
-                cancel_checker=checker,
+            result = await asyncio.wait_for(
+                asyncio.to_thread(
+                    execute_action,
+                    "agent_list",
+                    {"project_id": "project-a"},
+                    cancel_checker=checker,
+                ),
+                timeout=1.5,
             )
         finally:
             timer.cancel()
@@ -689,6 +696,7 @@ async def test_cancel_checker_aborts_recovery_wait_promptly(
         assert result["ok"] is False
         assert result["code"] == "BACKEND_UNAVAILABLE"
         assert elapsed < 0.5
+        assert service._recovery_flights == {}
     finally:
         unbind_actions(service)
 
@@ -722,8 +730,9 @@ async def test_recovery_wait_respects_hard_budget_ceiling(
     service.record_restart_window("project-a")
 
     started = time.monotonic()
-    with pytest.raises(DispatchError) as exc:
-        await service.discover("project-a")
+    with anyio.fail_after(1.0):
+        with pytest.raises(DispatchError) as exc:
+            await service.discover("project-a")
     elapsed = time.monotonic() - started
 
     assert exc.value.code == "RUNTIME_IDENTITY_MISMATCH"
@@ -731,6 +740,7 @@ async def test_recovery_wait_respects_hard_budget_ceiling(
     assert exc.value.recovery["operation"] == "restart"
     assert diag_calls >= 2
     assert elapsed < 0.45
+    assert service._recovery_flights == {}
 
 
 @pytest.mark.anyio
@@ -782,10 +792,161 @@ async def test_cancelled_leader_hands_off_singleflight_to_remaining_waiter(
                     return
                 await anyio.sleep(0.005)
 
-    async with anyio.create_task_group() as group:
-        group.start_soon(first_waiter)
-        group.start_soon(second_waiter)
-        group.start_soon(cancel_leader_once_both_joined)
+    with anyio.fail_after(1.5):
+        async with anyio.create_task_group() as group:
+            group.start_soon(first_waiter)
+            group.start_soon(second_waiter)
+            group.start_soon(cancel_leader_once_both_joined)
 
     assert outcomes["first"] == "BACKEND_UNAVAILABLE"
     assert outcomes["second"]["agents"] == [{"agentId": "coder"}]
+    assert service._recovery_flights == {}
+
+
+@pytest.mark.anyio
+async def test_hanging_probe_respects_cancel_checker_and_hard_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fast_recovery_timings(
+        monkeypatch, max_wait=0.2, fast_fail=0.15, backoff=(0.01, 0.02, 0.04), cancel_poll=0.01
+    )
+    probe_started = anyio.Event()
+    diag_calls = 0
+
+    def factory(_root: Path, **_kwargs: Any):
+        class Client:
+            async def diagnostics(self) -> dict[str, Any]:
+                nonlocal diag_calls
+                diag_calls += 1
+                if diag_calls == 1:
+                    raise BackendClientError("restarting", code="BACKEND_UNAVAILABLE")
+                probe_started.set()
+                await anyio.sleep_forever()
+
+            async def list_agents(self, **_kwargs: Any) -> dict[str, Any]:
+                return {"agents": [], "count": 0}
+
+        return Client()
+
+    service = _make_service(tmp_path, factory)
+    service.record_restart_window("project-a")
+
+    # 1. Hanging probe aborts promptly when cancel_checker fires.
+    cancelled = False
+
+    async def trigger_cancel() -> None:
+        nonlocal cancelled
+        await probe_started.wait()
+        cancelled = True
+
+    started = time.monotonic()
+    with anyio.fail_after(1.0):
+        async with anyio.create_task_group() as group:
+            group.start_soon(trigger_cancel)
+            with recovery_cancel_scope(lambda: "stop" if cancelled else ""):
+                with pytest.raises(DispatchError) as exc:
+                    await service.discover("project-a")
+                assert exc.value.code == "BACKEND_UNAVAILABLE"
+    assert time.monotonic() - started < 0.5
+    assert service._recovery_flights == {}
+
+    # 2. Hanging probe without cancel_checker still terminates within hard budget.
+    diag_calls = 0
+    probe_started = anyio.Event()
+    started = time.monotonic()
+    with anyio.fail_after(1.0):
+        with pytest.raises(DispatchError) as exc2:
+            await service.discover("project-a")
+    assert exc2.value.code == "BACKEND_UNAVAILABLE"
+    assert time.monotonic() - started < 0.5
+    assert service._recovery_flights == {}
+
+
+@pytest.mark.anyio
+async def test_multi_leader_handoff_chain_completes_within_budget_without_leaking_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fast_recovery_timings(
+        monkeypatch, max_wait=2.0, fast_fail=1.5, backoff=(0.06, 0.04, 0.04), cancel_poll=0.01
+    )
+    diag_calls = 0
+    cancel_first = False
+    cancel_second = False
+
+    def factory(_root: Path, **_kwargs: Any):
+        class Client:
+            async def diagnostics(self) -> dict[str, Any]:
+                nonlocal diag_calls
+                diag_calls += 1
+                if diag_calls == 1:
+                    raise BackendClientError("restarting", code="BACKEND_UNAVAILABLE")
+                return {"status": "healthy"}
+
+            async def list_agents(self, **_kwargs: Any) -> dict[str, Any]:
+                return {"agents": [{"agentId": "coder"}], "count": 1}
+
+        return Client()
+
+    service = _make_service(tmp_path, factory)
+    service.record_restart_window("project-a")
+    outcomes: dict[str, Any] = {}
+
+    async def waiter(name: str, delay: float, checker: Any) -> None:
+        if delay:
+            await anyio.sleep(delay)
+        with recovery_cancel_scope(checker):
+            try:
+                outcomes[name] = await service.discover("project-a")
+            except DispatchError as exc:
+                outcomes[name] = exc.code
+
+    async def orchestrate_cancellations() -> None:
+        nonlocal cancel_first, cancel_second
+        with anyio.fail_after(1.0):
+            while True:
+                flight = service._recovery_flights.get("project-a")
+                if flight is not None and flight.waiters >= 3:
+                    break
+                await anyio.sleep(0.005)
+        cancel_first = True
+        with anyio.fail_after(1.0):
+            while True:
+                flight = service._recovery_flights.get("project-a")
+                if flight is not None and flight.waiters <= 2:
+                    break
+                await anyio.sleep(0.005)
+        cancel_second = True
+
+    with anyio.fail_after(1.5):
+        async with anyio.create_task_group() as group:
+            group.start_soon(waiter, "first", 0.0, lambda: "stop-1" if cancel_first else "")
+            group.start_soon(waiter, "second", 0.01, lambda: "stop-2" if cancel_second else "")
+            group.start_soon(waiter, "third", 0.01, None)
+            group.start_soon(orchestrate_cancellations)
+
+    assert outcomes["first"] == "BACKEND_UNAVAILABLE"
+    assert outcomes["second"] == "BACKEND_UNAVAILABLE"
+    assert outcomes["third"]["agents"] == [{"agentId": "coder"}]
+    assert service._recovery_flights == {}
+
+
+@pytest.mark.anyio
+async def test_management_adapter_keeps_legacy_two_arg_call_compatible(tmp_path: Path) -> None:
+    from core.assistant_runtime.management import ManagementAdapter
+
+    seen: list[str] = []
+
+    class _Client:
+        async def management_team_list(self, **_params: Any) -> dict[str, Any]:
+            return {"teams": [], "total": 0, "offset": 0, "nextOffset": None}
+
+    async def call(project_id: str, operation: Any) -> dict[str, Any]:
+        seen.append(project_id)
+        return await operation(_Client())
+
+    adapter = ManagementAdapter(tmp_path / "profile", {"p": tmp_path}, call)
+    assert adapter._call_accepts_retry is False
+    assert adapter._call_accepts_operation is False
+    result = await adapter.team_list("p")
+    assert result["projectId"] == "p"
+    assert seen == ["p"]
