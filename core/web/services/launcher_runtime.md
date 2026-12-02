@@ -62,6 +62,8 @@ Web: `core/web/routes/launcher.py` · `runtime.py` · `logs.py` → `launcher_se
 
 - Operator config 真源：`%USERPROFILE%\Documents\Vibelution\config\config.toml`（ADR0003）。
 - 用户主动重启优先于 active-work：提醒将中断任务，正规 Electron 队列调用后端 task owner 停止并保存现场，再重启；自动/未获用户授权的 Agent refresh 继续预约等待（`AGENTS.md` §4），禁止强杀绕过。
+- 预约重启（deferred restart intents）：桌面壳持有主队列时只由 Electron main 履行；同一工作区只保留一条 pending 登记被反复刷新（合并不堆叠）；履行提交被守卫打回最多 3 次后按 `failed` 落定，重试间隔 10s/20s 逐次加倍；打回时复用已认领的登记，不再新建。认领后超过 20 分钟仍未落定的登记按 `failed` 回收（`self_evolution` 来源除外）。履行前对「有没有任务在跑」的判定与重启守卫共用同一函数（含后端已死放行）。
+- 命令截止：仅操作者发起的命令（`operator` / `operator-restart` 来源）在优雅停止/启动超过期限、登记后端仍活着且健康检查不通时，经现有核实通道（`captureProcessIdentity` + 注入 `killPid`，只按登记 pid）结束该进程后继续完成操作并留 `workbench.backend_deadline_retirement` 证据；健康通、pid 已死或身份不符绝不强停；自动/转发/助理命令保持原超时结算。
 - Launcher refresh 命令见 `docs/guides/loop.md` §3。
 - 产品重启 wall-clock 基线约 **7.3s**。`restart_initial_observation_ms` 只在 RM daemon 仍执行 `restart_workbench` 文件队列时出现；Electron 在场的产品路径不再打这条探针，对照请用 Launcher 启停墙钟，不要把缺探针当成计时回归。
 

@@ -244,7 +244,7 @@ import {
   scheduleTelemetryWithoutWaiting,
   type LauncherBootstrapResult
 } from "./process/launcherBootstrap.js";
-import { listActiveWorkRuns } from "./process/activeWorkGuard.js";
+import { finalizeWorkRunsForStoppedBackend, listActiveWorkRuns, registeredBackendTreePids } from "./process/activeWorkGuard.js";
 import { executeLauncherUpdate, projectLauncherUpdateFreshness, retainKnownDesktopShell, type LauncherUpdateProgress } from "./process/launcherUpdate.js";
 import { createLauncherFreshnessObservation } from "./process/launcherFreshnessObservation.js";
 import { captureRunningLauncherBuild } from "./process/launcherBuildIdentity.js";
@@ -3999,6 +3999,8 @@ async function stopManagedRuntime(signal?: AbortSignal): Promise<void> {
         operatorConfigPath:
           launcherBootstrap?.operatorConfigPath || String(desktopEnv.VIBELUTION_CONFIG_PATH || "").trim(),
         operation: "shutdown",
+        // The approved desktop-shell shutdown is an operator decision.
+        operatorInitiated: true,
         signal: lifecycleSignal
       }),
       reconcile: async () => {
@@ -5960,10 +5962,13 @@ async function orchestrateLauncherLifecycle(
   fastCloseTiming?: WorkbenchCloseTiming,
   nativeColdStart = false,
   lifecycleCurrent?: () => boolean,
-  launchRequest?: MainLineLaunchRequest
+  launchRequest?: MainLineLaunchRequest,
+  /** Deferred-restart intent claimed by the fulfilment pass (bounce path). */
+  deferredRestartIntentId?: string
 ): Promise<OrchestratedLifecycleResult> {
   const execute = (ticket?: ProjectAdmissionTicket) => launcherLifecycleSupervisor.trackObservation("main", () => orchestrateLauncherLifecycleImpl(
-    operation, payload, provenance, signal, fastCloseTiming, nativeColdStart, lifecycleCurrent, ticket, launchRequest
+    operation, payload, provenance, signal, fastCloseTiming, nativeColdStart, lifecycleCurrent, ticket, launchRequest,
+    deferredRestartIntentId
   ));
   return ["start", "restart", "rebuild-and-start"].includes(operation.trim().toLowerCase())
     ? withProjectAdmission(() => registeredAdmissionRoot(createDesktopPathsForApp().workspaceRoot), execute)
@@ -5979,7 +5984,8 @@ async function orchestrateLauncherLifecycleImpl(
   nativeColdStart = false,
   lifecycleCurrent?: () => boolean,
   admission?: ProjectAdmissionTicket,
-  launchRequest?: MainLineLaunchRequest
+  launchRequest?: MainLineLaunchRequest,
+  deferredRestartIntentId?: string
 ): Promise<OrchestratedLifecycleResult> {
   if (launcherBootstrap === null) {
     throw new Error("Launcher backend is not available.");
@@ -6247,6 +6253,13 @@ async function orchestrateLauncherLifecycleImpl(
       ...(launchRequest ? { onCommand: (commandId: string) => launchRequest.receipt.dispatched(commandId) } : {}),
       ...(admission ? { beforeExecute: () => admission.check(), beforeSpawn: () => admission.check() } : {}),
       interruptActiveWork: provenance === "operator-restart" || (operation === "restart" && provenance === "operator"),
+      // Only operator-proven commands may verify-and-terminate the registered
+      // backend when their execution deadline expires; forwarded, assistant,
+      // window-close and automatic updates keep the plain timeout settlement.
+      operatorInitiated: provenance === "operator" || provenance === "operator-restart",
+      // The deferred-restart fulfilment pass rides its claimed intent id so a
+      // bounced submission never queues a duplicate registration.
+      ...(deferredRestartIntentId ? { deferredRestartIntentId } : {}),
       // Match the update's canonical work projection at the actual queue boundary.
       ...((provenance === "guarded-shell-update" || provenance === "operator-restart"
         || lifecycleOperation === "restart" || lifecycleOperation === "rebuild-and-start") ? {
@@ -7458,13 +7471,23 @@ async function runDeferredRestartFulfillmentOnce(): Promise<void> {
       runtimeManagerDir: resolveRuntimeManagerDir(paths.workspaceRoot),
       notBefore: projectControlPlaneRecoveryNotBefore,
       listActiveWork: async () => (await listMainWorkbenchActiveWork()).activeWorkRuns,
+      // Same guard observations the restart path uses (shared decision): the
+      // dead-backend escape settles zombie snapshots instead of bouncing
+      // forever when every registered backend handle is verifiably gone.
+      readRegisteredBackendPids: () =>
+        registeredBackendTreePids(readLauncherStateFile(launcherStatePath(paths.workspaceRoot))),
+      pidAlive: knownPidIsAlive,
+      settleActiveWorkOnDeadBackend: () => {
+        finalizeWorkRunsForStoppedBackend({ workspaceRoot: paths.workspaceRoot });
+      },
       // A person asking for a restart outranks a running task: only the
       // self-evolution supervisor keeps waiting for idle.
       interruptActiveWorkFor: (intent) =>
         String((intent as Record<string, unknown>).requestedBy || "").trim().toLowerCase() !== "self_evolution",
-      submitRestart: async (interruptActiveWork) =>
+      submitRestart: async (interruptActiveWork, intentId) =>
         await orchestrateLauncherLifecycle("restart", { schemaVersion: 1, path: "restart" },
-          interruptActiveWork ? "operator-restart" : "forwarded")
+          interruptActiveWork ? "operator-restart" : "forwarded",
+          undefined, undefined, undefined, undefined, undefined, intentId)
     });
   } catch (error: unknown) {
     console.warn(error instanceof Error ? error.message : String(error));

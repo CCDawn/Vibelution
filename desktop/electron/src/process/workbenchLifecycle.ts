@@ -11,18 +11,31 @@ import {
 import { pruneTerminalDeferredRestartIntents, supersedePendingDeferredRestartIntents } from "../lifecycle/deferredRestartIntents.js";
 import { recordMainLineCommandSettlement } from "../lifecycle/mainLine/commandEvidence.js";
 import { writeMainLineIntent } from "../lifecycle/mainLine/commandIntent.js";
+import {
+  retireBackendOnDeadline,
+  DEADLINE_RETIREMENT_EVENT_CODE,
+  type DeadlineRetirementDecision
+} from "../lifecycle/mainLine/deadlineRetirement.js";
+import { knownPidIsAlive } from "../lifecycle/mainLine/observation.js";
 import { writeMainLineQueueOwnerMarker } from "../lifecycle/mainLine/ownerMarker.js";
 import { resolveRuntimeManagerDir } from "../lifecycle/projectStoragePaths.js";
 import { appendSupervisorEventFallback } from "../lifecycle/supervisorEventFallback.js";
 import {
+  capturePythonProcessIdentity,
   invalidPythonJsonBridgePayload,
   parsePythonJsonBridgePayload,
-  PythonJsonBridgeError
+  PythonJsonBridgeError,
+  type PythonProcessIdentity
 } from "./pythonJsonBridge.js";
 import {
+  DEFAULT_WORKBENCH_HOST,
+  DEFAULT_WORKBENCH_PORT,
   executeMainLineWorkbench,
+  launcherStatePath,
+  readLauncherStateFile,
   type ExecuteMainLineWorkbenchInput,
-  type WorkbenchBackendSpawn
+  type WorkbenchBackendSpawn,
+  type WorkbenchBackendState
 } from "./workbenchBackend.js";
 
 export type WorkbenchLifecycleOperation = "start" | "stop" | "force-stop" | "restart" | "rebuild-and-start" | "shutdown";
@@ -35,6 +48,8 @@ export type WorkbenchLifecycleResult = {
   message?: string;
   code?: string;
   activeWorkRuns?: unknown[];
+  /** Set when the execution deadline was resolved by a verified retirement. */
+  deadlineRetirement?: { pid: number; reason: string };
 };
 
 export function parseWorkbenchLifecycleResult(raw: string): WorkbenchLifecycleResult {
@@ -62,6 +77,19 @@ export type RunWorkbenchLifecycleInput = {
   operation: WorkbenchLifecycleOperation;
   /** Only explicit operator restarts set this; forwarded and automatic restarts remain protected. */
   interruptActiveWork?: boolean;
+  /**
+   * True when the command came from a real operator action (tray, CLI shim,
+   * desktop-shell shutdown, explicit restart). Only operator commands may
+   * verify-and-terminate the registered backend when their deadline expires;
+   * forwarded, automatic and assistant commands keep the plain timeout.
+   */
+  operatorInitiated?: boolean;
+  /**
+   * Deferred-restart intent claimed by the fulfilment pass before submitting
+   * this restart; bounced submissions point back at it instead of queueing a
+   * duplicate. Never accepted from renderer payloads.
+   */
+  deferredRestartIntentId?: string;
   fastCloseTiming?: WorkbenchCloseTiming;
   controlToken?: string;
   spawnImpl?: WorkbenchBackendSpawn;
@@ -81,7 +109,7 @@ export type RunWorkbenchLifecycleInput = {
   commandDeadlineMs?: number;
 } & Pick<
   ExecuteMainLineWorkbenchInput,
-  "fileExists" | "readState" | "writeState" | "listActiveWork" | "ensureFrontend" | "connect" | "fetchHealth" | "pidAlive" | "killPid" | "captureProcessIdentity" | "resolvePortOwner"
+  "fileExists" | "readState" | "writeState" | "listActiveWork" | "ensureFrontend" | "connect" | "fetchHealth" | "pidAlive" | "killPid" | "captureProcessIdentity" | "resolvePortOwner" | "gracefulShutdown" | "terminateProcessTree"
 >;
 
 /** Slowest bounded step (frontend build bridge) is 600s; 15min covers the sum. */
@@ -139,6 +167,61 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
         : MAIN_LINE_COMMAND_DEADLINE_MS
     ))
   );
+  // Deadline retirement evidence and decision for one timed-out command. Only
+  // operator-initiated commands ever terminate anything; the evaluation is
+  // fail-closed (see retireBackendOnDeadline) and always yields a reason that
+  // is recorded as supervisor evidence and appended to the settle error.
+  const evaluateDeadlineRetirement = async (commandId: string): Promise<DeadlineRetirementDecision> => {
+    const pidAlive = input.pidAlive ?? knownPidIsAlive;
+    let state: WorkbenchBackendState = {};
+    try {
+      state = input.readState ? input.readState() : readLauncherStateFile(launcherStatePath(input.workspaceRoot));
+    } catch {
+      state = {};
+    }
+    let registeredPid = 0;
+    let expectedIdentity: PythonProcessIdentity | undefined;
+    for (const [pidKey, createTimeKey, executableKey] of [
+      ["backendPid", "backendCreateTime", "backendExecutable"],
+      ["backendLaunchPid", "backendLaunchCreateTime", "backendLaunchExecutable"],
+      ["spawnPid", "spawnCreateTime", "spawnExecutable"]
+    ] as const) {
+      const pid = Math.trunc(Number(state[pidKey] || 0));
+      if (!(pid > 0) || !pidAlive(pid)) {
+        continue;
+      }
+      registeredPid = pid;
+      const createTime = Number(state[createTimeKey] || 0);
+      const executable = String(state[executableKey] || "").trim();
+      if (Number.isFinite(createTime) && createTime > 0 && executable) {
+        expectedIdentity = { pid, createTime, executable };
+      }
+      break;
+    }
+    const captureProcessIdentity = (pid: number): Promise<PythonProcessIdentity | null> =>
+      (input.captureProcessIdentity ?? capturePythonProcessIdentity)({
+        pythonPath: input.pythonPath,
+        workspaceRoot: input.workspaceRoot,
+        pid,
+        ...(input.targetEnvironment === undefined ? {} : { env: input.targetEnvironment }),
+        signal: input.signal
+      });
+    return retireBackendOnDeadline({
+      operation: input.operation,
+      commandId,
+      operatorInitiated: input.operatorInitiated === true,
+      registeredPid,
+      ...(expectedIdentity ? { expectedIdentity } : {}),
+      port: Math.trunc(Number(state.backendPort || state.port || DEFAULT_WORKBENCH_PORT)),
+      host: DEFAULT_WORKBENCH_HOST,
+      pidAlive,
+      ...(input.fetchHealth ? { fetchHealth: input.fetchHealth } : {}),
+      ...(input.connect ? { connect: input.connect } : {}),
+      captureProcessIdentity,
+      ...(input.killPid ? { killPid: input.killPid } : {}),
+      signal: input.signal
+    });
+  };
   return queue.submit({
     operation: input.operation,
     signal: input.signal,
@@ -150,84 +233,153 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
       }
       input.beforeExecute?.();
       const startedAtMs = Date.now();
+      const stopPhase = ["stop", "force-stop", "shutdown"].includes(input.operation);
+      let attemptTimedOut = false;
+      // One bounded execution attempt against the real workbench mutation.
       // Chain the caller's lease signal with an execution deadline so a command
       // can never stay in flight forever: either the caller aborts, the deadline
       // aborts, or the bounded primitives inside settle on their own.
-      const deadline = new AbortController();
-      const forwardAbort = (): void => {
-        deadline.abort(input.signal?.reason);
+      const runAttempt = async (
+        attemptDeadlineMs: number,
+        deadlineReason: Error,
+        extraResultFields?: Pick<WorkbenchLifecycleResult, "deadlineRetirement">
+      ): Promise<WorkbenchLifecycleResult> => {
+        const deadline = new AbortController();
+        const forwardAbort = (): void => {
+          deadline.abort(input.signal?.reason);
+        };
+        input.signal?.addEventListener("abort", forwardAbort, { once: true });
+        attemptTimedOut = false;
+        const deadlineTimer = setTimeout(() => {
+          deadline.abort(deadlineReason);
+        }, attemptDeadlineMs);
+        deadlineTimer.unref?.();
+        try {
+          const result = await executeMainLineWorkbench({
+            workspaceRoot: input.workspaceRoot,
+            pythonPath: input.pythonPath,
+            targetEnvironment,
+            operation: input.operation,
+            interruptActiveWork: input.interruptActiveWork,
+            deferredRestartIntentId: input.deferredRestartIntentId,
+            gracefulShutdown: input.gracefulShutdown,
+            terminateProcessTree: input.terminateProcessTree,
+            fastCloseTiming: input.fastCloseTiming,
+            controlToken: input.controlToken,
+            command,
+            signal: deadline.signal,
+            spawnImpl: input.spawnImpl,
+            beforeSpawn: input.beforeSpawn,
+            fileExists: input.fileExists,
+            readState: input.readState,
+            writeState: input.writeState,
+            listActiveWork: input.listActiveWork,
+            ensureFrontend: input.ensureFrontend,
+            connect: input.connect,
+            fetchHealth: input.fetchHealth,
+            pidAlive: input.pidAlive,
+            killPid: input.killPid,
+            captureProcessIdentity: input.captureProcessIdentity,
+            resolvePortOwner: input.resolvePortOwner
+          });
+          const settledResult: WorkbenchLifecycleResult = extraResultFields
+            ? { ...result, ...extraResultFields }
+            : result;
+          deadline.signal.throwIfAborted();
+          // An executed lifecycle command fulfils or obsoletes every queued
+          // restart request; only a re-queued restart (active work returned)
+          // keeps its intent pending for the Electron fulfilment pass.
+          if (input.operation !== "start" && result.accepted && result.code !== "restart_queued") {
+            supersedePendingDeferredRestartIntents({
+              workspaceRoot: input.workspaceRoot,
+              runtimeManagerDir,
+              reason: `Superseded by accepted ${input.operation} command.`
+            });
+            // The same command settled the intents it superseded; drop the
+            // settled files (including ones failed/expired by earlier passes)
+            // so repeated rejections cannot accumulate intents forever.
+            pruneTerminalDeferredRestartIntents({ runtimeManagerDir });
+          }
+          trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
+            workspaceRoot: input.workspaceRoot,
+            runtimeManagerDir,
+            command,
+            result: settledResult,
+            startedAtMs,
+            settledAtMs: Date.now()
+          }));
+          return settledResult;
+        } catch (error: unknown) {
+          attemptTimedOut = deadline.signal.aborted && deadline.signal.reason === deadlineReason;
+          trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
+            workspaceRoot: input.workspaceRoot,
+            runtimeManagerDir,
+            command,
+            error,
+            timedOut: attemptTimedOut,
+            startedAtMs,
+            settledAtMs: Date.now()
+          }));
+          throw error;
+        } finally {
+          clearTimeout(deadlineTimer);
+          input.signal?.removeEventListener("abort", forwardAbort);
+        }
       };
-      input.signal?.addEventListener("abort", forwardAbort, { once: true });
       const deadlineReason = new Error(
         `main-line ${input.operation} command ${command.commandId} exceeded its ${Math.round(deadlineMs / 1000)}s execution deadline`
       );
-      const deadlineTimer = setTimeout(() => {
-        deadline.abort(deadlineReason);
-      }, deadlineMs);
-      deadlineTimer.unref?.();
       try {
-        const result = await executeMainLineWorkbench({
-          workspaceRoot: input.workspaceRoot,
-          pythonPath: input.pythonPath,
-          targetEnvironment,
-          operation: input.operation,
-          interruptActiveWork: input.interruptActiveWork,
-          fastCloseTiming: input.fastCloseTiming,
-          controlToken: input.controlToken,
-          command,
-          signal: deadline.signal,
-          spawnImpl: input.spawnImpl,
-          beforeSpawn: input.beforeSpawn,
-          fileExists: input.fileExists,
-          readState: input.readState,
-          writeState: input.writeState,
-          listActiveWork: input.listActiveWork,
-          ensureFrontend: input.ensureFrontend,
-          connect: input.connect,
-          fetchHealth: input.fetchHealth,
-          pidAlive: input.pidAlive,
-          killPid: input.killPid,
-          captureProcessIdentity: input.captureProcessIdentity,
-          resolvePortOwner: input.resolvePortOwner
-        });
-        deadline.signal.throwIfAborted();
-        // An executed lifecycle command fulfils or obsoletes every queued
-        // restart request; only a re-queued restart (active work returned)
-        // keeps its intent pending for the Electron fulfilment pass.
-        if (input.operation !== "start" && result.accepted && result.code !== "restart_queued") {
-          supersedePendingDeferredRestartIntents({
-            workspaceRoot: input.workspaceRoot,
-            runtimeManagerDir,
-            reason: `Superseded by accepted ${input.operation} command.`
-          });
-          // The same command settled the intents it superseded; drop the
-          // settled files (including ones failed/expired by earlier passes)
-          // so repeated rejections cannot accumulate intents forever.
-          pruneTerminalDeferredRestartIntents({ runtimeManagerDir });
-        }
-        trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
-          workspaceRoot: input.workspaceRoot,
-          runtimeManagerDir,
-          command,
-          result,
-          startedAtMs,
-          settledAtMs: Date.now()
-        }));
-        return result;
+        return await runAttempt(deadlineMs, deadlineReason);
       } catch (error: unknown) {
-        trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
-          workspaceRoot: input.workspaceRoot,
-          runtimeManagerDir,
-          command,
-          error,
-          timedOut: deadline.signal.aborted && deadline.signal.reason === deadlineReason,
-          startedAtMs,
-          settledAtMs: Date.now()
-        }));
-        throw error;
-      } finally {
-        clearTimeout(deadlineTimer);
-        input.signal?.removeEventListener("abort", forwardAbort);
+        if (!attemptTimedOut) {
+          throw error;
+        }
+        // The execution deadline fired. Operator-initiated commands may
+        // verify-and-terminate the registered backend (deadlineRetirement);
+        // every evaluation leaves durable evidence naming the decision.
+        const retirement = await evaluateDeadlineRetirement(command.commandId);
+        appendSupervisorEventFallback(input.workspaceRoot, {
+          eventCode: DEADLINE_RETIREMENT_EVENT_CODE,
+          message: retirement.reason.slice(0, 300),
+          fields: {
+            commandId: command.commandId,
+            operation: input.operation,
+            operatorInitiated: retirement.operatorInitiated,
+            pid: retirement.pid,
+            attempted: retirement.attempted,
+            identityVerified: retirement.identityVerified,
+            healthConfirmed: retirement.healthConfirmed,
+            retired: retirement.retired
+          }
+        });
+        const originalMessage = error instanceof Error ? error.message : String(error);
+        if (!retirement.retired) {
+          // Nothing was terminated: settle on the existing timeout reason plus
+          // the explicit decision reason (deadline exceeded, state confirmed,
+          // non-operator, unverifiable identity, ...).
+          throw new Error(`${originalMessage}; ${retirement.reason}`);
+        }
+        if (!stopPhase) {
+          // Start-phase deadline: the registered backend was retired, so the
+          // start cannot continue within this command; settle failure on the
+          // existing timeout reason with the retirement note attached.
+          throw new Error(`${originalMessage}; ${retirement.reason}`);
+        }
+        // Stop-phase deadline: retirement freed the registered backend, so run
+        // the stop once more through the normal path — state, evidence and
+        // intent supersede all settle through the standard code instead of an
+        // aborted half-stop. Bounded by the same deadline again.
+        const retryReason = new Error(
+          `main-line ${input.operation} command ${command.commandId} exceeded its `
+          + `${Math.round(deadlineMs / 1000)}s execution deadline; retry after verified deadline retirement`
+        );
+        const retried = await runAttempt(deadlineMs, retryReason, {
+          deadlineRetirement: { pid: retirement.pid, reason: retirement.reason }
+        });
+        return retried.accepted
+          ? { ...retried, deadlineRetirement: { pid: retirement.pid, reason: retirement.reason } }
+          : retried;
       }
     },
   });

@@ -59,12 +59,17 @@ import {
   type GracefulWorkbenchShutdownResult
 } from "./workbenchBackendRetire.js";
 import {
-  blockLifecycleIfActiveWork,
+  evaluateLifecycleActiveWorkBlock,
   finalizeWorkRunsForStoppedBackend,
   listActiveWorkRuns,
+  registeredBackendTreePids,
   type ActiveWorkRun,
   type RecoverableChatTurnOwner
 } from "./activeWorkGuard.js";
+import {
+  findReusableDeferredRestartIntentById,
+  upsertPendingDeferredRestartIntent
+} from "../lifecycle/deferredRestartIntents.js";
 import type { WorkbenchLifecycleOperation, WorkbenchLifecycleResult } from "./workbenchLifecycle.js";
 import { trackMainLineBackgroundWork, type MainLineQueuedCommand } from "../lifecycle/mainLine/commandQueue.js";
 
@@ -183,6 +188,13 @@ export type ExecuteMainLineWorkbenchInput = {
   captureRetirement?: typeof captureTrackedWorkbenchJobRetirement;
   /** Explicit operator restart consent to pause active work through graceful shutdown. */
   interruptActiveWork?: boolean;
+  /**
+   * Id of the deferred-restart intent the fulfilment pass claimed before
+   * submitting this restart. When the active-work guard bounces the command,
+   * the bounce points back at that exact intent instead of queueing a fresh
+   * duplicate; never accepted from renderer payloads.
+   */
+  deferredRestartIntentId?: string;
   gracefulShutdown?: typeof requestGracefulWorkbenchShutdown;
   ownedDirectPids?: readonly number[];
   readDaemonPid?: (workspaceRoot: string) => number;
@@ -353,31 +365,18 @@ export function queueDeferredRestartIntent(
   }
 ): { intentId: string; path: string } | null {
   // Active work blocks restart with no output, so the operator can only retry
-  // by hand. Persist a runtime-manager restart intent instead: the daemon
+  // by hand. Persist a runtime-manager restart intent instead: Electron main
   // fulfils it from its idle branch, which is the same boundary the guard
   // wants, and the operator gets a durable answer for "when will it restart".
+  // Coalescing: a repeated blocked restart refreshes the one existing pending
+  // intent for this workspace instead of stacking duplicates.
   try {
-    const intentId = `intent_ts_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
-    const target = deferredRestartIntentPath(workspaceRoot, intentId);
-    mkdirSync(dirname(target), { recursive: true });
-    const now = new Date().toISOString();
-    const intent = {
-      intentId,
-      target: "workbench_restart",
-      reason: String(payload.reason || "").trim(),
-      requestedBy: String(payload.requestedBy || "electron_main").trim() || "electron_main",
-      sourceCommandId: String(payload.sourceCommandId || "").trim(),
-      status: "pending",
-      createdAt: now,
-      updatedAt: now,
-      attempts: 0,
-      failureCount: 0,
-      lastError: "",
-      nextAllowedAt: "",
-      payload: { action: "restart_workbench" }
-    };
-    writeFileSync(target, JSON.stringify(intent, null, 2), "utf8");
-    return { intentId, path: target };
+    return upsertPendingDeferredRestartIntent({
+      runtimeManagerDir: resolveRuntimeManagerDir(workspaceRoot),
+      reason: payload.reason,
+      sourceCommandId: payload.sourceCommandId,
+      requestedBy: payload.requestedBy
+    });
   } catch {
     return null;
   }
@@ -2132,55 +2131,34 @@ export async function executeMainLineWorkbench(
   // A crashed backend never reaches the verified-stop hook above, so its
   // zombie "running" snapshots keep the guard refusing stop and queueing
   // restarts behind a task no process can ever finish. Before the guard
-  // vetoes, this escape asks the deterministic lifecycle question: is every
-  // backend handle recorded in the launcher state verifiably gone? Only
-  // affirmative death evidence releases the veto — a missing registry, an
-  // unreadable state, or any live handle keeps it, so a genuinely running
-  // task is never released. Settlement reuses the same orphan reconciliation
-  // as a verified stop, then the guard is re-read from disk.
-  const escapeBlockedWorkOnDeadBackend = async (
-    operation: "stop" | "restart",
-    blocked: NonNullable<ReturnType<typeof blockLifecycleIfActiveWork>>
-  ): Promise<ReturnType<typeof blockLifecycleIfActiveWork>> => {
-    const pidAlive = input.pidAlive ?? knownPidIsAlive;
-    let state: WorkbenchBackendState;
-    try {
-      state = readState();
-    } catch {
-      return blocked;
-    }
-    const deadBackendPids = ["backendPid", "backendLaunchPid", "spawnPid"]
-      .map((key) => Math.trunc(Number(state[key] || 0)))
-      .filter((pid) => Number.isFinite(pid) && pid > 0);
-    if (deadBackendPids.length === 0 || deadBackendPids.some((pid) => pidAlive(pid))) {
-      return blocked;
-    }
-    console.warn(`WORK_RUNS_DEAD_BACKEND_ESCAPE operation=${operation} deadPids=${deadBackendPids.join(",")} `
-      + `blockedRuns=${blocked.activeWorkRuns.length}`);
-    try {
-      if (input.settleActiveWorkOnStop) {
-        if (recoverableChatTurnOwners) input.settleActiveWorkOnStop(input.workspaceRoot, recoverableChatTurnOwners);
-        else input.settleActiveWorkOnStop(input.workspaceRoot);
-      } else {
+  // vetoes, the shared active-work decision (evaluateLifecycleActiveWorkBlock)
+  // runs the deterministic dead-backend escape: is every backend handle
+  // recorded in the launcher state verifiably gone? Only affirmative death
+  // evidence releases the veto — a missing registry, an unreadable state, or
+  // any live handle keeps it, so a genuinely running task is never released.
+  // Settlement reuses the same orphan reconciliation as a verified stop, then
+  // the guard is re-read. The deferred-restart fulfilment pass calls the same
+  // decision with the same observations, so it never submits a restart the
+  // guard would bounce.
+  const evaluateGuardActiveWorkBlock = (operation: "stop" | "restart") =>
+    evaluateLifecycleActiveWorkBlock({
+      operation,
+      listActiveWork: observeActiveWork,
+      readRegisteredBackendPids: () => registeredBackendTreePids(readState()),
+      pidAlive: input.pidAlive ?? knownPidIsAlive,
+      settleActiveWorkOnDeadBackend: () => {
+        if (input.settleActiveWorkOnStop) {
+          if (recoverableChatTurnOwners) input.settleActiveWorkOnStop(input.workspaceRoot, recoverableChatTurnOwners);
+          else input.settleActiveWorkOnStop(input.workspaceRoot);
+          return;
+        }
         const settled = finalizeWorkRunsForStoppedBackend({ workspaceRoot: input.workspaceRoot, recoverableChatTurnOwners });
         if (settled.settledRunIds.length > 0) {
           console.warn(`WORK_RUNS_SETTLED_ON_DEAD_BACKEND count=${settled.settledRunIds.length} `
             + `kinds=${JSON.stringify(settled.clearedIndexKinds)}`);
         }
       }
-    } catch (error) {
-      console.warn(`WORK_RUNS_DEAD_BACKEND_SETTLE_FAILED ${error instanceof Error ? error.message : String(error)}`);
-    }
-    let remaining: ReturnType<typeof blockLifecycleIfActiveWork>;
-    try {
-      remaining = blockLifecycleIfActiveWork(operation, await observeActiveWork());
-    } catch {
-      remaining = blocked; // A failed re-read never widens the release.
-    }
-    console.warn(`WORK_RUNS_DEAD_BACKEND_ESCAPE_RESULT operation=${operation} `
-      + `escaped=${remaining === null} remainingRuns=${remaining ? remaining.activeWorkRuns.length : 0}`);
-    return remaining;
-  };
+    });
   const pendingRetirement = getBackgroundWorkbenchRetirement(input.workspaceRoot);
   if (pendingRetirement?.status === "pending") {
     trackMainLineBackgroundWork(input.command, pendingRetirement.completion);
@@ -2217,19 +2195,16 @@ export async function executeMainLineWorkbench(
   if (operation === "stop" || operation === "force-stop" || operation === "shutdown") {
     const stopStartedAt = Date.now();
     if ((operation === "stop" || operation === "shutdown") && !input.interruptActiveWork) {
-      let blocked = blockLifecycleIfActiveWork("stop", await observeActiveWork());
-      if (blocked) {
-        blocked = await escapeBlockedWorkOnDeadBackend("stop", blocked);
-      }
-      if (blocked) {
+      const decision = await evaluateGuardActiveWorkBlock("stop");
+      if (decision.blocked) {
         return {
           schemaVersion: 1,
           accepted: false,
           operation,
           commandId,
-          code: blocked.code,
-          message: blocked.message,
-          activeWorkRuns: blocked.activeWorkRuns
+          code: decision.code,
+          message: decision.message,
+          activeWorkRuns: decision.activeWorkRuns
         };
       }
     } else if (input.interruptActiveWork) {
@@ -2675,16 +2650,22 @@ export async function executeMainLineWorkbench(
   }
 
   if (operation === "restart" && !input.interruptActiveWork) {
-    let blocked = blockLifecycleIfActiveWork("restart", await observeActiveWork());
-    if (blocked) {
-      blocked = await escapeBlockedWorkOnDeadBackend("restart", blocked);
-    }
-    if (blocked) {
-      const intent = queueDeferredRestartIntent(input.workspaceRoot, {
-        reason: blocked.message,
-        sourceCommandId: commandId,
-        requestedBy: "electron_main"
-      });
+    const decision = await evaluateGuardActiveWorkBlock("restart");
+    if (decision.blocked) {
+      // A bounce from the deferred-restart fulfilment pass carries the id of
+      // its own claimed intent: point back at that exact registration instead
+      // of queueing a fresh duplicate (which used to accumulate intents).
+      const deferredId = String(input.deferredRestartIntentId || "").trim();
+      const reused = deferredId
+        ? findReusableDeferredRestartIntentById(resolveRuntimeManagerDir(input.workspaceRoot), deferredId)
+        : null;
+      const intent = reused
+        ? { intentId: reused.intentId, path: deferredRestartIntentPath(input.workspaceRoot, reused.intentId) }
+        : queueDeferredRestartIntent(input.workspaceRoot, {
+          reason: decision.message || "",
+          sourceCommandId: commandId,
+          requestedBy: "electron_main"
+        });
       return {
         schemaVersion: 1,
         accepted: true,
@@ -2693,8 +2674,8 @@ export async function executeMainLineWorkbench(
         code: "restart_queued",
         message: intent
           ? "有进行中的任务，已登记预约重启：任务结束后自动执行。"
-          : blocked.message,
-        activeWorkRuns: blocked.activeWorkRuns,
+          : decision.message || "",
+        activeWorkRuns: decision.activeWorkRuns,
         ...(intent ? { restartIntentId: intent.intentId } : {})
       };
     }

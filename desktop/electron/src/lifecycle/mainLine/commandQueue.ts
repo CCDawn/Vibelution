@@ -36,6 +36,13 @@ export type MainLineLifecycleResult = {
   message?: string;
   code?: string;
   activeWorkRuns?: unknown[];
+  /**
+   * Present when the command's execution deadline triggered a verified
+   * retirement of the registered backend pid (operator-initiated commands
+   * only); lets the control plane see that the deadline was resolved by
+   * retiring the registered process instead of silently timing out.
+   */
+  deadlineRetirement?: { pid: number; reason: string };
 };
 
 export type MainLineQueueType = "open" | "close" | "force_close" | "restart";

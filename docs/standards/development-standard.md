@@ -586,6 +586,8 @@ An explicit operator restart (UI button, tray, CLI, or a clear user instruction)
 
 Automatic updates and Agent-driven refresh without user restart authorization still defer until idle. Keep operator versus forwarded provenance explicit; do not silently grant interruption permission to automatic commands. Ordinary shutdown and force-stop retain their separate contracts.
 
+One narrow deadline exception is itself a formal path: an operator-initiated lifecycle command whose graceful stop/start window expires, whose registered backend process is still alive and whose health check does not answer, may retire exactly that registered pid through the existing verified retirement channel (`captureProcessIdentity` match plus injected `killPid`; never port- or name-based) and then finish or settle with recorded evidence. Anything else — ad hoc process killing, `taskkill.exe`, raw port cleanup, unregistered or foreign pids — remains forbidden.
+
 Chat turns use the existing stop/cascade and interrupted journal snapshot owner. Other task owners settle with their existing stopped/cancelled status; no task is marked completed or promised automatic resumption. A cleanup/persistence or startup failure is a technical failure that must be reported, rather than a policy refusal or a successful restart. Record task identifiers and cleanup/restart results in bounded runtime evidence. Do not use ad hoc process killing, `taskkill.exe`, raw port cleanup, or direct `uvicorn`/`npm` restarts as the normal path.
 
 Preferred refresh paths:

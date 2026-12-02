@@ -170,6 +170,82 @@ export function blockLifecycleIfActiveWork(
   };
 }
 
+/** Registered backend tree handles (state keys backendPid/backendLaunchPid/spawnPid). */
+export function registeredBackendTreePids(state: Record<string, unknown>): number[] {
+  return ["backendPid", "backendLaunchPid", "spawnPid"]
+    .map((key) => Math.trunc(Number(state[key] || 0)))
+    .filter((pid) => Number.isFinite(pid) && pid > 0);
+}
+
+export type LifecycleActiveWorkDecision = {
+  blocked: boolean;
+  code?: "active_work_blocked";
+  message?: string;
+  activeWorkRuns: ActiveWorkRun[];
+};
+
+function decisionFrom(
+  blocked: ReturnType<typeof blockLifecycleIfActiveWork>
+): LifecycleActiveWorkDecision {
+  return blocked
+    ? { blocked: true, code: blocked.code, message: blocked.message, activeWorkRuns: blocked.activeWorkRuns }
+    : { blocked: false, activeWorkRuns: [] };
+}
+
+/**
+ * The single "is a lifecycle operation blocked by active work" decision used by
+ * both the lifecycle guard and the deferred-restart fulfilment pass, including
+ * the dead-backend escape: when active work looks blocking but every backend
+ * handle registered in the launcher state is verifiably dead, the snapshots are
+ * settled once and the guard is re-read instead of bouncing the request
+ * forever. Callers share the same injected observations, so a submission the
+ * guard would bounce never leaves the fulfilment pass (and vice versa).
+ *
+ * A failing active-work read or state read propagates / keeps the block: an
+ * unavailable projection must never widen the release.
+ */
+export async function evaluateLifecycleActiveWorkBlock(input: {
+  operation: "stop" | "restart";
+  listActiveWork: () => Promise<ActiveWorkRun[]>;
+  /** Registered backend handles from the launcher state; a throw keeps the block. */
+  readRegisteredBackendPids?: () => readonly number[];
+  pidAlive?: (pid: number) => boolean;
+  /** Best-effort settlement invoked once when every registered handle is verifiably dead. */
+  settleActiveWorkOnDeadBackend?: () => void;
+}): Promise<LifecycleActiveWorkDecision> {
+  const blocked = blockLifecycleIfActiveWork(input.operation, await input.listActiveWork());
+  if (!blocked) {
+    return { blocked: false, activeWorkRuns: [] };
+  }
+  let deadBackendPids: number[] = [];
+  try {
+    deadBackendPids = [...(input.readRegisteredBackendPids?.() ?? [])];
+  } catch {
+    return decisionFrom(blocked); // An unreadable state never releases the veto.
+  }
+  if (!input.pidAlive || deadBackendPids.length === 0 || deadBackendPids.some((pid) => input.pidAlive!(pid))) {
+    return decisionFrom(blocked);
+  }
+  console.warn(`WORK_RUNS_DEAD_BACKEND_ESCAPE operation=${input.operation} deadPids=${deadBackendPids.join(",")} `
+    + `blockedRuns=${blocked.activeWorkRuns.length}`);
+  if (input.settleActiveWorkOnDeadBackend) {
+    try {
+      input.settleActiveWorkOnDeadBackend();
+    } catch (error) {
+      console.warn(`WORK_RUNS_DEAD_BACKEND_SETTLE_FAILED ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  let remaining: ReturnType<typeof blockLifecycleIfActiveWork>;
+  try {
+    remaining = blockLifecycleIfActiveWork(input.operation, await input.listActiveWork());
+  } catch {
+    remaining = blocked; // A failed re-read never widens the release.
+  }
+  console.warn(`WORK_RUNS_DEAD_BACKEND_ESCAPE_RESULT operation=${input.operation} `
+    + `escaped=${remaining === null} remainingRuns=${remaining ? remaining.activeWorkRuns.length : 0}`);
+  return decisionFrom(remaining);
+}
+
 /** The runtimeStatus marker core's orphan reconciliation uses for snapshots a
  * missing writer left behind; it decodes as "stopped", never as success. */
 export const WORK_RUN_STOP_RECONCILE_RUNTIME_STATUS = "orphan_reconciled";

@@ -53,6 +53,7 @@ export type MainLineCommandSettlementRecord = {
   code?: string;
   errorType?: string;
   timedOut?: boolean;
+  deadlineRetirement?: { pid: number; reason: string };
   startedAt: string;
   settledAt: string;
   runMs: number;
@@ -90,6 +91,7 @@ export async function recordMainLineCommandSettlement(
       : "Main-line lifecycle command settled without being accepted.");
   const code = detail?.code ?? (typeof result?.code === "string" && result.code ? result.code : undefined);
   const accepted = fromError ? false : Boolean(result?.accepted);
+  const deadlineRetirement = result?.deadlineRetirement;
   const record: MainLineCommandSettlementRecord = {
     schemaVersion: 1,
     source: "electron_main",
@@ -103,6 +105,7 @@ export async function recordMainLineCommandSettlement(
     ...(code ? { code } : {}),
     ...(detail?.errorType ? { errorType: detail.errorType } : {}),
     ...(input.timedOut ? { timedOut: true } : {}),
+    ...(deadlineRetirement ? { deadlineRetirement } : {}),
     startedAt: new Date(input.startedAtMs).toISOString(),
     settledAt,
     runMs: settledAtMs - input.startedAtMs
@@ -146,6 +149,7 @@ export async function recordMainLineCommandSettlement(
         code: record.code ?? "",
         errorType: record.errorType ?? "",
         timedOut: record.timedOut === true,
+        deadlineRetirementPid: record.deadlineRetirement?.pid ?? 0,
         runMs: record.runMs,
         resultPath: mainLineCommandResultPath(input.runtimeManagerDir, record.commandId)
       }
