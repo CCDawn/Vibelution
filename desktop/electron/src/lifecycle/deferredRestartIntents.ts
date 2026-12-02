@@ -510,6 +510,7 @@ export async function fulfillDeferredRestartIntentOnce(
         status: "failed",
         message,
         eventCode: "restart.intent.failed",
+        extra: { failureCount },
         now
       });
       recordIntentEvent(input.workspaceRoot, claimed, "workbench.restart_intent_failed", message);

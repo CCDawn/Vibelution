@@ -214,7 +214,7 @@ describe("runWorkbenchLifecycle command settlement evidence", () => {
     });
   }
 
-  function deadlineRetirementInput(root: string, overrides: Record<string, unknown> = {}) {
+  function deadlineRetirementInput(root: string) {
     let alive = true;
     let activeWorkCalls = 0;
     const killPid = vi.fn(() => { alive = false; });
@@ -243,7 +243,7 @@ describe("runWorkbenchLifecycle command settlement evidence", () => {
       gracefulShutdown: async () => ({ requested: true, completed: true, status: 202, reason: "graceful" }),
       terminateProcessTree: async () => true
     };
-    return { input, killPid, isAlive: () => alive, setActiveWorkIdle: () => { activeWorkCalls = 99; } };
+    return { input, killPid };
   }
 
   function readSupervisorEvents(root: string): Array<Record<string, unknown>> {
@@ -301,17 +301,65 @@ describe("runWorkbenchLifecycle command settlement evidence", () => {
     }
   });
 
-  it("retires the backend on an operator restart deadline but settles the start-phase failure", async () => {
+  it("retires the old backend on an operator restart stop-phase deadline and continues starting", async () => {
     const { root } = makeWorkspace();
     const { input, killPid } = deadlineRetirementInput(root);
+    let spawned = false;
     const spawnImpl = vi.fn(() => {
-      throw new Error("spawn must not run after a deadline retirement");
+      spawned = true;
+      return {
+        pid: 5151,
+        exitCode: null,
+        killed: false,
+        once: () => undefined,
+        unref: () => undefined,
+        kill: () => true
+      } as never;
     });
     try {
-      await expect(runWorkbenchLifecycle({ ...input, workspaceRoot: root, operation: "restart", spawnImpl }))
-        .rejects.toThrow(/terminated the registered backend pid 4242/);
+      const result = await runWorkbenchLifecycle({
+        ...input,
+        workspaceRoot: root,
+        operation: "restart",
+        spawnImpl,
+        ensureFrontend: async () => undefined,
+        connect: async () => spawned,
+        fetchHealth: async () => ({
+          status: 200,
+          json: async () => ({ status: "ok", routesReady: true, pid: 5151, workspaceRoot: root })
+        }),
+        captureProcessIdentity: async ({ pid }) => ({
+          pid,
+          createTime: 1,
+          executable: registeredBackendIdentity.executable
+        })
+      });
       expect(killPid).toHaveBeenCalledWith(4242);
-      expect(spawnImpl).not.toHaveBeenCalled();
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        accepted: true,
+        operation: "restart",
+        deadlineRetirement: { pid: 4242 }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("retires the registered backend on an operator start-phase deadline and settles failure", async () => {
+    const { root } = makeWorkspace();
+    const { input, killPid } = deadlineRetirementInput(root);
+    try {
+      await expect(runWorkbenchLifecycle({
+        ...input,
+        workspaceRoot: root,
+        operation: "start",
+        ensureFrontend: ({ signal }) =>
+          new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          })
+      })).rejects.toThrow(/terminated the registered backend pid 4242/);
+      expect(killPid).toHaveBeenCalledWith(4242);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -334,13 +382,18 @@ describe("runWorkbenchLifecycle command settlement evidence", () => {
   });
 
   it("attaches the deadline retirement to the durable command settlement", async () => {
-    const { root } = makeWorkspace();
+    const { root, runtimeManagerDir } = makeWorkspace();
     const { input } = deadlineRetirementInput(root);
     try {
       const result = await runWorkbenchLifecycle({ ...input, workspaceRoot: root });
       expect(result.deadlineRetirement).toMatchObject({ pid: 4242, reason: expect.any(String) });
-      // The retried settlement rides the same evidence stream with the
-      // retirement pid, joining the timed-out first attempt with its outcome.
+      const resultPath = mainLineCommandResultPath(runtimeManagerDir, result.commandId || "");
+      await vi.waitFor(() => expect(existsSync(resultPath)).toBe(true));
+      const evidence = JSON.parse(readFileSync(resultPath, "utf8")) as Record<string, unknown>;
+      expect(evidence).toMatchObject({
+        accepted: true,
+        deadlineRetirement: { pid: 4242 }
+      });
       await vi.waitFor(() => {
         const events = readSupervisorEvents(root);
         expect(events.some((event) => event.eventCode === "electron.main_line_command.settled"

@@ -34,7 +34,6 @@ function baseInput(overrides: Partial<Parameters<typeof retireBackendOnDeadline>
     killPid: () => { alive = false; },
     now: (() => { let tick = 0; return () => (tick += 1_000); })(),
     delay: async () => undefined,
-    postKillWaitMs: 5_000,
     ...overrides
   };
 }
@@ -118,8 +117,13 @@ describe("retireBackendOnDeadline", () => {
   });
 
   it("terminates the registered pid after verification and confirms its exit", async () => {
-    const killPid = vi.fn(() => undefined);
-    const decision = await retireBackendOnDeadline(baseInput({ connect: async () => false, killPid }));
+    let alive = true;
+    const killPid = vi.fn(() => { alive = false; });
+    const decision = await retireBackendOnDeadline(baseInput({
+      connect: async () => false,
+      pidAlive: () => alive,
+      killPid
+    }));
     expect(killPid).toHaveBeenCalledTimes(1);
     expect(killPid).toHaveBeenCalledWith(4242);
     expect(decision).toMatchObject({

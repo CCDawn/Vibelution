@@ -1,5 +1,5 @@
 import {
-  PID_TERMINATE_WAIT_MS,
+  retireRegisteredHandles,
   terminatePid
 } from "../../process/workbenchBackendRetire.js";
 import {
@@ -8,9 +8,6 @@ import {
 } from "../../process/workbenchBackendHealth.js";
 import type { PythonProcessIdentity } from "../../process/pythonJsonBridge.js";
 import { knownPidIsAlive } from "./observation.js";
-
-/** Post-kill liveness poll cadence for the bounded confirmation wait. */
-const DEADLINE_RETIREMENT_POLL_MS = 100;
 
 /** Supervisor-fallback event recorded whenever a deadline retirement was evaluated. */
 export const DEADLINE_RETIREMENT_EVENT_CODE = "workbench.backend_deadline_retirement";
@@ -53,7 +50,6 @@ export type RetireBackendOnDeadlineInput = {
   signal?: AbortSignal;
   now?: () => number;
   delay?: (ms: number) => Promise<void>;
-  postKillWaitMs?: number;
 };
 
 function identityMatchesRegistration(
@@ -65,40 +61,25 @@ function identityMatchesRegistration(
     && String(identity.executable || "").trim() === String(expected.executable || "").trim();
 }
 
-async function defaultDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, Math.max(0, ms));
-    const onAbort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 /**
  * Deadline retirement for main-line lifecycle commands: an operator command
  * whose graceful window elapsed, whose registered backend process is still
  * alive and whose state is NOT confirmable (health probe unanswered), may
  * terminate exactly the registered backend pid — never a port occupant, never
- * a process name match, never an unregistered pid — through the injected
- * kill channel used by the existing verified retirement path.
+ * a process name match, never an unregistered pid — through the existing
+ * verified retirement routine (`retireRegisteredHandles`) and its injected
+ * `killPid` channel.
  *
  * Fail-closed at every step: non-operator commands, missing registrations,
- * already-exited pids, answerable health checks, unverifiable or mismatched
- * identities, and missing kill channels all leave the process untouched and
- * return the reason for the settlement message instead.
+ * already-exited pids, answerable health checks, and unverifiable or mismatched
+ * identities all leave the process untouched and return the reason for the
+ * settlement message instead.
  */
 export async function retireBackendOnDeadline(
   input: RetireBackendOnDeadlineInput
 ): Promise<DeadlineRetirementDecision> {
   const pid = Math.trunc(Number(input.registeredPid || 0));
   const pidAlive = input.pidAlive ?? knownPidIsAlive;
-  const now = input.now ?? Date.now;
   const base = {
     retired: false,
     attempted: false,
@@ -167,25 +148,32 @@ export async function retireBackendOnDeadline(
         + `so no process was terminated`
     };
   }
-  const killPid = input.killPid ?? terminatePid;
   input.signal?.throwIfAborted();
-  await killPid(pid);
-  const waitMs = Math.max(1, Math.round(input.postKillWaitMs ?? PID_TERMINATE_WAIT_MS));
-  const delay = input.delay ?? ((ms: number) => defaultDelay(ms, input.signal));
-  const startedAt = now();
-  while (pidAlive(pid)) {
-    input.signal?.throwIfAborted();
-    const elapsed = now() - startedAt;
-    if (elapsed >= waitMs) {
-      return {
-        ...base,
-        attempted: true,
-        identityVerified: true,
-        reason: `deadline retirement sent a verified termination to registered backend pid ${pid} `
-          + `but could not confirm its exit within ${Math.round(waitMs / 1000)}s`
-      };
+  // Reuse the existing force-stop retirement routine (`retireRegisteredHandles`)
+  // scoped strictly to the verified registered pid (omitting `port` so an
+  // unrelated port occupant is never touched or waited on).
+  try {
+    await retireRegisteredHandles({
+      pids: [pid],
+      ownedDirectPids: [pid],
+      pidAlive,
+      killPid: input.killPid ?? terminatePid,
+      signal: input.signal,
+      now: input.now,
+      delay: input.delay
+    });
+  } catch (error: unknown) {
+    if (input.signal?.aborted) {
+      throw error;
     }
-    await delay(Math.min(DEADLINE_RETIREMENT_POLL_MS, waitMs - elapsed));
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ...base,
+      attempted: true,
+      identityVerified: true,
+      reason: `deadline retirement sent a verified termination to registered backend pid ${pid} `
+        + `but could not confirm its exit (${detail})`
+    };
   }
   return {
     ...base,

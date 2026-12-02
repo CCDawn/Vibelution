@@ -146,7 +146,7 @@ describe("evaluateLifecycleActiveWorkBlock", () => {
   });
 
   it("releases the block through the dead-backend escape and settles the snapshots once", async () => {
-    let runs: unknown[] = [blockingRun];
+    let runs = [blockingRun];
     const settle = vi.fn(() => { runs = []; });
     const decision = await evaluateLifecycleActiveWorkBlock({
       operation: "restart",

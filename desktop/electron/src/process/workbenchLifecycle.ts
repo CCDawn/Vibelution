@@ -48,6 +48,8 @@ export type WorkbenchLifecycleResult = {
   message?: string;
   code?: string;
   activeWorkRuns?: unknown[];
+  /** Pending or claimed deferred restart intent associated with a restart_queued result. */
+  restartIntentId?: string;
   /** Set when the execution deadline was resolved by a verified retirement. */
   deadlineRetirement?: { pid: number; reason: string };
 };
@@ -233,8 +235,8 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
       }
       input.beforeExecute?.();
       const startedAtMs = Date.now();
-      const stopPhase = ["stop", "force-stop", "shutdown"].includes(input.operation);
       let attemptTimedOut = false;
+      let spawnStarted = false;
       // One bounded execution attempt against the real workbench mutation.
       // Chain the caller's lease signal with an execution deadline so a command
       // can never stay in flight forever: either the caller aborts, the deadline
@@ -242,7 +244,10 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
       const runAttempt = async (
         attemptDeadlineMs: number,
         deadlineReason: Error,
-        extraResultFields?: Pick<WorkbenchLifecycleResult, "deadlineRetirement">
+        options: {
+          recordTimeoutImmediately?: boolean;
+          extraResultFields?: Pick<WorkbenchLifecycleResult, "deadlineRetirement">;
+        } = {}
       ): Promise<WorkbenchLifecycleResult> => {
         const deadline = new AbortController();
         const forwardAbort = (): void => {
@@ -250,6 +255,7 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
         };
         input.signal?.addEventListener("abort", forwardAbort, { once: true });
         attemptTimedOut = false;
+        spawnStarted = false;
         const deadlineTimer = setTimeout(() => {
           deadline.abort(deadlineReason);
         }, attemptDeadlineMs);
@@ -269,7 +275,10 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
             command,
             signal: deadline.signal,
             spawnImpl: input.spawnImpl,
-            beforeSpawn: input.beforeSpawn,
+            beforeSpawn: () => {
+              input.beforeSpawn?.();
+              spawnStarted = true;
+            },
             fileExists: input.fileExists,
             readState: input.readState,
             writeState: input.writeState,
@@ -282,8 +291,8 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
             captureProcessIdentity: input.captureProcessIdentity,
             resolvePortOwner: input.resolvePortOwner
           });
-          const settledResult: WorkbenchLifecycleResult = extraResultFields
-            ? { ...result, ...extraResultFields }
+          const settledResult: WorkbenchLifecycleResult = options.extraResultFields
+            ? { ...result, ...options.extraResultFields }
             : result;
           deadline.signal.throwIfAborted();
           // An executed lifecycle command fulfils or obsoletes every queued
@@ -311,15 +320,17 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
           return settledResult;
         } catch (error: unknown) {
           attemptTimedOut = deadline.signal.aborted && deadline.signal.reason === deadlineReason;
-          trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
-            workspaceRoot: input.workspaceRoot,
-            runtimeManagerDir,
-            command,
-            error,
-            timedOut: attemptTimedOut,
-            startedAtMs,
-            settledAtMs: Date.now()
-          }));
+          if (!attemptTimedOut || options.recordTimeoutImmediately) {
+            trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
+              workspaceRoot: input.workspaceRoot,
+              runtimeManagerDir,
+              command,
+              error,
+              timedOut: attemptTimedOut,
+              startedAtMs,
+              settledAtMs: Date.now()
+            }));
+          }
           throw error;
         } finally {
           clearTimeout(deadlineTimer);
@@ -354,28 +365,37 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
           }
         });
         const originalMessage = error instanceof Error ? error.message : String(error);
-        if (!retirement.retired) {
-          // Nothing was terminated: settle on the existing timeout reason plus
-          // the explicit decision reason (deadline exceeded, state confirmed,
-          // non-operator, unverifiable identity, ...).
-          throw new Error(`${originalMessage}; ${retirement.reason}`);
+        const inStopPhase = ["stop", "force-stop", "shutdown"].includes(input.operation)
+          || (input.operation === "restart" && !spawnStarted);
+        if (!retirement.retired || !inStopPhase) {
+          const settledError = new Error(`${originalMessage}; ${retirement.reason}`);
+          trackMainLineBackgroundWork(command, recordMainLineCommandSettlement({
+            workspaceRoot: input.workspaceRoot,
+            runtimeManagerDir,
+            command,
+            error: settledError,
+            timedOut: true,
+            ...(retirement.retired
+              ? { deadlineRetirement: { pid: retirement.pid, reason: retirement.reason } }
+              : {}),
+            startedAtMs,
+            settledAtMs: Date.now()
+          }));
+          throw settledError;
         }
-        if (!stopPhase) {
-          // Start-phase deadline: the registered backend was retired, so the
-          // start cannot continue within this command; settle failure on the
-          // existing timeout reason with the retirement note attached.
-          throw new Error(`${originalMessage}; ${retirement.reason}`);
-        }
-        // Stop-phase deadline: retirement freed the registered backend, so run
-        // the stop once more through the normal path — state, evidence and
-        // intent supersede all settle through the standard code instead of an
-        // aborted half-stop. Bounded by the same deadline again.
+        // Stop-phase deadline (including pre-spawn restart): retirement freed
+        // the registered backend, so run the command once more through the
+        // normal path — stop finishes or restart continues to start, and state,
+        // evidence and intent supersede all settle cleanly. Bounded again.
         const retryReason = new Error(
           `main-line ${input.operation} command ${command.commandId} exceeded its `
           + `${Math.round(deadlineMs / 1000)}s execution deadline; retry after verified deadline retirement`
         );
         const retried = await runAttempt(deadlineMs, retryReason, {
-          deadlineRetirement: { pid: retirement.pid, reason: retirement.reason }
+          recordTimeoutImmediately: true,
+          extraResultFields: {
+            deadlineRetirement: { pid: retirement.pid, reason: retirement.reason }
+          }
         });
         return retried.accepted
           ? { ...retried, deadlineRetirement: { pid: retirement.pid, reason: retirement.reason } }

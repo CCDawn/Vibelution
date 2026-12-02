@@ -36,6 +36,8 @@ export type MainLineLifecycleResult = {
   message?: string;
   code?: string;
   activeWorkRuns?: unknown[];
+  /** Pending or claimed deferred restart intent associated with a restart_queued result. */
+  restartIntentId?: string;
   /**
    * Present when the command's execution deadline triggered a verified
    * retirement of the registered backend pid (operator-initiated commands

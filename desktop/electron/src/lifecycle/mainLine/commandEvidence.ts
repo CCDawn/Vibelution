@@ -36,6 +36,7 @@ export type MainLineCommandSettlementInput = {
   result?: MainLineLifecycleResult;
   error?: unknown;
   timedOut?: boolean;
+  deadlineRetirement?: { pid: number; reason: string };
   startedAtMs: number;
   settledAtMs: number;
 };
@@ -91,7 +92,7 @@ export async function recordMainLineCommandSettlement(
       : "Main-line lifecycle command settled without being accepted.");
   const code = detail?.code ?? (typeof result?.code === "string" && result.code ? result.code : undefined);
   const accepted = fromError ? false : Boolean(result?.accepted);
-  const deadlineRetirement = result?.deadlineRetirement;
+  const deadlineRetirement = input.deadlineRetirement ?? result?.deadlineRetirement;
   const record: MainLineCommandSettlementRecord = {
     schemaVersion: 1,
     source: "electron_main",
