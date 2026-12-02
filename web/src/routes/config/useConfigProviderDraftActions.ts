@@ -7,17 +7,7 @@
  */
 import { useCallback, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import {
-  addDraftProvider,
-  deleteDraftProvider,
-  discoverDraftProvider,
-  pinDraftProviderModel,
-  previewConfigDraft,
-  previewDraftProviderRoute,
-  suggestDraftProviderId,
-  unpinDraftProviderModel,
-  updateDraftProvider,
-} from "../../api/config";
+import { useConfigApi } from "./configTransport";
 import type {
   ConfigCatalogModel,
   ConfigDraftMeta,
@@ -106,6 +96,7 @@ export type UseConfigProviderDraftActionsOptions = {
 };
 
 export function useConfigProviderDraftActions(options: UseConfigProviderDraftActionsOptions) {
+  const configApi = useConfigApi();
   const {
     baseHash,
     draftConfig,
@@ -162,7 +153,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setProviderActionError("");
     setProviderActionFeedback({ kind: "discover", providerId, phase: "busy", message: copy.actionDiscoverBusy });
     try {
-      const response = await discoverDraftProvider(
+      const response = await configApi.discoverDraftProvider(
         providerId,
         buildProviderDraftRequest({ providerId, credentialValue }),
       );
@@ -185,6 +176,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     copy,
     providerDiscoveryFailureDetail,
@@ -197,11 +189,11 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
   ]);
 
   const handleSuggestProviderId = useCallback(async (provider: Record<string, unknown>): Promise<string> => {
-    const response = await suggestDraftProviderId(
+    const response = await configApi.suggestDraftProviderId(
       buildProviderDraftRequest({ provider }),
     );
     return response.suggestedProviderId;
-  }, [buildProviderDraftRequest]);
+  }, [configApi, buildProviderDraftRequest]);
 
   const handleCreateProvider = useCallback(async (state: ProviderWizardState, credentialValue: string): Promise<void> => {
     setBusyAction(copy.actionCreateProviderBusy);
@@ -221,13 +213,13 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
         const existing = asRecord(providers[state.providerId]);
         provider = { ...existing, ...provider, models: asRecord(existing.models) };
         const updateRequest = { ...request, provider };
-        const preview = await previewDraftProviderRoute(state.providerId, updateRequest);
-        response = await updateDraftProvider(state.providerId, {
+        const preview = await configApi.previewDraftProviderRoute(state.providerId, updateRequest);
+        response = await configApi.updateDraftProvider(state.providerId, {
           ...updateRequest,
           routePreviewToken: preview.routePreviewToken,
         });
       } else {
-        response = await addDraftProvider(request);
+        response = await configApi.addDraftProvider(request);
       }
       syncWorkspace(response, "success", { resetBase: false });
       setSelectedProviderId(state.providerId);
@@ -240,6 +232,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     providerPresetOptions,
@@ -274,7 +267,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
         }
         request.publicConfig = nextConfig;
       }
-      const response = await pinDraftProviderModel(providerId, request);
+      const response = await configApi.pinDraftProviderModel(providerId, request);
       const model = Object.values(response.modelCatalog?.providers?.[providerId]?.models ?? {})
         .find((item) => item.upstreamId === modelId && item.modelRef?.startsWith(`${providerId}/`));
       if (!model) throw new Error(copy.actionManualModelMissingMessage);
@@ -288,7 +281,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     } finally {
       setBusyAction("");
     }
-  }, [buildProviderDraftRequest, copy, markError, readableErrorMessage, setBusyAction, setProviderActionError, setSelectedProviderId, syncWorkspace]);
+  }, [configApi, buildProviderDraftRequest, copy, markError, readableErrorMessage, setBusyAction, setProviderActionError, setSelectedProviderId, syncWorkspace]);
 
   const handleDiscardDraftProviders = useCallback(async (providerIds: string[]): Promise<void> => {
     if (!providerIds.length) return;
@@ -314,14 +307,14 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
         delete meta.pending_api_keys?.[env];
         meta.pending_cleared_api_keys = (meta.pending_cleared_api_keys ?? []).filter((item) => item !== env);
       }
-      const response = await previewConfigDraft({ ...request, publicConfig, draftMeta: meta });
+      const response = await configApi.previewConfigDraft({ ...request, publicConfig, draftMeta: meta });
       syncWorkspace(response, "neutral", { resetBase: false });
     } catch (error) {
       setProviderActionError(readableErrorMessage(error).slice(0, 480));
       markError(error);
       throw error;
     }
-  }, [buildProviderDraftRequest, loadFailedMessage, markError, readableErrorMessage, setProviderActionError, syncWorkspace]);
+  }, [configApi, buildProviderDraftRequest, loadFailedMessage, markError, readableErrorMessage, setProviderActionError, syncWorkspace]);
 
   const handlePinProviderModels = useCallback(async (providerId: string, models: ConfigCatalogModel[]): Promise<boolean> => {
     const report = (phase: "busy" | "success" | "error", message: string) => {
@@ -392,7 +385,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
           continue;
         }
         try {
-          const response = await pinDraftProviderModel(providerId, {
+          const response = await configApi.pinDraftProviderModel(providerId, {
             publicConfig: currentConfig,
             draftMeta: currentMeta,
             baseHash: currentBaseHash,
@@ -456,6 +449,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     activeWorkspace,
     baseHash,
     copy,
@@ -482,7 +476,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     const modelKey = modelRef.slice(separator + 1);
     setBusyAction(copy.actionUnpinBusy);
     try {
-      const response = await unpinDraftProviderModel(
+      const response = await configApi.unpinDraftProviderModel(
         providerId,
         modelKey,
         buildProviderDraftRequest({ providerId, upstreamId: resolveUpstreamId(modelRef), modelKey }),
@@ -497,6 +491,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     readableErrorMessage,
@@ -522,7 +517,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setBusyAction(copy.actionDeleteProviderBusy);
     try {
       const provider = asRecord(asRecord(asRecord(requireDraft().llm).providers)[providerId]);
-      const response = await deleteDraftProvider(
+      const response = await configApi.deleteDraftProvider(
         providerId,
         buildProviderDraftRequest({ providerId, provider }),
       );
@@ -536,6 +531,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     copy,
     deleteProviderRequest,
@@ -556,7 +552,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setProviderActionFeedback({ kind: "credential", providerId, phase: "busy", message: copy.actionSavingKey });
     try {
       const provider = asRecord(asRecord(asRecord(requireDraft().llm).providers)[providerId]);
-      const response = await updateDraftProvider(
+      const response = await configApi.updateDraftProvider(
         providerId,
         buildProviderDraftRequest({ providerId, provider, credentialValue }),
       );
@@ -574,6 +570,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     readableErrorMessage,
@@ -611,7 +608,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       // provider had no models map, and the clone is safe to mutate.
       provider.models = models;
       models[modelKey] = applyModelEntryEdits(entry, edits);
-      const response = await updateDraftProvider(
+      const response = await configApi.updateDraftProvider(
         providerId,
         buildProviderDraftRequest({ providerId, provider }),
       );
@@ -633,6 +630,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     copy,
     markError,
@@ -660,7 +658,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       } else {
         provider.context_window = null;
       }
-      const response = await updateDraftProvider(
+      const response = await configApi.updateDraftProvider(
         providerId,
         buildProviderDraftRequest({ providerId, provider }),
       );
@@ -684,6 +682,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     readableErrorMessage,
@@ -707,7 +706,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setProviderActionError("");
     setProviderActionFeedback({ kind: "route", providerId, phase: "busy", message: copy.actionGeneratingRoutePreview });
     try {
-      const preview = await previewDraftProviderRoute(
+      const preview = await configApi.previewDraftProviderRoute(
         providerId,
         buildProviderDraftRequest({ providerId, provider }),
       );
@@ -726,6 +725,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     readableErrorMessage,
@@ -742,7 +742,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
     setProviderActionError("");
     setProviderActionFeedback({ kind: "route", providerId, phase: "busy", message: copy.actionUpdatingRoute });
     try {
-      const response = await updateDraftProvider(
+      const response = await configApi.updateDraftProvider(
         routePreview.providerId,
         buildProviderDraftRequest({
           providerId: routePreview.providerId,
@@ -763,6 +763,7 @@ export function useConfigProviderDraftActions(options: UseConfigProviderDraftAct
       setBusyAction("");
     }
   }, [
+    configApi,
     buildProviderDraftRequest,
     markError,
     readableErrorMessage,

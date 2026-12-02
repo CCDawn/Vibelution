@@ -91,8 +91,8 @@ async function click(label: string) {
   });
   await settle();
 }
-async function showConversation() {
-  await act(async () => root?.render(createElement(QueryClientProvider, { client: client! }, createElement(LauncherAssistantRoute, { embedded: true, key: "conversation" }))));
+async function showConversation(onOpenModelSettings?: () => void) {
+  await act(async () => root?.render(createElement(QueryClientProvider, { client: client! }, createElement(LauncherAssistantRoute, { embedded: true, key: "conversation", onOpenModelSettings }))));
   await settle(); await settle();
 }
 async function showPet() {
@@ -1494,14 +1494,15 @@ describe("Launcher assistant composer surface model", () => {
     expect(ring?.segments[0]?.contentPreview).toBe("最近两轮");
   });
 
-  it("shows the bound model toolbar control and opens its model-connection settings", async () => {
+  it("opens model settings through Launcher navigation without starting the Workbench", async () => {
+    const openModelSettings = vi.fn();
     const openWorkbenchConfig = vi.fn().mockResolvedValue(undefined);
     (globalThis as { vibelutionLauncher?: unknown }).vibelutionLauncher = { openWorkbenchConfig };
     try {
       await renderAssistant(undefined, { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" },
         settings: { ok: true, displayName: "助理", modelId: "test-model-x",
           preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } });
-      await showConversation();
+      await showConversation(openModelSettings);
       const row = container?.querySelector("[data-launcher-assistant-model-control]");
       expect(row?.textContent).toContain("test-model-x");
       await act(async () => row?.querySelector<HTMLButtonElement>("button")?.click());
@@ -1510,7 +1511,9 @@ describe("Launcher assistant composer surface model", () => {
       expect(settingsButton).toBeTruthy();
       await act(async () => settingsButton?.click());
       await settle();
-      expect(openWorkbenchConfig).toHaveBeenCalledTimes(1);
+      expect(openModelSettings).toHaveBeenCalledTimes(1);
+      expect(openWorkbenchConfig).not.toHaveBeenCalled();
+      expect(bridge.setLauncherAssistantModel).not.toHaveBeenCalled();
     } finally {
       delete (globalThis as { vibelutionLauncher?: unknown }).vibelutionLauncher;
     }
@@ -1588,32 +1591,6 @@ describe("Launcher assistant composer surface model", () => {
     await act(async () => finishNew({ ...status, settings: { ...status.settings, modelId: "m2" } }));
   });
 
-  it("labels the settings navigation while waiting instead of pretending to save the model", async () => {
-    let finishOpen!: () => void;
-    const openWorkbenchConfig = vi.fn(() => new Promise<void>(resolve => { finishOpen = resolve; }));
-    const globals = globalThis as { vibelutionLauncher?: unknown };
-    const previousBridge = globals.vibelutionLauncher;
-    globals.vibelutionLauncher = { openWorkbenchConfig };
-    try {
-      await renderAssistant(undefined, { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" },
-        settings: { ok: true, modelId: "test-model-x", displayName: "助理",
-          preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: false, idleMessage: "" } } }, undefined, { embedded: true });
-      await act(async () => container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button')?.click());
-      await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "模型设置")!.click());
-      await settle();
-      const trigger = container?.querySelector<HTMLButtonElement>('[data-launcher-assistant-model-control] button');
-      expect(trigger?.textContent).toBe("正在打开模型设置…");
-      expect(trigger?.disabled).toBe(true);
-      expect(bridge.setLauncherAssistantModel).not.toHaveBeenCalled();
-      await act(async () => finishOpen());
-      await settle();
-      expect(trigger?.textContent).toBe("test-model-x");
-      expect(trigger?.disabled).toBe(false);
-    } finally {
-      if (previousBridge === undefined) delete globals.vibelutionLauncher;
-      else globals.vibelutionLauncher = previousBridge;
-    }
-  });
 
   it("loads earlier native history and retains it when the recent window refreshes", async () => {
     const messages = (start: number, end: number) => Array.from({ length: end - start + 1 }, (_, i) => ({ id: `s-message-${start + i}`, role: "user", content: String(start + i), timestamp: "2026-11-03T02:00:00Z" }));

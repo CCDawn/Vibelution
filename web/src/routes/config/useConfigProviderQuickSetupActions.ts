@@ -6,7 +6,7 @@ import { useCallback, useRef, type Dispatch } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
-import { testConfigLlm } from "../../api/config";
+import { useConfigApi } from "./configTransport";
 import type { ConfigCatalogModel } from "../../api/types";
 import { asRecord, getString } from "../configRouteLogic";
 import {
@@ -21,6 +21,7 @@ import { type ConfigCopy } from "./configCopy";
 import { classifyProviderQuickSetupErrorKind } from "./configProviderActionModel";
 
 export type UseConfigProviderQuickSetupActionsOptions = {
+  modelConnectionOnly?: boolean;
   providerQuickSetupState: ProviderQuickSetupState;
   /** Bilingual copy table (wave 4): quick-setup failure + busy copy. */
   copy: ConfigCopy;
@@ -73,7 +74,9 @@ function manualModelOverrides(provider: ProviderWizardState, upstreamId: string,
 }
 
 export function useConfigProviderQuickSetupActions(options: UseConfigProviderQuickSetupActionsOptions) {
+  const configApi = useConfigApi();
   const {
+    modelConnectionOnly = false,
     providerQuickSetupState,
     copy,
     providerPresetOptions,
@@ -196,7 +199,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
       const snapshot: ConfigApplyDraftOverride = {
         publicConfig: latest.publicConfig, draftMeta: latest.draftMeta, baseHash: latest.baseHash,
       };
-      const result = await testConfigLlm({ ...snapshot, modelId: model.modelRef, capability: "text" });
+      const result = await configApi.testConfigLlm({ ...snapshot, modelId: model.modelRef, capability: "text" });
       if (!result.ok) throw new Error(result.message || copy.quickSetupErrorFallback);
       tested = true;
       dispatchProviderQuickSetup({ type: "start_save" });
@@ -206,10 +209,12 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
         return;
       }
       createdProviderIdsRef.current.clear();
-      await Promise.allSettled([
-        queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.agentConfigWorkspace() }),
-      ]);
+      if (!modelConnectionOnly) {
+        await Promise.allSettled([
+          queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.agentConfigWorkspace() }),
+        ]);
+      }
       setProviderQuickCredential("");
       dispatchProviderQuickSetup({ type: "save_succeeded" });
     } catch (error) {
@@ -220,7 +225,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
     } finally {
       inFlightRef.current = false;
     }
-  }, [copy, dispatchProviderQuickSetup, ensureProviderQuickSetup, handleApply, handlePinManualProviderModel,
+  }, [configApi, copy, dispatchProviderQuickSetup, ensureProviderQuickSetup, handleApply, handlePinManualProviderModel, modelConnectionOnly,
     providerDraftRequestRef, providerPresetOptions, queryClient, readableErrorMessage, setProviderQuickCredential]);
 
   const handleCancelProviderQuickSetup = useCallback(async (): Promise<boolean> => {
@@ -280,7 +285,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
         return;
       }
       createdProviderIdsRef.current.clear();
-      await queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
+      if (!modelConnectionOnly) await queryClient.invalidateQueries({ queryKey: queryKeys.configWorkspace() });
       setProviderQuickCredential("");
       dispatchProviderQuickSetup({ type: "save_succeeded" });
     } catch (error) {
@@ -296,6 +301,7 @@ export function useConfigProviderQuickSetupActions(options: UseConfigProviderQui
     dispatchProviderQuickSetup,
     handleApply,
     handlePinProviderModels,
+    modelConnectionOnly,
     providerDraftRequestRef,
     providerQuickSetupState,
     queryClient,

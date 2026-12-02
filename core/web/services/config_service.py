@@ -13,7 +13,10 @@ import secrets
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -2152,6 +2155,19 @@ def _provider_workspace_fields(public_config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_MODEL_SETTINGS_WORKSPACE = ContextVar("model_settings_workspace", default=False)
+
+
+@contextmanager
+def model_settings_workspace_scope():
+    """Keep Launcher workspace builds independent of platform diagnostics."""
+    token = _MODEL_SETTINGS_WORKSPACE.set(True)
+    try:
+        yield
+    finally:
+        _MODEL_SETTINGS_WORKSPACE.reset(token)
+
+
 def _build_workspace(
     public_config: dict[str, Any],
     *,
@@ -2162,58 +2178,61 @@ def _build_workspace(
     env_write_failures: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     public_config = _with_config_workspace_defaults(public_config)
-    diagnostics = inspect_public_config(public_config)
-    diagnosis = diagnostics.get("diagnosis", {})
-    summary = diagnostics.get("summary", {})
+    model_settings = _MODEL_SETTINGS_WORKSPACE.get()
     lang = _resolve_workspace_language(public_config)
-    contract = get_workbench_contract(public_config)
     llm_cfg = public_config.get("llm", {})
     model_library = llm_cfg.get("model_library", {}) if isinstance(llm_cfg, dict) else {}
     draft_hash = public_config_hash(public_config)
-    blocking = diagnosis.get("blocking_issues") or []
-    warnings = diagnosis.get("warnings") or []
     normalized_meta = _normalize_draft_meta(draft_meta)
-    editor_sections = build_editor_sections(public_config, lang)
-    editor_meta = build_editor_meta(public_config, lang)
-
-    return {
+    editor_config = {"llm": llm_cfg} if model_settings else public_config
+    editor_sections = build_editor_sections(editor_config, lang)
+    workspace = {
         "message": message,
         "hash": draft_hash,
         "baseHash": str(base_hash or draft_hash).strip() or draft_hash,
         "language": lang,
-        "configPath": str(CONFIG_PATH),
         "envWriteFailureCount": len(env_write_failures or []),
         "envWriteFailures": list(env_write_failures or [])[:50],
+        "modelLibraryCount": len(model_library) if isinstance(model_library, dict) else 0,
+        "modelAliasUsage": scan_model_alias_usage(
+            public_config,
+            project_root=MODEL_REFERENCE_PROJECT_ROOT,
+        ),
+        "publicConfig": public_config,
+        "draftMeta": normalized_meta,
+        "editorSections": editor_sections,
+        "editorMeta": build_editor_meta(editor_config, lang),
+        **_provider_workspace_fields(public_config),
+        "modelPresetOptions": list_llm_model_preset_options(),
+        "decisionModelPresets": decision_model_preset_payloads(),
+        "providerPresetOptions": list_llm_provider_preset_options(),
+        "modelOptions": _decorate_model_options(public_config, normalized_meta),
+    }
+    if model_settings:
+        return workspace
+
+    diagnostics = inspect_public_config(public_config)
+    diagnosis = diagnostics.get("diagnosis", {})
+    contract = get_workbench_contract(public_config)
+    return {
+        **workspace,
+        "configPath": str(CONFIG_PATH),
         "runtimeProfile": public_config.get("runtime", {}).get("profile", "safe_local"),
         "defaultMode": contract["defaultMode"],
         "defaultRoute": contract["defaultRoute"],
         "intakeMode": contract["intakeMode"],
         "modeAvailability": contract["modeAvailability"],
         "domainAvailability": contract["domainAvailability"],
-        "modelLibraryCount": len(model_library) if isinstance(model_library, dict) else 0,
-        "modelAliasUsage": scan_model_alias_usage(
-            public_config,
-            project_root=MODEL_REFERENCE_PROJECT_ROOT,
-        ),
-        "blockingCount": len(blocking),
-        "warningCount": len(warnings),
+        "blockingCount": len(diagnosis.get("blocking_issues") or []),
+        "warningCount": len(diagnosis.get("warnings") or []),
         "themeBackgroundImagePath": _theme_background_path(public_config),
         "themeBackgroundImageUrl": theme_background_image_url(_theme_background_path(public_config)),
         "themeBackgroundReadability": _theme_background_readability(public_config),
         "sections": _config_sections(lang, editor_sections),
-        "publicConfig": public_config,
         "featureDecisions": feature_config_snapshot(public_config),
         "rawToml": _read_raw_public_config() if raw_toml is None else raw_toml,
-        "draftMeta": normalized_meta,
         "diagnosis": diagnosis,
-        "summary": summary,
-        "editorSections": editor_sections,
-        "editorMeta": editor_meta,
-        **_provider_workspace_fields(public_config),
-        "modelPresetOptions": list_llm_model_preset_options(),
-        "decisionModelPresets": decision_model_preset_payloads(),
-        "providerPresetOptions": list_llm_provider_preset_options(),
-        "modelOptions": _decorate_model_options(public_config, normalized_meta),
+        "summary": diagnostics.get("summary", {}),
     }
 
 
@@ -2801,7 +2820,8 @@ def get_config_workspace() -> dict[str, Any]:
     the cache always hands out deep copies.
     """
 
-    return _config_result_cache_single_flight("workspace", _compute_config_workspace_payload)
+    key = "model-settings-workspace" if _MODEL_SETTINGS_WORKSPACE.get() else "workspace"
+    return _config_result_cache_single_flight(key, _compute_config_workspace_payload)
 
 
 def prewarm_config_workspace() -> dict[str, Any]:
@@ -3043,6 +3063,7 @@ def run_draft_llm_test(
     model_id: str | None = None,
     profile_id: str | None = None,
     capability: str | None = None,
+    credential_guard: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     old_public = _with_config_workspace_defaults(load_public_config())
     submitted = (
@@ -3067,6 +3088,8 @@ def run_draft_llm_test(
         target = _profile_test_target(submitted, normalized_profile_id, draft_meta)
     else:
         raise ValueError("modelId is required")
+    if credential_guard is not None:
+        credential_guard(target["provider"].provider_id, target["api_key_source"])
     return _run_draft_test_llm_connection(
         submitted,
         model_id=target["model_id"],
@@ -3086,6 +3109,7 @@ def draft_check_model_image_input_capabilities(
     draft_meta: dict | None = None,
     base_hash: str = "",
     model_ids: list[str] | None = None,
+    credential_guard: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     old_public = _with_config_workspace_defaults(load_public_config())
     current = _prepare_submitted_public_config(public_config, old_public)
@@ -3108,6 +3132,8 @@ def draft_check_model_image_input_capabilities(
         model_id = str(option.get("model_id") or "").strip()
         try:
             target = _model_option_test_target(current, option, current_meta)
+            if credential_guard is not None:
+                credential_guard(target["provider"].provider_id, target["api_key_source"])
             result = _run_draft_test_llm_connection(
                 current,
                 model_id=target["model_id"],
@@ -4135,6 +4161,7 @@ def apply_config_workspace(
     base_config: dict[str, Any] | None = None,
     draft_meta: dict | None = None,
     base_hash: str = "",
+    model_config_only: bool = False,
 ) -> dict[str, Any]:
     # Read baseline -> merge -> validate -> persist holds the shared config
     # edit lock end to end (ISS-033): without it two concurrent applies read
@@ -4186,7 +4213,10 @@ def apply_config_workspace(
             )
         build_effective_config(merged)
         _preserve_stored_ui_language_on_apply(merged, _stored_ui_language(old_public))
-        _save_public_config_and_invalidate(merged)
+        # The Launcher edits the LLM table. Validate using the full effective
+        # draft, then preserve the stored non-model tables at the write boundary.
+        persisted_config = {**old_public, "llm": merged["llm"]} if model_config_only else merged
+        _save_public_config_and_invalidate(persisted_config)
 
     normalized_meta = _normalize_draft_meta(draft_meta)
     cleared_envs: list[str] = []

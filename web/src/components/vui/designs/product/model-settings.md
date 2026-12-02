@@ -1,5 +1,16 @@
 # 模型配置工作区
 
+## LauncherModelSettingsRoute
+
+### 功能
+在 Launcher 内查看和修改本地模型服务、连接凭据和模型参数。打开页面不启动平台；发现模型、连接测试及能力探测只由明确的用户操作发起。
+
+### 适用范围
+`/launcher/model-connection`，由助理模型菜单或 Launcher 设置进入。复用 ConfigRoute 的模型专用模式与既有 VUI 页面 recipe，工作台原配置页保持原行为。
+
+### 使用方式
+独立 Query 缓存及 ConfigTransport 将模型操作送到 Launcher 控制服务的闭集 `model-settings` API；沿用同一份 operator 配置和原配置服务的校验、凭据暂存与原子保存。响应只投影模型相关字段，草稿不能修改非模型配置；并发基线变化时明确要求刷新。保存不会自动重启助理；页面说明已保存并提供显式重启个人助理入口，用于加载新凭据，不启动工作台。页面不展示工作台诊断、迁移整合、Agent 配置和依赖平台的新订阅登录；已有订阅服务仍可查看与选择。
+
 ## ConfigProviderRegistryPanel
 
 ### 功能

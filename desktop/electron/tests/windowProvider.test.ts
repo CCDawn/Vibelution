@@ -56,7 +56,6 @@ class FakeWindow implements ElectronWindowLike {
   restoreCount = 0;
   destroyCount = 0;
   reloadCount = 0;
-  stopCount = 0;
   minimized = false;
   loadedUrls: string[] = [];
   overlayCalls: Array<{ icon: unknown; description: string }> = [];
@@ -81,7 +80,6 @@ class FakeWindow implements ElectronWindowLike {
     this.webContents = {
       getOSProcessId: () => rendererProcessId,
       getURL: () => this.url,
-      stop: () => { this.stopCount += 1; },
       on: (event, listener) => {
         this.on(`webContents:${event}`, listener);
         return this.webContents;
@@ -298,106 +296,6 @@ describe("main Workbench hidden presentation", () => {
     // Plain open/focus convergence keeps the current deep-link page (SCI-049).
     await h.provider.openOrFocusWorkbench("http://127.0.0.1:8000/");
     expect(h.window.loadedUrls).toHaveLength(2);
-  });
-
-  it.each(["resolve", "reject"] as const)("stops a hung model settings navigation and can retry before a late %s", async settlement => {
-    vi.useFakeTimers();
-    try {
-      const h = harness();
-      await h.provider.openOrFocusWorkbench("http://127.0.0.1:8000/", { present: false });
-      const url = "http://127.0.0.1:8000/config";
-      let settleLate!: () => void;
-      const load = vi.spyOn(h.window, "loadURL").mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
-        settleLate = settlement === "resolve" ? resolve : () => reject(new Error("ERR_ABORTED"));
-      }));
-
-      const first = h.provider.openOrFocusWorkbench(url, { loadTarget: true });
-      const failure = first.catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(9_999);
-      expect(h.window.stopCount).toBe(0);
-      expect(load).toHaveBeenCalledExactlyOnceWith(url);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(h.window.stopCount).toBe(1);
-      expect(await failure).toMatchObject({ message: expect.stringContaining("timed out after 10000ms") });
-      expect(isWorkbenchWaitingPageUrl(h.window.loadedUrls[1])).toBe(true);
-      expect(h.wait.calls.map(call => call.url)).toEqual([url]);
-      expect(h.window.showCount).toBe(1);
-      expect(h.provider.sendToWorkbench("not-ready", {})).toBe(false);
-
-      await expect(h.provider.openOrFocusWorkbench(url, { loadTarget: true })).resolves.toMatchObject({ url });
-      expect(load).toHaveBeenCalledTimes(3);
-      expect(vi.getTimerCount()).toBe(0);
-      settleLate();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(h.window.stopCount).toBe(1);
-      expect(h.window.showCount).toBe(2);
-      expect(h.provider.sendToWorkbench("ready-probe", {})).toBe(true);
-      expect(h.window.webContents.getURL()).toBe(url);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("bounds a hung status page for a hidden open and lets the next model settings navigation finish", async () => {
-    vi.useFakeTimers();
-    try {
-      const h = harness();
-      const load = vi.spyOn(h.window, "loadURL")
-        .mockImplementationOnce(() => new Promise<void>(() => {}))
-        .mockImplementationOnce(() => new Promise<void>(() => {}));
-
-      const first = h.provider.openOrFocusWorkbench("http://127.0.0.1:8000/", { present: false });
-      const failure = first.catch((error: unknown) => error);
-      const url = "http://127.0.0.1:8000/config";
-      const queued = h.provider.openOrFocusWorkbench(url, { present: false, loadTarget: true });
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(h.window.stopCount).toBe(1);
-      expect(isWorkbenchWaitingPageUrl(load.mock.calls[1][0])).toBe(true);
-      expect(load).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(h.window.stopCount).toBe(2);
-      expect(await failure).toMatchObject({ message: expect.stringContaining("timed out after 10000ms") });
-      expect(h.wait.calls).toHaveLength(0);
-
-      await expect(queued).resolves.toMatchObject({ url });
-      expect(load).toHaveBeenLastCalledWith(url);
-      expect(h.window.showCount).toBe(0);
-      expect(h.window.focusCount).toBe(0);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("does not stop a newer model settings load when the previous status deadline expires", async () => {
-    vi.useFakeTimers();
-    try {
-      const h = harness();
-      let finishTarget!: () => void;
-      const load = h.window.loadURL.bind(h.window);
-      vi.spyOn(h.window, "loadURL")
-        .mockImplementationOnce(() => new Promise<void>(() => {}))
-        .mockImplementationOnce(url => new Promise<void>(resolve => {
-          finishTarget = () => { resolve(load(url)); };
-        }));
-
-      const status = h.provider.presentWorkbenchErrorStatus({ origin: "http://127.0.0.1:8000", detail: "backend down" });
-      await vi.advanceTimersByTimeAsync(1_000);
-      const url = "http://127.0.0.1:8000/config";
-      const target = h.provider.openOrFocusWorkbench(url, { loadTarget: true });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await status;
-      expect(h.window.stopCount).toBe(0);
-      expect(h.window.showCount).toBe(0);
-
-      finishTarget();
-      await expect(target).resolves.toMatchObject({ url });
-      expect(h.window.showCount).toBe(1);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("keeps a failed hidden navigation and its waiting page unpresented, with normal retry still presenting", async () => {

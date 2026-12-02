@@ -17,7 +17,6 @@ import {
   launcherAssistantBudgetQueryKey,
   type LauncherAssistantStatus,
 } from "../../api/launcherAssistant";
-import { openLauncherModelConnection } from "../../api/launcher";
 import type { ConversationMessage, SessionDetail, SessionReferenceAttachment } from "../../api/types";
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionToolApprovalRequest } from "../../api/types";
@@ -198,10 +197,11 @@ export function resolveAssistantSecretRequest(detail: SessionDetail | undefined)
   return null;
 }
 
-export function LauncherAssistantRoute({ embedded = false, navigationOwned = false, computerRequested = false, entryIntent, onControlContinuationReady }: {
+export function LauncherAssistantRoute({ embedded = false, navigationOwned = false, computerRequested = false, entryIntent, onControlContinuationReady, onOpenModelSettings }: {
   embedded?: boolean; navigationOwned?: boolean; computerRequested?: boolean;
   entryIntent?: { key: string; title: string; label: string; message: string };
   onControlContinuationReady?: (control: LauncherControlContinuation | null) => void;
+  onOpenModelSettings?: () => void;
 }) {
   useLauncherThemeControl();
   const client = useQueryClient();
@@ -890,22 +890,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   }
 
   const modelConfigGate = useRef(false);
-  const [modelConfigAction, setModelConfigAction] = useState<"settings" | "model" | null>(null);
-  const modelConfigPending = modelConfigAction !== null;
-  async function openModelConnection() {
-    if (modelConfigGate.current) return;
-    modelConfigGate.current = true;
-    setModelConfigAction("settings");
-    setFeedback("");
-    try { await openLauncherModelConnection(); }
-    catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
-    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigAction(null); }
-  }
+  const [modelConfigPending, setModelConfigPending] = useState(false);
   async function changeModel(modelId: string) {
     if (modelConfigGate.current || !modelId || hasExecutionOwnership(resolveSessionActivity(latestDetail.current || {}).execution)) return;
     const expected = status.data?.assistant;
     modelConfigGate.current = true;
-    setModelConfigAction("model");
+    setModelConfigPending(true);
     setFeedback("");
     try {
       const receipt = await setLauncherAssistantModel(modelId);
@@ -925,7 +915,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       void client.invalidateQueries({ queryKey: statusKey, exact: true });
       void client.invalidateQueries({ queryKey: [launcherConversationApi.cacheKey, "config"], exact: true });
     } catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
-    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigAction(null); }
+    finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
   }
 
   const historyAttachments = useLauncherAttachmentHistory(detail.data?.messages || [], sessionId, reading && status.data?.attachmentVersion === 1, visibleMessageIds);
@@ -1808,10 +1798,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       composerModelControl={status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
         modelId={status.data.settings?.modelId || ""} modelDisplay={modelDisplay}
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
-        pendingLabel={modelConfigAction === "settings" ? (lang === "zh" ? "正在打开模型设置…" : "Opening model settings…") : undefined}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={embedded ? () => void openModelConnection() : undefined} /> : undefined}
+        onOpenSettings={embedded ? onOpenModelSettings : undefined} /> : undefined}
       composerPrecedingContent={<>
       {sendUnconfirmed && !outstanding.current?.answerQuestion ? <VStateSurface density="compact" tone="error" title={copy.unknownSend}
         actions={<VButton onClick={() => void submit()} isDisabled={sendPending || controlPending || stopping}>{copy.retry}</VButton>}>{sendUnknownDetail}</VStateSurface> : null}

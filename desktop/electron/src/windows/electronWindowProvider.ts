@@ -49,7 +49,6 @@ export type ElectronWindowLike = {
   webContents: {
     getOSProcessId(): number;
     getURL(): string;
-    stop?(): void;
     on(event: string, listener: ElectronWindowEventListener): unknown;
     setWindowOpenHandler?(handler: ElectronWindowOpenHandler): void;
     send?(channel: string, payload: unknown): void;
@@ -111,9 +110,6 @@ export type ElectronWindowProviderOptions = {
 };
 
 export const DEFAULT_HUNG_CLOSE_DESTROY_AFTER_MS = 500;
-const WORKBENCH_NAVIGATION_TIMEOUT_MS = 10_000;
-const WORKBENCH_STATUS_LOAD_TIMEOUT_MS = 2_000;
-const WORKBENCH_LOAD_SUPERSEDED = new Error("Workbench window load superseded");
 
 export function presentElectronWindow(window: ElectronWindowLike): void {
   if (typeof window.isMinimized === "function" && window.isMinimized() && typeof window.restore === "function") {
@@ -196,7 +192,6 @@ export class ElectronWindowProvider {
   private workbenchUrl: string;
   private workbenchReadyUrl: string | null = null;
   private workbenchNavigation: Promise<ManagedWindowState> | null = null;
-  private workbenchLoad: object | null = null;
   private workbenchCloseAuthorized = false;
   private workbenchCloseInFlight = false;
   private readonly instanceCloseAuthorized = new Map<string, ElectronWindowLike>();
@@ -390,14 +385,13 @@ export class ElectronWindowProvider {
     const generation = this.workbenchCloseGeneration;
     this.assertWorkbenchOpenAllowed(generation);
     const safeUrl = localWorkbenchUrl(workbenchUrl);
+    this.workbenchUrl = safeUrl;
     if (this.workbenchNavigation !== null) {
-      // A queued open still has its own target and can retry after a failed load.
-      await this.workbenchNavigation.catch(() => undefined);
+      await this.workbenchNavigation;
       this.assertWorkbenchOpenAllowed(generation);
       return this.openOrFocusWorkbench(safeUrl, options);
     }
 
-    this.workbenchUrl = safeUrl;
     const navigation = Promise.resolve().then(() => this.navigateWorkbench(safeUrl, options.present !== false, generation, options.loadTarget === true));
     this.workbenchNavigation = navigation;
     try {
@@ -1153,14 +1147,15 @@ export class ElectronWindowProvider {
       this.workbenchReadyUrl = null;
       workbenchWindow.hide();
       try {
-        await this.loadWorkbenchPage(workbenchWindow, safeUrl, WORKBENCH_NAVIGATION_TIMEOUT_MS);
+        this.invalidateWorkbenchDocument(workbenchWindow);
+        await workbenchWindow.loadURL(safeUrl);
         if (workbenchWindow.isDestroyed() || this.workbenchWindow !== workbenchWindow) {
           throw new Error("Workbench window closed before navigation completed");
         }
         this.workbenchReadyUrl = safeUrl;
       } catch (error: unknown) {
         this.assertWorkbenchOpenAllowed(generation);
-        if (error === WORKBENCH_LOAD_SUPERSEDED || workbenchWindow.isDestroyed() || this.workbenchWindow !== workbenchWindow) {
+        if (workbenchWindow.isDestroyed() || this.workbenchWindow !== workbenchWindow) {
           throw navigationFailure(safeUrl, error);
         }
         // Never destroy the window out from under the user (a one-frame flash
@@ -1169,7 +1164,6 @@ export class ElectronWindowProvider {
         // stays retryable and the log keeps the root cause.
         await this.presentWorkbenchErrorStatus({
           origin: originOfUrl(safeUrl),
-          targetUrl: safeUrl,
           detail: navigationFailureDetail(error),
           present
         }, generation);
@@ -1184,39 +1178,6 @@ export class ElectronWindowProvider {
     const state = await this.reportAndReturn(this.stateFor("workbench"));
     this.assertWorkbenchOpenAllowed(generation);
     return state;
-  }
-
-  private async loadWorkbenchPage(window: ElectronWindowLike, url: string, timeoutMs: number): Promise<void> {
-    const load = {};
-    this.workbenchLoad = load;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timeout">(resolve => {
-      timer = setTimeout(() => resolve("timeout"), timeoutMs);
-    });
-    try {
-      this.invalidateWorkbenchDocument(window);
-      const outcome = await Promise.race([window.loadURL(url), deadline]);
-      if (this.workbenchLoad !== load) {
-        throw WORKBENCH_LOAD_SUPERSEDED;
-      }
-      if (outcome === "timeout") {
-        if (this.workbenchWindow === window && !window.isDestroyed()) {
-          try {
-            window.webContents.stop?.();
-          } catch {
-            // The renderer can go away before Electron handles stop().
-          }
-        }
-        throw new Error(`Workbench page load timed out after ${timeoutMs}ms`);
-      }
-    } catch (error: unknown) {
-      throw this.workbenchLoad === load ? error : WORKBENCH_LOAD_SUPERSEDED;
-    } finally {
-      clearTimeout(timer);
-      if (this.workbenchLoad === load) {
-        this.workbenchLoad = null;
-      }
-    }
   }
 
   /**
@@ -1235,7 +1196,7 @@ export class ElectronWindowProvider {
    * nested inside a recovery reload goes straight to the terminal page so one
    * episode never chains into another waiting run.
    */
-  async presentWorkbenchErrorStatus(input: { origin: string; detail: string; present?: boolean; targetUrl?: string }, generation = this.workbenchCloseGeneration): Promise<ManagedWindowState> {
+  async presentWorkbenchErrorStatus(input: { origin: string; detail: string; present?: boolean }, generation = this.workbenchCloseGeneration): Promise<ManagedWindowState> {
     this.assertWorkbenchOpenAllowed(generation);
     let workbenchWindow = this.reconcileCurrentWorkbenchWindow();
     if (!workbenchWindow || workbenchWindow.isDestroyed()) {
@@ -1246,13 +1207,11 @@ export class ElectronWindowProvider {
     }
     this.workbenchReadyUrl = null;
     const waiting = this.workbenchRecoveryReloadDepth === 0;
-    let loaded = false;
     try {
-      const statusUrl = waiting
+      this.invalidateWorkbenchDocument(workbenchWindow);
+      await workbenchWindow.loadURL(waiting
         ? workbenchWaitingPageDataUrl({ origin: input.origin })
-        : workbenchErrorPageDataUrl(input);
-      await this.loadWorkbenchPage(workbenchWindow, statusUrl, WORKBENCH_STATUS_LOAD_TIMEOUT_MS);
-      loaded = true;
+        : workbenchErrorPageDataUrl(input));
     } catch {
       // The status document is best-effort; never mask the original failure.
     }
@@ -1260,13 +1219,10 @@ export class ElectronWindowProvider {
     if (workbenchWindow.isDestroyed() || this.workbenchWindow !== workbenchWindow) {
       throw new Error("Workbench window closed before error status completed");
     }
-    if (loaded && input.targetUrl !== undefined) {
-      this.workbenchUrl = localWorkbenchUrl(input.targetUrl);
-    }
-    if (loaded && waiting) {
+    if (waiting) {
       this.startWorkbenchWaitingRecovery(workbenchWindow, input, generation);
     }
-    if (loaded && input.present !== false) {
+    if (input.present !== false) {
       presentElectronWindow(workbenchWindow);
     }
     return this.reportAndReturn(this.stateFor("workbench"));
@@ -1294,7 +1250,6 @@ export class ElectronWindowProvider {
       this.workbenchWaitingRecovery === run
       && this.workbenchCloseGeneration === generation
       && this.workbenchWindow === window
-      && this.workbenchLoad === null
       && !window.isDestroyed()
       && isWorkbenchWaitingPageUrl(currentWindowUrl(window));
     void runWorkbenchWaitingRecovery({
@@ -1319,7 +1274,8 @@ export class ElectronWindowProvider {
           return;
         }
         this.workbenchReadyUrl = null;
-        await this.loadWorkbenchPage(window, workbenchErrorPageDataUrl(input), WORKBENCH_STATUS_LOAD_TIMEOUT_MS);
+        this.invalidateWorkbenchDocument(window);
+        await window.loadURL(workbenchErrorPageDataUrl(input));
         void Promise.resolve(this.reportState(this.stateFor("workbench"))).catch(() => undefined);
       }
     }).then(

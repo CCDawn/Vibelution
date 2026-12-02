@@ -1,6 +1,6 @@
 import { useCallback, useRef, type MutableRefObject } from "react";
 
-import { addDraftProvider, pinDraftProviderModel, suggestDraftProviderId } from "../../api/config";
+import { useConfigApi } from "./configTransport";
 import type { ConfigDraftMeta, ConfigWorkspace } from "../../api/types";
 import type { SubscriptionModel } from "../../api/types/chatgptSubscription";
 import { asRecord, getString, type PublicConfigShape } from "../configRouteLogic";
@@ -64,6 +64,7 @@ function modelOverrides(model: SubscriptionModel): Record<string, unknown> {
 }
 
 export function useChatGPTSubscriptionModelSetup(options: Options): AddSubscriptionModels {
+  const configApi = useConfigApi();
   const { providerDraftRequestRef, baseConfigRef, syncWorkspace, handleApply, setSelectedProviderId, onSetupBusyChange, language = "zh" } = options;
   const inFlight = useRef<Promise<void> | null>(null);
   const setupBlockedReason = useRef(options.setupBlockedReason);
@@ -112,19 +113,19 @@ export function useChatGPTSubscriptionModelSetup(options: Options): AddSubscript
           syncWorkspace({ ...workspace, baseHash }, "neutral", { resetBase: false });
         };
         if (!providerId) {
-          const suggestion = await suggestDraftProviderId({ ...request(), provider });
+          const suggestion = await configApi.suggestDraftProviderId({ ...request(), provider });
           requireCurrentDraft();
           providerId = suggestion.suggestedProviderId;
           if (!providerId || Object.prototype.hasOwnProperty.call(draftProviders, providerId)) {
             throw new Error("provider identity collision");
           }
-          accept(await addDraftProvider({ ...request(), providerId, provider }));
+          accept(await configApi.addDraftProvider({ ...request(), providerId, provider }));
         }
         const pinned = asRecord(asRecord(asRecord(current.publicConfig.llm).providers)[providerId]);
         const upstreamIds = new Set(Object.entries(asRecord(pinned.models)).map(([key, value]) => getString(asRecord(value).upstream_id) || key));
         for (const [slug, model] of selected) {
           if (upstreamIds.has(slug)) continue;
-          accept(await pinDraftProviderModel(providerId, {
+          accept(await configApi.pinDraftProviderModel(providerId, {
             ...request(), providerId, upstreamId: slug, modelKey: "", label: model.display_name || slug,
             overrides: modelOverrides(model),
           }));
@@ -145,5 +146,5 @@ export function useChatGPTSubscriptionModelSetup(options: Options): AddSubscript
     const release = () => { if (inFlight.current === operation) inFlight.current = null; };
     void operation.then(release, release);
     return operation;
-  }, [baseConfigRef, handleApply, language, onSetupBusyChange, providerDraftRequestRef, setSelectedProviderId, syncWorkspace]);
+  }, [baseConfigRef, configApi, handleApply, language, onSetupBusyChange, providerDraftRequestRef, setSelectedProviderId, syncWorkspace]);
 }

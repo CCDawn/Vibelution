@@ -1,4 +1,4 @@
-import { applyConfigWorkspace, previewConfigDraft } from "../../api/config";
+import * as workbenchConfigApi from "../../api/config";
 import { asRecord, clonePublicConfig, type PublicConfigShape } from "../configRouteLogic";
 import { configValuesEqual } from "./configFieldEditorsModel";
 
@@ -26,11 +26,16 @@ export function applyConfigValueChanges(config: PublicConfigShape, changes: read
 }
 
 /** Save a bounded edit against the saved baseline, never against the working draft. */
-export async function persistConfigChanges(baseConfig: PublicConfigShape, baseHash: string, changes: readonly ConfigValueChange[]) {
+export async function persistConfigChanges(
+  baseConfig: PublicConfigShape,
+  baseHash: string,
+  changes: readonly ConfigValueChange[],
+  api: Pick<typeof workbenchConfigApi, "previewConfigDraft" | "applyConfigWorkspace"> = workbenchConfigApi,
+) {
   if (!baseHash || !changes.length) throw new Error("Missing saved configuration baseline");
   const draftMeta = { pending_api_keys: {}, pending_cleared_api_keys: [] };
-  const preview = await previewConfigDraft({ publicConfig: applyConfigValueChanges(baseConfig, changes), baseHash, draftMeta });
-  return applyConfigWorkspace({ publicConfig: preview.publicConfig, baseConfig, baseHash, draftMeta });
+  const preview = await api.previewConfigDraft({ publicConfig: applyConfigValueChanges(baseConfig, changes), baseHash, draftMeta });
+  return api.applyConfigWorkspace({ publicConfig: preview.publicConfig, baseConfig, baseHash, draftMeta });
 }
 
 function rebaseValue(base: unknown, local: unknown, saved: unknown): unknown {

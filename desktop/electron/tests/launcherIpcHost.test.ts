@@ -39,6 +39,37 @@ function validPayload(overrides: Partial<LauncherIpcInvokePayload> = {}): Launch
 }
 
 describe("createLauncherIpcHost", () => {
+  it("uses the persistent Launcher service for model settings without admitting a lifecycle command", async () => {
+    const orchestrateLifecycle = vi.fn();
+    const orchestrateLauncherApi = vi.fn();
+    const fetchImpl = vi.fn(async () => jsonResponse({ publicConfig: { llm: {} }, baseHash: "saved" }));
+    const host = createLauncherIpcHost({
+      resolveContext: async () => ({ launcherOrigin: "http://127.0.0.1:8765", controlToken: "test-token" }),
+      orchestrateLifecycle, orchestrateLauncherApi, fetchImpl,
+    });
+    const result = await host.invoke(validPayload({ path: "settings/models",
+      init: { method: "POST", body: { action: "workspace" } } }));
+    expect(result.ok).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8765/api/launcher/settings/models");
+    expect(new Headers(init.headers).get("X-Vibelution-Control-Token")).toBe("test-token");
+    expect(JSON.parse(String(init.body))).toEqual({ action: "workspace" });
+    expect(orchestrateLifecycle).not.toHaveBeenCalled();
+    expect(orchestrateLauncherApi).not.toHaveBeenCalled();
+  });
+
+  it("keeps the model settings path closed to nested paths and query parameters", async () => {
+    const resolveContext = vi.fn();
+    const host = createLauncherIpcHost({ resolveContext });
+    for (const path of ["settings/models/../start", "settings/models/apply", "settings/models?path=start"]) {
+      const result = await host.invoke(validPayload({ path }));
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe(LAUNCHER_IPC_UNSUPPORTED_PATH);
+    }
+    expect(resolveContext).not.toHaveBeenCalled();
+  });
+
   it("rejects payloads that are not schemaVersion 1", async () => {
     const host = createLauncherIpcHost({
       resolveContext: async () => ({ launcherOrigin: "http://127.0.0.1:8765", controlToken: "t" }),

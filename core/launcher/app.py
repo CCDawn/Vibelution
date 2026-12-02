@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -42,6 +42,7 @@ from .api_contract import (
 )
 from .desktop_session_store import DesktopSessionClosed, DesktopSessionRevisionConflict
 from .lifecycle_intent_store import WorkbenchCloseTransactionConflict
+from .model_settings import router as model_settings_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 WEB_DIST = resolve_active_frontend_dist(PROJECT_ROOT)
@@ -396,6 +397,9 @@ def _ensure_control_request(request: Request) -> None:
     error = validate_control_request(request)
     if error is not None:
         raise HTTPException(status_code=error.status_code, detail=error.detail)
+
+
+router.include_router(model_settings_router, dependencies=[Depends(_ensure_control_request)])
 
 
 def _request_audit(request: Request, *, operation: str) -> launcher_service.LauncherRequestAudit:

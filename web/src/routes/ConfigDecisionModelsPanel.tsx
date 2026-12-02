@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Bot, ChevronRight, Plus } from "lucide-react";
 
-import { testDecisionModel } from "../api/config";
+import { useConfigApi } from "./config/configTransport";
 import type { ConfigDecisionModelPreset, ConfigDecisionModelProbe } from "../api/types/config";
 import { VButton, VCheckbox, VChip, VDropdownMenu, VInput, VSection, VStringSelect } from "../components/vui";
 import styles from "./ConfigDecisionModelsPanel.styles";
@@ -175,6 +175,7 @@ export function ConfigDecisionModelsPanel({
   onToggleEnabled,
   onSelectHandoff,
 }: ConfigDecisionModelsPanelProps) {
+  const configApi = useConfigApi();
   const zh = lang === "zh";
   const [draft, setDraft] = useState<DecisionModelMap>(models);
   const [handoff, setHandoff] = useState(handoffModelId);
@@ -322,7 +323,7 @@ export function ConfigDecisionModelsPanel({
     if (!entry || disabled || probing) return;
     probeTargets.current[id] = JSON.stringify([entry.base_url, entry.model_id]);
     setProbing(id);
-    void testDecisionModel({ baseUrl: entry.base_url, modelId: entry.model_id })
+    void configApi.testDecisionModel({ baseUrl: entry.base_url, modelId: entry.model_id })
       .then((result) => setProbe((current) => ({ ...current, [id]: result })))
       .catch(() => {
         setProbe((current) => ({

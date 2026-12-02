@@ -63,6 +63,7 @@ const EvolutionRoute = lazyRoute(loadEvolutionRouteChunk);
 const GitRoute = lazyRoute(() => import("../routes/GitRoute").then((module) => ({ default: module.GitRoute })));
 const KernelTaskCenterRoute = lazyRoute(() => import("../routes/KernelTaskCenterRoute").then((module) => ({ default: module.KernelTaskCenterRoute })));
 const LauncherProjectRoute = lazyRoute(() => import("../routes/LauncherProjectRoute").then((module) => ({ default: module.LauncherProjectRoute })));
+const LauncherModelSettingsRoute = lazyRoute(() => import("../routes/LauncherModelSettingsRoute"));
 const LauncherUpdatesRoute = lazyRoute(() => import("../routes/LauncherUpdatesRoute").then((module) => ({ default: module.LauncherUpdatesRoute })));
 const LauncherToolsRoute = lazyRoute(() => import("../routes/LauncherToolsRoute").then((module) => ({ default: module.LauncherToolsRoute })));
 const LogsRoute = lazyRoute(() => import("../routes/LogsRoute").then((module) => ({ default: module.LogsRoute })));
@@ -189,6 +190,7 @@ export const router = createBrowserRouter([
       { index: true, ...guardedLazyElement(<LauncherProjectRoute />, "launcher", "launcher") },
       { path: "tools", ...guardedLazyElement(<LauncherToolsRoute />, "launcher", "launcher-tools") },
       { path: "assistant", ...guardedLazyElement(<LauncherAssistantWorkspaceRoute />, "launcher", "launcher") },
+      { path: "model-connection", ...guardedLazyElement(<LauncherModelSettingsRoute />, "launcher", "launcher") },
       { path: "updates", ...guardedLazyElement(<LauncherUpdatesRoute />, "launcher", "launcher") },
     ],
   },

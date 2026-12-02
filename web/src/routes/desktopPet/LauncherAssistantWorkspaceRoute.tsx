@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { resolveLauncherAssistantPanel, type LauncherAssistantPanel } from "../../app/launcherNavigationModel";
 import { useShellI18n } from "../../i18n/useShellI18n";
 import { LauncherAssistantBrowserWorkspace } from "./LauncherAssistantBrowserWorkspace";
@@ -42,6 +42,7 @@ export function launcherTaskEntry(task: AssistantTask, lang: "zh" | "en") {
 }
 
 export function LauncherAssistantWorkspaceRoute() {
+  const navigate = useNavigate();
   const [params] = useSearchParams();
   const panel = resolveLauncherAssistantPanel(params.toString());
   const { lang } = useShellI18n();
@@ -49,7 +50,8 @@ export function LauncherAssistantWorkspaceRoute() {
   const taskEntry=useMemo(()=>reviewRequest?launcherTaskEntry(reviewRequest.task,lang):undefined,[reviewRequest,lang]);
   return <>
     <LauncherAssistantBrowserWorkspace revealRequested={panel === "browser"}
-      assistantProps={{ computerRequested: panel === "computer", entryIntent: panel === "dialogue" && taskEntry ? taskEntry : launcherAgentEntry(panel, lang) }} />
+      assistantProps={{ computerRequested: panel === "computer", entryIntent: panel === "dialogue" && taskEntry ? taskEntry : launcherAgentEntry(panel, lang),
+        onOpenModelSettings: () => void navigate("/launcher/model-connection") }} />
   </>;
 }
 

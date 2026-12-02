@@ -21,10 +21,7 @@
 
 import { useEffect, useMemo, useReducer, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import {
-  checkDraftModelCapabilities,
-  testConfigLlm,
-} from "../../api/config";
+import { useConfigApi } from "./configTransport";
 import type {
   ConfigDraftMeta,
   ConfigLlmTestResult,
@@ -74,6 +71,7 @@ export type UseConfigProviderModelDomainOptions = {
 };
 
 export function useConfigProviderModelDomain(options: UseConfigProviderModelDomainOptions) {
+  const configApi = useConfigApi();
   const {
     workspaceQuery,
     providerRows,
@@ -142,7 +140,7 @@ export function useConfigProviderModelDomain(options: UseConfigProviderModelDoma
       message: formatConfigCopy(copy.testRealCallTemplate, { ref: modelRef }),
     });
     try {
-      const result = await testConfigLlm({
+      const result = await configApi.testConfigLlm({
         publicConfig: draftOverride ?? requireDraft(),
         draftMeta,
         baseHash,
@@ -205,7 +203,7 @@ export function useConfigProviderModelDomain(options: UseConfigProviderModelDoma
     }
     setBusyAction(copy.imageCapabilityCheckPending);
     try {
-      const response = await checkDraftModelCapabilities({
+      const response = await configApi.checkDraftModelCapabilities({
         publicConfig: requireDraft(),
         draftMeta,
         baseHash,

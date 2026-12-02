@@ -2,7 +2,8 @@ import { AlertTriangle, ArrowLeft, ChevronRight, CircleHelp, Database, Image as 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
-import { applyProviderMerge, previewProviderMerge, rollbackProviderMerge, testConfigLlm } from "../api/config";
+import { applyProviderMerge, previewProviderMerge, rollbackProviderMerge } from "../api/config";
+import { useConfigApi } from "./config/configTransport";
 import {
   VActionGroup,
   VButton,
@@ -71,6 +72,7 @@ export type ProviderActionFeedback = {
 } | null;
 
 export type ConfigProviderRegistryPanelProps = {
+  modelConnectionOnly?: boolean;
   language?: "zh" | "en";
   onAddSubscriptionModels?: AddSubscriptionModels;
   subscriptionSetupBlockedReason?: string;
@@ -1141,6 +1143,7 @@ function DiagnosticsTab({
 }
 
 export function ConfigProviderRegistryPanel({
+  modelConnectionOnly = false,
   language = "zh",
   onAddSubscriptionModels,
   subscriptionSetupBlockedReason,
@@ -1184,6 +1187,7 @@ export function ConfigProviderRegistryPanel({
   modelEditorDrafts,
   onModelEditorDraftChange,
 }: ConfigProviderRegistryPanelProps) {
+  const configApi = useConfigApi();
   const orderedRows = useMemo(() => sortProviderRegistryRows(rows), [rows]);
   // P0 single list: every provider shows once; dot carries availability, in-use sorts first.
   const listRows = useMemo(
@@ -1310,7 +1314,7 @@ export function ConfigProviderRegistryPanel({
       [modelRef]: { phase: "busy", values: [], message: copy.reasoningProbePending },
     }));
     try {
-      const result = await testConfigLlm({ modelId: modelRef, capability: "reasoning_effort" });
+      const result = await configApi.testConfigLlm({ modelId: modelRef, capability: "reasoning_effort" });
       if (!result.ok || !result.reasoning_contract_persisted) {
         throw new Error(result.message || copy.reasoningProbeFailed);
       }
@@ -1590,7 +1594,7 @@ export function ConfigProviderRegistryPanel({
           <div className={styles.inspectorPanel} data-vui-region="config-asset-inspector" data-provider-id={inspectorProvider.providerId}>
             <div className={styles.inspectorBody}>
               {visibleFeedback ? <p className={visibleFeedback.phase === "error" ? styles.actionFeedbackError : styles.actionFeedback} role="status">{visibleFeedback.message}</p> : null}
-              <VActionGroup ariaLabel={copy.advancedOpsAria} className={styles.actions}>
+              {!modelConnectionOnly ? <VActionGroup ariaLabel={copy.advancedOpsAria} className={styles.actions}>
 
                 <VButton
                   density="compact"
@@ -1600,8 +1604,8 @@ export function ConfigProviderRegistryPanel({
                 >
                   {showAdvancedTools ? copy.collapseDiagnostics : copy.diagnosticsMergeAdvanced}
                 </VButton>
-              </VActionGroup>
-              {showAdvancedTools ? (
+              </VActionGroup> : null}
+              {!modelConnectionOnly && showAdvancedTools ? (
                 <div className={styles.inspectorAdvanced}>
                   <ProtocolsTab provider={inspectorProvider} copy={copy} />
                   <DiagnosticsTab provider={inspectorProvider} disabled={disabled} copy={copy} onDiscover={onDiscover} />

@@ -3,15 +3,16 @@
  * Apply request body builders live in configApplyModel; wire handlers stay on ConfigRoute.
  */
 import { useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
 
-import { fetchConfigWorkspace } from "../../api/config";
 import { fetchHealthDiagnostics } from "../../api/diagnostics";
 import { queryKeys } from "../../api/queryKeys";
+import { useConfigApi } from "./configTransport";
 
-export function useConfigWorkspaceQueries() {
+export function useConfigWorkspaceQueries(queryKey: QueryKey = queryKeys.configWorkspace()) {
+  const { fetchConfigWorkspace } = useConfigApi();
   const workspaceQuery = useQuery({
-    queryKey: queryKeys.configWorkspace(),
+    queryKey,
     queryFn: ({ signal }) => fetchConfigWorkspace({ signal }),
   });
   return { workspaceQuery };

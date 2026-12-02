@@ -107,7 +107,7 @@ describe("ConfigRoute layout contract", () => {
   });
 
   it("invalidates the compact self-evolution snapshot after evolution configuration changes", () => {
-    expect(routeSource).toContain("async function invalidateWorkbenchQueries");
+    expect(routeSource).toContain("async function refreshSavedWorkspace");
     expect(routeSource).toContain("queryKeys.evolutionSelfWorkspaceSnapshot()");
     expect(routeSource).not.toContain("queryKeys.evolutionSelfOverview()");
   });
@@ -223,7 +223,7 @@ describe("ConfigRoute layout contract", () => {
     expect(detectionBody.includes("handleDiscoverProvider")).toBe(true);
     expect(detectionBody.includes("handleApply(")).toBe(false);
     // Direct entry has its own tested-model path; discovery remains optional.
-    expect(testAndSaveBody.includes("await testConfigLlm(")).toBe(true);
+    expect(testAndSaveBody.includes("await configApi.testConfigLlm(")).toBe(true);
     expect(testAndSaveBody.includes("if (!result.ok) throw")).toBe(true);
     expect(testAndSaveBody.indexOf("if (!result.ok)")).toBeLessThan(testAndSaveBody.indexOf("await handleApply("));
     expect(testAndSaveBody.includes("handleDiscoverProvider")).toBe(false);
@@ -446,7 +446,7 @@ describe("ConfigRoute layout contract", () => {
     // The page header owns creation; the service rail contains search and rows.
     const pageSource = routeSourceRaw.slice(routeSourceRaw.indexOf("<VSettingsFormPage"));
     const headerActions = pageSource.slice(pageSource.indexOf("actions={"), pageSource.indexOf("footerClassName="));
-    expect(headerActions).toContain("onPress={() => setProviderConnecting(true)}");
+    expect(headerActions).toContain("setProviderConnecting(true)");
     expect(headerActions).toContain(".addService}");
     expect(providerPanelSource).not.toContain('data-provider-action="add-provider"');
     expect(routeSource).toContain("aria-pressed={providerShowMore}");
@@ -1096,7 +1096,7 @@ describe("ConfigRoute layout contract", () => {
     expect(placeholderPanelSource).not.toContain("<VPanelHeader");
     expect(routeSource).toContain("<ConfigSettingsSidebar");
     expect(routeSource).toContain("VSettingsFormPage");
-    expect(routeSourceRaw).toContain('title={isSectionVisible("models") ? MODEL_SETTINGS_COPY[');
+    expect(routeSourceRaw).toContain('title={modelConnectionOnly ? modelConnectionTitle : isSectionVisible("models") ? MODEL_SETTINGS_COPY[');
     expect(routeSourceRaw).toContain('].title : showingSettingsIndex ? copy.pageTitle : activePage?.title ?? copy.pageTitle}');
     expect(routeSource).toContain("<ConfigSettingsIndex");
     expect(routeSource).not.toContain("返回设置列表");

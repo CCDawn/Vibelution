@@ -44,7 +44,7 @@ const browserMinWidth = 360;
 
 export function LauncherAssistantBrowserWorkspace({ revealRequested = false, assistantProps }: {
   revealRequested?: boolean;
-  assistantProps?: Pick<ComponentProps<typeof LauncherAssistantRoute>, "computerRequested" | "entryIntent">;
+  assistantProps?: Pick<ComponentProps<typeof LauncherAssistantRoute>, "computerRequested" | "entryIntent" | "onOpenModelSettings">;
 }) {
   const { lang } = useShellI18n();
   const copy = COPY[lang];

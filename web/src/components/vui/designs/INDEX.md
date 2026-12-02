@@ -15,6 +15,7 @@
 | `HumanAttentionNotifier` | [product/personal-assistant.md](./product/personal-assistant.md#humanattentionnotifier) |
 | `ChatGPTSubscriptionPanel` | [product/chatgpt-subscription.md](./product/chatgpt-subscription.md#chatgptsubscriptionpanel) |
 | `ConfigProviderRegistryPanel` | [product/model-settings.md](./product/model-settings.md#configproviderregistrypanel) |
+| `LauncherModelSettingsRoute` | [product/model-settings.md](./product/model-settings.md#launchermodelsettingsroute) |
 | `ProviderModelsTab` | [product/model-settings.md](./product/model-settings.md#providermodelstab) |
 | `ConfigModelEntryEditor` | [product/model-settings.md](./product/model-settings.md#configmodelentryeditor) |
 | `ConfigDecisionModelsPanel` | [product/model-settings.md](./product/model-settings.md#configdecisionmodelspanel) |

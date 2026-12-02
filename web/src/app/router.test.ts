@@ -95,6 +95,11 @@ describe("router route contracts", () => {
     expectRouteErrorSurface(launcherIndex as RouteObject, "launcher");
     expectLazyFallback(launcherIndex as RouteObject, "正在打开启动器", "launcher");
 
+    const modelConnection = launcher.children?.find((item) => item.path === "model-connection");
+    expect(modelConnection).toBeTruthy();
+    expectRouteErrorSurface(modelConnection as RouteObject, "launcher");
+    expectLazyFallback(modelConnection as RouteObject, "正在打开启动器", "launcher");
+
     const workbench = findTopRoute("/");
     expectRouteErrorSurface(workbench, "workbench");
     expect(workbench.children?.find((item) => item.index)).toBeTruthy();

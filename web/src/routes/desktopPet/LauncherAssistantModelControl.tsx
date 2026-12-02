@@ -174,7 +174,7 @@ export function launcherAssistantModelGroups(
 
 /** Native Launcher model actions in the shared conversation toolbar recipe. */
 export function LauncherAssistantModelControl({
-  lang, modelId, modelDisplay, choices = [], pending, pendingLabel, selectionDisabled,
+  lang, modelId, modelDisplay, choices = [], pending, selectionDisabled,
   onModelChange, onOpenSettings,
 }: {
   lang: "zh" | "en";
@@ -182,7 +182,6 @@ export function LauncherAssistantModelControl({
   modelDisplay: string;
   choices?: LauncherAssistantModelChoice[];
   pending: boolean;
-  pendingLabel?: string;
   selectionDisabled: boolean;
   onModelChange: (modelId: string) => void;
   onOpenSettings?: () => void;
@@ -219,7 +218,7 @@ export function LauncherAssistantModelControl({
   return <div className={styles.root} data-launcher-assistant-model-control>
     <VPopover open={open} onOpenChange={setOpen} side="top" align="end" sideOffset={6}
       aria-label={zh ? "助理模型" : "Assistant model"} contentClassName={styles.popover}
-      trigger={<ConversationModelControlTrigger label={pending && pendingLabel ? pendingLabel : label} fullName={label} open={open} isPending={pending}
+      trigger={<ConversationModelControlTrigger label={label} fullName={label} open={open} isPending={pending}
         aria-label={`${zh ? "助理模型" : "Assistant model"}: ${label}`}
       />}>
       <ConversationModelCandidateList lang={lang} groups={groups} selectedKey={modelId}

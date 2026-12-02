@@ -110,6 +110,10 @@ function wantsCleanupMetadata(path: string): boolean {
 }
 
 function isLauncherApiPath(path: string): boolean {
+  // This endpoint is a closed local configuration protocol, not a proxy to
+  // Workbench routes. Keep it on the persistent Launcher service so pending
+  // credential capabilities survive between draft operations and apply.
+  if (path.startsWith("settings/models")) return path === "settings/models";
   const raw = launcherApiRoute(path);
   if (!raw) {
     return false;
@@ -378,7 +382,10 @@ export function createLauncherIpcHost(input: {
           fetchImpl,
           resource: `${new URL(context.launcherOrigin).origin}/api/launcher/${normalized.path}`,
           operation: `launcher ipc ${normalized.path}`,
-          requestTimeoutMs: input.requestTimeoutMs,
+          requestTimeoutMs: input.requestTimeoutMs ?? (apiRoute === "settings/models"
+            ? (["discoverProvider", "testLlm", "testDecisionModel", "checkModelCapabilities"].includes(
+                String((init.body as { action?: unknown } | undefined)?.action)) ? 120_000 : 15_000)
+            : undefined),
           init: {
             method,
             headers,

@@ -36,10 +36,7 @@ export class LauncherProjectNotSelectedError extends Error {
 export function isLauncherProjectNotSelected(error: unknown): boolean {
   return error instanceof LauncherProjectNotSelectedError || (error instanceof Error && error.message === "LAUNCHER_PROJECT_NOT_SELECTED");
 }
-type LauncherWindowActions = { returnToDesktop?: () => Promise<void>; selectProject?: () => Promise<{ connected: boolean }>; openWorkbenchConfig?: () => Promise<unknown> };
-const MODEL_CONNECTION_OPEN_TIMEOUT_MS = 15_000;
-const pendingModelConnectionOpens = new WeakMap<LauncherWindowActions, Promise<unknown>>();
-
+type LauncherWindowActions = { returnToDesktop?: () => Promise<void>; selectProject?: () => Promise<{ connected: boolean }> };
 function launcherWindowActions(): LauncherWindowActions {
   const bridge = (globalThis as { vibelutionLauncher?: LauncherWindowActions }).vibelutionLauncher;
   if (!bridge) throw new Error("请在桌面 Launcher 中使用此操作。");
@@ -55,37 +52,6 @@ export function selectLauncherProject(): Promise<{ connected: boolean }> {
   if (!bridge.selectProject) return Promise.reject(new Error("当前 Launcher 需要更新后才能选择项目。"));
   return bridge.selectProject();
 }
-/**
- * Open the managed Workbench window on the fixed /config model-connection page.
- * The settings entry must stay usable while the assistant model is down, so it
- * never routes through the assistant conversation; older desktop shells without
- * the bridge degrade to an explicit update prompt like returnToDesktop.
- */
-export async function openLauncherModelConnection(): Promise<void> {
-  const bridge = launcherWindowActions();
-  if (!bridge.openWorkbenchConfig) throw new Error("当前 Launcher 需要更新后才能打开模型连接。");
-
-  // A renderer deadline only bounds the caller's wait. Keep the IPC registered
-  // until the native request settles so retries share the same navigation.
-  let pending = pendingModelConnectionOpens.get(bridge);
-  if (!pending) {
-    pending = bridge.openWorkbenchConfig().finally(() => pendingModelConnectionOpens.delete(bridge));
-    pendingModelConnectionOpens.set(bridge, pending);
-  }
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error("模型设置打开较慢，请查看工作台；稍后可重试。"));
-    }, MODEL_CONNECTION_OPEN_TIMEOUT_MS);
-  });
-  try {
-    await Promise.race([pending, deadline]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Client-synthesized start-block code, stamped onto legacy branch-instance
  * payloads that lack the runtime envelope: the row cannot be operated until
@@ -304,6 +270,19 @@ async function invokeLauncherJson<T>(path: string, init?: RequestInit): Promise<
     ...(ipcInitForRequest(init) ? { init: ipcInitForRequest(init) } : {}),
   });
   return unwrapLauncherIpcInvokeResult<T>(result);
+}
+
+/** Model configuration uses the Launcher control plane, never a Workbench URL. */
+export function invokeLauncherModelSettings<T>(request: {
+  action: string;
+  body?: unknown;
+  providerId?: string;
+  modelKey?: string;
+}): Promise<T> {
+  return invokeLauncherJson<T>("settings/models", {
+    method: "POST",
+    body: JSON.stringify(request),
+  });
 }
 
 type WorkbenchWindowSizeOption = {
