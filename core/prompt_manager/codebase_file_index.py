@@ -27,6 +27,7 @@ _SNAPSHOT_SCHEMA = 1
 _PYTHON_VERSION = f"{sys.implementation.name}-{sys.version.split()[0]}"
 _COUNT_FIELDS = ("line_count", "n_classes", "n_tests")
 _INFO_FIELDS = {*_COUNT_FIELDS, "docstring", "imports"}
+_MAX_FILE_SIZE = (1 << 63) - 1
 
 _FileEntry = tuple[tuple[int, ...], dict | None]
 _cache: OrderedDict[str, _FileEntry] = OrderedDict()
@@ -39,6 +40,7 @@ class _Snapshot:
     identity: str
     path: Path
     versions: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    evaluated_versions: dict[str, tuple[int, ...]] | None = None
 
 
 # Map builds serialize snapshot reads and writes. Keep one checkout hydrated
@@ -82,7 +84,8 @@ def _read_snapshot(snapshot: _Snapshot) -> dict[str, _FileEntry]:
                 or not isinstance(entry[0], list)
                 or len(entry[0]) != 5
                 or any(type(value) is not int for value in entry[0])
-                or not _valid_metadata(entry[1])
+                or not 0 <= entry[0][2] <= _MAX_FILE_SIZE
+                or not _valid_metadata(entry[1], entry[0][2])
             ):
                 return {}
             entries[name] = (tuple(entry[0]), entry[1])
@@ -91,13 +94,13 @@ def _read_snapshot(snapshot: _Snapshot) -> dict[str, _FileEntry]:
         return {}
 
 
-def _valid_metadata(info: object) -> bool:
+def _valid_metadata(info: object, source_size: int) -> bool:
     if info is None:
         return True
     return (
         isinstance(info, dict)
         and info.keys() == _INFO_FIELDS
-        and all(type(info[key]) is int and info[key] >= 0 for key in _COUNT_FIELDS)
+        and all(type(info[key]) is int and 0 <= info[key] <= source_size for key in _COUNT_FIELDS)
         and isinstance(info["docstring"], str)
         and "\n" not in info["docstring"]
         and isinstance(info["imports"], list)
@@ -169,7 +172,13 @@ def save_python_snapshot(snapshot: _Snapshot | None, project_root: Path, files: 
     with _lock:
         cached = [(name, file, _cache[key]) for name, key, file in candidates if key in _cache]
 
-    if {name: entry[0] for name, _, entry in cached} == snapshot.versions:
+    candidate_versions = {name: entry[0] for name, _, entry in cached}
+    if candidate_versions == snapshot.evaluated_versions:
+        return
+    # A stable excluded entry or failed write should not repeat the same
+    # filesystem and serialization work on every new task view.
+    snapshot.evaluated_versions = candidate_versions
+    if candidate_versions == snapshot.versions:
         return
     entries = {}
     try:

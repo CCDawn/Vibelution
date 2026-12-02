@@ -286,3 +286,51 @@ def test_snapshot_excludes_link_to_file_outside_checkout(project, render):
     payload["entries"]["core/feature_link.py"] = [index.file_version(link), borrowed]
     path.write_text(json.dumps(payload), encoding="ascii")
     assert render() == (expected, ["core/feature_link.py"])
+
+
+def test_malformed_snapshot_test_counts_do_not_break_full_rebuild(project, render):
+    tests = project / "tests"
+    tests.mkdir()
+    for name in ("test_first.py", "test_second.py"):
+        (tests / name).write_text("def test_example(): pass\n", encoding="utf-8")
+    render(force=True)
+    path = _snapshot_path(project)
+    payload = json.loads(path.read_bytes())
+    for name in ("test_first.py", "test_second.py"):
+        payload["entries"][f"tests/{name}"][1]["n_tests"] = 10**4299 * 9
+    path.write_text(json.dumps(payload), encoding="ascii")
+
+    view, parsed = render(force=True)
+    assert parsed == ["core/feature.py", "core/helper.py", "tests/test_first.py", "tests/test_second.py"]
+    assert "0 test classes, 2 tests" in view
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_warm_goal_change_does_not_reevaluate_unpersisted_entries(project, render, monkeypatch, write_fails):
+    monkeypatch.setattr(index, "_SNAPSHOT_MAX_BYTES", 800)
+    large = project / "core" / "feature_large.py"
+    large.write_text('"""' + "\U0001f600" * 100 + '"""\n', encoding="utf-8")
+    checks = []
+    writes = []
+    safe_files = index._safe_snapshot_files
+    atomic_write = index.atomic_write_json
+
+    def track_safe_files(*args):
+        checks.append(1)
+        return safe_files(*args)
+
+    def track_write(*args, **kwargs):
+        writes.append(1)
+        if write_fails:
+            raise PermissionError("snapshot writer denied")
+        atomic_write(*args, **kwargs)
+
+    monkeypatch.setattr(index, "_safe_snapshot_files", track_safe_files)
+    monkeypatch.setattr(index, "atomic_write_json", track_write)
+    assert len(render()[1]) == 3
+    assert render("second feature", cold=False)[1] == []
+    assert checks == [1] and writes == [1]
+
+    large.write_text('"""feature shortened"""\n', encoding="utf-8")
+    assert render("second feature", cold=False)[1] == ["core/feature_large.py"]
+    assert checks == [1, 1] and writes == [1, 1]
