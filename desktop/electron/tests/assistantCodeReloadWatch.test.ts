@@ -176,16 +176,29 @@ describe("runAssistantCodeReloadCheck", () => {
 
   it("is single-flight: a running pass blocks re-entry", async () => {
     const h = harness();
-    let release!: () => void;
-    h.reload.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    let release!: (value: { reloaded: boolean; state: string }) => void;
+    h.reload.mockImplementation(() => new Promise<{ reloaded: boolean; state: string }>((resolve) => { release = resolve; }));
     const first = runAssistantCodeReloadCheck(h.state, h.deps);
     await expect(runAssistantCodeReloadCheck(h.state, h.deps)).resolves.toEqual({ kind: "skipped", reason: "already_running" });
-    release();
+    release({ reloaded: true, state: "ready" });
     await expect(first).resolves.toEqual({ kind: "reloaded" });
     // The flag clears when the pass settles.
     h.reload.mockResolvedValue({ reloaded: true, state: "ready" });
     h.fetchFreshness.mockResolvedValue(freshnessPayload({ assistantHost: assistantHostPanel({ runningHead: "1".repeat(40) }) }));
     await expect(runAssistantCodeReloadCheck(h.state, h.deps)).resolves.toEqual({ kind: "reloaded" });
+  });
+
+  it("treats a malformed reload outcome as a failed attempt instead of crashing", async () => {
+    for (const malformed of [undefined, null, { state: "ready" }, { reloaded: "yes", state: "ready" }, "ready"]) {
+      const h = harness();
+      h.reload.mockResolvedValueOnce(malformed);
+      await expect(runAssistantCodeReloadCheck(h.state, h.deps))
+        .resolves.toEqual({ kind: "reload_failed", state: "ASSISTANT_HOST_RESTART_FAILED" });
+      expect(h.log).toHaveBeenCalledWith(expect.stringContaining("malformed_outcome"));
+      // The spent attempt consumed one budget slot, and the next pass can retry.
+      h.fetchFreshness.mockResolvedValue(freshnessPayload({ assistantHost: assistantHostPanel({ runningHead: "1".repeat(40) }) }));
+      await expect(runAssistantCodeReloadCheck(h.state, h.deps)).resolves.toEqual({ kind: "reloaded" });
+    }
   });
 });
 

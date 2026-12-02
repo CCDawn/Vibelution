@@ -142,7 +142,7 @@ export async function runAssistantCodeReloadCheck(
         + `windowMs=${ASSISTANT_CODE_RELOAD_WINDOW_MS} max=${ASSISTANT_CODE_RELOAD_MAX_PER_WINDOW}`);
       return { kind: "skipped", reason: "budget_exhausted" };
     }
-    let outcome: { reloaded: boolean; state: string };
+    let outcome: unknown;
     try {
       outcome = await deps.host.reload();
     } catch (error) {
@@ -151,6 +151,13 @@ export async function runAssistantCodeReloadCheck(
       state.reloadTimes.push(now());
       log(`${ASSISTANT_CODE_RELOAD_LOG_PREFIX} phase=failed error=${JSON.stringify(
         error instanceof Error ? error.message : String(error))}`);
+      return { kind: "reload_failed", state: "ASSISTANT_HOST_RESTART_FAILED" };
+    }
+    // A malformed outcome from an injectable reload is a failed attempt too —
+    // this watch never throws on its dependency's shape.
+    if (!object(outcome) || typeof outcome.reloaded !== "boolean" || typeof outcome.state !== "string") {
+      state.reloadTimes.push(now());
+      log(`${ASSISTANT_CODE_RELOAD_LOG_PREFIX} phase=failed detail=malformed_outcome`);
       return { kind: "reload_failed", state: "ASSISTANT_HOST_RESTART_FAILED" };
     }
     state.reloadTimes.push(now());

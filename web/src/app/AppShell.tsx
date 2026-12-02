@@ -1560,9 +1560,10 @@ export function AppShell() {
     : pageFreshnessAction;
   const effectiveAction = effectiveFreshnessAction.action;
   const reloadActionActive = effectiveAction === "reload_page";
-  // Only the resident assistant host is behind: this page needs nothing, the
-  // topbar owns the explicit reload button.
-  const assistantReloadActionActive = effectiveAction === "reload_assistant_host";
+  // Only the resident assistant host is behind: the page-level action is
+  // deliberately "none" (this page needs nothing), so the banner decision
+  // reads the layered requiredAction directly instead of effectiveAction.
+  const assistantReloadActionActive = codeFreshnessQuery.data?.requiredAction === "reload_assistant_host";
   useEffect(() => {
     if (metaLoadedRelease) return;
     const serving = backendHealthQuery.data?.servingRelease?.trim();
@@ -1589,7 +1590,7 @@ export function AppShell() {
       ? launcherUpdateBannerCopy(lang)
       : effectiveAction === "replace_shell"
         ? launcherUpdateBannerCopy(lang)
-        : effectiveAction === "reload_assistant_host"
+        : assistantReloadActionActive
           ? assistantHostReloadBannerCopy(lang)
           : reloadActionActive
           ? frontendReloadBannerCopy(lang)

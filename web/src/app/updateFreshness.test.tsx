@@ -53,10 +53,16 @@ describe("shared update freshness refresh", () => {
     await mount();
     // A slow pre-reload read is still pending when the host reload finishes:
     // refreshUpdateFreshness (cancelRefetch) must discard it and land the
-    // fresh verdict instead.
+    // fresh verdict instead. The first invalidation is NOT awaited — awaiting
+    // it would block on the never-resolving slow read it just started.
     let releaseStale!: (value: string) => void;
     code.mockImplementation(() => new Promise<string>((resolve) => { releaseStale = resolve; }));
-    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.codeFreshness() }); });
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: queryKeys.codeFreshness() });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(code).toHaveBeenCalledTimes(2);
+    // The post-reload verdict replaces the stale read.
     code.mockResolvedValue("reloaded-verdict");
     await act(async () => { await refreshUpdateFreshness(client); });
     releaseStale("stale-verdict");
