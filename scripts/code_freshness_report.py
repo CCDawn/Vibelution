@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report which runtime layer (frontend/backend/desktop shell) is behind and what to do.
+"""Report which runtime layer (frontend/backend/desktop shell/assistant host) is behind and what to do.
 
 Default (offline) mode reads the on-disk running-code fingerprint, the active
 frontend release pointer and the repository state — no product process is
@@ -28,6 +28,17 @@ ACTION_LABELS = {
     "reload_page": "刷新工作台页面即可生效",
     "restart_backend": "重启后端生效",
     "replace_shell": "更换桌面壳后生效",
+    "reload_assistant_host": "重载个人助理生效",
+}
+
+# Assistant-host panel reasons are fixed codes; give them stable Chinese
+# renderings so an unavailable panel explains itself instead of printing raw
+# identifiers.
+ASSISTANT_HOST_REASON_LABELS = {
+    "host_not_running": "个人助理未在运行",
+    "fingerprint_unreadable": "运行版本指纹不可读",
+    "running_head_missing": "运行版本已被重写，需重载",
+    "packaged_or_other_source": "打包版或非本仓库源码，无法判断",
 }
 
 VERDICT_LABELS = {
@@ -118,13 +129,19 @@ def render_layer_line(label: str, panel: dict[str, Any], layer: dict[str, Any]) 
     action = str(layer.get("action") or "none")
     if not panel.get("available", True):
         reason = str(panel.get("reason") or "")
-        return f"{label}：无法确认（{reason or '没有可用数据'}）"
+        # Assistant-host reasons are fixed codes unique to that panel; map them
+        # so an unavailable panel explains itself in plain language.
+        reason = ASSISTANT_HOST_REASON_LABELS.get(reason, reason or "没有可用数据")
+        return f"{label}：无法确认（{reason}）"
     if action == "restart_backend":
         behind = panel.get("behindCount")
         behind_text = f"落后 {behind} 个提交" if isinstance(behind, int) and behind > 0 else "落后磁盘最新代码"
         return f"{label}：{behind_text}，需重启后端生效"
     if action == "replace_shell":
         return f"{label}：桌面壳不是最新（{panel.get('reason') or 'stale'}），需更换桌面壳生效"
+    if action == "reload_assistant_host":
+        behind_text = "运行版本已被重写" if panel.get("reason") == "running_head_missing" else "运行代码落后磁盘最新"
+        return f"{label}：{behind_text}，需重载个人助理生效（桌面端会停止并重新启动个人助理）"
     if action == "reload_page":
         return (
             f"{label}：界面 release {panel.get('servingRelease') or '?'} 落后于 "
@@ -146,10 +163,12 @@ def render_human(report: dict[str, Any]) -> str:
     backend = freshness.get("backend") if isinstance(freshness.get("backend"), dict) else {}
     frontend = freshness.get("frontend") if isinstance(freshness.get("frontend"), dict) else {}
     shell = freshness.get("desktopShell") if isinstance(freshness.get("desktopShell"), dict) else {}
+    assistant = freshness.get("assistantHost") if isinstance(freshness.get("assistantHost"), dict) else {}
     layers = freshness.get("layers") if isinstance(freshness.get("layers"), dict) else {}
     lines.append(render_layer_line("后端", backend, layers.get("backend") if isinstance(layers.get("backend"), dict) else {}))
     lines.append(render_layer_line("前端界面", frontend, layers.get("frontend") if isinstance(layers.get("frontend"), dict) else {}))
     lines.append(render_layer_line("桌面壳", shell, layers.get("desktopShell") if isinstance(layers.get("desktopShell"), dict) else {}))
+    lines.append(render_layer_line("个人助理宿主", assistant, layers.get("assistantHost") if isinstance(layers.get("assistantHost"), dict) else {}))
     required = str(freshness.get("requiredAction") or "none")
     lines.append(f"总体建议：{ACTION_LABELS.get(required, required)}")
     if report.get("mode") == "live" and report.get("workbenchUrl"):

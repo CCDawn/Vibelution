@@ -6,7 +6,10 @@ The workbench backend snapshots the git commit it was started from
 so the UI can tell the user the running instance is behind the repository and
 a restart is needed.  Reads fall back to the legacy checkout-relative
 ``.runtime/`` location so a backend that started before the storage migration
-(or an in-flight upgrade) stays visible until its own next snapshot.
+(or an in-flight upgrade) stays visible until its own next snapshot.  The
+personal assistant host publishes its own fingerprint into the desktop-shell
+assistant profile root, giving the verdict a fourth ``assistantHost`` layer
+(reload belongs to the Electron supervisor, never to the host itself).
 
 Git calls go through ``core.infrastructure.no_console_git`` (CREATE_NO_WINDOW +
 GIT_OPTIONAL_LOCKS=0), matching the Windows no-console red line and the
@@ -79,8 +82,16 @@ DIRTY_RECHECK_INTERVAL_SECONDS = 300.0
 # version-projection commit (closeout appends one per merge) moves HEAD without
 # touching runtime code, so "running HEAD != disk HEAD" alone must not demand a
 # restart.  Classification is conservative: anything unrecognized lands in the
-# ``backend`` bucket, which keeps requiring a restart.
-CHANGED_PATH_BUCKETS = ("frontend", "desktop_shell", "version_projection", "non_runtime", "backend")
+# ``backend`` bucket, which keeps requiring a restart (and, through the shared
+# runtime code it covers, also marks the assistant host stale).
+CHANGED_PATH_BUCKETS = (
+    "frontend",
+    "desktop_shell",
+    "version_projection",
+    "non_runtime",
+    "assistant_host",
+    "backend",
+)
 # The exact version-ledger projection set closeout writes (see the release
 # commit pattern in scripts/task_closeout.py and core.platform_version.ledger).
 VERSION_PROJECTION_PATHS = frozenset(
@@ -94,12 +105,32 @@ VERSION_PROJECTION_PATHS = frozenset(
 NON_RUNTIME_TOP_LEVEL_DIRS = frozenset({"tests", "docs", ".changelog", ".github"})
 
 # Restart-required actions for the layered verdict.  Priority is shell, then
-# backend, then frontend: a stale desktop shell makes every cheaper action
-# pointless, and a backend restart reloads the page anyway.
+# backend, then assistant host, then frontend: a stale desktop shell makes
+# every cheaper action pointless, a backend restart reloads the page anyway,
+# and a frontend reload is only worth asking for when every process layer is
+# already current.
 REQUIRED_ACTION_NONE = "none"
 REQUIRED_ACTION_RELOAD_PAGE = "reload_page"
 REQUIRED_ACTION_RESTART_BACKEND = "restart_backend"
 REQUIRED_ACTION_REPLACE_SHELL = "replace_shell"
+REQUIRED_ACTION_RELOAD_ASSISTANT_HOST = "reload_assistant_host"
+
+# --- assistant host fingerprint ------------------------------------------------
+#
+# The personal assistant host is a separate pythonw process supervised by
+# Electron main (ADR 0012/0013): it runs the checkout source in the developer
+# shape, so merged backend-side code only reaches it when main stops and
+# restarts the host.  The host snapshots the git identity it booted from with
+# the same capture helper the workbench backend uses, publishes it at ready,
+# and every reader (host, workbench backend, offline report script) locates
+# the file through the fixed desktop-shell assistant profile root — no shared
+# environment or process state.
+ASSISTANT_HOST_FINGERPRINT_SCHEMA_VERSION = 1
+ASSISTANT_HOST_FINGERPRINT_NAME = "assistant-host-fingerprint.json"
+ASSISTANT_HOST_ROLE = "launcher_assistant"
+# Test/isolated-install override for the profile root below; the host process
+# itself passes its root explicitly and never depends on this variable.
+ASSISTANT_HOST_PROFILE_ROOT_ENV = "VIBELUTION_ASSISTANT_PROFILE_ROOT"
 
 _freshness_cache_lock = threading.Lock()
 # key -> {"at": monotonic, "observation": tuple, "response": dict}
@@ -241,7 +272,13 @@ def _read_git_head_text(project_root: Path | str) -> str:
 
 
 def _fingerprint_stamps(project_root: Path | str) -> tuple[tuple[str, int, int], ...]:
-    """Cheap (path, mtime_ns, size) stamps for the snapshot read candidates."""
+    """Cheap (path, mtime_ns, size) stamps for the snapshot read candidates.
+
+    The assistant host's snapshot joins the observation on purpose: a host
+    restart rewrites its fingerprint at ready, and the changed stamp must
+    invalidate cached verdicts immediately so the new host generation is
+    judged right away instead of within the fast-path TTL.
+    """
     stamps: list[tuple[str, int, int]] = []
     for path in running_code_fingerprint_read_paths(project_root):
         try:
@@ -249,6 +286,14 @@ def _fingerprint_stamps(project_root: Path | str) -> tuple[tuple[str, int, int],
         except OSError:
             continue
         stamps.append((str(path), stat.st_mtime_ns, stat.st_size))
+    # Present/absent must both be observable, so a missing file still yields a
+    # stable stamp (a pure absence would make every observation look equal).
+    assistant_path = assistant_host_fingerprint_path()
+    try:
+        assistant_stat = assistant_path.stat()
+        stamps.append((str(assistant_path), assistant_stat.st_mtime_ns, assistant_stat.st_size))
+    except OSError:
+        stamps.append((f"assistant-host:{ASSISTANT_HOST_FINGERPRINT_NAME}:missing", 0, 0))
     return tuple(stamps)
 
 
@@ -317,6 +362,28 @@ def frontend_build_provenance_path(project_root: Path | str) -> Path:
     return resolve_active_frontend_dist(project_root) / ".vibelution-build.json"
 
 
+def capture_running_code_identity(project_root: Path | str) -> dict[str, Any]:
+    """Capture the git identity a process is running from, for both fingerprints.
+
+    Shared capture step behind ``write_running_code_fingerprint`` (workbench
+    backend) and ``write_assistant_host_fingerprint`` (assistant host): the
+    same git invocations in the same order, so both fingerprints describe one
+    checkout identically.  ``runningHead`` is "" when the root is not a
+    readable git checkout (packaged payload, unavailable git) and each writer
+    decides what that means for its own payload shape.
+    """
+    root = Path(project_root)
+    head = _capture_git_text(root, ["rev-parse", "HEAD"])
+    branch = _capture_git_text(root, ["branch", "--show-current"])
+    dirty = _dirty_tree_summary(root)
+    return {
+        "runningHead": head,
+        "runningBranch": branch,
+        "dirty": bool(dirty["dirty"]),
+        "dirtyTreeDigest": str(dirty["dirtyTreeDigest"]),
+    }
+
+
 def write_running_code_fingerprint(
     *,
     project_root: Path | str,
@@ -330,9 +397,10 @@ def write_running_code_fingerprint(
     ``unknown`` freshness rather than an error.
     """
     root = Path(project_root)
-    head = _capture_git_text(root, ["rev-parse", "HEAD"])
-    branch = _capture_git_text(root, ["branch", "--show-current"])
-    dirty = _dirty_tree_summary(root)
+    code_identity = capture_running_code_identity(root)
+    head = code_identity["runningHead"]
+    branch = code_identity["runningBranch"]
+    dirty = {"dirty": code_identity["dirty"], "dirtyTreeDigest": code_identity["dirtyTreeDigest"]}
     identity = capture_process_identity(os.getpid())
     frontend_value = serving_metadata.get("frontend") if isinstance(serving_metadata, dict) else {}
     backend_value = serving_metadata.get("backend") if isinstance(serving_metadata, dict) else {}
@@ -483,9 +551,11 @@ def classify_changed_paths(paths: Any) -> dict[str, list[str]]:
     test files are non-runtime wherever they live (``web/src/x.spec.ts`` never
     enters the built bundle and ``core/y.test.py`` never enters the running
     process), then the exact version-ledger projections win over their parent
-    buckets, then the two known non-backend source surfaces, then the
-    non-runtime top-level directories.  Everything unrecognized is
-    conservative ``backend`` — an unknown path must keep demanding a restart.
+    buckets, then the known non-backend source surfaces, then the non-runtime
+    top-level directories.  ``assistant_host`` only takes paths that serve the
+    personal assistant host alone (``core/assistant_runtime/``, its entry
+    script); everything unrecognized is conservative ``backend`` — an unknown
+    path must keep demanding a restart.
     """
     buckets: dict[str, list[str]] = {bucket: [] for bucket in CHANGED_PATH_BUCKETS}
     for raw in paths if isinstance(paths, (list, tuple, set)) else []:
@@ -503,6 +573,8 @@ def classify_changed_paths(paths: Any) -> dict[str, list[str]]:
             buckets["desktop_shell"].append(normalized)
         elif normalized.split("/", 1)[0] in NON_RUNTIME_TOP_LEVEL_DIRS:
             buckets["non_runtime"].append(normalized)
+        elif normalized.startswith("core/assistant_runtime/") or normalized == "scripts/assistant_host.py":
+            buckets["assistant_host"].append(normalized)
         else:
             buckets["backend"].append(normalized)
     return buckets
@@ -1103,6 +1175,241 @@ def resolve_desktop_shell_freshness(*, project_root: Path | str) -> dict[str, An
     return copy.deepcopy(panel)
 
 
+# --- assistant host panel -----------------------------------------------------
+
+
+def assistant_host_profile_root() -> Path:
+    """Machine-level assistant profile root (Electron's ``--profile-root``).
+
+    Electron main launches the host with ``--profile-root
+    %LOCALAPPDATA%\\Vibelution\\DesktopShell\\assistant\\profile`` (its pinned
+    shared DesktopShell userData plus ``assistant/profile``).  The workbench
+    backend and the offline report script resolve the host's snapshot through
+    this same fixed root, so the three processes never share environment or
+    process state.  The override exists for isolated tests and non-default
+    installs; the host itself passes its root explicitly when writing.
+    """
+    override = str(os.environ.get(ASSISTANT_HOST_PROFILE_ROOT_ENV) or "").strip()
+    if override:
+        return Path(override)
+    local_app_data = str(os.environ.get("LOCALAPPDATA") or "").strip()
+    if local_app_data:
+        base = Path(local_app_data)
+    else:
+        home = str(os.environ.get("USERPROFILE") or os.environ.get("HOME") or "").strip()
+        base = (Path(home) / "AppData" / "Local") if home else Path.home()
+    return base / "Vibelution" / "DesktopShell" / "assistant" / "profile"
+
+
+def assistant_host_fingerprint_path() -> Path:
+    """Snapshot location the host writes and every reader resolves."""
+    return assistant_host_profile_root() / ASSISTANT_HOST_FINGERPRINT_NAME
+
+
+def write_assistant_host_fingerprint(
+    *,
+    profile_root: Path | str,
+    source_root: Path | str,
+    instance_id: str = "",
+    started_at: str = "",
+    identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Publish the code version the assistant host process is running.
+
+    The host captures ``identity`` with ``capture_running_code_identity`` early
+    at startup and passes it in here when it becomes ready, so a slow or failed
+    bootstrap never publishes a half-known version.  A source root without a
+    readable git HEAD is the packaged payload shape: ``packaged`` is true and
+    the head/digest stay empty strings.  Best effort like every fingerprint
+    write: a failed write is reported and must never block host readiness.
+    """
+    source = Path(source_root)
+    captured = identity if isinstance(identity, dict) and identity else capture_running_code_identity(source)
+    running_head = str(captured.get("runningHead") or "").strip()
+    packaged = not running_head
+    payload: dict[str, Any] = {
+        "schemaVersion": ASSISTANT_HOST_FINGERPRINT_SCHEMA_VERSION,
+        "role": ASSISTANT_HOST_ROLE,
+        "runningHead": "" if packaged else running_head,
+        "dirtyTreeDigest": "" if packaged else str(captured.get("dirtyTreeDigest") or ""),
+        "sourceRoot": str(source.resolve()),
+        "pid": int(os.getpid()),
+        "instanceId": str(instance_id or ""),
+        "startedAt": str(started_at or _now_iso()),
+        "packaged": packaged,
+    }
+    result = dict(payload)
+    path = Path(profile_root) / ASSISTANT_HOST_FINGERPRINT_NAME
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Process-unique tmp name + os.replace: the same atomic publish step as
+        # the backend fingerprint (an overlapping host generation must never
+        # tear the snapshot inside the write->replace window).
+        tmp_path = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(path)
+        except OSError:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
+        result["written"] = True
+        result["path"] = str(path)
+    except OSError as exc:
+        result["written"] = False
+        result["errorType"] = type(exc).__name__
+        result["errorMessage"] = str(exc)
+    return result
+
+
+def _assistant_host_pid_alive(pid: Any) -> bool:
+    """True unless the recorded host PID is proven gone.
+
+    A probe failure keeps the fingerprint readable instead of flapping the
+    panel to ``host_not_running``; PID reuse is self-correcting because a
+    restarted host rewrites the whole snapshot at ready.
+    """
+    try:
+        normalized = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if normalized <= 0:
+        return False
+    try:
+        import psutil
+    except ImportError:
+        return True
+    try:
+        return bool(psutil.pid_exists(normalized))
+    except Exception:  # noqa: BLE001 - liveness is advisory, never a crash path
+        return True
+
+
+def resolve_assistant_host_freshness(
+    *,
+    project_root: Path | str,
+    dirty_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assistant-host freshness panel: is the running host code current?
+
+    The host is a separate process only Electron main may stop and restart
+    (ADR 0012/0013), so this panel only judges and reports; the reload action
+    belongs to the supervisor.  Shared runtime code (session, tools, config,
+    ...) ships in the ``backend`` bucket, so backend-bucket drift marks the
+    host stale too — restarting the backend alone would leave the host on old
+    code.  ``dirty_summary`` lets the combined resolver reuse its throttled
+    dirty walk instead of paying a second one per poll.
+    """
+    root = Path(project_root)
+    current_head = _capture_git_text(root, ["rev-parse", "HEAD"])
+    observed_at = _now_iso()
+
+    def unavailable(reason: str, *, fingerprint: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {
+            "available": False,
+            "reason": reason,
+            "stale": False,
+            "runningHead": None,
+            "currentHead": current_head,
+            "sourceRoot": str((fingerprint or {}).get("sourceRoot") or "").strip() or None,
+            "pid": None,
+            "startedAt": None,
+            "observedAt": observed_at,
+            "changedPathCounts": _empty_changed_path_counts(),
+        }
+
+    path = assistant_host_fingerprint_path()
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError:
+        return unavailable("host_not_running")
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        return unavailable("fingerprint_unreadable")
+    try:
+        schema_ok = (
+            isinstance(parsed, dict)
+            and int(parsed.get("schemaVersion") or 0) == ASSISTANT_HOST_FINGERPRINT_SCHEMA_VERSION
+        )
+    except (TypeError, ValueError):
+        schema_ok = False
+    if not schema_ok or str((parsed or {}).get("role") or "") != ASSISTANT_HOST_ROLE:
+        return unavailable("fingerprint_unreadable")
+    source_root = str(parsed.get("sourceRoot") or "").strip()
+    try:
+        same_source = bool(source_root) and os.path.normcase(
+            str(Path(source_root).resolve())
+        ) == os.path.normcase(str(root.resolve()))
+    except OSError:
+        same_source = False
+    if bool(parsed.get("packaged")) or not same_source:
+        # A packaged payload or a different checkout: this backend cannot judge
+        # its freshness from the repository, so the panel stays quiet instead
+        # of nagging.
+        return unavailable("packaged_or_other_source", fingerprint=parsed)
+    try:
+        pid = int(parsed.get("pid") or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    if pid <= 0 or not _assistant_host_pid_alive(pid):
+        # Missing file and a dead PID mean the same thing for the user: there
+        # is no host to reload, so no prompt.
+        return unavailable("host_not_running")
+    running_head = str(parsed.get("runningHead") or "").strip()
+    running_digest = str(parsed.get("dirtyTreeDigest") or "").strip()
+    if not running_head:
+        return unavailable("fingerprint_unreadable", fingerprint=parsed)
+
+    def panel(*, reason: str | None, stale: bool, counts: dict[str, int]) -> dict[str, Any]:
+        return {
+            "available": True,
+            "reason": reason,
+            "stale": stale,
+            "runningHead": running_head,
+            "currentHead": current_head,
+            "sourceRoot": source_root or None,
+            "pid": pid,
+            "startedAt": str(parsed.get("startedAt") or "").strip() or None,
+            "observedAt": observed_at,
+            "instanceId": str(parsed.get("instanceId") or "").strip() or None,
+            "changedPathCounts": dict(counts),
+        }
+
+    head_missing = running_head != current_head and not git_commit_exists(root, running_head)
+    if head_missing:
+        # The running commit was rebased away: the host cannot be compared
+        # against anything, which is exactly a "reload to become judgeable"
+        # state (aligned with the backend panel's commit handling).
+        return panel(reason="running_head_missing", stale=True, counts=_empty_changed_path_counts())
+    if running_head == current_head:
+        classification: dict[str, Any] = {"available": True, "counts": _empty_changed_path_counts()}
+    else:
+        classification = _changed_path_classification(root, from_head=running_head, to_head=current_head)
+    counts = (
+        classification.get("counts")
+        if isinstance(classification.get("counts"), dict)
+        else _empty_changed_path_counts()
+    )
+    if isinstance(dirty_summary, dict) and dirty_summary:
+        disk_digest = str(dirty_summary.get("dirtyTreeDigest") or "")
+    else:
+        disk_digest = str(_dirty_tree_summary(root).get("dirtyTreeDigest") or "")
+    digest_differs = bool(running_digest) and running_digest != disk_digest
+    if bool(classification.get("available")):
+        stale = (
+            int(counts.get("backend", 0)) > 0
+            or int(counts.get("assistant_host", 0)) > 0
+            or digest_differs
+        )
+    else:
+        # Diff unavailable (broken git): unproven drift must not claim current.
+        stale = running_head != current_head or digest_differs
+    return panel(reason=None, stale=stale, counts=counts)
+
+
 # --- frontend release switch decision ----------------------------------------
 
 
@@ -1351,6 +1658,7 @@ def _compute_freshness_response(
         dirty_summary=dirty,
     )
     frontend = resolve_frontend_freshness(project_root=project_root)
+    assistant_host = resolve_assistant_host_freshness(project_root=project_root, dirty_summary=dirty)
 
     backend_behind = bool(backend.get("behind"))
     backend_available = bool(backend.get("available"))
@@ -1409,12 +1717,22 @@ def _compute_freshness_response(
     backend_action = (
         REQUIRED_ACTION_RESTART_BACKEND if backend_available and backend_restart_required else REQUIRED_ACTION_NONE
     )
-    # Priority shell > backend > frontend: a shell replacement subsumes the
-    # other two (it restarts everything), a backend restart reloads the page.
+    assistant_stale = bool(assistant_host.get("stale"))
+    assistant_action = REQUIRED_ACTION_RELOAD_ASSISTANT_HOST if assistant_stale else REQUIRED_ACTION_NONE
+    # The host panel judges a process only Electron main can restart; an
+    # unavailable panel (host not running, packaged payload) must stay quiet:
+    # stale=False there, and the layer reads as current with no action.
+    assistant_current = not assistant_stale
+    # Priority shell > backend > assistant host > frontend: a shell
+    # replacement subsumes the other three (it restarts everything), a backend
+    # restart also reaches the host's shared runtime code, and a frontend
+    # reload is only worth asking for once the process layers are current.
     if shell_available and shell_stale:
         required_action = REQUIRED_ACTION_REPLACE_SHELL
     elif backend_available and backend_restart_required:
         required_action = REQUIRED_ACTION_RESTART_BACKEND
+    elif assistant_stale:
+        required_action = REQUIRED_ACTION_RELOAD_ASSISTANT_HOST
     elif frontend_available and frontend_stale_raw:
         required_action = frontend_action
     else:
@@ -1447,10 +1765,12 @@ def _compute_freshness_response(
             "activeRelease": str(frontend.get("activeRelease") or ""),
         },
         "desktopShell": shell_panel,
+        "assistantHost": assistant_host,
         "layers": {
             "frontend": {"current": frontend_current, "action": frontend_action},
             "backend": {"current": backend_current, "action": backend_action},
             "desktopShell": {"current": shell_current, "action": str(shell_panel.get("action") or REQUIRED_ACTION_NONE)},
+            "assistantHost": {"current": assistant_current, "action": assistant_action},
         },
         "requiredAction": required_action,
     }

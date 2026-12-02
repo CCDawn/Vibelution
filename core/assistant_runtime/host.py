@@ -757,7 +757,7 @@ class NativeFacade:
 
 
 def create_app(*, native, token: str, dispatch=None, main_control=None, history_control=None, on_ready: Callable | None = None,
-               on_shutdown: Callable | None = None) -> FastAPI:
+               on_shutdown: Callable | None = None, running_code_snapshot: dict | None = None) -> FastAPI:
     if len(token) < 16:
         raise ValueError("Assistant host requires a private bearer credential")
     if main_control is not None and history_control is not None:
@@ -960,6 +960,32 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                     app.state.patrol_status = {"state": "unavailable", "deliveryStates": {}}
             if dispatch is not None:
                 task = asyncio.create_task(maintain_dispatches())
+            if running_code_snapshot is not None:
+                # Publish the code version this host is running before ready:
+                # main sees ready.json only after the fingerprint exists, so a
+                # freshness reader never meets a ready host without one.  Best
+                # effort: a failed write is logged and must never block
+                # readiness (the host reload decision belongs to main).
+                profile_root = str(running_code_snapshot.get("profileRoot") or "").strip()
+                source_root = str(running_code_snapshot.get("sourceRoot") or "").strip()
+                if profile_root and source_root:
+                    try:
+                        from core.web.services.code_freshness import write_assistant_host_fingerprint
+
+                        result = write_assistant_host_fingerprint(
+                            profile_root=profile_root,
+                            source_root=source_root,
+                            instance_id=str(running_code_snapshot.get("instanceId") or ""),
+                            started_at=str(running_code_snapshot.get("startedAt") or ""),
+                            identity=running_code_snapshot.get("identity"),
+                        )
+                        if result.get("written") is not True:
+                            logging.getLogger(__name__).warning(
+                                "assistant_host_fingerprint_write_failed code=%s",
+                                str(result.get("errorType") or "unknown"))
+                    except Exception:  # noqa: BLE001 - readiness outranks diagnostics
+                        logging.getLogger(__name__).warning(
+                            "assistant_host_fingerprint_write_failed code=unexpected")
             if on_ready is not None:
                 on_ready()
             yield

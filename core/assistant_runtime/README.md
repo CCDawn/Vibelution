@@ -15,6 +15,20 @@ with project transport decided by [ADR 0013](../../docs/adr/0013-launcher-assist
 | `dispatch.py` | Native task associations and bounded receipts; separate native credentials per project |
 | `external_management` | Project-bound neutral operator grants, native Agent/Team intents and untrusted API documentation |
 
+## Startup code fingerprint
+
+At ready the host publishes `assistant-host-fingerprint.json` into its own
+profile root (developer shape: the Electron-provided
+`%LOCALAPPDATA%\Vibelution\DesktopShell\assistant\profile`; the git identity
+is captured early at startup with the same helper the workbench backend uses,
+`core.web.services.code_freshness.capture_running_code_identity`). The
+workbench backend and `scripts/code_freshness_report.py` read that file to
+judge the `assistantHost` freshness layer in
+`GET /api/runtime/code-freshness`; a failed write is logged and never blocks
+readiness. The fingerprint is a judgment input only: reloading a stale host is
+done by Electron main stopping and starting it. The host never reloads itself
+and never writes workbench lifecycle state (ADR 0012/0013).
+
 ## Platform management
 
 The current implementation exposes the following closed capabilities. Runtime

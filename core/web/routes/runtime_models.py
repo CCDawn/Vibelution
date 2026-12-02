@@ -98,6 +98,10 @@ class RuntimeCodeFreshnessResponse(BaseModel):
     verdict: str = ""
     backend: dict[str, Any] = Field(default_factory=dict)
     frontend: dict[str, Any] = Field(default_factory=dict)
+    desktopShell: dict[str, Any] = Field(default_factory=dict)
+    assistantHost: dict[str, Any] = Field(default_factory=dict)
+    layers: dict[str, Any] = Field(default_factory=dict)
+    requiredAction: str = ""
 
 
 class RuntimeFrontendSwitchResponse(BaseModel):

@@ -366,7 +366,7 @@ def _collect_freshness(project_root: Path) -> dict[str, Any]:
             raise ValueError("Invalid freshness payload")
         raw_layers = raw.get("layers") if isinstance(raw.get("layers"), dict) else {}
         layers: dict[str, dict[str, Any]] = {}
-        for name in ("frontend", "backend", "desktopShell"):
+        for name in ("frontend", "backend", "desktopShell", "assistantHost"):
             layer = raw_layers.get(name) if isinstance(raw_layers.get(name), dict) else {}
             current = layer.get("current")
             layers[name] = {

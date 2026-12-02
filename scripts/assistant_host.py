@@ -100,6 +100,17 @@ def main():
     for name in ("VIBELUTION_WEB_CONTROL_TOKEN", "VIBELUTION_PORT", "VIBELUTION_WORKBENCH_URL"):
         os.environ.pop(name, None)
     _namespace_windows_import_paths()
+    # Capture the code identity right after the process binding and before any
+    # long bootstrap: the dirty-tree walk is the slow part, but it must observe
+    # the checkout this process actually mounted, before native recovery or
+    # migration work can touch the tree.  Publication happens at ready (inside
+    # create_app), so a failed or slow startup never publishes a snapshot.
+    from datetime import datetime, timezone
+
+    from core.web.services.code_freshness import capture_running_code_identity
+
+    started_at = datetime.now(timezone.utc).isoformat()
+    code_identity = capture_running_code_identity(SOURCE_ROOT)
     project_snapshot = {"schemaVersion": 1, "revision": 0, "projects": {}}
     if args.projects_file is not None:
         if not args.projects_file.is_absolute():
@@ -172,7 +183,14 @@ def main():
 
         app = create_app(native=NativeFacade(root, dispatch=dispatch), token=token,
                          dispatch=dispatch, main_control=main_control, history_control=history_control, on_ready=publish_ready,
-                         on_shutdown=request_shutdown)
+                         on_shutdown=request_shutdown,
+                         running_code_snapshot={
+                             "profileRoot": str(root),
+                             "sourceRoot": str(SOURCE_ROOT),
+                             "instanceId": args.instance_id,
+                             "startedAt": started_at,
+                             "identity": code_identity,
+                         })
         # Native SSE is intentionally long lived. Bound HTTP connection drain
         # so an open renderer stream cannot prevent lifespan/native shutdown.
         # Two HTTP seconds plus native's eight-second drain fit main's deadline.

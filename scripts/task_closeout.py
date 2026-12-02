@@ -792,6 +792,7 @@ _CHANGE_LAYER_LABELS = {
     "desktop_shell": "桌面壳",
     "non_runtime": "文档/测试",
     "version_projection": "版本结算",
+    "assistant_host": "个人助理宿主",
 }
 
 
@@ -808,13 +809,17 @@ def _summarize_changed_layers(buckets: dict[str, list[str]] | None) -> str:
 
 
 def _effect_action_for_buckets(buckets: dict[str, list[str]] | None) -> str:
-    """Human "how does this take effect" line, priority shell>backend>frontend."""
+    """Human "how does this take effect" line, priority shell>backend>assistant host>frontend."""
     if buckets is None:
         return "无法读取变更文件清单，稍后可用 scripts/code_freshness_report.py 核对哪层落后"
     if buckets.get("desktop_shell"):
         return "需更换桌面壳才能生效（新桌面壳正在后台预构建，重启桌面工作台加载）"
+    if buckets.get("backend") and buckets.get("assistant_host"):
+        return "需重启后端并重载个人助理才能生效（共享运行时代码同时服务两者）"
     if buckets.get("backend"):
         return "需重启后端才能生效"
+    if buckets.get("assistant_host"):
+        return "重载个人助理即可生效（桌面端停止并重新启动个人助理）"
     if buckets.get("frontend"):
         return "刷新工作台页面即可生效（运行中的工作台会自动切换到新界面，无需重启后端）"
     if any(buckets.get(bucket) for bucket in ("non_runtime", "version_projection")):
