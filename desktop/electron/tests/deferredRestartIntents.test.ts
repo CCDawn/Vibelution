@@ -429,6 +429,62 @@ describe("single-pending coalescing (upsertPendingDeferredRestartIntent)", () =>
     }
   });
 
+  it("never downgrades requestedBy from electron_main to self_evolution while allowing upgrades", () => {
+    const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
+    try {
+      const first = upsertPendingDeferredRestartIntent({
+        runtimeManagerDir,
+        reason: "operator queued",
+        sourceCommandId: "cmd-op",
+        requestedBy: "electron_main",
+        now: () => NOW_MS
+      });
+      expect(first).not.toBeNull();
+      const downgraded = upsertPendingDeferredRestartIntent({
+        runtimeManagerDir,
+        reason: "self evolution queued",
+        sourceCommandId: "cmd-evo",
+        requestedBy: "self_evolution",
+        now: () => NOW_MS + 2_000
+      });
+      expect(downgraded?.intentId).toBe(first?.intentId);
+      expect(readIntent(intentsDir, first!.intentId)).toMatchObject({
+        requestedBy: "electron_main",
+        reason: "self evolution queued",
+        sourceCommandId: "cmd-evo",
+        updatedAt: new Date(NOW_MS + 2_000).toISOString()
+      });
+
+      // Reverse direction: self_evolution may upgrade to electron_main.
+      const evoRoot = makeWorkspace();
+      try {
+        const evoFirst = upsertPendingDeferredRestartIntent({
+          runtimeManagerDir: evoRoot.runtimeManagerDir,
+          reason: "self evolution queued",
+          sourceCommandId: "cmd-evo-1",
+          requestedBy: "self_evolution",
+          now: () => NOW_MS
+        });
+        upsertPendingDeferredRestartIntent({
+          runtimeManagerDir: evoRoot.runtimeManagerDir,
+          reason: "operator queued",
+          sourceCommandId: "cmd-op-2",
+          requestedBy: "electron_main",
+          now: () => NOW_MS + 3_000
+        });
+        expect(readIntent(evoRoot.intentsDir, evoFirst!.intentId)).toMatchObject({
+          requestedBy: "electron_main",
+          reason: "operator queued",
+          sourceCommandId: "cmd-op-2"
+        });
+      } finally {
+        rmSync(evoRoot.root, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("creates a fresh intent when the only pending one is expired, and never reuses terminal ones", () => {
     const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
     try {

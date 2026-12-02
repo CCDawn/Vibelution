@@ -3870,3 +3870,234 @@ describe("restart bounce points back at the fulfilment pass's own intent (R2)", 
     }
   });
 });
+
+describe("stop-phase unconfirmed backend retirement (R5b)", () => {
+  function stopPhaseHarness(workspaceRoot: string, options: {
+    registeredPid?: number;
+    occupantPid?: number;
+    healthVerified?: boolean;
+    gracefulResult?: { requested: boolean; completed: boolean; status?: number; reason: string };
+    operatorInitiated?: boolean;
+    interruptActiveWork?: boolean;
+    deferredRestartIntentId?: string;
+  } = {}) {
+    const registeredPid = options.registeredPid ?? 51;
+    const occupantPid = options.occupantPid ?? 51;
+    let oldAlive = true;
+    let listening = true;
+    let spawned = false;
+    const terminateProcessTree = vi.fn(async (pid: number) => {
+      if (pid === occupantPid) {
+        oldAlive = false;
+        listening = false;
+      }
+      return true;
+    });
+    const gracefulShutdown = vi.fn(async () => (
+      options.gracefulResult ?? { requested: false, completed: false, reason: "graceful shutdown request timed out" }
+    ));
+    const spawnImpl = vi.fn(() => {
+      spawned = true;
+      listening = true;
+      return {
+        pid: 4242,
+        exitCode: null,
+        killed: false,
+        unref: () => undefined,
+        kill: () => true
+      };
+    });
+    const stateRecord: Record<string, unknown> = {
+      backendPort: 8000,
+      ...(registeredPid > 0
+        ? {
+            backendPid: registeredPid,
+            backendCreateTime: 1,
+            backendExecutable: "C:/Python/pythonw.exe"
+          }
+        : {})
+    };
+    const input = {
+      workspaceRoot,
+      pythonPath: join(workspaceRoot, ".venv", "Scripts", "python.exe"),
+      operation: "restart" as const,
+      interruptActiveWork: options.interruptActiveWork ?? true,
+      operatorInitiated: options.operatorInitiated,
+      deferredRestartIntentId: options.deferredRestartIntentId,
+      command: { commandId: "cmd_r5b_restart", type: "restart" as const, operation: "restart" as const, noBrowser: true },
+      fileExists: (path: string) => path.endsWith("pythonw.exe") || path.endsWith("index.html"),
+      readState: () => stateRecord,
+      writeState: () => undefined,
+      ensureFrontend: async () => undefined,
+      listActiveWork: () => [{ kind: "chat_turn", runId: "run-r5b", status: "running", sessionId: "s1" }],
+      connect: async () => listening,
+      fetchHealth: async () => {
+        if (spawned) {
+          return {
+            status: 200,
+            json: async () => ({ status: "ok", routesReady: true, pid: 4242, workspaceRoot })
+          };
+        }
+        if (options.healthVerified === false) {
+          throw new Error("health probe timed out");
+        }
+        return {
+          status: 200,
+          json: async () => ({ status: "ok", routesReady: true, pid: occupantPid, workspaceRoot })
+        };
+      },
+      resolvePortOwner: async () => {
+        if (spawned) {
+          return { pid: 4242, alive: true, kind: "managed_workbench_backend", trusted: true, residual: false, conflict: false };
+        }
+        return { pid: occupantPid, alive: oldAlive, kind: "managed_workbench_backend", trusted: true, residual: false, conflict: false };
+      },
+      pidAlive: (pid: number) => (pid === occupantPid ? oldAlive : pid === 4242 && spawned),
+      captureProcessIdentity: async ({ pid }: { pid: number }) => ({
+        pid,
+        createTime: 1,
+        executable: "C:/Python/pythonw.exe"
+      }),
+      gracefulShutdown,
+      terminateProcessTree,
+      spawnImpl
+    };
+    return { input, terminateProcessTree, gracefulShutdown, spawnImpl };
+  }
+
+  function readSupervisorFallbackEvents(root: string): Array<Record<string, unknown>> {
+    return readFileSync(join(root, ".runtime", "launcher", "electron-supervisor-events.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  }
+
+  it("retires a registered wedged backend (healthVerified=false) during an operator restart, spawns replacement and records stop_phase_unconfirmed evidence", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-health-unverified-"));
+    try {
+      const { input, terminateProcessTree, gracefulShutdown, spawnImpl } = stopPhaseHarness(root, {
+        healthVerified: false,
+        operatorInitiated: true
+      });
+      const result = await executeMainLineWorkbench(input);
+      expect(result).toMatchObject({
+        accepted: true,
+        operation: "restart",
+        deadlineRetirement: { pid: 51 }
+      });
+      expect(gracefulShutdown).not.toHaveBeenCalled();
+      expect(terminateProcessTree).toHaveBeenCalledWith(51, expect.objectContaining({ pid: 51 }));
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const events = readSupervisorFallbackEvents(root).filter(
+        (event) => event.eventCode === "workbench.backend_deadline_retirement"
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        fields: {
+          commandId: "cmd_r5b_restart",
+          operation: "restart",
+          operatorInitiated: true,
+          trigger: "stop_phase_unconfirmed",
+          pid: 51,
+          retired: true
+        }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("retires a registered backend when graceful shutdown gets no HTTP status during an operator restart, spawns replacement and records evidence", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-no-http-status-"));
+    try {
+      const { input, terminateProcessTree, gracefulShutdown, spawnImpl } = stopPhaseHarness(root, {
+        healthVerified: true,
+        gracefulResult: { requested: false, completed: false, reason: "fetch failed: ECONNRESET" },
+        operatorInitiated: true
+      });
+      const result = await executeMainLineWorkbench(input);
+      expect(result).toMatchObject({
+        accepted: true,
+        operation: "restart",
+        deadlineRetirement: { pid: 51 }
+      });
+      expect(gracefulShutdown).toHaveBeenCalledOnce();
+      expect(terminateProcessTree).toHaveBeenCalledWith(51, expect.objectContaining({ pid: 51 }));
+      expect(spawnImpl).toHaveBeenCalledTimes(1);
+      const events = readSupervisorFallbackEvents(root).filter(
+        (event) => event.eventCode === "workbench.backend_deadline_retirement"
+      );
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        fields: { trigger: "stop_phase_unconfirmed", pid: 51, retired: true }
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never retires when the backend answers graceful shutdown with an HTTP status (409)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-http-409-"));
+    try {
+      const { input, terminateProcessTree, spawnImpl } = stopPhaseHarness(root, {
+        healthVerified: true,
+        gracefulResult: { requested: false, completed: false, status: 409, reason: "active work refused shutdown" },
+        operatorInitiated: true
+      });
+      await expect(executeMainLineWorkbench(input)).rejects.toThrow(/explicit user restart shutdown was not confirmed/);
+      expect(terminateProcessTree).not.toHaveBeenCalled();
+      expect(spawnImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never retires an unconfirmed backend for non-operator commands", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-non-operator-"));
+    try {
+      const { input, terminateProcessTree, spawnImpl } = stopPhaseHarness(root, {
+        healthVerified: false,
+        operatorInitiated: false
+      });
+      await expect(executeMainLineWorkbench(input)).rejects.toThrow(/explicit user restart shutdown was not confirmed/);
+      expect(terminateProcessTree).not.toHaveBeenCalled();
+      expect(spawnImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never retires a same-project occupant that is not a registered backend handle", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-unregistered-"));
+    try {
+      const { input, terminateProcessTree, spawnImpl } = stopPhaseHarness(root, {
+        registeredPid: 99,
+        occupantPid: 51,
+        healthVerified: false,
+        operatorInitiated: true
+      });
+      await expect(executeMainLineWorkbench(input)).rejects.toThrow(/not a registered backend handle/);
+      expect(terminateProcessTree).not.toHaveBeenCalled();
+      expect(spawnImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never retires when a deferred-restart fulfilment carries deferredRestartIntentId with operatorInitiated false", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-r5b-deferred-fulfilment-"));
+    try {
+      const { input, terminateProcessTree, spawnImpl } = stopPhaseHarness(root, {
+        healthVerified: false,
+        operatorInitiated: false,
+        interruptActiveWork: true,
+        deferredRestartIntentId: "intent_ts_from_fulfilment"
+      });
+      await expect(executeMainLineWorkbench(input)).rejects.toThrow(/explicit user restart shutdown was not confirmed/);
+      expect(terminateProcessTree).not.toHaveBeenCalled();
+      expect(spawnImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

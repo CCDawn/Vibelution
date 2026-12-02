@@ -6253,10 +6253,12 @@ async function orchestrateLauncherLifecycleImpl(
       ...(launchRequest ? { onCommand: (commandId: string) => launchRequest.receipt.dispatched(commandId) } : {}),
       ...(admission ? { beforeExecute: () => admission.check(), beforeSpawn: () => admission.check() } : {}),
       interruptActiveWork: provenance === "operator-restart" || (operation === "restart" && provenance === "operator"),
-      // Only operator-proven commands may verify-and-terminate the registered
-      // backend when their execution deadline expires; forwarded, assistant,
-      // window-close and automatic updates keep the plain timeout settlement.
-      operatorInitiated: provenance === "operator" || provenance === "operator-restart",
+      // Only genuine operator-proven commands may verify-and-terminate the
+      // registered backend when its state is unconfirmed or the deadline
+      // expires; deferred-restart fulfilments (carrying deferredRestartIntentId)
+      // originate from non-operator paths and must never force-retire even
+      // though they keep operator-restart interrupt semantics.
+      operatorInitiated: (provenance === "operator" || provenance === "operator-restart") && !deferredRestartIntentId,
       // The deferred-restart fulfilment pass rides its claimed intent id so a
       // bounced submission never queues a duplicate registration.
       ...(deferredRestartIntentId ? { deferredRestartIntentId } : {}),

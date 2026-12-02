@@ -294,11 +294,19 @@ export function upsertPendingDeferredRestartIntent(input: {
         && !pendingIntentIsExpired(intent, now())
     );
     if (existing) {
+      // Never downgrade an operator-originated request to self_evolution: an
+      // operator restart outranks running work while self_evolution waits for
+      // idle. Upgrading self_evolution -> electron_main stays allowed.
+      const existingRequestedBy = String(existing.requestedBy || "").trim();
+      const preserveExistingRequestedBy =
+        Boolean(existingRequestedBy)
+        && existingRequestedBy.toLowerCase() !== "self_evolution"
+        && requestedBy.toLowerCase() === "self_evolution";
       const updated: DeferredRestartIntent = {
         ...existing,
         reason,
         sourceCommandId,
-        requestedBy,
+        requestedBy: preserveExistingRequestedBy ? existingRequestedBy : requestedBy,
         updatedAt: new Date(now()).toISOString()
       };
       writeDeferredRestartIntent(input.runtimeManagerDir, updated);

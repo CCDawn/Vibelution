@@ -70,6 +70,7 @@ import {
   findReusableDeferredRestartIntentById,
   upsertPendingDeferredRestartIntent
 } from "../lifecycle/deferredRestartIntents.js";
+import { DEADLINE_RETIREMENT_EVENT_CODE } from "../lifecycle/mainLine/deadlineRetirement.js";
 import type { WorkbenchLifecycleOperation, WorkbenchLifecycleResult } from "./workbenchLifecycle.js";
 import { trackMainLineBackgroundWork, type MainLineQueuedCommand } from "../lifecycle/mainLine/commandQueue.js";
 
@@ -188,6 +189,13 @@ export type ExecuteMainLineWorkbenchInput = {
   captureRetirement?: typeof captureTrackedWorkbenchJobRetirement;
   /** Explicit operator restart consent to pause active work through graceful shutdown. */
   interruptActiveWork?: boolean;
+  /**
+   * True only for genuine operator-initiated commands (never forwarded,
+   * assistant, automatic, or deferred-restart fulfilment submissions). Grants
+   * stop-phase verified retirement of a registered backend whose state cannot
+   * be confirmed (health unverified or graceful shutdown got no HTTP status).
+   */
+  operatorInitiated?: boolean;
   /**
    * Id of the deferred-restart intent the fulfilment pass claimed before
    * submitting this restart. When the active-work guard bounces the command,
@@ -1268,6 +1276,16 @@ export async function reclaimStaleWorkbenchBackend(input: {
   trackBackground?: (work: Promise<unknown>) => void;
   /** Only an explicitly authorized force-stop may bypass an HTTP 409 active-work refusal. */
   forceRetireOnActiveWorkRefusal?: boolean;
+  /**
+   * Operator-initiated stop-phase escape: when the occupant is a registered
+   * backend handle and its state cannot be confirmed (health unverified or
+   * graceful shutdown received no HTTP status), proceed to identity-checked
+   * retirement instead of withholding it; any HTTP response (incl. 409) stays
+   * untouched.
+   */
+  retireUnconfirmedBackend?: boolean;
+  commandId?: string;
+  operation?: string;
   registeredPids?: number[];
   extraPids?: number[];
   now?: () => number;
@@ -1286,6 +1304,8 @@ export async function reclaimStaleWorkbenchBackend(input: {
    * registrations; no process behind them was signalled.
    */
   foreignReusePids?: number[];
+  /** Present when stop-phase verified retirement cleared an unconfirmed registered backend. */
+  deadlineRetirement?: { pid: number; reason: string };
 }> {
   input.signal?.throwIfAborted();
   const port = Math.trunc(input.port);
@@ -1512,6 +1532,7 @@ export async function reclaimStaleWorkbenchBackend(input: {
   }
   let gracefulCompleted = false;
   let graceful: GracefulWorkbenchShutdownResult | undefined;
+  let stopPhaseUnconfirmedRetired = false;
   if (occupant.healthVerified === false && !input.captureProcessIdentity) {
     // An inventory-adopted occupant has no live health proof, so the only
     // acceptable retirement evidence is the identity-checked owned-tree
@@ -1557,13 +1578,30 @@ export async function reclaimStaleWorkbenchBackend(input: {
       }
     }
     const restartPauseConfirmed = graceful?.status === 202 && graceful.requested;
-    if (!gracefulCompleted && input.interruptActiveWork && !restartPauseConfirmed) {
+    // "Unconfirmed" means either /api/health was never confirmed (inventory-
+    // adopted wedged backend) or graceful shutdown got no HTTP status at all
+    // (transport error / timeout / missing token). Any HTTP status (incl. 409)
+    // proves the backend answered and must never be force-retired. Only
+    // operator commands targeting a registered backend handle may fall through
+    // to identity-checked retirement below.
+    const backendStateUnconfirmed =
+      occupant.healthVerified === false
+      || (graceful !== undefined && graceful.status === undefined && !graceful.completed);
+    const occupantIsRegistered = registeredPids.includes(occupant.pid);
+    const allowUnconfirmedStopPhaseRetire =
+      !gracefulCompleted
+      && input.retireUnconfirmedBackend === true
+      && backendStateUnconfirmed
+      && occupantIsRegistered;
+    if (!gracefulCompleted && input.interruptActiveWork && !restartPauseConfirmed && !allowUnconfirmedStopPhaseRetire) {
       return {
         reclaimed: false,
         activeWorkBlocked: graceful?.status === 409,
         reason: graceful?.reason
           ? `explicit user restart shutdown was not confirmed: ${graceful.reason}`
-          : "explicit user restart shutdown was not confirmed; verified process-tree retirement was withheld",
+          : input.retireUnconfirmedBackend === true && backendStateUnconfirmed && !occupantIsRegistered
+            ? `explicit user restart shutdown was not confirmed; occupant pid ${occupant.pid} is not a registered backend handle, so verified process-tree retirement was withheld`
+            : "explicit user restart shutdown was not confirmed; verified process-tree retirement was withheld",
         verifiedPid: occupant.pid
       };
     }
@@ -1608,6 +1646,9 @@ export async function reclaimStaleWorkbenchBackend(input: {
           reason: `stale backend pid ${occupant.pid} process-tree retirement was not verified`,
           verifiedPid: occupant.pid
         };
+      }
+      if (allowUnconfirmedStopPhaseRetire) {
+        stopPhaseUnconfirmedRetired = true;
       }
     }
   } else {
@@ -1679,13 +1720,36 @@ export async function reclaimStaleWorkbenchBackend(input: {
   const retiredUnregisteredPid = [...registeredPids, ...extraPids].includes(occupant.pid)
     ? undefined
     : occupant.pid;
+  let deadlineRetirement: { pid: number; reason: string } | undefined;
+  if (stopPhaseUnconfirmedRetired) {
+    const retirementReason = occupant.healthVerified === false
+      ? `stop-phase verified retirement terminated registered backend pid ${occupant.pid} after health check could not be confirmed`
+      : `stop-phase verified retirement terminated registered backend pid ${occupant.pid} after graceful shutdown received no HTTP response`;
+    deadlineRetirement = { pid: occupant.pid, reason: retirementReason };
+    appendSupervisorEventFallback(input.workspaceRoot, {
+      eventCode: DEADLINE_RETIREMENT_EVENT_CODE,
+      message: retirementReason.slice(0, 300),
+      fields: {
+        commandId: input.commandId ?? "",
+        operation: input.operation ?? "",
+        operatorInitiated: true,
+        trigger: "stop_phase_unconfirmed",
+        pid: occupant.pid,
+        attempted: true,
+        identityVerified: true,
+        healthConfirmed: false,
+        retired: true
+      }
+    });
+  }
   return {
     reclaimed: true,
     reason: gracefulCompleted
       ? `gracefully stopped stale backend pid ${occupant.pid} on port ${Math.trunc(input.port)}`
       : `reclaimed stale backend pid ${occupant.pid} on port ${Math.trunc(input.port)}`,
     verifiedPid: occupant.pid,
-    ...(retiredUnregisteredPid ? { retiredUnregisteredPid } : {})
+    ...(retiredUnregisteredPid ? { retiredUnregisteredPid } : {}),
+    ...(deadlineRetirement ? { deadlineRetirement } : {})
   };
 }
 
@@ -1714,9 +1778,14 @@ export async function resolveBindableWorkbenchPort(input: {
   trackBackground?: (work: Promise<unknown>) => void;
   /** Only an explicitly authorized force-stop may bypass an HTTP 409 active-work refusal. */
   forceRetireOnActiveWorkRefusal?: boolean;
+  /** Operator-initiated stop-phase retirement escape for unconfirmed registered backends. */
+  retireUnconfirmedBackend?: boolean;
+  registeredPids?: number[];
+  commandId?: string;
+  operation?: string;
   now?: () => number;
   delay?: (ms: number) => Promise<void>;
-}): Promise<{ port: number; note: string }> {
+}): Promise<{ port: number; note: string; deadlineRetirement?: { pid: number; reason: string } }> {
   input.signal?.throwIfAborted();
   const host = input.host?.trim() || DEFAULT_WORKBENCH_HOST;
   const connect = input.connect ?? ((port, nextHost) => probeTcpConnect(port, nextHost));
@@ -1759,7 +1828,8 @@ export async function resolveBindableWorkbenchPort(input: {
       port: preferred,
       note: reclaim.reclaimed
         ? `port ${preferred} held stale backend pid ${occupant.pid} of this project; reclaimed`
-        : `port ${preferred} released while reclaiming a stale backend of this project`
+        : `port ${preferred} released while reclaiming a stale backend of this project`,
+      ...(reclaim.deadlineRetirement ? { deadlineRetirement: reclaim.deadlineRetirement } : {})
     };
   }
   for (let offset = 1; offset <= 48; offset += 1) {
@@ -2409,6 +2479,7 @@ export async function executeMainLineWorkbench(
       activeWorkBlocked?: boolean;
       retiredUnregisteredPid?: number;
       foreignReusePids?: number[];
+      deadlineRetirement?: { pid: number; reason: string };
     };
     if (gracefulShutdown && terminateProcessTree) {
       staleReclaim = await reclaimStaleWorkbenchBackend({
@@ -2431,6 +2502,9 @@ export async function executeMainLineWorkbench(
         trackBackground: trackCommandBackground,
         interruptActiveWork: input.interruptActiveWork,
         forceRetireOnActiveWorkRefusal: operation === "force-stop",
+        retireUnconfirmedBackend: input.operatorInitiated === true,
+        commandId,
+        operation,
         registeredPids: retainedBackendTreePids,
         extraPids: retainedExtraPids
       });
@@ -2511,6 +2585,9 @@ export async function executeMainLineWorkbench(
           gracefulShutdown,
           trackBackground: trackCommandBackground,
           forceRetireOnActiveWorkRefusal: operation === "force-stop",
+          retireUnconfirmedBackend: input.operatorInitiated === true,
+          commandId,
+          operation,
           registeredPids: pendingBackendTreePids,
           extraPids: pendingExtraPids
         });
@@ -2556,6 +2633,9 @@ export async function executeMainLineWorkbench(
         controlToken: input.controlToken,
         trackBackground: trackCommandBackground,
         forceRetireOnActiveWorkRefusal: operation === "force-stop",
+        retireUnconfirmedBackend: input.operatorInitiated === true,
+        commandId,
+        operation,
         registeredPids: retainedBackendTreePids,
         extraPids: retainedExtraPids
       });
@@ -2646,7 +2726,10 @@ export async function executeMainLineWorkbench(
       lastSource: "electron_main",
       updatedAt: isoNow(input.now)
     });
-    return accepted(operation, commandId, lifecycleWarning ? { message: lifecycleWarning } : {});
+    return accepted(operation, commandId, {
+      ...(lifecycleWarning ? { message: lifecycleWarning } : {}),
+      ...(staleReclaim.deadlineRetirement ? { deadlineRetirement: staleReclaim.deadlineRetirement } : {})
+    });
   }
 
   if (operation === "restart" && !input.interruptActiveWork) {
@@ -2825,7 +2908,7 @@ export async function executeMainLineWorkbench(
       }
     : undefined;
   const unverifiedHandles: number[] = [];
-  let resolved: { port: number; note: string };
+  let resolved: { port: number; note: string; deadlineRetirement?: { pid: number; reason: string } };
   let unretiredRegisteredNote = "";
   try {
     const liveUnverifiedBrowserHandles = liveUnverifiedBrowserWindowHandles(
@@ -2841,7 +2924,9 @@ export async function executeMainLineWorkbench(
     // Classify and, when necessary, gracefully retire the port occupant before
     // touching registered handles. An explicit operator restart can ask the
     // backend to pause and persist active work; any process-tree fallback still
-    // requires a 202 pause acknowledgement plus verified process ownership.
+    // requires a 202 pause acknowledgement plus verified process ownership,
+    // except for an operator command whose registered backend cannot be
+    // confirmed (health unverified or no HTTP response).
     resolved = await resolveBindableWorkbenchPort({
       preferred,
       host,
@@ -2860,9 +2945,13 @@ export async function executeMainLineWorkbench(
       gracefulShutdown,
       trackBackground: trackCommandBackground,
       interruptActiveWork: input.interruptActiveWork,
-      forceRetireOnActiveWorkRefusal: false
+      forceRetireOnActiveWorkRefusal: false,
+      retireUnconfirmedBackend: input.operatorInitiated === true,
+      registeredPids: retainedBackendTreePids,
+      commandId,
+      operation
     });
-    if (input.interruptActiveWork && !restartPauseConfirmed
+    if (input.interruptActiveWork && !restartPauseConfirmed && !resolved.deadlineRetirement
       && (retainedBackendTreePids.length > 0 || retainedExtraPids.length > 0)) {
       throw new Error("explicit user restart shutdown was not confirmed; registered trees were retained before a new backend could start");
     }
@@ -3156,5 +3245,9 @@ export async function executeMainLineWorkbench(
       updatedAt: isoNow(input.now)
     }, input.signal);
   }
-  return accepted(operation, commandId);
+  return accepted(
+    operation,
+    commandId,
+    resolved.deadlineRetirement ? { deadlineRetirement: resolved.deadlineRetirement } : {}
+  );
 }

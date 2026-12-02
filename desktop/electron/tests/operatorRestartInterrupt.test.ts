@@ -37,12 +37,13 @@ describe("operator restart interrupt intent", () => {
     expect(condition).not.toContain("forwarded");
   });
 
-  it("grants deadline retirement only to operator-proven provenance", () => {
-    const anchor = mainSource.indexOf('operatorInitiated: provenance === "operator"');
+  it("grants deadline retirement only to genuine operator provenance and excludes deferred-restart fulfilments", () => {
+    const anchor = mainSource.indexOf('operatorInitiated: (provenance === "operator" || provenance === "operator-restart") && !deferredRestartIntentId');
     expect(anchor).toBeGreaterThanOrEqual(0);
     const wiring = mainSource.slice(anchor, anchor + 160);
     expect(wiring).toContain('provenance === "operator"');
     expect(wiring).toContain('provenance === "operator-restart"');
+    expect(wiring).toContain("!deferredRestartIntentId");
     expect(wiring).not.toContain("forwarded");
     expect(wiring).not.toContain("assistant");
     // The approved desktop-shell shutdown is an operator decision too.

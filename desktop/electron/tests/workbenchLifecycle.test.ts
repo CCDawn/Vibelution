@@ -270,6 +270,7 @@ describe("runWorkbenchLifecycle command settlement evidence", () => {
         fields: {
           operation: "stop",
           operatorInitiated: true,
+          trigger: "execution_deadline",
           pid: 4242,
           identityVerified: true,
           healthConfirmed: false,
