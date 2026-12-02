@@ -15,10 +15,13 @@ export type AssistantBridgeOwner = {
   contents?: Contents;
   host: { start(): Promise<unknown>; request(payload: AssistantHostRequest): Promise<unknown>;
     snapshot?(): { state: string };
-    /** Main-only user restart (budget refill + config apply). Optional so
-     * existing test doubles keep compiling; a missing implementation fails
-     * closed with ASSISTANT_HOST_UNAVAILABLE. */
-    restartForUser?(input: { reason: "config_apply" | "user_request" }): Promise<{ state: string }>; };
+    /** Main-only user restart (budget refill + config apply + code reload).
+     * Optional so existing test doubles keep compiling; a missing
+     * implementation fails closed with ASSISTANT_HOST_UNAVAILABLE. */
+    restartForUser?(input: { reason: "config_apply" | "user_request" | "code_reload" }): Promise<{ state: string }>;
+    /** Idle-only code reload: refuses with state "busy" when the host is not
+     * idle instead of interrupting work. Optional like restartForUser. */
+    reloadForCode?(): Promise<{ reloaded: boolean; state: string }>; };
   setExpanded(expanded: boolean): unknown;
   hide(): void;
   openLauncher?(): Promise<{ opened: boolean }>;
@@ -87,10 +90,30 @@ export async function invokeAssistant(event: Sender, payload: unknown, owner: As
     // itself. This is the only path that revives a host whose respawn budget
     // is exhausted (explicit user consent) and how a saved provider config
     // reaches a resident host. `reason` is bounded forensics, never a payload.
+    // reason "code_reload" is the idle-only reload: a busy host refuses with
+    // ASSISTANT_HOST_BUSY instead of interrupting running work.
     const reason = request.reason;
     if (Object.keys(request).length !== 2 || typeof reason !== "string"
-      || (reason !== "config_apply" && reason !== "user_request")) {
+      || (reason !== "config_apply" && reason !== "user_request" && reason !== "code_reload")) {
       throw new Error("ASSISTANT_REQUEST_INVALID");
+    }
+    if (reason === "code_reload") {
+      const reload = owner.host.reloadForCode;
+      if (!reload) throw new Error("ASSISTANT_HOST_UNAVAILABLE");
+      let outcome: { reloaded: boolean; state: string };
+      try {
+        outcome = await reload.call(owner.host);
+      } catch (error) {
+        throw new Error(error instanceof Error && /^ASSISTANT_[A-Z_]+$/.test(error.message)
+          ? error.message : "ASSISTANT_HOST_RESTART_FAILED");
+      }
+      // A busy host must surface as its own bounded code so the renderer can
+      // explain "will reload automatically" instead of a generic failure.
+      if (outcome.state === "busy") throw new Error("ASSISTANT_HOST_BUSY");
+      if (!outcome.reloaded) {
+        throw new Error(/^ASSISTANT_[A-Z_]+$/.test(outcome.state) ? outcome.state : "ASSISTANT_HOST_RESTART_FAILED");
+      }
+      return { restarted: true, state: outcome.state };
     }
     const restart = owner.host.restartForUser;
     if (!restart) throw new Error("ASSISTANT_HOST_UNAVAILABLE");

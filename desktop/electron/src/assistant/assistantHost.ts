@@ -872,7 +872,7 @@ export class AssistantHost {
    * RESPAWN_MAX_ATTEMPTS unexpected deaths, and only an explicit call like
    * this one can clear it.
    */
-  restartForUser(input?: { reason?: "config_apply" | "user_request" }): Promise<AssistantHostSnapshot> {
+  restartForUser(input?: { reason?: "config_apply" | "user_request" | "code_reload" }): Promise<AssistantHostSnapshot> {
     if (this.options.startupSignal?.aborted) return Promise.reject(new HostError("ASSISTANT_STOPPED"));
     if (this.migrationAdmission || this.lifecycleAdmission || this.stopping) {
       return Promise.reject(new HostError("ASSISTANT_LIFECYCLE_CLOSING"));
@@ -885,6 +885,25 @@ export class AssistantHost {
     console.warn(`ASSISTANT_HOST_RESTART phase=user_restart reason=${input?.reason ?? "user_request"} `
       + `budget_refilled=${wasSuspended ? "exhausted" : "healthy"} state=${this.view.state}`);
     return this.stop().then(() => this.startOwned(false));
+  }
+
+  /**
+   * Code-reload entry for the idle auto-reload watch and the topbar button.
+   * Unlike restartForUser it never interrupts a working host: a non-idle
+   * lifecycle observation (active producer, uncertain or unobservable state)
+   * refuses with "busy" instead of stopping, so applied code waits for the
+   * host to go idle. An idle host reloads through the same stop + start
+   * path as restartForUser; the returned state is the fresh generation's.
+   */
+  async reloadForCode(): Promise<{ reloaded: boolean; state: string }> {
+    const status = await this.lifecycleStatus();
+    if (status !== "idle") return { reloaded: false, state: "busy" };
+    try {
+      const snapshot = await this.restartForUser({ reason: "code_reload" });
+      return { reloaded: snapshot.state === "ready", state: snapshot.state };
+    } catch (error) {
+      return { reloaded: false, state: error instanceof HostError ? error.code : "ASSISTANT_HOST_RESTART_FAILED" };
+    }
   }
 
   /**

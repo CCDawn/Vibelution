@@ -2326,6 +2326,55 @@ describe("AssistantHost liveness watch and bounded respawn", () => {
     await host.stop();
   });
 
+  it("restartForUser accepts the code_reload reason like any explicit restart", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { host, native, active } = fixture({ graceful: true });
+    await host.start();
+    const snapshot = await host.restartForUser({ reason: "code_reload" });
+    expect(snapshot).toEqual({ state: "ready", errorCode: null });
+    expect(native.spawn).toHaveBeenCalledTimes(2);
+    const restartLine = warnSpy.mock.calls.map(([line]) => String(line)).find(line => line.includes("ASSISTANT_HOST_RESTART"));
+    expect(restartLine).toContain("reason=code_reload");
+    await host.stop();
+    warnSpy.mockRestore();
+  });
+
+  it.each(["active", "unknown"] as const)("reloadForCode refuses to interrupt a %s host", async state => {
+    const { host, native, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    fetchImpl.mockResolvedValueOnce(Response.json({ schemaVersion: 1, state }));
+    await expect(host.reloadForCode()).resolves.toEqual({ reloaded: false, state: "busy" });
+    // Nothing was restarted: the generation that was serving keeps serving.
+    expect(native.spawn).toHaveBeenCalledTimes(1);
+    await host.stop();
+  });
+
+  it("reloadForCode treats an unparsable observation as busy and keeps the host", async () => {
+    const { host, native, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    // The generic handler answers unknown endpoints; a payload without the
+    // fixed schema is a lost observation, never a reload consent.
+    await expect(host.reloadForCode()).resolves.toEqual({ reloaded: false, state: "busy" });
+    expect(native.spawn).toHaveBeenCalledTimes(1);
+    await host.stop();
+  });
+
+  it("reloadForCode restarts an idle host through stop + start", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { host, native, fetchImpl, active } = fixture({ graceful: true });
+    await host.start();
+    const firstJob = [...active.keys()].at(-1)!;
+    fetchImpl.mockResolvedValueOnce(Response.json({ schemaVersion: 1, state: "idle" }));
+    await expect(host.reloadForCode()).resolves.toEqual({ reloaded: true, state: "ready" });
+    expect(native.spawn).toHaveBeenCalledTimes(2);
+    // The old generation is retired, not left behind.
+    expect(active.get(firstJob)).toBeUndefined();
+    const restartLine = warnSpy.mock.calls.map(([line]) => String(line)).find(line => line.includes("ASSISTANT_HOST_RESTART"));
+    expect(restartLine).toContain("reason=code_reload");
+    await host.stop();
+    warnSpy.mockRestore();
+  });
+
   it("does not respawn after a shell-initiated stop", async () => {
     vi.useFakeTimers();
     const { host, native, active } = fixture({ graceful: true });

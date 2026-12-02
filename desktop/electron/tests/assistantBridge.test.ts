@@ -54,6 +54,35 @@ describe("Launcher assistant private bridge", () => {
       .rejects.toThrow("ASSISTANT_HOST_UNAVAILABLE");
   });
 
+  it("routes reason code_reload through the idle-only reload and surfaces ASSISTANT_HOST_BUSY", async () => {
+    const { owner, event } = setup();
+    owner.host.reloadForCode = vi.fn(async () => ({ reloaded: true, state: "ready" }));
+    await expect(invokeAssistant(event, { operation: "restartHost", reason: "code_reload" }, owner))
+      .resolves.toEqual({ restarted: true, state: "ready" });
+    expect(owner.host.reloadForCode).toHaveBeenCalledExactlyOnceWith();
+    // The reload verb owns its lifecycle exactly like restartHost.
+    expect(owner.host.start).not.toHaveBeenCalled();
+    expect(owner.host.request).not.toHaveBeenCalled();
+    // A busy host surfaces as its own bounded code, never a generic failure.
+    owner.host.reloadForCode = vi.fn(async () => ({ reloaded: false, state: "busy" }));
+    await expect(invokeAssistant(event, { operation: "restartHost", reason: "code_reload" }, owner))
+      .rejects.toThrow("ASSISTANT_HOST_BUSY");
+    // Other bounded reload failures keep the existing pass-through contract.
+    owner.host.reloadForCode = vi.fn(async () => ({ reloaded: false, state: "ASSISTANT_LIFECYCLE_CLOSING" }));
+    await expect(invokeAssistant(event, { operation: "restartHost", reason: "code_reload" }, owner))
+      .rejects.toThrow("ASSISTANT_LIFECYCLE_CLOSING");
+    owner.host.reloadForCode = vi.fn(async () => { throw new Error("socket exploded"); });
+    await expect(invokeAssistant(event, { operation: "restartHost", reason: "code_reload" }, owner))
+      .rejects.toThrow("ASSISTANT_HOST_RESTART_FAILED");
+    // Payload shape stays exactly 2 keys; the reason is bounded.
+    for (const payload of [{ operation: "restartHost", reason: "code_reload", extra: 1 }, { operation: "restartHost", reason: "reload" }])
+      await expect(invokeAssistant(event, payload, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    // A host double without reloadForCode fails closed.
+    delete (owner.host as { reloadForCode?: unknown }).reloadForCode;
+    await expect(invokeAssistant(event, { operation: "restartHost", reason: "code_reload" }, owner))
+      .rejects.toThrow("ASSISTANT_HOST_UNAVAILABLE");
+  });
+
   it("admits only closed queue mutations from the owned frame before starting the host", async () => {
     const { owner, event } = setup();
     const requests = [
