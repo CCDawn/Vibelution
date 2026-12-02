@@ -15,6 +15,147 @@ from core.web import lifecycle
 from core.web.startup_jobs import StartupJobGroup
 
 
+def test_heavy_prewarm_callbacks_do_not_compete_with_each_other(monkeypatch):
+    async def ready(_app):
+        return {}
+
+    monkeypatch.setattr(lifecycle, "_await_startup_prewarm_gate", ready)
+    entered = threading.Event()
+    release = threading.Event()
+    second_entered = threading.Event()
+
+    def first(_timings):
+        entered.set()
+        assert release.wait(2)
+
+    async def exercise():
+        jobs = StartupJobGroup()
+        first_task = jobs.start_async("first", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, first, worker_name="first-cache", startup_jobs=jobs,
+        ))
+        assert await asyncio.to_thread(entered.wait, 1)
+        second_task = jobs.start_async("second", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, lambda _timings: second_entered.set(), worker_name="second-cache", startup_jobs=jobs,
+        ))
+        try:
+            assert not await asyncio.to_thread(second_entered.wait, .1)
+        finally:
+            release.set()
+            await asyncio.gather(first_task, second_task)
+            closed = await jobs.shutdown(deadline=time.monotonic() + 1)
+        assert second_entered.is_set()
+        assert closed["closed"] is True
+        assert closed["pendingWorkers"] == []
+
+    asyncio.run(exercise())
+
+
+def test_queued_prewarm_can_cancel_without_blocking_foreground_or_another_lifespan(monkeypatch):
+    async def ready(_app):
+        return {}
+
+    monkeypatch.setattr(lifecycle, "_await_startup_prewarm_gate", ready)
+    entered = threading.Event()
+    release = threading.Event()
+    queued_entered = threading.Event()
+
+    def first(_timings):
+        entered.set()
+        assert release.wait(2)
+
+    async def exercise():
+        jobs, other = StartupJobGroup(), StartupJobGroup()
+        first_task = jobs.start_async("held-cache", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, first, worker_name="held-cache-worker", startup_jobs=jobs,
+        ))
+        assert await asyncio.to_thread(entered.wait, 1)
+        queued = jobs.start_async("queued-cache", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, lambda _timings: queued_entered.set(), worker_name="queued-cache-worker", startup_jobs=jobs,
+        ))
+        try:
+            await asyncio.sleep(0)
+            assert await asyncio.wait_for(jobs.run_sync("foreground", lambda: "foreground"), .5) == "foreground"
+            assert await asyncio.wait_for(lifecycle._run_prewarm_heavy_after_routes_ready(
+                None, lambda _timings: "other", worker_name="other-cache-worker", startup_jobs=other,
+            ), .5) == "other"
+            queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await queued
+            assert not queued_entered.is_set()
+            assert not jobs.should_stop()
+        finally:
+            release.set()
+            await asyncio.gather(first_task, queued, return_exceptions=True)
+            for group in (jobs, other):
+                assert (await group.shutdown(deadline=time.monotonic() + 1))["closed"] is True
+
+    asyncio.run(exercise())
+
+
+def test_failed_prewarm_releases_the_next_cache_owner(monkeypatch):
+    async def ready(_app):
+        return {}
+
+    def fail(_timings):
+        raise RuntimeError("cache unavailable")
+
+    monkeypatch.setattr(lifecycle, "_await_startup_prewarm_gate", ready)
+
+    async def exercise():
+        jobs = StartupJobGroup()
+        try:
+            with pytest.raises(RuntimeError, match="cache unavailable"):
+                await lifecycle._run_prewarm_heavy_after_routes_ready(
+                    None, fail, worker_name="failed-cache", startup_jobs=jobs,
+                )
+            assert await lifecycle._run_prewarm_heavy_after_routes_ready(
+                None, lambda _timings: "next", worker_name="next-cache", startup_jobs=jobs,
+            ) == "next"
+        finally:
+            closed = await jobs.shutdown(deadline=time.monotonic() + 1)
+            assert closed["pendingTasks"] == []
+            assert closed["pendingWorkers"] == []
+            assert closed["failedOwnerCount"] == 1
+
+    asyncio.run(exercise())
+
+
+def test_shutdown_retires_active_prewarm_and_never_starts_queued_cache(monkeypatch):
+    async def ready(_app):
+        return {}
+
+    monkeypatch.setattr(lifecycle, "_await_startup_prewarm_gate", ready)
+    entered, release, queued_entered = threading.Event(), threading.Event(), threading.Event()
+
+    def first(_timings):
+        entered.set()
+        assert release.wait(2)
+
+    async def exercise():
+        jobs = StartupJobGroup()
+        first_task = jobs.start_async("active-cache", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, first, worker_name="active-cache-worker", startup_jobs=jobs,
+        ))
+        assert await asyncio.to_thread(entered.wait, 1)
+        queued = jobs.start_async("queued-cache", lifecycle._run_prewarm_heavy_after_routes_ready(
+            None, lambda _timings: queued_entered.set(), worker_name="queued-cache-worker", startup_jobs=jobs,
+        ))
+        await asyncio.sleep(0)
+        closing = asyncio.create_task(jobs.shutdown(deadline=time.monotonic() + 1))
+        try:
+            await asyncio.sleep(0)
+            assert not closing.done()
+        finally:
+            release.set()
+            closed = await closing
+            await asyncio.gather(first_task, queued, return_exceptions=True)
+        assert not queued_entered.is_set()
+        assert closed["closed"] is True
+        assert closed["pendingWorkers"] == []
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("web,enabled,expects_gate", [(True, "1", True), (False, "1", False), (True, "0", False)])
 def test_lifespan_only_defers_companion_heartbeat_for_gated_web_startup(monkeypatch, web, enabled, expects_gate):
     from core.web.services import virtual_human_life_service as life

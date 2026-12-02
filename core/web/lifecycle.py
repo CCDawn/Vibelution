@@ -540,7 +540,7 @@ async def _run_prewarm_heavy_after_routes_ready(
 
     gate_timings = await _await_startup_prewarm_gate(app)
     if startup_jobs is not None:
-        return await startup_jobs.run_sync(worker_name, heavy, gate_timings)
+        return await startup_jobs.run_prewarm(worker_name, heavy, gate_timings)
     worker = asyncio.create_task(asyncio.to_thread(heavy, gate_timings), name=worker_name)
     try:
         # Shield the scan so cancellation reaches this owner first; shutdown
@@ -1770,12 +1770,12 @@ async def prewarm_ui_caches_on_startup(
         )
     else:
         jobs = (
-            startup_jobs.run_sync("startup-key-tools-prewarm", _prewarm_key_tool_definitions),
-            startup_jobs.run_sync(
+            startup_jobs.run_prewarm("startup-key-tools-prewarm", _prewarm_key_tool_definitions),
+            startup_jobs.run_prewarm(
                 "startup-web-search-prewarm",
                 _prewarm_web_search_availability,
             ),
-            startup_jobs.run_sync("startup-git-memory-prewarm", _prewarm_git_memory_on_startup),
+            startup_jobs.run_prewarm("startup-git-memory-prewarm", _prewarm_git_memory_on_startup),
         )
     results = await asyncio.gather(*jobs)
     git_state, git_duration_ms = results[2]

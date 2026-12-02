@@ -30,7 +30,12 @@ def _relay_config(**extra):
         "llm.profiles.primary.model": "chat-model",
     }
     options.update(extra)
-    return make_config(**options)
+    config = make_config(**options)
+    # Legacy inline imports start disabled. These synthetic providers opt in
+    # explicitly so the tests exercise warmup rather than the import policy.
+    for provider in config.llm.providers.values():
+        provider.enabled = True
+    return config
 
 
 class _FakeWarmupClient:
@@ -254,6 +259,7 @@ def test_only_enabled_credentialed_referenced_providers_are_warmed(monkeypatch):
                 "default": ProviderConfig(
                     provider_id="default",
                     kind="relay",
+                    enabled=True,
                     api_key="test-key",
                     base_url="https://relay.example.test/v1",
                 ),
@@ -269,6 +275,7 @@ def test_only_enabled_credentialed_referenced_providers_are_warmed(monkeypatch):
                 "keyless": ProviderConfig(
                     provider_id="keyless",
                     kind="relay",
+                    enabled=True,
                     base_url="https://keyless.example.test/v1",
                 ),
             },

@@ -72,6 +72,7 @@ class StartupJobGroup:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._failed_owner_count = 0
         self._shutdown_deadline: float | None = None
+        self._prewarm_lock = asyncio.Lock()
 
     def should_stop(self) -> bool:
         return self._stop_requested.is_set()
@@ -221,6 +222,22 @@ class StartupJobGroup:
 
     def request_stop(self) -> None:
         self._stop_requested.set()
+
+    async def run_prewarm(
+        self,
+        name: str,
+        callback: Callable[..., Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Keep optional cache workers from competing for the GIL at boot.
+
+        Only cache prewarms use this per-lifespan lane. Their worker remains
+        owned by run_sync; foreground and recovery work can run independently.
+        """
+
+        async with self._prewarm_lock:
+            return await self.run_sync(name, callback, *args, **kwargs)
 
     async def shutdown(self, *, deadline: float) -> dict[str, Any]:
         self._shutdown_deadline = deadline
