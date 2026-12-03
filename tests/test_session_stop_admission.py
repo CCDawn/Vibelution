@@ -1,11 +1,12 @@
 """Stop, native turn identity and queue admission share one ordering boundary."""
 
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Event, Lock
 
 import pytest
 
-from core.chat.conversation_ledger import append_conversation_event, load_conversation_events
+from core.chat.conversation_ledger import append_conversation_event, conversation_ledger_path, load_conversation_events
 from core.runtime_manager.work_run_store import WorkRunStore
 from core.ui.chat_state import load_session_chat_state, save_session_chat_state
 from core.web.services import session_service as s
@@ -351,8 +352,8 @@ def test_worker_cleanup_between_initial_stop_reads_does_not_resurrect_turn(isola
     assert not queued_turns.session_queue_hold_active(session_id)
 
 
-@pytest.mark.parametrize("new_admission", [None, s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED])
-def test_missing_controller_restored_against_historical_journal(isolated_session, monkeypatch, new_admission):
+@pytest.fixture
+def missing_controller_session(isolated_session, monkeypatch):
     session_id = isolated_session
     append_conversation_event(s.PROJECT_ROOT, session_id, "historical", s.EVENT_TURN_STARTED, status="running")
     append_conversation_event(s.PROJECT_ROOT, session_id, "historical", s.EVENT_TURN_COMPLETED, status="completed")
@@ -367,6 +368,12 @@ def test_missing_controller_restored_against_historical_journal(isolated_session
 
     pending = []
     monkeypatch.setattr(control, "_persist_interrupted_snapshot_async", lambda svc, sid, snapshot, *, lang: pending.append(snapshot))
+    return session_id, pending
+
+
+@pytest.mark.parametrize("new_admission", [None, s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED])
+def test_missing_controller_restored_against_historical_journal(missing_controller_session, new_admission):
+    session_id, pending = missing_controller_session
     response = control.request_stop_session_turn(
         session_id, expected_turn_id="turn-a", fast_ack=True, cascade=False, freeze_queue=True,
     )
@@ -391,6 +398,93 @@ def test_missing_controller_restored_against_historical_journal(isolated_session
     else:
         assert [event.event_type for event in events] == [s.EVENT_TURN_INTERRUPTED]
         assert load_session_chat_state(s.PROJECT_ROOT, session_id) == newer_state
+
+
+def test_recovery_cursor_keeps_watermark_after_empty_journal_rewrite(missing_controller_session):
+    from core.chat.turn_journal import rewrite_turn_events
+
+    session_id, _ = missing_controller_session
+    cursor = control.latest_turn_sequence(s.PROJECT_ROOT, session_id, strict=True)
+    assert cursor > 0
+    rewrite_turn_events(s.PROJECT_ROOT, session_id, [])
+    assert control.latest_turn_sequence(s.PROJECT_ROOT, session_id, strict=True) == cursor
+
+
+@pytest.mark.parametrize("read_target", ["journal", "watermark"])
+def test_missing_controller_journal_read_failure_is_retryable(missing_controller_session, monkeypatch, read_target):
+    session_id, pending = missing_controller_session
+    journal_path = conversation_ledger_path(s.PROJECT_ROOT, session_id)
+    unreadable_path = journal_path if read_target == "journal" else journal_path.with_name(f"{journal_path.name}.watermark")
+    before_events = load_conversation_events(s.PROJECT_ROOT, session_id)
+    before_work_run = s._WORK_RUN_STORE.load_snapshot("chat_turn", "turn-a")
+    path_open = Path.open
+    failed_reads = []
+    sent_signals = []
+    monkeypatch.setattr(s, "_record_chat_next_state_signal", lambda **signal: sent_signals.append(signal))
+
+    def deny_journal_read(path, mode="r", *args, **kwargs):
+        if path == unreadable_path and mode.startswith("r"):
+            failed_reads.append(path)
+            assert not s._RUNNING_SESSIONS_LOCK.locked()
+            assert s._get_session_turn_control(session_id) is None
+            raise PermissionError("temporarily unavailable Journal")
+        return path_open(path, mode, *args, **kwargs)
+
+    def stop():
+        return control.request_stop_session_turn(
+            session_id, expected_turn_id="turn-a", fast_ack=True, cascade=False, freeze_queue=True,
+        )
+
+    with monkeypatch.context() as denied:
+        denied.setattr(Path, "open", deny_journal_read)
+        with pytest.raises(s.SessionBusyError) as exc_info:
+            stop()
+
+    assert failed_reads and isinstance(exc_info.value.__cause__, PermissionError)
+    assert s._is_session_running(session_id)
+    assert s._current_session_turn_id(session_id) == "turn-a"
+    assert s._get_session_turn_control(session_id) is None
+    assert not queued_turns.session_queue_hold_active(session_id)
+    assert not pending and not sent_signals
+    assert load_conversation_events(s.PROJECT_ROOT, session_id) == before_events
+    assert s._WORK_RUN_STORE.load_snapshot("chat_turn", "turn-a") == before_work_run
+
+    assert stop()["activeTurnId"] == "turn-a"
+    assert len(pending) == 1 and len(sent_signals) == 1
+    control._persist_session_interrupted_snapshot(session_id, pending[0], lang="en")
+    events = [event for event in load_conversation_events(s.PROJECT_ROOT, session_id) if event.turn_id == "turn-a"]
+    assert [event.event_type for event in events] == [s.EVENT_ASSISTANT_MESSAGE, s.EVENT_TURN_INTERRUPTED]
+    assert s._WORK_RUN_STORE.load_snapshot("chat_turn", "turn-a")["status"] == "stopped"
+
+
+@pytest.mark.parametrize("replacement", ["", "turn-b"])
+def test_missing_controller_rechecks_registry_after_journal_read(missing_controller_session, monkeypatch, replacement):
+    session_id, pending = missing_controller_session
+    journal_path = conversation_ledger_path(s.PROJECT_ROOT, session_id)
+    path_open = Path.open
+    registry_changed = False
+
+    def open_after_registry_change(path, mode="r", *args, **kwargs):
+        nonlocal registry_changed
+        if path == journal_path and mode == "rb" and not registry_changed:
+            registry_changed = True
+            assert not s._RUNNING_SESSIONS_LOCK.locked()
+            if replacement:
+                s._set_session_running(session_id, True, turn_id=replacement)
+            else:
+                s._set_session_running(session_id, False, turn_id="turn-a")
+        return path_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_registry_change)
+    with pytest.raises(s.SessionBusyError):
+        control.request_stop_session_turn(
+            session_id, expected_turn_id="turn-a", fast_ack=True, cascade=False, freeze_queue=True,
+        )
+    assert registry_changed
+    assert s._current_session_turn_id(session_id) == replacement
+    assert s._get_session_turn_control(session_id) is None
+    assert not queued_turns.session_queue_hold_active(session_id)
+    assert not pending
 
 
 def _test_scheduler():

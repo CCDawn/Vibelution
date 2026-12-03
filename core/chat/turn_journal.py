@@ -3750,8 +3750,16 @@ def _next_sequence(path: Path) -> int:
     return _latest_sequence(path) + 1
 
 
-def latest_turn_sequence(project_root: Path, session_id: str) -> int:
+def latest_turn_sequence(project_root: Path, session_id: str, *, strict: bool = False) -> int:
+    """Read the latest sequence. Strict callers require a fresh, readable tail."""
     path = turn_journal_path(project_root, session_id)
+    if strict:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return _read_sequence_watermark(path, strict=True)
+        with _journal_thread_lock(path), _journal_file_lock(path):
+            return max(_latest_sequence_from_tail(path, strict=True), _read_sequence_watermark(path, strict=True))
     if not path.exists():
         _forget_sequence(path)
         return _read_sequence_watermark(path)
@@ -3787,14 +3795,20 @@ def _sequence_watermark_path(path: Path) -> Path:
     return path.with_name(f"{path.name}.watermark")
 
 
-def _read_sequence_watermark(path: Path) -> int:
+def _read_sequence_watermark(path: Path, *, strict: bool = False) -> int:
     try:
         raw = _sequence_watermark_path(path).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return 0
     except OSError:
+        if strict:
+            raise
         return 0
     try:
         return max(0, int(raw))
     except ValueError:
+        if strict:
+            raise
         return 0
 
 
@@ -3877,7 +3891,7 @@ def _latest_sequence(path: Path) -> int:
     return last_sequence
 
 
-def _latest_sequence_from_tail(path: Path) -> int:
+def _latest_sequence_from_tail(path: Path, *, strict: bool = False) -> int:
     chunk_size = 8192
     buffer = b""
     try:
@@ -3900,11 +3914,17 @@ def _latest_sequence_from_tail(path: Path) -> int:
                     try:
                         parsed = json.loads(raw.decode("utf-8"))
                     except (UnicodeDecodeError, json.JSONDecodeError):
+                        if strict:
+                            raise
                         continue
                     sequence = _coerce_positive_int(parsed.get("sequence"), 0) if isinstance(parsed, dict) else 0
                     if sequence > 0:
                         return sequence
+                    if strict:
+                        raise ValueError("Journal tail does not contain a valid sequence.")
     except OSError:
+        if strict:
+            raise
         return 0
     return 0
 

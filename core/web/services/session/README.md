@@ -80,7 +80,10 @@ idle. Failed-submit cleanup releases only its own turn controller, even if a
 queued successor has already been admitted.
 
 Stop never recreates a random turn from a stale running read. An idle stale
-target cannot install a queue hold. Delayed interrupted-snapshot persistence
+target cannot install a queue hold. Missing-controller recovery captures a
+strict native Journal cursor before publishing the controller, then rechecks
+the active turn. An unreadable Journal leaves recovery untouched and retryable.
+Delayed interrupted-snapshot persistence
 also takes admission: once a newer native user message or turn-start marker
 exists, it closes only the old turn's Journal and WorkRun, verifies the Journal
 receipt, and leaves the successor's common state and live output intact.

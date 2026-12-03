@@ -19,7 +19,7 @@ from typing import Any
 
 import json
 
-from core.chat.turn_journal import TERMINAL_EVENTS
+from core.chat.turn_journal import TERMINAL_EVENTS, latest_turn_sequence
 from core.runtime_manager.work_run_status import resolve_work_run_activity
 
 from .admission_lock import session_foreign_work_run_block
@@ -737,17 +737,33 @@ def _request_stop_session_turn_locked(
         # before recovering a controller, and never re-register a finished turn.
         with s._RUNNING_SESSIONS_LOCK:
             running = conversation_id in s._RUNNING_SESSION_IDS
-            if running:
-                active_turn_id = s._SESSION_ACTIVE_TURN_IDS.get(conversation_id)
-                if not active_turn_id or (normalized_expected_turn_id and normalized_expected_turn_id != active_turn_id):
-                    raise stale_stop_error()
-                controller = s._create_session_turn_control(conversation_id, turn_id=active_turn_id)
-                controller_was_restored = True
+            active_turn_id = s._SESSION_ACTIVE_TURN_IDS.get(conversation_id)
+        if running:
+            if not active_turn_id or (normalized_expected_turn_id and normalized_expected_turn_id != active_turn_id):
+                raise stale_stop_error()
+            # Admission stays locked, but worker cleanup may run during I/O.
+            # Read the native boundary before publishing a recovered controller.
+            try:
+                journal_sequence = latest_turn_sequence(s.PROJECT_ROOT, conversation_id, strict=True)
+            except (OSError, ValueError) as exc:
+                raise s.SessionBusyError(s.text_for(
+                    lang,
+                    zh="暂时无法读取会话记录，请稍后重试停止。",
+                    en="The session journal is temporarily unreadable. Try stopping again shortly.",
+                )) from exc
+            with s._RUNNING_SESSIONS_LOCK:
+                running = conversation_id in s._RUNNING_SESSION_IDS
+                if running:
+                    if s._SESSION_ACTIVE_TURN_IDS.get(conversation_id) != active_turn_id:
+                        raise stale_stop_error()
+                    controller = s._get_session_turn_control(conversation_id)
+                    if controller is None:
+                        controller = s._create_session_turn_control(conversation_id, turn_id=active_turn_id)
+                        controller_was_restored = True
+                        restored_ledger_sequence = journal_sequence
+                    elif controller.turn_id != active_turn_id:
+                        raise stale_stop_error()
         if controller_was_restored:
-            # The registry proves ownership even when this recovered turn has
-            # no admission event. Preserve the Journal boundary before cleanup
-            # drops the registry entry and allows the next turn to start.
-            restored_ledger_sequence = s._session_ledger_sequence(conversation_id)
             s._record_missing_session_turn_control_recovery(
                 conversation_id, controller.turn_id, reused_active_run=True,
             )
