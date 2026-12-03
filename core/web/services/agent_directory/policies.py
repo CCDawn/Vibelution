@@ -686,10 +686,41 @@ def _tool_policies(state: dict[str, Any]) -> dict[str, Any]:
     raw = state.get("toolPolicies")
     policies = dict(raw) if isinstance(raw, dict) else {}
     policies.setdefault(s.DEFAULT_TOOL_POLICY_ID, s.default_tool_policy(s.DEFAULT_TOOL_POLICY_ID))
-    return {
+    normalized = {
         str(policy_id): s.normalize_tool_policy(policy if isinstance(policy, dict) else {}, str(policy_id))
         for policy_id, policy in policies.items()
     }
+    agents = state.get("agents") if isinstance(state.get("agents"), list) else []
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        agent_id = str(agent.get("agentId") or "").strip()
+        if not agent_id:
+            continue
+        policy_id = str(agent.get("toolPolicyId") or "").strip()
+        if policy_id != f"tool-{agent_id}":
+            continue
+        embedded = agent.get("toolPolicy")
+        if not isinstance(embedded, dict):
+            continue
+        embedded_policy_id = str(embedded.get("policyId") or policy_id).strip()
+        if embedded_policy_id != policy_id:
+            continue
+        top_level = normalized.get(policy_id)
+        if top_level is not None:
+            # normalize_tool_policy preserves max(1, int(policyVersion or 1)),
+            # so a cheap raw version check avoids normalizing embedded policies
+            # on the hot path when top-level is already up to date.
+            try:
+                raw_embedded_version = max(1, int(embedded.get("policyVersion") or 1))
+            except (TypeError, ValueError):
+                raw_embedded_version = 1
+            if raw_embedded_version <= int(top_level.get("policyVersion") or 1):
+                continue
+        embedded_norm = s.normalize_tool_policy(embedded, policy_id)
+        if top_level is None or int(embedded_norm.get("policyVersion") or 1) > int(top_level.get("policyVersion") or 1):
+            normalized[policy_id] = embedded_norm
+    return normalized
 
 
 def _tool_policy_for_agent(agent: dict[str, Any], *, hydration: Any | None = None) -> dict[str, Any]:

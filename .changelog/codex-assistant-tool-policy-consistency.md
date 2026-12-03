@@ -1,0 +1,1 @@
+- fix: 在 `Key_Tools` 注册个人助理的两个救援工具（`personal_assistant_git_tool`、`personal_assistant_startup_diagnosis_tool`），使助理默认策略中的 24 个工具全部生效；同步修复更新私有工具策略时顶层 `toolPolicies` 副本未对齐的问题，并在加载时对过期私有策略副本做保守自愈。

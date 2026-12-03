@@ -276,8 +276,8 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
                     reason for name, reason in decision.denied if name == 'personal_assistant_action_tool'
                 ]
                 assert 'personal_assistant_action_tool' in decision.executable_tools
-                assert 'personal_assistant_git_tool' not in decision.visible_tools
-                assert 'personal_assistant_startup_diagnosis_tool' not in decision.visible_tools
+                assert 'personal_assistant_git_tool' in decision.visible_tools
+                assert 'personal_assistant_startup_diagnosis_tool' in decision.visible_tools
                 assert tuple(runtime['toolPolicy']['allowedTools']) == before
             assert 'project_id' in agent['taskProfile']['constraints']
             for capability in ('personal_affairs_tool', 'append_personal_memory_tool', 'supersede_personal_memory_tool', 'search_agent_private_memory_tool', 'compress_context_tool'):
