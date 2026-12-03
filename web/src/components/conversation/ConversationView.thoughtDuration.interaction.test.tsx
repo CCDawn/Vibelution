@@ -185,6 +185,8 @@ describe("thought duration client-clock label", () => {
       root?.render(<Harness />);
       await vi.advanceTimersByTimeAsync(0);
     });
+    const work = container.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]");
+    if (work?.getAttribute("aria-expanded") === "false") await act(async () => work.click());
     return thoughtToggle();
   }
 
@@ -409,8 +411,9 @@ describe("thought duration client-clock label", () => {
         type: "agent_message", phase: "final_answer", status: "completed", terminal: true, text: answerText },
     ] }]));
     expect(container?.querySelector('[data-codex-final-response="true"]')?.textContent).toBe(answerText);
-    // Codex parity: settling collapses the work trail (reasoning + tool rows) but
-    // mid-turn narration is body text, so it must stay visible.
+    // An explicit open choice survives settlement; closing the record preserves
+    // narration and restores focus without discarding the child choices.
+    await act(async () => container?.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")?.click());
     expect(narration()?.closest('[hidden], [inert]')).toBeNull();
     expect(tool()?.closest('[hidden], [inert]')).not.toBeNull();
     const workToggle = container?.querySelector<HTMLButtonElement>('[data-codex-process-work-toggle]')!;

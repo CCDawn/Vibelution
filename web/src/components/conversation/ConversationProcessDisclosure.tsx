@@ -1,5 +1,4 @@
-import { useNowTick } from "../../app/useNowTick";
-import { CheckCircle2, ChevronRight, CircleAlert, CircleDot, CircleStop } from "lucide-react";
+import { Brain, CheckCircle2, ChevronRight, CircleAlert, CircleStop } from "lucide-react";
 import React, {
   Children,
   type CSSProperties,
@@ -14,7 +13,7 @@ import React, {
 import type { CodexTranscriptCell } from "./codexTranscriptCells";
 import { VButton } from "../vui";
 import { conversationToolPresentationLabel } from "./conversationToolPresentation";
-import { activeTurnElapsedSeconds, activeTurnStageLabel } from "./conversationActiveTurnStatusPresentation";
+import { activeTurnStageLabel } from "./conversationActiveTurnStatusPresentation";
 import {
   codexTranscriptToolDurationSeconds,
   codexTranscriptToolArguments,
@@ -54,9 +53,12 @@ type ConversationProcessDisclosureProps = {
    * the process rail collapses to "已处理" mid-turn and hides the trail.
    */
   turnStreaming?: boolean;
-  /** Canonical turn start (message timestamp fallback); never a reasoning-segment clock. */
-  turnStartedAt?: string;
   activeStage?: string;
+  /** Final-answer text replaces the working indicator, even before turn settlement. */
+  finalAnswerStarted?: boolean;
+  /** Native turn execution owns activity; a stale tool or approval cannot keep it alive. */
+  turnInProgress?: boolean;
+  turnStopped?: boolean;
   /**
    * Settled-turn work summary (ZCode AssistantHistoryStatus parity): supplies
    * the authoritative worked time and lets the same trigger degrade to 「已处理」
@@ -178,37 +180,24 @@ export function processLabel(
   messageOrder?: ReadonlyMap<string, number>,
   turnStreaming = false,
   workSummary?: ConversationTurnWorkSummary | null,
-  liveElapsedSeconds?: number | null,
   showTrailHints = true,
-  stopping = false,
 ) {
   const state = processState(cells, messageOrder, turnStreaming);
-  if (stopping && state === "running") return activeTurnStageLabel("stopping", language);
+  if (state === "running") return activeTurnStageLabel("thinking", language);
   const labels = language === "zh"
     ? {
       completed: "已处理",
       completedWithDuration: "已工作",
       failed: "工具失败",
-      running: "工作中",
-      runningWithDuration: "工作中",
     }
     : {
       completed: "Processed",
       completedWithDuration: "Worked for",
       failed: "Tool failed",
-      running: "Working",
-      runningWithDuration: "Working for",
     };
   const duration = processDuration(cells);
-  // Live work uses the turn clock; a sum of tool durations cannot describe a
-  // running turn. Settled work keeps the backend summary as its first choice.
-  const durationLabel = state === "running"
-    ? liveElapsedSeconds == null
-      ? ""
-      : liveElapsedSeconds === 0
-        ? (language === "zh" ? "0 秒" : "0s")
-        : formatConversationTurnWorkDuration(liveElapsedSeconds * 1000, language)
-    : workSummary
+  // Only settled records carry a duration; waiting never owns a display clock.
+  const durationLabel = workSummary
       ? formatConversationTurnWorkDuration(workSummary.durationMs, language)
       : (duration === null ? "" : formatCodexTranscriptDuration(duration));
   // Codex shows model retries only as a live status heartbeat; the settled
@@ -218,9 +207,7 @@ export function processLabel(
   const headline = durationLabel
     ? state === "completed"
       ? labels.completedWithDuration
-      : state === "running"
-        ? labels.runningWithDuration
-        : labels.failed
+      : labels.failed
     : labels[state];
   const parts = [headline, durationLabel];
   if (state === "failed") {
@@ -292,25 +279,21 @@ export function ConversationProcessDisclosure({
   onWorkExpandedChange,
   focusScope,
   turnStreaming = false,
-  turnStartedAt,
   activeStage,
+  finalAnswerStarted = false,
+  turnInProgress,
+  turnStopped = false,
   workSummary = null,
   segments,
 }: ConversationProcessDisclosureProps) {
   const state = processState(cells, messageOrder, turnStreaming);
-  const running = state === "running";
+  const running = turnInProgress ?? state === "running";
   const [workChoice, setWorkChoice] = useState<boolean | undefined>();
-  const workExpanded = controlledWorkExpanded ?? workChoice ?? (state !== "completed");
+  const workExpanded = controlledWorkExpanded ?? workChoice ?? (state === "failed");
   const workTriggerRef = useRef<HTMLButtonElement>(null);
   const workContentRef = useRef<HTMLDivElement>(null);
   const lastRecordFocusRef = useRef<EventTarget | null>(null);
-  // A settled disclosure has no counter to update, so it must not keep a
-  // timer alive; the shared clock only runs while this surface needs it.
-  // The work clock does not measure how long a stop request has been pending.
-  const stopping = running && activeStage === "stopping";
-  const clockActive = running && !stopping && activeTurnElapsedSeconds(turnStartedAt, Date.now()) !== null;
-  const nowMs = useNowTick(clockActive, 1_000, turnStartedAt);
-  const elapsedSeconds = clockActive ? activeTurnElapsedSeconds(turnStartedAt, nowMs) : null;
+  const showThinking = running && !finalAnswerStarted;
   const {
     expanded,
     handleContentTransitionEnd,
@@ -336,8 +319,7 @@ export function ConversationProcessDisclosure({
       queueMicrotask(() => {
         if (focused.isConnected || document.activeElement !== document.body) return;
         const trigger = [...document.querySelectorAll<HTMLButtonElement>("button[data-codex-process-focus-scope]")]
-          .find((button) => button.dataset.codexProcessFocusScope === focusScope
-            && button.getAttribute("aria-expanded") === "false");
+          .find((button) => button.dataset.codexProcessFocusScope === focusScope);
         trigger?.focus({ preventScroll: true });
       });
     };
@@ -358,7 +340,12 @@ export function ConversationProcessDisclosure({
       summaryRef.current?.focus({ preventScroll: true });
     }
   }, [expanded]);
-  const label = processLabel(cells, language, messageOrder, turnStreaming, workSummary, elapsedSeconds, presentation !== "flow", stopping);
+  const activityLabel = language === "zh" ? "处理记录" : "Activity";
+  const label = running
+    ? finalAnswerStarted ? activityLabel : activeTurnStageLabel("thinking", language)
+    : turnStopped ? (language === "zh" ? "已停止" : "Stopped")
+    : state === "running" ? activityLabel
+    : processLabel(cells, language, messageOrder, false, workSummary, presentation !== "flow");
   const toggleLabel = language === "zh"
     ? "展开或收起处理记录"
     : "Expand or collapse process details";
@@ -382,7 +369,7 @@ export function ConversationProcessDisclosure({
   }
 
   if (presentation === "flow") {
-    const StatusIcon = stopping ? CircleStop : running ? CircleDot : state === "failed" ? CircleAlert : CheckCircle2;
+    const StatusIcon = showThinking ? Brain : turnStopped ? CircleStop : state === "failed" ? CircleAlert : CheckCircle2;
     return (
       <div
         className={styles.flow}
@@ -393,7 +380,6 @@ export function ConversationProcessDisclosure({
         data-codex-process-work-expanded={workExpanded ? "true" : "false"}
         data-codex-process-turn-streaming={turnStreaming ? "true" : undefined}
         data-active-turn-stage={turnStreaming ? activeStage : undefined}
-        data-codex-process-elapsed-seconds={elapsedSeconds ?? undefined}
         onFocusCapture={(event) => { lastRecordFocusRef.current = event.target; }}
         onBlurCapture={(event) => {
           if (event.relatedTarget && event.relatedTarget !== document.body
@@ -404,7 +390,7 @@ export function ConversationProcessDisclosure({
       >
         <div className={[
           styles.flowStatusRow,
-          running ? styles.flowStatusRowRunning : state === "failed" ? styles.flowStatusRowFailed : "",
+          showThinking ? styles.flowStatusRowRunning : state === "failed" ? styles.flowStatusRowFailed : "",
         ].filter(Boolean).join(" ")}>
           <VButton
             ref={workTriggerRef}
@@ -413,7 +399,7 @@ export function ConversationProcessDisclosure({
             contentLayout="plain"
             className={[
               styles.flowWorkToggle,
-              running ? styles.flowWorkToggleLive : state === "failed" ? styles.flowWorkToggleFailed : "",
+              showThinking ? styles.flowWorkToggleLive : state === "failed" ? styles.flowWorkToggleFailed : "",
             ].filter(Boolean).join(" ")}
             data-codex-process-work-toggle="true"
             data-codex-process-focus-scope={focusScope}
@@ -429,7 +415,7 @@ export function ConversationProcessDisclosure({
             }}
           >
             <StatusIcon size={15} className={styles.flowStatusIcon} aria-hidden="true" />
-            <span data-codex-process-work-status="true" role={running ? "status" : undefined}>{label}</span>
+            <span data-codex-process-work-status="true" role={showThinking ? "status" : undefined}>{label}</span>
             <ChevronRight
               className={[styles.chevron, workExpanded ? styles.chevronExpanded : ""].filter(Boolean).join(" ")}
               size={12}
@@ -472,8 +458,7 @@ export function ConversationProcessDisclosure({
       data-codex-process-expanded={expanded ? "true" : "false"}
       data-codex-process-turn-streaming={turnStreaming ? "true" : undefined}
       data-active-turn-stage={turnStreaming ? activeStage : undefined}
-      data-codex-process-elapsed-seconds={elapsedSeconds ?? undefined}
-      aria-live={running ? "polite" : undefined}
+      aria-live={showThinking ? "polite" : undefined}
       open={mounted || turnStreaming}
     >
       <summary

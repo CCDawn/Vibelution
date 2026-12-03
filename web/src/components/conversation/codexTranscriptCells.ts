@@ -896,7 +896,7 @@ function normalizeCellStatus(status: string | undefined): CodexTranscriptCellSta
   return "failed";
 }
 
-function isCommentaryTranscriptCell(cell: CodexTranscriptCell) {
+export function isCommentaryTranscriptCell(cell: CodexTranscriptCell) {
   if (cell.kind !== "assistant_markdown") {
     return false;
   }

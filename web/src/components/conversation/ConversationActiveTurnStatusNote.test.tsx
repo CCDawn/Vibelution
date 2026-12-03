@@ -15,7 +15,6 @@ function renderNote(options: {
   companionMode?: boolean;
   advisoriesOnly?: boolean;
   lang?: "zh" | "en";
-  reasoningText?: string;
 }) {
   const {
     message = { timestamp: new Date(Date.now() - 5_000).toISOString(), status: "running", turnItems: [] },
@@ -30,7 +29,6 @@ function renderNote(options: {
         companionMode={companionMode}
         advisoriesOnly={options.advisoriesOnly}
         statusLabel="状态"
-        reasoningText={options.reasoningText}
         message={message as never}
       />
     </ActiveTurnStreamStateContext.Provider>
@@ -40,7 +38,6 @@ function renderNote(options: {
       companionMode={companionMode}
       advisoriesOnly={options.advisoriesOnly}
       statusLabel="状态"
-      reasoningText={options.reasoningText}
       message={message as never}
     />
   );
@@ -48,6 +45,17 @@ function renderNote(options: {
 }
 
 describe("ConversationActiveTurnStatusNote canonical turn items", () => {
+  it.each(["sending", "queued", "preparing", "model_request", "model_thinking", "tooling", "model_retry", "stopping"])(
+    "uses one quiet thinking label for %s without a timer or phase detail", (stage) => {
+      const html = renderToStaticMarkup(<ConversationActiveTurnStatusNote lang="zh"
+        phase={stage === "stopping" ? stage : "running"}
+        message={{ status: "running", timestamp: new Date(Date.now() - 65_000).toISOString(),
+          metadata: { processStage: stage } }} />);
+      expect(html.match(/>思考中</g)).toHaveLength(1);
+      expect(html).not.toMatch(/>正在停止<|>发送中<|>准备上下文<|>排队中<|\d+ 秒/);
+    },
+  );
+
   it("yields routine thinking to the work disclosure without dropping disconnect feedback", () => {
     const message = { timestamp: new Date().toISOString(), status: "running", metadata: { processStage: "model_thinking" } };
     expect(renderNote({ message, advisoriesOnly: true })).toBe("");
@@ -65,7 +73,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     expect(disconnected).not.toContain("思考中");
   });
 
-  it("keeps counted retries but lets the work disclosure own the stop status", () => {
+  it("lets the work disclosure own all routine progress, including retries and stopping", () => {
     const stopping = renderToStaticMarkup(<ConversationActiveTurnStatusNote
       lang="zh" phase="stopping" advisoriesOnly message={{ status: "running" }}
     />);
@@ -76,7 +84,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
           attempt: 3, metadata: { maxAttempts: 5 } } as never],
       }}
     />);
-    expect(retry).toContain("第 3/5 次重试");
+    expect(retry).toBe("");
   });
   it("uses one unlabeled typing affordance for companion mode", () => {
     const html = renderToStaticMarkup(
@@ -98,7 +106,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     expect(html).not.toContain("aria-label=");
   });
 
-  it("shows a stop-specific icon and no turn timer on the first stopping paint", () => {
+  it("keeps ordinary stopping on the same thinking label while the button owns stop feedback", () => {
     const html = renderToStaticMarkup(
       <ConversationActiveTurnStatusNote
         lang="zh"
@@ -114,9 +122,9 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="stopping"');
-    expect(html).toContain("正在停止");
-    expect(html).toContain("lucide-circle-stop");
-    expect(html).not.toContain("lucide-brain");
+    expect(html).toContain("思考中");
+    expect(html).not.toContain("lucide-circle-stop");
+    expect(html).toContain("lucide-brain");
     expect(html).not.toContain("3 秒");
     expect(html).not.toContain("处理中");
   });
@@ -168,14 +176,14 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
 
     expect(html).toContain('data-active-turn-stage="model_retry"');
     // Early retries read as a plain request: no counter, no retry copy.
-    expect(html).toContain("请求模型");
+    expect(html).toContain("思考中");
     expect(html).not.toContain("请求重试");
     expect(html).not.toContain("2/5");
     expect(html).not.toContain("data-active-turn-retry-attempt=");
-    expect(html).not.toContain("vui-shimmer-text");
+    expect(html).toContain("vui-shimmer-text");
   });
 
-  it("shows the counted retry with shimmer from the third attempt", () => {
+  it("keeps repeated retries quiet instead of replacing the thinking label", () => {
     const html = renderToStaticMarkup(
       <ConversationActiveTurnStatusNote
         lang="zh"
@@ -201,14 +209,15 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="model_retry"');
-    expect(html).toContain("第 3/5 次重试");
-    expect(html).toContain('data-active-turn-retry-attempt="3"');
+    expect(html).toContain("思考中");
+    expect(html).not.toContain("第 3/5 次重试");
+    expect(html).not.toContain('data-active-turn-retry-attempt=');
     expect(html).toContain("vui-shimmer-text");
   });
 });
 
 describe("ConversationActiveTurnStatusNote stream advisories", () => {
-  it("shows the reconnecting notice with duration while disconnected", () => {
+  it("shows actionable reconnect feedback without another elapsed counter", () => {
     const html = renderNote({
       streamState: {
         streamConnected: false,
@@ -219,7 +228,7 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
 
     expect(html).toContain('data-active-turn-disconnected="true"');
     expect(html).toContain("连接已断开，正在重连…");
-    expect(html).toMatch(/· 1[12]s/);
+    expect(html).not.toMatch(/· \d+s/);
     expect(html).toContain('data-tone="warning"');
     expect(html).not.toContain('data-active-turn-stalled="true"');
   });
@@ -254,7 +263,7 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     expect(html).toContain('data-active-turn-disconnected="true"');
     expect(html).toContain('data-active-turn-stalled="true"');
     expect(html).toContain(dictionaryChat.zh.chatStreamNoOutputStalled);
-    expect(html.match(/长时间无输出，可停止 · 9[45]s/g)).toHaveLength(1);
+    expect(html.match(/长时间无输出，可停止/g)).toHaveLength(1);
   });
 
   it("suppresses the no-output stall hint while the turn is thinking", () => {
@@ -285,32 +294,18 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     expect(html).not.toContain("秒");
   });
 
-  it("previews the newest reasoning line and exposes an expand trigger", () => {
-    const message = {
-      timestamp: new Date().toISOString(),
-      status: "running",
-      metadata: { processStage: "model_thinking" },
-    };
-    const html = renderNote({
-      message,
-      reasoningText: "第一行思考\n第二行思考\n\n最新的那一行",
-    });
-    expect(html).toContain("最新的那一行");
-    expect(html).not.toContain("第一行思考");
-    expect(html).toContain('data-testid="active-turn-heartbeat"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('data-active-turn-thinking-chevron="collapsed"');
+  it("leaves reasoning in the work record instead of adding a second preview to the heartbeat", () => {
+    const html = renderNote({ message: { status: "running", metadata: { processStage: "model_thinking" } } });
+    expect(html).toContain("思考中");
+    expect(html).not.toContain('aria-expanded=');
+    expect(html).not.toContain('data-active-turn-thinking-chevron=');
   });
 
-  it("keeps the counter on stages that are not the reasoning stream", () => {
-    const message = {
-      timestamp: new Date(Date.now() - 12_000).toISOString(),
-      status: "running",
-      metadata: { processStage: "model_request" },
-    };
-    const html = renderNote({ message });
-    expect(html).toContain("秒");
-    expect(html).not.toContain('data-active-turn-thinking-chevron="collapsed"');
+  it("keeps request waits counter-free too", () => {
+    const html = renderNote({ message: { timestamp: new Date(Date.now() - 12_000).toISOString(),
+      status: "running", metadata: { processStage: "model_request" } } });
+    expect(html).toContain("思考中");
+    expect(html).not.toContain("秒");
   });
 
   it("prefers the live activity-stamp getter over the legacy delta timestamp", () => {
@@ -353,7 +348,7 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     expect(html).not.toContain('data-active-turn-stalled="true"');
   });
 
-  it("renders the route fallback notice only when both ends exist", () => {
+  it("keeps automatic route fallback out of the main status", () => {
     const complete = renderNote({
       message: {
         timestamp: new Date().toISOString(),
@@ -362,8 +357,9 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
         routeFallback: { from: "model-a", to: "model-b" },
       },
     });
-    expect(complete).toContain('data-active-turn-route-fallback="true"');
-    expect(complete).toContain("已切换备用模型路由（model-a → model-b）继续生成");
+    expect(complete).not.toContain('data-active-turn-route-fallback="true"');
+    expect(complete).not.toContain("已切换备用模型路由");
+    expect(complete).toContain("思考中");
 
     const missingTo = renderNote({
       message: {

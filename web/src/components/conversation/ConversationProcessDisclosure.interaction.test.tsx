@@ -26,12 +26,15 @@ it("collapses settled work without a second thought switch and preserves child c
   const thoughtToggle = () => host.querySelector<HTMLButtonElement>("[data-unit-toggle]")!;
   try {
     await act(async () => render(true));
-    expect(workToggle().getAttribute("aria-expanded")).toBe("true");
+    expect(workToggle().getAttribute("aria-expanded")).toBe("false");
+    await act(async () => workToggle().click());
     expect(host.querySelector("[data-codex-process-thought-toggle]")).toBeNull();
     await act(async () => { thoughtToggle().click(); await new Promise((resolve) => setTimeout(resolve, 35)); });
     expect(host.querySelector<HTMLElement>("[data-thought-body]")!.hidden).toBe(false);
     thoughtToggle().focus();
     await act(async () => render(false));
+    expect(workToggle().getAttribute("aria-expanded")).toBe("true");
+    await act(async () => workToggle().click());
     expect(workToggle().getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-thought-body]")!.closest("[hidden][inert]")).not.toBeNull();
     expect(document.activeElement).toBe(workToggle());
@@ -64,6 +67,7 @@ it("restores focus to the matching guidance segment when a live flow becomes col
   </>);
   try {
     await act(async () => render(true));
+    await act(async () => host.querySelectorAll<HTMLButtonElement>("[data-codex-process-work-toggle]")[1].click());
     host.querySelector<HTMLButtonElement>("[data-current-segment]")!.focus();
     await act(async () => render(false));
     const triggers = [...host.querySelectorAll<HTMLButtonElement>("[data-codex-process-work-toggle]")];
@@ -76,24 +80,24 @@ it("restores focus to the matching guidance segment when a live flow becomes col
   }
 });
 
-it("keeps the work clock through thinking/tool stage switches and freezes at settle", async () => {
+it("keeps one counter-free thinking label through stage switches and removes it at settle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-10-20T04:00:10Z"));
   const host = document.createElement("div");
   const root = createRoot(host);
   const render = (stage: string, streaming = true) => root.render(
     <ConversationProcessDisclosure cells={[]} language="zh" turnStreaming={streaming}
-      turnStartedAt="2026-10-20T04:00:00Z" activeStage={stage}
+      activeStage={stage}
       workSummary={streaming ? null : { durationMs: 12_000, basis: "turn_header", toolCallCount: 0, toolDurationMs: null }}>
       <span>Current activity</span>
     </ConversationProcessDisclosure>,
   );
   try {
     await act(async () => render("model_thinking"));
-    expect(host.querySelector("summary")?.textContent).toContain("工作中 10 秒");
+    expect(host.querySelector("summary")?.textContent).toContain("思考中");
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     await act(async () => render("tool_running"));
-    expect(host.querySelector("summary")?.textContent).toContain("工作中 11 秒");
+    expect(host.querySelector("summary")?.textContent).toContain("思考中");
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     await act(async () => render("responding", false));
     expect(host.querySelector("summary")?.textContent).toContain("已工作 12 秒");

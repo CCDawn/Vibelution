@@ -8,7 +8,7 @@ import {
   createCodexTranscriptToolActivity,
   shouldAttachToolApprovalToActivity,
 } from "./conversationToolActivityModel";
-import { type CodexTranscriptCell } from "./codexTranscriptCells";
+import { isCommentaryTranscriptCell, type CodexTranscriptCell } from "./codexTranscriptCells";
 import { projectVisibleTranscriptCells } from "./codexTranscriptVisibleCells";
 import {
   isNoFinalAnswerStatusContent,
@@ -112,13 +112,18 @@ export function createConversationCodexSurface({
   renderAssistantTranscriptResponseText,
   renderAssistantFileReferenceChips,
 }: ConversationCodexSurfaceDeps) {
+  function turnWasStopped(message: ConversationMessage): boolean {
+    if (assistantTurnIsInFlight(message)) return false;
+    const state = (message as ConversationMessage & { turnState?: string }).turnState;
+    return state === "interrupted" || ["stopped", "stopped_by_user"].includes(String(message.metadata?.processStage ?? ""));
+  }
   // Failed/interrupted turns force their tool/work rows open (scene kept for
   // diagnosis): persisted turn_error, interrupted partials, and the live
   // turnError still in flight for this turn (same judgment as the banner).
   function turnWorkForceExpand(message: ConversationMessage): boolean {
     const turnId = message.role === "assistant" ? String(message.turnId || "").trim() : "";
     return isTurnErrorMessage(message)
-      || message.metadata?.interrupted === true
+      || (message.metadata?.interrupted === true && !turnWasStopped(message))
       || Boolean(
         turnError
         && !turnErrorSupersededByFinalAnswer
@@ -139,7 +144,7 @@ export function createConversationCodexSurface({
       }
       // Commentary is user-facing progress narration: its own lighter lane,
       // while reasoning_summary remains the collapsible thinking lane.
-      if (cell.phase === "commentary") {
+      if (isCommentaryTranscriptCell(cell)) {
         return renderCodexProgressCell(message.id, cell, text);
       }
       return (
@@ -377,7 +382,7 @@ export function createConversationCodexSurface({
       return null;
     }
     const isFinalResponseCell = (cell: CodexTranscriptCell) => (
-      cell.kind === "assistant_markdown" && cell.phase !== "commentary"
+      cell.kind === "assistant_markdown" && !isCommentaryTranscriptCell(cell)
     );
     const streaming = turnStreaming;
     const processCells = isCompanionMode
@@ -475,11 +480,12 @@ export function createConversationCodexSurface({
       ? resolveConversationTurnWorkSummary(message)
       : null;
     const hasWorkDisclosure = processCells.length > 0 || Boolean(transcriptWorkSummary);
+    const hasVisibleFinalAnswer = finalCells.some((cell) => Boolean(cell.text?.trim()));
     // Commentary is body text (Codex parity): split it out of the collapsible
     // work trail so a collapsed record never hides what the agent said mid-turn.
     const processSegments: Array<{ key: string; kind: "work" | "narration"; cells: CodexTranscriptCell[] }> = [];
     for (const cell of processCells) {
-      const kind: "work" | "narration" = cell.phase === "commentary" ? "narration" : "work";
+      const kind: "work" | "narration" = isCommentaryTranscriptCell(cell) ? "narration" : "work";
       const last = processSegments[processSegments.length - 1];
       if (last && last.kind === kind) {
         last.cells.push(cell);
@@ -504,12 +510,13 @@ export function createConversationCodexSurface({
             // Codex collapses the finished work trail as soon as the final answer
             // starts rendering; keep it open only while no answer exists yet or the
             // turn still needs attention.
-            workExpanded={getExpansionState(message.id, "work", finalCells.length === 0
-              || turnWorkForceExpand(message)
+            workExpanded={getExpansionState(message.id, "work", turnWorkForceExpand(message)
               || processCells.some(conversationToolActivityNeedsAttention))}
             onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
             turnStreaming={turnStreaming || stopping}
-            turnStartedAt={(message as ConversationMessage & { turnStartedAt?: string }).turnStartedAt || message.timestamp}
+            finalAnswerStarted={hasVisibleFinalAnswer}
+            turnInProgress={assistantTurnIsInFlight(message)}
+            turnStopped={turnWasStopped(message)}
             activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
             workSummary={transcriptWorkSummary}
             segments={processSegments.map((segment) => ({
@@ -545,7 +552,7 @@ export function createConversationCodexSurface({
         ) : null}
       </div>
     );
-    return { hasWorkDisclosure, node };
+    return { hasWorkDisclosure, hasVisibleFinalAnswer, node };
   }
 
   return {

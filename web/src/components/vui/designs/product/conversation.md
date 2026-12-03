@@ -164,9 +164,11 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 ## ConversationActiveTurnStatusNote
 
 ### 功能
-运行中回合的紧凑状态行：一条心跳文案（阶段 + 秒数/重试进度），并叠加流连通性提示——连接断开重连、长时间无输出可停止、备用模型路由切换。让 SSE 断流与输出停滞从"无限累加的秒数"升级为可读的轻量提示。断流提示附一个「重新连接」小 ghost 按钮：自动重连卡住（keep-warm 租约异常、浏览器挂起恢复）时用户可手动触发硬重连。
+普通会话只保留一个「思考中」工作提示，覆盖准备、排队、模型等待、工具间隙及重试，不展示后台阶段、次数或计时。已有原生过程记录时，由 `ConversationProcessDisclosure` 承载同一提示，等待占位仅保留异常反馈。原生最终回答开始显示后，工作提示收起，过程入口显示为「处理记录」；commentary 仍属于进行中，不能作为完成条件。
 
-普通对话已有原生过程记录时，由共享 `ConversationProcessDisclosure` 的 flow 状态行承载「工作中 / 已工作」与工作耗时，不显示步骤数，不再叠加常规阶段心跳。状态行位于完整进展流之前，只提供思考摘要的独立开关；正文与工具不随思考收起。运行时的工作耗时从服务端 `turnStartedAt`（缺省为消息 timestamp）计算，跨思考与工具阶段连续增长；没有有效起点时只显示「工作中」，不拿工具耗时之和冒充总时长。落定后继续使用现有权威 work summary。`advisoriesOnly` 只抑制常规心跳，停止、可见重试、断线重连、停滞和备用路由提示仍保留。思考默认隐藏但计量生命周期保留，展开直接显示各片段正文与耗时；最终回答沿用原独立呈现。
+过程记录默认收起，用户可以展开查看工具和思考；进度正文始终可见。原生错误及需要关注的工具记录保留展开入口。输入框不重复工作状态；停止请求由主按钮立即反馈，真正终态仍由原生 Session 判定，不通过隐藏提示伪造结束。Companion 的 typing / stopping 语义保持不变。
+
+流断线与正文长时间无输出仍显示可操作的轻量异常提示，不加计时。断流提示保留「重新连接」ghost 按钮，复用唯一 stream owner 的恢复路径。自动重试、备用路由切换不再叠加到主提示。
 
 ### 适用范围
 - **适用**：直连会话活跃回合的状态占位（`ConversationView` 时间线内）；需要流连通性可见性的位置。
@@ -174,9 +176,9 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 | 场景 | 选择 |
 | --- | --- |
-| 运行中回合 + 流断开重连 | 断连提示条（`VStatusChip tone=warning`）+ 断开持续秒数 + 重连按钮（见下） |
+| 运行中回合 + 流断开重连 | 断连提示条（`VStatusChip tone=warning`）+ 重连按钮（见下） |
 | 运行中回合 + 已连接但超 90s 无 assistant delta | 停滞提示条（可停止），与断连正交叠加 |
-| 消息带 `routeFallback {from,to}` | 备用路由提示条（`tone=accent`）；字段缺失不渲染 |
+| 自动重试 / 备用路由切换 | 保持单一「思考中」，不增加主提示 |
 | 陪伴模式 | 仅 typing 提示 |
 
 ### 使用方式
@@ -189,8 +191,8 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 | Prop / 槽位 | 说明 | 设计注意 |
 | --- | --- | --- |
-| message | 活跃回合消息（turnItems/timestamp/可选 routeFallback） | routeFallback 缺字段则整条不渲染 |
-| advisoriesOnly | 已有过程摘要时仅显示异常或停止反馈 | 无提示时不渲染空占位；不改变 Companion typing 语义 |
+| message | 活跃回合消息（turnItems/timestamp） | 仅用于异常判定；不将后台阶段逐个展示 |
+| advisoriesOnly | 已有过程摘要或最终回答时仅显示异常反馈 | 无提示时不渲染空占位；不改变 Companion typing 语义 |
 | lang | 语言 | 新文案一律走 `dictionaryChat`，禁止内联三目 |
 | streamState（context） | `streamConnected` 三态 + 断连起点 + 最近 delta 时间 + `reconnectSessionStream` 回调 | 不是第二套状态通道，只是 `useSessionDetailStream` 状态的跨层投影 |
 
@@ -199,14 +201,14 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 - 不做模态阻断或 toast。
 
 ### 视觉与状态
-- 提示条用 `VStatusChip`（warning=断连/停滞，accent=路由回退），紧跟心跳行，非模态。
+- 提示条用 `VStatusChip`（warning=断连/停滞），紧跟心跳行，非模态。
 - 停滞阈值 `ACTIVE_TURN_NO_DELTA_STALL_AFTER_MS = 90s`（模块常量，覆盖长工具/思考静默）。
 - 重连成功提示条自动消失；断连与停滞可同时显示。
 - 重连按钮：`VButton variant=ghost density=compact` + RotateCw 图标，仅断流且有 `reconnectSessionStream` 回调时渲染（陪伴/无守卫流面板无回调即无按钮）；点击后冷却 `ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS = 2s` 防连点。
 
 ### 实现落点
 - 源码：`web/src/components/conversation/ConversationActiveTurnStatusNote.tsx`
-- 纯 helper：`conversationActiveTurnStatusPresentation.ts`（`resolveActiveTurnDisconnectSeconds` / `resolveActiveTurnStallSeconds` / `resolveActiveTurnRouteFallback` / `shouldShowActiveTurnReconnectAction`）
+- 纯 helper：`conversationActiveTurnStatusPresentation.ts`（`resolveActiveTurnDisconnectSeconds` / `resolveActiveTurnStallSeconds` / `shouldShowActiveTurnReconnectAction`）
 - 状态投影：`web/src/components/conversation/activeTurnStreamState.ts`
 - 重连动作权威：`web/src/routes/chat/useSessionDetailStream.ts`（唯一流拥有者；复用硬关 + keep-warm 重取 + 一次权威 detail 失效）
 

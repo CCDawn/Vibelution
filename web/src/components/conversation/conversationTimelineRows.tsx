@@ -966,6 +966,7 @@ export function createConversationTimelineRows({
                     )
                     : null;
             const hasVisibleWorkDisclosure = Boolean(codexTranscript?.hasWorkDisclosure);
+            const hasVisibleFinalAnswer = Boolean(codexTranscript?.hasVisibleFinalAnswer);
             const stoppingActiveTurn = phase === "stopping" && assistantTurnIsInFlight(message);
             const showCompactActiveTurnPlaceholder = stoppingActiveTurn
               ? !hasVisibleWorkDisclosure && !turnErrorMessage
@@ -986,31 +987,14 @@ export function createConversationTimelineRows({
                 <span className={styles.turnStatusText}>{noFinalAnswerStatusText}</span>
               </div>
             ) : null;
-            // ZCode reasoning-preview source: the newest projected reasoning cell
-            // for this message is the live thinking lane. It feeds the preview
-            // line and the expandable body behind the waiting heartbeat.
-            const activeReasoningText = (() => {
-              for (let index = codexTranscriptCells.length - 1; index >= 0; index -= 1) {
-                const cell = codexTranscriptCells[index];
-                if (cell?.kind !== "reasoning_summary") {
-                  continue;
-                }
-                const cellText = String(cell.text || "").trim();
-                if (cellText) {
-                  return cellText;
-                }
-              }
-              return "";
-            })();
             const showWorkAdvisories = hasVisibleWorkDisclosure && assistantTurnIsInFlight(message) && !turnErrorMessage;
             const compactActiveTurnPlaceholderNode = !companionMode && (showCompactActiveTurnPlaceholder || showWorkAdvisories) ? (
               <ConversationActiveTurnStatusNote
                 message={message}
                 lang={lang}
                 phase={phase}
-                advisoriesOnly={hasVisibleWorkDisclosure}
+                advisoriesOnly={hasVisibleWorkDisclosure || hasVisibleFinalAnswer}
                 statusLabel={lang === "zh" ? "状态" : "Status"}
-                reasoningText={activeReasoningText}
               />
             ) : null;
             // Turn-envelope dividers above the row: model switches ride the

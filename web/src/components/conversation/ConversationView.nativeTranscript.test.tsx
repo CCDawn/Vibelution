@@ -586,7 +586,7 @@ describe("ConversationView native Codex transcript surface", () => {
     }]);
     expect(html).not.toContain('data-codex-final-response="true"');
     expect(html.match(/data-codex-progress-cell="true"/g)).toHaveLength(2);
-    expect(html).not.toContain("思考中");
+    expect(html.match(/>思考中</g)).toHaveLength(1);
     expect(html).toContain("深度思考");
     expectNativeThoughts(html, ["thought"]);
     expect(html.indexOf(texts[0])).toBeLessThan(html.indexOf('data-conversation-part-key="tool"'));
@@ -1077,7 +1077,7 @@ describe("ConversationView native Codex transcript surface", () => {
     // Native rows stay present; only live collapsed rows carry a rolling summary.
     const live = renderConversation([reasoning("running")]);
     const liveThoughts = expectNativeThoughts(live, ["reasoning-running"]);
-    expect(live).toContain("工作中");
+    expect(live).toContain("思考中");
     expect(live.match(/data-codex-process-disclosure=/g)).toHaveLength(1);
     expect(liveThoughts[0].querySelector('[data-thought-streaming-summary="true"]')?.textContent)
       .toBe("先确认这个函数的两条来源路径，再看函数体。");

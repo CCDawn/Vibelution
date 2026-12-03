@@ -50,6 +50,36 @@ function retryCell(status: CodexTranscriptCell["status"] = "running"): CodexTran
 }
 
 describe("ConversationProcessDisclosure", () => {
+  it.each([false, true])("does not let a pending tool keep a native terminal turn thinking (stopped: %s)", (stopped) => {
+    const html = renderToStaticMarkup(<ConversationProcessDisclosure cells={[processCell("pending")]}
+      language="zh" presentation="flow" turnInProgress={false} turnStopped={stopped}>
+      <span>工具授权记录</span>
+    </ConversationProcessDisclosure>);
+    expect(html).not.toContain("思考中");
+    expect(html).not.toContain('role="status"');
+    expect(html).toContain(stopped ? "已停止" : "处理记录");
+  });
+
+  it("keeps a pending native turn thinking after all its current tools have settled", () => {
+    const html = renderToStaticMarkup(<ConversationProcessDisclosure cells={[processCell("completed")]}
+      language="zh" presentation="flow" turnInProgress>
+      <span>已完成的工具</span>
+    </ConversationProcessDisclosure>);
+    expect(html).toContain(">思考中<");
+  });
+  it("keeps the record available without a working indicator once the final answer starts", () => {
+    const html = renderToStaticMarkup(<ConversationProcessDisclosure
+      cells={[processCell("completed")]} language="zh" presentation="flow"
+      turnStreaming finalAnswerStarted>
+      <span>工具记录</span>
+    </ConversationProcessDisclosure>);
+    expect(html).toContain("处理记录");
+    expect(html).not.toContain("思考中");
+    expect(html).not.toContain("思考中");
+    expect(html).not.toContain('role="status"');
+    expect(html).not.toContain('data-codex-process-elapsed-seconds=');
+  });
+
   it("collapses completed work through one summary after the native flow, without a global thought switch", () => {
     const cells = [
       processCell("completed"),
@@ -91,22 +121,22 @@ describe("ConversationProcessDisclosure", () => {
     expect(html).not.toContain("<details");
   });
 
-  it("uses total turn elapsed time for running work, independently of tool durations", () => {
-    expect(processLabel([processCell("completed")], "zh", undefined, true, null, 65))
-      .toBe("工作中 1 分 5 秒");
-    expect(processLabel([], "en", undefined, true, null, 0)).toBe("Working for 0s");
-    expect(processLabel([processCell("running")], "zh", undefined, true, null, null))
-      .toBe("工作中");
+  it("keeps running work on one thinking label independent of duration", () => {
+    expect(processLabel([processCell("completed")], "zh", undefined, true))
+      .toBe("思考中");
+    expect(processLabel([], "en", undefined, true)).toBe("Thinking");
+    expect(processLabel([processCell("running")], "zh", undefined, true))
+      .toBe("思考中");
   });
-  it("shows a single stop status without the elapsed work duration", () => {
+  it("lets the stop button own feedback without replacing the thinking label", () => {
     const html = renderToStaticMarkup(
       <ConversationProcessDisclosure cells={[processCell("running")]} language="zh" presentation="flow"
-        activeStage="stopping" turnStreaming turnStartedAt={new Date(Date.now() - 65_000).toISOString()}>
+        activeStage="stopping" turnStreaming>
         <span>运行记录</span>
       </ConversationProcessDisclosure>,
     );
-    expect(html).toContain("正在停止");
-    expect(html).toContain("lucide-circle-stop");
+    expect(html).toContain("思考中");
+    expect(html).not.toContain("lucide-circle-stop");
     expect(html).not.toContain("1 分 5 秒");
   });
   it("renders a completed process collapsed with only its state and duration", () => {
@@ -144,7 +174,7 @@ describe("ConversationProcessDisclosure", () => {
       </ConversationProcessDisclosure>,
     );
 
-    expect(html).toContain("工作中");
+    expect(html).toContain("思考中");
     // A completed tool's duration is not the live turn's elapsed time.
     expect(html).not.toContain("2.9s");
     expect(html).not.toContain("个阶段");
@@ -165,8 +195,8 @@ describe("ConversationProcessDisclosure", () => {
     ];
     expect(processState(settledTools)).toBe("completed");
     expect(processState(settledTools, undefined, true)).toBe("running");
-    expect(processLabel(settledTools, "zh", undefined, true)).toContain("工作中");
-    expect(processLabel(settledTools, "zh", undefined, true)).toContain("3 步");
+    expect(processLabel(settledTools, "zh", undefined, true)).toContain("思考中");
+    expect(processLabel(settledTools, "zh", undefined, true)).not.toContain("3 步");
 
     const html = renderToStaticMarkup(
       <ConversationProcessDisclosure cells={settledTools} language="zh" turnStreaming>
@@ -176,7 +206,7 @@ describe("ConversationProcessDisclosure", () => {
     expect(html).toContain('data-codex-process-state="running"');
     expect(html).toContain('data-codex-process-turn-streaming="true"');
     expect(html).toContain("完整流程步骤");
-    expect(html).toContain("工作中");
+    expect(html).toContain("思考中");
   });
 
   it("keeps retry heartbeats out of the same process summary", () => {

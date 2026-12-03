@@ -13,10 +13,10 @@ const styles = {
   flowStatusRow: cx("flow-status-row", "flex min-w-0 items-center border-b border-[var(--vui-border-subtle)] pb-2 text-vui-xs text-[var(--fg-quaternary)]"),
   flowStatusIcon: cx("flow-status-icon", "shrink-0"),
   flowWorkToggle: cx("flow-work-toggle", "!inline-flex !h-auto !min-h-0 !min-w-0 !justify-start !gap-2 !rounded-none !border-0 !bg-transparent !bg-none !p-0 !text-left !shadow-none !text-vui-xs !leading-[1.4] !font-normal text-[var(--fg-quaternary)] hover:!bg-transparent hover:!bg-none hover:text-[var(--fg-secondary)]"),
-  // Running/failed keep the accent tone; the row now reads as a section header.
-  flowStatusRowRunning: cx("flow-status-row-running", "text-[var(--accent-cool)]"),
+  // Routine activity stays quiet; failures retain their semantic error color.
+  flowStatusRowRunning: cx("flow-status-row-running", "text-[var(--fg-secondary)]"),
   flowStatusRowFailed: cx("flow-status-row-failed", "text-[var(--state-error)]"),
-  flowWorkToggleLive: cx("flow-work-toggle-live", "!text-[var(--accent-cool)] hover:!text-[var(--accent-cool)]"),
+  flowWorkToggleLive: cx("flow-work-toggle-live", "!text-[var(--fg-secondary)] hover:!text-[var(--fg-secondary)]"),
   flowWorkToggleFailed: cx("flow-work-toggle-failed", "!text-[var(--state-error)] hover:!text-[var(--state-error)]"),
   progress: cx("progress", "min-w-0 py-1 text-[var(--fg-primary)]"),
   progressBody: cx("progress-body", "min-w-0 break-words"),
