@@ -257,7 +257,7 @@ def test_running_progress_resets_stall_clock_and_human_wait_is_not_blocked(platf
     assert refresh(runtime, 70000) == []
 
 
-def test_explicit_blocked_and_repeated_read_failure_are_stable_episodes(platform):
+def test_explicit_blocked_task_reports_but_inventory_failure_only_changes_coverage(platform):
     root, dispatch, runtime = platform
     dispatch.management.rows["research_run"] = [operation("research_run", status="blocked")]
     assert refresh(runtime, 10000) == []
@@ -266,18 +266,20 @@ def test_explicit_blocked_and_repeated_read_failure_are_stable_episodes(platform
     assert not any(e["issue"] == "read_failed" for e in refresh(runtime, 11000))
     assert not any(e["issue"] == "read_failed" for e in refresh(runtime, 11061))
     events = refresh(runtime, 11122)
-    read = next(event for event in events if event["issue"] == "read_failed")
+    assert not any(event["issue"] == "read_failed" for event in events)
+    assert runtime.platform_observation["state"] == "partial"
     runtime.close()
     restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
-    again = next(e for e in refresh(restarted, 11200) if e["issue"] == "read_failed")
-    assert again["eventId"] == read["eventId"]
+    assert not any(e["issue"] == "read_failed" for e in refresh(restarted, 11200))
+    assert restarted.platform_observation["state"] == "partial"
     dispatch.management.fail.clear()
     refresh(restarted, 11500)
+    assert restarted.platform_observation["state"] == "ready"
     dispatch.management.fail.add("external_task")
     refresh(restarted, 12000)
     refresh(restarted, 12061)
-    later = next(e for e in refresh(restarted, 12122) if e["issue"] == "read_failed")
-    assert later["eventId"] != read["eventId"]
+    assert not any(e["issue"] == "read_failed" for e in refresh(restarted, 12122))
+    assert restarted.platform_observation["state"] == "partial"
 
 
 def test_coverage_loss_and_disappearance_never_settle_a_running_task(platform):
@@ -289,10 +291,29 @@ def test_coverage_loss_and_disappearance_never_settle_a_running_task(platform):
     assert refresh(runtime, 11000) == []
     assert refresh(runtime, 11061) == []
     events = refresh(runtime, 11122)
-    assert [event["issue"] for event in events] == ["coverage_unavailable"]
+    assert events == []
     assert all(event["issue"] != "terminal" for event in events)
     assert any(row["status"] == "running" for row in runtime._runtime._state["rows"].values())
     assert runtime.platform_observation["state"] == "partial"
+
+
+def test_offline_inventory_never_becomes_paid_task_across_projects_and_restart(platform, monkeypatch):
+    root, dispatch, runtime = platform
+    dispatch.project_ids = lambda: tuple(f"project-{i}" for i in range(30))
+    dispatch.management.fail.update(runtime_watch.KINDS)
+    monkeypatch.setattr(runtime_watch, "_CALLS", 30 * (len(runtime_watch.KINDS) + 1))
+    calls = []
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", lambda **kw: calls.append(kw))
+    for now in (10000, 11000, 12000):
+        events = refresh(runtime, now)
+        assert events == []
+        assert runtime.inspect(events, now=now)["wake"] == "none"
+        assert runtime.platform_observation["state"] == "partial"
+    runtime.close()
+    restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert refresh(restarted, 14000) == []
+    assert restarted.inspect([], now=14000)["wake"] == "none"
+    assert not calls and restarted._state["entries"] == []
 
 
 def test_revocation_drops_observation_immediately_and_invalidates_old_prompt(platform, monkeypatch):
@@ -418,7 +439,7 @@ def test_stale_dispatch_error_reports_read_failure_without_using_cached_terminal
     assert events[0]["resourceId"] == "task-1" and events[0]["status"] == "unavailable"
 
 
-def test_bounded_read_timeout_is_a_persistent_failure_episode(platform, monkeypatch):
+def test_bounded_inventory_timeout_keeps_partial_coverage_without_paid_failure(platform, monkeypatch):
     _, dispatch, runtime = platform
     monkeypatch.setattr(runtime_watch, "_BUDGET", 0.01)
     original = dispatch.management.runtime
@@ -432,7 +453,9 @@ def test_bounded_read_timeout_is_a_persistent_failure_episode(platform, monkeypa
     events = []
     for now in (10000, 10100, 10200, 10300, 10400):
         events.extend(refresh(runtime, now))
-    assert any(event["issue"] == "read_failed" and event["runtimeKind"] == "external_task" for event in events)
+    assert events == []
+    assert runtime.platform_observation["state"] == "partial"
+    assert runtime._state["entries"] == []
 
 
 def test_host_registry_generation_change_does_not_create_new_durable_episode(platform):

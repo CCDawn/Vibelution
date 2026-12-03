@@ -313,19 +313,15 @@ class RuntimeWatchObserver:
         source.setdefault("failedAt", now)
         if source["failures"] < 3 or now - source["failedAt"] < _FAIL_AFTER:
             return []
-        kind = source["runtimeKind"]
-        if kind == "commands":
-            # A directory failure has no original request or runtime identity.
-            # Keep coverage partial rather than manufacture a runtime task.
+        if "ref" not in source:
+            # Inventory coverage is a service condition, not a task receipt.
+            # Project registrations can outlive their running workbenches;
+            # keep coverage partial without inventing a paid model task.
             return []
-        ref = source.get("ref") or {"projectId": source["projectId"], "runtimeKind": kind, "resourceId": "source-coverage",
-               "sessionId": "source-coverage" if kind in {"session_turn", "session_queue"} else "",
-               "teamId": "source-coverage" if kind in {"team_run", "research_run"} else "",
-               "flowId": "source-coverage" if kind == "research_run" else ""}
+        ref = source["ref"]
         issue = "coverage_unavailable" if coverage else "read_failed"
         return [self._event(ref, issue, "unavailable", [source["projectId"], source["runtimeKind"], issue,
-                                                     ref["resourceId"], source["failedAt"]], source["binding"],
-                            runtime_read="ref" not in source)]
+                                                     ref["resourceId"], source["failedAt"]], source["binding"])]
 
     def _dispatch_errors(self, rows, projects, now):
         """A stale receipt with lastError cannot masquerade as a fresh terminal."""
