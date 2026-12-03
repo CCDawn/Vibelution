@@ -47,7 +47,8 @@ _FAIL_AFTER = 2 * 60
 _BACKOFF_BASE_SECONDS = 60.0
 _BACKOFF_MAX_SECONDS = 600.0
 _READ_AUTHORITY_UNAVAILABLE = {"SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
-    "TARGET_BINDING_CHANGED", "AUTHORIZATION_CONFLICT", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE", "MANAGEMENT_IDENTITY_ROTATED"}
+    "TARGET_BINDING_CHANGED", "AUTHORIZATION_CONFLICT", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE", "MANAGEMENT_IDENTITY_ROTATED",
+    "RUNTIME_IDENTITY_MISMATCH"}
 _SUBJECT_AUTHORITY_UNAVAILABLE = _READ_AUTHORITY_UNAVAILABLE - {"SCOPE_DENIED", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"}
 
 
@@ -150,6 +151,7 @@ class RuntimeWatchObserver:
         self._path = directory / "runtime-watch.json"
         self._lock = threading.RLock()
         self._fresh = {}
+        self._dispatch_fresh = {}
         self._runtime_fresh = set()
         self._runtime_denied = set()
         self._subject_denied = set()
@@ -247,6 +249,7 @@ class RuntimeWatchObserver:
         self._fresh = {key: value for key, value in self._fresh.items()
                        if value[0]["projectId"] in projects and self.current(value[0])}
         self._runtime_fresh.intersection_update(self._fresh)
+        self._dispatch_fresh = {key: value for key, value in self._dispatch_fresh.items() if key in self._fresh}
 
     def current(self, event):
         with self._lock:
@@ -260,8 +263,20 @@ class RuntimeWatchObserver:
                     return False
                 if event.get("kind") == "platform_runtime" and self._runtime_observation_only(event):
                     return False
-                return bool(observed and observed[0] == event and time.monotonic() - observed[2] <= _FRESH_FOR
-                            and self._guard(event["projectId"]) == observed[1])
+                if not (observed and observed[0] == event and time.monotonic() - observed[2] <= _FRESH_FOR
+                        and self._guard(event["projectId"]) == observed[1]):
+                    return False
+                dispatch_id = self._dispatch_fresh.get(event["eventId"])
+                if dispatch_id is not None:
+                    # Recheck the original local reference at native admission.
+                    # A later identity refusal must invalidate the earlier read
+                    # failure without scanning the dispatch inventory or retrying.
+                    row = self.dispatch._read(dispatch_id)
+                    error = row.get("lastError")
+                    return bool(row.get("projectId") == event["projectId"]
+                                and row.get("nativeTaskId") == event["resourceId"]
+                                and isinstance(error, dict) and error.get("code") != "RUNTIME_IDENTITY_MISMATCH")
+                return True
             except Exception:
                 return False
 
@@ -437,13 +452,17 @@ class RuntimeWatchObserver:
         for row in rows[:_MAX_ROWS]:
             if not isinstance(row, dict) or row.get("projectId") not in projects or row.get("stateInvalid"):
                 continue
-            project, task = row["projectId"], row.get("nativeTaskId")
-            if not isinstance(task, str) or not _ID.fullmatch(task):
+            project, task, dispatch_id = row["projectId"], row.get("nativeTaskId"), row.get("dispatchId")
+            if (not isinstance(task, str) or not _ID.fullmatch(task)
+                    or not isinstance(dispatch_id, str) or not _ID.fullmatch(dispatch_id)):
                 continue
             key = _digest([project, "dispatch_read", task])
-            if row.get("lastError") is None:
+            identity_unavailable = (isinstance(row.get("lastError"), dict)
+                                    and row["lastError"].get("code") == "RUNTIME_IDENTITY_MISMATCH")
+            if row.get("lastError") is None or identity_unavailable:
                 previous = self._state["sources"].pop(key, None)
-                if previous is not None and (previous.get("lastErrorCode") is not None or previous.get("failures", 0) > 0):
+                if (not identity_unavailable and previous is not None
+                        and (previous.get("lastErrorCode") is not None or previous.get("failures", 0) > 0)):
                     _LOGGER.info(
                         "runtime_watch source_recovered project=%s kind=%s previous_code=%s previous_failures=%d",
                         previous["projectId"],
@@ -455,6 +474,7 @@ class RuntimeWatchObserver:
                     if (observation[0]["projectId"] == project and observation[0].get("resourceId") == task
                             and observation[0]["issue"] == "read_failed"):
                         self._fresh.pop(event_id, None)
+                        self._dispatch_fresh.pop(event_id, None)
                 continue
             if not isinstance(row["lastError"], dict):
                 continue
@@ -464,7 +484,10 @@ class RuntimeWatchObserver:
                 "binding": projects[project], "ref": _reference(project, {"kind": "external_task", "resourceId": task}),
                 "offset": 0, "coverage": "unknown", "failures": 0})
             code = _sanitize_error_code(row["lastError"].get("code")) or "DISPATCH_READ_FAILED"
-            events.extend(self._failure(source, now, error_code=code))
+            failures = self._failure(source, now, error_code=code)
+            for event in failures:
+                self._dispatch_fresh[event["eventId"]] = dispatch_id
+            events.extend(failures)
         return events
 
     async def _page(self, project, kind, source, now):

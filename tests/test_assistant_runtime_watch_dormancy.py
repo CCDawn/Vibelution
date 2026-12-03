@@ -146,6 +146,7 @@ def test_never_available_and_previously_available_sources_track_visibility_and_p
         "nativeTaskId": "task-1",
         "lastError": {"code": "BACKEND_UNAVAILABLE"},
     }
+    monkeypatch.setattr(dispatch, "_read", lambda dispatch_id: deepcopy(stale), raising=False)
     assert _refresh(restarted, 10500.0, dispatch_rows=[stale]) == []
     assert _refresh(restarted, 10561.0, dispatch_rows=[stale]) == []
     events = _refresh(restarted, 10622.0, dispatch_rows=[stale])

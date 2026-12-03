@@ -425,10 +425,11 @@ def test_native_external_task_failure_from_other_entry_wakes_without_dispatch_re
     assert "SECRET" not in runtime._path.read_text(encoding="utf-8")
 
 
-def test_stale_dispatch_error_reports_read_failure_without_using_cached_terminal(platform):
+def test_stale_dispatch_error_reports_read_failure_without_using_cached_terminal(platform, monkeypatch):
     _, dispatch, runtime = platform
     stale = {"projectId": "project-a", "dispatchId": "dispatch-1", "nativeTaskId": "task-1",
              "receipt": {"taskId": "task-1", "status": "succeeded"}, "lastError": {"code": "READ_FAILED"}}
+    monkeypatch.setattr(dispatch, "_read", lambda dispatch_id: deepcopy(stale), raising=False)
     assert patrol._event(stale) is None
     async def observe(now):
         return await runtime._runtime.refresh(now=now, dispatch_rows=[stale])
