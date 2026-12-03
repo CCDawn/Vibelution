@@ -3341,7 +3341,7 @@ def _build_key_tools() -> List[BaseTool]:
 
         只读动作：status、diff、log、show、branch_list；
         写动作：commit、stash、checkout_path、revert_commit、reset_to_commit（均走原生审批）。
-        禁止远端与子模块操作（push/pull/fetch/remote/clone/submodule）及 reset --hard。
+        不支持远端与子模块操作（push/pull/fetch/remote/clone/submodule）及 reset --hard。
         """
         return _personal_assistant_git_impl(action=action, args_json=args_json)
 
