@@ -279,7 +279,7 @@ describe("Launcher original request recovery with a fresh QueryClient", () => {
     expect(client.getQueryData<SessionDetail>(["launcher-assistant", "detail", "session"])).toMatchObject({ status: "ready", stopRequested: false });
   });
 
-  it("applies guidance's native message and preserves a newer draft while the control is pending", async () => {
+  it.each([false, true])("applies accepted guidance's native message and only clears the submitted draft (newer draft: %s)", async (newerDraft) => {
     const fallback = invoke.getMockImplementation()!;
     let finish!: (value: SessionDetail) => void;
     let guided = false;
@@ -291,10 +291,49 @@ describe("Launcher original request recovery with a fresh QueryClient", () => {
     detail = { ...detail, currentPhase: "thinking", status: "running", activeTurnId: "running-turn" } as SessionDetail;
     await mount(); await act(async () => surface.onComposerChange!("原引导"));
     await act(async () => surface.onSafeGuidance!()); await settle();
-    await act(async () => surface.onComposerChange!("下一条草稿"));
-    await act(async () => finish({ ...detail, messages: [{ id: "guidance", role: "user", content: "原引导", timestamp: "" }] } as SessionDetail));
-    await settle(); expect(surface.composerValue).toBe("下一条草稿");
+    if (newerDraft) await act(async () => surface.onComposerChange!("下一条草稿"));
+    await act(async () => finish({ ...detail, guidanceDelivery: "guide", messages: [{ id: "guidance", role: "user", content: "原引导", timestamp: "" }] } as SessionDetail));
+    await settle(); expect(surface.composerValue).toBe(newerDraft ? "下一条草稿" : "");
     expect(surface.messages.map(row => row.content)).toContain("原引导");
+  });
+
+  it.each([["safe", false], ["safe", true], ["interrupt", false], ["interrupt", true]] as const)(
+    "reports %s guidance dropped while preserving the draft (newer draft: %s)", async (mode, newerDraft) => {
+      const fallback = invoke.getMockImplementation()!;
+      let finish!: (value: SessionDetail) => void;
+      invoke.mockImplementation(async request => request.operation === "guidance" ? new Promise(resolve => { finish = resolve; }) : fallback(request));
+      detail = { ...detail, currentPhase: "thinking", status: "running", activeTurnId: "turn-1", ledgerSeq: 1 } as SessionDetail;
+      await mount();
+      await act(async () => surface.onComposerChange!("原引导"));
+      await act(async () => (mode === "safe" ? surface.onSafeGuidance : surface.onInterruptGuidance)!());
+      expect(calls("guidance")).toEqual([{ operation: "guidance", content: "原引导", mode }]);
+      if (newerDraft) await act(async () => surface.onComposerChange!("下一条草稿"));
+      await act(async () => finish({ ...detail, activeTurnId: "", guidanceDelivery: "dropped" }));
+      const expectedDraft = newerDraft ? "下一条草稿" : "原引导";
+      expect(surface.composerValue).toBe(expectedDraft);
+      expect(loadLauncherComposer("session", "embedded")?.draft).toBe(expectedDraft);
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("引导未送达");
+    },
+  );
+
+  it("does not apply an accepted guidance receipt from the previous turn over the current native stop", async () => {
+    const fallback = invoke.getMockImplementation()!;
+    let finish!: (value: SessionDetail) => void;
+    invoke.mockImplementation(async request => {
+      if (request.operation === "guidance") return new Promise(resolve => { finish = resolve; });
+      if (request.operation === "detail" && finish) return new Promise(() => {});
+      return fallback(request);
+    });
+    detail = { ...detail, currentPhase: "thinking", status: "running", activeTurnId: "turn-1", ledgerSeq: 1 } as SessionDetail;
+    await mount();
+    await act(async () => surface.onComposerChange!("原引导"));
+    await act(async () => surface.onSafeGuidance!());
+    const key = ["launcher-assistant", "detail", "session"];
+    const newTurn = { activeTurnId: "turn-2", currentPhase: "stopping", stopRequested: true, stopRequestedAt: "2026-12-03T10:00:00Z" };
+    await act(async () => client.setQueryData(key, { ...detail, ...newTurn }));
+    await act(async () => finish({ ...detail, guidanceDelivery: "guide" }));
+    expect(client.getQueryData(key)).toMatchObject(newTurn);
+    expect(surface.composerValue).toBe("");
   });
 
   it("restores reference-only sends and resolves a lost ACK by native readback without a second send", async () => {

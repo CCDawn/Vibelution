@@ -789,7 +789,7 @@ export function mergeSessionDetailMessageWindowWithOutcome(
       historyMerged ||= history.historyMerged;
       return history.detail;
     }
-    return preserveSessionDetailStopIntent(before, mergeSessionDetailMessageWindowInner(before, incoming));
+    return preserveSessionDetailStopIntent(before, mergeSessionDetailMessageWindowInner(before, incoming), incoming);
   });
   const detail = editOutcome.detail;
   if (!historyMerged && previous && detail !== previous) {
@@ -908,7 +908,7 @@ export function mergeSessionDetailHandoffWithOutcome(
     preserveSessionDetailStopIntent(before, {
       ...before!,
       ...handoffFields,
-    }),
+    }, handoff),
   );
   return {
     detail: editOutcome.detail,
@@ -917,44 +917,76 @@ export function mergeSessionDetailHandoffWithOutcome(
   };
 }
 
+type LocalSessionStop = {
+  requestedAt: string;
+  turnId: string;
+  previousPhase: string;
+  cancelled?: true;
+};
+type SessionDetailWithLocalStop = SessionDetail & { localStopIntent?: LocalSessionStop };
+
+export function sessionDetailStopSnapshotFields(detail: SessionDetailWithLocalStop) {
+  const intent = detail.localStopIntent;
+  return [Boolean(detail.stopRequested), detail.stopRequestedAt ?? "", detail.stopReason ?? "",
+    intent?.requestedAt ?? "", intent?.turnId ?? "", intent?.previousPhase ?? "", Boolean(intent?.cancelled)];
+}
+
+function sameLocalStop(left: LocalSessionStop | undefined, right: LocalSessionStop | undefined): boolean {
+  return Boolean(left && right && left.requestedAt === right.requestedAt && left.turnId === right.turnId);
+}
+
 /**
  * A requested stop is a client-owned intent until the worker publishes a
  * terminal snapshot. Running snapshots emitted before the worker observes the
  * request must not flip the UI back out of "stopping".
  */
 function preserveSessionDetailStopIntent(
-  previous: SessionDetail | undefined,
-  next: SessionDetail,
-): SessionDetail {
-  if (!previous || previous.id !== next.id || !previous.stopRequested) {
+  previous: SessionDetailWithLocalStop | undefined,
+  next: SessionDetailWithLocalStop,
+  incoming: SessionDetailWithLocalStop = next,
+): SessionDetailWithLocalStop {
+  if (!previous || previous.id !== next.id) {
     return next;
   }
+  const previousIntent = previous.localStopIntent;
+  const nextIntent = incoming.localStopIntent;
+  // Only our rollback carries this marker. An unmarked running snapshot may
+  // have been emitted before the stop request reached the worker.
+  if (nextIntent?.cancelled && sameLocalStop(previousIntent, nextIntent)) return next;
+  if (!previous.stopRequested) return next;
   const previousTurnId = String(previous.activeTurnId ?? "").trim();
   const nextTurnId = String(next.activeTurnId ?? "").trim();
   const nextOwnsNewStopIntent = Boolean(
-    next.stopRequested
-      && next.stopRequestedAt
-      && next.stopRequestedAt !== previous.stopRequestedAt,
+    incoming.stopRequested && ((incoming.stopRequestedAt && incoming.stopRequestedAt !== previous.stopRequestedAt)
+      || (previousIntent && !nextIntent && (!previousTurnId || !nextTurnId || previousTurnId === nextTurnId))),
   );
   if (nextOwnsNewStopIntent) {
-    return next;
+    return { ...next, localStopIntent: nextIntent };
   }
-  if (previousTurnId && nextTurnId && previousTurnId !== nextTurnId && !nextOwnsNewStopIntent) {
+  if (previousTurnId && nextTurnId && previousTurnId !== nextTurnId) {
     return {
       ...next,
       stopRequested: false,
       stopRequestedAt: "",
       stopReason: "",
+      localStopIntent: undefined,
     };
   }
   if (!sessionActivityPolicy(next).executionOwned) {
-    return next;
+    return previousIntent ? { ...next, localStopIntent: undefined } : next;
   }
+  const intent = nextIntent ?? previousIntent;
+  const previousPhase = incoming.currentPhase;
   return {
     ...next,
     currentPhase: "stopping",
     stopRequested: true,
     stopRequestedAt: previous.stopRequestedAt || next.stopRequestedAt,
+    localStopIntent: intent && {
+      ...intent,
+      turnId: intent.turnId || nextTurnId,
+      previousPhase: previousPhase && previousPhase !== "stopping" ? previousPhase : intent.previousPhase,
+    },
   };
 }
 
@@ -1300,40 +1332,64 @@ export function markSessionDetailRunning(detail: SessionDetail | undefined): Ses
   };
 }
 
+let lastLocalStopRequestTime = 0;
+
+export function createLocalStopRequestTime(): string {
+  lastLocalStopRequestTime = Math.max(Date.now(), lastLocalStopRequestTime + 1);
+  return new Date(lastLocalStopRequestTime).toISOString();
+}
+
 export function markSessionDetailStopping(
-  detail: SessionDetail | undefined,
-  options: { requestedAt: string },
+  detail: SessionDetailWithLocalStop | undefined,
+  options: { requestedAt: string; previousPhase?: string },
 ): SessionDetail | undefined {
   if (!detail) {
     return detail;
   }
+  const turnId = String(detail.activeTurnId ?? "").trim();
+  const intent = detail.localStopIntent;
+  if (detail.stopRequested) {
+    if (!turnId || !intent || intent.requestedAt !== options.requestedAt || intent.turnId) return detail;
+    const bound: SessionDetailWithLocalStop = {
+      ...detail,
+      localStopIntent: { ...intent, turnId, previousPhase: options.previousPhase || intent.previousPhase },
+    };
+    return bound;
+  }
 
-  return {
+  const stopping: SessionDetailWithLocalStop = {
     ...detail,
     currentPhase: "stopping",
     stopRequested: true,
     stopRequestedAt: options.requestedAt,
     updatedAt: new Date().toISOString(),
+    localStopIntent: {
+      requestedAt: options.requestedAt,
+      turnId,
+      previousPhase: detail.currentPhase,
+    },
   };
+  return stopping;
 }
 
 export function clearSessionDetailStopping(
-  detail: SessionDetail,
+  detail: SessionDetailWithLocalStop,
   options: { requestedAt: string; previous?: SessionDetail },
 ): SessionDetail {
-  // Only clear the optimistic patch, and only while it is still the newest
-  // stop state; a server-published snapshot always wins.
-  if (!options.requestedAt || detail.stopRequestedAt !== options.requestedAt) {
+  const intent = detail.localStopIntent;
+  const turnId = String(detail.activeTurnId ?? "").trim();
+  if (!detail.stopRequested || !intent || intent.cancelled || intent.requestedAt !== options.requestedAt
+    || (intent.turnId && turnId !== intent.turnId)) {
     return detail;
   }
-  // Only the fields the optimistic stop patch touched are restored; newer
-  // transcript or server-published phase changes stay authoritative.
-  return {
+  const rolledBack: SessionDetailWithLocalStop = {
     ...detail,
-    currentPhase: options.previous?.currentPhase ?? detail.currentPhase,
-    stopRequested: options.previous?.stopRequested ?? false,
-    stopRequestedAt: options.previous?.stopRequestedAt ?? "",
+    currentPhase: intent.previousPhase || options.previous?.currentPhase || "running",
+    stopRequested: false,
+    stopRequestedAt: "",
+    localStopIntent: { ...intent, cancelled: true },
   };
+  return rolledBack;
 }
 
 export function deriveSessionDetailQueryErrorState(

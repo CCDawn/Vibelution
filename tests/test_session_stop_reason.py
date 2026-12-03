@@ -103,6 +103,7 @@ def test_interrupted_snapshot_persists_reason_and_matching_message(
     interrupted_session, monkeypatch, reason, expected, queued,
 ):
     monkeypatch.setattr(session_service, "_snapshot_session_live_output", lambda _: SimpleNamespace(
+        turn_id="turn-stop",
         content="" if queued else "已有进度", stage="queued" if queued else "running",
     ))
     control._persist_session_interrupted_snapshot(

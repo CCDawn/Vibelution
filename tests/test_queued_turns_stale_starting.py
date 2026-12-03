@@ -519,8 +519,8 @@ def test_runtime_notice_keeps_hold(tmp_path, published_sessions, monkeypatch):
     assert scheduled == [SESSION_ID]
 
 
-def test_stop_route_freezes_queue_with_hold_marker(tmp_path, published_sessions, monkeypatch):
-    """裸停止按钮（stop 路由）在停止信号之后落排队冻结标记。"""
+def test_stop_route_delegates_atomic_queue_freeze(tmp_path, published_sessions, monkeypatch):
+    """停止入口将冻结交给原生 stop，在同一准入边界内先冻结再唤醒。"""
 
     from core.web.routes import sessions as sessions_routes
 
@@ -538,7 +538,5 @@ def test_stop_route_freezes_queue_with_hold_marker(tmp_path, published_sessions,
     )
 
     assert payload["stopRequested"] is True
-    assert acks == [(SESSION_ID, {"expected_turn_id": "turn-run", "fast_ack": True})]
-    hold = _persisted_hold(tmp_path)
-    assert isinstance(hold, dict) and hold["reason"] == "user_stop"
-    assert hold["turnId"] == "turn-run"
+    assert acks == [(SESSION_ID, {"expected_turn_id": "turn-run", "fast_ack": True, "freeze_queue": True})]
+    assert _persisted_hold(tmp_path) is None  # No second route-owned write after ACK.

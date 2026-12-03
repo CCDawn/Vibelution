@@ -396,8 +396,9 @@ describe("useChatComposerSubmit blocked upload batch", () => {
 
   it.each([true, false])("settles a deferred stop after an attachment upload (success: %s)", async (succeeds) => {
     const client = new QueryClient();
-    seedSessionDetail(client, "session-1");
     const key = queryKeys.session("session-1");
+    client.setQueryDefaults(key, { structuralSharing });
+    seedSessionDetail(client, "session-1");
     client.setQueryData<SessionDetail>(key, (detail) => ({
       ...detail!, status: "ready", activeTurnId: "", lastTurnTerminalTurnId: "turn-previous",
     }));

@@ -68,6 +68,33 @@ Historical structure/optimization notes (non-authoritative): `docs/archive/plans
 
 Product flow map: `docs/agents/conversation-flow-map.md`. Structure awareness (soft): `docs/standards/development-standard.md` §8.3.
 
+## Stop and queue admission
+
+The native stop primitive uses the same project/session admission lock as
+submit and queue drain. The plain `/stop` route requests `freeze_queue=True`:
+the target identity is validated and the durable queue hold is written before
+the worker receives its stop signal. Drain rechecks that hold after acquiring
+admission. Send-now and internal lifecycle stops retain their own queue policy.
+An explicit target never becomes a wildcard cancellation while the session is
+idle. Failed-submit cleanup releases only its own turn controller, even if a
+queued successor has already been admitted.
+
+Stop never recreates a random turn from a stale running read. An idle stale
+target cannot install a queue hold. Delayed interrupted-snapshot persistence
+also takes admission: once a newer native user message or turn-start marker
+exists, it closes only the old turn's Journal and WorkRun, verifies the Journal
+receipt, and leaves the successor's common state and live output intact.
+
+The `/messages` user entry marks an explicit resume intent. A newly admitted
+raw user message clears the previously observed hold only after its Journal
+write succeeds. Machine submissions, idempotent replay and rejected admission
+do not resume the queue. Stop ACK remains nonterminal; native persistence and
+the worker snapshot settle the turn.
+
+Context prefetch producers may repair organization data. Stop still drains
+non-cancellable producers before a terminal receipt; dropping their threads
+would leave writes running after the turn claims to have stopped.
+
 ## Model parameter acceptance
 
 Opening a sealed read-only session through `/select` returns its existing detail without repairing metadata, saving the session, or changing the last-viewed pointer. Writable sessions retain their existing selection behavior. Archiving and all write-admission checks remain unchanged. The frontend waits for the selected session's authoritative writable detail before requesting model or budget parameters; read-only history omits the parameter editor.

@@ -1511,6 +1511,10 @@ def drain_session_queued_turns(session_id: str) -> bool:
     try:
         # Keep the claim valid until submit/settlement, including cross-process TTL recovery.
         with s._session_submit_admit_lock(normalized_session_id):
+            # Stop may have frozen the queue while this drain was waiting for
+            # admission. The preliminary check alone cannot authorize a claim.
+            if session_queue_hold_active(normalized_session_id):
+                return False
             from core.web.services.external_agent.approval_binding import is_external_session
             if is_external_session(s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)):
                 # These queue sources lack the external task's permission

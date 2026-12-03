@@ -41,6 +41,26 @@ Chat surface. Rules:
   gates: `chatRouteWriteBoundary.test.ts`, `useChatRouteSelection.test.tsx`,
   `useChatSessionSelection.test.tsx`, `AppShellNavigationTelemetry.test.ts`.
 
+## Stop and guidance intent
+
+Native snapshots own execution and terminal state. The client stopping patch
+is request-scoped intent: a failed or cancelled local request must explicitly
+withdraw only its own patch without bypassing snapshot ordering. Production
+QueryClient structural sharing is part of this contract and must be enabled
+in rollback tests. A running snapshot cannot erase an accepted stop intent.
+
+Guidance transport success does not establish delivery. Consumers check
+`guidanceDelivery`; a dropped insert retains the original queued message and
+the submitted draft/attachments for retry, without replacing newer edits.
+Queue removal follows a confirmed delivery receipt. Optimistic message cleanup
+also removes the exact identity from sticky paint caches.
+
+Queue freshness is independent of transcript sequence. A late guidance or
+delete failure must not restore a row already retired by native queue state;
+uncertain membership is rechecked through the existing scoped queue reader.
+Submitted attachment/reference consumption belongs to mutation-level
+settlement, so another request replacing the observer cannot skip cleanup.
+
 ## Native-session startup measurements
 
 `startup_data_ready` retains its existing meaning: the initial session catalog

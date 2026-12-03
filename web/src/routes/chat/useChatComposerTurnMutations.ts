@@ -45,6 +45,7 @@ import {
   applyOptimisticEditResubmit,
   applyOptimisticRegenerate,
   clearSessionDetailStopping,
+  createLocalStopRequestTime,
   markSessionDetailRunning,
   markSessionDetailStopping,
   markSessionSummaryRunning,
@@ -75,6 +76,7 @@ import {
 } from "./chatDraftPersistence";
 import { appendStoredPromptHistoryEntry } from "../../components/conversation/conversationPromptHistory";
 import { postSubmitTelemetry } from "./chatSubmitTelemetry";
+import { guidanceDeliveryAccepted, guidanceReceiptMatchesOwner } from "./useComposerFollowupQueue";
 import {
   exactAcceptedSubmitTurnId,
   exactSubmitTurnId,
@@ -85,7 +87,7 @@ import {
   submitAcknowledgementOwnsLayer,
   useAcceptedSubmitProjectionReadback,
 } from "./chatSubmitAcceptanceReadback";
-import { removeOptimisticUserMessagePaint } from "./chatSessionPaintCache";
+import { removeOptimisticGuidanceMessage, removeOptimisticGuidancePaint, removeOptimisticUserMessagePaint } from "./chatSessionPaintCache";
 import { acceptSessionSubmit, beginSessionSubmit, removeSessionSubmitPaint, sameSubmittedReferenceSnapshot } from "./sessionSubmitProjection";
 import { startUserAction, type UserActionTracker } from "../../app/userActionTelemetry";
 import { isEditAcknowledged, rollbackEditResubmit } from "./chatEditResubmitState";
@@ -120,6 +122,16 @@ export function removeOptimisticUserMessageFromCache(
 ): void {
   removeOptimisticUserMessagePaint(sessionId, input);
   removeSessionSubmitPaint(queryClient, queryKeys.session(sessionId), input);
+}
+
+function removeOptimisticGuidanceFromCache(queryClient: QueryClient, sessionId: string, messageId: string | undefined) {
+  if (!messageId) return;
+  removeOptimisticGuidancePaint(sessionId, messageId);
+  const query = queryClient.getQueryCache().find<SessionDetail>({ queryKey: queryKeys.session(sessionId), exact: true });
+  const current = query?.state.data;
+  if (!query || !current) return;
+  const next = removeOptimisticGuidanceMessage(current, messageId);
+  if (next !== current) query.setState({ data: next, dataUpdatedAt: Date.now() });
 }
 
 export function restoreSubmittedDraftAfterFailure(
@@ -362,24 +374,26 @@ export type StopTurnVariables = {
   deferredStop?: StopTurnOptimisticContext;
 };
 
+export type SessionGuidanceVariables = {
+  sessionId: string;
+  content: string;
+  mode: SessionGuidanceMode;
+  steeredQueuedTurnId?: string;
+  attachmentIds?: string[];
+  references?: SessionReferenceAttachment[];
+  clientSubmissionId?: string;
+  draftRecoveryGuard?: SessionDraftRecoveryGuard | null;
+  composerAttachments?: ComposerImageAttachment[];
+  releaseComposerAttachmentOwners?: () => void;
+};
+
 export type ChatComposerTurnMutations = {
   submitTurnMutation: UseMutationResult<ChatSubmitAcceptedResponse, Error, SubmitTurnVariables, unknown>;
   editResubmitMutation: UseMutationResult<SessionDetail, Error, EditResubmitVariables, unknown>;
   regenerateMutation: UseMutationResult<SessionDetail, Error, RegenerateVariables, unknown>;
   switchHeadMutation: UseMutationResult<SessionDetail, Error, SwitchHeadVariables, unknown>;
   stopTurnMutation: UseMutationResult<SessionDetail | null, Error, StopTurnVariables, unknown>;
-  sessionGuidanceMutation: UseMutationResult<
-    SessionDetail,
-    Error,
-    {
-      sessionId: string;
-      content: string;
-      mode: SessionGuidanceMode;
-      /** Set by queue steer: keep this row out of the paint until its DELETE rebases. */
-      steeredQueuedTurnId?: string;
-    },
-    unknown
-  >;
+  sessionGuidanceMutation: UseMutationResult<SessionDetail, Error, SessionGuidanceVariables, unknown>;
 };
 
 export type UseChatComposerTurnMutationsOptions = {
@@ -1169,13 +1183,16 @@ export function useChatComposerTurnMutations({
       // Patch only the current projection. The click-time snapshot is only
       // used to recover the phase of the same turn on error.
       const target = resolveStopOptimisticTarget(
-        variables.deferredStop, current, variables.turnId, new Date().toISOString(),
+        variables.deferredStop, current, variables.turnId, createLocalStopRequestTime(),
       );
       if (!current?.stopRequested || current.stopRequestedAt === variables.deferredStop?.stoppingAt) {
         queryClient.setQueryData<SessionDetail>(key, (latest) =>
           stopTargetWasSuperseded(latest, variables.turnId)
             ? latest
-            : markSessionDetailStopping(latest, { requestedAt: target.stoppingAt }),
+            : markSessionDetailStopping(latest, {
+              requestedAt: target.stoppingAt,
+              previousPhase: target.previousDetail?.currentPhase,
+            }),
         );
         return { telemetry, ...target };
       }
@@ -1213,16 +1230,10 @@ export function useChatComposerTurnMutations({
       // Clear the optimistic stopping patch only when nothing newer replaced it.
       const stoppingAt = context?.stoppingAt;
       if (stoppingAt) {
-        const previous = context?.previousDetail;
-        queryClient.setQueryData<SessionDetail>(key, (latest) => {
-          if (!latest) return latest;
-          return clearSessionDetailStopping(latest, {
-            requestedAt: stoppingAt,
-            previous: previous && latest.currentPhase !== "stopping"
-              ? { ...previous, currentPhase: latest.currentPhase }
-              : previous,
-          });
-        });
+        queryClient.setQueryData<SessionDetail>(key, (latest) => latest && clearSessionDetailStopping(latest, {
+          requestedAt: stoppingAt,
+          previous: context.previousDetail,
+        }));
       }
       setSessionComposerErrors((current) => ({
         ...current,
@@ -1241,15 +1252,7 @@ export function useChatComposerTurnMutations({
         attachmentIds,
         references,
         clientSubmissionId,
-      }: {
-        sessionId: string;
-        content: string;
-        mode: SessionGuidanceMode;
-        steeredQueuedTurnId?: string;
-        attachmentIds?: string[];
-        references?: SessionReferenceAttachment[];
-        clientSubmissionId?: string;
-      },
+      }: SessionGuidanceVariables,
     ) =>
       submitSessionGuidance(sessionId, {
         content,
@@ -1278,7 +1281,9 @@ export function useChatComposerTurnMutations({
           optimistic: true,
         },
       };
-      queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (detailState) =>
+      const key = queryKeys.session(variables.sessionId);
+      const submittedTurnId = queryClient.getQueryData<SessionDetail>(key)?.activeTurnId;
+      queryClient.setQueryData<SessionDetail>(key, (detailState) =>
         detailState
           ? { ...detailState, messages: [...(detailState.messages ?? []), optimisticMessage] }
           : detailState,
@@ -1291,9 +1296,34 @@ export function useChatComposerTurnMutations({
         }),
         optimisticGuidanceMessageId,
         submissionIdentity,
+        submittedTurnId,
+        detailRevision: queryClient.getQueryState(key)?.dataUpdateCount,
       };
     },
     onSuccess: (nextDetail, variables, context) => {
+      // The queue can move at the same ledger seq. A steer receipt only
+      // confirms delivery; other guidance can rebase the queue only while
+      // its request still owns the detail revision observed at submission.
+      const key = queryKeys.session(variables.sessionId);
+      const latest = queryClient.getQueryState<SessionDetail>(key);
+      const preserveQueue = variables.steeredQueuedTurnId || latest?.dataUpdateCount !== context?.detailRevision;
+      const receiptOwnsControl = guidanceReceiptMatchesOwner(nextDetail, latest?.data, context?.submittedTurnId);
+      if (receiptOwnsControl) {
+        syncSessionDetail(preserveQueue ? { ...nextDetail, queuedTurns: latest?.data?.queuedTurns } : nextDetail);
+      } else if (!guidanceDeliveryAccepted(nextDetail)) {
+        void queryClient.invalidateQueries({ queryKey: key, exact: true });
+      }
+      if (!guidanceDeliveryAccepted(nextDetail)) {
+        const error = new Error(t("guidanceFailed"));
+        context?.telemetry?.failed(error, { sessionId: variables.sessionId, mode: variables.mode });
+        removeOptimisticGuidanceFromCache(queryClient, variables.sessionId, context?.optimisticGuidanceMessageId);
+        if (variables.draftRecoveryGuard !== undefined) {
+          restoreSubmittedDraftAfterFailure(setSessionDrafts, variables.sessionId, variables.content, variables.draftRecoveryGuard);
+          releaseSessionDraftRecoveryGuard(variables.draftRecoveryGuard);
+        }
+        setSessionComposerErrors((current) => ({ ...current, [variables.sessionId]: error.message }));
+        return;
+      }
       context?.telemetry?.succeeded({
         sessionId: variables.sessionId,
         mode: variables.mode,
@@ -1302,80 +1332,53 @@ export function useChatComposerTurnMutations({
         ...current,
         [variables.sessionId]: "",
       }));
-      clearLiveComposerDraftIfEquals(variables.sessionId, variables.content);
-      setSessionDrafts((current) => ({
-        ...current,
-        [variables.sessionId]: "",
-      }));
-      clearLiveComposerDraftIfEquals(variables.sessionId, variables.content);
-      clearRegisteredComposerDraft(variables.sessionId, variables.content);
-      removeStoredSessionDraft(variables.sessionId);
-      // A guidance insert consumes the composer exactly like a normal submit:
-      // leaving the staged images behind makes the next send carry them twice.
-      setSessionImageAttachments((current) => clearSessionImageAttachments(current, variables.sessionId));
-      setSessionReferenceAttachments((current) => clearSessionReferenceAttachments(current, variables.sessionId));
-      // The optimistic guidance row is only a stand-in for the row the server
-      // echoes back. Keep it while that row is still missing, but drop it as
-      // soon as it lands: the two never share an id, so any id-based reconcile
-      // would otherwise paint the same guidance twice.
+      releaseSessionDraftRecoveryGuard(variables.draftRecoveryGuard);
+      const submittedImages = variables.composerAttachments;
+      if (submittedImages?.length) {
+        variables.releaseComposerAttachmentOwners?.();
+        const submittedIds = new Set(submittedImages.map(attachment => attachment.id));
+        setSessionImageAttachments(current => ({
+          ...current,
+          [variables.sessionId]: (current[variables.sessionId] ?? []).filter(attachment => !submittedIds.has(attachment.id)),
+        }));
+      }
+      setSessionReferenceAttachments(current => clearSubmittedReferenceSnapshot(current, variables.sessionId, variables.references ?? []));
+      if (!variables.steeredQueuedTurnId && variables.draftRecoveryGuard === undefined) {
+        const liveDraft = readLiveComposerDraft(variables.sessionId);
+        clearLiveComposerDraftIfEquals(variables.sessionId, variables.content);
+        clearRegisteredComposerDraft(variables.sessionId, variables.content);
+        setSessionDrafts((current) => current[variables.sessionId]?.trim() === variables.content.trim()
+          ? { ...current, [variables.sessionId]: "" }
+          : current);
+        if (liveDraft?.trim() === variables.content.trim()) removeStoredSessionDraft(variables.sessionId);
+      }
+      // A requeued write has no inserted timeline row. For an insertion, retire
+      // the preview as soon as we can identify its native transcript row.
       if (context?.optimisticGuidanceMessageId) {
         const optimisticGuidanceMessageId = context.optimisticGuidanceMessageId;
-        queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (detailState) => {
-          const messages = detailState?.messages;
-          if (!detailState || !messages?.length) {
-            return detailState;
+        const detail = queryClient.getQueryData<SessionDetail>(queryKeys.session(variables.sessionId));
+        if (!receiptOwnsControl || nextDetail.guidanceDelivery === "queue" || [...(detail?.messages ?? []), ...(nextDetail.messages ?? [])].some((message) => {
+          if (message.id === optimisticGuidanceMessageId || message.role !== "user") {
+            return false;
           }
-          const canonicalPresent = messages.some((message) => {
-            if (message.id === optimisticGuidanceMessageId || message.role !== "user") {
-              return false;
-            }
-            // 身份优先：同一次提交只有一个 submit id，正文重复也不影响认领。
-            if (context?.submissionIdentity) {
-              return message.metadata?.clientSubmissionId === context.submissionIdentity;
-            }
-            return message.content.trim() === variables.content.trim()
-              && (message.metadata?.kind === "user_guidance"
-                || message.metadata?.kind === "user_interrupt_guidance");
-          });
-          if (!canonicalPresent) {
-            return detailState;
+          // 身份优先：同一次提交只有一个 submit id，正文重复也不影响认领。
+          if (context.submissionIdentity) {
+            return message.metadata?.clientSubmissionId === context.submissionIdentity;
           }
-          return {
-            ...detailState,
-            messages: messages.filter((message) => message.id !== optimisticGuidanceMessageId),
-          };
-        });
-      }
-      syncSessionDetail(nextDetail);
-      if (variables.steeredQueuedTurnId) {
-        // Optimistic steer: the row left the cache before the POST, but this
-        // response snapshot still carries it because the queue DELETE has not
-        // run yet; keep it out of the paint until the DELETE rebases.
-        queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (detailState) =>
-          detailState
-            ? {
-              ...detailState,
-              queuedTurns: (detailState.queuedTurns ?? []).filter(
-                (row) => row.id !== variables.steeredQueuedTurnId,
-              ),
-            }
-            : detailState,
-        );
+          return message.content.trim() === variables.content.trim()
+            && (message.metadata?.kind === "user_guidance"
+              || message.metadata?.kind === "user_interrupt_guidance");
+        })) {
+          removeOptimisticGuidanceFromCache(queryClient, variables.sessionId, optimisticGuidanceMessageId);
+        }
       }
       void chatWorkspaceCache.afterSessionChanged({ sessionId: variables.sessionId });
     },
     onError: (error, variables, context) => {
-      if (context?.optimisticGuidanceMessageId) {
-        queryClient.setQueryData<SessionDetail>(queryKeys.session(variables.sessionId), (detailState) =>
-          detailState
-            ? {
-              ...detailState,
-              messages: (detailState.messages ?? []).filter(
-                (message) => message.id !== context.optimisticGuidanceMessageId,
-              ),
-            }
-            : detailState,
-        );
+      removeOptimisticGuidanceFromCache(queryClient, variables.sessionId, context?.optimisticGuidanceMessageId);
+      if (variables.draftRecoveryGuard !== undefined) {
+        restoreSubmittedDraftAfterFailure(setSessionDrafts, variables.sessionId, variables.content, variables.draftRecoveryGuard);
+        releaseSessionDraftRecoveryGuard(variables.draftRecoveryGuard);
       }
       context?.telemetry?.failed(error, {
         sessionId: variables.sessionId,

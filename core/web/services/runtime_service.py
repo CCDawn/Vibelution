@@ -2025,23 +2025,24 @@ def _stop_and_persist_chat_turn_for_restart(
 ) -> None:
     """Seal the current turn through the existing journal interruption owner."""
     from . import session_service
-    from core.chat.turn_journal import turn_has_terminal_event
 
-    # Stop current work (including descendants) before snapshot persistence.
-    # fast_ack avoids hydration; persistence below remains synchronous.
-    request_stop_session_turn(session_id, fast_ack=True, stop_reason=stop_reason)
-    controller = session_service._get_session_turn_control(session_id)
-    if controller is None:
-        return
-    snapshot = controller.snapshot()
-    turn_id = str(snapshot.get("turnId") or controller.turn_id)
-    with session_service._CHAT_STATE_LOCK:
+    # Admission precedes chat-state persistence throughout the native chain.
+    # Keep the stopped identity pinned across the stop ACK and persistence;
+    # neither a queue drain nor a new submit may replace it in between.
+    with session_service._session_submit_admit_lock(session_id):
+        request_stop_session_turn(session_id, fast_ack=True, stop_reason=stop_reason)
+        controller = session_service._get_session_turn_control(session_id)
+        if controller is None:
+            return
+        snapshot = controller.snapshot()
+        turn_id = str(snapshot.get("turnId") or controller.turn_id)
         if not session_service._is_session_turn_current(session_id, turn_id):
             return
-        if not turn_has_terminal_event(session_service.PROJECT_ROOT, session_id, turn_id):
-            session_service._persist_session_interrupted_snapshot(
-                session_id, snapshot, lang=get_web_language(),
-            )
+        # The owner also repairs a prior stop whose Journal write succeeded
+        # before a projection failed. A terminal precheck would skip that retry.
+        session_service._persist_session_interrupted_snapshot(
+            session_id, snapshot, lang=get_web_language(),
+        )
         session_service._set_session_running(session_id, False, turn_id=turn_id)
         controller.mark_released_to_user()
 

@@ -23,6 +23,7 @@ import type { SessionToolApprovalRequest } from "../../api/types";
 import { LazyConversationView } from "../../components/conversation/LazyConversationView";
 import { FollowupQueueTogglePauseContext } from "../../components/conversation/ConversationFollowupQueueBar";
 import { useLauncherAssistantFollowupQueue } from "./useLauncherAssistantFollowupQueue";
+import { guidanceDeliveryAccepted, guidanceReceiptMatchesOwner } from "../chat/useComposerFollowupQueue";
 import { LauncherAssistantWelcome } from "./LauncherAssistantWelcome";
 import { LauncherAssistantQuestionCard } from "./LauncherAssistantQuestionCard";
 import { VButton, VDenseOpsPage, VNativeButton, VStateSurface } from "../../components/vui";
@@ -1409,12 +1410,20 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (!busy || stopping || sendPending || sendUnconfirmed) return;
     const content = draftRef.current.trim();
     if (!content) return;
+    const submittedTurnId = client.getQueryData<SessionDetail>(detailKey)?.activeTurnId;
     setGuidancePendingMode(mode);
     setFeedback("");
     try {
       const next = await guideLauncherAssistantTurn(sessionId, content, mode);
       if (!mounted.current || sessionIdRef.current !== sessionId) return;
-      client.setQueryData<SessionDetail>(detailKey, current => mergeSessionSubmitDetail(current, next));
+      if (!guidanceDeliveryAccepted(next)) {
+        setFeedback(lang === "zh" ? "引导未送达。" : "Guidance was not delivered.");
+        return;
+      }
+      const current = client.getQueryData<SessionDetail>(detailKey);
+      if (guidanceReceiptMatchesOwner(next, current, submittedTurnId)) {
+        client.setQueryData<SessionDetail>(detailKey, mergeSessionSubmitDetail(current, next));
+      }
       const remaining = draftRef.current.trim() === content ? "" : draftRef.current;
       draftRef.current = remaining;
       saveComposer({ draft: remaining });

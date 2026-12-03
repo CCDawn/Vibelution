@@ -22,10 +22,36 @@ import { queryKeys } from "../../api/queryKeys";
 import { vi } from "vitest";
 import { resolveAssistantTurnRenderSurface } from "../chatTurnProtocol";
 import { isSessionDeleteTombstoned, resetSessionDeleteTombstonesForTests } from "../sessionDeleteTombstone";
-import { mergeSessionDetailMessageWindowWithOutcome } from "../chatSessionState";
+import { clearSessionDetailStopping, markSessionDetailStopping, mergeSessionDetailMessageWindowWithOutcome } from "../chatSessionState";
 import { sessionOwnsExecution } from "../sessionActivityState";
+import { sessionDetailStructuralSharing } from "./chatSessionQuerySeams";
 
 describe("chatSessionDetailHelpers", () => {
+  it.each(["native stop", "running phase"] as const)("keeps a same-sequence %s update through the workbench dedupe", update => {
+    const queryClient = new QueryClient();
+    const key = queryKeys.session("session-1");
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const requestedAt = "2026-12-03T04:00:00Z";
+    const running = {
+      id: "session-1", status: "running", currentPhase: "thinking", activeTurnId: "turn-1", ledgerSeq: 31, messages: [],
+    } as SessionDetail;
+    const local = markSessionDetailStopping(running, { requestedAt })!;
+    queryClient.setQueryData(key, local);
+
+    const incoming = update === "native stop"
+      ? { ...running, updatedAt: local.updatedAt, currentPhase: "stopping", stopRequested: true, stopRequestedAt: requestedAt }
+      : { ...running, updatedAt: local.updatedAt, currentPhase: "responding", stopRequested: false };
+    queryClient.setQueryData<SessionDetail>(key, previous => {
+      const merged = mergeSessionDetailMessageWindowWithOutcome(previous, incoming).detail;
+      return previous && sessionDetailSnapshotKey(previous) === sessionDetailSnapshotKey(merged) ? previous : merged;
+    });
+    queryClient.setQueryData<SessionDetail>(key, previous => previous && clearSessionDetailStopping(previous, { requestedAt }));
+
+    expect(queryClient.getQueryData(key)).toMatchObject(update === "native stop"
+      ? { currentPhase: "stopping", stopRequested: true }
+      : { currentPhase: "responding", stopRequested: false });
+  });
+
   it.each([
     { activeTurnId: "" },
     { lastTurnTerminalTurnId: "turn-1" },

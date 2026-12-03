@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionDetail } from "../../api/types";
+import { sessionDetailStructuralSharing } from "./chatSessionQuerySeams";
 import {
   useChatComposerSubmitActions,
   type ChatComposerTurnMutations,
@@ -338,6 +339,9 @@ describe("useChatComposerSubmitActions stop intent", () => {
 
   it("drops a deferred stop when its submit fails, so a later turn is not stopped", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = queryKeys.session("session-1");
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    queryClient.setQueryData(key, runningDetail());
     const stopMutate = vi.fn();
     const submitError = new Error("submit failed");
     const pendingSubmit = mutationStub(vi.fn(), {
@@ -357,6 +361,7 @@ describe("useChatComposerSubmitActions stop intent", () => {
     await act(async () => {
       container?.querySelector<HTMLButtonElement>('[data-testid="stop"]')?.click();
     });
+    expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "stopping", stopRequested: true });
     await act(async () => {
       root?.render(<Host options={baseOptions(queryClient, stopMutate, {
         activeSessionId: "session-2",
@@ -393,5 +398,6 @@ describe("useChatComposerSubmitActions stop intent", () => {
       })} />);
     });
     expect(stopMutate).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "running", stopRequested: false });
   });
 });

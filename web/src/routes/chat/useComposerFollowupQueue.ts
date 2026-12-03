@@ -6,6 +6,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import {
+  listSessionQueuedTurns,
   removeSessionQueuedTurn,
   sendNowSessionQueuedTurn,
   updateSessionQueuedTurn,
@@ -20,9 +21,29 @@ type QueuedTurnWithdrawSnapshot = {
   index: number;
 };
 
+export function guidanceDeliveryAccepted(receipt: Pick<SessionDetail, "guidanceDelivery">): boolean {
+  const delivery = receipt.guidanceDelivery;
+  return delivery === "guide" || delivery === "queue" || delivery === "interrupt";
+}
+
+export function guidanceReceiptMatchesOwner(
+  receipt: SessionDetail,
+  current: SessionDetail | undefined,
+  submittedTurnId: string | undefined,
+): boolean {
+  const receiptOwner = receipt.activeTurnId || "";
+  const currentOwner = current?.activeTurnId || "";
+  const settledTurnId = current?.lastTurnTerminalTurnId;
+  if (!receiptOwner && !currentOwner && submittedTurnId && settledTurnId && settledTurnId !== submittedTurnId) return false;
+  // A receipt can settle or discover its own turn. A different live owner
+  // (or a turn already settled by the stream) must keep its control state.
+  return receiptOwner === currentOwner || (currentOwner === (submittedTurnId || "") && (!receiptOwner || !currentOwner));
+}
+
 /** Scoped hosts reuse the same queue intents with their own transport/cache. */
 export type ComposerFollowupQueueRuntime = {
   detailQueryKey: (sessionId: string) => QueryKey;
+  listSessionQueuedTurns: typeof listSessionQueuedTurns;
   updateSessionQueuedTurn: typeof updateSessionQueuedTurn;
   removeSessionQueuedTurn: typeof removeSessionQueuedTurn;
   sendNowSessionQueuedTurn: typeof sendNowSessionQueuedTurn;
@@ -30,6 +51,7 @@ export type ComposerFollowupQueueRuntime = {
 
 const DEFAULT_QUEUE_RUNTIME: ComposerFollowupQueueRuntime = {
   detailQueryKey: queryKeys.session,
+  listSessionQueuedTurns: (...args) => listSessionQueuedTurns(...args),
   updateSessionQueuedTurn: (...args) => updateSessionQueuedTurn(...args),
   removeSessionQueuedTurn: (...args) => removeSessionQueuedTurn(...args),
   sendNowSessionQueuedTurn: (...args) => sendNowSessionQueuedTurn(...args),
@@ -89,7 +111,7 @@ export type UseComposerFollowupQueueInput = {
       content: string;
       mode: "safe";
       steeredQueuedTurnId: string;
-    }) => Promise<unknown>;
+    }) => Promise<Pick<SessionDetail, "guidanceDelivery">>;
   };
   pendingQueueWithdrawalIdsRef: MutableRefObject<Set<string>>;
   pendingQueueStatusRef: MutableRefObject<Map<string, Promise<boolean>>>;
@@ -240,59 +262,44 @@ export function useComposerFollowupQueue({
       }));
       return;
     }
-    // Optimistic steer (same pending-intent style as withdraw): the row leaves
-    // the bar at click time; guidance + DELETE converge the authoritative rows
-    // and either failure rolls the row back into its pre-intent slot. The
-    // shared pending set also drops a second click while this steer is still
-    // in flight.
-    const rowsAtIntent = queryClient.getQueryData<SessionDetail>(runtime.detailQueryKey(sessionId))?.queuedTurns ?? [];
-    const snapshotIndex = rowsAtIntent.findIndex((row) => row.id === id);
-    const snapshotRow = snapshotIndex >= 0 ? rowsAtIntent[snapshotIndex] : undefined;
-    const restoreSteeredRow = () => {
-      if (!snapshotRow) {
-        return;
+    // Paint the pending steer immediately. Native queue reads own recovery:
+    // the original row can drain or change even without a new ledger sequence.
+    const key = runtime.detailQueryKey(sessionId);
+    const cacheRevision = () => queryClient.getQueryState(key)?.dataUpdateCount;
+    const recheckQueue = async () => {
+      const revision = cacheRevision();
+      try {
+        const rows = await runtime.listSessionQueuedTurns(sessionId);
+        if (cacheRevision() === revision) syncQueuedTurnsIntoDetail(sessionId, rows);
+        else void queryClient.invalidateQueries({ queryKey: key, exact: true });
+      } catch {
+        reportQueuedTurnError(sessionId, undefined, lang === "zh" ? "暂时无法核对排队消息" : "Could not verify the queued messages");
+        void queryClient.invalidateQueries({ queryKey: key, exact: true });
       }
-      queryClient.setQueryData<SessionDetail>(runtime.detailQueryKey(sessionId), (detailState) =>
-        detailState
-          ? {
-            ...detailState,
-            queuedTurns: restoreQueuedTurnIntoRows(detailState.queuedTurns ?? [], { row: snapshotRow, index: snapshotIndex }),
-          }
-          : detailState,
-      );
     };
     pendingQueueWithdrawalIdsRef.current.add(id);
-    if (snapshotRow) {
-      queryClient.setQueryData<SessionDetail>(runtime.detailQueryKey(sessionId), (detailState) =>
-        detailState
-          ? { ...detailState, queuedTurns: (detailState.queuedTurns ?? []).filter((row) => row.id !== id) }
-          : detailState,
-      );
-    }
-    let guidanceAccepted = false;
-    void sessionGuidanceMutation
-      .mutateAsync({ sessionId, content: item.text, mode: "safe", steeredQueuedTurnId: id })
-      .then(() => {
-        guidanceAccepted = true;
-        return runtime.removeSessionQueuedTurn(sessionId, id);
-      })
-      .then((rows) => syncQueuedTurnsIntoDetail(sessionId, rows))
-      .catch((error) => {
-        // Roll back only this intent; authoritative rows that landed meanwhile
-        // stay. The guidance mutation surfaces its own copy on its failure, so
-        // only the withdraw step reports here.
-        restoreSteeredRow();
-        if (guidanceAccepted) {
-          reportQueuedTurnError(
-            sessionId,
-            error,
-            lang === "zh" ? "立即引导排队消息失败" : "Failed to steer the queued message",
-          );
-        }
-      })
-      .finally(() => {
-        pendingQueueWithdrawalIdsRef.current.delete(id);
-      });
+    queryClient.setQueryData<SessionDetail>(key, (detailState) => detailState?.queuedTurns?.some(row => row.id === id)
+      ? { ...detailState, queuedTurns: detailState.queuedTurns.filter(row => row.id !== id) }
+      : detailState);
+    void (async () => {
+      const receipt = await sessionGuidanceMutation
+        .mutateAsync({ sessionId, content: item.text, mode: "safe", steeredQueuedTurnId: id })
+        .catch(() => undefined);
+      // The guidance mutation already reports rejection. Recheck the queue
+      // even if no visible row changed while the request was in flight.
+      if (!receipt || !guidanceDeliveryAccepted(receipt)) return recheckQueue();
+      const revision = cacheRevision();
+      try {
+        const rows = await runtime.removeSessionQueuedTurn(sessionId, id);
+        if (cacheRevision() === revision) syncQueuedTurnsIntoDetail(sessionId, rows);
+        else await recheckQueue();
+      } catch (error) {
+        reportQueuedTurnError(sessionId, error, lang === "zh" ? "立即引导排队消息失败" : "Failed to steer the queued message");
+        await recheckQueue();
+      }
+    })().finally(() => {
+      pendingQueueWithdrawalIdsRef.current.delete(id);
+    });
   }, [runtime,
     activeSessionId,
     isModelParametersSavePendingNow,

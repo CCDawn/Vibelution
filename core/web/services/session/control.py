@@ -19,11 +19,18 @@ from typing import Any
 
 import json
 
+from core.chat.turn_journal import TERMINAL_EVENTS
+from core.runtime_manager.work_run_status import resolve_work_run_activity
+
+from .admission_lock import session_foreign_work_run_block
+
 
 _RUNTIME_STOP_REASONS = frozenset({"electron_user_restart", "electron_user_close", "runtime_shutdown"})
 # Restart reasons stay continuable after the fact; close and shutdown are
 # operator decisions, so they never enter the restart-resume marker.
 _RESTART_RESUME_REASONS = frozenset({"electron_user_restart"})
+_CURRENT_STOP_SNAPSHOT_SOURCE = "persist_interrupted_snapshot"
+_SUPERSEDED_STOP_SNAPSHOT_SOURCE = "persist_superseded_interrupted_snapshot"
 
 # ---------------------------------------------------------------------------
 # 停止收尾总上界 watchdog（stop settlement watchdog）与停止阶段登记
@@ -649,6 +656,38 @@ def request_stop_session_turn(
     fast_ack: bool = False,
     cascade: bool = True,
     stop_reason: str = "",
+    freeze_queue: bool = False,
+) -> dict:
+    """Order stop identity, optional queue hold and settlement against admission.
+
+    The plain stop button freezes follow-ups before waking the worker. Internal
+    lifecycle stops and send-now retain their existing queue policy. The same
+    admission boundary also fences an idle read against a concurrent new turn.
+    """
+    s = _service()
+    with s._session_submit_admit_lock(str(session_id or "").strip()):
+        return _request_stop_session_turn_locked(
+            session_id, expected_turn_id=expected_turn_id, fast_ack=fast_ack,
+            cascade=cascade, stop_reason=stop_reason, freeze_queue=freeze_queue,
+        )
+
+
+def _latest_admitted_turn_id(s: Any, events: list[Any]) -> str:
+    return next(
+        (event.turn_id for event in reversed(events)
+         if event.turn_id and event.event_type in {s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED}),
+        "",
+    )
+
+
+def _request_stop_session_turn_locked(
+    session_id: str,
+    *,
+    expected_turn_id: str = "",
+    fast_ack: bool = False,
+    cascade: bool = True,
+    stop_reason: str = "",
+    freeze_queue: bool = False,
 ) -> dict:
     """Interrupt the active web chat turn after optional identity validation.
 
@@ -679,37 +718,76 @@ def request_stop_session_turn(
     if not conversation_id:
         raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
 
-    if not s._is_session_running(conversation_id):
+    normalized_expected_turn_id = str(expected_turn_id or "").strip()
+
+    def stale_stop_error():
+        return s.SessionBusyError(s.text_for(
+            lang,
+            zh="停止请求对应的轮次已不是当前运行轮次，请刷新后重试。",
+            en="The requested turn is no longer the active turn. Refresh and try again.",
+        ))
+
+    running = s._is_session_running(conversation_id)
+    controller = s._get_session_turn_control(conversation_id)
+    controller_was_restored = False
+    if running and controller is None:
+        # Worker cleanup is independent of admission. Recheck the registry
+        # before recovering a controller, and never re-register a finished turn.
+        with s._RUNNING_SESSIONS_LOCK:
+            running = conversation_id in s._RUNNING_SESSION_IDS
+            if running:
+                active_turn_id = s._SESSION_ACTIVE_TURN_IDS.get(conversation_id)
+                if not active_turn_id or (normalized_expected_turn_id and normalized_expected_turn_id != active_turn_id):
+                    raise stale_stop_error()
+                controller = s._create_session_turn_control(conversation_id, turn_id=active_turn_id)
+                controller_was_restored = True
+        if controller_was_restored:
+            s._record_missing_session_turn_control_recovery(
+                conversation_id, controller.turn_id, reused_active_run=True,
+            )
+    if not running and controller is not None and controller.snapshot().get("releasedToUser"):
+        controller = None
+    if controller is not None and normalized_expected_turn_id and normalized_expected_turn_id != controller.turn_id:
+        raise stale_stop_error()
+    queued_turn_cancelled = False
+    if not running:
         # 发送到 running 标记之间有一个窗口：消息已经落盘、turn 已经进调度
         # 队列，但会话还没被标记 running。此时只回读 detail 会让停止请求
         # 完全失效——排队 turn 没被取消，worker 空出来照样开跑。先取消
-        # 排队 turn；空 turn_id 表示取消该会话全部排队项。
-        if s._cancel_queued_session_turn(conversation_id, ""):
-            return {
-                "id": conversation_id,
-                "currentPhase": "stopped",
-                "stopRequested": True,
-                "queuedTurnCancelled": True,
-            }
-        detail = s.get_session_detail(conversation_id)
-        if detail is None:
-            raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
-        return detail
+        # 排队 turn。公开请求只取消其目标轮次；无身份的 trusted stop-current
+        # 才保留旧的全取消行为。当前 admission 锁阻止新轮次在首读后插入。
+        latest_turn_id = ""
+        if normalized_expected_turn_id:
+            events = s._load_session_conversation_events_cached(conversation_id)
+            latest_turn_id = _latest_admitted_turn_id(s, events)
+            if (latest_turn_id and latest_turn_id != normalized_expected_turn_id
+                    and any(event.turn_id == normalized_expected_turn_id for event in events)):
+                raise stale_stop_error()
+            if freeze_queue and session_foreign_work_run_block(s, conversation_id, latest_turn_id)[0]:
+                raise stale_stop_error()
+        queued_turn_cancelled = s._cancel_queued_session_turn(conversation_id, normalized_expected_turn_id)
+        if not queued_turn_cancelled:
+            if latest_turn_id and latest_turn_id != normalized_expected_turn_id:
+                raise stale_stop_error()
+            detail = s.get_session_detail(conversation_id)
+            if detail is None:
+                raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
+            return detail
 
-    controller = s._get_session_turn_control(conversation_id)
-    controller_was_restored = controller is None
-    if controller_was_restored:
-        controller = s._restore_missing_session_turn_control(conversation_id)
-        s._set_session_running(conversation_id, True, turn_id=controller.turn_id)
-    normalized_expected_turn_id = str(expected_turn_id or "").strip()
-    if normalized_expected_turn_id and normalized_expected_turn_id != controller.turn_id:
-        raise s.SessionBusyError(
-            s.text_for(
-                lang,
-                zh="停止请求对应的轮次已不是当前运行轮次，请刷新后重试。",
-                en="The requested turn is no longer the active turn. Refresh and try again.",
-            )
+    if freeze_queue:
+        from .queued_turns import set_session_queue_hold
+
+        set_session_queue_hold(
+            conversation_id,
+            turn_id=normalized_expected_turn_id or (controller.turn_id if controller is not None else ""),
         )
+    if controller is None:
+        return {
+            "id": conversation_id,
+            "currentPhase": "stopped",
+            "stopRequested": True,
+            "queuedTurnCancelled": True,
+        }
 
     # 原因解析：显式 stop_reason 永远优先；为空且收割窗口活跃且其值属于
     # 运行时停止原因集合 → 继承收割原因（机器可识别，走 runtime 生命周期
@@ -743,7 +821,7 @@ def request_stop_session_turn(
             )
         except Exception:
             pass
-    queued_turn_cancelled = s._cancel_queued_session_turn(
+    queued_turn_cancelled = queued_turn_cancelled or s._cancel_queued_session_turn(
         conversation_id,
         stop_turn_id,
     )
@@ -842,14 +920,12 @@ def _persist_interrupted_snapshot_async(
     ``_persist_session_interrupted_snapshot`` rewrites the transcript snapshot
     and republishes the session projection, both of which grow with transcript
     size. An interactive stop already holds its acknowledgement, so the write
-    runs on a daemon thread. A new turn that starts first wins: the stale
-    interrupted snapshot must not overwrite the fresher one.
+    runs on a daemon thread. The persistence path settles the stopped turn
+    even if another turn has since taken ownership of the session.
     """
 
     def _run() -> None:
         try:
-            if s._is_session_running(session_id):
-                return
             s._persist_session_interrupted_snapshot(session_id, snapshot, lang=lang)
         except Exception:  # noqa: BLE001 - stop was already acknowledged
             _LOGGER.warning(
@@ -951,214 +1027,267 @@ def _persist_session_interrupted_snapshot(
     s = _service()
     reason = str(stop_snapshot.get("stopReason") or "").strip()
     turn_id = str(stop_snapshot.get("turnId") or "").strip()
-    live_state = s._snapshot_session_live_output(session_id)
-    live_content = s._sanitize_message_content("assistant", getattr(live_state, "content", "") if live_state else "")
-    live_thought = s._sanitize_thought_text(getattr(live_state, "thought", "") if live_state else "")
-    live_tools = s._normalize_message_tool_calls(getattr(live_state, "tool_calls", []) if live_state else [])
-    live_feedback_events = s._normalize_message_feedback_events(getattr(live_state, "feedback_events", []) if live_state else [])
-    live_feedback_events = s._extract_chat_feedback_events({"feedback_events": live_feedback_events}, final_status="stopped")
-    live_mental = s._normalize_mental_snapshot(getattr(live_state, "mental_snapshot", None) if live_state else None)
-    live_stage = str(getattr(live_state, "stage", "") if live_state else "").strip().lower()
-    stop_text = _stopped_turn_message(reason, lang=lang) + s.text_for(
-        lang,
-        zh="可发送“继续”恢复这次未完成的任务。",
-        en=' Send "continue" to resume the unfinished task.',
-    )
-    assistant_text = f"{live_content}\n\n{stop_text}".strip() if live_content else stop_text
-    queued_before_worker = (
-        live_stage == "queued"
-        and not live_thought
-        and not live_tools
-        and live_mental is None
-    )
+    if not turn_id:
+        raise ValueError("Interrupted snapshot requires a native turn ID.")
+    with s._session_submit_admit_lock(session_id):
+        events = s._load_session_conversation_events_cached(session_id)
+        terminal = next(
+            (event for event in reversed(events) if event.turn_id == turn_id and event.event_type in TERMINAL_EVENTS),
+            None,
+        )
+        if terminal is not None and (
+            terminal.event_type != s.EVENT_TURN_INTERRUPTED or terminal.status != "stopped"
+            or terminal.source not in {_CURRENT_STOP_SNAPSHOT_SOURCE, _SUPERSEDED_STOP_SNAPSHOT_SOURCE}
+        ):
+            # A newer backend may already own the per-session checkpoint.
+            s._clear_session_live_output_memory(session_id, turn_id=turn_id)
+            return
 
-    # Stop settlement needs business history, without UI transcript enrichment.
-    # Read before the global chat-state lock; the atomic check needs only the tail.
-    messages = s._session_ledger_visible_messages(session_id, for_runtime=True)
-    with s._CHAT_STATE_LOCK:
-        conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
-        if conversation is None:
-            return
-        if s._session_ledger_last_message_is_stopped_turn(session_id):
-            conversation["last_turn_status"] = "ready"
-            conversation["last_turn_terminal_turn_id"] = turn_id
-            conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(
-                "ready",
-                stop_requested=True,
-            )
-            conversation.setdefault("updated_at", s._now_timestamp())
-            s.save_session_chat_state(s.PROJECT_ROOT, session_id, conversation)
-            s._clear_session_live_output(session_id)
+        controller = s._get_session_turn_control(session_id)
+        active_turn_id = s._current_session_turn_id(session_id)
+        latest_turn_id = _latest_admitted_turn_id(s, events)
+        other_turn_owns_session = any(
+            identity and identity != turn_id
+            for identity in (getattr(controller, "turn_id", ""), active_turn_id, latest_turn_id)
+        )
+        # A foreign backend publishes its work-run during admission, before
+        # a proactive turn's TURN_STARTED event may become visible.
+        if (terminal is not None and terminal.source == _SUPERSEDED_STOP_SNAPSHOT_SOURCE) or other_turn_owns_session or (
+            not active_turn_id and session_foreign_work_run_block(s, session_id, latest_turn_id)[0]
+        ):
+            if terminal is None:
+                terminal = _append_interrupted_snapshot_terminal(
+                    s, session_id, turn_id, stop_snapshot, reason=reason or "user_stop",
+                    summary=_stopped_turn_message(reason, lang=lang), source=_SUPERSEDED_STOP_SNAPSHOT_SOURCE,
+                )
+            _persist_interrupted_snapshot_work_run(s, session_id, terminal)
+            # Only this process's overlay belongs to the superseded turn.
+            # The newer owner may already have written the shared checkpoint.
+            s._clear_session_live_output_memory(session_id, turn_id=turn_id)
             _record_session_stop_stage(
-                session_id, turn_id, SESSION_STOP_STAGE_SNAPSHOT_PERSISTED,
-                outcome="already_stop",
+                session_id, turn_id, SESSION_STOP_STAGE_SNAPSHOT_PERSISTED, outcome="superseded",
             )
             return
-        if queued_before_worker:
-            stopped_at = str(stop_snapshot.get("stopRequestedAt") or "").strip() or s._now_timestamp()
-            notice_message = _stopped_turn_message(reason, lang=lang, queued=True)
-            conversation["runtime_notices"] = s._append_session_runtime_notice(
-                conversation.get("runtime_notices") or conversation.get("runtimeNotices") or [],
-                {
-                    "kind": "turn_stopped",
-                    "level": "info",
-                    "message": notice_message,
-                    "timestamp": stopped_at,
-                    "source": "conversation.turn_stopped_before_start",
-                    "turnId": turn_id,
-                    "previousStatus": "queued",
-                },
-            )
-            # ``ready`` is the idle phase, not the outcome of this turn. Keep
-            # the explicit stop reason so projections and notifications cannot
-            # infer a successful completion from the idle phase.
-            conversation["last_turn_status"] = "ready"
-            conversation["last_turn_terminal_turn_id"] = turn_id
-            conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(
-                "ready",
-                stop_requested=True,
-            )
-            conversation["updated_at"] = stopped_at
-            s.save_session_chat_state(s.PROJECT_ROOT, session_id, conversation)
-            s._persist_chat_turn_work_run(
-                session_id=session_id,
-                turn_id=turn_id,
-                status="stopped",
-                summary=notice_message,
-                finished_at=stopped_at,
-                updated_at=stopped_at,
-            )
-            s._clear_session_live_output(session_id)
-            s._record_session_turn_lifecycle_event(
-                session_id,
-                "queued_stop_not_persisted",
-                turn_id=turn_id,
-                outcome="stopped",
-                fields={
-                    "reason": "queued_before_worker_start",
-                    "messageCount": len(messages),
-                },
-            )
-            s._append_session_conversation_event(
-                session_id,
-                turn_id,
-                s.EVENT_TURN_INTERRUPTED,
-                status="stopped",
-                payload={
-                    "reason": reason or "queued_before_worker_start",
-                    "marker": s.TURN_INTERRUPTED_MARKER,
-                    "summary": notice_message,
-                    **({"stopForced": True} if bool(stop_snapshot.get("stopForced")) else {}),
-                },
-                source="persist_interrupted_snapshot",
-            )
-            _record_session_stop_stage(
-                session_id, turn_id, SESSION_STOP_STAGE_SNAPSHOT_PERSISTED,
-                outcome="queued",
-            )
-            return
-        existing_active_task = s._normalize_session_active_task(
-            conversation.get("active_task") or conversation.get("activeTask")
+        previous_assistant = next(
+            (event for event in reversed(events) if event.turn_id == turn_id
+             and event.event_type == s.EVENT_ASSISTANT_MESSAGE and event.source == _CURRENT_STOP_SNAPSHOT_SOURCE),
+            None,
         )
-        stopped_result = {
-            "status": "stopped",
-            "summary": assistant_text,
-            "raw_output": assistant_text,
-            "thought": live_thought,
-            "stop_requested": True,
-            "stop_reason": reason,
-            "outcome": "progress",
-            "recommended_next_action": s.text_for(
-                lang,
-                zh="发送“继续”以恢复停止前的现场。",
-                en='Send "continue" to resume from the stopped point.',
-            ),
-            "tool_call_count": len(live_tools),
-            "tool_trace": live_tools,
-            "feedback_events": live_feedback_events,
-        }
-        assistant_entry = s._make_chat_message(
-            "assistant",
-            assistant_text,
-            live_tools,
-            thought=live_thought,
-            feedback_events=live_feedback_events,
-            mental_snapshot=live_mental,
-            metadata={"turnId": turn_id},
+        _persist_current_interrupted_snapshot(
+            s, session_id, turn_id, stop_snapshot,
+            reason=reason, lang=lang, terminal=terminal, previous_assistant=previous_assistant,
         )
-        if live_tools:
-            assistant_entry["toolCalls"] = live_tools
-        if live_feedback_events:
-            assistant_entry["feedbackEvents"] = live_feedback_events
-        next_active_task = s._build_session_active_task(
-            session_id,
-            stopped_result,
-            [*messages, assistant_entry],
-            existing_task=existing_active_task,
-        )
-        s._set_or_clear_session_active_task(conversation, next_active_task)
-        conversation.pop("messages", None)
-        conversation["last_turn_status"] = "ready"
-        conversation["last_turn_terminal_turn_id"] = turn_id
-        conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(
-            "ready",
-            stop_requested=True,
-        )
-        conversation["updated_at"] = assistant_entry["timestamp"]
-        s.save_session_chat_state(s.PROJECT_ROOT, session_id, conversation)
-        s._persist_chat_turn_work_run(
-            session_id=session_id,
-            turn_id=turn_id,
-            status="stopped",
-            summary=assistant_text,
-            finished_at=assistant_entry["timestamp"],
-            updated_at=assistant_entry["timestamp"],
-        )
-    s._clear_session_live_output(session_id)
-    s._record_session_cycle_message(
-        session_id,
-        assistant_entry,
-        event="assistant_interrupted",
-        status="stopped",
-        active_task=next_active_task,
-    )
-    s._append_session_reasoning_item_if_needed(
-        session_id,
-        turn_id,
-        live_thought,
-        source="persist_interrupted_snapshot",
-    )
-    s._append_missing_canonical_result_items(session_id, turn_id, assistant_entry)
-    s._append_session_conversation_event(
-        session_id,
-        turn_id,
-        s.EVENT_ASSISTANT_MESSAGE,
-        status="stopped",
-        payload={
-            "content": assistant_text,
-            "thought": live_thought,
-            "toolCalls": live_tools,
-            "feedbackEvents": live_feedback_events,
-        },
-        source="persist_interrupted_snapshot",
-    )
-    s._append_session_conversation_event(
+
+
+def _append_interrupted_snapshot_terminal(
+    s: Any,
+    session_id: str,
+    turn_id: str,
+    stop_snapshot: dict[str, Any],
+    *,
+    reason: str,
+    summary: str,
+    source: str,
+    queued_before_worker: bool = False,
+) -> Any:
+    terminal = s._append_session_conversation_event(
         session_id,
         turn_id,
         s.EVENT_TURN_INTERRUPTED,
         status="stopped",
         payload={
-            "reason": reason or "user_stop",
+            "reason": reason,
             "marker": s.TURN_INTERRUPTED_MARKER,
-            "summary": assistant_text,
+            "summary": summary,
             **({"stopForced": True} if bool(stop_snapshot.get("stopForced")) else {}),
+            **({"queuedBeforeWorker": True} if queued_before_worker else {}),
         },
-        source="persist_interrupted_snapshot",
+        source=source,
     )
-    # 停止阶段：interrupted 快照已落盘（部分输出已保住）。
+    if terminal is None:
+        raise RuntimeError(f"Interrupted snapshot did not append a terminal event for {turn_id}.")
+    return terminal
+
+
+def _persist_interrupted_snapshot_work_run(s: Any, session_id: str, terminal: Any) -> None:
+    # The Journal is authoritative. A retry of our own stop terminal may fill
+    # a missing or still-active WorkRun projection and preserves other verdicts.
+    existing = s._WORK_RUN_STORE.load_snapshot("chat_turn", terminal.turn_id)
+    if existing and resolve_work_run_activity(existing)["outcome"]:
+        return
+    s._persist_chat_turn_work_run(
+        session_id=session_id,
+        turn_id=terminal.turn_id,
+        status="stopped",
+        summary=str(terminal.payload.get("summary") or ""),
+        finished_at=terminal.timestamp,
+        updated_at=terminal.timestamp,
+    )
+
+
+def _persist_current_interrupted_snapshot(
+    s: Any,
+    session_id: str,
+    turn_id: str,
+    stop_snapshot: dict[str, Any],
+    *,
+    reason: str,
+    lang: str,
+    terminal: Any | None,
+    previous_assistant: Any | None,
+) -> None:
+    live_state = s._snapshot_session_live_output(session_id)
+    if getattr(live_state, "turn_id", "") != turn_id:
+        live_state = None
+    live_content = s._sanitize_message_content("assistant", getattr(live_state, "content", ""))
+    live_thought = s._sanitize_thought_text(getattr(live_state, "thought", ""))
+    live_tools = s._normalize_message_tool_calls(getattr(live_state, "tool_calls", []))
+    live_feedback_events = s._extract_chat_feedback_events(
+        {"feedback_events": getattr(live_state, "feedback_events", [])}, final_status="stopped",
+    )
+    live_mental = s._normalize_mental_snapshot(getattr(live_state, "mental_snapshot", None))
+    queued_before_worker = (
+        str(getattr(live_state, "stage", "") or "").strip().lower() == "queued"
+        and not live_thought and not live_tools and live_mental is None
+    )
+
+    if terminal is not None:
+        queued_before_worker = bool(terminal.payload.get("queuedBeforeWorker")) or (
+            not previous_assistant and terminal.payload.get("reason") == "queued_before_worker_start"
+        )
+    elif previous_assistant is not None:
+        # An earlier attempt committed the assistant output before its terminal.
+        queued_before_worker = False
+
+    stop_text = _stopped_turn_message(reason, lang=lang) + s.text_for(
+        lang,
+        zh="可发送“继续”恢复这次未完成的任务。",
+        en=' Send "continue" to resume the unfinished task.',
+    )
+    summary = f"{live_content}\n\n{stop_text}".strip() if live_content else stop_text
+    if queued_before_worker:
+        summary = _stopped_turn_message(reason, lang=lang, queued=True)
+
+    if previous_assistant is not None:
+        payload = previous_assistant.payload
+        summary = str(payload.get("content") or summary)
+        live_thought = str(payload.get("thought") or "")
+        live_tools = s._normalize_message_tool_calls(payload.get("toolCalls"))
+        live_feedback_events = s._normalize_message_feedback_events(payload.get("feedbackEvents"))
+        live_mental = s._normalize_mental_snapshot(payload.get("mentalSnapshot"))
+    if terminal is not None:
+        summary = str(terminal.payload.get("summary") or summary)
+        reason = str(terminal.payload.get("reason") or reason)
+
+    # Read runtime history before appending the stop reply so the continuation
+    # builder sees each assistant message once, including on a retry.
+    messages = s._session_ledger_visible_messages(session_id, for_runtime=True)
+    assistant_entry = None
+    if not queued_before_worker:
+        assistant_entry = s._make_chat_message(
+            "assistant", summary, live_tools, thought=live_thought,
+            feedback_events=live_feedback_events, mental_snapshot=live_mental,
+            metadata={"turnId": turn_id},
+        )
+        if previous_assistant is None and terminal is None:
+            s._append_session_reasoning_item_if_needed(
+                session_id, turn_id, live_thought, source=_CURRENT_STOP_SNAPSHOT_SOURCE,
+            )
+            s._append_missing_canonical_result_items(session_id, turn_id, assistant_entry)
+            assistant = s._append_session_conversation_event(
+                session_id,
+                turn_id,
+                s.EVENT_ASSISTANT_MESSAGE,
+                status="stopped",
+                payload={
+                    "content": summary,
+                    "thought": live_thought,
+                    "toolCalls": live_tools,
+                    "feedbackEvents": live_feedback_events,
+                    **({"mentalSnapshot": live_mental} if live_mental else {}),
+                },
+                source=_CURRENT_STOP_SNAPSHOT_SOURCE,
+            )
+            if assistant is None:
+                raise RuntimeError(f"Interrupted snapshot did not append assistant output for {turn_id}.")
+
+    if terminal is None:
+        terminal = _append_interrupted_snapshot_terminal(
+            s, session_id, turn_id, stop_snapshot, summary=summary,
+            reason=reason or ("queued_before_worker_start" if queued_before_worker else "user_stop"),
+            source=_CURRENT_STOP_SNAPSHOT_SOURCE, queued_before_worker=queued_before_worker,
+        )
+
+    stopped_at = (
+        str(stop_snapshot.get("stopRequestedAt") or "").strip() if queued_before_worker else ""
+    ) or terminal.timestamp
+    state_updated = False
+    next_active_task = None
+    with s._CHAT_STATE_LOCK:
+        conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
+        if conversation is not None and conversation.get("last_turn_terminal_turn_id") != turn_id:
+            if queued_before_worker:
+                conversation["runtime_notices"] = s._append_session_runtime_notice(
+                    conversation.get("runtime_notices") or conversation.get("runtimeNotices") or [],
+                    {
+                        "kind": "turn_stopped",
+                        "level": "info",
+                        "message": summary,
+                        "timestamp": stopped_at,
+                        "source": "conversation.turn_stopped_before_start",
+                        "turnId": turn_id,
+                        "previousStatus": "queued",
+                    },
+                )
+            else:
+                stopped_result = {
+                    "status": "stopped",
+                    "summary": summary,
+                    "raw_output": summary,
+                    "thought": live_thought,
+                    "stop_requested": True,
+                    "stop_reason": reason,
+                    "outcome": "progress",
+                    "recommended_next_action": s.text_for(
+                        lang,
+                        zh="发送“继续”以恢复停止前的现场。",
+                        en='Send "continue" to resume from the stopped point.',
+                    ),
+                    "tool_call_count": len(live_tools),
+                    "tool_trace": live_tools,
+                    "feedback_events": live_feedback_events,
+                }
+                previous_task = s._normalize_session_active_task(
+                    conversation.get("active_task") or conversation.get("activeTask")
+                )
+                history = messages if previous_assistant is not None else [*messages, assistant_entry]
+                next_active_task = s._build_session_active_task(
+                    session_id, stopped_result, history, existing_task=previous_task,
+                )
+                s._set_or_clear_session_active_task(conversation, next_active_task)
+                conversation.pop("messages", None)
+            # An idle session can have an explicitly stopped terminal outcome.
+            conversation["last_turn_status"] = "ready"
+            conversation["last_turn_terminal_turn_id"] = turn_id
+            conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn("ready", stop_requested=True)
+            conversation["updated_at"] = stopped_at
+            s.save_session_chat_state(s.PROJECT_ROOT, session_id, conversation)
+            state_updated = True
+
+    _persist_interrupted_snapshot_work_run(s, session_id, terminal)
+    s._clear_session_live_output(session_id, turn_id=turn_id)
+    if state_updated and queued_before_worker:
+        s._record_session_turn_lifecycle_event(
+            session_id, "queued_stop_not_persisted", turn_id=turn_id, outcome="stopped",
+            fields={"reason": "queued_before_worker_start", "messageCount": len(messages)},
+        )
+    elif state_updated and assistant_entry is not None:
+        s._record_session_cycle_message(
+            session_id, assistant_entry, event="assistant_interrupted", status="stopped", active_task=next_active_task,
+        )
     _record_session_stop_stage(
         session_id, turn_id, SESSION_STOP_STAGE_SNAPSHOT_PERSISTED,
-        outcome="persisted",
+        outcome="queued" if queued_before_worker else "persisted",
     )
 
 

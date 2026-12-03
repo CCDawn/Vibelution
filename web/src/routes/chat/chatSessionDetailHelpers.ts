@@ -17,6 +17,7 @@ import {
 } from "../chatTurnProtocol";
 import { isTurnErrorMessage } from "../../components/conversation/conversationMessagePredicates";
 import { isTempSessionId } from "../sessionOptimisticIds";
+import { sessionDetailStopSnapshotFields } from "../chatSessionState";
 
 export const SESSION_DETAIL_INITIAL_MESSAGE_LIMIT = 40;
 export const SESSION_DETAIL_HISTORY_PAGE_SIZE = 40;
@@ -336,7 +337,7 @@ export function sessionDetailSnapshotKey(detail: SessionDetail): string {
       detail.lastTurnTerminalTurnId ?? "",
       detail.terminalReason ?? "",
       detail.lastTurnStatus ?? "",
-      Boolean(detail.stopRequested),
+      ...sessionDetailStopSnapshotFields(detail),
     ]),
     // Queue writes may share the same second and do not change the transcript.
     // Their exact control facts must still pass the SSE snapshot fast path.

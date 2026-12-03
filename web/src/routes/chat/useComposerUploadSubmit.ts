@@ -7,7 +7,7 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import type { QueryClient } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
-import type { ConversationAttachment, SessionDetail, SessionGuidanceMode, SessionModelSelection, SessionReferenceAttachment } from "../../api/types";
+import type { ConversationAttachment, SessionDetail, SessionModelSelection, SessionReferenceAttachment } from "../../api/types";
 
 import {
   createOptimisticActiveTurnLayer,
@@ -22,7 +22,6 @@ import {
   composerUploadedArtifactIds,
   markComposerAttachmentsUploading,
   needsComposerAttachmentUpload,
-  sessionReferenceId,
   uploadComposerAttachmentsSettled,
   type ComposerAttachmentUploadOutcome,
   type ComposerImageAttachment,
@@ -31,6 +30,7 @@ import {
   isFailedUploadOutcome,
   removeOptimisticUserMessageFromCache,
   restoreSubmittedDraftAfterFailure,
+  type SessionGuidanceVariables,
 } from "./useChatComposerTurnMutations";
 import { createSubmittedAttachmentPreviews } from "./chatSubmittedAttachmentPreviews";
 import { chatStreamPerformanceNowMs } from "./chatCodingRouteViewModel";
@@ -66,26 +66,12 @@ export type UseSubmitTurnWithAttachmentsInput = {
   ) => ComposerAttachmentUploadOutcome[];
   restorePendingStopAfterUploadFailure: (sessionId: string) => void;
   setSessionImageAttachments: Dispatch<SetStateAction<Record<string, ComposerImageAttachment[]>>>;
-  setSessionReferenceAttachments: Dispatch<SetStateAction<Record<string, SessionReferenceAttachment[]>>>;
   setSessionImageUploadPending: Dispatch<SetStateAction<Record<string, boolean>>>;
   setSessionComposerErrors: Dispatch<SetStateAction<Record<string, string>>>;
   setSessionDrafts: Dispatch<SetStateAction<Record<string, string>>>;
   setActiveTurnLayersBySession?: Dispatch<SetStateAction<Record<string, ActiveTurnLayerState>>>;
   submitTurnMutation: { mutate: (variables: SubmitTurnVariables) => void };
-  sessionGuidanceMutation?: {
-    mutate: (
-      variables: {
-        sessionId: string;
-        content: string;
-        mode: SessionGuidanceMode;
-        attachmentIds?: string[];
-        references?: SessionReferenceAttachment[];
-        /** 提交身份：服务端把它写进 journal metadata，前端据此认领回显行。 */
-        clientSubmissionId?: string;
-      },
-      options?: { onSuccess?: () => void; onError?: () => void },
-    ) => void;
-  };
+  sessionGuidanceMutation?: { mutate: (variables: SessionGuidanceVariables) => void };
 };
 
 export function useSubmitTurnWithAttachments({
@@ -106,7 +92,6 @@ export function useSubmitTurnWithAttachments({
   retainOwnedComposerUploadOutcomes,
   restorePendingStopAfterUploadFailure,
   setSessionImageAttachments,
-  setSessionReferenceAttachments,
   setSessionImageUploadPending,
   setSessionComposerErrors,
   setSessionDrafts,
@@ -345,46 +330,22 @@ export function useSubmitTurnWithAttachments({
         // Codex steer with attachment parity: the upload already produced real
         // attachment ids, so the guidance POST carries them and the running model
         // reads text, images and references together on its next request.
-        sessionGuidanceMutation.mutate(
-          {
-            sessionId: submittedSessionId,
-            content,
-            mode: "safe",
-            attachmentIds: uploadedAttachmentIds,
-            references,
-            clientSubmissionId,
+        sessionGuidanceMutation.mutate({
+          sessionId: submittedSessionId,
+          content,
+          mode: "safe",
+          attachmentIds: uploadedAttachmentIds,
+          references,
+          clientSubmissionId,
+          draftRecoveryGuard,
+          composerAttachments: stillOwnedAttachments,
+          releaseComposerAttachmentOwners: () => {
+            for (const attachment of stillOwnedAttachments) {
+              if (isComposerAttachmentOwned(submittedSessionId, attachment.id)) forgetComposerAttachmentUrl(submittedSessionId, attachment);
+            }
           },
-          {
-            onSuccess: () => {
-              if (!isMountedRef.current) return;
-              // 引导已经把附件交给当前轮，composer 必须交还同一份所有权；
-              // 否则同一条图片会同时留在输入框和消息里。
-              const submittedImageIds = new Set(
-                submittedAttachments.map((attachment) => attachment.id),
-              );
-              if (submittedImageIds.size) {
-                setSessionImageAttachments((current) => ({
-                  ...current,
-                  [submittedSessionId]: (current[submittedSessionId] ?? []).filter(
-                    (attachment) => !submittedImageIds.has(attachment.id),
-                  ),
-                }));
-              }
-              if (references.length) {
-                const submittedReferenceIds = new Set(references.map(sessionReferenceId));
-                setSessionReferenceAttachments((current) => ({
-                  ...current,
-                  [submittedSessionId]: (current[submittedSessionId] ?? []).filter(
-                    (reference) => !submittedReferenceIds.has(sessionReferenceId(reference)),
-                  ),
-                }));
-              }
-            },
-            onError: () => {
-              if (isMountedRef.current) restoreAttachmentsAfterFailure();
-            },
-          },
-        );
+        });
+        mutationOwnsRecoveryGuard = true;
         return;
       }
       submitTurnMutation.mutate({
@@ -472,6 +433,7 @@ export function useSubmitTurnWithAttachments({
     setSessionComposerErrors,
     setSessionDrafts,
     setSessionImageUploadPending,
+    sessionGuidanceMutation,
     submitTurnMutation,
   ]);
 

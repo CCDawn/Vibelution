@@ -30,6 +30,7 @@ from core.chat.turn_journal import (
 from . import conversation_references
 from . import document_attachments
 from . import journal_bridge
+from . import queued_turns
 from .admission_lock import (
     SessionAdmissionLock,
     mark_native_admission_rejected,
@@ -1447,16 +1448,15 @@ def _settle_session_submit_admission_failure(
     user_message: str,
     exc: Exception,
     stage: str,
+    context: dict[str, Any] | None = None,
 ) -> None:
     """Settle a turn that failed inside the submit acceptance window.
 
     The window opens once the turn is flagged running and closes when the
-    worker is scheduled. A failure there (journal lock timeout, disk I/O, ...)
-    must run the same settlement sequence as the schedule-failure handler in
-    ``submit_session_message``; otherwise the running flag is never cleared and
-    the session looks stuck until the stale-turn sweeper reaps it. The failure
-    persist must run while the turn is still current, because both clearing the
-    turn control and flagging the session not-running drop the active-turn
+    worker is scheduled. A failure during preparation or scheduling must clear
+    the running flag so later turns can start. The failure persist must run
+    while the turn is still current, because clearing the turn control or
+    flagging the session not-running drops the active-turn
     identity the runtime-state commit gate requires. Every settlement step is
     defensive: a step that raises (the journal may still be locked) is
     swallowed and reported, so running is always cleared and the original
@@ -1524,12 +1524,9 @@ def _settle_session_submit_admission_failure(
     # Persist while this turn is still current: both clearing the turn
     # control and flagging the session not-running drop the active-turn
     # identity the runtime-state commit gate requires.
-    _settlement_step(
-        "persist_turn_failure",
-        # The acceptance window can fail before the submit context exists, so
-        # the failure persist only needs the current turn identity.
-        lambda: s._persist_session_turn_failure(session_id, {"turn_id": turn_id}, exc),
-    )
+    # Earlier preparation can fail before the final scheduler context exists.
+    failure_context = context if context is not None else {"turn_id": turn_id}
+    _settlement_step("persist_turn_failure", lambda: s._persist_session_turn_failure(session_id, failure_context, exc))
     # Clearing with the accepted turn's identity lets _set_session_running run
     # its turn-scoped settle hook: a failure here is a terminal settle for this
     # turn, so a queued follow-up must be released instead of stranded until
@@ -1538,7 +1535,7 @@ def _settle_session_submit_admission_failure(
         "clear_running",
         lambda: s._set_session_running(session_id, False, turn_id=turn_id),
     )
-    _settlement_step("clear_turn_control", lambda: s._clear_session_turn_control(session_id))
+    _settlement_step("clear_turn_control", lambda: s._clear_session_turn_control(session_id, turn_id=turn_id))
     _settlement_step("publish_snapshot", lambda: s._publish_session_detail_snapshot(session_id))
 
 
@@ -1659,6 +1656,7 @@ def submit_session_message(
     _accepted_prompt_submission_id: str = "",
     _accepted_prompt_config_source: str = "admission",
     _continuation_expected: dict[str, Any] | None = None,
+    _resume_queue_after_stop: bool = False,
 ) -> dict:
     """Persist a user message and start a single web chat turn.
 
@@ -2339,8 +2337,21 @@ def submit_session_message(
         admitted_turn_id = str(journal_receipt.get("turnId") or "").strip()
         if admitted_turn_id and admitted_turn_id != turn_control.turn_id:
             raise RuntimeError("Submission admission turn identity changed during journal append.")
-        release_admit_lock()
         submit_timing_fields["initialJournalMarkersMs"] = s._elapsed_ms(stage_started_at)
+        # Only a newly accepted direct user message releases the previous stop.
+        # A concurrent stop for this turn must keep its own marker.
+        previous_hold = queued_turns.session_queue_hold_marker(conversation)
+        if _resume_queue_after_stop and normalized_message_source == "raw" and previous_hold is not None:
+            acceptance_stage = "resume_queue_after_stop"
+            with s._CHAT_STATE_LOCK:
+                current_conversation = s.load_session_chat_state(s.PROJECT_ROOT, conversation_id)
+                if (
+                    current_conversation is not None
+                    and queued_turns.session_queue_hold_marker(current_conversation) == previous_hold
+                    and queued_turns.clear_session_queue_hold_in_conversation(current_conversation, s)
+                ):
+                    s.save_session_chat_state(s.PROJECT_ROOT, conversation_id, current_conversation)
+        release_admit_lock()
         submit_timing_fields.setdefault("turnStartedJournalMs", 0)
         submit_timing_fields.setdefault("userMessageJournalMs", 0)
         for journal_timing_field in ("turnStartedJournalMs", "userMessageJournalMs"):
@@ -2648,23 +2659,15 @@ def submit_session_message(
         s._schedule_session_turn(context)
         submit_timing_fields["scheduleSubmitMs"] = s._elapsed_ms(schedule_started_at)
     except Exception as exc:
-        s._persist_chat_turn_work_run(
+        _settle_session_submit_admission_failure(
             session_id=conversation_id,
             turn_id=turn_control.turn_id,
-            status="failed",
             leases=requested_leases,
             user_message=message,
-            summary=f"{type(exc).__name__}: {exc}",
+            exc=exc,
+            stage="scheduling",
+            context=context,
         )
-        # Persist while this turn is still current: both clearing the turn
-        # control and flagging the session not-running drop the active-turn
-        # identity the runtime-state commit gate requires. The turn_id keeps
-        # the clear turn-scoped so the settle hook releases the next queued
-        # turn instead of leaving it stranded behind this failed schedule.
-        s._persist_session_turn_failure(conversation_id, context, exc)
-        s._set_session_running(conversation_id, False, turn_id=turn_control.turn_id)
-        s._clear_session_turn_control(conversation_id)
-        s._publish_session_detail_snapshot(conversation_id)
         raise
     # Defer kernel audit after schedule so accept latency is not gated by Kernel I/O.
     kernel_enqueue_started_at = s._perf_counter()
@@ -2729,6 +2732,7 @@ def submit_session_message_lightweight(
     model_selection: Mapping[str, Any] | None = None,
     trace_context_carrier: Mapping[str, Any] | None = None,
     _continuation_expected: dict[str, Any] | None = None,
+    _resume_queue_after_stop: bool = False,
 ) -> dict[str, Any]:
     """Submit a user message and return the smallest accepted-turn payload."""
 
@@ -2748,6 +2752,7 @@ def submit_session_message_lightweight(
         model_selection=model_selection,
         trace_context_carrier=trace_context_carrier,
         _continuation_expected=_continuation_expected,
+        _resume_queue_after_stop=_resume_queue_after_stop,
         include_started_turn_id=True,
         lightweight_response=True,
     )

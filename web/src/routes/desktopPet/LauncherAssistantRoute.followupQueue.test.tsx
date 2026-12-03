@@ -86,7 +86,7 @@ async function renderAssistant({ capability = true, rows = [row("q1", 1), row("q
           ...native.queuedTurns!.filter(item => item.id !== request.queuedTurnId)].map((item, index) =>
           ({ ...item, position: index + 1, sendNow: index === 0 })) };
         return { queuedTurns: native.queuedTurns, stopRequested: true };
-      case "guidance": events.push(op); return native;
+      case "guidance": events.push(op); return { ...native, guidanceDelivery: "guide" };
       default: throw new Error(`unexpected operation: ${op}`);
     }
   });
@@ -157,17 +157,19 @@ describe("assistant shared follow-up queue wiring", () => {
 
   it("keeps a newer streamed queue when guidance arrives late and withdrawal fails", async () => {
     await renderAssistant();
-    const lateDetail = { ...native, ledgerSeq: 1 };
+    const lateDetail = { ...native, ledgerSeq: 4, guidanceDelivery: "guide" as const };
     const originalInvoke = invoke.getMockImplementation()!;
     let releaseGuidance!: (value: SessionDetail) => void;
     invoke.mockImplementation((request: Record<string, unknown>) => request.operation === "guidance"
       ? new Promise<SessionDetail>(resolve => { releaseGuidance = resolve; }) : originalInvoke(request));
     failOperation = "removeQueuedTurn";
     await action(() => surface.onFollowupQueueSteer!("q1"));
-    await action(() => client.setQueryData(key, { ...native, ledgerSeq: 4, queuedTurns: [row("q3", 1)] }));
+    const nextTurn = { activeTurnId: "turn-2", currentPhase: "stopping", stopRequested: true, stopRequestedAt: "2026-12-03T10:00:00Z" };
+    native = { ...native, ...nextTurn, ledgerSeq: 4, queuedTurns: [row("q3", 1)] };
+    await action(() => client.setQueryData(key, native));
     await action(() => releaseGuidance(lateDetail));
-    expect(surface.followupQueue?.map(item => item.id)).toEqual(["q1", "q3"]);
-    expect(client.getQueryData<SessionDetail>(key)?.ledgerSeq).toBe(4);
+    expect(surface.followupQueue?.map(item => item.id)).toEqual(["q3"]);
+    expect(client.getQueryData<SessionDetail>(key)).toMatchObject({ ...nextTurn, ledgerSeq: 4 });
     expect(surface.composerError).toContain("queue write failed");
   });
 

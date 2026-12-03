@@ -1611,6 +1611,192 @@ def test_submit_acceptance_window_failure_settles_running_turn(tmp_path: Path, m
         _reset_seeded_session_runtime(session_id)
 
 
+@pytest.mark.parametrize("failed_stage", ["initial_journal", "schedule"])
+def test_failed_submit_preserves_controller_of_turn_admitted_by_drain(
+    tmp_path: Path, monkeypatch, failed_stage: str,
+) -> None:
+    from core.web.services import agent_directory_service
+
+    session_id = "session-settlement-drain"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    _seed_submittable_sessions(tmp_path, [session_id])
+    submission_error = RuntimeError("first submission failed")
+
+    def fail(*args, **kwargs):
+        raise submission_error
+
+    if failed_stage == "initial_journal":
+        monkeypatch.setattr(submit, "_append_initial_session_journal_markers", fail)
+    else:
+        monkeypatch.setattr(session_service, "_schedule_session_turn", fail)
+    successor = None
+
+    def run_drain_inline(target):
+        nonlocal successor
+        successor = session_service._create_session_turn_control(target, turn_id="drained-successor")
+        session_service._set_session_running(target, True, turn_id=successor.turn_id)
+
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", run_drain_inline)
+
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            submit.submit_session_message_lightweight(session_id, "fails before the worker")
+
+        assert caught.value is submission_error
+        assert successor is not None
+        assert session_service._is_session_running(session_id)
+        assert session_service._get_session_turn_control(session_id) is successor
+    finally:
+        _reset_seeded_session_runtime(session_id)
+
+
+@pytest.mark.parametrize("failed_step", ["work_run", "terminal"])
+def test_submit_schedule_failure_survives_failure_persist_error(
+    tmp_path: Path, monkeypatch, failed_step: str,
+) -> None:
+    from core.web.services import agent_directory_service
+
+    session_id = "session-schedule-settlement"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    _seed_submittable_sessions(tmp_path, [session_id])
+    submission_error = RuntimeError("scheduler unavailable")
+    scheduled_contexts = []
+    work_runs = []
+    terminals = []
+    snapshots = []
+
+    def schedule(context):
+        scheduled_contexts.append(context)
+        if len(scheduled_contexts) == 1:
+            raise submission_error
+
+    def persist_work_run(**kwargs):
+        work_runs.append(kwargs)
+        if failed_step == "work_run" and kwargs["status"] == "failed":
+            raise OSError("work run unavailable")
+
+    def persist_terminal(target, context, exc):
+        terminals.append((target, context, exc, session_service._get_session_turn_control(target)))
+        if failed_step == "terminal":
+            raise OSError("journal unavailable")
+
+    monkeypatch.setattr(session_service, "_schedule_session_turn", schedule)
+    monkeypatch.setattr(session_service, "_persist_chat_turn_work_run", persist_work_run)
+    monkeypatch.setattr(session_service, "_persist_session_turn_failure", persist_terminal)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", snapshots.append)
+
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            submit.submit_session_message_lightweight(session_id, "fails to schedule")
+
+        assert caught.value is submission_error
+        context = scheduled_contexts[0]
+        assert [row["status"] for row in work_runs] == ["running", "failed"]
+        assert terminals == [(session_id, context, submission_error, context["turn_control"])]
+        assert session_service._get_session_turn_control(session_id) is None
+        assert not session_service._is_session_running(session_id)
+        assert snapshots == [session_id]
+        assert submit.submit_session_message_lightweight(session_id, "fresh submission")["accepted"]
+        assert len(scheduled_contexts) == 2
+    finally:
+        _reset_seeded_session_runtime(session_id)
+
+
+def test_direct_user_submit_resumes_stop_hold_only_on_new_admission(tmp_path: Path, monkeypatch) -> None:
+    from core.web.services import agent_directory_service
+    from core.web.services.session import queued_turns
+
+    session_id = "session-stop-hold-direct-submit"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    _seed_submittable_sessions(tmp_path, [session_id])
+    scheduled = []
+    monkeypatch.setattr(session_service, "_schedule_session_turn", scheduled.append)
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda target: None)
+
+    try:
+        args = (session_id, "first user message")
+        first = submit.submit_session_message_lightweight(
+            *args, client_submission_id="same-id", _resume_queue_after_stop=True,
+        )
+        session_service._set_session_running(session_id, False, turn_id=first["turnId"])
+        queued_turns.set_session_queue_hold(session_id, turn_id=first["turnId"])
+        replay = submit.submit_session_message_lightweight(
+            *args, client_submission_id="same-id", _resume_queue_after_stop=True,
+        )
+        assert replay["turnId"] == first["turnId"]
+        assert queued_turns.session_queue_hold_active(session_id)
+        assert len(scheduled) == 1
+
+        with pytest.raises(session_service.SessionValidationError):
+            submit.submit_session_message_lightweight(
+                session_id, "", client_submission_id="empty-id", _resume_queue_after_stop=True,
+            )
+        assert queued_turns.session_queue_hold_active(session_id)
+
+        machine = submit.submit_session_message(
+            session_id, "machine notification", message_source="agent_inbox",
+            lightweight_response=True, _resume_queue_after_stop=True,
+        )
+        assert queued_turns.session_queue_hold_active(session_id)
+        session_service._set_session_running(session_id, False, turn_id=machine["turnId"])
+
+        automation = submit.submit_session_message_lightweight(session_id, "automated raw submit")
+        assert queued_turns.session_queue_hold_active(session_id)
+        session_service._set_session_running(session_id, False, turn_id=automation["turnId"])
+
+        resumed = submit.submit_session_message_lightweight(
+            session_id, "继续", client_submission_id="resume-id", _resume_queue_after_stop=True,
+        )
+        assert resumed["accepted"] is True
+        assert len(scheduled) == 4
+        assert not queued_turns.session_queue_hold_active(session_id)
+    finally:
+        _reset_seeded_session_runtime(session_id)
+
+
+@pytest.mark.parametrize("journal_failure", [False, True])
+def test_direct_user_submit_does_not_clear_hold_before_journal_or_clear_a_new_stop(
+    tmp_path: Path, monkeypatch, journal_failure: bool,
+) -> None:
+    from core.web.services import agent_directory_service
+    from core.web.services.session import queued_turns
+
+    session_id = "session-admission-hold-race"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    _seed_submittable_sessions(tmp_path, [session_id])
+    queued_turns.set_session_queue_hold(session_id, turn_id="prior-turn")
+    append_markers = submit._append_initial_session_journal_markers
+
+    def append_and_stop(**kwargs):
+        if journal_failure:
+            raise OSError("journal unavailable")
+        receipt = append_markers(**kwargs)
+        queued_turns.set_session_queue_hold(session_id, turn_id=kwargs["turn_id"])
+        return receipt
+
+    monkeypatch.setattr(submit, "_append_initial_session_journal_markers", append_and_stop)
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda target: None)
+    monkeypatch.setattr(session_service, "_schedule_session_turn", lambda context: None)
+
+    try:
+        if journal_failure:
+            with pytest.raises(OSError, match="journal unavailable"):
+                submit.submit_session_message_lightweight(session_id, "新的消息", _resume_queue_after_stop=True)
+            held_turn_id = "prior-turn"
+        else:
+            receipt = submit.submit_session_message_lightweight(session_id, "新的消息", _resume_queue_after_stop=True)
+            held_turn_id = receipt["turnId"]
+
+        state = session_service.load_session_chat_state(tmp_path, session_id)
+        assert queued_turns.session_queue_hold_marker(state)["turnId"] == held_turn_id
+    finally:
+        _reset_seeded_session_runtime(session_id)
+
+
 def test_running_work_run_persist_failure_settles_and_allows_same_session_retry(
     tmp_path: Path, monkeypatch,
 ) -> None:

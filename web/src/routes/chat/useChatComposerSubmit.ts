@@ -50,6 +50,7 @@ import {
   applyOptimisticEditResubmit,
   applyOptimisticRegenerate,
   clearSessionDetailStopping,
+  createLocalStopRequestTime,
   createClientSubmissionId,
   markOptimisticUserMessageAccepted,
   markSessionDetailRunning,
@@ -542,7 +543,6 @@ export function useChatComposerSubmitActions({
     retainOwnedComposerUploadOutcomes,
     restorePendingStopAfterUploadFailure,
     setSessionImageAttachments,
-    setSessionReferenceAttachments,
     setSessionImageUploadPending,
     setSessionComposerErrors,
     setSessionDrafts,
@@ -1075,7 +1075,7 @@ export function useChatComposerSubmitActions({
       const sessionKey = queryKeys.session(activeSessionId);
       void queryClient.cancelQueries({ queryKey: sessionKey, exact: true });
       const previousDetail = queryClient.getQueryData<SessionDetail>(sessionKey);
-      const stoppingAt = new Date().toISOString();
+      const stoppingAt = createLocalStopRequestTime();
       const optimisticDetail = markSessionDetailStopping(previousDetail, { requestedAt: stoppingAt });
       if (optimisticDetail) {
         queryClient.setQueryData(sessionKey, optimisticDetail);
@@ -1120,6 +1120,7 @@ export function useChatComposerSubmitActions({
   ]);
 
   const discardDeferredStop = useCallback((sessionId: string, pendingStop: DeferredStopIntent) => {
+    if (pendingStopAfterAcceptRef.current.get(sessionId) !== pendingStop) return;
     pendingStopAfterAcceptRef.current.delete(sessionId);
     if (!pendingStop.stoppingAt) return;
     queryClient.setQueryData<SessionDetail>(queryKeys.session(sessionId), (current) => {
@@ -1279,7 +1280,7 @@ export function useChatComposerSubmitActions({
       || (regenerateMutation.isPending && regenerateMutation.variables?.sessionId === activeSessionId)
     );
     if (!sessionBusy && !submitPending) {
-      pendingStopAfterAcceptRef.current.delete(activeSessionId);
+      discardDeferredStop(activeSessionId, pendingStop);
       return;
     }
     if (stopTurnMutation.isPending && stopTurnMutation.variables?.sessionId === activeSessionId) {

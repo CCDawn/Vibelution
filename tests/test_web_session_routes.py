@@ -438,11 +438,13 @@ def test_session_turn_response_models_keep_unknown_fields(monkeypatch):
         "acceptedAt": "now",
         "startedTurnId": "turn-1",
     }
-    monkeypatch.setattr(
-        session_routes,
-        "submit_session_message_lightweight",
-        lambda *_args, **_kwargs: expected_accept,
-    )
+    submitted = []
+
+    def accept_user_message(*_args, **kwargs):
+        submitted.append(kwargs)
+        return expected_accept
+
+    monkeypatch.setattr(session_routes, "submit_session_message_lightweight", accept_user_message)
     accepted_response = client.post(
         "/api/sessions/session-active/messages",
         json={"content": "hi", "clientSubmissionId": "sub-1"},
@@ -450,6 +452,7 @@ def test_session_turn_response_models_keep_unknown_fields(monkeypatch):
     )
     assert accepted_response.status_code == 202
     assert accepted_response.json() == expected_accept
+    assert submitted[0]["_resume_queue_after_stop"] is True
 
     expected_stop = {
         "id": "session-active",
@@ -720,7 +723,7 @@ def test_session_stop_route_requires_exact_turn_id(monkeypatch):
     monkeypatch.setattr(
         session_routes,
         "request_stop_session_turn",
-        lambda session_id, *, expected_turn_id="", fast_ack=False: (
+        lambda session_id, *, expected_turn_id="", fast_ack=False, freeze_queue=False: (
             observed.append((session_id, expected_turn_id))
             or observed_fast_ack.append(fast_ack)
             or {"id": session_id, "currentPhase": "stopping"}
@@ -746,6 +749,7 @@ def test_session_stop_route_rejects_stale_turn(monkeypatch):
         *,
         expected_turn_id: str = "",
         fast_ack: bool = False,
+        freeze_queue: bool = False,
     ):
         raise session_service.SessionBusyError(f"turn mismatch: {expected_turn_id}")
 

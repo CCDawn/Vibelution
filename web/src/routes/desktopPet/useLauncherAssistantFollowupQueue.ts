@@ -1,16 +1,21 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  guideLauncherAssistantTurn, removeLauncherAssistantQueuedTurn,
+  getLauncherAssistantDetail, guideLauncherAssistantTurn, removeLauncherAssistantQueuedTurn,
   sendNowLauncherAssistantQueuedTurn, updateLauncherAssistantQueuedTurn,
 } from "../../api/launcherAssistant";
 import type { SessionDetail } from "../../api/types";
 import type { ComposerQueueItem } from "../../components/conversation/composerFollowupQueueModel";
-import { useComposerFollowupQueue, type ComposerFollowupQueueRuntime } from "../chat/useComposerFollowupQueue";
+import { guidanceDeliveryAccepted, guidanceReceiptMatchesOwner, useComposerFollowupQueue, type ComposerFollowupQueueRuntime } from "../chat/useComposerFollowupQueue";
 import { mergeSessionDetailMessageWindow } from "../chatSessionState";
 
 const ASSISTANT_QUEUE_RUNTIME: ComposerFollowupQueueRuntime = {
   detailQueryKey: sessionId => ["launcher-assistant", "detail", sessionId],
+  async listSessionQueuedTurns(sessionId) {
+    const detail = await getLauncherAssistantDetail(sessionId);
+    if (!detail.queuedTurns) throw new Error("Assistant queue state is missing");
+    return detail.queuedTurns;
+  },
   updateSessionQueuedTurn: updateLauncherAssistantQueuedTurn,
   removeSessionQueuedTurn: removeLauncherAssistantQueuedTurn,
   sendNowSessionQueuedTurn: sendNowLauncherAssistantQueuedTurn,
@@ -46,15 +51,23 @@ export function useLauncherAssistantFollowupQueue({ sessionId, activeTurnId, det
   })), [detail?.queuedTurns, enabled]);
   const sessionFollowupQueues = useMemo(() => ({ [sessionId]: followupQueue }), [followupQueue, sessionId]);
   const sessionGuidanceMutation = useMutation({
-    async mutationFn({ sessionId: targetSessionId, content, steeredQueuedTurnId }: {
+    async mutationFn({ sessionId: targetSessionId, content }: {
       sessionId: string; content: string; mode: "safe"; steeredQueuedTurnId: string;
     }) {
       try {
+        const key = ASSISTANT_QUEUE_RUNTIME.detailQueryKey(targetSessionId);
+        const submittedTurnId = queryClient.getQueryData<SessionDetail>(key)?.activeTurnId;
         const next = await guideLauncherAssistantTurn(targetSessionId, content, "safe");
-        queryClient.setQueryData<SessionDetail>(ASSISTANT_QUEUE_RUNTIME.detailQueryKey(targetSessionId), current => {
-          const merged = mergeSessionDetailMessageWindow(current, next);
-          return { ...merged, queuedTurns: (merged.queuedTurns ?? []).filter(row => row.id !== steeredQueuedTurnId) };
-        });
+        const accepted = guidanceDeliveryAccepted(next);
+        const current = queryClient.getQueryData<SessionDetail>(key);
+        if (guidanceReceiptMatchesOwner(next, current, submittedTurnId)) {
+          queryClient.setQueryData<SessionDetail>(key, mergeSessionDetailMessageWindow(current, { ...next, queuedTurns: current?.queuedTurns }));
+        } else {
+          void queryClient.invalidateQueries({ queryKey: key, exact: true });
+        }
+        if (!accepted) setErrors(current => ({ ...current, [targetSessionId]:
+          lang === "zh" ? "立即引导排队消息失败" : "Failed to steer the queued message" }));
+        return next;
       } catch (error) {
         setErrors(current => ({ ...current, [targetSessionId]: describeError(error,
           lang === "zh" ? "立即引导排队消息失败" : "Failed to steer the queued message") }));

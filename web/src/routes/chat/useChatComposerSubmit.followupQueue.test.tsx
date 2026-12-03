@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { act, useEffect, useRef, useState } from "react";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import React, { act, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -29,7 +29,10 @@ import {
 } from "./useChatComposerSubmit";
 import { createChatWorkspaceCache } from "../chatWorkspaceCache";
 import type { ComposerQueueItem } from "../../components/conversation/composerFollowupQueueModel";
-import type { ComposerImageAttachment } from "./chatComposerSubmitModel";
+import { sessionReferenceId, type ComposerImageAttachment } from "./chatComposerSubmitModel";
+import { sessionDetailStructuralSharing } from "./chatSessionQuerySeams";
+import { clearSessionDetailPaintCacheForTests, resolveStickySessionDetailPaint } from "./chatSessionPaintCache";
+import { readLiveComposerDraft } from "./composerLiveDraft";
 
 vi.mock("./chatSubmitTelemetry", () => ({
   postSubmitTelemetry: vi.fn(),
@@ -63,6 +66,9 @@ type HarnessProps = {
   busy: boolean;
   stopping?: boolean;
   draft: string;
+  draftState?: [Record<string, string>, Dispatch<SetStateAction<Record<string, string>>>];
+  imageState?: [Record<string, ComposerImageAttachment[]>, Dispatch<SetStateAction<Record<string, ComposerImageAttachment[]>>>];
+  referenceState?: [Record<string, SessionReferenceAttachment[]>, Dispatch<SetStateAction<Record<string, SessionReferenceAttachment[]>>>];
   queues: Record<string, ComposerQueueItem[]>;
   imageAttachments?: ComposerImageAttachment[];
   referenceAttachments?: SessionReferenceAttachment[];
@@ -94,6 +100,9 @@ function Harness({
   busy,
   stopping,
   draft,
+  draftState,
+  imageState,
+  referenceState,
   queues,
   imageAttachments = [],
   referenceAttachments = [],
@@ -116,16 +125,19 @@ function Harness({
     readCachedQueueIds();
     return queryClient.getQueryCache().subscribe(readCachedQueueIds);
   }, [queryClient, sessionId]);
-  const [sessionDrafts, setSessionDrafts] = useState<Record<string, string>>({
+  const localDraftState = useState<Record<string, string>>({
     [sessionId]: draft,
   });
+  const [sessionDrafts, setSessionDrafts] = draftState ?? localDraftState;
   const [sessionFollowupQueues] = useState(queues);
-  const [sessionImageAttachments, setSessionImageAttachments] = useState<Record<string, ComposerImageAttachment[]>>({
+  const localImageState = useState<Record<string, ComposerImageAttachment[]>>({
     [sessionId]: imageAttachments,
   });
-  const [sessionReferenceAttachments, setSessionReferenceAttachments] = useState<Record<string, SessionReferenceAttachment[]>>({
+  const [sessionImageAttachments, setSessionImageAttachments] = imageState ?? localImageState;
+  const localReferenceState = useState<Record<string, SessionReferenceAttachment[]>>({
     [sessionId]: referenceAttachments,
   });
+  const [sessionReferenceAttachments, setSessionReferenceAttachments] = referenceState ?? localReferenceState;
   const imageUploadInFlightRef = useRef<Record<string, boolean>>({});
   const composerErrorsRef = useRef<Record<string, string>>({});
   const actions = useChatComposerSubmitActions({
@@ -177,6 +189,7 @@ function Harness({
   return (
     <div>
       <output data-testid="draft">{sessionDrafts[sessionId] ?? ""}</output>
+      <button type="button" data-testid="type-newer-draft" onClick={() => actions.handleComposerChange("Newer draft")}>edit draft</button>
       <output data-testid="cached-queue">{JSON.stringify(cachedQueueIds)}</output>
       <button type="button" data-testid="submit" onClick={() => actions.handleSubmitTurn()}>submit</button>
       <button type="button" data-testid="stop" onClick={() => actions.handleStopTurn()}>stop</button>
@@ -188,6 +201,8 @@ function Harness({
         add-image
       </button>
       <output data-testid="images">{JSON.stringify((sessionImageAttachments[sessionId] ?? []).map((item) => item.filename))}</output>
+      <output data-testid="references">{sessionReferenceAttachments[sessionId]?.length ?? 0}</output>
+      <output data-testid="quotes">{(sessionReferenceAttachments[sessionId] ?? []).map(ref => ref.kind === "message" ? ref.quote : "").join(",")}</output>
       <button type="button" data-testid="remove-image" onClick={() => {
         const first = sessionImageAttachments[sessionId]?.[0];
         if (first) actions.handleRemoveComposerAttachment(first.id);
@@ -267,6 +282,10 @@ function Harness({
 
 type MutationsHarnessProps = {
   queryClient: QueryClient;
+  draft?: string;
+  steerQueue?: boolean;
+  submitWithAttachments?: boolean;
+  references?: SessionReferenceAttachment[];
   guidanceVars: {
     sessionId: string;
     content: string;
@@ -276,7 +295,13 @@ type MutationsHarnessProps = {
 };
 
 /** Runs the actual stop and guidance mutation cache handlers. */
-function MutationsHarness({ queryClient, guidanceVars }: MutationsHarnessProps) {
+function MutationsHarness({ queryClient, guidanceVars, draft = "", steerQueue = false, submitWithAttachments = false, references = [] }: MutationsHarnessProps) {
+  const sessionId = guidanceVars.sessionId;
+  const draftState = useState({ [guidanceVars.sessionId]: draft });
+  const [drafts, setDrafts] = draftState;
+  const imageState = useState<Record<string, ComposerImageAttachment[]>>({});
+  const referenceState = useState<Record<string, SessionReferenceAttachment[]>>({ [sessionId]: references });
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const mutations = useChatComposerTurnMutations({
     queryClient,
     chatWorkspaceCache: createChatWorkspaceCache(queryClient),
@@ -289,14 +314,31 @@ function MutationsHarness({ queryClient, guidanceVars }: MutationsHarnessProps) 
       }) as SessionDetail);
     },
     setActiveTurnLayersBySession: () => undefined,
-    setSessionDrafts: () => undefined,
-    setSessionComposerErrors: () => undefined,
-    setSessionImageAttachments: () => undefined,
-    setSessionReferenceAttachments: () => undefined,
+    setSessionDrafts: setDrafts,
+    setSessionComposerErrors: setErrors,
+    setSessionImageAttachments: imageState[1],
+    setSessionReferenceAttachments: referenceState[1],
     setSessionEditTargets: () => undefined,
   });
   return (
     <>
+      <output data-testid="mutation-draft">{drafts[guidanceVars.sessionId]}</output>
+      <output data-testid="mutation-error">{errors[guidanceVars.sessionId]}</output>
+      {(steerQueue || submitWithAttachments) && <Harness
+        sessionId={guidanceVars.sessionId}
+        busy
+        draft={draft}
+        draftState={draftState}
+        imageState={imageState}
+        referenceState={referenceState}
+        queues={{ [guidanceVars.sessionId]: [{ id: "q-1", text: guidanceVars.content }] }}
+        mutations={mutations}
+        queryClient={queryClient}
+        onErrors={queueErrors => setErrors(current => ({ ...current, ...queueErrors }))}
+      />}
+      <button type="button" data-testid="edit-quote" onClick={() => referenceState[1](current => ({ ...current,
+        [sessionId]: current[sessionId].map(ref => ref.kind === "message" ? { ...ref, quote: "New quote" } : ref),
+      }))}>edit quote</button>
       <button type="button" data-testid="guide" onClick={() => mutations.sessionGuidanceMutation.mutate(guidanceVars)}>
         guide
       </button>
@@ -382,6 +424,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     root = null;
     container = null;
     vi.clearAllMocks();
+    clearSessionDetailPaintCacheForTests();
   });
 
   function createMutations() {
@@ -399,7 +442,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
         stopTurnMutation: mutationStub(stopTurn),
         sessionGuidanceMutation: mutationStub(guidance, async (variables) => {
           guidance(variables);
-          return {};
+          return { guidanceDelivery: "guide" };
         }),
       } as ChatComposerTurnMutations,
     };
@@ -423,6 +466,273 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       container?.querySelector<HTMLOutputElement>('[data-testid="cached-queue"]')?.textContent ?? "[]",
     ) as string[];
   }
+
+  it("rolls back a rejected stop without dropping newer transcript data in the production cache", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const running = { id: sessionId, status: "running", currentPhase: "thinking", activeTurnId: "turn-1", ledgerSeq: 10, messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    let rejectStop!: (error: Error) => void;
+    vi.mocked(stopSessionTurn).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStop = reject; }));
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "", mode: "safe" }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="session-stop"]')?.click());
+    const freshMessage = { id: "user-1", role: "user", content: "in flight", timestamp: "2026-12-03T01:02:03Z" } as const;
+    const fresh = { ...running, currentPhase: "responding", ledgerSeq: 11, messages: [freshMessage] };
+    queryClient.setQueryData(key, fresh);
+    expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "stopping", stopRequested: true });
+    await act(async () => rejectStop(new Error("stop rejected")));
+    await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe("error"));
+    queryClient.setQueryData(key, running);
+    expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "responding", stopRequested: false, ledgerSeq: 11, messages: [freshMessage] });
+  });
+
+  it("keeps a native stop when an earlier running snapshot and the transport failure arrive afterward", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const running = { id: sessionId, status: "running", currentPhase: "thinking", activeTurnId: "turn-1", ledgerSeq: 10, messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    let rejectStop!: (error: Error) => void;
+    vi.mocked(stopSessionTurn).mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectStop = reject; }));
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "", mode: "safe" }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="session-stop"]')?.click());
+    const stoppedAt = queryClient.getQueryData<SessionDetail>(key)?.stopRequestedAt;
+    expect(stoppedAt).toBeTruthy();
+    // Native authority replaces the local intent even with the same timestamp.
+    queryClient.setQueryData(key, { ...running, currentPhase: "stopping", stopRequested: true, stopRequestedAt: stoppedAt });
+    queryClient.setQueryData(key, { ...running, stopRequested: false, stopRequestedAt: "" });
+    await act(async () => rejectStop(new Error("lost response")));
+    await vi.waitFor(() => expect(queryClient.getMutationCache().getAll()[0]?.state.status).toBe("error"));
+    expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "stopping", stopRequested: true, stopRequestedAt: stoppedAt });
+  });
+
+  it.each([false, true])("keeps the draft and original queue when guidance is dropped (queued action: %s)", async (steerQueue) => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const queuedTurns = [{ id: "q-1", position: 1, status: "queued" as const, content: "Queued guidance" }];
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", ledgerSeq: 10, queuedTurns, messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    vi.mocked(submitSessionGuidance).mockResolvedValueOnce({ ...running, guidanceDelivery: "dropped" });
+    if (steerQueue) vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce(queuedTurns);
+    const draft = steerQueue ? "Independent draft" : "Queued guidance";
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "Queued guidance", mode: "safe" }} draft={draft} steerQueue={steerQueue} />
+      </QueryClientProvider>,
+    );
+    const testId = steerQueue ? "steer-queue" : "guide";
+    await act(async () => {
+      container?.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)?.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(submitSessionGuidance).toHaveBeenCalledTimes(1);
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+    expect(readCachedQueueIds(queryClient, sessionId)).toEqual(["q-1"]);
+    expect(queryClient.getQueryData<SessionDetail>(key)?.messages).toEqual([]);
+    expect(container?.querySelector('[data-testid="mutation-draft"]')?.textContent).toBe(draft);
+    expect(container?.querySelector('[data-testid="mutation-error"]')?.textContent).toBe("guidanceFailed");
+  });
+
+  it.each([false, true])("keeps uploaded images and references when send is dropped (newer draft: %s)", async (newerDraft) => {
+    const sessionId = "session-upload-guidance";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    let resolveGuidance!: (detail: SessionDetail) => void;
+    vi.mocked(submitSessionGuidance).mockImplementationOnce(() => new Promise(resolve => { resolveGuidance = resolve; }));
+    await mountNode(
+      <QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "Guide with files", mode: "safe" }} draft="Guide with files" submitWithAttachments />
+      </QueryClientProvider>,
+    );
+    const click = (id: string) => container?.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
+    await act(async () => { click("add-image"); click("add-reference"); });
+    await act(async () => click("submit"));
+    expect(submitSessionGuidance).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+      content: "Guide with files", attachmentIds: ["artifact-1"], references: [{ kind: "session", sessionId: "session-ref-1" }],
+    }));
+    expect(resolveStickySessionDetailPaint({ activeSessionId: sessionId, detail: queryClient.getQueryData(key) })?.messages).toHaveLength(1);
+    expect(container?.querySelector('[data-testid="draft"]')?.textContent).toBe("");
+    if (newerDraft) await act(async () => click("type-newer-draft"));
+    await act(async () => {
+      resolveGuidance({ ...running, guidanceDelivery: "dropped" });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(readLiveComposerDraft(sessionId)).toBe(newerDraft ? "Newer draft" : "Guide with files");
+    expect(container?.querySelector('[data-testid="images"]')?.textContent).toBe('["image.png"]');
+    expect(container?.querySelector('[data-testid="references"]')?.textContent).toBe("1");
+    expect(resolveStickySessionDetailPaint({ activeSessionId: sessionId, detail: queryClient.getQueryData(key) })?.messages).toEqual([]);
+  });
+
+  it("consumes the first accepted guidance's attachments after a second mutation takes its observer, keeping the edited quote", async () => {
+    const sessionId = "session-guidance-observer";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    const reference = { kind: "message", referenceId: "message:source:message-1", sourceSessionId: "source", sourceMessageId: "message-1", quote: "Old quote" } as const;
+    const untouchedReference = { kind: "session", sessionId: "other-source" } as const;
+    expect(sessionReferenceId(reference)).toBeTruthy();
+    let finishFirst!: (value: SessionDetail) => void;
+    let finishSecond!: (value: SessionDetail) => void;
+    vi.mocked(submitSessionGuidance)
+      .mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishSecond = resolve; }));
+    await mountNode(<QueryClientProvider client={queryClient}>
+      <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "Second request", mode: "safe" }}
+        draft="First request" submitWithAttachments references={[reference, untouchedReference]} />
+    </QueryClientProvider>);
+    const click = (id: string) => container?.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
+    await act(async () => click("add-image"));
+    await act(async () => click("submit"));
+    expect(submitSessionGuidance).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+      content: "First request", references: [reference, untouchedReference], attachmentIds: ["artifact-1"],
+    }));
+    await act(async () => { click("edit-quote"); click("guide"); });
+    expect(submitSessionGuidance).toHaveBeenCalledTimes(2);
+    await act(async () => { finishFirst({ ...running, guidanceDelivery: "guide" }); });
+    await vi.waitFor(() => {
+      expect(container?.querySelector('[data-testid="images"]')?.textContent).toBe("[]");
+      expect(container?.querySelector('[data-testid="references"]')?.textContent).toBe("1");
+      expect(container?.querySelector('[data-testid="quotes"]')?.textContent).toBe("New quote");
+    });
+    await act(async () => { finishSecond({ ...running, guidanceDelivery: "dropped" }); });
+  });
+
+  it.each(["dropped", "transport", "delete", "direct guidance dropped", "direct guidance after settlement"] as const)("keeps the same-sequence authoritative queue after %s", async (failure) => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const oldRow = { id: "q-1", position: 1, status: "queued" as const, content: "First" };
+    const currentRow = { id: "q-2", position: 1, status: "queued" as const, content: "Next" };
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", ledgerSeq: 10,
+      queuedTurns: [oldRow], messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    const settled = failure === "direct guidance after settlement";
+    const steerQueue = !settled && failure !== "direct guidance dropped";
+    if (steerQueue) vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce([currentRow]);
+    let finishGuidance!: (detail: SessionDetail) => void;
+    let rejectGuidance!: (error: Error) => void;
+    let rejectDelete!: (error: Error) => void;
+    vi.mocked(submitSessionGuidance).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finishGuidance = resolve; rejectGuidance = reject;
+    }));
+    if (failure === "delete") vi.mocked(removeSessionQueuedTurn).mockImplementationOnce(() => new Promise((_resolve, reject) => {
+      rejectDelete = reject;
+    }));
+    await mountNode(<QueryClientProvider client={queryClient}>
+      <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "First", mode: "safe" }} steerQueue={steerQueue} />
+    </QueryClientProvider>);
+    await act(async () => container?.querySelector<HTMLButtonElement>(`[data-testid="${steerQueue ? "steer-queue" : "guide"}"]`)?.click());
+    if (failure === "delete") await act(async () => finishGuidance({ ...running, guidanceDelivery: "guide" }));
+    const nextTurn = settled
+      ? { activeTurnId: "", currentPhase: "failed", status: "failed", lastTurnTerminalTurnId: "turn-2", terminalReason: "failed_provider" }
+      : { activeTurnId: "turn-2", currentPhase: "stopping", stopRequested: true, stopRequestedAt: "2026-12-03T10:00:00Z" };
+    await act(async () => queryClient.setQueryData(key, { ...running, ...nextTurn, queuedTurns: [currentRow] }));
+    await act(async () => {
+      if (failure === "dropped" || failure === "direct guidance dropped") finishGuidance({ ...running, guidanceDelivery: "dropped" });
+      if (settled) finishGuidance({ ...running, activeTurnId: "", currentPhase: "completed", status: "completed",
+        lastTurnTerminalTurnId: "turn-1", terminalReason: "completed", guidanceDelivery: "dropped" });
+      if (failure === "transport") rejectGuidance(new Error("guidance response failed"));
+      if (failure === "delete") rejectDelete(new Error("delete response failed"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(readCachedQueueIds(queryClient, sessionId)).toEqual(["q-2"]);
+    expect(queryClient.getQueryData(key)).toMatchObject(nextTurn);
+    if (failure !== "delete") expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+  });
+
+  it("does not apply an older queue GET after a same-content native snapshot", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const oldRow = { id: "q-1", position: 1, status: "queued" as const, content: "First" };
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", ledgerSeq: 10,
+      queuedTurns: [oldRow], messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    let finishQueueRead!: (rows: SessionQueuedTurn[]) => void;
+    vi.mocked(listSessionQueuedTurns).mockImplementationOnce(() => new Promise(resolve => { finishQueueRead = resolve; }));
+    vi.mocked(submitSessionGuidance).mockResolvedValueOnce({ ...running, guidanceDelivery: "dropped" });
+    await mountNode(<QueryClientProvider client={queryClient}>
+      <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "First", mode: "safe" }} steerQueue />
+    </QueryClientProvider>);
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="steer-queue"]')?.click());
+    expect(listSessionQueuedTurns).toHaveBeenCalledExactlyOnceWith(sessionId);
+    const paintedQueue = queryClient.getQueryData<SessionDetail>(key)?.queuedTurns;
+    expect(paintedQueue).toEqual([]);
+    await act(async () => queryClient.setQueryData(key, { ...running, queuedTurns: paintedQueue }));
+    expect(queryClient.getQueryData<SessionDetail>(key)?.queuedTurns).toBe(paintedQueue);
+    await act(async () => finishQueueRead([oldRow]));
+    expect(readCachedQueueIds(queryClient, sessionId)).toEqual([]);
+  });
+
+  it("rechecks the native queue after a local-only cache write supersedes the first read", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const row = { id: "q-1", position: 1, status: "queued" as const, content: "First" };
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", ledgerSeq: 10,
+      queuedTurns: [row], messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    const fetchDetail = vi.fn(async () => ({ ...running, currentPhase: "responding" }));
+    const observer = new QueryObserver(queryClient, { queryKey: key, queryFn: fetchDetail, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => undefined);
+    let finishQueueRead!: (rows: SessionQueuedTurn[]) => void;
+    vi.mocked(listSessionQueuedTurns).mockImplementationOnce(() => new Promise(resolve => { finishQueueRead = resolve; }));
+    vi.mocked(submitSessionGuidance).mockResolvedValueOnce({ ...running, guidanceDelivery: "dropped" });
+    try {
+      await mountNode(<QueryClientProvider client={queryClient}>
+        <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "First", mode: "safe" }} steerQueue />
+      </QueryClientProvider>);
+      await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="steer-queue"]')?.click());
+      expect(readCachedQueueIds(queryClient, sessionId)).toEqual([]);
+      await act(async () => queryClient.setQueryData<SessionDetail>(key, detail => detail && { ...detail, currentPhase: "responding" }));
+      await act(async () => finishQueueRead([row]));
+      expect(fetchDetail).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(key)).toMatchObject({ currentPhase: "responding", queuedTurns: [row] });
+    } finally {
+      await act(async () => unsubscribe());
+    }
+  });
+
+  it("invalidates and reports an unverified queue when the native read fails", async () => {
+    const sessionId = "session-1";
+    const key = queryKeys.session(sessionId);
+    const queryClient = new QueryClient();
+    queryClient.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const row = { id: "q-1", position: 1, status: "queued" as const, content: "First" };
+    const running = { id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking", ledgerSeq: 10,
+      queuedTurns: [row], messages: [] } as unknown as SessionDetail;
+    queryClient.setQueryData(key, running);
+    vi.mocked(listSessionQueuedTurns).mockRejectedValueOnce(new Error("queue read unavailable"));
+    vi.mocked(submitSessionGuidance).mockResolvedValueOnce({ ...running, guidanceDelivery: "dropped" });
+    await mountNode(<QueryClientProvider client={queryClient}>
+      <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "First", mode: "safe" }} steerQueue />
+    </QueryClientProvider>);
+    await act(async () => container?.querySelector<HTMLButtonElement>('[data-testid="steer-queue"]')?.click());
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(container?.querySelector('[data-testid="mutation-error"]')?.textContent).toBe("暂时无法核对排队消息");
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+  });
 
   it("keeps the active turn owned and avoids broad refetches after a stop acknowledgement", async () => {
     const sessionId = "session-1";
@@ -789,7 +1099,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
   });
 
-  it("steers a queued turn optimistically and rebases after guidance and delete", async () => {
+  it.each(["guide", "queue", "interrupt"])("steers a queued turn optimistically and rebases after a %s receipt and delete", async (delivery) => {
     const guidance = vi.fn();
     let resolveGuidance: (() => void) | undefined;
     const mutations = {
@@ -800,7 +1110,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       sessionGuidanceMutation: mutationStub(guidance, (variables: unknown) => {
         guidance(variables);
         return new Promise<unknown>((resolve) => {
-          resolveGuidance = () => resolve({});
+          resolveGuidance = () => resolve({ guidanceDelivery: delivery });
         });
       }),
     } as ChatComposerTurnMutations;
@@ -862,7 +1172,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       sessionGuidanceMutation: mutationStub(guidance, (variables: unknown) => {
         guidance(variables);
         return new Promise<unknown>((resolve) => {
-          resolveGuidance = () => resolve({});
+          resolveGuidance = () => resolve({ guidanceDelivery: "guide" });
         });
       }),
     } as ChatComposerTurnMutations;
@@ -919,7 +1229,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(readCachedQueue()).toEqual([]);
   });
 
-  it("rolls an optimistic steer back when guidance fails", async () => {
+  it("reconciles with the native queue when guidance fails", async () => {
     const guidance = vi.fn();
     const mutations = {
       submitTurnMutation: mutationStub(vi.fn()),
@@ -939,6 +1249,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
         { id: "q-2", position: 2, status: "queued", content: "第二条" },
       ],
     } as SessionDetail);
+    vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce(queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))!.queuedTurns!);
     await mount({
       busy: true,
       draft: "",
@@ -963,7 +1274,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
   });
 
-  it("rolls an optimistic steer back and reports when the queue delete fails", async () => {
+  it("reconciles with the native queue and reports when DELETE fails", async () => {
     const { mutations, guidance } = createMutations();
     let errors: Record<string, string> = {};
     let rejectRemove: ((error: Error) => void) | undefined;
@@ -981,6 +1292,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
         { id: "q-2", position: 2, status: "queued", content: "第二条" },
       ],
     } as SessionDetail);
+    vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce(queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))!.queuedTurns!);
     await mount({
       busy: true,
       draft: "",
@@ -1014,7 +1326,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(guidance).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a steered row out of the paint when the guidance answer still carries it", async () => {
+  it("leaves the queue cache unchanged when a guidance receipt carries a different queue", async () => {
     const queuedRows: SessionQueuedTurn[] = [
       { id: "q-1", position: 1, status: "queued", content: "第一条" },
       { id: "q-2", position: 2, status: "queued", content: "第二条" },
@@ -1028,7 +1340,8 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     vi.mocked(submitSessionGuidance).mockResolvedValueOnce({
       id: "session-1",
       activeTurnId: "turn-session-1",
-      queuedTurns: queuedRows,
+      guidanceDelivery: "guide",
+      queuedTurns: [queuedRows[1]],
     } as SessionDetail);
     await mountNode(
       <QueryClientProvider client={queryClient}>
@@ -1044,10 +1357,9 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    // The response snapshot still carries the row because the DELETE has not
-    // run; the steeredQueuedTurnId filter keeps it out of the paint anyway.
+    // The late receipt cannot remove or reintroduce a row owned by queue writes.
     const paintedRows = queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))?.queuedTurns ?? [];
-    expect(paintedRows.map((row) => row.id)).toEqual(["q-2"]);
+    expect(paintedRows.map((row) => row.id)).toEqual(["q-1", "q-2"]);
     expect(submitSessionGuidance).toHaveBeenCalledWith("session-1", { content: "第一条", mode: "safe" });
   });
 

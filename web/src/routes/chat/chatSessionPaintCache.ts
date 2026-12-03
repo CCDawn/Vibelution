@@ -161,6 +161,18 @@ export function removeOptimisticUserMessagePaint(sessionId: string, input: Optim
   }
 }
 
+export function removeOptimisticGuidancePaint(sessionId: string, messageId: string) {
+  const existing = lastGoodBySessionId.get(sessionId);
+  if (!existing) return;
+  const next = removeOptimisticGuidanceMessage(existing, messageId);
+  if (next !== existing) touchOrder(sessionId, next);
+}
+
+export function removeOptimisticGuidanceMessage(detail: SessionDetail, messageId: string): SessionDetail {
+  const messages = detail.messages?.filter(message => message.id !== messageId || message.metadata?.optimistic !== true);
+  return messages && messages.length !== detail.messages.length ? { ...detail, messages } : detail;
+}
+
 /** Drop cache entry when a session is deleted / cleared. */
 export function forgetSessionDetailPaint(sessionId: string | null | undefined) {
   const normalized = String(sessionId || "").trim();
