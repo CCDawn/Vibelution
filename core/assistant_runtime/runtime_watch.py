@@ -46,6 +46,7 @@ _FRESH_FOR = 60.0
 _STALL_AFTER = 2 * 3600
 _BLOCK_AFTER = 5 * 60
 _FAIL_AFTER = 2 * 60
+_WITHHELD_RETRY_SECONDS = 24 * 3600
 _BACKOFF_BASE_SECONDS = 60.0
 _BACKOFF_MAX_SECONDS = 600.0
 _READ_AUTHORITY_UNAVAILABLE = {"SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
@@ -210,13 +211,13 @@ class RuntimeWatchObserver:
                 allowed = {"projectId", "runtimeKind", "binding", "offset", "snapshot", "failures", "failedAt", "coverage",
                            "ref", "status", "fingerprint", "changedAt", "lastSeen", "samples", "wasActive",
                            "scanSnapshot", "scanComplete", "scanFromZero",
-                           "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt"}
+                           "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt", "notFound"}
                 if set(item) - allowed or not _HASH.fullmatch(item.get("binding", "")):
                     raise RuntimeError("runtime_watch_state_invalid")
                 for field in ("failedAt", "changedAt", "lastSeen", "lastFailedAt", "nextRetryAt"):
                     if field in item and (type(item[field]) not in (int, float) or not math.isfinite(item[field])):
                         raise RuntimeError("runtime_watch_state_invalid")
-                for field in ("offset", "failures", "samples", "backoffCount"):
+                for field in ("offset", "failures", "samples", "backoffCount", "notFound"):
                     if field in item and (type(item[field]) is not int or item[field] < 0):
                         raise RuntimeError("runtime_watch_state_invalid")
                 if item.get("runtimeKind") not in (*KINDS, "commands", "management_request"):
@@ -664,6 +665,7 @@ class RuntimeWatchObserver:
         self._clear_management_event(ref)
         item["status"], item["lastSeen"], item["failures"] = "confirmed", now, 0
         item.pop("failedAt", None)
+        item.pop("notFound", None)
         return events
 
     async def _control_target(self, project, request_id, receipt, item, now):
@@ -738,18 +740,40 @@ class RuntimeWatchObserver:
                 raise ValueError("runtime_watch_capacity")
             item = self._state["rows"].setdefault(key, {"projectId": project, "runtimeKind": "management_request",
                 "binding": source["binding"], "ref": ref, "status": "observing", "changedAt": now, "failures": 0})
-            if item["status"] == "confirmed" and ref["action"] != "runtime_command":
+            if item["status"] == "unrecoverable" or item["status"] == "confirmed" and ref["action"] != "runtime_command":
+                continue
+            if item["status"] == "withheld" and now < (item.get("nextRetryAt") or 0):
                 continue
             self._pending_management = item
             try:
                 events.extend(await self._request(project, ref, item, now))
             except Exception as error:
-                if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
-                    denied = True
-                    denied_code = _error_code(error)
+                code = _error_code(error)
+                if code == "REQUEST_UNAVAILABLE":
+                    # The current identity definitively has no such original
+                    # record. Three observations settle it as unrecoverable
+                    # history; this is never a service failure or a wake.
+                    item["notFound"] = item.get("notFound", 0) + 1
+                    item["lastSeen"] = now
                     self._clear_management_event(ref)
-                    item.update(status="unavailable", failures=0, lastSeen=now)
-                    item.pop("failedAt", None)
+                    if item["notFound"] >= 3:
+                        item.update(status="unrecoverable", failures=0)
+                        item.pop("failedAt", None)
+                elif code in _READ_AUTHORITY_UNAVAILABLE:
+                    if code == "SCOPE_DENIED":
+                        # A scope this identity lacks withholds the single row,
+                        # not the whole lane; re-read once per day so a later
+                        # scope upgrade re-evaluates it.
+                        item.update(status="withheld", failures=0, lastSeen=now,
+                                    nextRetryAt=now + _WITHHELD_RETRY_SECONDS)
+                        item.pop("failedAt", None)
+                        self._clear_management_event(ref)
+                    else:
+                        denied = True
+                        denied_code = code
+                        self._clear_management_event(ref)
+                        item.update(status="unavailable", failures=0, lastSeen=now)
+                        item.pop("failedAt", None)
                 else:
                     events.extend(self._management_failure(item, now))
             self._pending_management = None
@@ -773,6 +797,19 @@ class RuntimeWatchObserver:
                         source["projectId"],
                         source["runtimeKind"],
                         denied_code,
+                    )
+            else:
+                # A partial directory without an identity denial is a service
+                # condition; replace any stale denial code so it cannot outlive
+                # its cause.
+                prev_code = source.get("lastErrorCode")
+                source["lastErrorCode"] = "DIRECTORY_PARTIAL"
+                source["lastFailedAt"] = now
+                if prev_code != "DIRECTORY_PARTIAL":
+                    _LOGGER.warning(
+                        "runtime_watch source_partial project=%s kind=%s code=DIRECTORY_PARTIAL",
+                        source["projectId"],
+                        source["runtimeKind"],
                     )
         return events
 
@@ -799,7 +836,8 @@ class RuntimeWatchObserver:
         if not lanes:
             self._revision_drift.clear()
             self._save()
-            self.status = {"state": "ready", "authorizedProjects": 0, "backendCodeLagging": False}
+            self.status = {"state": "ready", "authorizedProjects": 0, "backendCodeLagging": False,
+                           "unrecoverableRequests": 0, "withheldRequests": 0}
             return []
         start = self._state["cursor"] % len(lanes)
         ordered = lanes[start:] + lanes[:start]
@@ -870,12 +908,16 @@ class RuntimeWatchObserver:
                 for project, info in sorted(self._revision_drift.items())
                 if project in current
             }
+            settled = [item for item in self._state["rows"].values()
+                       if item.get("runtimeKind") == "management_request" and item["projectId"] in current]
             self.status = {
                 "state": "ready" if complete else "partial",
                 "authorizedProjects": len(current),
                 "sourcesObserved": len(sources),
                 "sourcesExpected": len(current) * len(KINDS),
                 "backendCodeLagging": bool(revision_drift),
+                "unrecoverableRequests": sum(1 for item in settled if item.get("status") == "unrecoverable"),
+                "withheldRequests": sum(1 for item in settled if item.get("status") == "withheld"),
                 **({"revisionDrift": revision_drift} if revision_drift else {}),
             }
         return events

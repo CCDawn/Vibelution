@@ -92,8 +92,10 @@ def list_requests(adapter, *, project_id=None, action="", offset=0, limit=10):
         raise DispatchError("Project authorization changed during the directory read.",
                             code="PROJECT_REGISTRY_RECONCILE_REQUIRED")
     rows.sort(key=lambda row: (row["projectId"], row["action"], row["requestId"]))
+    # Legacy fingerprint-only records are settled history with a visible
+    # coverage count; only unreadable records make the directory partial.
     return reference_page(rows, field="requests", offset=query.offset, limit=query.limit,
-        status="partial" if legacy or invalid else "ok", readOnly=True, untrustedContent=True,
+        status="partial" if invalid else "ok", readOnly=True, untrustedContent=True,
         coverage={"kind": "local_associations", "historyComplete": False,
                   "legacyUnrecoverable": legacy, "invalidRecords": invalid},
         notice="仅列出本机可恢复的原请求引用；状态和对象请用原 project_id/action/request_id 查询 management_receipt。unknown 不得换 ID 重放。")
