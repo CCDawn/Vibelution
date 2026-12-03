@@ -8,7 +8,7 @@ from core.assistant_runtime import native as assistant_native
 from core.web.services import agent_directory_service as directory
 from core.web.services import tool_catalog
 from core.web.services.agent_directory import policies as directory_policies
-from tools.Key_Tools import build_key_tools
+from tools.Key_Tools import create_key_tools
 
 
 RESCUE_TOOLS = (
@@ -18,7 +18,7 @@ RESCUE_TOOLS = (
 
 
 def _registered_key_tool_names() -> set[str]:
-    tools = build_key_tools()
+    tools = create_key_tools()
     return {str(getattr(tool, "name", "") or "").strip() for tool in tools}
 
 
@@ -64,14 +64,13 @@ def test_project_tool_policy_keeps_registered_rescue_tools_and_guards_unregister
 def test_update_agent_instance_syncs_private_tool_policy_to_top_level(tmp_path: Path, monkeypatch) -> None:
     registry = tmp_path / "agents.json"
     monkeypatch.setattr(directory, "registry_path", lambda: registry)
-    directory.invalidate_registry_cache()
 
     created = directory.create_agent_instance(
         display_name="Assistant Sync Test",
         primary_mode="chat",
         role_key="personal_assistant",
         created_by="user_personal_assistant",
-        tool_policy={
+        initial_tool_policy={
             "allowedTools": ["personal_assistant_action_tool"],
             "preferredTools": ["personal_assistant_action_tool"],
             "maxCallsPerTurn": 16,
