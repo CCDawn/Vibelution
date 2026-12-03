@@ -64,7 +64,18 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
     "management.agent_list",
     "management.agent",
     "management.agent_purge_preview",
+    "management.flow",
+    "management.source",
+    "management.team_list",
+    "management.team",
+    "management.team_knowledge",
+    "management.room_list",
+    "management.room",
     "management.session_list",
+    "management.session",
+    "management.session_parameters",
+    "management.session_config",
+    "management.session_config_compare",
     "management.active_tasks",
     "management.avatar_options",
     "management.receipt",
@@ -78,6 +89,7 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
     "dispatch.discover",
     "dispatch.available_projects",
     "dispatch.reconcile_read_only",
+    "dispatch.preview_approval",
 })
 
 _RECOVERY_CANCEL_CHECKER: ContextVar[Callable[[], Any] | None] = ContextVar(

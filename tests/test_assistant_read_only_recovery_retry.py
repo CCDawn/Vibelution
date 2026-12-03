@@ -70,7 +70,18 @@ def test_centralized_allowlist_defaults_and_forbidden_writes() -> None:
         "management.agent_list",
         "management.agent",
         "management.agent_purge_preview",
+        "management.flow",
+        "management.source",
+        "management.team_list",
+        "management.team",
+        "management.team_knowledge",
+        "management.room_list",
+        "management.room",
         "management.session_list",
+        "management.session",
+        "management.session_parameters",
+        "management.session_config",
+        "management.session_config_compare",
         "management.active_tasks",
         "management.avatar_options",
         "management.receipt",
@@ -83,6 +94,7 @@ def test_centralized_allowlist_defaults_and_forbidden_writes() -> None:
         "dispatch.discover",
         "dispatch.available_projects",
         "dispatch.reconcile_read_only",
+        "dispatch.preview_approval",
     ):
         assert op in READ_ONLY_RECOVERY_RETRY_OPERATIONS
         assert can_retry_on_backend_recovery(op) is True
