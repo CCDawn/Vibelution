@@ -214,9 +214,22 @@ class ManagedAgentBackendClient:
         self._control_header = CONTROL_TOKEN_HEADER
         self._control_token = ""
         self._verified = False
+        self._verified_checkout = ""
         self._runtime_info: dict[str, Any] = {}
+        self._drift_verified = False
+        self._drift_base_url = ""
+        self._drift_control_header = CONTROL_TOKEN_HEADER
+        self._drift_control_token = ""
+        self._drift_runtime_info: dict[str, Any] = {}
+        self._drift_snapshot: tuple[str, str, str] | None = None
+        self._revision_drift: dict[str, str] | None = None
         self._state_lock = anyio.Lock()
         self._state = self._load_state()
+
+    @property
+    def revision_drift(self) -> dict[str, str] | None:
+        """Bounded three-party short revisions when a drift-tolerated read observed lag."""
+        return dict(self._revision_drift) if self._revision_drift is not None else None
 
     async def list_agents(self, *, limit: int = 50) -> dict[str, Any]:
         return await self._request_json(
@@ -395,7 +408,14 @@ class ManagedAgentBackendClient:
             self._save_state_locked()
         return {"reset": True}
 
-    async def _original_management_grant(self, *, require_original, require_complete=False, strict_binding_response=False):
+    async def _original_management_grant(
+        self,
+        *,
+        require_original,
+        require_complete=False,
+        strict_binding_response=False,
+        allow_revision_drift: bool = False,
+    ):
         """Keep original credentials when an explicit upgrade changed server scopes.
 
         Rebinding an old scope list would conflict before its receipt could be
@@ -417,7 +437,8 @@ class ManagedAgentBackendClient:
             if (not isinstance(saved["subjectId"], str) or not re.fullmatch(r"ops-[A-Za-z0-9_-]{10,128}", saved["subjectId"])
                 or not isinstance(saved["capability"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", saved["capability"])):
                 raise ValueError("Invalid credentials")
-            info = await self._request_json("GET", _MANAGEMENT_PREFIX + "/binding")
+            extra = {"allow_revision_drift": True} if allow_revision_drift else {}
+            info = await self._request_json("GET", _MANAGEMENT_PREFIX + "/binding", **extra)
             current_binding = info.get("binding")
             if strict_binding_response and (info.get("protocolVersion") != 1 or not isinstance(current_binding, dict)
                 or set(current_binding) != {"projectId", "instanceId"} or any(
@@ -575,7 +596,13 @@ class ManagedAgentBackendClient:
             raise BackendClientError("Task query binding changed.", code="BACKEND_PROTOCOL_ERROR")
         return result
 
-    async def management_runtime(self, operation: str, **parameters) -> dict[str, Any]:
+    async def management_runtime(
+        self,
+        operation: str,
+        *,
+        allow_revision_drift: bool = False,
+        **parameters,
+    ) -> dict[str, Any]:
         from pydantic import ValidationError
         from core.web.services.external_management.runtime_contracts import (
             RuntimeOperationsQuery, RuntimeOperationsResponse, RuntimeOperationQuery, RuntimeOperationResponse)
@@ -589,7 +616,11 @@ class ManagedAgentBackendClient:
             query = query_type.model_validate(parameters).model_dump(exclude_none=True)
         except ValidationError:
             raise BackendClientError("Invalid runtime query.", code="INVALID_MANAGEMENT_REQUEST") from None
-        result = await self._management_directory_read("/runtime/" + suffix + "?" + urlencode(query), response_type)
+        result = await self._management_directory_read(
+            "/runtime/" + suffix + "?" + urlencode(query),
+            response_type,
+            allow_revision_drift=bool(allow_revision_drift),
+        )
         if operation == "list":
             if (result["offset"] != query["offset"] or len(result["operations"]) > query["limit"]
                 or query.get("expected_snapshot") and result["snapshot"] != query["expected_snapshot"]
@@ -792,11 +823,57 @@ class ManagedAgentBackendClient:
             raise BackendClientError("Observation identifier changed.", code="BACKEND_PROTOCOL_ERROR")
         return public
 
-    async def _management_directory_read(self, suffix, response_model):
+    async def _drift_read_management_grant(self) -> dict[str, Any]:
+        """Read-only management grant verification for drift-tolerated patrol reads.
+
+        Reuses already-bound operator credentials via GET /binding (never POST
+        /subjects/bind under revision drift). When no credentials exist yet,
+        falls back to the strict bind path so healthy first-run profiles bind
+        normally while drifted unbound profiles fail closed.
+        """
+        if self._management_state_invalid:
+            raise BackendClientError("Management credentials are unreadable.", code="UNKNOWN_MANAGEMENT_SUBJECT")
+        saved = self._state.get("management") or {}
+        if all(saved.get(key) for key in ("clientId", "binding", "subjectId", "capability")):
+            if saved.get("revoked") is True:
+                raise BackendClientError("The original management subject was revoked.", code="SUBJECT_REVOKED")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", str(saved["clientId"])):
+                raise BackendClientError("Invalid management credential state.", code="UNKNOWN_MANAGEMENT_SUBJECT")
+            scopes = saved.get("scopes", _LEGACY_MANAGEMENT_SCOPES)
+            if (
+                not isinstance(scopes, list)
+                or not scopes
+                or any(not isinstance(scope, str) or scope not in _supported_management_scopes() for scope in scopes)
+                or scopes != sorted(set(scopes))
+            ):
+                raise BackendClientError("Invalid management scopes.", code="UNKNOWN_MANAGEMENT_SUBJECT")
+            return await self._original_management_grant(
+                require_original=True,
+                require_complete=True,
+                strict_binding_response=True,
+                allow_revision_drift=True,
+            )
+        return await self._management_grant(require_existing=False)
+
+    async def _management_directory_read(
+        self,
+        suffix,
+        response_model,
+        *,
+        allow_revision_drift: bool = False,
+    ):
         from pydantic import ValidationError
-        grant = await self._management_grant(require_existing=False)
-        result = await self._request_json("GET", _MANAGEMENT_PREFIX + suffix,
-            management_auth=(grant["subjectId"], grant["capability"]))
+        if allow_revision_drift:
+            grant = await self._drift_read_management_grant()
+        else:
+            grant = await self._management_grant(require_existing=False)
+        extra = {"allow_revision_drift": True} if allow_revision_drift else {}
+        result = await self._request_json(
+            "GET",
+            _MANAGEMENT_PREFIX + suffix,
+            management_auth=(grant["subjectId"], grant["capability"]),
+            **extra,
+        )
         if "untrustedContent" in response_model.model_fields and result.get("untrustedContent") is not True:
             raise BackendClientError("Missing untrusted source marker.", code="BACKEND_PROTOCOL_ERROR")
         try:
@@ -1215,13 +1292,26 @@ class ManagedAgentBackendClient:
                     raise BackendClientError("Invalid team projection.", code="BACKEND_PROTOCOL_ERROR") from exc
         return result
 
-    async def diagnostics(self) -> dict[str, Any]:
-        await self._ensure_connected()
-        return {
+    async def diagnostics(self, *, allow_revision_drift: bool = False) -> dict[str, Any]:
+        conn = (
+            await self._ensure_connected(allow_revision_drift=True)
+            if allow_revision_drift
+            else await self._ensure_connected()
+        )
+        base_url = conn[0] if conn is not None else self._base_url
+        info = (
+            self._drift_runtime_info
+            if allow_revision_drift and self._drift_verified and not self._verified
+            else self._runtime_info
+        )
+        result = {
             "status": "healthy",
-            "baseUrl": self._base_url,
-            **deepcopy(self._runtime_info),
+            "baseUrl": base_url,
+            **deepcopy(info),
         }
+        if allow_revision_drift and self._revision_drift is not None:
+            result["revisionDrift"] = dict(self._revision_drift)
+        return result
 
     async def start_task(
         self,
@@ -1483,8 +1573,14 @@ class ManagedAgentBackendClient:
             self._state.setdefault("tasks", {}).pop(task_id, None)
             self._save_state_locked()
 
-    def _http_client(self, *, timeout_seconds: float | None = None) -> httpx.AsyncClient:
-        parsed = urlparse(self._base_url)
+    def _http_client(
+        self,
+        *,
+        timeout_seconds: float | None = None,
+        base_url: str | None = None,
+    ) -> httpx.AsyncClient:
+        target_url = self._base_url if base_url is None else base_url
+        parsed = urlparse(target_url)
         verify: ssl.SSLContext | bool = True
         if parsed.scheme == "http" and str(parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}:
             # The admitted HTTP origin never uses TLS, and redirects stay off.
@@ -1492,13 +1588,30 @@ class ManagedAgentBackendClient:
             # and hostname checks. HTTPS keeps HTTPX's complete default trust.
             verify = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         return httpx.AsyncClient(
-            base_url=self._base_url,
+            base_url=target_url,
             transport=self.transport,
             timeout=self.timeout_seconds if timeout_seconds is None else max(0.5, min(float(timeout_seconds), 30.0)),
             trust_env=False,
             follow_redirects=False,
             verify=verify,
         )
+
+    def _clear_strict_connection(self) -> None:
+        self._verified = False
+        self._verified_checkout = ""
+        self._base_url = ""
+        self._control_header = CONTROL_TOKEN_HEADER
+        self._control_token = ""
+        self._runtime_info = {}
+
+    def _clear_drift_connection(self) -> None:
+        self._drift_verified = False
+        self._drift_base_url = ""
+        self._drift_control_header = CONTROL_TOKEN_HEADER
+        self._drift_control_token = ""
+        self._drift_runtime_info = {}
+        self._drift_snapshot = None
+        self._revision_drift = None
 
     async def _request_json(
         self,
@@ -1510,6 +1623,7 @@ class ManagedAgentBackendClient:
         json_payload: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         max_response_bytes: int | None = None,
+        allow_revision_drift: bool = False,
     ) -> dict[str, Any]:
         async def attempt() -> dict[str, Any]:
             return await self._request_json_attempt(
@@ -1520,6 +1634,7 @@ class ManagedAgentBackendClient:
                 json_payload=json_payload,
                 timeout_seconds=timeout_seconds,
                 max_response_bytes=max_response_bytes,
+                allow_revision_drift=allow_revision_drift,
             )
         try:
             return await attempt()
@@ -1531,10 +1646,8 @@ class ManagedAgentBackendClient:
             # uses raw httpx, so this cannot recurse), and replay the
             # original request a single time. A second rejection propagates
             # as the ordinary error below.
-            self._verified = False
-            self._control_header = CONTROL_TOKEN_HEADER
-            self._control_token = ""
-            self._base_url = ""
+            self._clear_strict_connection()
+            self._clear_drift_connection()
             return await attempt()
 
     def _session_create_launcher_authority(self) -> str:
@@ -1551,10 +1664,30 @@ class ManagedAgentBackendClient:
         json_payload: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         max_response_bytes: int | None = None,
+        allow_revision_drift: bool = False,
     ) -> dict[str, Any]:
-        await self._ensure_connected()
+        # Revision drift tolerance is strictly read-only: non-GET requests or
+        # requests carrying a JSON body always require strict revision identity.
+        effective_allow_drift = (
+            bool(allow_revision_drift)
+            and str(method or "").upper() == "GET"
+            and json_payload is None
+        )
+        conn = (
+            await self._ensure_connected(allow_revision_drift=True)
+            if effective_allow_drift
+            else await self._ensure_connected()
+        )
+        if conn is None:
+            base_url, control_header, control_token = (
+                self._base_url,
+                self._control_header,
+                self._control_token,
+            )
+        else:
+            base_url, control_header, control_token = conn
         headers = {
-            self._control_header: self._control_token,
+            control_header: control_token,
             ADAPTER_CONNECTION_HEADER: self.adapter_connection_id,
         }
         if task_capability:
@@ -1566,7 +1699,7 @@ class ManagedAgentBackendClient:
             authority = self._session_create_launcher_authority()
             if authority:
                 headers[LAUNCHER_AUTHORITY_HEADER] = authority
-        async with self._http_client(timeout_seconds=timeout_seconds) as client:
+        async with self._http_client(timeout_seconds=timeout_seconds, base_url=base_url) as client:
             try:
                 if max_response_bytes is None:
                     response = await client.request(method, path, headers=headers, json=json_payload)
@@ -1627,12 +1760,39 @@ class ManagedAgentBackendClient:
             )
         return payload
 
-    async def _ensure_connected(self) -> None:
-        if self._verified:
-            return
-        descriptor = self._runtime_descriptor()
-        self._base_url = descriptor["baseUrl"]
-        async with self._http_client() as client:
+    async def _ensure_connected(
+        self, *, allow_revision_drift: bool = False
+    ) -> tuple[str, str, str]:
+        if not allow_revision_drift:
+            if self._verified:
+                return (self._base_url, self._control_header, self._control_token)
+            descriptor = self._runtime_descriptor()
+        else:
+            descriptor = self._runtime_descriptor()
+            checkout_revision = _checkout_revision(self.project_root)
+            snapshot = (
+                descriptor["baseUrl"],
+                descriptor["runtimeSourceRevision"],
+                checkout_revision,
+            )
+            if self._verified:
+                if (
+                    descriptor["baseUrl"] == self._base_url
+                    and descriptor["runtimeSourceRevision"]
+                    == str(self._runtime_info.get("runtimeSourceRevision") or "").strip()
+                    and checkout_revision
+                    and checkout_revision == self._verified_checkout
+                ):
+                    self._revision_drift = None
+                    return (self._base_url, self._control_header, self._control_token)
+            elif self._drift_verified and self._drift_snapshot == snapshot:
+                return (
+                    self._drift_base_url,
+                    self._drift_control_header,
+                    self._drift_control_token,
+                )
+        base_url = descriptor["baseUrl"]
+        async with self._http_client(base_url=base_url) as client:
             try:
                 token_response = await client.get("/api/control-token")
                 token_payload = token_response.json()
@@ -1646,11 +1806,11 @@ class ManagedAgentBackendClient:
                     "managed backend control token is unavailable",
                     code="BACKEND_UNAVAILABLE",
                 )
-            self._control_header = str(
+            control_header = str(
                 token_payload.get("header") or CONTROL_TOKEN_HEADER
             ).strip()
-            self._control_token = str(token_payload.get("controlToken") or "").strip()
-            if not self._control_token:
+            control_token = str(token_payload.get("controlToken") or "").strip()
+            if not control_token:
                 raise BackendClientError(
                     "managed backend control token is unavailable",
                     code="BACKEND_UNAVAILABLE",
@@ -1659,7 +1819,7 @@ class ManagedAgentBackendClient:
                 info_response = await client.get(
                     "/api/v1/external-agent/info",
                     headers={
-                        self._control_header: self._control_token,
+                        control_header: control_token,
                         ADAPTER_CONNECTION_HEADER: self.adapter_connection_id,
                     },
                 )
@@ -1676,6 +1836,8 @@ class ManagedAgentBackendClient:
             )
         actual_protocol = str(info.get("apiProtocolVersion") or "")
         if actual_protocol != API_PROTOCOL_VERSION:
+            if allow_revision_drift:
+                self._clear_drift_connection()
             raise BackendClientError(
                 "managed backend API protocol version mismatch: expected "
                 f"{API_PROTOCOL_VERSION}, got {actual_protocol}; one side is "
@@ -1684,6 +1846,8 @@ class ManagedAgentBackendClient:
             )
         actual_version = str(info.get("serverVersion") or "")
         if actual_version != SERVER_VERSION:
+            if allow_revision_drift:
+                self._clear_drift_connection()
             raise BackendClientError(
                 "managed backend server version mismatch: expected "
                 f"{SERVER_VERSION}, got {actual_version}; one side is "
@@ -1694,6 +1858,8 @@ class ManagedAgentBackendClient:
         if os.path.normcase(str(actual_root)) != os.path.normcase(
             str(self.project_root)
         ):
+            if allow_revision_drift:
+                self._clear_drift_connection()
             raise BackendClientError(
                 "managed backend project root mismatch",
                 code="RUNTIME_IDENTITY_MISMATCH",
@@ -1717,12 +1883,20 @@ class ManagedAgentBackendClient:
                 and await anyio.to_thread.run_sync(runtime_sources_match, self.project_root, actual_revision, checkout_revision)
                 and _checkout_revision(self.project_root) == checkout_revision
             )
-        if (
+        hard_revision_mismatch = (
             not checkout_revision
             or not expected_revision
+            or not actual_revision
             or actual_revision != expected_revision
-            or (actual_revision != checkout_revision and not equivalent_runtime)
-        ):
+        )
+        lagging_checkout = (
+            not hard_revision_mismatch
+            and actual_revision != checkout_revision
+            and not equivalent_runtime
+        )
+        if hard_revision_mismatch or (lagging_checkout and not allow_revision_drift):
+            if allow_revision_drift:
+                self._clear_drift_connection()
             # Three-party values make the drift self-diagnosing: which checkout
             # the client read, which revision the backend reports, and which
             # revision the Launcher descriptor pins. All are truncated and
@@ -1736,8 +1910,29 @@ class ManagedAgentBackendClient:
                 reason="runtime_revision_mismatch",
                 detail=values,
             )
+        if lagging_checkout:
+            # Strict callers must never observe a drifted connection as verified.
+            self._clear_strict_connection()
+            self._drift_base_url = base_url
+            self._drift_control_header = control_header
+            self._drift_control_token = control_token
+            self._drift_runtime_info = dict(info)
+            self._drift_snapshot = (base_url, expected_revision, checkout_revision)
+            self._revision_drift = {
+                "checkout": _short_revision(checkout_revision),
+                "info": _short_revision(actual_revision),
+                "launcher": _short_revision(expected_revision),
+            }
+            self._drift_verified = True
+            return (base_url, control_header, control_token)
+        self._clear_drift_connection()
+        self._base_url = base_url
+        self._control_header = control_header
+        self._control_token = control_token
         self._runtime_info = dict(info)
+        self._verified_checkout = checkout_revision
         self._verified = True
+        return (base_url, control_header, control_token)
 
     def _runtime_descriptor(self) -> dict[str, str]:
         launcher_state = _read_json(

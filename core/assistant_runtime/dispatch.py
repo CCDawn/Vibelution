@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -53,6 +54,7 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
     # ManagementAdapter._bound_read family
     "management.bound_read",
     "management.runtime",
+    "management.runtime.patrol_read",
     "management.platform_overview",
     "management.team_recovery",
     "management.knowledge_catalog",
@@ -95,6 +97,17 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
 _RECOVERY_CANCEL_CHECKER: ContextVar[Callable[[], Any] | None] = ContextVar(
     "assistant_recovery_cancel_checker", default=None
 )
+
+
+def _accepts_allow_revision_drift(fn: Any) -> bool:
+    try:
+        param = inspect.signature(fn).parameters.get("allow_revision_drift")
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 def can_retry_on_backend_recovery(operation: str | None) -> bool:
@@ -2059,6 +2072,7 @@ class DispatchService:
         *,
         check_pending_recovery: bool = False,
         allow_join_flight: bool = False,
+        allow_revision_drift: bool = False,
     ) -> tuple[Any, DispatchError | None, str, str, bool, _RecoveryFlight | None]:
         """Run one locked backend call and always release ``_project_locks[project_id]`` on exit."""
         async with self._project_locks.setdefault(project_id, anyio.Lock()):
@@ -2079,9 +2093,20 @@ class DispatchService:
             if check_pending_recovery:
                 has_pending_recovery = _has_pending_management_recovery(client, state_path)
             try:
-                await _bounded_native_request(client.diagnostics())
+                if allow_revision_drift and _accepts_allow_revision_drift(client.diagnostics):
+                    await _bounded_native_request(client.diagnostics(allow_revision_drift=True))
+                else:
+                    await _bounded_native_request(client.diagnostics())
                 if self._project(project_id, require_available=False) != project_root:
                     raise DispatchError("Project binding changed before admission.", code="PROJECT_BINDING_CHANGED")
+                if (
+                    allow_revision_drift
+                    and isinstance(client, ManagedAgentBackendClient)
+                    and not client._verified
+                ):
+                    # A drift-tolerated patrol read must never evict or replace
+                    # the verified active client slot used for lease renewals.
+                    return await action(client), None, "", "", has_pending_recovery, None
                 previous = self._active_project_clients.get(project_id)
                 if previous is not None:
                     # The verifier was constructed before the previous client
@@ -2140,6 +2165,7 @@ class DispatchService:
         retry_on_backend_recovery: bool = False,
         operation: str | None = None,
         cancel_checker: Callable[[], Any] | None = None,
+        allow_revision_drift: bool = False,
     ) -> dict[str, Any]:
         project_root = self._project(project_id)
         state_path = self._credential_path(project_id, project_root)
@@ -2149,6 +2175,9 @@ class DispatchService:
             can_retry_on_backend_recovery(operation)
             if operation is not None
             else bool(retry_on_backend_recovery)
+        )
+        effective_allow_drift = (
+            bool(allow_revision_drift) and operation == "management.runtime.patrol_read"
         )
         check_pending_recovery = operation == "management.authorization_status_read_only"
         effective_cancel = (
@@ -2188,6 +2217,7 @@ class DispatchService:
                 action,
                 check_pending_recovery=False,
                 allow_join_flight=False,
+                allow_revision_drift=effective_allow_drift,
             )
             if retry_error is not None:
                 raise retry_error
@@ -2205,6 +2235,7 @@ class DispatchService:
             action,
             check_pending_recovery=check_pending_recovery,
             allow_join_flight=can_pre_join,
+            allow_revision_drift=effective_allow_drift,
         )
         if result is _JOIN_RECOVERY_FLIGHT and joined_flight is not None:
             return await _join_and_retry(joined_flight)
@@ -2241,6 +2272,7 @@ class DispatchService:
             action,
             check_pending_recovery=False,
             allow_join_flight=False,
+            allow_revision_drift=effective_allow_drift,
         )
         if retry_error is not None:
             raise retry_error

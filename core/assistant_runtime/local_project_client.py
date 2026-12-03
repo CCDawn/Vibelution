@@ -322,6 +322,7 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
         json_payload: dict[str, Any] | None = None,
         timeout_seconds: float | None = None,
         max_response_bytes: int | None = None,
+        allow_revision_drift: bool = False,
     ) -> dict[str, Any]:
         namespace = "external"
         if task_capability:
@@ -340,4 +341,5 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
         return await super()._request_json(
             method, path, task_capability=task_capability, management_auth=management_auth,
             json_payload=json_payload, timeout_seconds=timeout_seconds, max_response_bytes=max_response_bytes,
+            allow_revision_drift=allow_revision_drift,
         )

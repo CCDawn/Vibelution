@@ -183,6 +183,17 @@ def _documentation_catalog_navigation(result: dict, project_id: str, parameters:
     )
 
 
+def _accepts_allow_revision_drift(fn) -> bool:
+    try:
+        param = inspect.signature(fn).parameters.get("allow_revision_drift")
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+
+
 class ManagementAdapter:
     def __init__(self, profile_root: Path, projects, call, *, read_binding=None, read_authorization=None):
         self._root = Path(profile_root) / "assistant_management"
@@ -192,6 +203,7 @@ class ManagementAdapter:
         self._read_authorization = read_authorization
         self._locks: dict[str, anyio.Lock] = {}
         self._recovery_plans: dict[tuple[str, str], tuple[list[str], str]] = {}
+        self._runtime_revision_drift: dict[str, dict[str, str]] = {}
         try:
             call_params = inspect.signature(call).parameters
         except (TypeError, ValueError):
@@ -199,6 +211,7 @@ class ManagementAdapter:
         has_var_kw = any(param.kind is inspect.Parameter.VAR_KEYWORD for param in call_params.values())
         retry_param = call_params.get("retry_on_backend_recovery")
         op_param = call_params.get("operation")
+        drift_param = call_params.get("allow_revision_drift")
         self._call_accepts_retry = has_var_kw or (
             retry_param is not None
             and retry_param.kind is inspect.Parameter.KEYWORD_ONLY
@@ -207,10 +220,29 @@ class ManagementAdapter:
             has_var_kw
             or (op_param is not None and op_param.kind is inspect.Parameter.KEYWORD_ONLY)
         )
+        self._call_accepts_revision_drift = self._call_accepts_operation and (
+            has_var_kw
+            or (drift_param is not None and drift_param.kind is inspect.Parameter.KEYWORD_ONLY)
+        )
 
-    async def _invoke_call(self, project_id: str, action, *, operation: str):
+    async def _invoke_call(
+        self,
+        project_id: str,
+        action,
+        *,
+        operation: str,
+        allow_revision_drift: bool = False,
+    ):
         """Route every management backend call through the centralized retry allowlist."""
         retry = can_retry_on_backend_recovery(operation)
+        if allow_revision_drift and self._call_accepts_revision_drift:
+            return await self._call(
+                project_id,
+                action,
+                retry_on_backend_recovery=retry,
+                operation=operation,
+                allow_revision_drift=True,
+            )
         if self._call_accepts_operation:
             return await self._call(
                 project_id,
@@ -600,10 +632,52 @@ class ManagementAdapter:
         )
         return {**result, "projectId": project_id}
 
-    async def runtime(self, project_id: str, operation: str, **parameters):
-        return await self._bound_read(
-            project_id, lambda client: client.management_runtime(operation, **parameters), operation="management.runtime"
-        )
+    def runtime_revision_drift(self, project_id: str) -> dict[str, str] | None:
+        """Return bounded short-revision lag observed by the latest patrol runtime read."""
+        drift = self._runtime_revision_drift.get(project_id)
+        return dict(drift) if drift is not None else None
+
+    async def runtime(
+        self,
+        project_id: str,
+        operation: str,
+        *,
+        allow_revision_drift: bool = False,
+        **parameters,
+    ):
+        patrol_drift = bool(allow_revision_drift) and operation in {"list", "get"}
+        observed_drift: dict[str, dict[str, str] | None] = {}
+
+        async def reader(client):
+            if patrol_drift and _accepts_allow_revision_drift(client.management_runtime):
+                result = await client.management_runtime(
+                    operation, allow_revision_drift=True, **parameters
+                )
+            else:
+                result = await client.management_runtime(operation, **parameters)
+            if patrol_drift:
+                drift = getattr(client, "revision_drift", None)
+                observed_drift["value"] = dict(drift) if isinstance(drift, dict) else None
+            return result
+
+        try:
+            bound = await self._bound_read(
+                project_id,
+                reader,
+                operation="management.runtime.patrol_read" if patrol_drift else "management.runtime",
+                allow_revision_drift=patrol_drift,
+            )
+        except Exception:
+            if patrol_drift:
+                self._runtime_revision_drift.pop(project_id, None)
+            raise
+        if patrol_drift:
+            drift_value = observed_drift.get("value")
+            if isinstance(drift_value, dict):
+                self._runtime_revision_drift[project_id] = drift_value
+            else:
+                self._runtime_revision_drift.pop(project_id, None)
+        return bound
 
     async def platform_overview(self, project_id: str, **parameters):
         return await self._bound_read(
@@ -619,11 +693,23 @@ class ManagementAdapter:
             operation="management.team_recovery",
         )
 
-    async def _bound_read(self, project_id, reader, *, operation: str = "management.bound_read"):
+    async def _bound_read(
+        self,
+        project_id,
+        reader,
+        *,
+        operation: str = "management.bound_read",
+        allow_revision_drift: bool = False,
+    ):
         if project_id not in self._projects:
             raise DispatchError("Project is not authorized.", code="PROJECT_NOT_AUTHORIZED")
         before = self._read_binding(project_id) if self._read_binding else self._projects[project_id]
-        result = await self._invoke_call(project_id, reader, operation=operation)
+        result = await self._invoke_call(
+            project_id,
+            reader,
+            operation=operation,
+            allow_revision_drift=allow_revision_drift,
+        )
         after = self._read_binding(project_id) if self._read_binding else self._projects.get(project_id)
         if project_id not in self._projects or before != after:
             raise DispatchError("Project authorization changed.", code="PROJECT_BINDING_CHANGED")

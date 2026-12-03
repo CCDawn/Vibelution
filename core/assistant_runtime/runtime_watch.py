@@ -7,6 +7,7 @@ restart. All wakes still belong to LauncherPatrol and native Session admission.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -28,6 +29,7 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
 _HASH = re.compile(r"[a-f0-9]{64}\Z")
 _ERROR_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SAFE_CODE_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
+_SHORT_REVISION = re.compile(r"[A-Za-z0-9._:/-]{1,12}\Z")
 _FAILURES = {"failed", "error", "timed_out", "timeout", "incomplete", "budget_exhausted"}
 _TERMINAL = _FAILURES | {"done", "completed", "succeeded", "success", "stopped", "cancelled", "canceled",
                        "closed", "dropped", "exited", "stale", "superseded", "archived", "settled"}
@@ -70,6 +72,32 @@ def _error_code(error):
         if code is not None:
             return code
     return "UNKNOWN_ERROR"
+
+
+def _sanitize_revision_drift(raw) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key in ("checkout", "info", "launcher"):
+        value = raw.get(key)
+        if not isinstance(value, str):
+            return None
+        stripped = re.sub(r"[^A-Za-z0-9._:/-]", "", value.strip())[:12]
+        if not stripped or not _SHORT_REVISION.fullmatch(stripped):
+            return None
+        cleaned[key] = stripped
+    return cleaned
+
+
+def _accepts_allow_revision_drift(fn) -> bool:
+    try:
+        param = inspect.signature(fn).parameters.get("allow_revision_drift")
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 def _backoff_delay(streak):
@@ -155,6 +183,7 @@ class RuntimeWatchObserver:
         self._runtime_fresh = set()
         self._runtime_denied = set()
         self._subject_denied = set()
+        self._revision_drift: dict[str, dict[str, str]] = {}
         self._pass_guards = {}
         self._pending_management = None
         self.status = {"state": "unknown"}
@@ -250,6 +279,7 @@ class RuntimeWatchObserver:
                        if value[0]["projectId"] in projects and self.current(value[0])}
         self._runtime_fresh.intersection_update(self._fresh)
         self._dispatch_fresh = {key: value for key, value in self._dispatch_fresh.items() if key in self._fresh}
+        self._revision_drift = {project: info for project, info in self._revision_drift.items() if project in projects}
 
     def current(self, event):
         with self._lock:
@@ -335,6 +365,7 @@ class RuntimeWatchObserver:
 
     def _deny_runtime_reads(self, project, code=None, *, now=None):
         self._runtime_denied.add(project)
+        self._revision_drift.pop(project, None)
         if code in _SUBJECT_AUTHORITY_UNAVAILABLE:
             self._subject_denied.add(project)
             for event_id, observation in list(self._fresh.items()):
@@ -490,11 +521,41 @@ class RuntimeWatchObserver:
             events.extend(failures)
         return events
 
+    async def _runtime_read(self, project, operation, **parameters):
+        reader = self.dispatch.management.runtime
+        if _accepts_allow_revision_drift(reader):
+            return await reader(project, operation, allow_revision_drift=True, **parameters)
+        return await reader(project, operation, **parameters)
+
+    def _sync_revision_drift(self, project):
+        getter = getattr(self.dispatch.management, "runtime_revision_drift", None)
+        if not callable(getter):
+            return
+        try:
+            raw = getter(project)
+        except Exception:
+            return
+        sanitized = _sanitize_revision_drift(raw)
+        previous = self._revision_drift.get(project)
+        if sanitized is not None:
+            self._revision_drift[project] = sanitized
+            if previous != sanitized:
+                _LOGGER.warning(
+                    "runtime_watch backend_code_lagging project=%s checkout=%s info=%s launcher=%s",
+                    project,
+                    sanitized["checkout"],
+                    sanitized["info"],
+                    sanitized["launcher"],
+                )
+        elif previous is not None:
+            self._revision_drift.pop(project, None)
+            _LOGGER.info("runtime_watch backend_code_current project=%s", project)
+
     async def _page(self, project, kind, source, now):
         query = {"kind": kind, "state": "all", "offset": source.get("offset", 0), "limit": _PAGE_SIZE}
         if query["offset"] and source.get("snapshot"):
             query["expected_snapshot"] = source["snapshot"]
-        page = await self.dispatch.management.runtime(project, "list", **query)
+        page = await self._runtime_read(project, "list", **query)
         if self._guard(project) != self._pass_guards[project]:
             raise ValueError("runtime_watch_binding_changed")
         if (not isinstance(page, dict) or page.get("projectId") != project or page.get("offset") != query["offset"]
@@ -533,6 +594,7 @@ class RuntimeWatchObserver:
         self._clear_backoff(source)
         source["coverage"] = coverage[0]["state"]
         source["lastSeen"] = now
+        self._sync_revision_drift(project)
         if coverage[0]["complete"] is True and coverage[0]["state"] == "available" and page.get("complete") is True:
             self._mark_recovered(source)
             for event_id, observation in list(self._fresh.items()):
@@ -625,7 +687,7 @@ class RuntimeWatchObserver:
                 if ref[field] and (ref["runtimeKind"] in {"team_run", "research_run"} and field in {"teamId", "flowId"}
                                   or ref["runtimeKind"] in {"session_turn", "session_queue"} and field == "sessionId")}
         try:
-            detail = await self.dispatch.management.runtime(project, "get", kind=ref["runtimeKind"], resource_id=ref["resourceId"], **refs)
+            detail = await self._runtime_read(project, "get", kind=ref["runtimeKind"], resource_id=ref["resourceId"], **refs)
         except Exception as error:
             if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
                 self._deny_runtime_reads(project, error.code, now=now)
@@ -633,6 +695,7 @@ class RuntimeWatchObserver:
         if (not isinstance(detail, dict) or detail.get("projectId") != project or not isinstance(detail.get("operation"), dict)
                 or _reference(project, detail["operation"]) != ref or self._guard(project) != self._pass_guards[project]):
             raise ValueError("runtime_watch_command_target_changed")
+        self._sync_revision_drift(project)
         events = self._observe(project, detail["operation"], item["binding"], now)
         status = detail["operation"].get("status")
         settled = (status in _TERMINAL if command == "stop" else status == "paused" if command == "pause"
@@ -734,8 +797,9 @@ class RuntimeWatchObserver:
             events = self._dispatch_errors(list(dispatch_rows), projects, observed)
         lanes = [(project, kind) for project in sorted(projects) for kind in (*KINDS, "commands")]
         if not lanes:
+            self._revision_drift.clear()
             self._save()
-            self.status = {"state": "ready", "authorizedProjects": 0}
+            self.status = {"state": "ready", "authorizedProjects": 0, "backendCodeLagging": False}
             return []
         start = self._state["cursor"] % len(lanes)
         ordered = lanes[start:] + lanes[:start]
@@ -801,6 +865,17 @@ class RuntimeWatchObserver:
             complete = complete and len(management_sources) == len(current) and all(
                 item["coverage"] == "available" and observed - item.get("lastSeen", 0) <= _FRESH_FOR
                 for item in management_sources)
-            self.status = {"state": "ready" if complete else "partial", "authorizedProjects": len(current),
-                           "sourcesObserved": len(sources), "sourcesExpected": len(current) * len(KINDS)}
+            revision_drift = {
+                project: dict(info)
+                for project, info in sorted(self._revision_drift.items())
+                if project in current
+            }
+            self.status = {
+                "state": "ready" if complete else "partial",
+                "authorizedProjects": len(current),
+                "sourcesObserved": len(sources),
+                "sourcesExpected": len(current) * len(KINDS),
+                "backendCodeLagging": bool(revision_drift),
+                **({"revisionDrift": revision_drift} if revision_drift else {}),
+            }
         return events
