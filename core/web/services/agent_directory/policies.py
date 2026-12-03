@@ -706,8 +706,18 @@ def _tool_policies(state: dict[str, Any]) -> dict[str, Any]:
         embedded_policy_id = str(embedded.get("policyId") or policy_id).strip()
         if embedded_policy_id != policy_id:
             continue
-        embedded_norm = s.normalize_tool_policy(embedded, policy_id)
         top_level = normalized.get(policy_id)
+        if top_level is not None:
+            # normalize_tool_policy preserves max(1, int(policyVersion or 1)),
+            # so a cheap raw version check avoids normalizing embedded policies
+            # on the hot path when top-level is already up to date.
+            try:
+                raw_embedded_version = max(1, int(embedded.get("policyVersion") or 1))
+            except (TypeError, ValueError):
+                raw_embedded_version = 1
+            if raw_embedded_version <= int(top_level.get("policyVersion") or 1):
+                continue
+        embedded_norm = s.normalize_tool_policy(embedded, policy_id)
         if top_level is None or int(embedded_norm.get("policyVersion") or 1) > int(top_level.get("policyVersion") or 1):
             normalized[policy_id] = embedded_norm
     return normalized

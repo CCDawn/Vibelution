@@ -200,3 +200,44 @@ def test_tool_policies_self_heals_stale_private_entry_without_touching_default_o
     assert healed[directory.DEFAULT_TOOL_POLICY_ID]["maxCallsPerTurn"] == 12
     assert healed[shared_policy_id]["policyVersion"] == 1
     assert healed[shared_policy_id]["maxCallsPerTurn"] == 8
+
+
+def test_tool_policies_skips_embedded_normalization_when_versions_match(monkeypatch) -> None:
+    agent_id = "agent-steady-1"
+    private_policy_id = f"tool-{agent_id}"
+    top_entry = {
+        "policyId": private_policy_id,
+        "policyVersion": 3,
+        "allowedTools": ["personal_assistant_action_tool", *RESCUE_TOOLS],
+        "preferredTools": ["personal_assistant_action_tool", *RESCUE_TOOLS],
+        "maxCallsPerTurn": 0,
+    }
+    embedded_entry = dict(top_entry)
+    state = {
+        "toolPolicies": {
+            directory.DEFAULT_TOOL_POLICY_ID: {"policyVersion": 1, "allowedTools": ["read_file"]},
+            private_policy_id: top_entry,
+        },
+        "agents": [
+            {
+                "agentId": agent_id,
+                "toolPolicyId": private_policy_id,
+                "toolPolicy": embedded_entry,
+            }
+        ],
+    }
+
+    original_normalize = directory.normalize_tool_policy
+    calls: list[str] = []
+
+    def counting_normalize(policy: dict, policy_id: str = "") -> dict:
+        calls.append(policy_id)
+        return original_normalize(policy, policy_id)
+
+    monkeypatch.setattr(directory, "normalize_tool_policy", counting_normalize)
+
+    healed = directory_policies._tool_policies(state)
+    # Only the two top-level policies should be normalized; embedded is skipped.
+    assert calls.count(private_policy_id) == 1
+    assert len(calls) == 2
+    assert healed[private_policy_id]["policyVersion"] == 3
