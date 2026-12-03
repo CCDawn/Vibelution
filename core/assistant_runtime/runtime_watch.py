@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -18,11 +19,15 @@ import anyio
 from core.infrastructure.atomic_io import atomic_write_json
 from .migration_io import check_path
 
+_LOGGER = logging.getLogger(__name__)
+
 KINDS = ("session_turn", "session_queue", "runtime_task", "external_task", "team_run", "supervised_run",
          "self_evolution_run", "research_run")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
 _HASH = re.compile(r"[a-f0-9]{64}\Z")
+_ERROR_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+_SAFE_CODE_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 _FAILURES = {"failed", "error", "timed_out", "timeout", "incomplete", "budget_exhausted"}
 _TERMINAL = _FAILURES | {"done", "completed", "succeeded", "success", "stopped", "cancelled", "canceled",
                        "closed", "dropped", "exited", "stale", "superseded", "archived", "settled"}
@@ -39,6 +44,8 @@ _FRESH_FOR = 60.0
 _STALL_AFTER = 2 * 3600
 _BLOCK_AFTER = 5 * 60
 _FAIL_AFTER = 2 * 60
+_BACKOFF_BASE_SECONDS = 60.0
+_BACKOFF_MAX_SECONDS = 600.0
 _READ_AUTHORITY_UNAVAILABLE = {"SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
     "TARGET_BINDING_CHANGED", "AUTHORIZATION_CONFLICT", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE", "MANAGEMENT_IDENTITY_ROTATED"}
 _SUBJECT_AUTHORITY_UNAVAILABLE = _READ_AUTHORITY_UNAVAILABLE - {"SCOPE_DENIED", "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"}
@@ -46,6 +53,36 @@ _SUBJECT_AUTHORITY_UNAVAILABLE = _READ_AUTHORITY_UNAVAILABLE - {"SCOPE_DENIED", 
 
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _sanitize_error_code(raw):
+    if isinstance(raw, str):
+        candidate = raw.strip()
+        if _SAFE_CODE_CHARS.fullmatch(candidate):
+            return candidate[:64]
+    return None
+
+
+def _error_code(error):
+    for raw in (getattr(error, "code", None), type(error).__name__):
+        code = _sanitize_error_code(raw)
+        if code is not None:
+            return code
+    return "UNKNOWN_ERROR"
+
+
+def _backoff_delay(streak):
+    return min(_BACKOFF_BASE_SECONDS * (2 ** min(max(streak, 1) - 1, 10)), _BACKOFF_MAX_SECONDS)
+
+
+def _in_backoff(source, now):
+    next_retry = source.get("nextRetryAt")
+    if next_retry is None:
+        return False
+    last_failed = source.get("lastFailedAt")
+    if last_failed is not None and now < last_failed:
+        return False
+    return now < next_retry and next_retry - now <= _BACKOFF_MAX_SECONDS
 
 
 def _reference(project, row):
@@ -141,13 +178,14 @@ class RuntimeWatchObserver:
                     raise RuntimeError("runtime_watch_state_invalid")
                 allowed = {"projectId", "runtimeKind", "binding", "offset", "snapshot", "failures", "failedAt", "coverage",
                            "ref", "status", "fingerprint", "changedAt", "lastSeen", "samples", "wasActive",
-                           "scanSnapshot", "scanComplete", "scanFromZero"}
+                           "scanSnapshot", "scanComplete", "scanFromZero",
+                           "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt"}
                 if set(item) - allowed or not _HASH.fullmatch(item.get("binding", "")):
                     raise RuntimeError("runtime_watch_state_invalid")
-                for field in ("failedAt", "changedAt", "lastSeen"):
+                for field in ("failedAt", "changedAt", "lastSeen", "lastFailedAt", "nextRetryAt"):
                     if field in item and (type(item[field]) not in (int, float) or not math.isfinite(item[field])):
                         raise RuntimeError("runtime_watch_state_invalid")
-                for field in ("offset", "failures", "samples"):
+                for field in ("offset", "failures", "samples", "backoffCount"):
                     if field in item and (type(item[field]) is not int or item[field] < 0):
                         raise RuntimeError("runtime_watch_state_invalid")
                 if item.get("runtimeKind") not in (*KINDS, "commands", "management_request"):
@@ -166,11 +204,13 @@ class RuntimeWatchObserver:
                         raise RuntimeError("runtime_watch_state_invalid")
                 if "status" in item and (not isinstance(item["status"], str) or not _ID.fullmatch(item["status"])):
                     raise RuntimeError("runtime_watch_state_invalid")
+                if "lastErrorCode" in item and (not isinstance(item["lastErrorCode"], str) or not _ERROR_CODE.fullmatch(item["lastErrorCode"])):
+                    raise RuntimeError("runtime_watch_state_invalid")
                 if "coverage" in item and item["coverage"] not in {"available", "partial", "unavailable", "unknown"}:
                     raise RuntimeError("runtime_watch_state_invalid")
                 if "wasActive" in item and type(item["wasActive"]) is not bool:
                     raise RuntimeError("runtime_watch_state_invalid")
-                if any(field in item and type(item[field]) is not bool for field in ("scanComplete", "scanFromZero")):
+                if any(field in item and type(item[field]) is not bool for field in ("scanComplete", "scanFromZero", "everAvailable")):
                     raise RuntimeError("runtime_watch_state_invalid")
 
     def _save(self):
@@ -243,7 +283,42 @@ class RuntimeWatchObserver:
         except Exception:
             return True
 
-    def _deny_runtime_reads(self, project, code=None):
+    @staticmethod
+    def _clear_backoff(source):
+        source.pop("backoffCount", None)
+        source.pop("nextRetryAt", None)
+
+    @staticmethod
+    def _record_backoff(source, code, now):
+        if code == "BACKEND_UNAVAILABLE":
+            streak = source.get("backoffCount", 0) + 1
+            source["backoffCount"] = streak
+            source["nextRetryAt"] = now + _backoff_delay(streak)
+        else:
+            source.pop("backoffCount", None)
+            source.pop("nextRetryAt", None)
+
+    @staticmethod
+    def _mark_recovered(source):
+        prev_code = source.get("lastErrorCode")
+        prev_failures = source.get("failures", 0)
+        source["everAvailable"] = True
+        source["failures"] = 0
+        source.pop("failedAt", None)
+        source.pop("lastFailedAt", None)
+        source.pop("lastErrorCode", None)
+        source.pop("backoffCount", None)
+        source.pop("nextRetryAt", None)
+        if prev_code is not None or prev_failures > 0:
+            _LOGGER.info(
+                "runtime_watch source_recovered project=%s kind=%s previous_code=%s previous_failures=%d",
+                source["projectId"],
+                source["runtimeKind"],
+                prev_code or "NONE",
+                prev_failures,
+            )
+
+    def _deny_runtime_reads(self, project, code=None, *, now=None):
         self._runtime_denied.add(project)
         if code in _SUBJECT_AUTHORITY_UNAVAILABLE:
             self._subject_denied.add(project)
@@ -255,11 +330,27 @@ class RuntimeWatchObserver:
             if observation and observation[0]["projectId"] == project:
                 self._fresh.pop(event_id, None)
                 self._runtime_fresh.discard(event_id)
+        sanitized = _sanitize_error_code(code) if code is not None else None
         for source in self._state["sources"].values():
             if source["projectId"] == project and "ref" not in source and (
                     source["runtimeKind"] in KINDS or project in self._subject_denied and source["runtimeKind"] == "commands"):
+                if source.get("coverage") == "available":
+                    source["everAvailable"] = True
+                prev_code = source.get("lastErrorCode")
                 source.update(coverage="unavailable", failures=0)
                 source.pop("failedAt", None)
+                self._clear_backoff(source)
+                if sanitized is not None:
+                    source["lastErrorCode"] = sanitized
+                    if now is not None:
+                        source["lastFailedAt"] = now
+                    if prev_code != sanitized:
+                        _LOGGER.warning(
+                            "runtime_watch source_denied project=%s kind=%s code=%s",
+                            source["projectId"],
+                            source["runtimeKind"],
+                            sanitized,
+                        )
 
     def _event(self, ref, issue, status, episode, binding, *, runtime_read=False):
         event = runtime_event({"kind": "platform_runtime", **ref, "issue": issue,
@@ -308,9 +399,26 @@ class RuntimeWatchObserver:
             issue = "no_progress"
         return [] if issue is None else [self._event(ref, issue, status, [key, issue, item["changedAt"]], binding, runtime_read=True)]
 
-    def _failure(self, source, now, *, coverage=False):
-        source["failures"] = source.get("failures", 0) + 1
+    def _failure(self, source, now, *, coverage=False, error_code=None):
+        prev_failures = source.get("failures", 0)
+        prev_code = source.get("lastErrorCode")
+        source["failures"] = prev_failures + 1
         source.setdefault("failedAt", now)
+        source["lastFailedAt"] = now
+        code = _sanitize_error_code(error_code) if error_code is not None else None
+        if code is None:
+            code = "COVERAGE_UNAVAILABLE" if coverage else "READ_FAILED"
+        source["lastErrorCode"] = code
+        if prev_failures == 0 or prev_code != code:
+            backoff_s = int(max(0.0, source["nextRetryAt"] - now)) if "nextRetryAt" in source else 0
+            _LOGGER.warning(
+                "runtime_watch source_failed project=%s kind=%s code=%s failures=%d backoff_s=%d",
+                source["projectId"],
+                source["runtimeKind"],
+                code,
+                source["failures"],
+                backoff_s,
+            )
         if source["failures"] < 3 or now - source["failedAt"] < _FAIL_AFTER:
             return []
         if "ref" not in source:
@@ -334,7 +442,15 @@ class RuntimeWatchObserver:
                 continue
             key = _digest([project, "dispatch_read", task])
             if row.get("lastError") is None:
-                self._state["sources"].pop(key, None)
+                previous = self._state["sources"].pop(key, None)
+                if previous is not None and (previous.get("lastErrorCode") is not None or previous.get("failures", 0) > 0):
+                    _LOGGER.info(
+                        "runtime_watch source_recovered project=%s kind=%s previous_code=%s previous_failures=%d",
+                        previous["projectId"],
+                        previous["runtimeKind"],
+                        previous.get("lastErrorCode") or "NONE",
+                        previous.get("failures", 0),
+                    )
                 for event_id, observation in list(self._fresh.items()):
                     if (observation[0]["projectId"] == project and observation[0].get("resourceId") == task
                             and observation[0]["issue"] == "read_failed"):
@@ -347,7 +463,8 @@ class RuntimeWatchObserver:
             source = self._state["sources"].setdefault(key, {"projectId": project, "runtimeKind": "external_task",
                 "binding": projects[project], "ref": _reference(project, {"kind": "external_task", "resourceId": task}),
                 "offset": 0, "coverage": "unknown", "failures": 0})
-            events.extend(self._failure(source, now))
+            code = _sanitize_error_code(row["lastError"].get("code")) or "DISPATCH_READ_FAILED"
+            events.extend(self._failure(source, now, error_code=code))
         return events
 
     async def _page(self, project, kind, source, now):
@@ -388,18 +505,21 @@ class RuntimeWatchObserver:
             source["scanFromZero"] = False
         source["scanComplete"] = (following is None and source.get("scanFromZero") is True
                                    and source.get("scanSnapshot") == page["snapshot"])
+        if source.get("coverage") == "available":
+            source["everAvailable"] = True
+        self._clear_backoff(source)
         source["coverage"] = coverage[0]["state"]
         source["lastSeen"] = now
         if coverage[0]["complete"] is True and coverage[0]["state"] == "available" and page.get("complete") is True:
-            source.pop("failedAt", None)
-            source["failures"] = 0
+            self._mark_recovered(source)
             for event_id, observation in list(self._fresh.items()):
                 if (observation[0]["projectId"] == project and observation[0].get("runtimeKind") == kind
                         and observation[0].get("resourceId") == "source-coverage"
                         and observation[0]["issue"] in {"read_failed", "coverage_unavailable"}):
                     self._fresh.pop(event_id, None)
         else:
-            events.extend(self._failure(source, now, coverage=True))
+            cov_code = "COVERAGE_" + coverage[0]["state"].upper()
+            events.extend(self._failure(source, now, coverage=True, error_code=cov_code))
         return events
 
     def _clear_management_event(self, ref):
@@ -485,7 +605,7 @@ class RuntimeWatchObserver:
             detail = await self.dispatch.management.runtime(project, "get", kind=ref["runtimeKind"], resource_id=ref["resourceId"], **refs)
         except Exception as error:
             if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
-                self._deny_runtime_reads(project, error.code)
+                self._deny_runtime_reads(project, error.code, now=now)
             raise
         if (not isinstance(detail, dict) or detail.get("projectId") != project or not isinstance(detail.get("operation"), dict)
                 or _reference(project, detail["operation"]) != ref or self._guard(project) != self._pass_guards[project]):
@@ -516,7 +636,7 @@ class RuntimeWatchObserver:
         # Advance before any target read: one unreadable request cannot keep
         # later references out of the lane, including across host restarts.
         source["offset"] = following or 0
-        events, denied = [], False
+        events, denied, denied_code = [], False, None
         for row in page["requests"]:
             if (not isinstance(row, dict) or set(row) != {"projectId", "action", "requestId"}
                     or row.get("projectId") != project or row.get("action") not in ACTION_MODELS
@@ -540,16 +660,34 @@ class RuntimeWatchObserver:
             except Exception as error:
                 if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
                     denied = True
+                    denied_code = _error_code(error)
                     self._clear_management_event(ref)
                     item.update(status="unavailable", failures=0, lastSeen=now)
                     item.pop("failedAt", None)
                 else:
                     events.extend(self._management_failure(item, now))
             self._pending_management = None
-        source.pop("failedAt", None)
-        source["failures"] = 0
+        if source.get("coverage") == "available":
+            source["everAvailable"] = True
+        self._clear_backoff(source)
         source["coverage"] = "available" if not denied and page.get("status", "ok") == "ok" else "partial"
         source["lastSeen"] = now
+        if source["coverage"] == "available":
+            self._mark_recovered(source)
+        else:
+            source.pop("failedAt", None)
+            source["failures"] = 0
+            if denied and denied_code is not None:
+                prev_code = source.get("lastErrorCode")
+                source["lastErrorCode"] = denied_code
+                source["lastFailedAt"] = now
+                if prev_code != denied_code:
+                    _LOGGER.warning(
+                        "runtime_watch source_denied project=%s kind=%s code=%s",
+                        source["projectId"],
+                        source["runtimeKind"],
+                        denied_code,
+                    )
         return events
 
     async def refresh(self, *, now=None, dispatch_rows=()):
@@ -574,12 +712,20 @@ class RuntimeWatchObserver:
             self.status = {"state": "ready", "authorizedProjects": 0}
             return []
         start = self._state["cursor"] % len(lanes)
-        lanes = (lanes[start:] + lanes[:start])[:_CALLS]
-        events, attempted = self._dispatch_errors(list(dispatch_rows), projects, observed), 0
+        ordered = lanes[start:] + lanes[:start]
+        due = []
+        for idx, (project, kind) in enumerate(ordered):
+            existing = self._state["sources"].get(_digest([project, kind]))
+            if existing is not None and _in_backoff(existing, observed):
+                continue
+            due.append((idx + 1, project, kind))
+            if len(due) >= _CALLS:
+                break
+        events, cursor_advance = self._dispatch_errors(list(dispatch_rows), projects, observed), 0
         source = None
         with anyio.move_on_after(_BUDGET) as budget:
-            for project, kind in lanes:
-                attempted += 1
+            for step_after, project, kind in due:
+                cursor_advance = step_after
                 self._pending_management = None
                 source_key = _digest([project, kind])
                 source = self._state["sources"].setdefault(source_key, {"projectId": project, "runtimeKind": kind,
@@ -588,24 +734,33 @@ class RuntimeWatchObserver:
                     events.extend(await (self._commands(project, source, observed) if kind == "commands"
                                          else self._page(project, kind, source, observed)))
                 except Exception as error:
+                    code = _error_code(error)
+                    if source.get("coverage") == "available":
+                        source["everAvailable"] = True
                     source.pop("snapshot", None)
                     source["coverage"] = "unknown"
                     source["scanFromZero"], source["scanComplete"] = False, False
                     # A moving snapshot is ordinary progress, not a failing source.
                     if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
-                        self._deny_runtime_reads(project, error.code)
+                        self._deny_runtime_reads(project, error.code, now=observed)
                     elif getattr(error, "code", None) != "RUNTIME_SNAPSHOT_CHANGED":
                         if kind != "commands":
                             source["offset"] = 0
-                        events.extend(self._failure(source, observed))
+                        self._record_backoff(source, code, observed)
+                        events.extend(self._failure(source, observed, error_code=code))
+                    else:
+                        self._clear_backoff(source)
         if budget.cancel_called and source is not None:
+            if source.get("coverage") == "available":
+                source["everAvailable"] = True
             source["coverage"] = "unknown"
             source["scanFromZero"], source["scanComplete"] = False, False
-            events.extend(self._failure(source, observed))
+            self._clear_backoff(source)
+            events.extend(self._failure(source, observed, error_code="WATCH_BUDGET_EXCEEDED"))
             if self._pending_management is not None:
                 events.extend(self._management_failure(self._pending_management, observed))
         self._pending_management = None
-        self._state["cursor"] += attempted
+        self._state["cursor"] += cursor_advance
         with self._lock:
             current = self._authorized()
             self._prune(current)
