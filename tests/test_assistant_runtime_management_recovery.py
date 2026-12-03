@@ -105,7 +105,7 @@ async def test_legacy_fingerprint_stays_readable_but_directory_exposes_gap(tmp_p
     assert page["requests"] == [] and page["total"] == 0
     assert page["coverage"]["legacyUnrecoverable"] == 1
     assert page["coverage"]["historyComplete"] is False
-    assert page["status"] == "partial"
+    assert page["status"] == "ok"
     assert path.read_text(encoding="utf-8") == original
     result = await adapter.receipt("p", action="agent_archive", request_id="known-old-id")
     assert result["status"] == "unknown" and probe.writes == []

@@ -186,7 +186,13 @@ def test_command_denial_does_not_rewake_requires_review_or_hide_other_authority(
     assert asyncio.run(observer._commands("project-a", source, 10200)) == []
     assert not observer.current(stale)
     assert observer.current(other) is (not runtime_get)
-    assert item["failures"] == 0 and "failedAt" not in item and source["coverage"] == "partial"
+    assert item["failures"] == 0 and "failedAt" not in item
+    if runtime_get:
+        assert item["status"] == "withheld" and item["nextRetryAt"] == 10200 + runtime_watch._WITHHELD_RETRY_SECONDS
+        assert source["coverage"] == "available" and "lastErrorCode" not in source
+    else:
+        assert item["status"] == "unavailable" and source["coverage"] == "partial"
+        assert source["lastErrorCode"] == "ORIGINAL_MANAGEMENT_IDENTITY_UNAVAILABLE"
 
 
 def test_recovered_run_is_excluded_from_runtime_events_and_last_moment_admission(platform, monkeypatch):

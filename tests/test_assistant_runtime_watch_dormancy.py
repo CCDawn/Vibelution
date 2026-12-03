@@ -344,9 +344,11 @@ def test_state_validation_accepts_new_fields_and_rejects_invalid_or_unknown_fiel
         "everAvailable": False,
         "backoffCount": 3,
         "nextRetryAt": 12585.5,
+        "notFound": 2,
     })
     observer = RuntimeWatchObserver(dispatch, tmp_path)
     assert observer._state["sources"][key]["lastErrorCode"] == "BACKEND_UNAVAILABLE"
+    assert observer._state["sources"][key]["notFound"] == 2
 
     # Legacy file without new fields still loads cleanly.
     write_source({})
@@ -370,6 +372,10 @@ def test_state_validation_accepts_new_fields_and_rejects_invalid_or_unknown_fiel
         {"backoffCount": 1.5},
         {"nextRetryAt": True},
         {"nextRetryAt": "999"},
+        {"notFound": -1},
+        {"notFound": True},
+        {"notFound": 1.5},
+        {"notFound": "3"},
     ]
     for bad in invalid_cases:
         write_source(bad)
