@@ -729,6 +729,7 @@ def send_now_session_queued_turn(
     *,
     expected_turn_id: str = "",
     lang: str = "",
+    _skip_stop: bool = False,
 ) -> dict[str, Any]:
     """Promote one queued user turn to the head and stop the running turn.
 
@@ -739,6 +740,10 @@ def send_now_session_queued_turn(
     stop path's own cancel of the active turn cannot drop it. A failed or
     identity-rejected stop rolls the row back to its original slot. Repeating
     the call for the already promoted row is a no-op.
+
+    The assistant's observed-idle adapter may skip stop after proving idle
+    under admission and holding that lock through this call. This preserves
+    scheduler-deferred proactive entries, which an idle wildcard stop cancels.
     """
 
     s = _service()
@@ -817,11 +822,12 @@ def send_now_session_queued_turn(
     if promoted:
         s._publish_session_detail_snapshot(normalized_session_id)
         try:
-            s.request_stop_session_turn(
-                normalized_session_id,
-                expected_turn_id=str(expected_turn_id or "").strip(),
-                fast_ack=True,
-            )
+            if not _skip_stop:
+                s.request_stop_session_turn(
+                    normalized_session_id,
+                    expected_turn_id=str(expected_turn_id or "").strip(),
+                    fast_ack=True,
+                )
         except Exception:
             _rollback_send_now_promotion(
                 s,

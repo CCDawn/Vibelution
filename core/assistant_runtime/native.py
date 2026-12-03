@@ -728,7 +728,7 @@ def read_assistant_avatar() -> dict[str, Any]:
 def submit(message: str, request_id: str, attachment_ids: list[str] | None = None,
            references: list[dict[str, Any]] | None = None,
            control_continuation: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Use native acceptance and journal idempotency, without a second queue."""
+    """Accept explicit conversation sends through native admission and idempotency."""
     if not isinstance(message, str):
         raise ValueError("message must be text")  # noqa: TRY004 - preserve the existing submit contract.
     if not isinstance(request_id, str) or not request_id.strip():
@@ -757,7 +757,7 @@ def submit(message: str, request_id: str, attachment_ids: list[str] | None = Non
             accepted = sessions.submit_session_message_lightweight(
                 session_id, message,
                 client_submission_id=normalized_request_id, queue_if_busy=True, attachment_ids=attachment_ids,
-                references=references,
+                references=references, _resume_queue_after_stop=True,
             )
         _remember_accepted_turn(session_id, normalized_request_id, accepted)
         return accepted
@@ -1114,13 +1114,9 @@ def stop(turn_id: str) -> dict[str, Any]:
     if not isinstance(turn_id, str) or not turn_id.strip() or len(turn_id) > 160:
         raise AssistantSessionError("SESSION_INVALID")
     with _session_command() as (sessions, session_id):
-        from core.web.services.session.queued_turns import set_session_queue_hold
-
-        ack = sessions.request_stop_session_turn(
-            session_id, expected_turn_id=turn_id.strip(), fast_ack=True,
+        return sessions.request_stop_session_turn(
+            session_id, expected_turn_id=turn_id.strip(), fast_ack=True, freeze_queue=True,
         )
-        set_session_queue_hold(session_id, turn_id=turn_id.strip())
-        return ack
 
 
 def _validate_queued_turn_id(queued_turn_id: str) -> None:
@@ -1159,9 +1155,23 @@ def send_now_queued_turn(queued_turn_id: str, *, expected_turn_id: str = "") -> 
     if not isinstance(expected_turn_id, str) or (expected_turn_id
             and not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", expected_turn_id)):
         raise AssistantSessionError("SESSION_INVALID")
-    with _session_command() as (_, session_id):
+    with _session_command() as (sessions, session_id):
         from core.web.services.session.queued_turns import send_now_session_queued_turn
 
+        if re.fullmatch(r"assistant-idle-[0-9a-f]{32}", expected_turn_id):
+            from core.web.services.session.admission_lock import session_has_active_work_run
+
+            # The host observed no turn. Recheck under native admission so
+            # its synthetic fence never becomes a stop target for a new turn.
+            with sessions._session_submit_admit_lock(session_id):
+                controller = sessions._get_session_turn_control(session_id)
+                if (sessions._is_session_running(session_id) or sessions._current_session_turn_id(session_id)
+                        or (controller is not None and not controller.snapshot().get("releasedToUser"))
+                        or session_has_active_work_run(sessions, session_id)):
+                    raise sessions.SessionBusyError("The observed idle session is no longer idle.")
+                return send_now_session_queued_turn(
+                    session_id, queued_turn_id, expected_turn_id=expected_turn_id, _skip_stop=True,
+                )
         return send_now_session_queued_turn(session_id, queued_turn_id, expected_turn_id=expected_turn_id)
 
 

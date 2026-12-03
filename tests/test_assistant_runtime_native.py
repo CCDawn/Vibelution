@@ -1030,6 +1030,14 @@ def test_fixed_session_stop_validates_turn_then_holds_queue_with_native_user_sto
     assert error.value.code == "SESSION_CONFLICT"
     assert not controller.snapshot()["stopRequested"]
     assert sessions.load_session_chat_state(tmp_path, sid) == state
+    original_stop = controller.request_stop
+
+    def stop_after_hold(reason):
+        held = sessions.load_session_chat_state(tmp_path, sid)
+        assert held["queued_turn_hold"]["turnId"] == "running-turn"
+        original_stop(reason)
+
+    monkeypatch.setattr(controller, "request_stop", stop_after_hold)
     result = native.stop("running-turn")
     assert result["stopRequested"] is True
     held = sessions.load_session_chat_state(tmp_path, sid)
@@ -1037,6 +1045,21 @@ def test_fixed_session_stop_validates_turn_then_holds_queue_with_native_user_sto
     assert held["queued_turn_hold"]["turnId"] == "running-turn"
     assert held["queued_turn_hold"]["reason"] == "user_stop"
     assert cascades[0][0] == (sid,) and cascades[0][1]["turn_id"] == "running-turn"
+
+
+def test_fixed_session_direct_send_resumes_hold_but_replay_preserves_new_stop(assistant_command_session):
+    from core.web.services.session.queued_turns import set_session_queue_hold, session_queue_hold_active
+
+    native, sessions, sid, _, scheduled, _ = assistant_command_session
+    set_session_queue_hold(sid, turn_id="old-turn")
+    receipt = native.submit("明确发送一条新消息", "resume-after-empty-stop")
+    assert receipt["accepted"] and not receipt.get("queuedTurnId")
+    assert len(scheduled) == 1 and not session_queue_hold_active(sid)
+
+    set_session_queue_hold(sid, turn_id=receipt["turnId"])
+    replay = native.submit("明确发送一条新消息", "resume-after-empty-stop")
+    assert replay["turnId"] == receipt["turnId"]
+    assert len(scheduled) == 1 and session_queue_hold_active(sid)
 
 
 @pytest.mark.parametrize("changed", ["directSessionId", "agentId"])
@@ -1867,6 +1890,29 @@ def test_host_send_now_snapshot_fence_preserves_native_queue_transaction(
         assert current_controller is None
         assert [row["id"] for row in rows] == ["queued-two", "queued-one", "queued-three"]
         assert rows[0]["sendNow"] is True
+
+
+def test_idle_send_now_keeps_deferred_proactive_scheduler_entry(assistant_command_session, tmp_path, monkeypatch):
+    from core.web.services.session_turn_scheduler import SessionTurnScheduler
+
+    native, sessions, sid, _, _, _ = assistant_command_session
+    monkeypatch.setattr(sessions, "_schedule_session_queued_turn_drain", lambda _: None)
+    _seed_assistant_native_queue(sessions, tmp_path, sid)
+    scheduler = SessionTurnScheduler(
+        agent_key_for_context=lambda _: "assistant", max_active_per_agent=1, now=lambda: 1.0,
+        record_event=lambda *args: None, mark_queued=lambda *args: None, mark_dequeued=lambda *args: None,
+        is_session_running=lambda _: False, is_session_turn_current=lambda *_: True,
+    )
+    monkeypatch.setattr(sessions, "_SESSION_TURN_SCHEDULER", scheduler)
+    scheduler.schedule({"session_id": "other-session", "turn_id": "busy-turn"}, submit=lambda _: None, release=lambda _: None)
+    deferred = {"session_id": sid, "turn_id": "deferred-patrol", "turn_control": None,
+                "_scheduler_deferred_session_admission": True}
+    scheduler.schedule(deferred, submit=lambda _: None, release=lambda _: None)
+
+    result = native.send_now_queued_turn("queued-two", expected_turn_id="assistant-idle-" + "a" * 32)
+    assert result["stopRequested"] and result["queuedTurns"][0]["id"] == "queued-two"
+    assert not deferred.get("_scheduler_cancelled")
+    assert scheduler.cancel_session_turn(sid, "deferred-patrol")
 
 
 @pytest.mark.parametrize("operation", ["update_queued_turn", "remove_queued_turn", "send_now_queued_turn"])
