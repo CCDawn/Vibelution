@@ -112,18 +112,13 @@ export function createConversationCodexSurface({
   renderAssistantTranscriptResponseText,
   renderAssistantFileReferenceChips,
 }: ConversationCodexSurfaceDeps) {
-  function turnWasStopped(message: ConversationMessage): boolean {
-    if (assistantTurnIsInFlight(message)) return false;
-    const state = (message as ConversationMessage & { turnState?: string }).turnState;
-    return state === "interrupted" || ["stopped", "stopped_by_user"].includes(String(message.metadata?.processStage ?? ""));
-  }
   // Failed/interrupted turns force their tool/work rows open (scene kept for
   // diagnosis): persisted turn_error, interrupted partials, and the live
   // turnError still in flight for this turn (same judgment as the banner).
   function turnWorkForceExpand(message: ConversationMessage): boolean {
     const turnId = message.role === "assistant" ? String(message.turnId || "").trim() : "";
     return isTurnErrorMessage(message)
-      || (message.metadata?.interrupted === true && !turnWasStopped(message))
+      || message.metadata?.interrupted === true
       || Boolean(
         turnError
         && !turnErrorSupersededByFinalAnswer
@@ -507,16 +502,13 @@ export function createConversationCodexSurface({
             messageOrder={activeTimelineMessageOrder}
             onUserToggle={handleProcessDisclosureUserToggle}
             focusScope={`${sessionId}:${rowIdentity.processKey}`}
-            // Codex collapses the finished work trail as soon as the final answer
-            // starts rendering; keep it open only while no answer exists yet or the
-            // turn still needs attention.
+            // Keep routine work quiet; preserve user choice and actionable diagnostics.
             workExpanded={getExpansionState(message.id, "work", turnWorkForceExpand(message)
               || processCells.some(conversationToolActivityNeedsAttention))}
             onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
             turnStreaming={turnStreaming || stopping}
             finalAnswerStarted={hasVisibleFinalAnswer}
             turnInProgress={assistantTurnIsInFlight(message)}
-            turnStopped={turnWasStopped(message)}
             activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
             workSummary={transcriptWorkSummary}
             segments={processSegments.map((segment) => ({

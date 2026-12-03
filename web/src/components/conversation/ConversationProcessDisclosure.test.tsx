@@ -50,14 +50,14 @@ function retryCell(status: CodexTranscriptCell["status"] = "running"): CodexTran
 }
 
 describe("ConversationProcessDisclosure", () => {
-  it.each([false, true])("does not let a pending tool keep a native terminal turn thinking (stopped: %s)", (stopped) => {
+  it("does not let a pending tool keep a native terminal turn thinking", () => {
     const html = renderToStaticMarkup(<ConversationProcessDisclosure cells={[processCell("pending")]}
-      language="zh" presentation="flow" turnInProgress={false} turnStopped={stopped}>
+      language="zh" presentation="flow" turnInProgress={false}>
       <span>工具授权记录</span>
     </ConversationProcessDisclosure>);
     expect(html).not.toContain("思考中");
     expect(html).not.toContain('role="status"');
-    expect(html).toContain(stopped ? "已停止" : "处理记录");
+    expect(html).toContain("处理记录");
   });
 
   it("keeps a pending native turn thinking after all its current tools have settled", () => {
@@ -74,7 +74,6 @@ describe("ConversationProcessDisclosure", () => {
       <span>工具记录</span>
     </ConversationProcessDisclosure>);
     expect(html).toContain("处理记录");
-    expect(html).not.toContain("思考中");
     expect(html).not.toContain("思考中");
     expect(html).not.toContain('role="status"');
     expect(html).not.toContain('data-codex-process-elapsed-seconds=');

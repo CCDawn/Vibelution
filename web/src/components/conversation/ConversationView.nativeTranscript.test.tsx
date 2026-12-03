@@ -85,6 +85,24 @@ function expectNativeThoughts(html: string, itemIds: string[]) {
 }
 
 describe("ConversationView native Codex transcript surface", () => {
+  it.each(["stale_work_run_worker_gone", "needs_continue", "paused_limit"])("keeps %s diagnostics visible without claiming a user stop", (reason) => {
+    const message: ConversationMessage & { turnState: string } = {
+      id: `assistant-interrupted-${reason}`, role: "assistant", turnId: `turn-${reason}`,
+      timestamp: "2026-12-03T02:00:00Z", status: "interrupted", turnState: "interrupted",
+      metadata: { interrupted: true, recoveredFromLiveOutputCheckpoint: reason === "stale_work_run_worker_gone" },
+      turnItems: [{
+        id: "interrupted-tool", itemId: "interrupted-tool", version: 3,
+        sessionId: "session-1", turnId: `turn-${reason}`, type: "tool_call",
+        callId: "interrupted-call", toolName: "read_file_tool", input: "{}",
+        status: "completed", revision: 1, sequence: 1, terminal: true,
+      }],
+    };
+    const body = transcriptDom(renderConversation([message]));
+    expect(body.textContent).not.toContain("已停止");
+    expect(body.querySelector('[data-codex-process-work-expanded="true"]')).toBeTruthy();
+    expect(body.querySelector('[data-codex-process-disclosure] [role="status"]')).toBeNull();
+  });
+
   it.each(["completed", "failed"] as const)("keeps %s tool groups directly under their work disclosure", (status) => {
     const html = renderConversation([{
       id: `assistant-work-groups-${status}`,

@@ -1,4 +1,4 @@
-import { Brain, CheckCircle2, ChevronRight, CircleAlert, CircleStop } from "lucide-react";
+import { Brain, CheckCircle2, ChevronRight, CircleAlert } from "lucide-react";
 import React, {
   Children,
   type CSSProperties,
@@ -58,7 +58,6 @@ type ConversationProcessDisclosureProps = {
   finalAnswerStarted?: boolean;
   /** Native turn execution owns activity; a stale tool or approval cannot keep it alive. */
   turnInProgress?: boolean;
-  turnStopped?: boolean;
   /**
    * Settled-turn work summary (ZCode AssistantHistoryStatus parity): supplies
    * the authoritative worked time and lets the same trigger degrade to 「已处理」
@@ -282,7 +281,6 @@ export function ConversationProcessDisclosure({
   activeStage,
   finalAnswerStarted = false,
   turnInProgress,
-  turnStopped = false,
   workSummary = null,
   segments,
 }: ConversationProcessDisclosureProps) {
@@ -343,7 +341,6 @@ export function ConversationProcessDisclosure({
   const activityLabel = language === "zh" ? "处理记录" : "Activity";
   const label = running
     ? finalAnswerStarted ? activityLabel : activeTurnStageLabel("thinking", language)
-    : turnStopped ? (language === "zh" ? "已停止" : "Stopped")
     : state === "running" ? activityLabel
     : processLabel(cells, language, messageOrder, false, workSummary, presentation !== "flow");
   const toggleLabel = language === "zh"
@@ -369,7 +366,7 @@ export function ConversationProcessDisclosure({
   }
 
   if (presentation === "flow") {
-    const StatusIcon = showThinking ? Brain : turnStopped ? CircleStop : state === "failed" ? CircleAlert : CheckCircle2;
+    const StatusIcon = showThinking ? Brain : state === "failed" ? CircleAlert : CheckCircle2;
     return (
       <div
         className={styles.flow}
