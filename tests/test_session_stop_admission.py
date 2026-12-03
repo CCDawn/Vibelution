@@ -351,6 +351,48 @@ def test_worker_cleanup_between_initial_stop_reads_does_not_resurrect_turn(isola
     assert not queued_turns.session_queue_hold_active(session_id)
 
 
+@pytest.mark.parametrize("new_admission", [None, s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED])
+def test_missing_controller_restored_against_historical_journal(isolated_session, monkeypatch, new_admission):
+    session_id = isolated_session
+    append_conversation_event(s.PROJECT_ROOT, session_id, "historical", s.EVENT_TURN_STARTED, status="running")
+    append_conversation_event(s.PROJECT_ROOT, session_id, "historical", s.EVENT_TURN_COMPLETED, status="completed")
+    monkeypatch.setattr(s, "_RUNNING_SESSIONS_LOCK", Lock())
+    monkeypatch.setattr(s, "_RUNNING_SESSION_IDS", {session_id})
+    monkeypatch.setattr(s, "_SESSION_ACTIVE_TURN_IDS", {session_id: "turn-a"})
+    monkeypatch.setattr(s, "_SESSION_ACTIVE_TURN_LEASES", {})
+    monkeypatch.setattr(s, "_SESSION_TURN_CONTROLS", {})
+    monkeypatch.setattr(s, "_schedule_session_queued_turn_drain", lambda sid: None)
+    monkeypatch.setattr(s, "notify_parent_session_of_child_return", lambda *args, **kwargs: None)
+    s._persist_chat_turn_work_run(session_id=session_id, turn_id="turn-a", status="running")
+
+    pending = []
+    monkeypatch.setattr(control, "_persist_interrupted_snapshot_async", lambda svc, sid, snapshot, *, lang: pending.append(snapshot))
+    response = control.request_stop_session_turn(
+        session_id, expected_turn_id="turn-a", fast_ack=True, cascade=False, freeze_queue=True,
+    )
+    assert response["activeTurnId"] == "turn-a"
+    assert not s._is_session_running(session_id)
+    assert s._get_session_turn_control(session_id).snapshot()["releasedToUser"]
+
+    if new_admission is not None:
+        with s._session_submit_admit_lock(session_id):
+            append_conversation_event(s.PROJECT_ROOT, session_id, "turn-b", new_admission, status="running")
+            newer_state = load_session_chat_state(s.PROJECT_ROOT, session_id)
+            newer_state.update(last_turn_status="running", last_turn_terminal_turn_id="historical")
+            save_session_chat_state(s.PROJECT_ROOT, session_id, newer_state)
+    control._persist_session_interrupted_snapshot(session_id, pending[0], lang="en")
+
+    events = [event for event in load_conversation_events(s.PROJECT_ROOT, session_id) if event.turn_id == "turn-a"]
+    assert events[-1].event_type == s.EVENT_TURN_INTERRUPTED
+    assert s._WORK_RUN_STORE.load_snapshot("chat_turn", "turn-a")["status"] == "stopped"
+    if new_admission is None:
+        assert [event.event_type for event in events] == [s.EVENT_ASSISTANT_MESSAGE, s.EVENT_TURN_INTERRUPTED]
+        assert load_session_chat_state(s.PROJECT_ROOT, session_id)["last_turn_terminal_turn_id"] == "turn-a"
+    else:
+        assert [event.event_type for event in events] == [s.EVENT_TURN_INTERRUPTED]
+        assert load_session_chat_state(s.PROJECT_ROOT, session_id) == newer_state
+
+
 def _test_scheduler():
     return SessionTurnScheduler(
         agent_key_for_context=lambda context: "agent",

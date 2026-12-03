@@ -672,11 +672,12 @@ def request_stop_session_turn(
         )
 
 
-def _latest_admitted_turn_id(s: Any, events: list[Any]) -> str:
+def _latest_turn_admission(s: Any, events: list[Any], *, turn_id: str = "") -> Any | None:
     return next(
-        (event.turn_id for event in reversed(events)
-         if event.turn_id and event.event_type in {s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED}),
-        "",
+        (event for event in reversed(events) if event.turn_id
+         and (not turn_id or event.turn_id == turn_id)
+         and event.event_type in {s.EVENT_USER_MESSAGE, s.EVENT_TURN_STARTED}),
+        None,
     )
 
 
@@ -730,6 +731,7 @@ def _request_stop_session_turn_locked(
     running = s._is_session_running(conversation_id)
     controller = s._get_session_turn_control(conversation_id)
     controller_was_restored = False
+    restored_ledger_sequence = None
     if running and controller is None:
         # Worker cleanup is independent of admission. Recheck the registry
         # before recovering a controller, and never re-register a finished turn.
@@ -742,6 +744,10 @@ def _request_stop_session_turn_locked(
                 controller = s._create_session_turn_control(conversation_id, turn_id=active_turn_id)
                 controller_was_restored = True
         if controller_was_restored:
+            # The registry proves ownership even when this recovered turn has
+            # no admission event. Preserve the Journal boundary before cleanup
+            # drops the registry entry and allows the next turn to start.
+            restored_ledger_sequence = s._session_ledger_sequence(conversation_id)
             s._record_missing_session_turn_control_recovery(
                 conversation_id, controller.turn_id, reused_active_run=True,
             )
@@ -759,7 +765,7 @@ def _request_stop_session_turn_locked(
         latest_turn_id = ""
         if normalized_expected_turn_id:
             events = s._load_session_conversation_events_cached(conversation_id)
-            latest_turn_id = _latest_admitted_turn_id(s, events)
+            latest_turn_id = getattr(_latest_turn_admission(s, events), "turn_id", "")
             if (latest_turn_id and latest_turn_id != normalized_expected_turn_id
                     and any(event.turn_id == normalized_expected_turn_id for event in events)):
                 raise stale_stop_error()
@@ -805,6 +811,8 @@ def _request_stop_session_turn_locked(
         )
     )
     stop_snapshot = controller.snapshot()
+    if restored_ledger_sequence is not None:
+        stop_snapshot["restoredLedgerSequence"] = restored_ledger_sequence
     stop_turn_id = str(stop_snapshot.get("turnId") or controller.turn_id)
     # 停止阶段：请求已登记（fast_ack 与水合路径共用这一步）。
     _record_session_stop_stage(conversation_id, stop_turn_id, SESSION_STOP_STAGE_REQUESTED)
@@ -1045,11 +1053,22 @@ def _persist_session_interrupted_snapshot(
 
         controller = s._get_session_turn_control(session_id)
         active_turn_id = s._current_session_turn_id(session_id)
-        latest_turn_id = _latest_admitted_turn_id(s, events)
+        latest_admission = _latest_turn_admission(s, events)
+        latest_turn_id = getattr(latest_admission, "turn_id", "")
+        journal_has_other_turn = bool(latest_turn_id and latest_turn_id != turn_id)
+        restored_ledger_sequence = stop_snapshot.get("restoredLedgerSequence")
+        if (
+            journal_has_other_turn and isinstance(restored_ledger_sequence, int)
+            and latest_admission.sequence <= restored_ledger_sequence
+            and _latest_turn_admission(s, events, turn_id=turn_id) is None
+        ):
+            # For a recovered turn without its own admission event, records
+            # already present when its registry entry was proven are history.
+            journal_has_other_turn = False
         other_turn_owns_session = any(
             identity and identity != turn_id
-            for identity in (getattr(controller, "turn_id", ""), active_turn_id, latest_turn_id)
-        )
+            for identity in (getattr(controller, "turn_id", ""), active_turn_id)
+        ) or journal_has_other_turn
         # A foreign backend publishes its work-run during admission, before
         # a proactive turn's TURN_STARTED event may become visible.
         if (terminal is not None and terminal.source == _SUPERSEDED_STOP_SNAPSHOT_SOURCE) or other_turn_owns_session or (
