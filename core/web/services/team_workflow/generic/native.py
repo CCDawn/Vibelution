@@ -96,6 +96,21 @@ def submit(attempt: dict, prompt: str) -> str:
     return turn_id
 
 
+def submit_pinned(attempt: dict, prompt: str, expected_hash: str) -> str:
+    """Validate the actual execution Session against the frozen creation plan."""
+    from core.web.services import agent_directory_service as directory
+    from core.web.services.external_management.native import NativeAgentGateway
+    from core.web.services.external_management.store import digest
+
+    with directory.agent_session_lifecycle_transaction():
+        gateway = NativeAgentGateway(directory.PROJECT_ROOT)
+        current = gateway.current_compiled(attempt["agentId"])
+        compiled = gateway.compiled(attempt["agentId"], attempt["sessionId"])
+        if not current or not compiled or digest(current) != expected_hash or digest(compiled) != expected_hash:
+            raise WorkflowError("Agent执行配置与原团队计划不一致；已保留原任务，停止派发。")
+        return submit(attempt, prompt)
+
+
 def snapshot(attempt: dict) -> dict:
     from core.web.services.session_service import get_session_turn_completion_snapshot
 

@@ -1022,3 +1022,8 @@ provide local acceptance. Real DeepSeek and fresh packaged acceptance remain
 separate gates; `sourceQuiesced=false` and `readyForCutover=false` remain
 mandatory. The old platform assistant and its receipt address stay available
 until functional/data handoff and real-model acceptance permit retirement.
+
+
+## Goal-driven team assembly
+
+`team_run` accepts an optional versioned blueprint with per-member models, missions and fixed capability presets. A separate explicit `teams:run:blueprint` scope is required; original template calls keep their request fingerprints. Creation checkpoints and execution Session configuration pins reuse native owners. Original `team_status`, `team_result` and patrol deliver the result. See [automation contract](../../docs/ops/assistant-team-automation.md) for recovery, permissions and execution limits.

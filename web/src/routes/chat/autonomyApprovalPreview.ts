@@ -32,6 +32,7 @@ const scopeLabels: Record<string, readonly [string, string]> = {
   "agents:archive": ["归档 Agent", "Archive agents"], "agents:purge": ["永久删除 Agent", "Permanently delete agents"],
   "agents:directory:read": ["发现 Agent 目录", "Read the agent directory"],
   "teams:run": ["创建团队并运行", "Create and run teams"], "teams:read": ["读取团队运行", "Read team runs"],
+  "teams:run:blueprint": ["按计划配置新成员并运行团队", "Configure new members and run a team blueprint"],
   "teams:results:read": ["读取团队结果", "Read team results"], "teams:directory:read": ["发现团队目录", "Read the team directory"],
   "teams:manage:read": ["读取团队资产", "Read team assets"], "teams:write": ["修改团队资产", "Update team assets"],
   "rooms:read": ["读取群聊元数据", "Read room metadata"], "platform:describe": ["查询平台接口契约", "Describe platform contracts"],

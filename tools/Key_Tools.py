@@ -3249,6 +3249,9 @@ def _build_key_tools() -> List[BaseTool]:
         flow_list/flow_get续读沿用digest，flow_save/start经manage执行。受理、stopRequested、running均不代表业务完成。
         agent_create需要提供project_id、request_id、display_name、model_id；mission可选，不会自动沿用助理模型。
         默认不授予工具或读写范围；需要文件能力时按describe使用capability_preset及独立授权，不凭派遣自动扩权。
+        用户要求按目标自动组队时，用team_run的blueprint v1逐员指定模型、职责和固定能力预设；无需逐个agent_create再配置。
+        先authorization_status(actions=[team_run], action_variants={team_run:blueprint})集中核对权限，再按原审批策略启动；原team_status/result和巡检负责跟进。
+        团队受理不代表完成；仅resumeAllowed=true时用原完整计划和request_id恢复，未知不换ID重建。
         index中governed=true的动作按当前原生审批策略交personal_assistant_manage_tool同名action，arguments_json遵循该动作parameters schema。
         SCOPE_DENIED带requiredScopes时，先authorization_status，再经manage的authorization_upgrade仅申请缺失scope，批准后继续原请求。
         未获批准或结果未知时保留原请求，不扩大其他权限。history_search/read/list只读导入历史，续读沿用原摘要。

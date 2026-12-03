@@ -360,6 +360,93 @@ export function managementApprovalActionIsKnown(value: unknown): boolean {
   return typeof value === "string" && Object.hasOwn(MANAGE_ACTIONS, value);
 }
 
+type TeamBlueprintPreviewMember = {
+  memberKey: string;
+  displayName: string;
+  role: string;
+  modelId: string;
+  capabilityPreset: string;
+  tools: string[];
+  permissionPreset: string;
+  maxCallsPerTurn: number;
+  approvalOverrides: Record<string, "never">;
+};
+
+const teamPreviewText = (value: unknown, max: number): value is string => typeof value === "string"
+  && value.trim() === value && previewText(value, max) && !/[\p{Zl}\p{Zp}]/u.test(value);
+
+function teamBlueprintMemberIsValid(member: unknown): member is TeamBlueprintPreviewMember {
+  if (!previewRecord(member) || !Array.isArray(member.tools) || !previewRecord(member.approvalOverrides)) return false;
+  const tools = new Set(Array.from(member.tools));
+  const overrides = Object.entries(member.approvalOverrides);
+  return previewExact(member, {
+    memberKey: value => typeof value === "string" && /^[a-z][a-z0-9_]{0,47}(?![\s\S])/.test(value),
+    displayName: value => teamPreviewText(value, 120),
+    role: value => teamPreviewText(value, 80),
+    modelId: value => teamPreviewText(value, 200),
+    capabilityPreset: previewOneOf("analysis_v1", "research_v1", "workspace_execution_v1"),
+    tools: value => Array.isArray(value) && value.length > 0 && value.length <= 32
+      && Array.from(value).every(previewTool) && tools.size === value.length,
+    permissionPreset: previewOneOf("auto_review"),
+    maxCallsPerTurn: value => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 32,
+    approvalOverrides: () => overrides.length === (member.capabilityPreset === "research_v1" ? 3 : 0)
+      && overrides.every(([tool, approval]) => tools.has(tool) && approval === "never"),
+  });
+}
+
+export function teamRunPreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
+  if (!summary || summary.assistantAction !== "team_run" || summary.assistantArgumentsInvalid) return false;
+  const { assistantPlan: plan, assistantTargets: targets } = summary;
+  if (!previewRecord(plan) || !previewRecord(targets) || !teamPreviewText(plan.goalPreview, 160)
+    || plan.startsImmediately !== true || plan.automaticRecovery !== false || plan.localIntegration !== false) return false;
+  if (!Object.hasOwn(plan, "blueprintVersion") && !Object.hasOwn(plan, "members")) {
+    return plan.memberCount === 4 && targets.template_id === "dev-team" && teamPreviewText(targets.name, 120)
+      && (!Object.hasOwn(plan, "workflow") || plan.workflow === "planner, developer_a, developer_b, reviewer");
+  }
+  if (plan.blueprintVersion !== 1 || Object.keys(plan).length !== 8 || !Array.isArray(plan.members)) return false;
+  const members: unknown[] = Array.from(plan.members);
+  if (members.length < 1 || members.length > 8 || !members.every(teamBlueprintMemberIsValid)
+    || plan.memberCount !== members.length || new Set(members.map(member => member.memberKey)).size !== members.length
+    || plan.workflow !== members.map(member => member.role).join(" → ")) return false;
+  const allowed = new Set(["argumentKeys", "assistantAction", "assistantPlan", "assistantTargets", "assistantDetailsOmitted"]);
+  return Object.keys(summary).every(key => allowed.has(key)) && summary.assistantDetailsOmitted === true
+    && (!Object.hasOwn(summary, "argumentKeys") || Array.isArray(summary.argumentKeys) && summary.argumentKeys.length === 2
+      && summary.argumentKeys[0] === "action" && summary.argumentKeys[1] === "arguments_json")
+    && previewExact(targets, { project_id: previewId, request_id: previewRequestId, name: value => teamPreviewText(value, 120) });
+}
+
+function teamRunPreviewLines(plan: Record<string, unknown>, lang: "zh" | "en"): string[] {
+  const zh = lang === "zh";
+  if (plan.blueprintVersion !== 1) return [
+    `${zh ? "目标" : "Goal"}: ${plan.goalPreview}`,
+    zh ? "创建 4 名成员：规划师 → 开发 A → 开发 B → 评审员；立即启动原生工作流。"
+      : "Create 4 members: planner → developer A → developer B → reviewer; start the native workflow immediately.",
+    zh ? "沿用模板权限；不启用自动恢复、自动合入或部署。"
+      : "Keep template permissions; no automatic recovery, integration, or deployment.",
+  ];
+  const members = plan.members as TeamBlueprintPreviewMember[];
+  return [
+    `${zh ? "目标摘要" : "Goal preview"}: ${plan.goalPreview}`,
+    zh ? `新建 ${members.length} 名成员并立即启动原生工作流，按下列顺序执行。`
+      : `Create ${members.length} new members and start the native workflow in the order below.`,
+    `${zh ? "职责顺序" : "Role order"}: ${plan.workflow}`,
+    ...members.flatMap((member, index) => [
+      `${index + 1}. ${JSON.stringify(member.displayName)} (${member.memberKey})`,
+      `${zh ? "职责" : "Role"}: ${JSON.stringify(member.role)}`,
+      `${zh ? "模型" : "Model"}: ${member.modelId}`,
+      `${zh ? "工具预设" : "Capability preset"}: ${member.capabilityPreset}`,
+      `${zh ? "工具" : "Tools"}: ${member.tools.join(", ")}`,
+      `${zh ? "权限" : "Permission"}: ${member.permissionPreset} (${zh ? "自动审查" : "automatic review"})`,
+      ...(Object.keys(member.approvalOverrides).length ? [
+        `${zh ? "自动执行，无需逐次确认" : "Run without per-call confirmation"}: ${Object.keys(member.approvalOverrides).join(", ")}`,
+      ] : []),
+      `${zh ? "每轮工具调用上限" : "Calls per turn"}: ${member.maxCallsPerTurn}`,
+    ]),
+    zh ? "最后一名成员交付最终结果；不启用工作流失败自动修复、自动合入或部署。"
+      : "The last member delivers the final result. Automatic workflow failure repair, integration, and deployment are disabled.",
+  ];
+}
+
 export function toolApprovalActionPreview(
   argumentSummary: Record<string, unknown> | null | undefined,
   toolName?: string | null,
@@ -590,17 +677,10 @@ export function toolApprovalActionPreview(
     const plan = summary.assistantPlan;
     const teamPlan = plan && typeof plan === "object" && !Array.isArray(plan)
       ? plan as Record<string, unknown> : null;
-    if (action === "team_run" && (!teamPlan || teamPlan.memberCount !== 4 || teamPlan.startsImmediately !== true
-      || teamPlan.automaticRecovery !== false || teamPlan.localIntegration !== false)) {
+    if (action === "team_run" && !teamRunPreviewIsValid(summary)) {
       return `${title}\n${lang === "zh" ? "运行范围无法核对，请拒绝并重新发起。" : "Run scope cannot be verified. Decline and request again."}`;
     }
-    const teamLines = action === "team_run" && teamPlan ? [
-      `${lang === "zh" ? "目标" : "Goal"}: ${String(teamPlan.goalPreview || "").slice(0, 160)}`,
-      lang === "zh" ? "创建 4 名成员：规划师 → 开发 A → 开发 B → 评审员；立即启动原生工作流。"
-        : "Create 4 members: planner → developer A → developer B → reviewer; start the native workflow immediately.",
-      lang === "zh" ? "沿用模板权限；不启用自动恢复、自动合入或部署。"
-        : "Keep template permissions; no automatic recovery, integration, or deployment.",
-    ] : [];
+    const teamLines = action === "team_run" && teamPlan ? teamRunPreviewLines(teamPlan, lang) : [];
     const operationDescription = typeof summary.assistantOperationDescription === "string"
       ? summary.assistantOperationDescription.slice(0, 300) : "";
     return [title, operationDescription, ...targetLines, ...teamLines,

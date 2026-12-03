@@ -16,8 +16,9 @@ from .asset_contracts import ASSET_ACTION_MODELS, ASSET_ACTION_SCOPES, ASSET_ACT
 from .configuration_actions import CONFIGURATION_ACTION_MODELS, CONFIGURATION_ACTION_SCOPES, CONFIGURATION_ACTION_HELP
 from .team_lifecycle_contracts import TEAM_LIFECYCLE_ACTION_MODELS, TEAM_LIFECYCLE_ACTION_SCOPES, TEAM_LIFECYCLE_ACTION_HELP
 from .flow_contracts import FLOW_ACTION_MODELS, FLOW_ACTION_SCOPES, FLOW_ACTION_HELP, FLOW_SCOPES, FlowMutationResponse
+from .team_blueprint_contracts import TeamBlueprint
 
-Scope = Literal["agents:read", "agents:create", "agents:create:files", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:results:read", "teams:directory:read", "rooms:read", "platform:describe", "platform:overview:read", "sessions:read", "sessions:pin", "sessions:parameters:read", "sessions:content:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", "teams:flows:read", "teams:flows:write", "teams:flows:run", "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive", "agents:configuration:read", "agents:configuration:write", "sessions:create"]
+Scope = Literal["agents:read", "agents:create", "agents:create:files", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:results:read", "teams:directory:read", "rooms:read", "platform:describe", "platform:overview:read", "sessions:read", "sessions:pin", "sessions:parameters:read", "sessions:content:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", "teams:flows:read", "teams:flows:write", "teams:flows:run", "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive", "agents:configuration:read", "agents:configuration:write", "sessions:create", "teams:run:blueprint"]
 # Add scopes at the end so legacy bootstrap prefixes keep their meaning.
 SCOPES = ("agents:read", "agents:create", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:directory:read", "rooms:read", "platform:describe", "sessions:read", "sessions:pin", "sessions:parameters:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:create:files", "teams:results:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control")
 SCOPES += ("teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write")
@@ -27,13 +28,14 @@ SCOPES += ("agents:configuration:read", "agents:configuration:write")
 SCOPES += ("sessions:create",)
 SCOPES += ("platform:overview:read",)
 SCOPES += ("sessions:content:read",)
+SCOPES += ("teams:run:blueprint",)
 # Keep historical bind semantics and SDK defaults. New platform powers require
 # the existing explicit upgrade of the same authenticated operator subject.
 EXPLICIT_UPGRADE_SCOPES = frozenset({"agents:create:files", "teams:results:read", "agents:directory:read", "agents:purge",
     "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read",
     "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", *FLOW_SCOPES,
     "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive",
-    "agents:configuration:read", "agents:configuration:write", "sessions:create", "sessions:content:read"})
+    "agents:configuration:read", "agents:configuration:write", "sessions:create", "sessions:content:read", "teams:run:blueprint"})
 # Read-only scopes a default binding carries. Bindings created before new
 # default reads existed top up exactly this set on a bind refresh (minus
 # scopes an operator explicitly removed via authorization_reduce); writes and
@@ -266,6 +268,17 @@ class TeamRun(Closed):
     name: str = Field(min_length=1, max_length=120)
     goal: str = Field(min_length=1, max_length=12000)
     template_id: Literal["dev-team"] = "dev-team"
+    blueprint: TeamBlueprint | None = None
+
+    @model_validator(mode="after")
+    def displayable_blueprint_identity(self):
+        if self.blueprint is not None:
+            if not self.name.strip() or any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in self.name):
+                raise ValueError("Blueprint name must be a displayable single line")
+            if not self.goal.strip() or any(unicodedata.category(c) in {"Cf", "Cs"}
+                    or unicodedata.category(c) == "Cc" and c not in "\t\r\n" for c in self.goal):
+                raise ValueError("Blueprint goal must be displayable")
+        return self
 
     @field_validator("name", "goal")
     @classmethod
@@ -337,7 +350,7 @@ def contracts() -> dict:
         "agent_archive": "每次经原生审批，按 configRevision 归档普通 Agent 并封存关联 Session；protected 或关联 Session 忙时拒绝。稳定 request_id，未知结果只查询原回执，不提供 purge、reset、restore 或 force。verified 表示首次原生回读已归档，完成回执保留历史状态。",
         "agent_purge": "agent_purge（永久删除）：先用 agent_purge_preview 读取归档对象与版本。按助理当前原生权限策略删除已归档且非 protected 的 Agent；full_access 可能自动批准。需独立 agents:purge，缺少时查 authorization_status 并通过 authorization_upgrade 仅增加此权限。删除不可恢复，级联删除绑定会话、私有工作区并清理团队、群聊和模式引用；忙碌或版本变化时拒绝。不支持 force 或删除活跃对象。稳定 request_id，unknown 只查询原回执，不能换 ID 重放。verified 需明确原生成功应答和登记记录缺失，cleanupPending=true 表示仍有清理未完成，不得宣称全部清理完成。完成回执为历史证明。",
         "agent_purge_batch": "agent_purge_batch（批量永久删除）：一次提交显式 purges 清单（≤50 项，禁止通配或全选），每项先用 agent_purge_preview 读取 agentId 与 configRevision 原样回传；一次审批覆盖整批，删除语义与 agent_purge 完全相同，需同一独立 agents:purge。先全检后执行：任一项不存在、非 archived、版本不符或超上限，整批拒绝、零删除，完成回执逐项给出 rejected 及原因（其余项 code=BATCH_REJECTED），不部分执行。执行阶段逐项回执：purged 附 cleanupPending、rejected 附拒绝码、unknown 表示原生结果未确认；unknown 项与整批 unknown 一样只读原回执，不得换 ID 重放或补删。同 request_id 重放不重复删除；部分失败不影响已成功项回执。",
-        "team_run": "创建内置 dev-team 并受理原生工作流运行；稳定 request_id，未知结果查询原回执，只有 resumeAllowed 才可用原参数续接。",
+        "team_run": "一句目标自动组队并运行。省略blueprint保持内置dev-team；blueprint v1按顺序创建1至8名新成员，逐员指定已配置model_id、职责和固定capability_preset，原生配置后立即运行、最后成员交付。先authorization_status(actions=[team_run], action_variants={team_run:blueprint})集中核对teams:run及独立teams:run:blueprint；缺项仅申请缺少scope。只能创建新成员，不修改已有Agent；有限工具和预算由版本化预设固定，不接受任意权限。稳定request_id，中断或未知只读原team_status，resumeAllowed=true才可用原完整参数继续；不换key重建。受理不代表完成，用原team_result验收，巡检沿原运行汇报。",
         "session_pin": "经原生审批置顶或取消置顶普通可见 Session；不改变当前选择。verified 表示首次确认时原生元数据符合目标状态，不证明某次调用的因果；完成回执保留历史状态，当前状态用 session_get 查询。未知结果查询原 action/request_id，不能换 ID 重放。",
         "session_create": "经 Launcher 权限验证，为现有活跃的普通个人 Agent 创建独立可见会话。传入精确 agent_id、标题和稳定的 request_id，保留 Agent 主会话和当前选择。完全访问模式下，即使 authorization_status 列出 sessions:create 缺项，也先直接调用 session_create，Launcher 可为有效的原主体自动补齐这一个权限。权限曾被显式移除或当前模式未允许自动补齐时，继续按项目授权流程处理。未知结果仅用原 action/request_id 查询回执。",
         "authorization_upgrade": "通过 personal_assistant_manage_tool 经原生审批，为当前 Launcher 原主体增加指定缺失权限。完全访问模式下的首次会话创建直接调用 session_create。先 authorization_status 读取当前 scopes，expected_scopes 和 add_scopes 必须分别排序、唯一、不重叠。不能默认升级到全部权限，查询只选所需读取权；写权另行明确选择。保留 client/subject/capability 和任务关联，不支持撤销或换主体。unknown 或异常保持同一 request_id 查询 management_receipt(action=authorization_upgrade)，不更换 ID 重试。需要 operator control，旧读取 scope 本身不授予升级权。完成回执为历史证明，当前状态另查。",

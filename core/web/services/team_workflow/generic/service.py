@@ -558,7 +558,8 @@ def _reconcile_run(team_id: str, run_id: str, *, recovery_source: dict | None = 
                     from .binding import dispatch_authorization_reason
                     if reason := dispatch_authorization_reason(team_id, authorization_source, attempt):
                         raise store.Conflict(f"恢复授权不可用：{reason}")
-                attempt["turnId"] = native.submit(attempt, prompt)
+                attempt["turnId"] = (native.submit_pinned(attempt, prompt, step["expectedAgentConfigHash"])
+                                     if step.get("expectedAgentConfigHash") else native.submit(attempt, prompt))
                 attempt["status"] = "running"
                 _changed(target, record, f"已派发：{step['label']}。")
             snapshot = native.snapshot(attempt)

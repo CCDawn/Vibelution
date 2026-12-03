@@ -761,10 +761,14 @@ class ManagementService:
                 exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update"})
             if action == "agent_create" and parameters.get("capability_preset") is None:
                 parameters.pop("capability_preset", None)  # Preserve historical intent fingerprints.
+            if action == "team_run" and parameters.get("blueprint") is None:
+                parameters.pop("blueprint", None)  # Preserve historical template receipts.
         except (ValidationError, ValueError):
             raise ManagementError("INVALID_INPUT", 422) from None
         if action == "agent_create" and parameters.get("capability_preset") is not None:
             self._authorize(subject, capability, "agents:create:files", envelope.expected_binding.model_dump())
+        if action == "team_run" and parameters.get("blueprint") is not None:
+            self._authorize(subject, capability, "teams:run:blueprint", envelope.expected_binding.model_dump())
         if action == "team_archive":
             self._authorize(subject, capability, "agents:archive", envelope.expected_binding.model_dump())
         key = self._request_key(subject, action, envelope.request_id)

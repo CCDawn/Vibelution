@@ -34,7 +34,7 @@ def read_scopes(action: str) -> list[str] | None:
     }.get(action)
 
 
-def plan_project_scopes(actions: list[str]) -> dict[str, list[str]]:
+def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | None = None) -> dict[str, list[str]]:
     from core.web.services.external_management.contracts import ACTION_SCOPES
 
     required = {}
@@ -51,5 +51,7 @@ def plan_project_scopes(actions: list[str]) -> dict[str, list[str]]:
                     scopes.append("agents:archive")
             else:
                 raise ValueError(f"无法核对动作 {name[:64]}。请使用实时动作目录的原名，派只读任务用 dispatch，取回结果用 receipt。")
+        if name == "team_run" and (action_variants or {}).get(name) == "blueprint":
+            scopes.append("teams:run:blueprint")
         required[name] = scopes
     return required

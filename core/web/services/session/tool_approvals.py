@@ -17,6 +17,7 @@ import re
 from threading import Event, RLock
 import time
 from typing import Any, Callable, Literal, Mapping
+from unicodedata import category
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -116,7 +117,7 @@ class _ApprovalRequest:
             "approval": self.approval,
             "risk": self.risk,
             "argumentsHash": self.arguments_hash,
-            "argumentSummary": dict(self.argument_summary),
+            "argumentSummary": deepcopy(self.argument_summary),
             "sessionGrantScope": dict(self.session_grant_scope),
             "decisionFingerprint": self.decision_fingerprint,
             "configRevision": self.config_revision,
@@ -188,7 +189,7 @@ def resolve_tool_approval_request(
         if request.external_task_id and normalized_decision not in {"decline", "cancel"}:
             raise ToolApprovalConflictError("external task approvals require a bound preview")
         if (request.tool_name == "personal_assistant_manage_tool"
-                and request.argument_summary.get("assistantAction") in (PROVIDER_APPROVAL_ACTIONS | {"authorization_recover"})
+                and request.argument_summary.get("assistantAction") in (PROVIDER_APPROVAL_ACTIONS | {"authorization_recover", "team_run"})
                 and request.argument_summary.get("assistantArgumentsInvalid") is True
                 and normalized_decision not in {"decline", "cancel"}):
             raise ToolApprovalConflictError("approval arguments cannot be verified")
@@ -1544,9 +1545,72 @@ def _argument_summary(tool_name: str, tool_args: Mapping[str, Any]) -> dict[str,
     return summary
 
 
+def _team_run_approval_summary(args: Mapping[str, Any]) -> dict[str, Any]:
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+    from core.web.services.local_assistant.management_approval import parse_arguments
+
+    action = {"assistantAction": "team_run"}
+    try:
+        if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+            raise ValueError("Invalid team run call")
+        values = parse_arguments(args.get("arguments_json"))
+        launcher = is_launcher_assistant_process()
+        project_id = None
+        if launcher:
+            from core.web.services.external_management.contracts import TeamRun
+
+            project_id = values.pop("project_id")
+            request_id = values.pop("request_id")
+            if (not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", project_id)
+                    or not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", request_id)):
+                raise ValueError("Invalid team run identity")
+            spec = TeamRun.model_validate(values)
+            blueprint = spec.blueprint
+        else:
+            from core.web.services.team_workflow.one_shot import TeamRunArguments
+
+            spec = TeamRunArguments.model_validate(values)
+            request_id, blueprint = spec.request_id, None
+        goal = " ".join(spec.goal.split())
+        if not spec.name.strip() or not goal:
+            raise ValueError("Missing team name or goal")
+        targets = {"request_id": request_id}
+        if project_id is not None:
+            targets["project_id"] = project_id
+        plan: dict[str, Any] = {"goalPreview": goal[:160].rstrip(), "startsImmediately": True,
+                               "automaticRecovery": False, "localIntegration": False}
+        if blueprint is None:
+            targets.update(name=" ".join(spec.name.split())[:120], template_id=spec.template_id)
+            plan.update(memberCount=4, workflow="planner, developer_a, developer_b, reviewer")
+        else:
+            from core.web.services.external_management.team_blueprint_contracts import member_configuration
+
+            targets["name"] = spec.name.strip()
+            members = []
+            for member in blueprint.members:
+                config = member_configuration(member.model_dump())
+                policy = config["tool_policy"]
+                members.append({
+                    "memberKey": member.member_key, "displayName": config["display_name"], "role": member.role,
+                    "modelId": config["llm_bindings"]["dialogue"]["modelId"], "capabilityPreset": member.capability_preset,
+                    "tools": policy["allowedTools"], "permissionPreset": config["permission_preset"],
+                    "maxCallsPerTurn": policy["maxCallsPerTurn"], "approvalOverrides": policy.get("approvalOverrides", {}),
+                })
+            visible_texts = [spec.name, goal, *(item[key] for item in members for key in ("displayName", "role", "modelId"))]
+            if any(category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for value in visible_texts for char in value):
+                raise ValueError("Team run preview contains undisplayable text")
+            plan.update(blueprintVersion=blueprint.version, memberCount=len(members), members=members,
+                        workflow=" → ".join(item["role"] for item in members))
+        return {**action, "assistantTargets": targets, "assistantPlan": plan, "assistantDetailsOmitted": True}
+    except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+        return {**action, "assistantArgumentsInvalid": True}
+
+
 def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
     """Approval-only projection; never expose nested prompt/policy values."""
     action = args.get("action")
+    if action == "team_run":
+        return _team_run_approval_summary(args)
     from core.assistant_runtime.provider_approval import PROVIDER_APPROVAL_ACTIONS
     if isinstance(action, str) and action in PROVIDER_APPROVAL_ACTIONS:
         try:
@@ -1801,7 +1865,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
         "agent_create", "agent_update", "agent_archive", "session_create",
         "session_update", "session_stop", "session_delete", "knowledge_acl_grant",
         "restart", "workflow_recovery_bind", "workflow_recovery_revoke", "workflow_start",
-        "team_create", "team_run", "knowledge_ingest", "config_update",
+        "team_create", "knowledge_ingest", "config_update",
     }
     from tools.pa_platform_actions import extension_contracts
     extended = extension_contracts()
@@ -1911,19 +1975,6 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             value = values.get(key)
             if isinstance(value, str) and value.strip():
                 targets[key] = " ".join(value.split())[:160]
-    if action == "team_run":
-        # Display facts only; validation and execution stay in the fixed adapter.
-        name, goal, request_id = (values.get(key) for key in ("name", "goal", "request_id"))
-        template_id = values.get("template_id", "dev-team")
-        if (not isinstance(name, str) or not name.strip() or not isinstance(goal, str) or not goal.strip()
-                or not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", request_id)
-                or template_id != "dev-team"):
-            result["assistantArgumentsInvalid"] = True
-        else:
-            targets.update(name=" ".join(name.split())[:120], template_id=template_id, request_id=request_id)
-            result["assistantPlan"] = {"memberCount": 4, "workflow": "planner, developer_a, developer_b, reviewer",
-                "goalPreview": " ".join(goal.split())[:160], "startsImmediately": True,
-                "automaticRecovery": False, "localIntegration": False}
     if action == "knowledge_ingest":
         for key in ("inboxSourceId", "ownerType", "ownerId", "knowledgeBaseId"):
             value = values.get(key)

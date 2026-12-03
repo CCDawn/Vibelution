@@ -321,7 +321,8 @@ def _read_team_result(intents, request_id, root):
         raise ValueError("run not completed")
     step, attempt = steps[-1], attempts[-1]
     members = matches[0].get("members")
-    if (step["id"] != one_shot._ROLES[-1][0] or step["kind"] != "agent"
+    final_step = record.get("finalStepId") if record.get("blueprintVersion") == 1 else one_shot._ROLES[-1][0]
+    if (step["id"] != final_step or step["kind"] != "agent"
             or attempt["nodeId"] != step["id"] or attempt["agentId"] != step["owner"]
             or not isinstance(members, list) or sum(isinstance(m, dict) and m.get("agentId") == step["owner"]
                                                     and m.get("status") != "archived" for m in members) != 1

@@ -129,9 +129,15 @@ class TeamIntents:
         if record is None:
             raise ManagementError("REQUEST_UNAVAILABLE", 404)
         self._check(record, request_id)
+        if record.get("blueprintVersion") == 1:
+            from .team_blueprint import BlueprintIntents
+            return BlueprintIntents(self.owner, self.native)._view(record, reused=True)[0]
         return self._view(record, reused=True)[0]
 
     def run(self, request_id, parameters):
+        if parameters.get("blueprint") is not None:
+            from .team_blueprint import BlueprintIntents
+            return BlueprintIntents(self.owner, self.native).run(request_id, parameters)
         from .service import ManagementError
         key = self._key(request_id)
         path = self.store.path("team-requests", key)

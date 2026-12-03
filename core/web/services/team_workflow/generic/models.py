@@ -53,9 +53,12 @@ class Step(Contract):
     resultContract: Literal["text", "outcome_v1"] = "text"
     researchSource: ResearchSource | None = None
     sessionSource: SessionSource | None = None
+    expectedAgentConfigHash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def explicit_research_source(self):
+        if self.expectedAgentConfigHash is not None and self.kind != "agent":
+            raise ValueError("Only Agent steps can pin an Agent configuration")
         if self.kind == "research":
             if self.researchSource is None or self.sessionSource is not None or self.owner or self.instruction or self.resultContract != "text":
                 raise ValueError("研究监督步骤只声明原生节点引用，不声明执行者、指令或结果契约。")

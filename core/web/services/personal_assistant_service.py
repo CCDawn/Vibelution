@@ -280,6 +280,19 @@ TASK = {**TASK,
         "单次原生审批后", "按原生审批策略通过后"
     ).replace("等待原生审批；", "遵循当前原生审批策略；"),
 }
+_PRE_BLUEPRINT_TASK = TASK
+TEAM_AUTOMATION_GUIDANCE = (
+    "用户要求自动组队时，自行完成分工、选模型、配置能力和启动；用team_run的blueprint v1一次提交1至8名新成员，"
+    "成员顺序就是原生流程顺序，最后成员交付。每人指定可用model_id、mission及analysis_v1、research_v1或workspace_execution_v1；"
+    "执行预设仅文件读写，不含宿主命令。模型从目标项目的原生选项取得，不让用户手抄ID。"
+    "先authorization_status(actions=[team_run],action_variants={team_run:blueprint})集中核对权限，只申请缺少项；"
+    "随后沿当前管理审批档位执行，不逐人询问配置。普通模式的旧dev-team保持兼容。"
+    "稳定原request_id，team_status核对进展，resumeAllowed=true才按同一完整计划恢复；"
+    "未知不可换ID重建。用team_result读最终原生结果，巡检唤醒后继续跟进并主动汇报。"
+)
+PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, TEAM_AUTOMATION_GUIDANCE)
+TASK = {**TASK, "responsibilities": TASK["responsibilities"].replace(
+    "创建四角色团队并启动原生流程", "创建默认开发团队并启动原生流程") + "\n" + TEAM_AUTOMATION_GUIDANCE}
 _LOCK = threading.RLock()
 COMPOSER_STARTERS = (
     {
@@ -628,6 +641,7 @@ def create_personal_assistant(
                 directory.normalize_task_profile(_PRE_MANAGEMENT_PERMISSION_TASK),
                 directory.normalize_task_profile(_PRE_AUTHORIZATION_CONTINUITY_TASK),
                 directory.normalize_task_profile(_PRE_SECRET_REQUEST_TASK),
+                directory.normalize_task_profile(_PRE_BLUEPRINT_TASK),
                 directory.normalize_task_profile({**_PRE_QUERY_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),
                 directory.normalize_task_profile({**_PRE_AFFAIRS_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),
                 directory.normalize_task_profile({**_PRE_MESSAGES_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),

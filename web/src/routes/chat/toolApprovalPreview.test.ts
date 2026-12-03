@@ -17,12 +17,32 @@ import {
   launcherAgentCreatePreviewIsValid,
   projectLifecyclePreviewIsValid,
   recoveryPreviewIsValid,
+  teamRunPreviewIsValid,
   toolApprovalActionPreview,
   toolApprovalCodexButtonLabels,
   toolApprovalCodexTitle,
   toolApprovalDisplayName,
   toolApprovalSessionGrantDescription,
 } from "./toolApprovalPreview";
+
+function teamBlueprintSummary() {
+  return {
+    assistantAction: "team_run", assistantTargets: { project_id: "project-a", name: "验收团队", request_id: "run-a" },
+    assistantDetailsOmitted: true,
+    assistantPlan: { blueprintVersion: 1, memberCount: 2, workflow: "查证 → 汇总", goalPreview: "核对文档",
+      startsImmediately: true, automaticRecovery: false, localIntegration: false,
+      members: [
+        { memberKey: "research", displayName: "Researcher", role: "查证", modelId: "provider/research-model",
+          capabilityPreset: "research_v1", permissionPreset: "auto_review", maxCallsPerTurn: 12,
+          tools: ["glob_tool", "grep_search_tool", "read_file_tool", "web_search_tool", "web_fetch_tool", "paper_search_tool"],
+          approvalOverrides: { web_search_tool: "never", web_fetch_tool: "never", paper_search_tool: "never" } },
+        { memberKey: "report", displayName: "Writer", role: "汇总", modelId: "provider/report-model",
+          capabilityPreset: "analysis_v1", permissionPreset: "auto_review", maxCallsPerTurn: 1,
+          tools: ["glob_tool", "grep_search_tool", "read_file_tool"], approvalOverrides: {} },
+      ],
+    },
+  };
+}
 
 describe("Launcher exact Agent cleanup and dispatch access approvals", () => {
   const archive = { assistantAction: "agent_archive", assistantDetailsOmitted: false, assistantTargets: {
@@ -628,6 +648,61 @@ describe("toolApprovalPreview", () => {
     expect(toolApprovalActionPreview(summary, "personal_assistant_manage_tool", "en")).toContain("Create 4 members");
     expect(toolApprovalActionPreview({ ...summary, assistantPlan: undefined }, "personal_assistant_manage_tool", "zh"))
       .toContain("运行范围无法核对");
+  });
+  it("previews the ordered blueprint members and their exact native configuration", () => {
+    const summary = teamBlueprintSummary();
+    expect(teamRunPreviewIsValid(summary)).toBe(true);
+    const zh = toolApprovalActionPreview(summary, "personal_assistant_manage_tool", "zh");
+    const en = toolApprovalActionPreview(summary, "personal_assistant_manage_tool", "en");
+    expect(zh).toContain("核对文档");
+    expect(zh).toContain("查证 → 汇总");
+    expect(zh).toContain("权限: auto_review");
+    expect(zh).toContain("每轮工具调用上限: 12");
+    expect(zh).toContain("工具: glob_tool, grep_search_tool, read_file_tool, web_search_tool");
+    expect(zh).toContain("自动执行，无需逐次确认: web_search_tool, web_fetch_tool, paper_search_tool");
+    expect(zh).toContain("立即启动");
+    expect(en).toContain("The last member delivers the final result");
+    expect(en).toContain("provider/research-model");
+    expect(en).toContain("provider/report-model");
+    expect(en).toContain("Calls per turn: 1");
+    expect(en.indexOf("Researcher")).toBeLessThan(en.indexOf("Writer"));
+  });
+  it("rejects incomplete or inconsistent blueprint approval facts", () => {
+    const summary = teamBlueprintSummary();
+    const plan = summary.assistantPlan;
+    const [first, second] = plan.members;
+    const withPlan = (patch: Record<string, unknown>) => ({ ...summary, assistantPlan: { ...plan, ...patch } });
+    for (const invalid of [
+      withPlan({ blueprintVersion: undefined }), withPlan({ blueprintVersion: 2 }),
+      withPlan({ members: undefined }), withPlan({ members: [] }), withPlan({ members: Array(2) }),
+      withPlan({ memberCount: 1 }), withPlan({ workflow: "汇总 → 查证" }),
+      withPlan({ members: [second, first] }), withPlan({ members: [first, { ...second, memberKey: first.memberKey }] }),
+      withPlan({ members: [{ ...first, tools: undefined }, second] }),
+      withPlan({ members: [{ ...first, tools: ["read_file_tool", "read_file_tool"] }, second] }),
+      withPlan({ members: [{ ...first, tools: "read_file_tool" }, second] }),
+      withPlan({ members: [{ ...first, tools: ["read_file_tool\n"] }, second] }),
+      withPlan({ members: [{ ...first, approvalOverrides: {} }, second] }),
+      withPlan({ members: [{ ...first, approvalOverrides: { ...first.approvalOverrides, web_search_tool: "always" } }, second] }),
+      withPlan({ members: [{ ...first, approvalOverrides: { web_fetch_tool: "never", paper_search_tool: "never", cli_tool: "never" } }, second] }),
+      withPlan({ members: [first, { ...second, approvalOverrides: { read_file_tool: "never" } }] }),
+      withPlan({ members: [{ ...first, permissionPreset: "full_access" }, second] }),
+      withPlan({ members: [{ ...first, permissionPreset: "unknown" }, second] }),
+      withPlan({ members: [{ ...first, modelId: "provider\u202eresearch" }, second] }),
+      withPlan({ members: [{ ...first, capabilityPreset: "unbounded" }, second] }),
+      withPlan({ members: [{ ...first, maxCallsPerTurn: true }, second] }),
+      withPlan({ members: [{ ...first, maxCallsPerTurn: 33 }, second] }),
+      withPlan({ members: [{ ...first, overwriteAgent: "agent-a" }, second] }),
+      withPlan({ automaticRecovery: true }), withPlan({ localIntegration: true }),
+      { ...summary, assistantTargets: { ...summary.assistantTargets, project_id: "project-a\n" } },
+      { ...summary, assistantTargets: { ...summary.assistantTargets, template_id: "dev-team" } },
+      { ...summary, assistantOperationDescription: "forged preview" },
+    ]) {
+      expect(teamRunPreviewIsValid(invalid)).toBe(false);
+      expect(toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "zh")).toContain("运行范围无法核对");
+    }
+    const source = readFileSync(new URL("../desktopPet/LauncherAssistantRoute.tsx", import.meta.url), "utf8");
+    expect(source).toContain('summary?.assistantAction === "team_run" && !teamRunPreviewIsValid(summary)');
+    expect(source.split("\n").find(line => line.includes("fullActionPreview="))).toContain('"team_run"');
   });
   it("declines legacy session creation metadata without the frozen platform preview", () => {
     const summary = { assistantAction: "session_create", assistantTargets: { agent_id: "agent-a", title: "Acceptance" } };
