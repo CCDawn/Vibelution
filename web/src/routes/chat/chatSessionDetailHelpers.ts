@@ -329,6 +329,15 @@ export function sessionDetailSnapshotKey(detail: SessionDetail): string {
     latestSessionMessageId(detail),
     latestSessionMessageSignal(detail),
     normalizedLedgerSeq(detail.ledgerSeq),
+    // Worker owner release and terminal identity can change after the journal
+    // watermark, without changing transcript text or its timestamp.
+    JSON.stringify([
+      detail.activeTurnId ?? "",
+      detail.lastTurnTerminalTurnId ?? "",
+      detail.terminalReason ?? "",
+      detail.lastTurnStatus ?? "",
+      Boolean(detail.stopRequested),
+    ]),
     // Queue writes may share the same second and do not change the transcript.
     // Their exact control facts must still pass the SSE snapshot fast path.
     JSON.stringify(detail.queuedTurns ?? []),

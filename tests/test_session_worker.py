@@ -341,6 +341,86 @@ def test_run_session_turn_impl_routes_provider_error_by_category(
         assert exception_events[-1]["fields"]["reasonCode"] == ""
 
 
+@pytest.mark.parametrize(("failure_source", "expected_reason", "expected_status"), [
+    ("provider_result", "failed_provider", "failed"),
+    ("provider_exception", "failed_provider", "failed"),
+    ("runtime_exception", "failed_runtime", "failed"),
+    ("local_runtime_error", "failed_runtime", "failed_runtime"),
+])
+@pytest.mark.parametrize("ownership", ["current", "superseded", "unidentified"])
+def test_worker_failure_is_anchored_to_the_owning_turn(
+    tmp_path, monkeypatch, failure_source: str, expected_reason: str, expected_status: str, ownership: str,
+) -> None:
+    from core.infrastructure import developer_sandbox
+    from core.llm.types import LLMError
+    from core.web.services.session import persist
+
+    session_id = "worker-failure-session"
+    turn_id = "" if ownership == "unidentified" else "worker-failure-turn"
+    provider_error = "provider_protocol_error: HTTP 429 rate limit exceeded"
+    runtime_error = "worker preparation failed"
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "operator-data"))
+    monkeypatch.setattr(developer_sandbox, "is_developer_mode_enabled", lambda: False)
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setitem(session_service._SESSION_ACTIVE_TURN_IDS, session_id, "worker-failure-turn")
+    session_service.save_session_chat_state(
+        tmp_path,
+        session_id,
+        {
+            "conversation_id": session_id,
+            "last_turn_status": "running",
+            "last_turn_terminal_turn_id": "prior-turn",
+            "lastTurnTerminalTurnId": "prior-turn",
+        },
+    )
+    original_state = session_service.load_session_chat_state(tmp_path, session_id)
+
+    if ownership == "superseded":
+        commit_runtime_state = persist._commit_session_turn_runtime_state
+
+        def supersede_before_commit(*args, **kwargs):
+            session_service._SESSION_ACTIVE_TURN_IDS[session_id] = "new-turn"
+            return commit_runtime_state(*args, **kwargs)
+
+        monkeypatch.setattr(persist, "_commit_session_turn_runtime_state", supersede_before_commit)
+
+    if failure_source == "provider_result":
+        session_service._persist_session_turn_result(
+            session_id, {"status": "failed", "error": provider_error}, turn_id=turn_id,
+        )
+    elif failure_source == "provider_exception":
+        session_service._persist_session_turn_failure(
+            session_id, {"turn_id": turn_id}, LLMError("provider_error", provider_error, retryable=False),
+        )
+    elif failure_source == "runtime_exception":
+        session_service._persist_session_turn_failure(
+            session_id, {"turn_id": turn_id}, RuntimeError(runtime_error),
+        )
+    else:
+        session_service._persist_session_turn_runtime_error(
+            session_id, {"message": runtime_error}, raw_error=runtime_error, turn_id=turn_id,
+        )
+
+    stored = session_service.load_session_chat_state(tmp_path, session_id)
+    events = session_service._load_session_conversation_events_cached(session_id)
+    failures = [event for event in events if event.event_type == session_service.EVENT_TURN_FAILED]
+    if ownership == "superseded":
+        assert session_service._is_session_turn_current(session_id, "new-turn")
+        assert stored == original_state
+        assert failures == []
+        return
+
+    assert stored is not None
+    assert stored["last_turn_status"] == expected_status
+    assert stored["last_turn_terminal_reason"] == expected_reason
+    if ownership == "current":
+        assert [(event.turn_id, event.status) for event in failures] == [(turn_id, expected_reason)]
+        assert stored.get("last_turn_terminal_turn_id") == turn_id
+    else:
+        assert not (stored.get("last_turn_terminal_turn_id") or stored.get("lastTurnTerminalTurnId"))
+        assert all(not event.turn_id for event in failures)
+
+
 def test_receipt_context_accepts_binding_without_research_project_id(
     monkeypatch,
 ) -> None:

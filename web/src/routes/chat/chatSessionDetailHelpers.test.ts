@@ -23,8 +23,47 @@ import { vi } from "vitest";
 import { resolveAssistantTurnRenderSurface } from "../chatTurnProtocol";
 import { isSessionDeleteTombstoned, resetSessionDeleteTombstonesForTests } from "../sessionDeleteTombstone";
 import { mergeSessionDetailMessageWindowWithOutcome } from "../chatSessionState";
+import { sessionOwnsExecution } from "../sessionActivityState";
 
 describe("chatSessionDetailHelpers", () => {
+  it.each([
+    { activeTurnId: "" },
+    { lastTurnTerminalTurnId: "turn-1" },
+  ])("accepts same-sequence provider settlement control facts: %j", change => {
+    const previous = {
+      id: "session-1", status: "failed", currentPhase: "failed", terminalReason: "failed_provider",
+      activeTurnId: "turn-1", updatedAt: "2026-12-03T04:00:00Z", ledgerSeq: 31, messages: [],
+    } as SessionDetail;
+    expect(sessionOwnsExecution(previous)).toBe(true);
+    const outcome = mergeSessionDetailMessageWindowWithOutcome(previous, { ...previous, ...change });
+    expect(outcome.authorityAccepted).toBe(true);
+    const cached = sessionDetailSnapshotKey(previous) === sessionDetailSnapshotKey(outcome.detail) ? previous : outcome.detail;
+    expect(sessionOwnsExecution(cached)).toBe(false);
+  });
+
+  it.each([
+    { stopRequested: true },
+    { terminalReason: "failed_provider" },
+    { lastTurnStatus: "paused_limit" },
+  ])("preserves control feedback when the transcript has not changed: %j", change => {
+    const previous = { id: "session-1", status: "ready", ledgerSeq: 31, messages: [] } as SessionDetail;
+    const outcome = mergeSessionDetailMessageWindowWithOutcome(previous, { ...previous, ...change });
+    const cached = sessionDetailSnapshotKey(previous) === sessionDetailSnapshotKey(outcome.detail) ? previous : outcome.detail;
+    expect(cached).toMatchObject(change);
+  });
+
+  it("keeps a newer turn running when an older turn has a terminal identity", () => {
+    const current = {
+      id: "session-1", status: "running", currentPhase: "running", activeTurnId: "turn-2",
+      lastTurnTerminalTurnId: "turn-1", terminalReason: "failed_provider", ledgerSeq: 32, messages: [],
+    } as SessionDetail;
+    const stale = { ...current, status: "failed", currentPhase: "failed", activeTurnId: "", ledgerSeq: 31 };
+    const outcome = mergeSessionDetailMessageWindowWithOutcome(current, stale);
+    expect(outcome.authorityAccepted).toBe(false);
+    expect(outcome.detail.activeTurnId).toBe("turn-2");
+    expect(sessionOwnsExecution(outcome.detail)).toBe(true);
+  });
+
   it.each([
     { id: "q-1", position: 1, status: "paused", content: "甲", sendNow: false },
     { id: "q-1", position: 1, status: "queued", content: "乙", sendNow: false },

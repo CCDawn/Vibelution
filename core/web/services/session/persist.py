@@ -52,6 +52,15 @@ def _apply_turn_failure_problem_code(conversation: dict[str, Any], problem_code:
     conversation.pop("lastTurnTerminalProblemCode", None)
 
 
+def _anchor_turn_terminal_state(conversation: dict[str, Any], turn_id: str) -> None:
+    normalized_turn_id = str(turn_id or "").strip()
+    if normalized_turn_id:
+        conversation["last_turn_terminal_turn_id"] = normalized_turn_id
+    else:
+        conversation.pop("last_turn_terminal_turn_id", None)
+        conversation.pop("lastTurnTerminalTurnId", None)
+
+
 def _service():
     """Late-bound facade module (avoids import cycles at package import time)."""
 
@@ -639,6 +648,7 @@ def _persist_session_turn_result(
             result=result if isinstance(result, dict) else None,
             stop_requested=False,
         )
+        _anchor_turn_terminal_state(conversation, turn_id)
         conversation["last_turn_error"] = turn_error
         conversation["updated_at"] = timestamp
         if not _commit_session_turn_runtime_state(
@@ -969,11 +979,7 @@ def _persist_session_turn_result(
     # Terminal anchor: "ready" is also written by stop handling and stale
     # restart repair, so the completion snapshot can only trust "ready" as a
     # terminal verdict when it is anchored to THIS turn's real settlement.
-    normalized_turn_id = str(turn_id or "").strip()
-    if normalized_turn_id:
-        conversation["last_turn_terminal_turn_id"] = normalized_turn_id
-    else:
-        conversation.pop("last_turn_terminal_turn_id", None)
+    _anchor_turn_terminal_state(conversation, turn_id)
     if not challenge_deadline_cancelled:
         conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(
             final_status,
@@ -1266,6 +1272,7 @@ def _persist_session_turn_runtime_error(
     conversation.pop("lastTurnTerminalProblemCode", None)
     conversation["last_turn_status"] = normalized_status
     conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(normalized_status)
+    _anchor_turn_terminal_state(conversation, turn_id)
     conversation["last_turn_error"] = turn_error
     conversation["updated_at"] = timestamp
     if not _commit_session_turn_runtime_state(
@@ -1438,6 +1445,7 @@ def _persist_session_turn_failure(session_id: str, context: dict[str, Any], exc:
         _apply_turn_failure_problem_code(conversation, classification.problem_code)
         conversation["last_turn_status"] = "failed"
         conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn("failed_provider")
+        _anchor_turn_terminal_state(conversation, turn_id)
         conversation["last_turn_error"] = turn_error
         conversation["updated_at"] = timestamp
         if not _commit_session_turn_runtime_state(
@@ -1566,6 +1574,7 @@ def _persist_session_turn_failure(session_id: str, context: dict[str, Any], exc:
     conversation["last_turn_error"] = turn_error
     conversation["last_turn_status"] = "failed"
     conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn("failed_runtime")
+    _anchor_turn_terminal_state(conversation, turn_id)
     conversation["updated_at"] = timestamp
     if not _commit_session_turn_runtime_state(
         session_id,
