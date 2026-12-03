@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from copy import deepcopy
 
 import pytest
@@ -149,3 +150,54 @@ def test_stale_dispatch_identity_guard_reads_one_reference_without_inventory_sca
     row["lastError"] = {"code": "RUNTIME_IDENTITY_MISMATCH"}
     assert runtime.inspect([event], now=10600)["wake"] == "none"
     assert reads and set(reads) == {"dispatch-original"}
+
+
+def test_stale_snapshot_cannot_publish_unbound_dispatch_candidate(platform, monkeypatch):
+    _, dispatch, runtime = platform
+    row = {"projectId": "project-a", "dispatchId": "dispatch-original", "nativeTaskId": "task-original",
+           "lastError": {"code": "NETWORK_ERROR"}}
+    dispatch.row = row
+    refresh(runtime, 10000, [row])
+    refresh(runtime, 10200, [row])
+    stale_event = refresh(runtime, 10400, [row])[0]
+    stale_snapshot = deepcopy(row)
+    row["lastError"] = {"code": "RUNTIME_IDENTITY_MISMATCH"}
+    observer = runtime._runtime
+    published = observer._event
+    attempted, completed = threading.Event(), threading.Event()
+    admissions, workers, exposed = [], [], []
+
+    def admit():
+        # Probe the same lock used by current(), making the publication gap
+        # deterministic without racing a scheduler or relying on a sleep.
+        acquired = observer._lock.acquire(blocking=False)
+        exposed.append(acquired)
+        attempted.set()
+        try:
+            admissions.append(observer.current(stale_event))
+        finally:
+            if acquired:
+                observer._lock.release()
+            completed.set()
+
+    def during_publication(*args, **kwargs):
+        event = published(*args, **kwargs)
+        if event["eventId"] == stale_event["eventId"]:
+            worker = threading.Thread(target=admit)
+            workers.append(worker)
+            worker.start()
+            assert attempted.wait(2)
+            # If the lock was free, admission must finish before the dispatch
+            # binding is attached. Otherwise it resumes after atomic publication.
+            if exposed[0]:
+                assert completed.wait(2)
+        return event
+
+    monkeypatch.setattr(observer, "_event", during_publication)
+    try:
+        assert refresh(runtime, 10600, [stale_snapshot]) == []
+    finally:
+        for worker in workers:
+            worker.join(timeout=2)
+    assert workers and completed.is_set()
+    assert admissions == [False]

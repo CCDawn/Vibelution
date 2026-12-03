@@ -729,6 +729,9 @@ class RuntimeWatchObserver:
                 projects.pop(project)
         with self._lock:
             self._prune(projects)
+            # Native admission must never see a dispatch event before its
+            # original reference is attached, including stale refresh snapshots.
+            events = self._dispatch_errors(list(dispatch_rows), projects, observed)
         lanes = [(project, kind) for project in sorted(projects) for kind in (*KINDS, "commands")]
         if not lanes:
             self._save()
@@ -744,7 +747,7 @@ class RuntimeWatchObserver:
             due.append((idx + 1, project, kind))
             if len(due) >= _CALLS:
                 break
-        events, cursor_advance = self._dispatch_errors(list(dispatch_rows), projects, observed), 0
+        cursor_advance = 0
         source = None
         with anyio.move_on_after(_BUDGET) as budget:
             for step_after, project, kind in due:
