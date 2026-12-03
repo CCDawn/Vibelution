@@ -18,6 +18,7 @@ from core.web.services.team_workflow.generic.models import Step
 from core.web.services.team_workflow.research_runtime.operator_authorization import server_operator_scope
 from tests.test_external_management_team import BINDING, env
 from tests.test_external_management_team_result import result_env, read
+from tests.test_configured_agent_creation import configured_env  # noqa: F401
 
 
 def parameters():
@@ -45,7 +46,8 @@ def blueprint_env(env, monkeypatch):
             pass
 
         def validate(self, plan):
-            assert not progress["calls"]
+            if progress.get("unavailable"):
+                raise ManagementError("MODEL_UNAVAILABLE", 422)
 
         def recover(self, plan, marker, stages):
             return deepcopy(progress["made"])
@@ -131,24 +133,70 @@ def test_ambiguous_creation_does_not_start_or_recreate(blueprint_env):
     assert c.progress["calls"] == []
 
 
-@pytest.mark.parametrize("drift", ["none", "current", "execution_session"])
-def test_actual_execution_session_pin_precedes_submit(monkeypatch, drift):
-    from core.web.services import agent_directory_service as directory
+def test_unavailable_model_blocks_original_resume_without_retry_loop(blueprint_env):
+    c = blueprint_env
+    upgrade(c)
+    c.progress["lose_ack"] = True
+    assert invoke(c)["resumeAllowed"]
+    c.progress["unavailable"] = True
+    assert c.service.team_receipt(*c.args, "request-1")["resumeAllowed"] is False
+    with pytest.raises(ManagementError, match="MODEL_UNAVAILABLE"):
+        invoke(c)
+    assert c.progress["calls"] == ["materialize"]
+
+
+@pytest.mark.parametrize("drift", ["none", "current", "execution_session", "live_registry"])
+def test_actual_execution_session_pin_precedes_submit(configured_env, monkeypatch, drift):
+    from core.web.services import agent_operation_service as operations
     from core.web.services.external_management.native import NativeAgentGateway
-    config = {"llmBindings": {"dialogue": {"modelId": "approved-model"}}, "permissionPreset": "auto_review"}
+    env = configured_env
+    agent = operations.create_configured_agent_with_session(
+        display_name="Pinned worker", primary_mode="chat", role_key="configured_worker",
+        prompt_template_id="prompt-chat-default", llm_bindings={"dialogue": {"modelId": "model-primary"}},
+        tool_policy={"allowedTools": []}, permission_preset="auto_review", source="pin-test")
+    gateway = NativeAgentGateway(env["root"])
+    config = gateway.compiled(agent["agentId"], agent["directSessionId"])
+    assert config
     monkeypatch.setattr(NativeAgentGateway, "current_compiled", lambda *_: {**config, "drift": True} if drift == "current" else config)
     monkeypatch.setattr(NativeAgentGateway, "compiled", lambda *_: {**config, "drift": True} if drift == "execution_session" else config)
     calls = []
-    monkeypatch.setattr(native, "submit", lambda attempt, prompt: calls.append(attempt["sessionId"]) or "turn-1")
-    attempt = {"agentId": "agent-1", "sessionId": "hidden-execution-session"}
+    monkeypatch.setattr(native, "_submit", lambda attempt, prompt, **kwargs: calls.append(attempt["sessionId"]) or "turn-1")
+    attempt = {"agentId": agent["agentId"], "sessionId": agent["directSessionId"], "key": "original-pin-key"}
+    if drift == "live_registry":
+        env["directory"].update_agent_instance(agent["agentId"], permission_preset="full_access")
     if drift == "none":
         assert native.submit_pinned(attempt, "goal", digest(config)) == "turn-1"
-        assert calls == ["hidden-execution-session"]
+        assert calls == [agent["directSessionId"]]
     else:
         with pytest.raises(native.WorkflowError, match="执行配置"):
             native.submit_pinned(attempt, "goal", digest(config))
         assert calls == []
     assert "expectedAgentConfigHash" not in Step(id="old", label="Old", kind="agent").model_dump(exclude_none=True)
+
+
+@pytest.mark.parametrize("change", ["none", "prompt", "source"])
+def test_pin_recovers_only_exact_original_admission_before_config_checks(configured_env, monkeypatch, change):
+    from core.web.services.session import journal_bridge, submit as admission
+    from core.web.services.external_management.native import NativeAgentGateway
+
+    attempt = {"agentId": "agent-1", "sessionId": "session-1", "key": "original-key"}
+    options = {"content": "original goal", "attachment_ids": None, "references": None,
+               "mental_model_enabled": None, "runtime_status_enabled": None, "turn_mode": "",
+               "write_intent": None, "message_metadata": None, "message_source": "generic_team_workflow",
+               "turn_status_tail": None, "model_selection": None}
+    event = SimpleNamespace(turn_id="original-turn", payload={
+        "source": "other" if change == "source" else "generic_team_workflow",
+        "metadata": {"clientSubmissionFingerprint": admission._session_submission_fingerprint(**options)}})
+    monkeypatch.setattr(native, "_detail", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(journal_bridge, "load_session_conversation_events_by_correlation", lambda *_args, **_kwargs: [event])
+    monkeypatch.setattr(NativeAgentGateway, "current_compiled", lambda *_: pytest.fail("accepted work must not be repinned"))
+    monkeypatch.setattr(native, "_submit", lambda *_args, **_kwargs: pytest.fail("accepted work must not be resubmitted"))
+    prompt = "changed goal" if change == "prompt" else "original goal"
+    if change == "none":
+        assert native.submit_pinned(attempt, prompt, "changed-config") == "original-turn"
+    else:
+        with pytest.raises((native.WorkflowError, ValueError)):
+            native.submit_pinned(attempt, prompt, "changed-config")
 
 
 def test_non_developer_final_step_reads_original_journal(result_env):

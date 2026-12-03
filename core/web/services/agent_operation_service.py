@@ -174,8 +174,8 @@ def create_configured_agent_with_session(
 
     The first registry write already has the explicit private ToolPolicy. Final
     profiles and permission are published through the usual catalog owner before
-    directory sync imports a compiled snapshot. Lifecycle -> state is the native
-    lock order; no state lock spans Session creation. There are no retry loops:
+    directory sync imports a compiled snapshot. Native chat -> Agent lifecycle
+    lock order also covers Session creation. There are no retry loops:
     callers retain their durable intent on any uncertain failure. The Session
     key protects Session admission, not a second call to Agent creation itself.
     """
@@ -195,7 +195,7 @@ def create_configured_agent_with_session(
         CONVERSATION_INDEX_KIND_PERSONAL_AGENT))
     if delegation_policy is not None:
         initial_metadata["delegationPolicy"] = dict(delegation_policy)
-    with agent_directory_service.agent_session_lifecycle_transaction():
+    with session_service.session_agent_lifecycle_transaction():
         agent = agent_directory_service.create_agent_instance(display_name=name, llm_bindings=bindings,
             primary_mode=primary_mode, role_key=role_key, prompt_template_id=prompt_template_id,
             initial_tool_policy=policy, context_compression_policy=context_compression_policy,

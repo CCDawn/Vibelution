@@ -66,10 +66,11 @@ def create(attempt: dict, run: dict, step: dict) -> str:
     return session_id
 
 
-def _detail(attempt: dict) -> dict:
+def _detail(attempt: dict, *, read_only: bool = False) -> dict:
     from core.web.services.session_service import get_session_detail
 
-    detail = get_session_detail(attempt["sessionId"], include_secondary=False, message_limit=1)
+    options = {"read_only": True} if read_only else {}
+    detail = get_session_detail(attempt["sessionId"], include_secondary=False, message_limit=1, **options)
     if not detail:
         raise SessionUnavailable("原生会话已不存在；确认旧轮次结束后可重试。",
                                  safe_new_attempt=_inactive(attempt, None))
@@ -82,9 +83,13 @@ def _detail(attempt: dict) -> dict:
 
 
 def submit(attempt: dict, prompt: str) -> str:
+    return _submit(attempt, prompt)
+
+
+def _submit(attempt: dict, prompt: str, *, read_only: bool = False) -> str:
     from core.web.services.session_service import submit_session_message
 
-    _detail(attempt)
+    _detail(attempt, read_only=read_only)
     result = submit_session_message(
         attempt["sessionId"], prompt, client_submission_id=attempt["key"],
         message_source="generic_team_workflow", lightweight_response=True,
@@ -97,18 +102,60 @@ def submit(attempt: dict, prompt: str) -> str:
 
 
 def submit_pinned(attempt: dict, prompt: str, expected_hash: str) -> str:
-    """Validate the actual execution Session against the frozen creation plan."""
-    from core.web.services import agent_directory_service as directory
+    """Recover an accepted Turn, or validate the live config before first submit."""
+    from core.web.services.agent_config_authority import canonical_agent_config_payload
+    from core.web.services import session_service as sessions
     from core.web.services.external_management.native import NativeAgentGateway
     from core.web.services.external_management.store import digest
 
-    with directory.agent_session_lifecycle_transaction():
-        gateway = NativeAgentGateway(directory.PROJECT_ROOT)
+    # Same lock order as native archive and submit. Admission is reentrant on
+    # this exact project/Session, including the nested native submit below.
+    with sessions._session_submit_admit_lock(attempt["sessionId"]), sessions.session_agent_lifecycle_transaction():
+        _detail(attempt, read_only=True)
+        if accepted := _accepted_pinned_turn(attempt, prompt):
+            return accepted
+        gateway = NativeAgentGateway(sessions.PROJECT_ROOT)
+        directory = gateway._owners()
+        with directory._STATE_LOCK:
+            rows = [row for row in directory.load_state().get("agents", [])
+                    if row.get("agentId") == attempt["agentId"]]
+            config = canonical_agent_config_payload(rows[0]) if len(rows) == 1 else {}
+            live = ({**config, "toolPolicy": directory._effective_agent_tool_policy(
+                config["toolPolicy"], config["delegationPolicy"])} if config else {})
         current = gateway.current_compiled(attempt["agentId"])
         compiled = gateway.compiled(attempt["agentId"], attempt["sessionId"])
-        if not current or not compiled or digest(current) != expected_hash or digest(compiled) != expected_hash:
+        if (not live or digest(live) != expected_hash or not current or not compiled
+                or digest(current) != expected_hash or digest(compiled) != expected_hash):
             raise WorkflowError("Agent执行配置与原团队计划不一致；已保留原任务，停止派发。")
-        return submit(attempt, prompt)
+        return _submit(attempt, prompt, read_only=True)
+
+
+def _accepted_pinned_turn(attempt: dict, prompt: str) -> str:
+    """Read the original admission without POST or configuration initialization."""
+    from core.web.services import session_service as sessions
+    from core.web.services.session import journal_bridge, submit as admission
+
+    events = journal_bridge.load_session_conversation_events_by_correlation(
+        attempt["sessionId"], event_type=sessions.EVENT_USER_MESSAGE,
+        correlation_id=attempt["key"], project_root=sessions.PROJECT_ROOT,
+    )
+    if not events:
+        return ""
+    turn_ids = {str(event.turn_id or "") for event in events}
+    if len(turn_ids) != 1 or not all((event.payload or {}).get("source") == "generic_team_workflow" for event in events):
+        raise WorkflowError("原生派发记录身份不匹配，停止派发。")
+    options = {"content": prompt, "attachment_ids": None, "references": None,
+               "mental_model_enabled": None, "runtime_status_enabled": None, "turn_mode": "",
+               "write_intent": None, "message_metadata": None, "message_source": "generic_team_workflow",
+               "turn_status_tail": None, "model_selection": None}
+    fingerprint = admission._session_submission_fingerprint(**options)
+    for event in events:
+        admission._validate_submission_event_fingerprint(
+            sessions, event, expected_fingerprint=fingerprint, lang="zh", allow_legacy_replay=False, **options)
+    turn_id = next(iter(turn_ids))
+    if not turn_id:
+        raise WorkflowError("原生派发记录缺少轮次标识，停止派发。")
+    return turn_id
 
 
 def snapshot(attempt: dict) -> dict:

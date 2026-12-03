@@ -71,6 +71,7 @@ class BlueprintIntents(TeamIntents):
                         return result, evidence, None
             if record.get("flowRecipeFingerprint") != _FLOW_RECIPE:
                 return result, evidence, None
+            self.gateway.validate(parameters)
             created = self.gateway.recover(parameters, record["marker"], record["blueprintStages"])
             if not created:
                 result["resumeAllowed"] = self.gateway.can_resume(parameters, record["marker"], record["blueprintStages"])
@@ -126,13 +127,16 @@ class BlueprintIntents(TeamIntents):
                           "finalStepId": parameters["blueprint"]["members"][-1]["member_key"],
                           "flowId": "ops-dev-" + key[:32], "phase": "materialization_pending"}
                 self.store.write(path, record)
+            view, evidence, _ = self._view(record, reused=reused)
+            if view["verified"]:
+                self.store.write(path, evidence)
+                return view
+            # A known unavailable model/tool is a preflight error, not a lost
+            # creation ACK. Surface it before the uncertain-effect boundary.
+            self.gateway.validate(parameters)
+            if not view["resumeAllowed"]:
+                return view
             try:
-                view, evidence, _ = self._view(record, reused=reused)
-                if view["verified"]:
-                    self.store.write(path, evidence)
-                    return view
-                if not view["resumeAllowed"]:
-                    return view
                 if view["phase"] == "materialization_pending":
                     self.gateway.materialize(parameters, record["marker"], record["blueprintStages"],
                                              lambda: self.store.write(path, record))

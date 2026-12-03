@@ -73,6 +73,7 @@ class BlueprintGateway:
         self.native = team_gateway
 
     def validate(self, parameters):
+        from config.public_config import list_llm_model_options
         from core.web.services import tool_policy_configuration_service, tool_registry_service
 
         members = _members(parameters)
@@ -80,9 +81,13 @@ class BlueprintGateway:
         directory = self.native.agents._owners()
         if self.native.agents._control_store() is None:
             raise _error()
-        for model_id in dict.fromkeys(member["model_id"] for member in members):
-            self.native.agents._model(model_id)
         snapshot = ExistingStateSnapshot(self.native.project_root, directory, pin_workspace=True)
+        available_models = {row["model_id"] for row in list_llm_model_options(snapshot.config)}
+        providers = snapshot.config.get("llm", {}).get("providers") or {}
+        for model_id in dict.fromkeys(member["model_id"] for member in members):
+            provider = providers.get(model_id.split("/", 1)[0], {})
+            if provider.get("enabled", True) is False or model_id not in available_models:
+                raise _error("MODEL_UNAVAILABLE", 422)
         tools = tool_registry_service.get_existing_tool_registry(snapshot)["tools"]
         available = {row["name"] for row in tools if tool_policy_configuration_service._tool_available(row)}
         required = {name for member in members for name in member_configuration(member)["tool_policy"]["allowedTools"]}

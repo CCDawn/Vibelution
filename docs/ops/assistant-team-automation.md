@@ -45,7 +45,7 @@
 
 `team_status` 只读。仅 `resumeAllowed=true` 时，助理使用**原完整参数和原 request_id** 继续原 POST。未知或冲突禁止换 key 重建；无法证明完整的部分创建保留待核对，不通过重放修显示。
 
-实际步骤使用独立隐藏 Session，首次提交前在原生生命周期锁内核对实际 Session 和当前 Agent compiled 配置均匹配冻结指纹，漂移则阻止提交。最终结果使用冻结的 `finalStepId`，保留原流程、attempt、成员关系与 Journal 校验。原 `team_status`、`team_result` 和巡检继续收件；受理、启动、业务完成分别报告。
+实际步骤使用独立隐藏 Session，首次提交前按 Session admission → chat → Agent 原生锁顺序，核对 live Agent registry、当前 compiled 配置和实际 Session compiled 配置均匹配计划指纹，漂移则阻止提交。丢失 ACK 时先只读核对原提交 key、来源和请求指纹，接回原 Turn，不因配置后来变化而重派。提交后 worker 和工具权限继续采用原生运行时权威；此检查不承诺锁住整轮配置，运行中修改 Agent 或临时授权仍按原生规则生效。最终结果使用冻结的 `finalStepId`，保留原流程、attempt、成员关系与 Journal 校验。原 `team_status`、`team_result` 和巡检继续收件；受理、启动、业务完成分别报告。
 
 这是一轮有限流程，不自动打开无限科研迭代，不重放具有未知外部副作用的实验。自动配置和跟进不等于任何任务都能无人干预完成。
 

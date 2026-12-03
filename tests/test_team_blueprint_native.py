@@ -64,6 +64,17 @@ def test_blueprint_schema_and_fixed_capabilities(blueprint_env):
         TeamBlueprint.model_validate({"version": True, "members": [parsed.members[0].model_dump()]})
 
 
+def test_model_tool_preflight_is_existing_only_even_with_cold_config(blueprint_env, monkeypatch):
+    from config import public_config
+
+    env, gateway, parameters, _ = blueprint_env
+    monkeypatch.setattr(public_config, "load_public_config", lambda *_args, **_kwargs: pytest.fail("read must not initialize config"))
+    paths = [env["directory"].CONFIG_PATH, env["directory"].registry_path()]
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.exists() else None for p in paths}
+    gateway.validate(parameters)
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) if p.exists() else None for p in paths}
+
+
 def _registry_members(env):
     return [row for row in env["directory"].load_state()["agents"]
             if row.get("metadata", {}).get("teamBlueprintInstantiation")]
