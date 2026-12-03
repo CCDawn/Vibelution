@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import json
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from .task_preflight import RequiredTools
 
 MAX_WRITE_TASK_CHARS = 12000
 
 
-class DispatchWrite(BaseModel):
+class DispatchWrite(RequiredTools):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     project_id: str = Field(min_length=1, max_length=160)
@@ -18,6 +21,13 @@ class DispatchWrite(BaseModel):
     task: str = Field(min_length=1, max_length=MAX_WRITE_TASK_CHARS)
     title: str = Field(default="", max_length=160,
         description="简短可识别的任务名称，单行且不超过160字符；新任务应明确填写。")
+
+    @model_validator(mode="after")
+    def combined_approval_budget(self):
+        if self.required_tools and len(json.dumps(self.model_dump(mode="json", exclude_unset=True),
+                ensure_ascii=False, separators=(",", ":"))) > 16000:
+            raise ValueError("Combined dispatch arguments exceed the 16000-character native approval budget; reduce the task or required tools")
+        return self
 
     @field_validator("project_id", "agent_id", "dispatch_id")
     @classmethod
@@ -53,4 +63,5 @@ def dispatch_write_approval_summary(parameters: dict) -> dict:
         "assistantRequestedPermission": "workspace_write",
         "assistantTask": values.task,
         **({"assistantTitle": values.title} if values.title else {}),
+        **({"assistantRequiredTools": values.required_tools} if values.required_tools else {}),
     }

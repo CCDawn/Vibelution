@@ -7,7 +7,7 @@ import re
 import secrets
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from core.external_agent.backend_client import BackendClientError, ManagedAgentBackendClient, _read_json
 from core.infrastructure.launcher_assistant_authority import current_launcher_authority
@@ -68,6 +68,28 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
     async def management_agent_list(self, **parameters) -> dict[str, Any]:
         return await super().management_agent_list(**{**parameters,
             "dispatch_context": "launcher_local" if self._launcher_capability else "external"})
+
+    async def execution_profile(self, *, agent_id: str, permission_profile: str, required_tools: list[str]) -> dict:
+        from pydantic import ValidationError
+        from .task_preflight import ExecutionProfile, RequiredTools
+
+        if not self._launcher_capability:
+            raise BackendClientError("Launcher authority required.", code="LAUNCHER_AUTHORITY_REQUIRED")
+        required = RequiredTools(required_tools=required_tools).required_tools
+        if permission_profile not in {"read_only", "workspace_write"}:
+            raise BackendClientError("Unsupported task profile.", code="INVALID_DISPATCH")
+        query = urlencode([("permission_profile", permission_profile), *[("required_tools", name) for name in required]])
+        value = await self._request_json("GET", _LOCAL_PREFIX + "agents/" + quote(agent_id, safe="")
+            + "/execution-profile?" + query, management_auth=("launcher-local", self._launcher_capability))
+        try:
+            profile = ExecutionProfile.model_validate(value)
+            if (profile.agentId != agent_id or profile.permissionProfile != permission_profile
+                    or profile.requiredTools != required):
+                raise ValueError("Execution profile changed request identity")
+        except (ValidationError, ValueError):
+            raise BackendClientError("Task execution capabilities could not be verified.",
+                                     code="BACKEND_PROTOCOL_ERROR") from None
+        return profile.model_dump()
 
     @property
     def management_epoch(self) -> str:

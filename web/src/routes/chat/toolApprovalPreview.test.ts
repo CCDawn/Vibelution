@@ -85,13 +85,17 @@ describe("Launcher autonomy approvals use the existing complete VUI preview", ()
   });
   it("renders the entire derived task through the ordinary formatter in both languages", () => {
     const task = "🧭".repeat(11999) + "终";
+    const taskTitle = "断线恢复 🧭";
+    const tools = Array.from({ length: 32 }, (_, i) => `${String(i).padStart(2, "0")}:-${"X".repeat(116)}`);
     const summary = { assistantAction: "dispatch_derived", assistantAutonomyPreviewVersion: 1, assistantParametersDigest: "a".repeat(64),
       assistantDetailsOmitted: false, assistantTargets: { goal_id: "goal-a", project_id: "project-a", agent_id: "agent-a",
-        dispatch_id: "dispatch-a", permission_profile: "workspace_write" }, assistantTask: task, assistantTaskChars: "12000",
+        dispatch_id: "dispatch-a", permission_profile: "workspace_write", title: taskTitle, required_tools: tools }, assistantTask: task, assistantTaskChars: "12000",
       assistantTaskDigest: "b".repeat(64), assistantRequestedPermission: "workspace_write" };
     for (const lang of ["zh", "en"] as const) {
       const text = toolApprovalActionPreview(summary, "personal_assistant_manage_tool", lang);
       expect(text).toContain(task);
+      expect(text).toContain(`${lang === "zh" ? "任务标题" : "Task title"}: ${taskTitle}`);
+      expect(text).toContain([lang === "zh" ? "必需工具:" : "Required tools:", ...tools.map(name => `- ${name}`)].join("\n"));
       for (const value of ["goal-a", "project-a", "agent-a", "dispatch-a", "workspace_write"]) expect(text).toContain(value);
       expect(text).not.toContain("[object Object]");
     }
@@ -515,6 +519,28 @@ describe("toolApprovalPreview", () => {
     ]) {
       expect(dispatchWritePreviewIsValid(invalid)).toBe(false);
       expect(toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "zh")).toContain("参数无法核对");
+    }
+  });
+  it("shows the native write dispatch title and every required tool in both languages", () => {
+    const task = `检查 🧭 与 e\u0301\n${"保留全文。".repeat(200)}`;
+    const summary = { argumentKeys: ["action", "arguments_json"], assistantAction: "dispatch_write",
+      assistantTargets: { project_id: "project-a", agent_id: "agent-a", dispatch_id: "dispatch-a" },
+      assistantRequestedPermission: "workspace_write", assistantTask: task,
+      assistantTitle: "断线恢复 🧭", assistantRequiredTools: ["cli_tool", "read_file_tool"] };
+    expect(dispatchWritePreviewIsValid(summary)).toBe(true);
+    for (const lang of ["zh", "en"] as const) {
+      const text = toolApprovalActionPreview(summary, "personal_assistant_manage_tool", lang);
+      expect(text).toContain(`${lang === "zh" ? "任务标题" : "Task title"}: 断线恢复 🧭`);
+      expect(text).toContain(`${lang === "zh" ? "必需工具" : "Required tools"}:\n- cli_tool\n- read_file_tool`);
+      expect(text.endsWith(task)).toBe(true);
+    }
+    for (const patch of [{ assistantTitle: "" }, { assistantTitle: "line\nforged" }, { assistantRequiredTools: [] },
+      { assistantRequiredTools: ["x", "x"] }, { assistantRequiredTools: ["z", "a"] }, { assistantRequiredTools: ["x.y"] },
+      { assistantRequiredTools: Array.from({ length: 33 }, (_, i) => `tool_${i}`) }, { unexpected: "unreviewable" },
+      { assistantTargets: { ...summary.assistantTargets, unexpected: "unreviewable" } }]) {
+      const invalid = { ...summary, ...patch };
+      expect(dispatchWritePreviewIsValid(invalid)).toBe(false);
+      expect(toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "en")).toContain("cannot be verified");
     }
   });
   it("names semantic API operations and shows concrete targets and impact", () => {

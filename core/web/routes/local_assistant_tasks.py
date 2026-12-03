@@ -1,12 +1,13 @@
 """Private Launcher transport; existing external routes retain their policy."""
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from hashlib import sha256
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from core.infrastructure.launcher_assistant_authority import verify_launcher_authority
 from core.web.routes import external_agent
+from core.web.services.local_assistant.preflight import MAX_REQUIRED_TOOLS, PermissionProfile, execution_profile
 from core.web.services.local_assistant.service import build_local_service, route_service
 
 LOCAL_ASSISTANT_LEASE_SECONDS = 300
@@ -37,6 +38,35 @@ async def _local_principal(request: Request):
 
 router = APIRouter()
 router.include_router(external_agent.router, prefix="/local-assistant", dependencies=[Depends(_local_principal)])
+
+
+ToolName = Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_:-]+$")]
+
+
+class ExecutionProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    agentId: str = Field(min_length=1, max_length=160)
+    permissionProfile: PermissionProfile
+    availableTools: list[ToolName] = Field(max_length=256)
+    requiredTools: list[ToolName] = Field(max_length=MAX_REQUIRED_TOOLS)
+    missingTools: list[ToolName] = Field(max_length=MAX_REQUIRED_TOOLS)
+    ready: bool
+    grantsPermission: Literal[False]
+    snapshotOnly: Literal[True]
+    approvalPolicy: Literal["native_per_call"]
+
+
+@router.get("/local-assistant/v1/external-agent/agents/{agent_id}/execution-profile",
+            dependencies=[Depends(_local_principal)], response_model=ExecutionProfileResponse)
+def get_execution_profile(agent_id: str, response: Response, permission_profile: PermissionProfile,
+                          required_tools: Annotated[list[ToolName] | None, Query()] = None):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return execution_profile(route_service.get(), agent_id=agent_id,
+                                 permission_profile=permission_profile, required_tools=required_tools or [])
+    except Exception as exc:
+        raise external_agent._handle_service_error(exc) from exc
 
 
 class ContactDeliveryPayload(BaseModel):

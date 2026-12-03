@@ -50,6 +50,25 @@ const scopes: Rule = value => Array.isArray(value) && value.length > 0 && value.
   && value.every(item => typeof item === "string" && Object.hasOwn(scopeLabels, item))
   && value.every((item, index) => index === 0 || value[index - 1] < item);
 
+export function dispatchTitleIsValid(value: unknown): value is string {
+  return typeof value === "string" && value === value.trim() && Array.from(value).length <= 160
+    && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value);
+}
+
+export function dispatchRequiredToolsAreValid(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > 32) return false;
+  let previous = "";
+  for (const name of value) {
+    if (typeof name !== "string" || !/^[A-Za-z0-9_:-]{1,120}(?![\s\S])/.test(name) || name <= previous) return false;
+    previous = name;
+  }
+  return true;
+}
+
+export function dispatchRequiredToolLines(tools: string[], lang: "zh" | "en"): string[] {
+  return tools.length ? [lang === "zh" ? "必需工具:" : "Required tools:", ...tools.map(name => `- ${name}`)] : [];
+}
+
 export function autonomyActionIsKnown(value: unknown): value is AutonomyAction {
   return typeof value === "string" && Object.hasOwn(AUTONOMY_APPROVAL_LABELS, value);
 }
@@ -63,8 +82,11 @@ function validTargets(action: AutonomyAction, value: unknown): boolean {
     const rows = (value as Record<string, unknown>).targets as Record<string, unknown>[];
     return new Set(rows.map(row => JSON.stringify([row.project_id, row.agent_id]))).size === rows.length;
   }
-  if (action === "dispatch_derived") return exact(value, {
-    goal_id: goalId, project_id: id, agent_id: id, dispatch_id: dispatchId, permission_profile: permission });
+  if (action === "dispatch_derived") return record(value) && exact(value, {
+    goal_id: goalId, project_id: id, agent_id: id, dispatch_id: dispatchId, permission_profile: permission,
+    ...(Object.hasOwn(value, "title") ? { title: dispatchTitleIsValid } : {}),
+    ...(Object.hasOwn(value, "required_tools") ? { required_tools: dispatchRequiredToolsAreValid } : {}),
+  });
   const common = { project_id: id, request_id: goalId };
   if (action === "research_command") {
     if (!exact(value, { ...common, run_id: id, team_id: id, flow_id: id,
@@ -141,6 +163,8 @@ export function autonomyApprovalText(summary: Summary, lang: "zh" | "en" = "zh")
     line("绑定授权目标", "Bound authorization goal", target.goal_id);
     line("项目", "Project", target.project_id); line("Agent", "Agent", target.agent_id); line("派遣 ID", "Dispatch ID", target.dispatch_id);
     line("请求权限", "Requested permission", permissionText(target.permission_profile));
+    if (target.title) line("任务标题", "Task title", target.title);
+    lines.push(...dispatchRequiredToolLines((target.required_tools as string[] | undefined) ?? [], lang));
     lines.push(choose("实际执行仍受目标权限和本次原生审批约束。", "Execution remains subject to target permissions and this native approval."));
     line("任务全文（码点数）", "Complete task (code points)", source.assistantTaskChars);
     lines.push(source.assistantTask as string);

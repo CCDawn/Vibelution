@@ -380,7 +380,9 @@ class DelegationManager:
 
     async def derived(self, parameters, runtime):
         args = DerivedDispatch.model_validate(parameters)
-        child_identity = args.model_dump(exclude={"dispatch_id"})
+        child_identity = args.model_dump(exclude={"dispatch_id", "required_tools"})
+        if args.required_tools:
+            child_identity["required_tools"] = args.required_tools
         if not args.title:
             child_identity.pop("title")  # Preserve pre-title child fingerprints.
         identity = _hash(child_identity)
@@ -410,7 +412,7 @@ class DelegationManager:
                 await anyio.to_thread.run_sync(self._verify, row, runtime)
                 return await self.dispatch._dispatch(args.project_id, agent_id=args.agent_id, task=args.task,
                     dispatch_id=args.dispatch_id, title=args.title,
-                    permission_profile=args.permission_profile, derived_ref=reference)
+                    permission_profile=args.permission_profile, derived_ref=reference, required_tools=args.required_tools)
 
 
 def contracts():

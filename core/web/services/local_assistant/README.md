@@ -33,6 +33,17 @@
 测试和构建会执行项目代码；这是任务授权策略，不是操作系统沙箱。私有凭据证明
 同一 OS 用户下的持有者，不声称能隔离该用户下任意恶意原生程序。
 
+`preflight` 提供私有 Launcher `GET agents/{agent_id}/execution-profile`，在所选
+`read_only` 或 `workspace_write` 档下，交集核对现有 runtime policy 与原生最终工具
+评估。`read_only` 不包含 `cli_tool`；写任务的显式封禁也不会被覆盖。它复用目录读取的
+现有冷修复语义，但不创建任务、Session、worktree 或执行授权。返回只是当前快照，
+`grantsPermission=false`，工具调用时仍有参数级原生审批，不保证未来配置不变。
+Launcher `dispatch_preflight` 不需要新增 `operations:read`。派单可将最多32个必需工具
+通过 `required_tools` 绑定稳定请求；非空时在原生 start 前重查，缺项返回
+`REQUIRED_TOOLS_UNAVAILABLE`，不调用模型、不自动提升权限。旧客户端缺少预检接口
+同样拒绝带要求的派单。空要求保留旧请求指纹；非空要求参与指纹，改要求必须显式新任务，
+不能覆盖原派单。已有原生任务的查询或重试仍返回原回执，不重新执行预检或 start。
+
 `contact` 为原生 Launcher 任务增加有界的异步联系通道。`launcher_assistant_contact_tool`
 从后端拥有的 task→Agent→Session 关系验证身份；普通目录工具额外返回独立的 Launcher
 助理 contact 卡片，不伪造本项目 Agent 或 Session。未授权、近期观察在线与离线/未观察

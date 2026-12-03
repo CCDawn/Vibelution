@@ -1,6 +1,7 @@
 import { TOOL_APPROVAL_LABELS } from "./toolApprovalLabels";
 import { ASSISTANT_ACTION_LABELS } from "../../components/conversation/assistantActionLabels";
-import { autonomyActionIsKnown, autonomyApprovalText } from "./autonomyApprovalPreview";
+import { autonomyActionIsKnown, autonomyApprovalText, dispatchRequiredToolLines,
+  dispatchRequiredToolsAreValid, dispatchTitleIsValid } from "./autonomyApprovalPreview";
 import { providerModelApprovalText } from "./providerApprovalPreview";
 import { agentConfigurationApprovalActionIsKnown, agentConfigurationApprovalText } from "./agentConfigurationApprovalPreview";
 export { providerModelApprovalPreviewIsValid } from "./providerApprovalPreview";
@@ -296,17 +297,17 @@ export function browserInteractPreviewIsValid(summary: Record<string, unknown> |
 /** A write dispatch must show the same complete request that approval binds. */
 export function dispatchWritePreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
   if (!summary || summary.assistantAction !== "dispatch_write" || summary.assistantArgumentsInvalid
-    || summary.assistantRequestedPermission !== "workspace_write") return false;
-  const targets = summary.assistantTargets;
-  if (!targets || typeof targets !== "object" || Array.isArray(targets)) return false;
-  const { project_id: project, agent_id: agent, dispatch_id: dispatch } = targets as Record<string, unknown>;
-  const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}(?![\s\S])/;
-  const dispatchPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}(?![\s\S])/;
+    || summary.assistantDetailsOmitted || summary.assistantRequestedPermission !== "workspace_write") return false;
+  const permitted = new Set(["argumentKeys", "assistantAction", "assistantTargets", "assistantRequestedPermission",
+    "assistantTask", "assistantTitle", "assistantRequiredTools", "assistantArgumentsInvalid", "assistantDetailsOmitted"]);
+  if (Object.keys(summary).some(key => !permitted.has(key)) || !previewExact(summary.assistantTargets, {
+    project_id: previewId, agent_id: previewId, dispatch_id: previewDispatchId,
+  })) return false;
+  if (Object.hasOwn(summary, "assistantTitle") && (!dispatchTitleIsValid(summary.assistantTitle) || !summary.assistantTitle)) return false;
+  if (Object.hasOwn(summary, "assistantRequiredTools")
+    && (!dispatchRequiredToolsAreValid(summary.assistantRequiredTools) || !summary.assistantRequiredTools.length)) return false;
   const task = summary.assistantTask;
-  return typeof project === "string" && idPattern.test(project)
-    && typeof agent === "string" && idPattern.test(agent)
-    && typeof dispatch === "string" && dispatchPattern.test(dispatch)
-    && typeof task === "string" && !!task && task === task.trim()
+  return typeof task === "string" && !!task && task === task.trim()
     && Array.from(task).length <= 12000
     && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(task.replace(/[\n\t]/g, ""));
 }
@@ -554,6 +555,8 @@ export function toolApprovalActionPreview(
       return [title, `${lang === "zh" ? "项目" : "Project"}: ${identity.project_id}`,
         `Agent: ${identity.agent_id}`, `${lang === "zh" ? "派遣 ID" : "Dispatch ID"}: ${identity.dispatch_id}`,
         `${lang === "zh" ? "申请权限" : "Requested permission"}: workspace_write`,
+        ...(summary.assistantTitle ? [`${lang === "zh" ? "任务标题" : "Task title"}: ${summary.assistantTitle}`] : []),
+        ...dispatchRequiredToolLines((summary.assistantRequiredTools as string[] | undefined) ?? [], lang),
         lang === "zh" ? "目标项目可能限制实际权限，请以回执为准。" : "The project may restrict effective permission; check the receipt.",
         `${lang === "zh" ? "任务原文" : "Original task"}:`, summary.assistantTask as string].join("\n");
     }

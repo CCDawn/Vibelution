@@ -1367,12 +1367,39 @@ class DispatchService:
     async def dispatch(
         self, project_id: str, *, agent_id: str, task: str, dispatch_id: str,
         title: str = "", permission_profile: str = "read_only", source_ref: dict | None = None,
+        required_tools: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize new admissions with the migration dispatch fence."""
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch(project_id, agent_id=agent_id, task=task, dispatch_id=dispatch_id,
-                                        title=title, permission_profile=permission_profile, source_ref=source_ref)
+                                        title=title, permission_profile=permission_profile, source_ref=source_ref,
+                                        required_tools=required_tools)
+
+    async def execution_profile(self, project_id: str, *, agent_id: str,
+                                permission_profile: str = "read_only", required_tools: list[str] | None = None) -> dict:
+        from .task_preflight import RequiredTools
+
+        required = RequiredTools(required_tools=[] if required_tools is None else required_tools).required_tools
+        return await self._call(project_id, lambda client: self._execution_profile(
+            client, agent_id=agent_id, permission_profile=permission_profile, required_tools=required))
+
+    @staticmethod
+    async def _execution_profile(client, *, agent_id, permission_profile, required_tools):
+        from .task_preflight import ExecutionProfile
+
+        query = getattr(client, "execution_profile", None)
+        if not callable(query):
+            raise DispatchError("执行工具预检暂不可用；保留原请求，不创建执行任务。", code="EXECUTION_PREFLIGHT_UNAVAILABLE")
+        value = await query(agent_id=agent_id, permission_profile=permission_profile, required_tools=required_tools)
+        try:
+            profile = ExecutionProfile.model_validate(value)
+            if (profile.agentId != agent_id or profile.permissionProfile != permission_profile
+                    or profile.requiredTools != required_tools):
+                raise ValueError("Execution profile identity changed")
+        except ValueError:
+            raise DispatchError("执行工具预检结果无法核实。", code="BACKEND_PROTOCOL_ERROR") from None
+        return profile.model_dump()
 
     async def _dispatch(
         self,
@@ -1385,6 +1412,7 @@ class DispatchService:
         permission_profile: str = "read_only",
         source_ref: dict | None = None,
         derived_ref: dict | None = None,
+        required_tools: list[str] | None = None,
     ) -> dict[str, Any]:
         """Persist the idempotency ref before sending, without storing the prompt.
 
@@ -1393,6 +1421,9 @@ class DispatchService:
         never started again, including after transport errors or lease expiry.
         """
         project_root = self._project(project_id)
+        from .task_preflight import RequiredTools
+
+        required = RequiredTools(required_tools=[] if required_tools is None else required_tools).required_tools
         self._validate_id(dispatch_id)
         agent_id, task, title = str(agent_id).strip(), str(task).strip(), str(title).strip()
         if not agent_id or len(agent_id) > 200 or not task or len(task) > 64_000 or len(title) > 160:
@@ -1419,6 +1450,7 @@ class DispatchService:
         request_digest = _digest(json.dumps({
             "projectId": project_id, "agentId": agent_id, "task": task,
             "title": title, "permissionProfile": permission_profile,
+            **({"requiredTools": required} if required else {}),
         }, sort_keys=True, ensure_ascii=False))
         async with self._dispatch_lock(dispatch_id):
             self._project(project_id)
@@ -1460,6 +1492,8 @@ class DispatchService:
                     record["sourceRef"] = deepcopy(source_ref)
                 if derived_ref is not None:
                     record["derivedSourceRef"] = deepcopy(derived_ref)
+                if required:
+                    record["requiredTools"] = required
                 self._save(record)
             # A durable credential is persisted before the first POST (client
             # invariant), so a record without a minted capability never reached
@@ -1469,26 +1503,51 @@ class DispatchService:
             # key. Records from before this field exist count as minted-absent
             # (False) but the marking below heals them from the shared ledger.
             require_existing = bool(record.get("capabilityMinted"))
+
+            async def start(client):
+                if required:
+                    # A durable credential proves an earlier POST may have
+                    # reached the native owner, even if the ACK was lost before
+                    # capabilityMinted was saved. Recover that original receipt
+                    # before consulting changed policy. A generic 404 is not
+                    # proof of non-submission (it can also mean degraded state).
+                    probe = getattr(client, "task_capability_present", None)
+                    if not callable(probe):
+                        raise DispatchError("无法核对原派单凭据；保留原编号查询，不重新派单。",
+                                            code="ORIGINAL_RECEIPT_UNAVAILABLE")
+                    if require_existing or await probe(client_request_id=record["clientRequestId"]):
+                        record["capabilityMinted"] = True
+                        lookup = getattr(client, "get_task_for_request", None)
+                        if not callable(lookup):
+                            raise DispatchError("原任务回执暂不可读；保留原编号查询，不重新派单。",
+                                                code="ORIGINAL_RECEIPT_UNAVAILABLE")
+                        return await lookup(client_request_id=record["clientRequestId"])
+                    profile = await self._execution_profile(client, agent_id=agent_id,
+                        permission_profile=permission_profile, required_tools=required)
+                    if not profile["ready"]:
+                        raise DispatchError("所选执行权限缺少必需工具：" + ", ".join(profile["missingTools"])
+                            + "。请核对原任务与所需权限，不要自动扩权或换号重派。", code="REQUIRED_TOOLS_UNAVAILABLE")
+                return await client.start_task(agent_id=agent_id, task=task, permission_profile=permission_profile,
+                    client_request_id=record["clientRequestId"], title=title, require_existing_capability=require_existing)
+
             return await self._update(
                 record,
-                self._mark_minted_capability(record, lambda client: client.start_task(
-                    agent_id=agent_id, task=task, permission_profile=permission_profile,
-                    client_request_id=record["clientRequestId"], title=title,
-                    require_existing_capability=require_existing,
-                )),
+                self._mark_minted_capability(record, start),
                 operation="dispatch.start_task",
             )
 
     async def dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
-                                   task: str | None = None, task_source: dict | None = None, title: str = "") -> dict:
+                                   task: str | None = None, task_source: dict | None = None, title: str = "",
+                                   required_tools: list[str] | None = None) -> dict:
         """Model-only admission; source resolution precedes every record/client effect."""
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch_from_source(project_id, agent_id=agent_id, dispatch_id=dispatch_id,
-                runtime=runtime, task=task, task_source=task_source, title=title)
+                runtime=runtime, task=task, task_source=task_source, title=title, required_tools=required_tools)
 
     async def dispatch_write_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str,
-                                         runtime: dict, task: str, title: str = "") -> dict:
+                                         runtime: dict, task: str, title: str = "",
+                                         required_tools: list[str] | None = None) -> dict:
         """Request workspace write for an exact source span after the caller's native policy gate.
 
         This internal entry point does not grant or decide approval. The caller
@@ -1500,11 +1559,11 @@ class DispatchService:
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch_from_source(project_id, agent_id=agent_id, dispatch_id=dispatch_id,
-                runtime=runtime, task=task, title=title, permission_profile="workspace_write")
+                runtime=runtime, task=task, title=title, permission_profile="workspace_write", required_tools=required_tools)
 
     async def _dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
                                     task: str | None = None, task_source: dict | None = None, title: str = "",
-                                    permission_profile: str = "read_only") -> dict:
+                                    permission_profile: str = "read_only", required_tools: list[str] | None = None) -> dict:
         from .task_source import resolve_task
 
         self._project(project_id)
@@ -1524,7 +1583,7 @@ class DispatchService:
                     source_ref=record.get("sourceRef") if record is not None else None,
                     require_full_message=permission_profile == "workspace_write")
         return await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
-            title=title, permission_profile=permission_profile, source_ref=reference)
+            title=title, permission_profile=permission_profile, source_ref=reference, required_tools=required_tools)
 
     async def reconcile(self, dispatch_id: str) -> dict[str, Any]:
         """Renew and read the known native task; never infer or create a new task."""
@@ -1532,12 +1591,25 @@ class DispatchService:
             record = self._read(dispatch_id)
             unconfirmed = not record.get("nativeTaskId")
             if unconfirmed and record.get("capabilityMinted") is False:
-                # Explicitly never submitted: no capability was ever minted, so
-                # the backend cannot know this request. Querying it would only
-                # overwrite the original failure with UNKNOWN_REQUEST. Keep the
-                # stable key and denial; only an explicit same-payload retry can
-                # start it. A heartbeat never resubmits a prompt.
-                return self._public(record)
+                if record.get("requiredTools"):
+                    # The process can die after the SDK persists a capability
+                    # but before this record publishes its flag. A receipt
+                    # query heals that window from the original SDK ledger.
+                    async def credential(client):
+                        probe = getattr(client, "task_capability_present", None)
+                        return {"present": callable(probe) and bool(await probe(
+                            client_request_id=record["clientRequestId"]))}
+
+                    present = await self._call(record["projectId"], credential,
+                                               operation="dispatch.reconcile_unconfirmed")
+                    if present["present"]:
+                        record["capabilityMinted"] = True
+                        self._save(record)
+                if record.get("capabilityMinted") is not True:
+                    # No credential exists for this explicitly unsubmitted
+                    # request. Preserve its denial instead of overwriting it
+                    # with UNKNOWN_REQUEST. Receipt queries never submit work.
+                    return self._public(record)
 
             existing_receipt = record.get("receipt")
             already_terminal = (
