@@ -30,7 +30,9 @@ _STOP_REQUESTED = threading.Event()
 _STARTED = False
 _SESSION_ID = ""
 _AGENT_ID = ""
+_PREVIOUS_SESSION_IDS: tuple[str, ...] = ()
 _LIFECYCLE_GENERATION = 0
+_PREVIOUS_SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}\Z")
 _RECENT_ACCEPTED_TURN_LIMIT = 128
 _RECENT_ACCEPTED_TURNS: OrderedDict[tuple[str, str, int, str], str] = OrderedDict()
 _OFFLINE_MIGRATION = False
@@ -207,10 +209,52 @@ def _configure_tool_budgets() -> None:
     configure_action_result_budget()
 
 
+def _extract_previous_direct_session_ids(
+    agent: Mapping[str, Any] | None,
+    *,
+    agent_id: str,
+    session_id: str,
+) -> tuple[str, ...]:
+    """Extract validated prior direct session IDs from the active assistant record."""
+    if not isinstance(agent, Mapping):
+        return ()
+    if (
+        agent.get("agentId") != agent_id
+        or agent.get("status") != "active"
+        or str(agent.get("directSessionId") or "").strip() != session_id
+    ):
+        return ()
+    metadata = agent.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return ()
+    collected: list[str] = []
+    raw_previous = metadata.get("previousDirectSessionIds")
+    if isinstance(raw_previous, list):
+        for value in raw_previous:
+            if (
+                isinstance(value, str)
+                and _PREVIOUS_SESSION_ID_PATTERN.fullmatch(value)
+                and value != session_id
+                and value not in collected
+            ):
+                collected.append(value)
+    rotation_meta = metadata.get("directSessionRotation")
+    if isinstance(rotation_meta, Mapping) and rotation_meta.get("currentSessionId") == session_id:
+        prev = rotation_meta.get("previousSessionId")
+        if (
+            isinstance(prev, str)
+            and _PREVIOUS_SESSION_ID_PATTERN.fullmatch(prev)
+            and prev != session_id
+            and prev not in collected
+        ):
+            collected.append(prev)
+    return tuple(collected)
+
+
 def _bootstrap(root: Path | str, *, offline_migration: bool,
                managed_source_turns: Callable[[str, str], frozenset[tuple[str, str]]] | None = None,
                list_dispatches: Callable[[], Sequence[Mapping[str, Any]]] | None = None) -> dict[str, Any]:
-    global _STARTED, _SESSION_ID, _AGENT_ID, _OFFLINE_MIGRATION, _LIFECYCLE_GENERATION
+    global _STARTED, _SESSION_ID, _AGENT_ID, _PREVIOUS_SESSION_IDS, _OFFLINE_MIGRATION, _LIFECYCLE_GENERATION
     expected = assistant_native_root()
     requested = Path(root)
     if not requested.is_absolute() or requested.resolve() != expected:
@@ -343,6 +387,15 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     result = {"assistant": rotation["assistant"]}
             _SESSION_ID = result["assistant"]["directSessionId"]
             _AGENT_ID = result["assistant"]["agentId"]
+            try:
+                agent_record = directory.get_agent(_AGENT_ID)
+            except Exception:
+                agent_record = None
+            _PREVIOUS_SESSION_IDS = _extract_previous_direct_session_ids(
+                agent_record,
+                agent_id=_AGENT_ID,
+                session_id=_SESSION_ID,
+            )
             _LIFECYCLE_GENERATION += 1
             _RECENT_ACCEPTED_TURNS.clear()
             _OFFLINE_MIGRATION = offline_migration
@@ -360,6 +413,7 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
         except BaseException:
             _SESSION_ID = ""
             _AGENT_ID = ""
+            _PREVIOUS_SESSION_IDS = ()
             if offline_migration:
                 # A failed bootstrap may still own executors or a directory
                 # store. Keep that ownership visible to the offline lock guard
@@ -1173,7 +1227,7 @@ def guidance(content: str, mode: str) -> dict[str, Any]:
 
 def shutdown(*, timeout: float = 8.0) -> dict[str, Any]:
     """Stop owned native work and drain it before closing its directory store."""
-    global _STARTED, _SESSION_ID, _AGENT_ID, _OFFLINE_MIGRATION
+    global _STARTED, _SESSION_ID, _AGENT_ID, _PREVIOUS_SESSION_IDS, _OFFLINE_MIGRATION
     deadline = time.monotonic() + max(0.0, timeout)
     with _QUIESCENCE_STATE_LOCK:
         if _QUIESCING:
@@ -1217,6 +1271,7 @@ def shutdown(*, timeout: float = 8.0) -> dict[str, Any]:
             _OFFLINE_MIGRATION = False
             _SESSION_ID = ""
             _AGENT_ID = ""
+            _PREVIOUS_SESSION_IDS = ()
             _RECENT_ACCEPTED_TURNS.clear()
         return result
     finally:

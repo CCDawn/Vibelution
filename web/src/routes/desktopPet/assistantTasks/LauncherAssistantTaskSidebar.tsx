@@ -6,7 +6,7 @@ import {usePublishLauncherNotices} from "../../../app/LauncherNotifications";
 // Do not import its Agent/Session directory controller or alter ordinary conversation code.
 import agentStyles from "../../AgentConversationDirectory.styles";
 import {useLauncherTasks} from "./LauncherTaskContext";
-import {taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
+import {dispatchProgressSummary,taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
 import {taskCleanupTargets,taskGroup} from "./assistantTaskCleanup";
 import styles from "./LauncherAssistantTaskSidebar.styles";
 import type {AssistantTask} from "./assistantTeamRunTasks";
@@ -16,6 +16,8 @@ type Group="attention"|"active"|"ended";
 function TaskRow({task,lang,onNavigate}:{task:AssistantTask;lang:"zh"|"en";onNavigate?:()=>void}){
  const model=useLauncherTasks()!;
  const title=taskCardTitle(task,lang),owner=taskCardOwner(task,lang),state=taskCardState(task,lang);
+ const progressText=task.kind==="dispatch"&&(task.state==="running"||task.state==="waiting_user"||task.state==="stopping")
+  ?dispatchProgressSummary(task.progress,lang):"";
  const active=model.selectedId===task.id;
  const localOnly=task.state==="unknown";
  const removeLabel=localOnly?COPY[lang].removeRecord:task.kind==="dispatch"&&task.cleanupPending===true?COPY[lang].retryCleanup:COPY[lang].remove;
@@ -29,7 +31,7 @@ function TaskRow({task,lang,onNavigate}:{task:AssistantTask;lang:"zh"|"en";onNav
    <span className={agentStyles.agentAvatar} aria-hidden="true">{avatar}</span>
    <span className={agentStyles.agentCopy}>
     <span className={agentStyles.agentTitleRow}><span className={agentStyles.agentTitle} data-task-title>{title}</span></span>
-    <span className={agentStyles.agentMeta}><span className={agentStyles.agentMetaItem}>{owner} · {state}</span></span>
+    <span className={agentStyles.agentMeta}><span className={agentStyles.agentMetaItem}>{progressText?`${owner} · ${progressText}`:`${owner} · ${state}`}</span></span>
    </span>
    <span className={agentStyles.agentStatusSlot} aria-label={state} title={state}>
     {tone!=="none"?<span className={[agentStyles.agentActivity,indicator].join(" ")}>

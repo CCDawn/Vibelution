@@ -66,6 +66,14 @@ export class LauncherAssistantRejectedError extends Error {
   }
 }
 
+export type LauncherAssistantDispatchProgress = {
+  phase?: string;
+  activeToolName?: string | null;
+  completedToolCalls?: number;
+  lastActivityAt?: string | null;
+  awaitingApproval?: boolean;
+};
+
 export type LauncherAssistantDispatch = {
   dispatchId: string;
   title?: string;
@@ -77,7 +85,7 @@ export type LauncherAssistantDispatch = {
   updatedAt?: string;
   cleanupPending?: boolean;
   nativeTaskId?: string;
-  receipt?: { taskId?: string; status?: string; resultSummary?: string; shouldPoll?: boolean; pendingApprovals?: LauncherDispatchApproval[]; error?: string | { message?: string; code?: string } | null } | null;
+  receipt?: { taskId?: string; status?: string; resultSummary?: string; shouldPoll?: boolean; pendingApprovals?: LauncherDispatchApproval[]; progress?: LauncherAssistantDispatchProgress | null; error?: string | { message?: string; code?: string } | null } | null;
   lastError?: { message?: string; code?: string } | null;
 };
 

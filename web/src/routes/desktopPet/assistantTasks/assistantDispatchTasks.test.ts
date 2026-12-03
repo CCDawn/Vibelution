@@ -162,6 +162,41 @@ describe("assistant task projection from native dispatch receipts", () => {
     expect(unbound.resultSummary).toBe("");
   });
 
+  it("projects non-terminal receipt progress and strips it on terminal, unbound, or conflicting observations", () => {
+    const progress = {
+      phase: "tool_calling",
+      activeToolName: "read_file",
+      completedToolCalls: 3,
+      lastActivityAt: "2026-12-03T03:40:00Z",
+      awaitingApproval: false,
+    };
+    const running = projectAssistantDispatchTasks([dispatch({
+      receipt: { taskId: "native-1", status: "running", shouldPoll: true, progress },
+    })]).tasks[0];
+    expect(running.progress).toEqual(progress);
+
+    const noProgress = projectAssistantDispatchTasks([dispatch()]).tasks[0];
+    expect(noProgress.progress).toBeNull();
+
+    const terminal = projectAssistantDispatchTasks([dispatch({
+      receipt: { taskId: "native-1", status: "succeeded", shouldPoll: false, progress },
+    })]).tasks[0];
+    expect(terminal.state).toBe("awaiting_verification");
+    expect(terminal.progress).toBeNull();
+
+    const unbound = projectAssistantDispatchTasks([dispatch({
+      receipt: { taskId: "other-task", status: "running", shouldPoll: true, progress },
+    })]).tasks[0];
+    expect(unbound.progress).toBeNull();
+
+    const conflicting = projectAssistantDispatchTasks([
+      dispatch({ receipt: { taskId: "native-1", status: "running", shouldPoll: true, progress } }),
+      dispatch({ receipt: { taskId: "native-1", status: "running", shouldPoll: true, progress: { ...progress, completedToolCalls: 4 } } }),
+    ]).tasks[0];
+    expect(conflicting.conflictingObservations).toBe(true);
+    expect(conflicting.progress).toBeNull();
+  });
+
   it("only polls explicitly requested known active and bound receipts", () => {
     expect(projectAssistantDispatchTasks([dispatch()]).tasks[0].shouldPoll).toBe(true);
     for (const row of [dispatch({ receipt: { taskId: "native-1", status: "succeeded", shouldPoll: true } }),

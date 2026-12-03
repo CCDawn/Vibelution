@@ -1,6 +1,6 @@
 import {describe,expect,it} from "vitest";
 import {projectAssistantDispatchTasks} from "./assistantDispatchTasks";
-import {dispatchFailureCodeLabel,taskCardTitle,taskCardOwner} from "./assistantTaskPresentation";
+import {dispatchFailureCodeLabel,dispatchProgressPhaseLabel,dispatchProgressSummary,taskCardTitle,taskCardOwner} from "./assistantTaskPresentation";
 import {taskDisplayTitle} from "./assistantTaskMetadata";
 const task=(title:string,agentName="资料收集员")=>({...projectAssistantDispatchTasks([{dispatchId:"dispatch-123",projectId:"project-1",agentId:"agent-1",nativeTaskId:"native-1",agentName,title,receipt:{taskId:"native-1",status:"running"}}]).tasks[0],kind:"dispatch" as const});
 describe("human task card labels",()=>{
@@ -32,5 +32,26 @@ describe("dispatch failure code labels",()=>{
   expect(dispatchFailureCodeLabel("SOME_FUTURE_CODE","en")).toBe("");
   expect(dispatchFailureCodeLabel("","zh")).toBe("");
   expect(dispatchFailureCodeLabel(undefined,"en")).toBe("");
+ });
+});
+describe("dispatch progress presentation",()=>{
+ it("maps known phases to human copy and keeps unknown phases verbatim",()=>{
+  expect(dispatchProgressPhaseLabel("thinking","zh")).toBe("思考中");
+  expect(dispatchProgressPhaseLabel("tool_calling","zh")).toBe("调用工具");
+  expect(dispatchProgressPhaseLabel("answering","en")).toBe("Drafting reply");
+  expect(dispatchProgressPhaseLabel("awaiting_approval","zh")).toBe("等待审批");
+  expect(dispatchProgressPhaseLabel("unknown","en")).toBe("In progress");
+  expect(dispatchProgressPhaseLabel("custom_phase_v2","zh")).toBe("custom_phase_v2");
+  expect(dispatchProgressPhaseLabel("","zh")).toBe("");
+ });
+ it("formats progress summary with tool, count, relative time, and awaiting approval marker",()=>{
+  const now=Date.parse("2026-12-03T03:45:00Z");
+  expect(dispatchProgressSummary({
+   phase:"tool_calling",activeToolName:"read_file",completedToolCalls:2,lastActivityAt:"2026-12-03T03:43:00Z",awaitingApproval:true,
+  },"zh",now)).toBe("调用工具 · 等待审批 · read_file · 已完成 2 次工具调用 · 2分钟前");
+  expect(dispatchProgressSummary({
+   phase:"awaiting_approval",activeToolName:null,completedToolCalls:0,lastActivityAt:null,awaitingApproval:true,
+  },"zh",now)).toBe("等待审批");
+  expect(dispatchProgressSummary(null,"zh",now)).toBe("");
  });
 });
