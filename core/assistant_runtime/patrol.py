@@ -25,7 +25,13 @@ from .runtime_watch import RuntimeWatchObserver, runtime_event, management_event
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _DISPATCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}\Z")
+_TEAM_REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}\Z")
 _TOKEN = re.compile(r"[a-f0-9]{64}\Z")
+_SEALED_STATES = frozenset({"completed", "cancelled", "unknown", "failed", "interrupted", "cancelled_pre_admission"})
+_SEALED_BLOCKING_STATES = frozenset({"completed", "cancelled", "unknown", "failed", "interrupted"})
+_SEALED_TOKEN_ONLY_STATES = frozenset({"cancelled_pre_admission", "failed", "interrupted"})
+_SEALED_TEAM_ACTIONS = frozenset({"team_run", "flow_start"})
 _INTERVAL = 15 * 60
 _HOUR = 3600
 _MAX_PER_HOUR = 2
@@ -79,11 +85,17 @@ class LauncherPatrol:
         self._active: set[str] = set()
         self._submitting: set[str] = set()
         self._persisted: dict[int, str] = {}
+        self._sealed_entries: list[dict[str, Any]] = []
+        self._sealed_event_ids: set[str] = set()
+        self._sealed_tokens: set[str] = set()
+        self._sealed_team_keys: set[tuple[str, str, str]] = set()
+        self._sealed_persisted: dict[int, str] = {}
         self._recheck_after: dict[str, float] = {}
         self._teams = TeamPatrolObserver(dispatch)
         directory = self.root / "assistant_patrol"
         fresh = not directory.exists() and not directory.is_symlink()
         empty_previous = None
+        rotated_previous = None
         try:
             self._stack.enter_context(pinned_target_directory(directory, create=fresh))
             self._path = directory / "deliveries.json"
@@ -91,8 +103,11 @@ class LauncherPatrol:
                 self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": []}
                 self._save()
             else:
+                self._load_sealed_history(directory)
                 paths = [self._path, *sorted(directory.glob("deliveries.[0-9]*.json"))]
                 all_entries = []
+                loaded_segments = []
+                ledger_session_id = None
                 for index, path in enumerate(paths):
                     if path != self._segment_path(index):
                         raise RuntimeError("patrol_state_invalid")
@@ -100,6 +115,7 @@ class LauncherPatrol:
                     if path.stat().st_size > 4 * 1024 * 1024:
                         raise RuntimeError("patrol_state_invalid")
                     segment = strict_json(path.read_bytes())
+                    seg_session = segment.get("sessionId") if isinstance(segment, dict) else None
                     if (not isinstance(segment, dict) or type(segment.get("schemaVersion")) is not int
                             or segment.get("schemaVersion") not in {1, 2} or segment.get("agentId") != agent_id
                             or set(segment) != {"schemaVersion", "agentId", "sessionId", "entries"}
@@ -107,19 +123,35 @@ class LauncherPatrol:
                             or len(segment["entries"]) > _MAX_ENTRIES
                             or index < len(paths) - 1 and len(segment["entries"]) != _MAX_ENTRIES):
                         raise RuntimeError("patrol_state_invalid")
-                    if segment.get("sessionId") != session_id:
-                        # Only a proved empty, single-segment ledger can move
-                        # with this same assistant. Nonempty histories retain
-                        # their original admission/deduplication identity.
-                        previous_session = segment.get("sessionId")
-                        if (len(paths) != 1 or segment["entries"] or not isinstance(previous_session, str)
-                                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", previous_session) is None):
-                            raise RuntimeError("patrol_state_invalid")
-                        empty_previous = segment
+                    if seg_session != session_id and (
+                            not isinstance(seg_session, str) or _SESSION_ID.fullmatch(seg_session) is None):
+                        raise RuntimeError("patrol_state_invalid")
+                    if ledger_session_id is None:
+                        ledger_session_id = seg_session
+                    elif seg_session != ledger_session_id:
+                        raise RuntimeError("patrol_state_invalid")
                     all_entries.extend(segment["entries"])
+                    loaded_segments.append((path, segment))
                     self._persisted[index] = self._encoded(segment)
-                self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": all_entries}
-                self._validate()
+                if ledger_session_id == session_id:
+                    self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": all_entries}
+                    self._validate()
+                elif len(paths) == 1 and not all_entries:
+                    # Only a proved empty, single-segment ledger can move
+                    # directly without rotation metadata.
+                    empty_previous = loaded_segments[0][1]
+                    self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": []}
+                    self._validate()
+                else:
+                    # Non-empty or multi-segment history from a prior session is
+                    # sealed only when that session is proved to be a rotated
+                    # direct session of this same assistant.
+                    if ledger_session_id not in self._authorized_previous_session_ids():
+                        raise RuntimeError("patrol_state_invalid")
+                    self._validate_entries(all_entries, check_sealed=False)
+                    rotated_previous = (ledger_session_id, loaded_segments, all_entries)
+                    self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": []}
+                    self._validate()
             self._runtime = RuntimeWatchObserver(dispatch, directory)
             global _OWNER
             with _OWNER_LOCK:
@@ -127,10 +159,273 @@ class LauncherPatrol:
                     raise RuntimeError("patrol_owner_exists")
                 if empty_previous is not None:
                     self._recover_empty_ledger(empty_previous)
+                elif rotated_previous is not None:
+                    self._rotate_ledger(*rotated_previous)
                 _OWNER = self
         except BaseException:
             self._stack.close()
             raise
+
+    def _authorized_previous_session_ids(self) -> frozenset[str]:
+        """Return prior direct session IDs proven by assistant rotation metadata."""
+        from . import native
+
+        allowed: set[str] = set()
+        raw_native = getattr(native, "_PREVIOUS_SESSION_IDS", ())
+        if isinstance(raw_native, (list, tuple, set, frozenset)):
+            for item in raw_native:
+                if isinstance(item, str) and _SESSION_ID.fullmatch(item) and item != self.session_id:
+                    allowed.add(item)
+        if allowed:
+            return frozenset(allowed)
+        # Fallback for callers that did not go through native._bootstrap: read
+        # the agent registry only when it is bound to this exact native root and
+        # already exists on disk (never creating or repairing an empty root).
+        try:
+            from core.web.services import agent_directory_service as directory
+            if Path(directory._active_project_root()).resolve() == self.root.resolve():
+                if directory.registry_path().is_file():
+                    agent = directory.get_agent(self.agent_id, include_archived=False)
+                    for item in native._extract_previous_direct_session_ids(
+                        agent, agent_id=self.agent_id, session_id=self.session_id,
+                    ):
+                        allowed.add(item)
+        except Exception:
+            pass
+        return frozenset(allowed)
+
+    def _sealed_segment_path(self, index: int) -> Path:
+        return self._path.parent / f"deliveries.sealed.{index:08d}.json"
+
+    def _validate_sealed_record(self, record, seen_events: set[str], seen_tokens: set[str]):
+        if (not isinstance(record, dict)
+                or not {"sessionId", "state", "tokens"}.issubset(record)
+                or set(record) - {"sessionId", "state", "tokens", "eventId", "teamKey"}):
+            raise RuntimeError("patrol_state_invalid")
+        sid = record["sessionId"]
+        if not isinstance(sid, str) or _SESSION_ID.fullmatch(sid) is None or sid == self.session_id:
+            raise RuntimeError("patrol_state_invalid")
+        state = record["state"]
+        if state not in _SEALED_STATES:
+            raise RuntimeError("patrol_state_invalid")
+        tokens = record["tokens"]
+        if (not isinstance(tokens, list) or not 1 <= len(tokens) <= _MAX_REPORT_RECOVERIES + 1
+                or any(not isinstance(tok, str) or not _TOKEN.fullmatch(tok) for tok in tokens)):
+            raise RuntimeError("patrol_state_invalid")
+        local_tokens: set[str] = set()
+        for tok in tokens:
+            if tok in local_tokens or tok in seen_tokens:
+                raise RuntimeError("patrol_state_invalid")
+            local_tokens.add(tok)
+        has_event = "eventId" in record
+        if has_event:
+            event_id = record["eventId"]
+            if (state not in _SEALED_BLOCKING_STATES
+                    or not isinstance(event_id, str) or not _TOKEN.fullmatch(event_id)
+                    or event_id in seen_events):
+                raise RuntimeError("patrol_state_invalid")
+        else:
+            if state not in _SEALED_TOKEN_ONLY_STATES or "teamKey" in record:
+                raise RuntimeError("patrol_state_invalid")
+        team_key = None
+        if "teamKey" in record:
+            raw_key = record["teamKey"]
+            if (not isinstance(raw_key, list) or len(raw_key) != 3
+                    or not isinstance(raw_key[0], str) or not _ID.fullmatch(raw_key[0])
+                    or raw_key[1] not in _SEALED_TEAM_ACTIONS
+                    or not isinstance(raw_key[2], str) or not _TEAM_REQUEST.fullmatch(raw_key[2])):
+                raise RuntimeError("patrol_state_invalid")
+            team_key = (raw_key[0], raw_key[1], raw_key[2])
+        seen_tokens.update(local_tokens)
+        if has_event:
+            seen_events.add(record["eventId"])
+        return team_key
+
+    def _load_sealed_history(self, directory: Path) -> None:
+        sealed_paths = sorted(directory.glob("deliveries.sealed*.json"))
+        seen_events: set[str] = set()
+        seen_tokens: set[str] = set()
+        entries: list[dict[str, Any]] = []
+        team_keys: set[tuple[str, str, str]] = set()
+        for index, path in enumerate(sealed_paths):
+            if path != self._sealed_segment_path(index):
+                raise RuntimeError("patrol_state_invalid")
+            check_path(path)
+            if path.stat().st_size > 4 * 1024 * 1024:
+                raise RuntimeError("patrol_state_invalid")
+            segment = strict_json(path.read_bytes())
+            if (not isinstance(segment, dict)
+                    or set(segment) != {"schemaVersion", "kind", "agentId", "entries"}
+                    or type(segment.get("schemaVersion")) is not int
+                    or segment["schemaVersion"] != 1
+                    or segment.get("kind") != "sealed_history"
+                    or segment.get("agentId") != self.agent_id
+                    or not isinstance(segment.get("entries"), list)
+                    or not segment["entries"]
+                    or len(segment["entries"]) > _MAX_ENTRIES
+                    or (index < len(sealed_paths) - 1 and len(segment["entries"]) != _MAX_ENTRIES)):
+                raise RuntimeError("patrol_state_invalid")
+            for record in segment["entries"]:
+                team_key = self._validate_sealed_record(record, seen_events, seen_tokens)
+                if team_key is not None:
+                    team_keys.add(team_key)
+                entries.append(record)
+            self._sealed_persisted[index] = self._encoded(segment)
+        self._sealed_entries = entries
+        self._sealed_event_ids = seen_events
+        self._sealed_tokens = seen_tokens
+        self._sealed_team_keys = team_keys
+
+    def _save_sealed(self) -> None:
+        if not self._sealed_entries:
+            return
+        try:
+            for index, start in enumerate(range(0, len(self._sealed_entries), _MAX_ENTRIES)):
+                segment = {
+                    "schemaVersion": 1,
+                    "kind": "sealed_history",
+                    "agentId": self.agent_id,
+                    "entries": self._sealed_entries[start:start + _MAX_ENTRIES],
+                }
+                encoded = self._encoded(segment)
+                if self._sealed_persisted.get(index) != encoded:
+                    target = self._sealed_segment_path(index)
+                    check_path(target, missing_ok=True)
+                    atomic_write_json(target, segment, sort_keys=True, indent=2, strict_replace=True)
+                    self._sealed_persisted[index] = encoded
+        except Exception:
+            self._broken = True
+            raise
+
+    def _classify_rotated_entry(
+        self,
+        item: dict[str, Any],
+        previous_session_id: str,
+        old_journal,
+        old_journal_loaded: bool,
+    ) -> dict[str, Any]:
+        """Classify one historical entry from a rotated session before sealing.
+
+        - Terminal (``completed``, ``cancelled``), uncertain (``unknown`` /
+          ``observed`` / unproven ``reserved``/``accepted``), and non-recoverable
+          ``failed``/``interrupted`` entries seal BOTH their tokens and
+          ``eventId`` so the new session never replays them.
+        - Provably never-admitted (``cancelled_pre_admission``, or ``reserved``
+          with ``submissionStarted is False``) and provably recoverable
+          (``_recoverable`` against the old session's journal) entries seal only
+          their historical tokens; their ``eventId`` stays unblocked so normal
+          ``inspect`` can re-discover the still-pending dispatch record in the
+          new session with a fresh token.
+        """
+        classified = dict(item)
+        tokens = [classified["token"], *(prior["token"] for prior in classified.get("history", []))]
+        state = classified["state"]
+        if state in {"completed", "cancelled"}:
+            final_state = state
+            block_event = True
+        elif state == "cancelled_pre_admission":
+            final_state = "cancelled_pre_admission"
+            block_event = False
+        elif state == "reserved" and classified.get("submissionStarted") is False:
+            final_state = self._journal_state(classified, old_journal) if old_journal_loaded else "cancelled_pre_admission"
+            if final_state == "observed":
+                final_state = "unknown"
+            classified["state"] = final_state
+            block_event = final_state != "cancelled_pre_admission" and not self._recoverable(classified)
+        else:
+            if old_journal_loaded:
+                final_state = self._journal_state(classified, old_journal)
+            else:
+                final_state = state if state in {"failed", "interrupted"} else "unknown"
+            if final_state == "observed":
+                # The old session is now archived read-only; an in-flight turn
+                # without a terminal journal event has an unknown outcome and
+                # must never be replayed.
+                final_state = "unknown"
+            classified["state"] = final_state
+            block_event = final_state != "cancelled_pre_admission" and not self._recoverable(classified)
+        record: dict[str, Any] = {
+            "sessionId": previous_session_id,
+            "state": final_state,
+            "tokens": tokens,
+        }
+        if block_event:
+            event = classified["event"]
+            record["eventId"] = event["eventId"]
+            if event.get("kind") == "team_run":
+                record["teamKey"] = [
+                    event["projectId"],
+                    event.get("originAction", "team_run"),
+                    event["requestId"],
+                ]
+        return record
+
+    def _rotate_ledger(self, previous_session_id: str, segment_pairs, entries) -> None:
+        """Seal prior-session ledger history and initialize a fresh active ledger.
+
+        Crash-safe order:
+        1. Back up every original segment before mutating any ledger file.
+        2. Classify non-terminal entries against the prior session's journal and
+           persist sharded ``deliveries.sealed.<n>.json`` files.
+        3. Remove old extra active segments in reverse index order.
+        4. Atomically replace ``deliveries.json`` with the new session's empty
+           schemaVersion 2 ledger.
+        An interruption at any step resumes idempotently on the next startup.
+        """
+        from core.web.services.session.journal_bridge import load_session_conversation_events_cached
+
+        for seg_path, segment in segment_pairs:
+            digest = hashlib.sha256(self._encoded(segment).encode("utf-8")).hexdigest()
+            backup = self._path.with_name(f"deliveries.rotated-{digest}.json")
+            check_path(backup, missing_ok=True)
+            if backup.exists():
+                if backup.stat().st_size > 4 * 1024 * 1024 or strict_json(backup.read_bytes()) != segment:
+                    raise RuntimeError("patrol_state_invalid")
+            else:
+                atomic_write_json(backup, segment, sort_keys=True, indent=2, strict_replace=True)
+            check_path(seg_path)
+            if strict_json(seg_path.read_bytes()) != segment:
+                raise RuntimeError("patrol_state_invalid")
+
+        old_journal = None
+        old_journal_loaded = False
+        if any(item["state"] not in {"completed", "cancelled"} for item in entries):
+            try:
+                old_journal = load_session_conversation_events_cached(previous_session_id, project_root=self.root)
+                old_journal_loaded = True
+            except Exception:
+                old_journal = None
+                old_journal_loaded = False
+
+        existing_encoded = {self._encoded(existing) for existing in self._sealed_entries}
+        for item in entries:
+            record = self._classify_rotated_entry(item, previous_session_id, old_journal, old_journal_loaded)
+            encoded_rec = self._encoded(record)
+            if encoded_rec in existing_encoded:
+                continue
+            team_key = self._validate_sealed_record(record, self._sealed_event_ids, self._sealed_tokens)
+            if team_key is not None:
+                self._sealed_team_keys.add(team_key)
+            self._sealed_entries.append(record)
+            existing_encoded.add(encoded_rec)
+
+        self._save_sealed()
+        for seg_path, _ in reversed(segment_pairs[1:]):
+            check_path(seg_path)
+            seg_path.unlink()
+        self._persisted.clear()
+        self._save()
+
+    def _new_token(self) -> str:
+        used = self._sealed_tokens | {
+            tok
+            for item in self._state["entries"]
+            for tok in (item["token"], *(prior["token"] for prior in item.get("history", [])))
+        }
+        while True:
+            token = secrets.token_hex(32)
+            if token not in used:
+                return token
 
     def _recover_empty_ledger(self, previous):
         """Back up before replacing; an interrupted recovery can safely repeat.
@@ -157,8 +452,12 @@ class LauncherPatrol:
                 or state["schemaVersion"] != 2 or state["agentId"] != self.agent_id
                 or state["sessionId"] != self.session_id or not isinstance(state["entries"], list)):
             raise RuntimeError("patrol_state_invalid")
-        seen_events, seen_tokens = set(), set()
-        for item in state["entries"]:
+        self._validate_entries(state["entries"], check_sealed=True)
+
+    def _validate_entries(self, entries, *, check_sealed: bool = True):
+        seen_events = set(self._sealed_event_ids) if check_sealed else set()
+        seen_tokens = set(self._sealed_tokens) if check_sealed else set()
+        for item in entries:
             if (not isinstance(item, dict) or not {"event", "token", "state", "createdAt"}.issubset(item)
                     or set(item) - {"event", "token", "state", "createdAt", "attempts", "cancelProof", "priorTurnId",
                                    "history", "visibleReport", "escalation", "projectBinding", "acknowledged",
@@ -294,6 +593,8 @@ class LauncherPatrol:
                 event = _event({**row, "lastError": None})
                 if event is None:
                     continue
+                if event["eventId"] in self._sealed_event_ids:
+                    continue
                 item = known.get(event["eventId"])
                 if item is not None and item["state"] != "cancelled_pre_admission":
                     continue
@@ -324,7 +625,7 @@ class LauncherPatrol:
         if not is_pa_patrol_enabled() or not is_pa_patrol_wake_enabled():
             return []
         with self._lock:
-            settled, priority = set(), set()
+            settled, priority = set(self._sealed_team_keys), set()
             for item in self._state["entries"]:
                 event = item["event"]
                 if event.get("kind") != "team_run":
@@ -422,9 +723,10 @@ class LauncherPatrol:
             if getattr(self, "_broken", False):
                 raise RuntimeError("patrol_state_unknown")
             known = {item["event"]["eventId"]: item for item in self._state["entries"]}
-            eligible = [event for event in events if (event["eventId"] not in known
-                        or known[event["eventId"]]["state"] == "cancelled_pre_admission"
-                        or self._recoverable(known[event["eventId"]]))
+            eligible = [event for event in events if event["eventId"] not in self._sealed_event_ids
+                        and (event["eventId"] not in known
+                             or known[event["eventId"]]["state"] == "cancelled_pre_admission"
+                             or self._recoverable(known[event["eventId"]]))
                         and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]]))
                         and self._eligible(event)]
             recent = [stamp for item in self._state["entries"]
@@ -442,7 +744,7 @@ class LauncherPatrol:
                 if self._recoverable(item):
                     item.setdefault("history", []).append({"token": item["token"], "state": item["state"],
                                                           "turnId": item["priorTurnId"]})
-                    item["token"] = secrets.token_hex(32)
+                    item["token"] = self._new_token()
                     item.pop("visibleReport", None)
                     item.pop("escalation", None)
                     item.pop("acknowledged", None)
@@ -453,7 +755,7 @@ class LauncherPatrol:
                 item.pop("priorTurnId", None)
                 token = item["token"]
             else:
-                token = secrets.token_hex(32)
+                token = self._new_token()
                 item = {"event": event, "token": token, "state": "reserved", "createdAt": observed,
                         "attempts": [observed], "projectBinding": self._project_binding(event["projectId"])}
                 self._state["entries"].append(item)
