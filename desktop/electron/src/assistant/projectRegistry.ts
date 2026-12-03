@@ -193,11 +193,12 @@ export class AssistantProjectRegistry {
       uuids.add(registrationUuid);
       registrations.push({ integrationRoot: group, ...item, registrationUuid, active: true });
     }
-    this.validateActive(registrations, "PROJECT_REGISTRY_CONFLICT");
-    if (JSON.stringify(registrations) === JSON.stringify(this.stored.registrations)) return this.project(this.stored);
+    const cleaned = this.pruneStaleInactiveRegistrations(registrations);
+    this.validateActive(cleaned, "PROJECT_REGISTRY_CONFLICT");
+    if (JSON.stringify(cleaned) === JSON.stringify(this.stored.registrations)) return this.project(this.stored);
     const revision = this.stored.revision + 1;
     if (!Number.isSafeInteger(revision)) return fail("PROJECT_REGISTRY_INVALID");
-    const next: StoredRegistry = { schemaVersion: 1, revision, registrations };
+    const next: StoredRegistry = { schemaVersion: 1, revision, registrations: cleaned };
     // Validate the entire resulting permission table before publication. A
     // missing root in another group needs that group's explicit reconcile.
     const snapshot = this.project(next);
@@ -258,6 +259,27 @@ export class AssistantProjectRegistry {
       roots.add(row.root);
       bases.add(row.baseProjectId);
     }
+  }
+
+  private pruneStaleInactiveRegistrations(registrations: AssistantProjectRegistration[]): AssistantProjectRegistration[] {
+    // Bounded hygiene on persistence: drop only inactive tombstones whose root
+    // directory is confirmed absent. Active rows, existing directories, and
+    // paths whose stat failed are always preserved.
+    const cache = new Map<string, boolean>();
+    return registrations.filter(row => {
+      if (row.active) return true;
+      let retain = cache.get(row.root);
+      if (retain === undefined) {
+        retain = this.inactiveRootRetained(row.root);
+        cache.set(row.root, retain);
+      }
+      return retain;
+    });
+  }
+
+  private inactiveRootRetained(path: string): boolean {
+    try { return this.isDirectory(path); }
+    catch { return true; }
   }
 
   private directory(path: string): boolean {

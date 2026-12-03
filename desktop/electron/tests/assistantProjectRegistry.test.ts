@@ -289,4 +289,107 @@ describe("main-owned project registration", () => {
       expect(() => new AssistantProjectRegistry({ filePath })).toThrow("PROJECT_REGISTRY_INVALID");
       expect(readFileSync(filePath, "utf8")).toBe(bytes);
     });
+
+  it("prunes inactive registrations whose root directory no longer exists while retaining active and existing inactive rows", async () => {
+    const { registry, root, directory, filePath } = fixture();
+    const activeDir = directory("active"), inactiveExisting = directory("inactive-existing"), inactiveGone = directory("inactive-gone");
+    await registry.reconcile(root, [
+      candidate("active", activeDir),
+      candidate("inactive-existing", inactiveExisting),
+      candidate("inactive-gone", inactiveGone),
+    ]);
+    const deactivated = await registry.reconcile(root, [candidate("active", activeDir)]);
+    expect(deactivated.revision).toBe(2);
+    expect(read(filePath).registrations).toHaveLength(3);
+
+    rmSync(inactiveGone, { recursive: true });
+    const pruned = await registry.reconcile(root, [candidate("active", activeDir)]);
+    expect(pruned.revision).toBe(3);
+    expect(pruned.projects).toEqual(deactivated.projects);
+    const rows = read(filePath).registrations as Array<{ baseProjectId: string; active: boolean }>;
+    expect(rows.map(row => [row.baseProjectId, row.active])).toEqual([
+      ["active", true],
+      ["inactive-existing", false],
+    ]);
+
+    // Subsequent identical reconcile is a no-op once stale rows are cleaned.
+    expect(await registry.reconcile(root, [candidate("active", activeDir)])).toEqual(pruned);
+    expect(new AssistantProjectRegistry({ filePath }).snapshot()).toEqual(pruned);
+  });
+
+  it("never prunes active registrations with missing roots and fails closed until explicitly reconciled", async () => {
+    const { registry, directory, filePath } = fixture();
+    const a = directory("a"), b = directory("b"), stale = directory("stale");
+    await registry.reconcile(a, [candidate("a", a), candidate("stale", stale)]);
+    await registry.reconcile(b, [candidate("b", b)]);
+    await registry.reconcile(a, [candidate("a", a)]);
+    rmSync(stale, { recursive: true });
+    rmSync(b, { recursive: true });
+    const before = readFileSync(filePath, "utf8");
+    await expect(registry.reconcile(a, [candidate("a", a)])).rejects.toThrow("PROJECT_REGISTRY_RECONCILE_REQUIRED");
+    expect(readFileSync(filePath, "utf8")).toBe(before);
+
+    const revoked = await registry.reconcile(b, []);
+    expect(revoked.revision).toBe(4);
+    const rows = read(filePath).registrations as Array<{ baseProjectId: string; active: boolean }>;
+    expect(rows.map(row => [row.baseProjectId, row.active])).toEqual([["a", true]]);
+  });
+
+  it("retains inactive registrations when directory existence checks throw instead of dropping them", async () => {
+    let probeErrors = false;
+    const { registry, filePath } = fixture({
+      platform: "win32",
+      isDirectory: path => {
+        if (probeErrors && path === "c:\\projects\\gone") return false;
+        if (probeErrors && path === "c:\\projects\\unreadable") throw new Error("EACCES");
+        return true;
+      },
+      realPath: path => path,
+    });
+    await registry.reconcile("C:\\integration", [
+      candidate("active", "C:\\projects\\active"),
+      candidate("gone", "C:\\projects\\gone"),
+      candidate("unreadable", "C:\\projects\\unreadable"),
+    ]);
+    await registry.reconcile("C:\\integration", [candidate("active", "C:\\projects\\active")]);
+    probeErrors = true;
+
+    const cleaned = await registry.reconcile("C:\\integration", [candidate("active", "C:\\projects\\active")]);
+    expect(cleaned.revision).toBe(3);
+    const rows = read(filePath).registrations as Array<{ baseProjectId: string; active: boolean }>;
+    expect(rows.map(row => [row.baseProjectId, row.active])).toEqual([
+      ["active", true],
+      ["unreadable", false],
+    ]);
+  });
+
+  it("preserves serialized atomic persistence when pruning stale entries concurrently", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let writes = 0;
+    const { registry, directory, filePath } = fixture({
+      writeFile: async (path, payload) => {
+        if (++writes === 3) await gate;
+        await writeLauncherStateFile(path, payload);
+      },
+    });
+    const a = directory("a"), b = directory("b"), stale = directory("stale");
+    await registry.reconcile(a, [candidate("a", a), candidate("stale", stale)]);
+    await registry.reconcile(a, [candidate("a", a)]);
+    rmSync(stale, { recursive: true });
+
+    const pruneWrite = registry.reconcile(a, [candidate("a", a)]);
+    const addGroupB = registry.reconcile(b, [candidate("b", b)]);
+    release();
+    expect((await pruneWrite).revision).toBe(3);
+    const finalSnapshot = await addGroupB;
+    expect(finalSnapshot.revision).toBe(4);
+    expect(Object.keys(finalSnapshot.projects)).toHaveLength(2);
+    const rows = read(filePath).registrations as Array<{ baseProjectId: string; active: boolean }>;
+    expect(rows.map(row => [row.baseProjectId, row.active])).toEqual([
+      ["a", true],
+      ["b", true],
+    ]);
+    expect(new AssistantProjectRegistry({ filePath }).snapshot()).toEqual(finalSnapshot);
+  });
 });
