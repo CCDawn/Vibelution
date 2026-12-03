@@ -29,6 +29,10 @@ from tools.personal_assistant_computer_tools import (
     personal_assistant_computer_observe_tool as _personal_assistant_computer_observe_impl,
     personal_assistant_computer_action_tool as _personal_assistant_computer_action_impl,
 )
+from tools.personal_assistant_rescue_tools import (
+    personal_assistant_git_tool as _personal_assistant_git_impl,
+    personal_assistant_startup_diagnosis_tool as _personal_assistant_startup_diagnosis_impl,
+)
 from tools.memory_tools import (
     commit_compressed_memory_tool as _commit_compressed_impl,
     get_core_context_tool as _get_core_context_impl,
@@ -3332,6 +3336,24 @@ def _build_key_tools() -> List[BaseTool]:
                                                         target, x, y, _cancel_checker)
 
     @tool
+    def personal_assistant_git_tool(action: str = "status", args_json: str = "") -> str:
+        """【个人助理 Git 救援】在当前项目 checkout 内执行受限 Git 读写动作。
+
+        只读动作：status、diff、log、show、branch_list；
+        写动作：commit、stash、checkout_path、revert_commit、reset_to_commit（均走原生审批）。
+        禁止远端与子模块操作（push/pull/fetch/remote/clone/submodule）及 reset --hard。
+        """
+        return _personal_assistant_git_impl(action=action, args_json=args_json)
+
+    @tool
+    def personal_assistant_startup_diagnosis_tool(recent_scene_limit: int = 3) -> str:
+        """【个人助理启动诊断】汇总 Launcher、前后端构建新鲜度、agent-log firstRead、近期运行场景与 Git 状态。
+
+        仅返回有界摘要，用于工作台无法启动或行为异常时的首要排查。
+        """
+        return _personal_assistant_startup_diagnosis_impl(recent_scene_limit=recent_scene_limit)
+
+    @tool
     def financial_report_query_tool(question: str, ticker: str, report_period: str) -> str:
         """
         【财报证据问答】调用已配置的 RAGFlow 财报助手，按公司及报告期检索并回答。
@@ -4163,6 +4185,8 @@ def _build_key_tools() -> List[BaseTool]:
         personal_assistant_desktop_action_tool,
         personal_assistant_computer_observe_tool,
         personal_assistant_computer_action_tool,
+        personal_assistant_git_tool,
+        personal_assistant_startup_diagnosis_tool,
         financial_market_snapshot_tool,
         financial_index_context_tool,
         financial_market_screen_tool,

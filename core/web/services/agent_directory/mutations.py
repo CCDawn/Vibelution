@@ -328,6 +328,10 @@ def update_agent_instance(
             )
             updated_tool_policy["policyVersion"] = int(current_tool_policy.get("policyVersion") or 1) + 1
             agent["toolPolicy"] = updated_tool_policy
+            if policy_id == f"tool-{agent['agentId']}":
+                tool_policies = s._tool_policies(state)
+                tool_policies[policy_id] = updated_tool_policy
+                state["toolPolicies"] = tool_policies
         if memory_policy is not None:
             policy_id = str(agent.get("memoryPolicyId") or "").strip() or f"memory-{agent['agentId']}"
             if policy_id == s.DEFAULT_MEMORY_POLICY_ID:
