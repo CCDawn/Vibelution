@@ -3,7 +3,8 @@ import {VButton,VChip,VDialog} from "../../../components/vui";
 import type {AssistantTask} from "./assistantTeamRunTasks";
 import type {AssistantDispatchTask} from "./assistantDispatchTasks";
 import {taskCleanupTargets} from "./assistantTaskCleanup";
-import {dispatchFailureCodeLabel,taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
+import {dispatchFailureCodeLabel,dispatchProgressPhaseLabel,taskCardOwner,taskCardState,taskCardTitle} from "./assistantTaskPresentation";
+import {formatRelativeTime} from "../../chatShellFormat";
 import {COPY} from "./assistantTaskCopy";
 import {taskDisplayTitle} from "./assistantTaskMetadata";
 import styles from "./LauncherAssistantTaskDetail.styles";
@@ -18,6 +19,10 @@ export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBus
  const titleMissing=providedTitle===(lang==="zh"?"委派任务":"Delegated task")||providedTitle!==title;
  const team=task.kind==="team_run"?task.lastKnown??task:null;
  const time=(value:string|undefined)=>value?new Date(value).toLocaleString(lang==="zh"?"zh-CN":"en-GB"):copy.notProvided;
+ const dispatchProgress=task.kind==="dispatch"&&(task.state==="running"||task.state==="waiting_user"||task.state==="stopping")?task.progress:null;
+ const progressPhase=dispatchProgress?dispatchProgressPhaseLabel(dispatchProgress.phase,lang):"";
+ const progressLastActivity=dispatchProgress?.lastActivityAt?formatRelativeTime(dispatchProgress.lastActivityAt,Date.now(),lang==="zh"?"zh-CN":"en-US"):"";
+ const showRunningFallback=task.kind==="dispatch"&&task.state==="running"&&!dispatchProgress;
  const ref=(label:string,value:unknown)=><div key={label}><dt className={styles.referenceLabel}>{label}</dt><dd className={styles.referenceValue}>{value==null||value===""?copy.notBound:String(value)}</dd></div>;
  return <VDialog open title={title} size="lg" className={styles.modal}
   data-vui="launcher-task-detail" onOpenChange={open=>{if(!open)onClose();}} onCloseAutoFocus={onCloseAutoFocus}
@@ -33,6 +38,23 @@ export function LauncherAssistantTaskDetail({task,lang,actionsEnabled,cleanupBus
   {task.kind==="team_run"&&!task.currentAgentName?<p className={styles.context}>{lang==="zh"?"来源尚未提供当前负责的 Agent。":"The source has not reported a current responsible Agent."}</p>:null}
   {task.state==="unknown"&&!task.sourceAvailable?<p className={styles.context}>{copy.unknownCached}</p>:null}
   </div>
+  {dispatchProgress?<section className={styles.section} data-dispatch-progress>
+   <div className={styles.meta}>
+    <h2 className={styles.heading}>{copy.progressHeading}</h2>
+    {dispatchProgress.awaitingApproval?<VChip tone="warning">{copy.awaitingApproval}</VChip>:null}
+   </div>
+   <p className={styles.context}>
+    {[
+     progressPhase,
+     dispatchProgress.activeToolName?`${copy.activeTool}：${dispatchProgress.activeToolName}`:"",
+     typeof dispatchProgress.completedToolCalls==="number"?copy.completedToolCalls(dispatchProgress.completedToolCalls):"",
+     progressLastActivity?`${copy.lastActivity}：${progressLastActivity}`:"",
+    ].filter(Boolean).join(" · ")||copy.states.running.progress}
+   </p>
+  </section>:showRunningFallback?<section className={styles.section} data-dispatch-progress>
+   <h2 className={styles.heading}>{copy.progressHeading}</h2>
+   <p className={styles.context}>{copy.states.running.progress}</p>
+  </section>:null}
   <section className={styles.section}><h2 className={styles.heading}>{task.state==="failed"?(lang==="zh"?"失败原因":"Failure reason"):task.state==="awaiting_verification"?(lang==="zh"?"执行结果":"Execution result"):copy.summary}</h2>{failureLabel?<p className={styles.context}>{failureLabel}</p>:null}<p className={styles.summary}>{summary}</p></section>
   {task.state==="failed"&&task.resultSummary?<section className={styles.section}><h2 className={styles.heading}>{copy.summary}</h2><p className={styles.summary}>{task.resultSummary}</p></section>:null}
   {task.state==="awaiting_verification"?<p className={styles.context}>{copy.executionEnded}</p>:null}

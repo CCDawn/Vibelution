@@ -1,4 +1,4 @@
-import type { LauncherAssistantDispatch } from "../../../api/launcherAssistant";
+import type { LauncherAssistantDispatch, LauncherAssistantDispatchProgress } from "../../../api/launcherAssistant";
 import { displayError, displayErrorCode, taskMetadata, type AssistantTaskMetadata } from "./assistantTaskMetadata";
 
 /** Read-only presentation of the existing bounded dispatch feed. This is not a
@@ -18,6 +18,9 @@ export type AssistantDispatchTask = AssistantTaskMetadata & {
    * read itself failed, else the bound receipt's `error.code`. Never an input
    * to state, polling, or cleanup authority. */
   errorCode: string;
+  /** Optional non-terminal progress snapshot from the bound receipt. Stripped
+   * on terminal states, unbound receipts, or observation errors. */
+  progress: LauncherAssistantDispatchProgress | null;
   state: AssistantDispatchTaskState;
   shouldPoll: boolean;
   sourceAvailable: boolean;
@@ -52,6 +55,26 @@ function boundedText(value: unknown, limit: number): string {
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : text;
 }
 
+function sanitizeProgress(raw: unknown): LauncherAssistantDispatchProgress | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const phase = boundedText(record.phase, 64);
+  const activeToolName = record.activeToolName == null ? null : (boundedText(record.activeToolName, 80) || null);
+  const completedToolCalls = typeof record.completedToolCalls === "number"
+    && Number.isInteger(record.completedToolCalls) && record.completedToolCalls >= 0
+    ? record.completedToolCalls : undefined;
+  const lastActivityAt = typeof record.lastActivityAt === "string" && record.lastActivityAt.trim()
+    ? record.lastActivityAt.trim() : null;
+  const awaitingApproval = typeof record.awaitingApproval === "boolean" ? record.awaitingApproval : undefined;
+  const progress: LauncherAssistantDispatchProgress = {};
+  if (phase) progress.phase = phase;
+  if (activeToolName !== null) progress.activeToolName = activeToolName;
+  if (completedToolCalls !== undefined) progress.completedToolCalls = completedToolCalls;
+  if (lastActivityAt !== null) progress.lastActivityAt = lastActivityAt;
+  if (awaitingApproval !== undefined) progress.awaitingApproval = awaitingApproval;
+  return Object.keys(progress).length > 0 ? progress : null;
+}
+
 function projectRow(row: LauncherAssistantDispatch, sourceAvailable: boolean): AssistantDispatchTask {
   const projectId = identity(row.projectId);
   const agentId = identity(row.agentId);
@@ -70,6 +93,7 @@ function projectRow(row: LauncherAssistantDispatch, sourceAvailable: boolean): A
     state = nativeStatus === "succeeded" ? "awaiting_verification"
       : nativeStatus === "cancelled" ? "stopped" : "failed";
   }
+  const progress = active || (current && nativeStatus === "cancelling") ? sanitizeProgress(row.receipt?.progress) : null;
   return {
     ...taskMetadata(row),
     // Dispatch identity exists before native admission and survives later binding.
@@ -83,6 +107,7 @@ function projectRow(row: LauncherAssistantDispatch, sourceAvailable: boolean): A
     // outranks any stale receipt error code for display.
     errorCode: identity(row.lastError?.code)
       || (bound ? displayErrorCode((row.receipt as { error?: unknown } | null)?.error) : ""),
+    progress,
     shouldPoll: current && row.receipt?.shouldPoll === true && ["running", "stopping", "waiting_user"].includes(state),
     state, sourceAvailable: sourceAvailable && !row.lastError, receiptBound: bound, conflictingObservations: false,
     pendingApprovalCount: pending.size, businessAcceptance: "not_evaluated",
@@ -91,7 +116,7 @@ function projectRow(row: LauncherAssistantDispatch, sourceAvailable: boolean): A
 
 function fingerprint(task: AssistantDispatchTask): string {
   return JSON.stringify([task.agentId, task.nativeTaskId, task.nativeStatus, task.state,
-    task.sourceAvailable, task.receiptBound, task.pendingApprovalCount, task.title, task.resultSummary, task.shouldPoll, task.cleanupPending]);
+    task.sourceAvailable, task.receiptBound, task.pendingApprovalCount, task.title, task.resultSummary, task.progress, task.shouldPoll, task.cleanupPending]);
 }
 
 /** A row whose receipt observation failed (`lastError`) while its last good
@@ -117,7 +142,7 @@ export function projectAssistantDispatchTasks(
       // The feed has no revision/timestamp ordering contract. Never guess which
       // duplicate observation won, including whether an approval is still live.
       indexed.set(task.id, { ...previous, nativeStatus: null, state: "unknown", sourceAvailable: false, receiptBound: false,
-        conflictingObservations: true, pendingApprovalCount: 0, resultSummary: "", shouldPoll: false, cleanupPending: false });
+        conflictingObservations: true, pendingApprovalCount: 0, resultSummary: "", progress: null, shouldPoll: false, cleanupPending: false });
     }
   }
   const tasks = [...indexed.values()];

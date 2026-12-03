@@ -1,3 +1,5 @@
+import type {LauncherAssistantDispatchProgress} from "../../../api/launcherAssistant";
+import {formatRelativeTime} from "../../chatShellFormat";
 import type {AssistantTask} from "./assistantTeamRunTasks";
 import {displayText,taskDisplayTitle} from "./assistantTaskMetadata";
 import {COPY} from "./assistantTaskCopy";
@@ -66,6 +68,35 @@ export function taskCardOwner(task:AssistantTask,lang:"zh"|"en"){
  const team=displayText(task.teamName,100);
  return displayText(task.currentAgentName,100)|| (team&&team!==task.teamId?(lang==="zh"?"团队：":"Team: ")+team:(lang==="zh"?"执行Agent待确认":"Agent unconfirmed"));
 }
+export function dispatchProgressPhaseLabel(phase: string | null | undefined, lang: "zh" | "en"): string {
+  const trimmed = typeof phase === "string" ? phase.trim() : "";
+  if (!trimmed) return "";
+  const phases = COPY[lang].progressPhases as Record<string, string>;
+  return phases[trimmed] ?? trimmed;
+}
+
+export function dispatchProgressSummary(
+  progress: LauncherAssistantDispatchProgress | null | undefined,
+  lang: "zh" | "en",
+  now = Date.now(),
+): string {
+  if (!progress) return "";
+  const copy = COPY[lang];
+  const parts: string[] = [];
+  const phaseLabel = dispatchProgressPhaseLabel(progress.phase, lang);
+  if (phaseLabel) parts.push(phaseLabel);
+  if (progress.awaitingApproval === true && progress.phase !== "awaiting_approval") parts.push(copy.awaitingApproval);
+  if (progress.activeToolName) parts.push(progress.activeToolName);
+  if (typeof progress.completedToolCalls === "number" && progress.completedToolCalls > 0) {
+    parts.push(copy.completedToolCalls(progress.completedToolCalls));
+  }
+  if (progress.lastActivityAt) {
+    const relative = formatRelativeTime(progress.lastActivityAt, now, lang === "zh" ? "zh-CN" : "en-US");
+    if (relative) parts.push(relative);
+  }
+  return parts.join(" · ");
+}
+
 export function taskCardState(task:AssistantTask,lang:"zh"|"en"){
  const copy=COPY[lang];
  if(task.kind==="dispatch"&&task.cleanupPending)return lang==="zh"?"待清理":"Cleanup pending";
