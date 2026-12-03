@@ -387,8 +387,12 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     result = {"assistant": rotation["assistant"]}
             _SESSION_ID = result["assistant"]["directSessionId"]
             _AGENT_ID = result["assistant"]["agentId"]
+            try:
+                agent_record = directory.get_agent(_AGENT_ID)
+            except Exception:
+                agent_record = None
             _PREVIOUS_SESSION_IDS = _extract_previous_direct_session_ids(
-                directory.get_agent(_AGENT_ID, include_archived=False),
+                agent_record,
                 agent_id=_AGENT_ID,
                 session_id=_SESSION_ID,
             )

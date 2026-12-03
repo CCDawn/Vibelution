@@ -5,6 +5,7 @@ import asyncio
 from contextlib import contextmanager
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -532,3 +533,85 @@ def test_extract_previous_direct_session_ids_and_directory_fallback(setup, monke
     runtime = patrol.LauncherPatrol(root, "pa", "session", dispatch)
     assert patrol._event(row)["eventId"] in runtime._sealed_event_ids
     assert len(list(patrol_dir.glob("deliveries.rotated-*.json"))) == 1
+
+
+def test_bootstrap_tolerates_positional_only_or_failing_get_agent_for_previous_sessions(tmp_path, monkeypatch):
+    assert native._extract_previous_direct_session_ids(None, agent_id="pa", session_id="session") == ()
+
+    root = tmp_path.resolve()
+    fake_runtime = SimpleNamespace(
+        directory_store_project_root=lambda: None,
+        initialize_session_directory_runtime=lambda **_kw: SimpleNamespace(status="ready"),
+        shutdown_session_directory_runtime=lambda **_kw: None,
+    )
+    fake_sessions = SimpleNamespace(
+        PROJECT_ROOT=root,
+        begin_session_service_lifecycle=lambda: {"opened": True},
+        shutdown_session_service=lambda **_kw: {"closed": True},
+        default_session_llm_bindings=dict,
+        SessionNotFoundError=RuntimeError,
+    )
+    state = {"session_id": "sess-old"}
+
+    def _get_pa():
+        return {"assistant": {"agentId": "pa-1", "directSessionId": state["session_id"]}}
+
+    def _rotate(*, list_dispatches=None):
+        state["session_id"] = "sess-new"
+        return {"rotated": True, "assistant": {"agentId": "pa-1", "directSessionId": "sess-new"}}
+
+    fake_personal = SimpleNamespace(
+        get_personal_assistant=_get_pa,
+        create_personal_assistant=lambda **_kw: _get_pa(),
+        maybe_rotate_personal_assistant_session_on_bootstrap=_rotate,
+    )
+
+    monkeypatch.setattr(native, "assistant_native_root", lambda: root)
+    monkeypatch.setattr(native, "_configure_tool_budgets", lambda: None)
+    monkeypatch.setattr(
+        "core.web.services.session.startup_recovery.recover_interrupted_session_turns_on_startup",
+        lambda **_kw: None,
+    )
+
+    # Case 1: positional-only get_agent stub (no keyword args) populates _PREVIOUS_SESSION_IDS.
+    fake_directory = SimpleNamespace(
+        PROJECT_ROOT=root,
+        get_agent=lambda _aid: {
+            "agentId": _aid,
+            "status": "active",
+            "directSessionId": "sess-new",
+            "metadata": {"previousDirectSessionIds": ["sess-old"]},
+        },
+    )
+    monkeypatch.setattr(native, "_services", lambda: (fake_directory, fake_personal, fake_sessions, fake_runtime))
+    monkeypatch.setattr(native, "_STARTED", False)
+    monkeypatch.setattr(native, "_SESSION_ID", "")
+    monkeypatch.setattr(native, "_AGENT_ID", "")
+    monkeypatch.setattr(native, "_PREVIOUS_SESSION_IDS", ())
+    monkeypatch.setattr(native, "_OFFLINE_MIGRATION", False)
+
+    projected = native.bootstrap(root, list_dispatches=lambda: [])
+    assert projected["assistant"]["directSessionId"] == "sess-new"
+    assert native._PREVIOUS_SESSION_IDS == ("sess-old",)
+
+    # Case 2: get_agent raising during previous-session lookup degrades to () without breaking bootstrap.
+    state["session_id"] = "sess-old"
+    get_calls = 0
+
+    def _failing_get_agent(_aid):
+        nonlocal get_calls
+        get_calls += 1
+        if get_calls >= 2:
+            raise RuntimeError("directory temporarily unavailable")
+        return None
+
+    fake_directory.get_agent = _failing_get_agent
+    monkeypatch.setattr(native, "_STARTED", False)
+    monkeypatch.setattr(native, "_SESSION_ID", "")
+    monkeypatch.setattr(native, "_AGENT_ID", "")
+    monkeypatch.setattr(native, "_PREVIOUS_SESSION_IDS", ("stale-id",))
+    monkeypatch.setattr(native, "_OFFLINE_MIGRATION", False)
+
+    projected = native.bootstrap(root, list_dispatches=lambda: [])
+    assert projected["assistant"]["directSessionId"] == "sess-new"
+    assert native._PREVIOUS_SESSION_IDS == ()
