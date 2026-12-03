@@ -293,3 +293,22 @@ async def test_derived_action_preserves_omitted_defaults_across_approval_budget(
         assert not starts
     finally:
         unbind_actions(service)
+
+
+@pytest.mark.asyncio
+async def test_write_action_forwards_nonempty_canonical_requirements(tmp_path):
+    import asyncio
+    from core.assistant_runtime.actions import bind_actions, execute_action, unbind_actions
+    calls = []
+    async def dispatch(project_id, **args):
+        calls.append((project_id, args))
+        return {"dispatchId": args["dispatch_id"]}
+    service = SimpleNamespace(project_ids=lambda: ["project"], dispatch_write_from_source=dispatch)
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        await asyncio.to_thread(execute_action, "dispatch_write", dict(project_id="project",
+            agent_id="worker", dispatch_id="original", task="compute",
+            required_tools=["read_file_tool", "cli_tool"]), governed=True, runtime={"turnId": "operator"})
+        assert calls[0][1]["required_tools"] == ["cli_tool", "read_file_tool"]
+    finally:
+        unbind_actions(service)

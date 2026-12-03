@@ -1078,6 +1078,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update", "dispatch_derived"} or action in _BROWSER_SCHEMAS)
     except ValidationError as exc:
         raise ValueError("Action parameters do not match describe schema") from exc
+    if action in {"dispatch", "dispatch_write"} and not args.get("required_tools"):
+        args.pop("required_tools", None)  # Preserve the legacy no-requirements call shape.
     if action == "agent_create" and args.get("capability_preset") is None:
         args.pop("capability_preset", None)  # Keep existing Launcher intent fingerprints stable.
     if action == "authorization_upgrade":
