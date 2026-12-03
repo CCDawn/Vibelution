@@ -49,7 +49,7 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 
 当前清单还包括 `session_queue`：以 Session ID 和 queue ID 定位持久排队项，区分用户消息、任务通知、子 Agent 消息与控制通知，仅返回队列类型、位置、暂停和分支版本。它尚未成为 Turn；`stop` 只撤回该项，执行时在原 ConversationWriter 事务内检查完整元数据及版本，不停止当前 Turn、不解除队列暂停；`starting` 不可撤回。成功的 `cancelled` 原生应答证明该条删除已经提交。
 
-Session 来源的 `coverage.details` 分别说明运行控制器、调度器、持久队列、Journal 和 work run 覆盖。Journal-only 未闭合记录标为 `unknown`，不证明 worker 正在运行；链接、损坏、变化或读取预算不足均保留不完整状态。监督进化及自主进化通过已验证进程身份的只读元数据通道发现实际控制器，命令在原生锁内执行 CAS。断线后只读取原稳定命令的持久结果，不按当前暂停标志猜成功，也不重放未确认的旧 processing。
+Session 来源的 `coverage.details` 分别说明运行控制器、调度器、持久队列、Journal 和 work run 覆盖，来源聚合 `complete` 仅在全部来源各自认证完整时为真。Journal-only 未闭合记录标为 `unknown`，不证明 worker 正在运行；链接、损坏、变化或读取预算不足均保留不完整状态。大 Journal 用有界尾部窗口判定最新 `turn_started` 边界之后的状态，不整读文件；窗口加宽到单文件上限仍未见边界则该 Journal 保持不完整。监督进化及自主进化通过已验证进程身份的只读元数据通道发现实际控制器，命令在原生锁内执行 CAS；manager 缺席时完全可观测的空持久命名空间按真实空闲判 `available`，有持久记录或扫描缺口仍为 `partial`。断线后只读取原稳定命令的持久结果，不按当前暂停标志猜成功，也不重放未确认的旧 processing。
 
 新来源及字段由 `/runtime/inventory`、`/runtime/item` 和同步更新的助理 SDK 使用；原 `/runtime/operations`、`/runtime/operation` 保留七种来源、原字段及原分页空间，不返回队列来源或新增元数据字段。无需存储迁移或权限扩容。
 
