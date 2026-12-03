@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 在 `Key_Tools` 注册个人助理的两个救援工具（`personal_assistant_git_tool`、`personal_assistant_startup_diagnosis_tool`），使助理默认策略中的 24 个工具全部生效；同步修复更新私有工具策略时顶层 `toolPolicies` 副本未对齐的问题，并在加载时对过期私有策略副本做保守自愈。
 
 ## 4.3.4 - 2026-12-03
 - feat: 个人助理派遣任务卡与详情页接入后端 `receipt.progress` 进度展示（阶段、当前工具、已完成工具调用次数、最近活动相对时间与等待审批标记），无进度时回退到原有固定文案，终态不展示进度。
