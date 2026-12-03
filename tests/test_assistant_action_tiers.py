@@ -21,9 +21,9 @@ from core.assistant_runtime.actions import bind_actions, execute_action, unbind_
 _APPROVED_OPERATOR_ACTIONS = frozenset({
     # 不可逆删除
     "agent_purge", "agent_purge_batch", "model_remove", "provider_remove",
-    # 生命周期与归档
+    # 生命周期与归档（会话轮次/排队停止走 runtime_command，任务会话清理走 task_session_cleanup）
     "agent_archive", "team_archive", "team_member_remove", "team_member_add",
-    "session_stop", "session_delete", "project_lifecycle", "runtime_command",
+    "project_lifecycle", "runtime_command",
     # 团队/流程编排写
     "team_create", "team_update", "team_run", "flow_save", "flow_start",
     "team_recovery_confirm_deployment", "research_command",
@@ -82,7 +82,7 @@ def closed_gate(monkeypatch):
 
 
 def test_operator_tier_set_is_exactly_the_approved_catalog():
-    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 34
+    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 32
     assert action_tiers.OPERATOR_TIER_ACTIONS == _APPROVED_OPERATOR_ACTIONS
     # 只读对账/预览的对应动作必须留在默认档。
     assert not action_tiers.OPERATOR_TIER_ACTIONS & {

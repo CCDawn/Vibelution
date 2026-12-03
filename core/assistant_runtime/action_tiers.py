@@ -23,8 +23,12 @@ OPERATOR_TIER_ACTIONS: frozenset[str] = frozenset({
     # Irreversible deletion.
     "agent_purge", "agent_purge_batch", "model_remove", "provider_remove",
     # Lifecycle and archival.
+    # Session turn/queue stops go through ``runtime_command`` and finished
+    # dispatched-task session cleanup goes through ``task_session_cleanup``;
+    # legacy in-process names (``session_stop``, ``session_delete``) do not
+    # exist in the Launcher catalog.
     "agent_archive", "team_archive", "team_member_remove", "team_member_add",
-    "session_stop", "session_delete", "project_lifecycle", "runtime_command",
+    "project_lifecycle", "runtime_command",
     # Team / flow orchestration writes.
     "team_create", "team_update", "team_run", "flow_save", "flow_start",
     "team_recovery_confirm_deployment", "research_command",
