@@ -753,12 +753,14 @@ class RuntimeWatchObserver:
                     # The current identity definitively has no such original
                     # record. Three observations settle it as unrecoverable
                     # history; this is never a service failure or a wake.
+                    # Stale failure counts must not survive the observation,
+                    # or a later budget cancel could still reach a paid wake.
                     item["notFound"] = item.get("notFound", 0) + 1
-                    item["lastSeen"] = now
+                    item.update(failures=0, lastSeen=now)
+                    item.pop("failedAt", None)
                     self._clear_management_event(ref)
                     if item["notFound"] >= 3:
-                        item.update(status="unrecoverable", failures=0)
-                        item.pop("failedAt", None)
+                        item["status"] = "unrecoverable"
                 elif code in _READ_AUTHORITY_UNAVAILABLE:
                     if code == "SCOPE_DENIED":
                         # A scope this identity lacks withholds the single row,

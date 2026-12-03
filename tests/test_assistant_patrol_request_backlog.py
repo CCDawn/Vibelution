@@ -42,13 +42,18 @@ def test_three_missing_receipts_settle_unrecoverable_without_any_wake(watch, mon
     calls = install_context(runtime, monkeypatch)
     monkeypatch.setattr(remote, "management_receipt", _coded(remote.calls.append, "REQUEST_UNAVAILABLE"))
     assert refresh(runtime, 10000) == []
-    # A stale requires_review episode from an earlier pass is retracted, not rewoken.
     item = observer._state["rows"][_digest(["management_request", ref])]
+    # Failure counts accumulated under the old rule must not survive one
+    # missing-receipt observation, or a later budget cancel could still turn
+    # them into a paid requires_review wake.
+    item.update(failures=2, failedAt=9900)
+    assert refresh(runtime, 10061) == []
+    assert item["failures"] == 0 and "failedAt" not in item and item["notFound"] == 2
+    # A stale requires_review episode from an earlier pass is retracted, not rewoken.
     item.update(status="requires_review", failures=3, failedAt=9000)
     stale = observer._management_issue(item)[0]
     assert observer.current(stale)
-    for now in (10061, 10122):
-        assert refresh(runtime, now) == []
+    assert refresh(runtime, 10122) == []
     assert item["status"] == "unrecoverable" and item["notFound"] == 3
     assert item["failures"] == 0 and "failedAt" not in item
     assert not observer.current(stale)
