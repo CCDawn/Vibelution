@@ -112,12 +112,12 @@ def test_byte_line_and_record_budgets_never_publish_partial_journal_truth(journa
 def test_directory_budget_is_explicit_and_total_reads_include_verification(journals, monkeypatch):
     for number in range(3):
         write(journals, f"session-{number}", [event(f"session-{number}", f"turn-{number}", 1)])
-    original, consumed = inventory.read_stable_file, []
+    original, consumed = inventory._read_stable_region, []
     def measured(*args, **kwargs):
-        result = original(*args, **kwargs)
-        consumed.append(len(result.raw))
-        return result
-    monkeypatch.setattr(inventory, "read_stable_file", measured)
+        raw = original(*args, **kwargs)
+        consumed.append(len(raw))
+        return raw
+    monkeypatch.setattr(inventory, "_read_stable_region", measured)
     result = read(journals, max_directories=1, max_bytes=2048)
     assert len(result["turns"]) == 1 and result["truncated"] is True
     assert len(consumed) == 2 and sum(consumed) <= 2048
@@ -127,7 +127,7 @@ def test_directory_budget_is_explicit_and_total_reads_include_verification(journ
 def test_total_byte_budget_stops_namespace_scan_and_verifies_accepted_facts(journals, monkeypatch, exact):
     accepted = write(journals, "session-a", [event("session-a", "turn-a", 1)])
     overflow = write(journals, "session-b", [event("session-b", "turn-b", 1)])
-    original_iterdir, original_read = Path.iterdir, inventory.read_stable_file
+    original_iterdir, original_read = Path.iterdir, inventory._read_stable_region
     budget = accepted.stat().st_size * 2 + (0 if exact else overflow.stat().st_size * 2 - 1)
     consumed = []
 
@@ -140,12 +140,12 @@ def test_total_byte_budget_stops_namespace_scan_and_verifies_accepted_facts(jour
         pytest.fail("traversed the namespace after exhausting the source byte budget")
 
     def measured(*args, **kwargs):
-        snapshot = original_read(*args, **kwargs)
-        consumed.append((args[0], len(snapshot.raw)))
-        return snapshot
+        raw = original_read(*args, **kwargs)
+        consumed.append((args[0], len(raw)))
+        return raw
 
     monkeypatch.setattr(Path, "iterdir", bounded_entries)
-    monkeypatch.setattr(inventory, "read_stable_file", measured)
+    monkeypatch.setattr(inventory, "_read_stable_region", measured)
     result = read(journals, max_bytes=budget)
     assert [item["turnId"] for item in result["turns"]] == ["turn-a"]
     assert result["truncated"] is True and result["complete"] is False
@@ -175,14 +175,14 @@ def test_oversized_single_journal_does_not_hide_later_healthy_sibling(journals, 
 
 def test_source_changes_before_verification_discard_affected_journal(journals, monkeypatch):
     path = write(journals, "session-a", [event("session-a", "turn-a", 1)])
-    original, count = inventory.read_stable_file, 0
+    original, count = inventory._read_stable_region, 0
     def changed(*args, **kwargs):
         nonlocal count
         count += 1
         if count == 2:
             path.write_bytes(path.read_bytes() + json.dumps(event("session-a", "turn-a", 2, "turn_completed")).encode() + b"\n")
         return original(*args, **kwargs)
-    monkeypatch.setattr(inventory, "read_stable_file", changed)
+    monkeypatch.setattr(inventory, "_read_stable_region", changed)
     result = read(journals)
     assert result["turns"] == [] and result["reason"] == "source_changed" and result["complete"] is False
 
@@ -208,25 +208,25 @@ def test_symlinked_session_directory_is_rejected_without_reading_target(journals
         (journals / "linked").symlink_to(outside, target_is_directory=True)
     except OSError:
         pytest.skip("directory symlinks are unavailable on this filesystem")
-    monkeypatch.setattr(inventory, "read_stable_file", lambda *args, **kwargs: pytest.fail("followed linked source"))
+    monkeypatch.setattr(inventory, "_read_stable_region", lambda *args, **kwargs: pytest.fail("followed linked source"))
     result = read(journals)
     assert result["turns"] == [] and result["invalidCount"] == 1 and result["complete"] is False
 
 
 def test_growth_before_initial_open_is_rejected_before_read_budget_can_expand(journals, monkeypatch):
     path = write(journals, "session-a", [event("session-a", "turn-a", 1)])
-    original = inventory.read_stable_file
+    original = inventory._read_stable_region
     def grow(*args, **kwargs):
         path.write_bytes(path.read_bytes() + b" " * 2048)
         return original(*args, **kwargs)
-    monkeypatch.setattr(inventory, "read_stable_file", grow)
+    monkeypatch.setattr(inventory, "_read_stable_region", grow)
     result = read(journals, max_bytes=1024)
     assert result["turns"] == [] and result["reason"] == "source_changed"
 
 
 def test_directory_changes_discard_the_non_atomic_scan(journals, monkeypatch):
     write(journals, "session-a", [event("session-a", "turn-a", 1)])
-    original, changed = inventory.read_stable_file, False
+    original, changed = inventory._read_stable_region, False
     def add_directory(*args, **kwargs):
         nonlocal changed
         result = original(*args, **kwargs)
@@ -234,7 +234,7 @@ def test_directory_changes_discard_the_non_atomic_scan(journals, monkeypatch):
             changed = True
             (journals / "new-session").mkdir()
         return result
-    monkeypatch.setattr(inventory, "read_stable_file", add_directory)
+    monkeypatch.setattr(inventory, "_read_stable_region", add_directory)
     result = read(journals)
     assert result["turns"] == [] and result["reason"] == "source_changed"
 
@@ -255,7 +255,7 @@ def test_existing_authority_resolution_does_not_ensure_or_create_state(tmp_path,
     assert result["complete"] is True and result["turns"] == []
     assert before == sorted(str(path) for path in tmp_path.rglob("*"))
     write(sessions, "session-a", [event("session-a", "turn-a", 1)])
-    original, changed = inventory.read_stable_file, False
+    original, changed = inventory._read_stable_region, False
     def change_routing(*args, **kwargs):
         nonlocal changed
         snapshot = original(*args, **kwargs)
@@ -263,7 +263,7 @@ def test_existing_authority_resolution_does_not_ensure_or_create_state(tmp_path,
             changed = True
             config.write_text(config.read_text(encoding="utf-8") + "\n# routing changed\n", encoding="utf-8")
         return snapshot
-    monkeypatch.setattr(inventory, "read_stable_file", change_routing)
+    monkeypatch.setattr(inventory, "_read_stable_region", change_routing)
     changed_result = inventory.read_turn_journal_inventory(tmp_path)
     assert changed_result["turns"] == [] and changed_result["reason"] == "source_changed"
     config.unlink()

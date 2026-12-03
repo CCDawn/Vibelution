@@ -178,20 +178,14 @@ def read(env, **kwargs):
 
 def measure_reads(env, monkeypatch):
     tail_reads, full_reads = [], []
-    real_tail, real_full = env.inventory._read_stable_tail, env.inventory.read_stable_file
+    real = env.inventory._read_stable_region
 
-    def measured_tail(path, expected, window):
-        raw = real_tail(path, expected, window)
-        tail_reads.append((Path(path), len(raw)))
+    def measured(path, expected, window):
+        raw = real(path, expected, window)
+        (tail_reads if window is not None else full_reads).append((Path(path), len(raw)))
         return raw
 
-    def measured_full(path, max_bytes, expected=None):
-        snapshot = real_full(path, max_bytes, expected=expected)
-        full_reads.append((Path(path), len(snapshot.raw)))
-        return snapshot
-
-    monkeypatch.setattr(env.inventory, "_read_stable_tail", measured_tail)
-    monkeypatch.setattr(env.inventory, "read_stable_file", measured_full)
+    monkeypatch.setattr(env.inventory, "_read_stable_region", measured)
     return tail_reads, full_reads
 
 
@@ -221,8 +215,6 @@ def test_tail_boundary_decides_a_large_journal_without_any_full_read(journals, m
         journal_event("session-a", "turn-b", 4, "user_message", pad="SECRET body"),
     ])
     tail_reads, full_reads = measure_reads(journals, monkeypatch)
-    monkeypatch.setattr(journals.inventory, "read_stable_file",
-                        lambda *args, **kwargs: pytest.fail("large journal was read in full"))
     result = read(journals)
     assert [item["turnId"] for item in result["turns"]] == ["turn-b"]
     assert result["complete"] is True and result["invalidCount"] == 0
@@ -301,7 +293,7 @@ def test_tail_verification_detects_source_changes_like_full_reads(journals, monk
         journal_event("session-a", "turn-a", 2, "turn_completed", pad="x" * 60),
         journal_event("session-a", "turn-b", 3, pad="x" * 60),
     ])
-    real_tail = journals.inventory._read_stable_tail
+    real_region = journals.inventory._read_stable_region
     seen = {}
 
     def change_before_verification(path, expected, window):
@@ -310,12 +302,39 @@ def test_tail_verification_detects_source_changes_like_full_reads(journals, monk
                 stream.write(journal_event("session-a", "turn-b", 4, "user_message", pad="late"))
         else:
             seen[str(path)] = window
-        return real_tail(path, expected, window)
+        return real_region(path, expected, window)
 
-    monkeypatch.setattr(journals.inventory, "_read_stable_tail", change_before_verification)
+    monkeypatch.setattr(journals.inventory, "_read_stable_region", change_before_verification)
     result = read(journals)
     assert result["turns"] == [] and result["invalidCount"] == 1
     assert result["reason"] == "source_changed" and result["complete"] is False
+
+
+def test_payload_quoting_the_marker_falls_back_to_the_real_boundary(journals):
+    quoted = json.dumps({"note": "say \"turn_started\" out loud"})
+    path = write_journal(journals.root, "session-a", [
+        journal_event("session-a", "turn-a", 1, pad="x" * 40),
+        journal_event("session-a", "turn-a", 2, "turn_completed", pad="x" * 40),
+        journal_event("session-a", "turn-b", 3, pad="x" * 40),
+        ('{"sessionId":"session-a","turnId":"turn-b","sequence":4,"eventType":"tool_result",'
+        '"eventId":"event-tool","payload":' + quoted + '}\n').encode(),
+    ])
+    raw = path.read_bytes()
+    assert raw.rfind(b'"turn_started"') > raw.rfind(b'"turnId": "turn-b"')
+    result = read(journals)
+    assert [item["turnId"] for item in result["turns"]] == ["turn-b"]
+    assert result["complete"] is True and result["invalidCount"] == 0
+
+
+def test_boundary_free_journal_with_only_a_quoted_marker_certifies_idle(journals):
+    quoted = json.dumps({"note": "never say \"turn_started\" here"})
+    write_journal(journals.root, "session-a", [
+        journal_event("session-a", "chat-room-1", 1, "user_message", pad="x" * 60),
+        ('{"sessionId":"session-a","turnId":"chat-room-1","sequence":2,"eventType":"tool_result",'
+        '"eventId":"event-tool","payload":' + quoted + '}\n').encode(),
+    ])
+    result = read(journals)
+    assert result["turns"] == [] and result["complete"] is True and result["invalidCount"] == 0
 
 
 def test_tail_budget_exhaustion_stops_the_namespace_walk(journals, monkeypatch):
