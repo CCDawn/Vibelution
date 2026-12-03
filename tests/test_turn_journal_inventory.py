@@ -158,7 +158,12 @@ def test_total_byte_budget_stops_namespace_scan_and_verifies_accepted_facts(jour
 def test_oversized_single_journal_does_not_hide_later_healthy_sibling(journals, monkeypatch):
     oversized = write(journals, "large", [event("large", "turn-large", 1, payload={"content": "x" * 2048})])
     healthy = write(journals, "healthy", [event("healthy", "turn-healthy", 1)])
-    monkeypatch.setattr(inventory, "MAX_FILE_BYTES", healthy.stat().st_size)
+    # Oversized journals are tail-examined now; a per-file cap that cannot
+    # reach a boundary leaves that journal explicitly truncated while the
+    # healthy sibling is still observed and verified.
+    monkeypatch.setattr(inventory, "TAIL_THRESHOLD_BYTES", oversized.stat().st_size // 2)
+    monkeypatch.setattr(inventory, "TAIL_INITIAL_BYTES", 64)
+    monkeypatch.setattr(inventory, "MAX_FILE_BYTES", 256)
     original_iterdir = Path.iterdir
     monkeypatch.setattr(Path, "iterdir", lambda path: iter([oversized.parent, healthy.parent])
                         if path == journals else original_iterdir(path))
@@ -278,4 +283,4 @@ def test_native_inventory_includes_journal_only_turn_without_control(journals, m
     result = runtime_inventory.read_session_runtime_inventory(journals.parent)
     assert [item["turnId"] for item in result["turns"]] == ["turn-a"]
     assert next(item for item in result["sourceCoverage"] if item["source"] == "journal")["complete"] is True
-    assert result["complete"] is False and result["consistency"] == "non_atomic"
+    assert result["complete"] is True and result["consistency"] == "non_atomic"

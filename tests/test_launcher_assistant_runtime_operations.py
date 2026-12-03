@@ -538,7 +538,10 @@ def test_managed_list_and_point_read_use_evolution_authority_without_index_repai
 def test_managed_wrong_store_record_is_never_a_managed_target(env, kind, native_kind):
     write(env.work.runs_dir(native_kind) / "wrong-store.json", {"runId": "wrong-store", "status": "running"})
     page = operations.read_operations(env.gateway, {"kind": kind})
-    assert page["operations"] == [] and page["coverage"][0]["state"] == "partial"
+    # The managed namespace exists and scans empty, so the absent manager
+    # observes a fully idle source; the foreign record stays in its own store.
+    assert page["operations"] == [] and page["coverage"][0]["state"] == "available"
+    assert page["coverage"][0]["complete"] is True
     with pytest.raises(ManagementError, match="OPERATION_UNAVAILABLE"):
         detail(env, kind, "wrong-store")
 
@@ -550,7 +553,10 @@ def test_managed_uninitialized_or_missing_kind_is_empty_without_mkdir(env, kind,
         env.managed.root.mkdir()
     before = sorted(path.relative_to(env.managed.root.parent) for path in env.managed.root.parent.rglob("*"))
     page = operations.read_operations(env.gateway, {"kind": kind})
-    assert page["operations"] == [] and page["coverage"][0]["state"] == "partial"
+    # A fully observed empty durable namespace is a real idle state even while
+    # the manager daemon is absent; a missing kind folder never creates state.
+    assert page["operations"] == [] and page["coverage"][0]["state"] == "available"
+    assert page["coverage"][0]["complete"] is True
     with pytest.raises(ManagementError, match="OPERATION_UNAVAILABLE"):
         detail(env, kind, "absent-run")
     assert sorted(path.relative_to(env.managed.root.parent) for path in env.managed.root.parent.rglob("*")) == before

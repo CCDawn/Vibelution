@@ -146,7 +146,10 @@ def read_session_runtime_inventory(
     No commands, Session hydration, index repair or admission occurs. Journal
     bytes stay inside the native metadata inventory owner. Pass
     ``include_journal=False`` for lightweight live-only summaries that must not
-    walk historical turn-journal directories on disk.
+    walk historical turn-journal directories on disk. The aggregate
+    ``complete`` is derived from the per-source coverage items: it certifies
+    only when every observed source certifies its own observation, and
+    ``consistency`` stays ``non_atomic`` regardless.
     """
     if type(max_rows) is not int or not 1 <= max_rows <= 10000:
         raise ValueError("Invalid metadata inventory limit")
@@ -186,4 +189,5 @@ def read_session_runtime_inventory(
     queues, state = _queued_rows(root, max_rows=max_rows)
     coverage.append(state)
     return {"turns": sorted(by_id.values(), key=lambda item: (item["sessionId"], item["turnId"])),
-            "queues": queues, "sourceCoverage": coverage, "consistency": "non_atomic", "complete": False}
+            "queues": queues, "sourceCoverage": coverage, "consistency": "non_atomic",
+            "complete": all(item["complete"] for item in coverage)}

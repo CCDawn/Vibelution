@@ -474,7 +474,11 @@ def _managed_runs(gateway, kind):
         for row in _native_managed_rows(gateway, native_kind):
             durable[row["runId"]] = row
     except evolution_control.Unavailable:
-        complete = False
+        # A fully observed empty durable namespace is a real idle state; an
+        # absent manager must not degrade it. Any durable row or scan gap
+        # still needs the manager's live observation to certify completeness.
+        if rows or not complete:
+            complete = False
     return list(durable.values()), complete
 
 
