@@ -23,6 +23,8 @@ def test_catalog_reuses_native_schema_and_governance_without_project_actions():
         "provider_test_batch_plan", "provider_test_batch", "provider_test_batch_status",
         "preference_proposals", "preference_proposal_accept", "preference_proposal_reject", "dispatch_list", "management_requests",
         "branch_cleanup_plan", "branch_cleanup_execute",
+        "conversation_subscribe", "conversation_subscriptions", "conversation_read",
+        "conversation_send", "conversation_control", "conversation_assess",
     }
     assert set(contracts) == expected
     for owner in (assistant, config):
