@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 修正运行清单完整性判定——manager 缺席时全可观测的空 supervised/self-evolution 命名空间不再被判为 partial；session_turn 聚合 complete 改由各来源覆盖项推导；Journal 大文件改为有界尾部窗口检查（边界优先解析，只解析判定相关行，加宽与验证重读全部计费），真实数据量（362 个 journal 共 750MiB）下每轮约 192MiB 计费读取、热跑 0.8 秒完成完整认证，巡检不再被预算取消或误判降级。
 
 ## 4.5.4 - 2026-12-04
 - fix(assistant): 个人助理巡检将当前身份明确不存在（连续三次 `REQUEST_UNAVAILABLE`）或被缺少授权扣留（`SCOPE_DENIED`，24 小时后重读一次）的历史请求引用分别记为不可恢复/扣留状态，不再触发付费汇报或整道身份拒绝；目录中仅指纹旧记录不再令状态 partial，非身份原因 partial 以 `DIRECTORY_PARTIAL` 显示，`patrol.platform` 状态新增 `unrecoverableRequests`/`withheldRequests` 计数
