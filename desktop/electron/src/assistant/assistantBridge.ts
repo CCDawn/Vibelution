@@ -1,4 +1,4 @@
-import { isAssistantQueuedTurnRequest, type AssistantHostRequest } from "./assistantHost.js";
+import { isAssistantQueuedTurnRequest, isReadConversationReportsRequest, type AssistantHostRequest } from "./assistantHost.js";
 
 export const LAUNCHER_ASSISTANT_URL = "vibelution-launcher://launcher/launcher-assistant";
 
@@ -42,7 +42,7 @@ const READ_OPERATIONS = new Set(["status", "detail", "submissionReceipt", "dispa
  * Every member is dispatched after a full host.start() recovery except the
  * READ_OPERATIONS subset, which gets a bounded grace instead.
  */
-export const ASSISTANT_BRIDGE_OPERATIONS = ["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "previewTaskCleanup", "executeTaskCleanup", "config", "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance", "curation", "curate", "approvals", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "operatorAsset", "assistantAvatar", "computerState", "computerWindows", "computerGrant", "computerControl", "computerConfirm"];
+export const ASSISTANT_BRIDGE_OPERATIONS = ["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "previewTaskCleanup", "executeTaskCleanup", "config", "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance", "curation", "curate", "approvals", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "operatorAsset", "assistantAvatar", "readConversationReports", "computerState", "computerWindows", "computerGrant", "computerControl", "computerConfirm"];
 
 function delay(ms: number): Promise<void> {
   return new Promise(done => {
@@ -151,6 +151,10 @@ export async function invokeAssistant(event: Sender, payload: unknown, owner: As
     throw new Error("ASSISTANT_REQUEST_INVALID");
   if (["updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn"].includes(String(request.operation))
     && !isAssistantQueuedTurnRequest(request)) throw new Error("ASSISTANT_REQUEST_INVALID");
+  if (request.operation === "readConversationReports") {
+    assertAssistantSender(event, owner.contents, undefined, owner.isLauncherControlSender);
+    if (!isReadConversationReportsRequest(request)) throw new Error("ASSISTANT_REQUEST_INVALID");
+  }
   if (!ASSISTANT_BRIDGE_OPERATIONS.includes(String(request.operation))) {
     throw new Error("ASSISTANT_REQUEST_INVALID");
   }

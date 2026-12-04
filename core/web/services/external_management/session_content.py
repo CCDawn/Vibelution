@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import unicodedata
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 from core.logging.value_redaction import redact_sensitive_text
 from core.web.services.personal_assistant_project.workspace import redact as redact_literal_credentials
-from core.web.services.session.export_html import _group_messages_into_turns
+from core.web.services.session.export_html import _group_messages_into_turns, _message_turn_id
 
 from .service import ManagementError
 from .session_content_contracts import (
@@ -179,6 +180,7 @@ def read_session_content_summary(
     any_redacted = title_was_redacted
 
     projected_turns: list[dict[str, Any]] = []
+    projected_user_turn_ids = []
     for raw_turn in selected_raw_turns:
         user_summary, u_trunc, u_red = _summarize_message(
             raw_turn.get("user"), role="user", max_chars=query.max_message_chars
@@ -192,10 +194,30 @@ def read_session_content_summary(
         any_redacted = any_redacted or u_red or a_red
         turn_id = _clean_control_chars(str(raw_turn.get("turnId") or ""))[:160]
         projected_turns.append({"turnId": turn_id, "user": user_summary, "assistant": asst_summary})
+        if query.include_activity:
+            projected_user_turn_ids.append(_message_turn_id(raw_turn["user"]) if user_summary is not None else "")
 
     bounded_turns, budget_truncated = _apply_total_budget(projected_turns, query.max_total_chars)
     truncated = truncated or budget_truncated
 
+    activity = {}
+    if query.include_activity:
+        from core.web.services.session.journal_bridge import load_session_conversation_events_cached
+        from core.web.services.session.managed_continuation import session_waits_for_person, waits_for_person_rail_enabled
+        from .session_message import is_subscription_input
+
+        events = load_session_conversation_events_cached(query.session_id, project_root=project_root)
+        subscription_turns = {event.turn_id for event in events
+                              if is_subscription_input(event, query.session_id, str(row["agentId"]))}
+        retained_user_turn_ids = islice(projected_user_turn_ids, len(projected_turns) - len(bounded_turns), None)
+        activity["activity"] = {
+            "waitingForPerson": waits_for_person_rail_enabled()
+            and session_waits_for_person(session_service, query.session_id),
+            "launcherSubscriptionTurnIds": [
+                turn["turnId"] for turn, user_turn in zip(bounded_turns, retained_user_turn_ids, strict=True)
+                if turn["user"] is not None and user_turn in subscription_turns
+            ],
+        }
     return SessionContentSummaryResponse.model_validate(
         {
             "untrustedContent": True,
@@ -207,5 +229,6 @@ def read_session_content_summary(
             "truncated": truncated,
             "redacted": any_redacted,
             "turns": bounded_turns,
+            **activity,
         }
-    ).model_dump()
+    ).model_dump(exclude_unset=True)

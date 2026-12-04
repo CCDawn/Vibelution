@@ -416,6 +416,8 @@ def _management_contracts():
     for registry, contract_source in ((ACTION_MODELS, contracts), (PA_MANAGED_WRITE_MODELS, pa_managed_write_contracts)):
         source_contracts = contract_source()
         for name, model in registry.items():
+            if name == "session_message":
+                continue  # The subscription outbox owns this native POST.
             schema = create_model(f"Launcher_{model.__name__}", __base__=model,
                 project_id=(str, Field(min_length=1, max_length=160)),
                 request_id=(str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$")))
@@ -990,6 +992,63 @@ def _maybe_launcher_restart_fallback(service, args, native_receipt):
         _fallback_in_flight.release()
 
 
+def _submit_on_host_loop(coroutine, loop, cancel_checker):
+    if cancel_checker is not None:
+        inner = coroutine
+
+        async def with_recovery_cancel_scope():
+            with recovery_cancel_scope(cancel_checker):
+                return await inner
+
+        coroutine = with_recovery_cancel_scope()
+    return asyncio.run_coroutine_threadsafe(coroutine, loop)
+
+
+def execute_native_subscription(operation, target, *, receipt_id=None, message=None, origin=None, cancelled):
+    """Private bridge for outbox workers, without a model-facing action or loop."""
+    from . import native
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+
+    cancelled_before_dispatch = cancelled()
+    if operation == "send" and cancelled_before_dispatch:
+        from .conversations.native_adapter import NativeSubscriptionDeferred
+        raise NativeSubscriptionDeferred("CONVERSATION_SEND_CANCELLED")
+    if _binding is None or not is_launcher_assistant_process() or cancelled_before_dispatch:
+        raise DispatchError("Native subscription transport is unavailable.", code="CONVERSATION_ADAPTER_UNAVAILABLE")
+    service, loop, _ = _binding
+    management = service.management
+    project_id = target["projectId"]
+    if operation == "observe":
+        coroutine = management.observe_native_subscription(project_id, session_id=target["sessionId"])
+    elif operation == "authorization":
+        coroutine = management.native_subscription_authorization(project_id)
+    elif operation == "receipt":
+        coroutine = management.receipt(project_id, action="session_message", request_id=receipt_id)
+    elif operation in {"send", "recover_receipt"}:
+        # Only host-frozen identity can cross the private admission/recovery boundary.
+        if (origin is None or not native._STARTED or
+                (origin["agentId"], origin["sessionId"]) != (native._AGENT_ID, native._SESSION_ID)
+                or origin["sourceKind"] != "launcher_assistant"):
+            raise DispatchError("Native subscription origin is unavailable.", code="ASSISTANT_IDENTITY_INVALID")
+        parameters = {"session_id": target["sessionId"], "agent_id": target["agentId"], "text": message,
+                      "source_agent_id": origin["agentId"],
+                      "source_session_id": origin["sessionId"]}
+        if operation == "send":
+            coroutine = management.invoke(project_id, action="session_message", request_id=receipt_id,
+                                          parameters=parameters, cancelled=cancelled)
+        else:
+            coroutine = management.native_subscription_receipt(project_id, request_id=receipt_id,
+                                                               parameters=parameters)
+    else:
+        raise ValueError("Unknown native subscription operation")
+    future = _submit_on_host_loop(coroutine, loop, cancelled)
+    try:
+        return future.result(timeout=50 if operation == "send" else 25)
+    except TimeoutError:
+        future.cancel()
+        raise DispatchError("Native subscription outcome is unavailable.", code="OPERATION_UNCONFIRMED") from None
+
+
 def execute_action(action: str, parameters: dict, *, runtime: dict | None = None, governed: bool = False, cancel_checker=None) -> dict:
     """Called only after the canonical tool's native Agent/Session identity gate.
 
@@ -1371,15 +1430,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             return await service.wait_for_result(record, remaining) if remaining > 0 else record
 
         coroutine = read_original()
-    if cancel_checker is not None:
-        inner_coroutine = coroutine
-
-        async def _with_recovery_cancel_scope():
-            with recovery_cancel_scope(cancel_checker):
-                return await inner_coroutine
-
-        coroutine = _with_recovery_cancel_scope()
-    future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+    future = _submit_on_host_loop(coroutine, loop, cancel_checker)
     try:
         # A management POST alone may use 25s, followed by an authenticated
         # receipt read and diagnostics. Reuse the existing long-operation

@@ -27,6 +27,8 @@ def contracts() -> dict:
     from tools import pa_assistant_actions, pa_config_actions, pa_platform_actions
 
     result = {}
+    from .conversations.actions import contracts as conversation_contracts
+    result.update(conversation_contracts())
     from tools import pa_provider_onboarding
     result.update(pa_provider_onboarding.contracts())
     from . import provider_probe_actions
@@ -82,6 +84,9 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     contract = contracts().get(action)
     if contract is None:
         raise ValueError("未知的 Launcher 本地操作，请先 index/describe 查询。")
+    from .conversations.actions import contracts as conversation_contracts, execute as execute_conversation
+    if action in conversation_contracts():
+        return execute_conversation(action, parameters, runtime, governed=governed)
     if action in {"provider_test_batch_plan", "provider_test_batch", "provider_test_batch_status"}:
         from . import provider_probe_actions
         return provider_probe_actions.execute(action, parameters, runtime, governed=governed, cancel_checker=cancel_checker)

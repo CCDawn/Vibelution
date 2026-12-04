@@ -32,6 +32,7 @@ import { AssistantHost } from "./assistant/assistantHost.js";
 import { defaultFetchAssistantCodeFreshness, startAssistantCodeReloadWatch, type AssistantCodeReloadWatchHandle } from "./assistant/codeReloadWatch.js";
 import { acquireAssistantLifecycleLease, combineAssistantActiveWork, type AssistantLifecycleLease } from "./assistant/lifecycleGuard.js";
 import { startAssistantEventPump } from "./assistant/assistantEventPump.js";
+import { startConversationNoticePump, type ConversationNoticeState } from "./assistant/conversationNoticePump.js";
 import { InitialMigrationResults } from "./assistant/initialMigrationResults.js";
 import { AssistantProjectLifecycleRequestStore } from "./assistant/projectLifecycleRequestStore.js";
 import { runReminderOfflineJob } from "./assistant/reminderOfflineJob.js";
@@ -1683,6 +1684,43 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
           },
         });
         assistantEventPump.done.catch(() => console.warn("ASSISTANT_EVENT_PUMP_FAILED"));
+        startConversationNoticePump({
+          host,
+          signal: launcherAssistantStartupAbort.signal,
+          available: () => !shutdownApproved && !launcherAssistantStopping
+            && launcherAssistantHost === host && host.snapshot().state === "ready",
+          openAssistant: () => launcherAssistantWindow?.open({ show: true }),
+          onError: reason => console.warn(`ASSISTANT_CONVERSATION_NOTICE_${reason.toUpperCase()}_FAILED`),
+          notify: (notice, onClick, signal) => new Promise<ConversationNoticeState>(resolve => {
+            if (signal.aborted) { resolve("unknown"); return; }
+            if (!Notification.isSupported()) { resolve("failed"); return; }
+            let settled = false;
+            let notification: Notification | undefined;
+            const finish = (state: ConversationNoticeState) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              signal.removeEventListener("abort", abort);
+              resolve(state);
+            };
+            const abort = () => {
+              try { notification?.close(); } catch { /* The durable claim remains unknown. */ }
+              finish("unknown");
+            };
+            const timeout = setTimeout(() => finish("unknown"), 10_000);
+            signal.addEventListener("abort", abort, { once: true });
+            try {
+              notification = new Notification({ title: notice.title,
+                body: "个人助理有新进展，点击查看会话。", silent: false });
+              notification.on("click", onClick);
+              notification.once("show", () => finish("shown"));
+              notification.once("failed", () => finish("failed"));
+              nativeNotificationLifetime.retain(notification);
+              if (signal.aborted) abort();
+              else notification.show();
+            } catch { finish("failed"); }
+          }),
+        });
         let reminderDialogTail: Promise<unknown> = Promise.resolve();
         const showReminderFallback = (notice: { title: string; body: string }) => {
           const shown = reminderDialogTail.then(() => {

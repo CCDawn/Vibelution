@@ -360,6 +360,35 @@ export function managementApprovalActionIsKnown(value: unknown): boolean {
   return typeof value === "string" && Object.hasOwn(MANAGE_ACTIONS, value);
 }
 
+export function conversationSubscriptionActionIsKnown(value: unknown): boolean {
+  return value === "conversation_subscribe" || value === "conversation_control";
+}
+
+export function conversationSubscriptionPreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
+  if (!summary || summary.assistantConversationPreviewVersion !== 1 || !conversationSubscriptionActionIsKnown(summary.assistantAction)
+    || Object.keys(summary).some(key => !["argumentKeys", "assistantConversationPreviewVersion", "assistantAction", "assistantTargets"].includes(key))
+    || !Array.isArray(summary.argumentKeys) || summary.argumentKeys.length !== 2
+    || summary.argumentKeys[0] !== "action" || summary.argumentKeys[1] !== "arguments_json"
+    || !previewRecord(summary.assistantTargets)) return false;
+  const values = summary.assistantTargets;
+  const id = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}(?![\s\S])/.test(value);
+  const text = (value: unknown, max: number, options: { empty?: boolean; multiline?: boolean } = {}) =>
+    typeof value === "string" && Array.from(value).length <= max && (options.empty || Boolean(value.trim()))
+    && !(options.multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cs}]/u : /[\u0000-\u001f\u007f\p{Cs}]/u).test(value);
+  if (!id(values.subscription_id)) return false;
+  if (summary.assistantAction === "conversation_control") return Object.keys(values).length === 2
+    && typeof values.command === "string" && ["pause", "resume", "cancel"].includes(values.command);
+  if (Object.keys(values).length !== 3 || !text(values.goal, 2000, { multiline: true }) || !values.target
+    || typeof values.target !== "object" || Array.isArray(values.target)) return false;
+  const target = values.target as Record<string, unknown>;
+  if (target.kind === "native_session") return Object.keys(target).length === 4
+    && ["projectId", "agentId", "sessionId"].every(key => id(target[key]));
+  return target.kind === "codex_desktop" && target.app === "codex"
+    && Object.keys(target).every(key => ["kind", "app", "project", "title", "anchor", "windowHint"].includes(key))
+    && text(target.project, 512, { empty: true }) && text(target.title, 512) && text(target.anchor, 512)
+    && (target.windowHint === undefined || text(target.windowHint, 512));
+}
+
 type TeamBlueprintPreviewMember = {
   memberKey: string;
   displayName: string;
@@ -458,6 +487,15 @@ export function toolApprovalActionPreview(
     const title = MANAGE_ACTIONS[action]?.[lang === "zh" ? 0 : 1] ?? toolApprovalDisplayName(toolName, lang);
     if (summary.assistantArgumentsInvalid || !managementApprovalActionIsKnown(action)) {
       return `${title}\n${lang === "zh" ? "参数无法核对，请拒绝并重新发起。" : "Arguments cannot be verified. Decline and request again."}`;
+    }
+    if (conversationSubscriptionActionIsKnown(action)) {
+      if (!conversationSubscriptionPreviewIsValid(summary)) return `${title}\n${lang === "zh" ? "目标范围无法核对，不能批准。" : "Target scope cannot be verified."}`;
+      const scope = JSON.stringify(summary.assistantTargets, null, 2).replace(/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
+        char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+      const note = action === "conversation_subscribe"
+        ? lang === "zh" ? "持续托管所示目标和任务。后续在此范围内自动跟进、核验和汇报，可请个人助理暂停或取消。" : "Standing consent for the shown target and goal. Follow-up and reporting stay within this scope. Ask the personal assistant to pause or cancel."
+        : lang === "zh" ? "操作所示订阅。恢复后会先重新核对已绑定的会话，再按原范围继续。" : "Apply the shown operation to the existing subscription. On resume, the assistant rechecks the original target and continues within its existing scope.";
+      return `${title}\n${note}\n${scope}`;
     }
     if (["provider_model_resolve", "provider_test_batch"].includes(action) || Object.hasOwn(summary, "assistantProviderPreviewVersion")) {
       return providerModelApprovalText(summary, lang);

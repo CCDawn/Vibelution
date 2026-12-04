@@ -10,7 +10,7 @@ import type { AssistantHostRequest } from "../src/assistant/assistantHost.js";
  */
 const HOST_REQUEST_OPERATIONS: readonly AssistantHostRequest["operation"][] = [
   "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary",
-  "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar",
+  "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar", "readConversationReports",
   "resolveApproval", "previewDispatchApproval", "declineDispatchApproval", "decideDispatchApproval",
   "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance",
   "curation", "curate", "operatorAsset",
@@ -405,4 +405,24 @@ describe("Launcher control window sender admission", () => {
     expect(state.owner.host.request).not.toHaveBeenCalled();
     expect(state.owner.host.start).not.toHaveBeenCalled();
   });
+});
+
+it("marks scoped report receipts only from a trusted Launcher frame", async () => {
+  const { owner, event } = setup();
+  const id = "conversation-" + "a".repeat(64);
+  const request = { operation: "readConversationReports", eventIds: [id] };
+  const launcherFrame = { url: "vibelution-launcher://launcher/launcher/assistant" };
+  const launcher = { mainFrame: launcherFrame };
+  const workbench = { mainFrame: { url: "http://localhost/chat" } };
+  const gates = { isWorkbenchSender: (sender: unknown) => sender === workbench,
+    isLauncherControlSender: (sender: unknown) => sender === launcher };
+  await expect(invokeAssistant({ sender: workbench, senderFrame: workbench.mainFrame }, request, { ...owner, ...gates }))
+    .rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
+  for (const invalid of [{ ...request, eventIds: [id, id] }, { ...request, eventIds: [id + "\n"] }, { ...request, sessionId: "foreign" }]) {
+    await expect(invokeAssistant(event, invalid, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+  }
+  expect(owner.host.start).not.toHaveBeenCalled();
+  await invokeAssistant(event, request, owner);
+  await invokeAssistant({ sender: launcher, senderFrame: launcherFrame }, request, { ...owner, ...gates });
+  expect(owner.host.request.mock.calls).toEqual([[request], [request]]);
 });

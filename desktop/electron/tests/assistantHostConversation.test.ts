@@ -175,3 +175,24 @@ describe("main-process assistant identity binding", () => {
     ]);
   });
 });
+
+it("sends only the current report IDs to the fixed private host URL and requires its exact receipt", async () => {
+  const { host, fetchImpl } = fixture();
+  await host.start();
+  const id = "conversation-" + "c".repeat(64);
+  const request = { operation: "readConversationReports", eventIds: [id] } as const;
+  const before = fetchImpl.mock.calls.length;
+  for (const ids of [[], [id, id], [id + "\n"]]) {
+    await expect(host.request({ ...request, eventIds: ids })).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+  }
+  expect(fetchImpl.mock.calls).toHaveLength(before);
+  fetchImpl.mockResolvedValueOnce(Response.json({ marked: true }));
+  await expect(host.request({ ...request, eventIds: [id] })).resolves.toEqual({ marked: true });
+  const [url, options] = fetchImpl.mock.calls.at(-1)!;
+  expect(String(url)).toBe("http://127.0.0.1:12345/api/assistant/conversations/reports/read");
+  expect(options?.method).toBe("POST");
+  expect(JSON.parse(String(options?.body))).toEqual({ eventIds: [id] });
+  expect(options?.headers).toMatchObject({ Authorization: expect.stringMatching(/^Bearer /) });
+  fetchImpl.mockResolvedValueOnce(Response.json({ marked: true, extra: "unexpected" }));
+  await expect(host.request({ ...request, eventIds: [id] })).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+});

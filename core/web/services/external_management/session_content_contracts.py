@@ -20,6 +20,7 @@ class _Closed(BaseModel):
 
 class SessionContentSummaryQuery(_Closed):
     session_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    include_activity: StrictBool = False
     max_turns: int = Field(default=DEFAULT_MAX_TURNS, ge=1, le=MAX_ALLOWED_TURNS)
     max_message_chars: int = Field(default=DEFAULT_MAX_MESSAGE_CHARS, ge=40, le=800)
     max_total_chars: int = Field(default=DEFAULT_MAX_TOTAL_CHARS, ge=200, le=MAX_ALLOWED_TOTAL_CHARS)
@@ -39,6 +40,11 @@ class SessionTurnSummary(_Closed):
     assistant: SessionMessageSummary | None = None
 
 
+class SessionContentActivity(_Closed):
+    waitingForPerson: StrictBool
+    launcherSubscriptionTurnIds: list[str] = Field(max_length=MAX_ALLOWED_TURNS)
+
+
 class SessionContentSummaryResponse(_Closed):
     untrustedContent: Literal[True]
     sessionId: str = Field(min_length=1, max_length=160)
@@ -49,6 +55,8 @@ class SessionContentSummaryResponse(_Closed):
     truncated: StrictBool = False
     redacted: StrictBool = False
     turns: list[SessionTurnSummary] = Field(default_factory=list, max_length=MAX_ALLOWED_TURNS)
+
+    activity: SessionContentActivity | None = None
 
     @field_validator("untrustedContent", mode="before")
     @classmethod

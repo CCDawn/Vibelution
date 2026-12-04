@@ -1609,6 +1609,16 @@ def _team_run_approval_summary(args: Mapping[str, Any]) -> dict[str, Any]:
 def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
     """Approval-only projection; never expose nested prompt/policy values."""
     action = args.get("action")
+    from core.assistant_runtime.conversations.actions import contracts as conversation_contracts
+    if isinstance(action, str) and action in conversation_contracts():
+        try:
+            if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+                raise ValueError("Invalid conversation management call")
+            from core.web.services.local_assistant.management_approval import parse_arguments
+            from core.assistant_runtime.conversations.actions import approval_summary
+            return approval_summary(action, parse_arguments(args.get("arguments_json")))
+        except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
     if action == "team_run":
         return _team_run_approval_summary(args)
     from core.assistant_runtime.provider_approval import PROVIDER_APPROVAL_ACTIONS

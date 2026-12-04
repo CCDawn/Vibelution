@@ -12,6 +12,7 @@ import ssl
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -37,13 +38,16 @@ TASK_CAPABILITY_HEADER = "X-Vibelution-External-Agent-Task-Capability"
 ADAPTER_CONNECTION_HEADER = "X-Vibelution-External-Agent-Connection"
 _MANAGEMENT_PREFIX = "/api/v1/launcher-assistant-management"
 _INITIAL_SESSION_CREATE_PATH = _MANAGEMENT_PREFIX + "/authorization/session-create-initial"
+_SESSION_MESSAGE_PATH = _MANAGEMENT_PREFIX + "/actions/session_message"
+_SESSION_MESSAGE_RECEIPT = re.compile(re.escape(_SESSION_MESSAGE_PATH) + r"/requests/([A-Za-z0-9][A-Za-z0-9_-]{0,95})")
+_SESSION_MESSAGE_CANCELLED = ContextVar("native_session_message_cancelled", default=None)
 # Approved management writes are durable (the server stores the receipt under
 # the request_id before acknowledging), so their POST gets a wider read window
 # than the 5s default. It must stay strictly below the assistant dispatch
 # layer's 30s outer bound so a timeout is raised here - where the request_id
 # is known and the receipt can be reconciled read-only - not by the outer layer.
 _MANAGEMENT_WRITE_TIMEOUT_SECONDS = 25.0
-_MANAGEMENT_ACTIONS = frozenset({"agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "authorization_upgrade", "authorization_reduce", "authorization_revoke"}) | _PLATFORM_ACTIONS
+_MANAGEMENT_ACTIONS = frozenset({"agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "session_message", "authorization_upgrade", "authorization_reduce", "authorization_revoke"}) | _PLATFORM_ACTIONS
 _MANAGEMENT_SCOPES = ["agents:archive", "agents:avatar", "agents:create", "agents:read", "agents:update", "legacy:receipts:read", "platform:describe", "platform:overview:read", "rooms:read", "sessions:parameters:read", "sessions:pin", "sessions:read", "teams:directory:read", "teams:read", "teams:run"]
 # Base list for state files that predate persisted scopes. Their writes stay
 # frozen; the server tops up default READ scopes on bind refresh (see
@@ -74,6 +78,21 @@ class BackendClientError(RuntimeError):
         # Optional client-composed diagnostic values, already sanitized and
         # bounded before construction; never raw backend response text.
         self.detail = str(detail or "")
+
+
+class NativeSessionPostDeferred(BackendClientError):
+    """The subscription POST was cancelled locally or rejected before native delivery."""
+
+    def __init__(self, code: str):
+        super().__init__(code, code=code)
+
+
+class NativeSessionReceiptNotAdmitted(BackendClientError):
+    """An authenticated GET of the original Session receipt proved no admission."""
+
+    def __init__(self, code: str, request_id: str):
+        super().__init__(code, code=code)
+        self.request_id = request_id
 
 
 class _StaleControlTokenError(BackendClientError):
@@ -309,10 +328,11 @@ class ManagedAgentBackendClient:
             return result
 
     async def management_action(self, *, action: str, request_id: str, parameters: dict[str, Any],
-                                require_existing_subject: bool = False, _initial_session_create: bool = False) -> dict[str, Any]:
+                                require_existing_subject: bool = False, _initial_session_create: bool = False,
+                                _subscription_cancelled=None) -> dict[str, Any]:
         if action not in _MANAGEMENT_ACTIONS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", request_id):
             raise BackendClientError("Unsupported management request.", code="INVALID_MANAGEMENT_REQUEST")
-        if action in {"session_pin", "session_create", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "authorization_reduce", "authorization_revoke", *_PLATFORM_ACTIONS}:
+        if action in {"session_pin", "session_create", "session_message", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "authorization_reduce", "authorization_revoke", *_PLATFORM_ACTIONS}:
             from pydantic import ValidationError
             from core.web.services.external_management.contracts import ACTION_MODELS
             try:
@@ -327,6 +347,7 @@ class ManagedAgentBackendClient:
             if action != "authorization_upgrade" or parameters["add_scopes"] != ["sessions:create"]:
                 raise BackendClientError("Invalid initial Session authorization.", code="INVALID_MANAGEMENT_REQUEST")
             path = _INITIAL_SESSION_CREATE_PATH
+        cancellation = _SESSION_MESSAGE_CANCELLED.set(_subscription_cancelled) if action == "session_message" else None
         try:
             result = await self._request_json("POST", path,
                 management_auth=(grant["subjectId"], grant["capability"]), json_payload={
@@ -341,6 +362,9 @@ class ManagedAgentBackendClient:
                 exc.management_action = action
                 exc.management_request_id = request_id
             raise
+        finally:
+            if cancellation is not None:
+                _SESSION_MESSAGE_CANCELLED.reset(cancellation)
         public = self._management_public_receipt(result, action=action, request_id=request_id)
         if action in _PLATFORM_ACTIONS and public["status"] == "completed":
             try:
@@ -372,18 +396,33 @@ class ManagedAgentBackendClient:
             public["session"]["agentId"] != parameters["agent_id"] or public["session"]["title"] != parameters["title"]
         ):
             raise BackendClientError("Mismatched Session creation receipt.", code="BACKEND_PROTOCOL_ERROR")
+        if action == "session_message" and public["status"] == "completed" and (
+            public["sessionMessage"]["sessionId"] != parameters["session_id"]
+            or public["sessionMessage"]["agentId"] != parameters["agent_id"]
+            or public["sessionMessage"]["targetProjectId"] != grant["binding"]["projectId"]
+        ):
+            raise BackendClientError("Mismatched Session message receipt.", code="BACKEND_PROTOCOL_ERROR")
         return public
 
     async def management_receipt(self, *, action: str, request_id: str) -> dict[str, Any]:
         if action not in _MANAGEMENT_ACTIONS or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", request_id):
             raise BackendClientError("Unsupported management request.", code="INVALID_MANAGEMENT_REQUEST")
-        grant = (await self._original_management_grant(require_original=True) if action in {"authorization_upgrade", "authorization_reduce", "authorization_revoke"}
-            else await self._management_grant(require_existing=True))
+        if action == "session_message":
+            if (self._state.get("management") or {}).get("revoked"):
+                raise BackendClientError("Management authorization revoked.", code="SUBJECT_REVOKED")
+            grant = await self._original_management_grant(require_original=True, require_complete=True)
+        else:
+            grant = (await self._original_management_grant(require_original=True)
+                if action in {"authorization_upgrade", "authorization_reduce", "authorization_revoke"}
+                else await self._management_grant(require_existing=True))
         result = await self._request_json("GET", f"{_MANAGEMENT_PREFIX}/actions/{action}/requests/{request_id}",
             management_auth=(grant["subjectId"], grant["capability"]))
         public = self._management_public_receipt(result, action=action, request_id=request_id)
         if action in {"authorization_upgrade", "authorization_reduce", "authorization_revoke"}:
             await self._sync_authorization_receipt(grant, public)
+        if (action == "session_message" and public["status"] == "completed"
+                and public["sessionMessage"]["targetProjectId"] != grant["binding"]["projectId"]):
+            raise BackendClientError("Mismatched Session message receipt.", code="BACKEND_PROTOCOL_ERROR")
         return public
 
     async def management_reset_credentials(self) -> dict[str, Any]:
@@ -988,12 +1027,16 @@ class ManagedAgentBackendClient:
             "max_message_chars": query.max_message_chars,
             "max_total_chars": query.max_total_chars,
         }
+        if query.include_activity:
+            encoded["include_activity"] = "true"
         result = await self._management_directory_read(
             "/sessions/" + quote(query.session_id, safe="") + "/content-summary?" + urlencode(encoded),
             SessionContentSummaryResponse,
         )
-        if result["sessionId"] != query.session_id:
+        if result["sessionId"] != query.session_id or (result.get("activity") is not None) != query.include_activity:
             raise BackendClientError("Session content query binding changed.", code="BACKEND_PROTOCOL_ERROR")
+        if not query.include_activity:
+            result.pop("activity", None)
         return result
 
     async def management_team_recovery(self, **parameters):
@@ -1236,6 +1279,21 @@ class ManagedAgentBackendClient:
                 return receipt.model_dump(exclude_none=True)
             except (ValidationError, ValueError) as exc:
                 raise BackendClientError("Invalid Agent archive receipt.", code="BACKEND_PROTOCOL_ERROR") from exc
+        if action == "session_message":
+            from pydantic import ValidationError
+            from core.web.services.external_management.contracts import ReceiptResponse
+            try:
+                receipt = ReceiptResponse.model_validate(payload)
+                public = receipt.model_dump(exclude_none=True)
+                expected_fields = {"status", "action", "requestId", "verified", "reused"}
+                completed = receipt.status == "completed"
+                expected_fields.add("sessionMessage" if completed else "code")
+                if (set(public) != expected_fields or receipt.verified is not completed
+                        or not completed and receipt.code != "OPERATION_UNCONFIRMED"):
+                    raise ValueError("Invalid Session message receipt state")
+                return public
+            except (ValidationError, ValueError):
+                raise BackendClientError("Invalid Session message receipt.", code="BACKEND_PROTOCOL_ERROR") from None
         if action in {"session_pin", "session_create"}:
             from pydantic import ValidationError
             from core.web.services.external_management.contracts import ReceiptResponse
@@ -1694,12 +1752,16 @@ class ManagedAgentBackendClient:
             headers[TASK_CAPABILITY_HEADER] = task_capability
         if management_auth is not None:
             headers["X-Vibelution-Management-Subject"], headers["X-Vibelution-Management-Capability"] = management_auth
-        if method == "POST" and path in {f"{_MANAGEMENT_PREFIX}/actions/session_create", _INITIAL_SESSION_CREATE_PATH}:
+        if method == "POST" and path in {f"{_MANAGEMENT_PREFIX}/actions/session_create", _SESSION_MESSAGE_PATH, _INITIAL_SESSION_CREATE_PATH}:
             from core.web.services.external_management.contracts import LAUNCHER_AUTHORITY_HEADER
             authority = self._session_create_launcher_authority()
             if authority:
                 headers[LAUNCHER_AUTHORITY_HEADER] = authority
         async with self._http_client(timeout_seconds=timeout_seconds, base_url=base_url) as client:
+            if method == "POST" and path == _SESSION_MESSAGE_PATH:
+                cancelled = _SESSION_MESSAGE_CANCELLED.get()
+                if cancelled is not None and cancelled():
+                    raise NativeSessionPostDeferred("CONVERSATION_SEND_CANCELLED")
             try:
                 if max_response_bytes is None:
                     response = await client.request(method, path, headers=headers, json=json_payload)
@@ -1750,6 +1812,14 @@ class ManagedAgentBackendClient:
             else:
                 code = "BACKEND_ERROR"
                 message = str(detail or response.reason_phrase or code)
+            if (method == "POST" and path == _SESSION_MESSAGE_PATH
+                    and response.status_code == 409 and code == "SESSION_WAITING_FOR_PERSON"):
+                raise NativeSessionPostDeferred(code)
+            if (method == "GET" and management_auth is not None
+                    and (response.status_code, code) in {(404, "REQUEST_UNAVAILABLE"), (409, "SESSION_WAITING_FOR_PERSON")}):
+                receipt = _SESSION_MESSAGE_RECEIPT.fullmatch(path)
+                if receipt is not None:
+                    raise NativeSessionReceiptNotAdmitted(code, receipt[1])
             if response.status_code == 403 and _is_control_token_rejection(message):
                 raise _StaleControlTokenError(message, code=code)
             raise BackendClientError(message, code=code)

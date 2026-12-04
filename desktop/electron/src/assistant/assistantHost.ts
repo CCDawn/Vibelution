@@ -7,6 +7,7 @@ import { resolveNoConsolePython } from "../process/workbenchBackend.js";
 import { MAX_ASSISTANT_PROJECTS, type AssistantProjectRegistrySnapshot } from "./projectRegistry.js";
 import { parseAffairsSyncResult, parseEpisodicSyncResult, runMainControlPump, unknownAffairsSyncResult, unknownEpisodicSyncResult, type InitialMigrationMainControlRequest, type MainControlRequest } from "./mainControlTransport.js";
 import { isConfigurationReferenceRequest, type ConfigurationReferenceHostContext } from "./configurationReferenceProtocol.js";
+import type { ConversationNotice, ConversationNoticeState } from "./conversationNoticePump.js";
 
 const STARTUP_MS = 60_000;
 const REQUEST_MS = 15_000;
@@ -83,6 +84,7 @@ export type AssistantHostRequest =
   | { operation: "submissionReceipt"; requestId: string }
   | { operation: "status" | "dispatches" | "config" | "approvals" | "assistantAvatar" }
   | { operation: "acknowledgePatrolDelivery" }
+  | { operation: "readConversationReports"; eventIds: string[] }
   | { operation: "resolveApproval"; requestId: string; decision: "accept" | "decline" }
   | { operation: "previewDispatchApproval"; dispatchId: string; taskId: string; approvalId: string }
   | { operation: "declineDispatchApproval"; dispatchId: string; taskId: string; approvalId: string; revision: string }
@@ -161,6 +163,7 @@ type Generation = {
   origin?: string;
   sessionId?: string;
   agentId?: string;
+  conversationSubscriptions?: boolean;
   closed: boolean;
   projectRevision: number;
   migrationRetirementRequested?: boolean;
@@ -198,6 +201,16 @@ function object(value: unknown): value is Record<string, unknown> {
 function ownKeys(value: Record<string, unknown>, allowed: string[]): boolean {
   return Object.keys(value).every(key => allowed.includes(key));
 }
+type ReadConversationReportsRequest = Extract<AssistantHostRequest, { operation: "readConversationReports" }>;
+
+export function isReadConversationReportsRequest(value: unknown): value is ReadConversationReportsRequest {
+  if (!object(value) || value.operation !== "readConversationReports" || !ownKeys(value, ["operation", "eventIds"])) return false;
+  const ids = value.eventIds;
+  return Array.isArray(ids) && ids.length >= 1 && ids.length <= 20
+    && Array.from(ids).every(id => typeof id === "string" && /^conversation-[a-f0-9]{64}(?![\s\S])/.test(id))
+    && new Set(ids).size === ids.length;
+}
+
 /** Shared transport validation; fixed Session identity is checked by the host generation. */
 export function isAssistantQueuedTurnRequest(value: unknown): value is AssistantQueuedTurnRequest {
   if (!object(value)) return false;
@@ -332,6 +345,33 @@ export class AssistantHost {
       || !generation.origin || !generation.sessionId) return null;
     return { generationId: generation.id, origin: generation.origin, token: generation.token,
       sessionId: generation.sessionId, signal: generation.abort.signal };
+  }
+
+  /** Main-only: durable one-shot notice claims never reach the renderer. */
+  async nextConversationNotice(): Promise<ConversationNotice | null> {
+    const generation = this.current;
+    if (this.view.state !== "ready" || !generation || generation.closed || generation.abort.signal.aborted) throw new HostError("ASSISTANT_NOT_READY");
+    if (!generation.conversationSubscriptions) return null;
+    const result = await this.rpc(generation, "/api/assistant/conversations/notices/next", "POST", {}, REQUEST_MS, false, 8192);
+    if (!object(result) || !ownKeys(result, ["notice"])) throw new HostError("ASSISTANT_RESPONSE_INVALID");
+    if (result.notice === null) return null;
+    const notice = result.notice;
+    const titles: Record<string, string> = { milestone: "托管会话有关键进展", completed: "托管会话目标已完成",
+      needs_user: "托管会话需要你决定", failed: "托管会话遇到问题" };
+    if (!object(notice) || !ownKeys(notice, ["eventId", "reportRef", "outcome", "title"])
+      || typeof notice.eventId !== "string" || !/^conversation-[a-f0-9]{64}$/.test(notice.eventId)
+      || typeof notice.reportRef !== "string" || !notice.reportRef.includes("/") || notice.reportRef.length > 512
+      || typeof notice.outcome !== "string" || !Object.hasOwn(titles, notice.outcome)
+      || notice.title !== titles[notice.outcome]) throw new HostError("ASSISTANT_RESPONSE_INVALID");
+    return notice as ConversationNotice;
+  }
+
+  async settleConversationNotice(eventId: string, state: ConversationNoticeState): Promise<void> {
+    const generation = this.current;
+    if (!/^conversation-[a-f0-9]{64}$/.test(eventId) || !["shown", "failed", "unknown"].includes(state)) throw new HostError("ASSISTANT_REQUEST_INVALID");
+    if (this.view.state !== "ready" || !generation || generation.closed || generation.abort.signal.aborted) throw new HostError("ASSISTANT_NOT_READY");
+    const result = await this.rpc(generation, "/api/assistant/conversations/notices/settle", "POST", { eventId, state }, REQUEST_MS, false, 8192);
+    if (!object(result) || !ownKeys(result, ["settled"]) || result.settled !== true) throw new HostError("ASSISTANT_RESPONSE_INVALID");
   }
 
   async nextReminder(): Promise<AssistantReminder | null> {
@@ -1256,6 +1296,14 @@ export class AssistantHost {
         }
         return result;
       }
+      case "readConversationReports": {
+        if (!isReadConversationReportsRequest(payload)) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        const result = await this.rpc(generation, "/api/assistant/conversations/reports/read", "POST",
+          { eventIds: payload.eventIds }, REQUEST_MS, false, 8192);
+        if (!object(result) || !ownKeys(result, ["marked"]) || result.marked !== true)
+          throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
       case "acknowledgePatrolDelivery": {
         if (!ownKeys(payload, ["operation"])) throw new HostError("ASSISTANT_REQUEST_INVALID");
         const result = await this.rpc(generation, "/api/assistant/patrol/acknowledge", "POST", {}, REQUEST_MS, false, 8192);
@@ -1634,6 +1682,7 @@ export class AssistantHost {
               false, MAX_RESPONSE_BYTES, this.options.startupSignal);
             generation.sessionId = identity(status);
             generation.agentId = (status as { assistant: { agentId: string } }).assistant.agentId;
+            generation.conversationSubscriptions = object(status) && status.conversationSubscriptionsVersion === 1;
             if (this.options.startupSignal?.aborted || revision !== this.revision || generation.abort.signal.aborted) throw new HostError("ASSISTANT_STOPPED");
             this.view = { state: "ready", errorCode: null };
             if (this.options.mainControl) this.startMainControl(generation);

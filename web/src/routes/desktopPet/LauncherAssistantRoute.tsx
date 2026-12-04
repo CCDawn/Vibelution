@@ -6,7 +6,7 @@ import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantSubmissionReceipt, setLauncherAssistantModel,
   hideLauncherAssistant, sendLauncherAssistantMessage, setLauncherAssistantExpanded,
   launcherConversationApi,
-  acknowledgeLauncherPatrolDelivery,
+  acknowledgeLauncherPatrolDelivery, markLauncherConversationReportsRead,
   getLauncherAssistantApprovals, resolveLauncherAssistantApproval,
   previewLauncherDispatchApproval, decideLauncherDispatchApproval, declineLauncherDispatchSummary, launcherDispatchDeclineRevisionIsValid, type LauncherDispatchApprovalPreview,
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
@@ -48,7 +48,7 @@ import { DEFAULT_PET_PREFERENCES } from "./desktopPetPreferences";
 import { usePetCompletion } from "./usePetCompletion";
 import { ChatToolApprovalDialog } from "../chat/ChatToolApprovalDialog";
 import { toolApprovalRiskLabel } from "../chat/toolApprovalLabels";
-import { agentArchivePreviewIsValid, agentPurgePreviewIsValid, autonomyActionIsKnown, autonomyApprovalPreviewIsValid, authorizationRecoverPreviewIsValid, authorizationUpgradePreviewIsValid, browserInteractPreviewIsValid, dispatchWritePreviewIsValid, launcherAgentCreatePreviewIsValid, operatorImageUploadPreviewIsValid, preferenceProposalPreviewIsValid, projectLifecyclePreviewIsValid, recoveryPreviewIsValid, managementApprovalActionIsKnown, platformManagementActionIsKnown, platformManagementPreviewIsValid, toolApprovalActionPreview, toolApprovalDisplayName, teamRunPreviewIsValid } from "../chat/toolApprovalPreview";
+import { agentArchivePreviewIsValid, agentPurgePreviewIsValid, autonomyActionIsKnown, autonomyApprovalPreviewIsValid, authorizationRecoverPreviewIsValid, authorizationUpgradePreviewIsValid, browserInteractPreviewIsValid, conversationSubscriptionActionIsKnown, conversationSubscriptionPreviewIsValid, dispatchWritePreviewIsValid, launcherAgentCreatePreviewIsValid, operatorImageUploadPreviewIsValid, preferenceProposalPreviewIsValid, projectLifecyclePreviewIsValid, recoveryPreviewIsValid, managementApprovalActionIsKnown, platformManagementActionIsKnown, platformManagementPreviewIsValid, toolApprovalActionPreview, toolApprovalDisplayName, teamRunPreviewIsValid } from "../chat/toolApprovalPreview";
 import { providerModelApprovalPreviewIsValid } from "../chat/providerApprovalPreview";
 import { agentConfigurationApprovalActionIsKnown, agentConfigurationApprovalPreviewIsValid } from "../chat/agentConfigurationApprovalPreview";
 import { launcherTeamActionIsKnown, launcherTeamPreviewIsValid, launcherTeamActionPreview, launcherTeamActionTitle } from "./teamManagementApprovalPreview";
@@ -132,6 +132,7 @@ function approvalAcceptDisabled(request: SessionToolApprovalRequest): boolean {
   const summary = request.argumentSummary;
   return request.toolName === "personal_assistant_manage_tool" && (!(managementApprovalActionIsKnown(summary?.assistantAction) || launcherTeamActionIsKnown(summary?.assistantAction) || summary?.assistantAction === "agent_purge_batch") || Boolean(summary.assistantArgumentsInvalid)
     || (autonomyActionIsKnown(summary?.assistantAction) || Object.hasOwn(summary || {}, "assistantAutonomyPreviewVersion")) && !autonomyApprovalPreviewIsValid(summary)
+    || (conversationSubscriptionActionIsKnown(summary?.assistantAction) || Object.hasOwn(summary || {}, "assistantConversationPreviewVersion")) && !conversationSubscriptionPreviewIsValid(summary)
     || platformManagementActionIsKnown(summary?.assistantAction) && !platformManagementPreviewIsValid(summary)
     || (["provider_model_resolve", "provider_test_batch"].includes(String(summary?.assistantAction)) || Object.hasOwn(summary || {}, "assistantProviderPreviewVersion")) && !providerModelApprovalPreviewIsValid(summary)
     || agentConfigurationApprovalActionIsKnown(summary?.assistantAction) && !agentConfigurationApprovalPreviewIsValid(summary)
@@ -293,6 +294,26 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       return expanded && visible ? 10_000 : false;
     },
   });
+  const reportReadGate = useRef(false);
+  const [reportsReadPending, setReportsReadPending] = useState(false);
+  const [reportsReadFailed, setReportsReadFailed] = useState(false);
+  const subscriptions = status.data?.conversations;
+  async function markReportBatchRead() {
+    if (reportReadGate.current || subscriptions?.state !== "ready" || !subscriptions.unreadIds.length) return;
+    reportReadGate.current = true;
+    setReportsReadPending(true);
+    setReportsReadFailed(false);
+    try {
+      await markLauncherConversationReportsRead(subscriptions.unreadIds);
+      if (mounted.current) await status.refetch();
+    } catch {
+      if (mounted.current) setReportsReadFailed(true);
+    } finally {
+      reportReadGate.current = false;
+      if (mounted.current) setReportsReadPending(false);
+    }
+  }
+
   const managementPermission = useLauncherManagementPermission(status.data, lang);
   useEffect(() => {
     backendWaitStartedAt.current = status.isError && !status.data
@@ -1659,7 +1680,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       toolName={approval.toolName} actionPreview={approval.toolName === "personal_assistant_manage_tool" && launcherTeamActionIsKnown(approval.argumentSummary?.assistantAction)
         ? launcherTeamActionPreview(approval.argumentSummary, lang) : approval.toolName === "personal_assistant_manage_tool" && approval.argumentSummary?.assistantAction === "agent_purge_batch"
           ? launcherAgentPurgeBatchActionPreview(approval.argumentSummary, lang) : toolApprovalActionPreview(approval.argumentSummary, approval.toolName, lang)}
-      fullActionPreview={approval.toolName === "personal_assistant_manage_tool" && (autonomyActionIsKnown(approval.argumentSummary?.assistantAction) || launcherTeamActionIsKnown(approval.argumentSummary?.assistantAction) || platformManagementActionIsKnown(approval.argumentSummary?.assistantAction) || ["team_run", "agent_create", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "authorization_recover", "dispatch_write", "project_lifecycle", "operator_image_upload", "reminder_handoff_recover", "browser_interact", "provider_test_batch"].includes(String(approval.argumentSummary?.assistantAction)))}
+      fullActionPreview={approval.toolName === "personal_assistant_manage_tool" && (autonomyActionIsKnown(approval.argumentSummary?.assistantAction) || conversationSubscriptionActionIsKnown(approval.argumentSummary?.assistantAction) || launcherTeamActionIsKnown(approval.argumentSummary?.assistantAction) || platformManagementActionIsKnown(approval.argumentSummary?.assistantAction) || ["team_run", "agent_create", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "authorization_recover", "dispatch_write", "project_lifecycle", "operator_image_upload", "reminder_handoff_recover", "browser_interact", "provider_test_batch"].includes(String(approval.argumentSummary?.assistantAction)))}
       approveDisabled={approvalAcceptDisabled(approval)}
       onApprove={() => void decide(approval, "accept")} onReject={() => void decide(approval, "decline")} /> : null}
     {dispatchApproval ? <ChatToolApprovalDialog lang={lang} variant="composer"
@@ -1733,6 +1754,23 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       <VNativeButton className={petStyles.close} aria-label={copy.refresh} onClick={refreshAll}><RefreshCw size={14} /></VNativeButton>
       <VNativeButton className={petStyles.close} aria-label={copy.collapse} disabled={resizePending} onClick={() => void toggle()}><X size={14} /></VNativeButton>
     </header>}>
+    {subscriptions?.state === "unavailable" ? <span className={petStyles.chatStatus} role="status">
+      {lang === "zh" ? "托管会话状态暂不可用" : "Managed conversation status unavailable"}
+    </span> : subscriptions?.state === "ready" && (subscriptions.active > 0 || subscriptions.paused > 0 || subscriptions.unread > 0) ?
+      <div className={petStyles.chatStatus}>
+        <span role="status">{lang === "zh"
+          ? "托管 " + subscriptions.active + " · 暂停 " + subscriptions.paused + " · 等你空闲 " + subscriptions.waitingIdle
+            + " · 待恢复 " + subscriptions.unavailable + " · 未读 " + subscriptions.unread
+          : "Managed " + subscriptions.active + " · Paused " + subscriptions.paused + " · Waiting for idle " + subscriptions.waitingIdle
+            + " · To recover " + subscriptions.unavailable + " · Unread " + subscriptions.unread}</span>
+        {subscriptions.unreadIds.length > 0 ? <VButton variant="ghost" density="compact"
+          isDisabled={reportsReadPending} isPending={reportsReadPending} onClick={() => void markReportBatchRead()}>
+          {lang === "zh" ? "本批标为已读" : "Mark this batch as read"}
+        </VButton> : null}
+        {reportsReadFailed && subscriptions.unreadIds.length > 0 ? <span role="alert">
+          {lang === "zh" ? "未能确认标为已读" : "Could not confirm marking as read"}
+        </span> : null}
+      </div> : null}
     {themeSyncState !== "applied" ? <VStateSurface tone="error" title={themeSyncState === "unknown" ? (lang === "zh" ? "主题变更结果未确认" : "Theme change is unconfirmed") : themeSyncState === "conflict" ? (lang === "zh" ? "助理主题与全局主题不同" : "Assistant and global themes differ") : (lang === "zh" ? "主题尚未同步" : "Theme is not synchronized")}
       actions={<><VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void requestWorkbenchTheme(readStoredWorkbenchTheme()).then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用助理主题" : "Use assistant theme"}</VButton>
         <VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void useAuthorityTheme().then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用全局主题" : "Use global theme"}</VButton></>} /> : null}

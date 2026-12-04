@@ -159,6 +159,9 @@ class ManagementService:
         grant = self.store.read(self.store.path("subjects", subject))
         if not grant or not secrets.compare_digest(str(grant.get("subject_capability") or ""), capability):
             raise ManagementError("SUBJECT_DENIED")
+        return self._validate_current_grant(grant, subject, scope, expected)
+
+    def _validate_current_grant(self, grant, subject, scope, expected=None):
         if grant.get("revoked") is True:
             raise ManagementError("SUBJECT_REVOKED")
         current = self.identity()
@@ -509,7 +512,7 @@ class ManagementService:
         try:
             result = SessionContentSummaryResponse.model_validate(
                 self.native.read_session_content_summary(query.session_id, query)
-            ).model_dump()
+            ).model_dump(exclude_unset=True)
         except ManagementError:
             raise
         except (ValidationError, ValueError, TypeError, OSError, KeyError, RuntimeError):
@@ -703,6 +706,23 @@ class ManagementService:
                 return True
             except Exception:  # noqa: BLE001 -- unavailable metadata never authorizes a repeat write
                 return False
+        if record["action"] == "session_message":
+            try:
+                from .contracts import SessionMessageReceipt
+                proof = self.native.confirm_session_message(record["parameters"], record["marker"])
+                if proof is None:
+                    return False
+                message = SessionMessageReceipt.model_validate(proof)
+                if (message.sessionId != record["parameters"]["session_id"]
+                        or message.agentId != record["parameters"]["agent_id"]
+                        or message.targetProjectId != record["binding"]["projectId"]
+                        or message.messageId != "pa-session-" + record["marker"]["requestKey"]):
+                    return False
+                record["receipt"] = {"status": "completed", "action": "session_message", "requestId": record["requestId"],
+                                     "verified": True, "sessionMessage": message.model_dump()}
+                return True
+            except Exception:  # noqa: BLE001 -- preserve the original request if evidence is unavailable
+                return False
         if record["action"] == "session_create":
             try:
                 from .contracts import SessionView
@@ -737,7 +757,11 @@ class ManagementService:
         session_creation = action == "session_create"
         if initial_session_create and action != "authorization_upgrade":
             raise ManagementError("INVALID_INPUT", 422)
-        if session_creation or initial_session_create:
+        session_message = action == "session_message"
+        if session_message:
+            from .session_message import SessionMessageDeferred
+        launcher_bound_write = session_creation or session_message
+        if launcher_bound_write or initial_session_create:
             from core.infrastructure.launcher_assistant_authority import verify_launcher_authority
             if not verify_launcher_authority(launcher_authority):
                 raise ManagementError("LAUNCHER_AUTHORITY_REQUIRED")
@@ -754,9 +778,8 @@ class ManagementService:
                 expected_binding=envelope.expected_binding.model_dump(), **parameters)
         grant = self._authorize(subject, capability, ACTION_SCOPES[action], envelope.expected_binding.model_dump())
         try:
-            from json import dumps
-            if len(dumps(envelope.parameters, ensure_ascii=False, allow_nan=False).encode()) > 16_000:
-                raise ValueError("parameters too large")
+            from .contracts import validate_management_parameter_size
+            validate_management_parameter_size(envelope.parameters)
             parameters = ACTION_MODELS[action].model_validate(envelope.parameters).model_dump(
                 exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update"})
             if action == "agent_create" and parameters.get("capability_preset") is None:
@@ -778,29 +801,45 @@ class ManagementService:
                 launcher_authority=launcher_authority, **parameters)
         if action == "team_run":
             return self._team_intents(grant).run(envelope.request_id, parameters)
-        fingerprint = digest(parameters)
+        retained_parameters = parameters
+        if session_message:
+            parameters["target_project_id"] = grant["binding"]["projectId"]
+            # The target's Session Journal owns the body. Keep only its digest in the management intent.
+            retained_parameters = {key: value for key, value in parameters.items() if key != "text"}
+            retained_parameters["textDigest"] = digest(parameters["text"])
+        fingerprint = digest(retained_parameters)
         path = self.store.path("requests", key)
-        subject_lock = self.store.lock("subjects", subject) if session_creation else nullcontext()
+        subject_lock = self.store.lock("subjects", subject) if launcher_bound_write else nullcontext()
         with self.store.lock("requests", key), subject_lock:
-            if session_creation:
+            if launcher_bound_write:
                 grant = self._authorize(subject, capability, ACTION_SCOPES[action], envelope.expected_binding.model_dump())
                 if not verify_launcher_authority(launcher_authority):
                     raise ManagementError("LAUNCHER_AUTHORITY_REQUIRED")
+                if session_message:
+                    self._authorize(subject, capability, "sessions:read", envelope.expected_binding.model_dump())
             record = self.store.read(path)
             if record is not None:
                 if record.get("fingerprint") != fingerprint or record.get("binding") != grant["binding"]:
                     raise ManagementError("IDEMPOTENCY_CONFLICT", 409)
-                if session_creation:
+                if launcher_bound_write:
                     self._verify_request_identity(record, binding=grant["binding"], action=action,
                                                   request_id=envelope.request_id, subject=subject, key=key)
-                if record.get("failure"):
-                    raise ManagementError(record["failure"]["code"], record["failure"]["status_code"])
-                if not record.get("receipt") and self._confirm(record):
-                    self.store.write(path, record)
-                return self._receipt(record, reused=True)
-            marker = {"subjectType": "operator", "subjectId": subject, "requestKey": key, "requestFingerprint": fingerprint}
-            record = {"action": action, "requestId": envelope.request_id, "fingerprint": fingerprint,
-                      "binding": grant["binding"], "parameters": parameters, "marker": marker}
+                deferred = (session_message and record.get("nativePreDispatchDeferred") is True
+                            and record.get("failure") == {"code": "SESSION_WAITING_FOR_PERSON", "status_code": 409}
+                            and not record.get("receipt"))
+                if not deferred:
+                    if record.get("failure"):
+                        raise ManagementError(record["failure"]["code"], record["failure"]["status_code"])
+                    if not record.get("receipt") and self._confirm(record):
+                        self.store.write(path, record)
+                    return self._receipt(record, reused=True)
+                marker = record["marker"]
+                record.pop("failure")
+                record.pop("nativePreDispatchDeferred")
+            else:
+                marker = {"subjectType": "operator", "subjectId": subject, "requestKey": key, "requestFingerprint": fingerprint}
+                record = {"action": action, "requestId": envelope.request_id, "fingerprint": fingerprint,
+                          "binding": grant["binding"], "parameters": retained_parameters, "marker": marker}
             if action == "session_pin":
                 record["sessionId"] = parameters["session_id"]
             self.store.write(path, record)  # Admission is durable before any native side effect.
@@ -809,6 +848,8 @@ class ManagementService:
                     self.native.pin_session(parameters)
                 elif session_creation:
                     self.native.create_session(parameters, marker)
+                elif session_message:
+                    self.native.send_session_message(parameters, marker)
                 elif action == "agent_purge":
                     from .contracts import AgentPurgeResult
                     result = AgentPurgeResult.model_validate(self.native.purge(parameters, marker))
@@ -842,11 +883,13 @@ class ManagementService:
                     or action in {"flow_save", "flow_start"} and exc.code in {"FLOW_SAVE_UNCONFIRMED", "FLOW_START_UNCONFIRMED"}):
                     return self._receipt(record, reused=False)
                 record["failure"] = {"code": exc.code, "status_code": exc.status_code}
+                if session_message and isinstance(exc, SessionMessageDeferred):
+                    record["nativePreDispatchDeferred"] = True
                 self.store.write(path, record)
                 raise
             except Exception:  # noqa: BLE001 -- lost native acknowledgement remains an unknown durable intent
                 return self._receipt(record, reused=False)
-            if action not in {"session_pin", "session_create", "agent_purge", "agent_purge_batch", *PLATFORM_ACTIONS}:
+            if action not in {"session_pin", "session_create", "session_message", "agent_purge", "agent_purge_batch", *PLATFORM_ACTIONS}:
                 record["agentId"] = agent.get("agentId", "")
             self.store.write(path, record)
             self._confirm(record)
@@ -863,6 +906,8 @@ class ManagementService:
         if action == "team_run":
             return self.team_receipt(subject, capability, request_id)
         grant = self._authorize(subject, capability, ACTION_SCOPES[action])
+        if action == "session_message":
+            self._authorize(subject, capability, "sessions:read")
         key = self._request_key(subject, action, request_id)
         path = self.store.path("requests", key)
 
@@ -870,7 +915,7 @@ class ManagementService:
             record = self.store.read(path)
             if record is None:
                 raise ManagementError("REQUEST_UNAVAILABLE", 404)
-            if action == "session_create":
+            if action in {"session_create", "session_message"}:
                 self._verify_request_identity(record, binding=grant["binding"], action=action,
                                               request_id=request_id, subject=subject, key=key)
             if action == "agent_create" and (record.get("parameters") or {}).get("capability_preset") is not None:

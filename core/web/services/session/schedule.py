@@ -258,10 +258,14 @@ def _drain_wakeable_agent_inbox_after_session_release(context: dict[str, Any]) -
 
     try:
         agent = s.get_agent(agent_id, include_archived=False)
-        if not agent or str(agent.get("directSessionId") or "").strip() != session_id:
+        if not agent:
             return
+        is_direct = str(agent.get("directSessionId") or "").strip() == session_id
         while not s._is_session_running(session_id):
-            message = s.next_wakeable_agent_inbox_message_for_agent(agent_id)
+            message = (s.next_wakeable_agent_inbox_message_for_agent(agent_id) if is_direct
+                       else s.next_wakeable_agent_inbox_message_for_agent(
+                           agent_id, target_subscription_session_id=session_id,
+                       ))
             if not message:
                 return
             delivery = s.wake_agent_for_inbox_message(message)

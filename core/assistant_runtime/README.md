@@ -14,6 +14,28 @@ with project transport decided by [ADR 0013](../../docs/adr/0013-launcher-assist
 | `actions.py` | Bind the canonical assistant tool to the host's event loop and authorized project IDs |
 | `dispatch.py` | Native task associations and bounded receipts; separate native credentials per project |
 | `external_management` | Project-bound neutral operator grants, native Agent/Team intents and untrusted API documentation |
+| `conversations` | Fixed native/Codex chat subscriptions, bounded durable effects, guarded GUI adapters, and report references; no second transcript |
+
+## Continuous conversation subscriptions
+
+The Launcher host maintains fixed user-selected native Sessions and Codex desktop
+chats through `conversations.Engine`. Native messages reuse the existing
+Kernel/Inbox/Session pipeline with explicit exact-target admission and current
+project grants. Codex uses visible window controls and a physical-input foreground
+lease. Unknown sends reconcile the original request; only authenticated proof
+that no admission occurred permits that same request to return to the queue.
+
+The existing `LauncherPatrol` and proactive native Session own follow-up judgment
+and reporting. A fresh observation in the current host generation is required
+before a subscription can wake a model. A task's completion does not cancel its
+subscription. Reports become unread only after the original Journal proves a
+visible final for the registered report turn. Only the trusted Launcher page's
+explicit read action clears unread state; the model has no mark-read action.
+Electron claims durable notice receipts before submitting key desktop notices.
+
+See [the scope and acceptance checklist](../../docs/guides/assistant-conversation-subscriptions.md)
+for defaults, GUI identity limits and the distinction between isolated tests and
+actual multi-chat acceptance.
 
 ## Startup code fingerprint
 

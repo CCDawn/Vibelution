@@ -27,6 +27,13 @@ const ASSISTANT_ACTION_DETAILS: Record<string, readonly [string, string, Assista
   // Meta navigation of the action tool itself.
   index: ["查询动作导航", "Browse action index", "inspect"],
   describe: ["读取动作说明", "Read action details", "inspect"],
+  conversation_subscribe: ["托管指定会话", "Subscribe to conversation", "change"],
+  conversation_subscriptions: ["查询托管会话", "List subscriptions", "inspect"],
+  conversation_read: ["核对会话进展", "Read conversation progress", "inspect"],
+  conversation_send: ["跟进原会话", "Follow up in conversation", "dispatch"],
+  conversation_control: ["调整会话托管", "Control subscription", "change"],
+  conversation_assess: ["核验并记录进展", "Assess conversation progress", "verify"],
+  conversation_reports_read: ["标记汇报已读", "Mark reports read", "change"],
 
   // Read-only project / agent / session / task / source actions.
   projects: ["查询项目", "List projects", "inspect"],

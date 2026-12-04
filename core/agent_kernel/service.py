@@ -62,7 +62,7 @@ class KernelNotFoundError(KernelError):
     """Raised when a kernel object is missing."""
 
 
-def handle_kernel_event(payload: dict[str, Any]) -> dict[str, Any]:
+def handle_kernel_event(payload: dict[str, Any], *, session_subscription_origin=None) -> dict[str, Any]:
     """Accept one input event and run the minimal kernel loop."""
 
     if not isinstance(payload, dict):
@@ -71,6 +71,10 @@ def handle_kernel_event(payload: dict[str, Any]) -> dict[str, Any]:
         store = _store()
         index = store.load_index()
         event = _normalize_event(payload)
+        if session_subscription_origin is not None:
+            # This internal option is supplied by the authenticated Launcher management owner.
+            # Payload/metadata fields do not activate the strict native delivery path.
+            event["sessionSubscriptionOrigin"] = session_subscription_origin
         delivery_policy = event.get("deliveryPolicy") if isinstance(event.get("deliveryPolicy"), dict) else {}
         trace_only = bool(delivery_policy.get("traceOnly"))
         if not event["recipients"] and not trace_only:
@@ -588,6 +592,7 @@ def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[st
     # ADR 0002 SSOT: with an explicit target session, session history holds full body;
     # inbox stores preview/index only (no second full-body authority).
     session_ssot = bool(explicit_target_session_id)
+    subscription_origin = event.get("sessionSubscriptionOrigin")
     for agent_id in list(event.get("recipients") or []):
         target_agent_id = str(agent_id or "").strip()
         delivery = {
@@ -619,12 +624,16 @@ def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[st
                 or ""
             ).strip()
             row_metadata = dict(inbox_metadata)
-            if session_ssot:
+            if subscription_origin:
+                row_metadata.update(subscription_origin)
+            elif session_ssot:
                 row_metadata["ssot"] = "session"
                 row_metadata["bodyPreviewOnly"] = True
                 row_metadata["targetSessionId"] = explicit_target_session_id
             # Index row: at most summary preview when session is SSOT.
-            inbox_content = message_summary if session_ssot else content
+            # The native pending inbox must survive a busy/deferred wake with
+            # its whole body. On consumption the Journal becomes its authority.
+            inbox_content = message_summary if session_ssot and not subscription_origin else content
             message = agent_directory_service.write_agent_inbox_message(
                 agent_id,
                 content=inbox_content,
@@ -678,7 +687,7 @@ def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[st
                         # wake lands the body verbatim (ADR 0002 amended
                         # 2026-09-28). The body itself lands with that drain
                         # turn, so the receipt stays deferred here.
-                        if session_ssot and resolved_target_session:
+                        if session_ssot and resolved_target_session and not subscription_origin:
                             try:
                                 agent_directory_service.promote_agent_inbox_message_body(
                                     target_agent_id,
@@ -701,7 +710,8 @@ def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[st
                                     },
                                 )
                         delivery["historyStatus"] = "deferred"
-                    elif wake_status == "skipped_in_flight":
+                    elif wake_status == "skipped_in_flight" or (
+                            subscription_origin and wake_status == "skipped_waiting_for_person"):
                         # Another wake for the same message is in flight and will
                         # land the body; appending here would double-land it.
                         delivery["historyStatus"] = "deferred"

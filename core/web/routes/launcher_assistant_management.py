@@ -189,7 +189,8 @@ async def platform_overview(request: Request, sections: str = "", error_window_h
     return await _call(lambda: _service().read_platform_overview(*_credentials(request), query))
 
 
-@router.get("/sessions/{session_id}/content-summary", response_model=SessionContentSummaryResponse)
+@router.get("/sessions/{session_id}/content-summary", response_model=SessionContentSummaryResponse,
+            response_model_exclude_unset=True)
 async def read_session_content_summary(session_id: str, request: Request, max_turns: int = 5,
                                        max_message_chars: int = 300, max_total_chars: int = 4000):
     _require_control(request)
@@ -197,10 +198,13 @@ async def read_session_content_summary(session_id: str, request: Request, max_tu
     if (set(values) - SessionContentSummaryQuery.model_fields.keys() - {"session_id"}
             or len(values.multi_items()) != len(values)
             or any(not re.fullmatch(r"[0-9]{1,5}", values[key]) for key in
-                   ("max_turns", "max_message_chars", "max_total_chars") if key in values)):
+                   ("max_turns", "max_message_chars", "max_total_chars") if key in values)
+            or values.get("include_activity", "false") not in {"true", "false"}):
         raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
     query = {"session_id": session_id, "max_turns": max_turns,
              "max_message_chars": max_message_chars, "max_total_chars": max_total_chars}
+    if values.get("include_activity") == "true":
+        query["include_activity"] = True
     return await _call(lambda: _service().read_session_content_summary(*_credentials(request), query))
 
 
@@ -491,10 +495,10 @@ async def read_room(room_id: str, request: Request):
 async def invoke(action: str, request: Request):
     _require_control(request)
     operator_actions = {"authorization_reduce", "authorization_revoke", *PLATFORM_ACTIONS}
-    if action in {"session_create", *operator_actions} and request.query_params:
+    if action in {"session_create", "session_message", *operator_actions} and request.query_params:
         raise HTTPException(status_code=422, detail={"code": "INVALID_INPUT"})
-    payload = await _body(request, unique_keys=action in {"authorization_upgrade", "session_create", *operator_actions})
-    if action == "session_create":
+    payload = await _body(request, unique_keys=action in {"authorization_upgrade", "session_create", "session_message", *operator_actions})
+    if action in {"session_create", "session_message"}:
         values = request.headers.getlist(LAUNCHER_AUTHORITY_HEADER)
         authority = values[0] if len(values) == 1 else ""
         return await _call(lambda: _service().invoke(*_credentials(request), action, payload, launcher_authority=authority))

@@ -82,6 +82,14 @@ class NativeAgentGateway:
         from .session_create import confirm_session_creation
         return confirm_session_creation(self, parameters, marker)
 
+    def send_session_message(self, parameters: dict, marker: dict):
+        from .session_message import send
+        return send(self, parameters, marker)
+
+    def confirm_session_message(self, parameters: dict, marker: dict):
+        from .session_message import confirm
+        return confirm(self, parameters, marker)
+
     def read_sessions(self, query):
         from .workspace import read_sessions
         return read_sessions(self.project_root, self._owners(), query)

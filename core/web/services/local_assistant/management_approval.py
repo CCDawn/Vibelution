@@ -46,9 +46,13 @@ def parse_arguments(raw: str) -> dict:
     return value
 
 
-def _risk(action: str, parameters: dict) -> str:
+def _risk(action: str, parameters: dict, runtime: dict | None = None) -> str:
     from core.assistant_runtime import actions
     from core.assistant_runtime.provider_approval import PROVIDER_APPROVAL_ACTIONS, provider_approval_summary
+    from core.assistant_runtime.conversations.actions import contracts as conversation_contracts, consent_risk
+
+    if action in conversation_contracts():
+        return consent_risk(action, parameters, runtime)
 
     if action in PROVIDER_APPROVAL_ACTIONS:
         provider_approval_summary(action, parameters)
@@ -101,10 +105,10 @@ def approval_requirement(runtime: dict, tool_args: dict) -> tuple[str, str] | No
     try:
         if set(tool_args) != {"action", "arguments_json"} or not isinstance(tool_args["action"], str):
             raise ValueError("Invalid management call")
-        risk = _risk(tool_args["action"], parse_arguments(tool_args["arguments_json"]))
+        risk = _risk(tool_args["action"], parse_arguments(tool_args["arguments_json"]), runtime)
     except (ValueError, TypeError, KeyError, RuntimeError, RecursionError, ValidationError):
         return "always", "destructive"
-    if risk == "read":
+    if risk in {"read", "delegated"}:
         return None
     if risk == "explicit":
         return "always", "destructive"

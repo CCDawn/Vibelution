@@ -11,10 +11,19 @@ from pathlib import Path
 
 import anyio
 
-from core.external_agent.backend_client import BackendClientError
+from core.external_agent.backend_client import (
+    BackendClientError,
+    NativeSessionPostDeferred,
+    NativeSessionReceiptNotAdmitted,
+)
 from core.infrastructure.atomic_io import atomic_write_json
 
 from .dispatch import DispatchError, can_retry_on_backend_recovery
+
+
+def _management_fingerprint(parameters: dict) -> str:
+    encoded = json.dumps(parameters, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _legacy_page(rows, project_id, *, offset, limit, field, observer_id=None):
@@ -394,11 +403,11 @@ class ManagementAdapter:
         self._recovery_plans.pop(plan_key, None)
         return {**result, "projectId": project_id}
 
-    async def invoke(self, project_id: str, *, action: str, request_id: str, parameters: dict):
+    async def invoke(self, project_id: str, *, action: str, request_id: str, parameters: dict, cancelled=None):
         from core.web.services.external_management.platform_actions import PLATFORM_ACTIONS
-        never_replay = action in PLATFORM_ACTIONS or action in {"agent_archive", "agent_purge", "agent_purge_batch", "session_create"}
+        never_replay = action in PLATFORM_ACTIONS or action in {"agent_archive", "agent_purge", "agent_purge_batch", "session_create", "session_message"}
         key = self._key(project_id, action, request_id)
-        fingerprint = hashlib.sha256(json.dumps(parameters, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+        fingerprint = _management_fingerprint(parameters)
         path = self._root / (key + ".json")
         async with self._locks.setdefault(key, anyio.Lock()):
             # A request may have waited while main suspended project admission.
@@ -410,6 +419,10 @@ class ManagementAdapter:
                 record = self._read(path)
                 if record["fingerprint"] != fingerprint:
                     raise DispatchError("Request ID belongs to different parameters.", code="MANAGEMENT_CONFLICT")
+            native_deferred = retrying and action == "session_message" and record.get("nativePreDispatchDeferred") in {
+                "CONVERSATION_SEND_CANCELLED", "SESSION_WAITING_FOR_PERSON",
+            }
+            if retrying and not native_deferred:
                 try:
                     result = await self._call_original(project_id, record,
                         lambda client: client.management_receipt(action=action, request_id=request_id),
@@ -429,12 +442,12 @@ class ManagementAdapter:
                     creation_denied = action == "session_create" and record.get("admissionDenied") == "SCOPE_DENIED"
                     if exc.code != "REQUEST_UNAVAILABLE" and not (creation_denied and exc.code == "SCOPE_DENIED"):
                         raise
-                    if never_replay and record.get("admissionDenied") != "SCOPE_DENIED":
+                    if never_replay and (action == "session_message" or record.get("admissionDenied") != "SCOPE_DENIED"):
                         raise DispatchError("Original request receipt is unavailable; outcome remains unconfirmed.",
                                             code="OPERATION_UNCONFIRMED") from None
                     # Only an authenticated not-admitted result permits the
                     # original envelope to reach the target's durable gate.
-            else:
+            if not retrying:
                 record = {"schemaVersion": 1, "fingerprint": fingerprint,
                           "reference": {"projectId": project_id, "action": action, "requestId": request_id}}
             # A missing target receipt cannot prove that an earlier control did
@@ -447,14 +460,27 @@ class ManagementAdapter:
                     record["authorizationEpoch"] = getattr(client, "management_epoch", "")
 
                 async def submit(*, require_existing):
+                    if cancelled is not None and cancelled():
+                        if action == "session_message":
+                            raise NativeSessionPostDeferred("CONVERSATION_SEND_CANCELLED")
+                        raise DispatchError("Subscription send was cancelled.", code="CONVERSATION_SEND_CANCELLED")
                     record.pop("admissionDenied", None)
+                    record.pop("nativePreDispatchDeferred", None)
                     if never_replay or not retrying:
                         atomic_write_json(path, record)
                     return await client.management_action(action=action, request_id=request_id,
-                        parameters=parameters, require_existing_subject=require_existing)
+                        parameters=parameters, require_existing_subject=require_existing or action == "session_message",
+                        **({"_subscription_cancelled": cancelled} if action == "session_message" else {}))
 
                 try:
                     return await submit(require_existing=retrying)
+                except NativeSessionPostDeferred as deferred:
+                    from .conversations.native_adapter import NativeSubscriptionDeferred
+                    if action != "session_message":
+                        raise
+                    record["nativePreDispatchDeferred"] = deferred.code
+                    atomic_write_json(path, record)
+                    raise NativeSubscriptionDeferred(deferred.code) from None
                 except BackendClientError as denied:
                     initialize = getattr(client, "initialize_session_create_scope", None)
                     if action != "session_create" or denied.code != "SCOPE_DENIED" or initialize is None:
@@ -480,6 +506,33 @@ class ManagementAdapter:
                     record["admissionDenied"] = "SCOPE_DENIED"
                     atomic_write_json(path, record)
                 raise
+            return {**result, "projectId": project_id}
+
+    async def native_subscription_receipt(self, project_id: str, *, request_id: str, parameters: dict):
+        from .conversations.native_adapter import NativeSubscriptionDeferred, NATIVE_PRE_DISPATCH_REASONS
+
+        action = "session_message"
+        key = self._key(project_id, action, request_id)
+        async with self._locks.setdefault(key, anyio.Lock()):
+            self._key(project_id, action, request_id)
+            self._check_cleanup_fence(key)
+            record = self._read(self._root / (key + ".json"))
+            reference = {"projectId": project_id, "action": action, "requestId": request_id}
+            proof = record.get("nativePreDispatchDeferred")
+
+            async def read_original(client):
+                try:
+                    return await client.management_receipt(action=action, request_id=request_id)
+                except NativeSessionReceiptNotAdmitted as exc:
+                    # The target's original, authorized GET must agree that no
+                    # native write was admitted before reusing the local proof.
+                    if (proof in NATIVE_PRE_DISPATCH_REASONS and record.get("reference") == reference
+                            and record["fingerprint"] == _management_fingerprint(parameters)
+                            and exc.request_id == request_id):
+                        raise NativeSubscriptionDeferred(proof) from None
+                    raise
+
+            result = await self._call_original(project_id, record, read_original, operation="management.receipt")
             return {**result, "projectId": project_id}
 
     async def receipt(self, project_id: str, *, action: str, request_id: str):
@@ -875,6 +928,22 @@ class ManagementAdapter:
             project_id, lambda client: client.management_session(session_id=session_id), operation="management.session"
         )
         return {**result, "projectId": project_id}
+
+    async def observe_native_subscription(self, project_id: str, *, session_id: str):
+        async def observe(client):
+            summary = await client.management_session_content_summary(
+                session_id=session_id, max_turns=8, max_message_chars=420, max_total_chars=3000, include_activity=True,
+            )
+            activity = await client.management_session(session_id=session_id)
+            return {"summary": summary, "session": activity["session"]}
+
+        return await self._bound_read(project_id, observe, operation="management.subscription_observe")
+
+    async def native_subscription_authorization(self, project_id: str):
+        return await self._bound_read(
+            project_id, lambda client: client.management_authorization_status(),
+            operation="management.subscription_authorization",
+        )
 
     async def session_content_summary(self, project_id: str, **parameters):
         return await self._bound_read(

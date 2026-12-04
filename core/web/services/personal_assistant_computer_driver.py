@@ -129,7 +129,7 @@ class Connection:
                 self.lease.__exit__(*args)
                 self.lease = None
 
-    def rpc(self, name: str, **args):
+    def rpc(self, name: str, *, accept_text: bool = False, **args):
         with self._state:
             if self._closing or not self._idle.is_set():
                 raise ComputerBlocked("输入执行器已经停止或仍在执行。", "The input executor has stopped or is still running.")
@@ -139,6 +139,16 @@ class Connection:
         finally:
             self._idle.set()
         data = raw.get("structuredContent")
+        # The pinned Windows page(query_dom) reader returns MCP text only.
+        # Do not reinterpret an absent structured action receipt as success.
+        if data is None and accept_text and name == "page" and args.get("action") == "query_dom":
+            blocks = raw.get("content", [])
+            if isinstance(blocks, list) and blocks and all(
+                    isinstance(block, dict) and block.get("type") == "text"
+                    and isinstance(block.get("text"), str) for block in blocks):
+                value = "\n".join(block["text"] for block in blocks)
+                if len(value) <= 64000:
+                    data = {"text": value}
         if (raw.get("isError") or not isinstance(data, dict) or data.get("isError")
                 or data.get("ok") is False or data.get("refusal")
                 or data.get("status") in {"refused", "blocked", "error"}

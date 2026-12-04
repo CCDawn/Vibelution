@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantStatus, getLauncherAssistantSubmissionReceipt, getLauncherAssistantTeamRuns,
-  acknowledgeLauncherPatrolDelivery,
+  acknowledgeLauncherPatrolDelivery, markLauncherConversationReportsRead,
   hideLauncherAssistant, launcherAssistantBridge, launcherConversationApi,
   sendLauncherAssistantMessage, setLauncherAssistantExpanded, setLauncherAssistantModel,
   getLauncherAssistantApprovals, resolveLauncherAssistantApproval,
@@ -929,4 +929,34 @@ describe("Launcher user secret staging", () => {
     }
     expect(invoke).toHaveBeenCalledTimes(9);
   });
+});
+
+it("exposes only a valid bounded subscription summary and degrades separately from Launcher chat", async () => {
+  const assistant = { agentId: "pa", directSessionId: "pa-session", displayName: "助理" };
+  const id = "conversation-" + "a".repeat(64);
+  const conversations = { state: "ready", active: 1, paused: 2, cancelled: 3, unavailable: 0,
+    waitingIdle: 1, unread: 1, total: 2, unreadIds: [id], hasMoreUnread: false };
+  const invoke = vi.fn().mockResolvedValueOnce({ assistant }).mockResolvedValueOnce({ assistant,
+    conversationSubscriptionsVersion: 1, conversations }).mockResolvedValueOnce({ assistant,
+    conversationSubscriptionsVersion: 1, conversations: { ...conversations, unreadIds: [id + "\n"] } })
+    .mockResolvedValueOnce({ assistant, conversationSubscriptionsVersion: 1, conversations: { ...conversations, target: "unexpected" } });
+  vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+  await expect(getLauncherAssistantStatus()).resolves.toEqual({ assistant });
+  await expect(getLauncherAssistantStatus()).resolves.toMatchObject({ assistant, conversations });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(getLauncherAssistantStatus()).resolves.toMatchObject({ assistant, conversations: { state: "unavailable" } });
+  }
+});
+
+it("submits only exact report IDs and requires a native marked confirmation", async () => {
+  const id = "conversation-" + "a".repeat(64);
+  const invoke = vi.fn().mockResolvedValueOnce({ marked: true }).mockResolvedValueOnce({ marked: true, extra: "untrusted" });
+  vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+  for (const invalid of [[], [id, id], [id + "\n"], Array(21).fill(id)]) {
+    await expect(markLauncherConversationReportsRead(invalid)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+  }
+  expect(invoke).not.toHaveBeenCalled();
+  await expect(markLauncherConversationReportsRead([id])).resolves.toBeUndefined();
+  expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "readConversationReports", eventIds: [id] });
+  await expect(markLauncherConversationReportsRead([id])).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
 });

@@ -13,6 +13,7 @@ import {
   authorizationRecoverPreviewIsValid,
   authorizationUpgradePreviewIsValid,
   browserInteractPreviewIsValid,
+  conversationSubscriptionPreviewIsValid,
   dispatchWritePreviewIsValid,
   launcherAgentCreatePreviewIsValid,
   projectLifecyclePreviewIsValid,
@@ -813,4 +814,22 @@ it.each([undefined, {}, {kind: "other"}, {kind: "avatar", path: "secret"}, {kind
   const preview = toolApprovalActionPreview({assistantAction: "operator_image_upload", assistantTargets}, "personal_assistant_manage_tool", "zh");
   expect(preview).toContain("参数无法核对");
   expect(preview).not.toContain("secret");
+});
+
+it("requires the complete subscription consent scope and refuses unrecognized or misleading target fields", () => {
+  const native = { kind: "native_session", projectId: "project-a", agentId: "agent-a", sessionId: "session-a" };
+  const codex = { kind: "codex_desktop", app: "codex", project: "", title: "Research", anchor: "Pinned context" };
+  const summary = { argumentKeys: ["action", "arguments_json"], assistantConversationPreviewVersion: 1,
+    assistantAction: "conversation_subscribe", assistantTargets: { subscription_id: "watch-1", goal: "Verify the artifact", target: native } };
+  expect(conversationSubscriptionPreviewIsValid(summary)).toBe(true);
+  expect(toolApprovalActionPreview(summary, "personal_assistant_manage_tool", "en")).toContain("Verify the artifact");
+  for (const target of [{ ...native, sessionId: "session-a\n" }, { ...native, projectId: [] },
+    { ...codex, title: "Next\nline" }, { ...codex, exec: "invalid" }, { ...codex, anchor: "" }]) {
+    const injected = { ...summary, assistantTargets: { ...summary.assistantTargets, target } };
+    expect(conversationSubscriptionPreviewIsValid(injected)).toBe(false);
+    expect(toolApprovalActionPreview(injected, "personal_assistant_manage_tool", "en")).toContain("Target scope cannot be verified");
+  }
+  expect(conversationSubscriptionPreviewIsValid({ ...summary, assistantTargets: { ...summary.assistantTargets,
+    target: codex, goal: "Verify the artifact\nThen report." } })).toBe(true);
+  expect(conversationSubscriptionPreviewIsValid({ ...summary, assistantDetailsOmitted: true })).toBe(false);
 });

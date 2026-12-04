@@ -733,7 +733,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
         return []
     events: list[dict[str, Any]] = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8").split("\n")
     except OSError:
         return []
     for line in lines:
@@ -1210,6 +1210,12 @@ def consume_agent_inbox_message(
                 item["consumedAt"] = s.utc_now_iso()
                 item["consumedBySessionId"] = str(consumed_by_session_id or agent.get("directSessionId") or "").strip()
                 item["consumedByTurnId"] = str(consumed_by_turn_id or "").strip()
+                metadata = item.get("metadata") or {}
+                if (metadata.get("strictSubscriptionSession") is True
+                        and item["consumedByTurnId"] and item["consumedBySessionId"] == item.get("targetSessionId")):
+                    item["content"] = item.get("summary", "")
+                    metadata["ssot"] = "session"
+                    metadata["bodyPreviewOnly"] = True
                 s._write_jsonl(path, messages)
                 consumed_now = True
             break
@@ -2026,10 +2032,14 @@ def scan_wakeable_agent_inbox_messages() -> dict[str, Any]:
                 continue
             non_empty_inbox_count += 1
             read_started_at = time.perf_counter()
-            message = _wakeable_agent_inbox_message_from_path(path)
+            # Keep one ordinary head and one per exact strict address in Inbox order.
+            heads = {}
+            for message in _wakeable_agent_inbox_messages_from_path(path):
+                metadata = message["metadata"]
+                address = message.get("targetSessionId") if metadata.get("strictSubscriptionSession") is True else None
+                heads.setdefault(address, message)
+            messages.extend(heads.values())
             inbox_read_duration_seconds += max(0.0, time.perf_counter() - read_started_at)
-            if message is not None:
-                messages.append(message)
         except Exception as exc:
             error_count += 1
             error_type = type(exc).__name__
@@ -2049,18 +2059,31 @@ def scan_wakeable_agent_inbox_messages() -> dict[str, Any]:
     }
 
 
-def _wakeable_agent_inbox_message_from_path(path: Path) -> dict[str, Any] | None:
-    s = _service()
-    for item in s._read_jsonl(path):
-        if str(item.get("status") or "pending").strip().lower() != "pending":
+def _wakeable_agent_inbox_messages_from_path(path: Path):
+    for item in _service()._read_jsonl(path):
+        metadata = item.get("metadata")
+        if (str(item.get("status") or "pending").strip().lower() == "pending"
+                and isinstance(metadata, dict) and metadata.get("wakeRequested")):
+            yield item
+
+
+def _wakeable_agent_inbox_message_from_path(
+    path: Path, *, target_subscription_session_id: str = "", direct_session_id: str = "",
+) -> dict[str, Any] | None:
+    for item in _wakeable_agent_inbox_messages_from_path(path):
+        strict = item["metadata"].get("strictSubscriptionSession") is True
+        address = item.get("targetSessionId")
+        if target_subscription_session_id and (not strict or address != target_subscription_session_id):
             continue
-        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        if bool(metadata.get("wakeRequested")):
-            return item
+        if direct_session_id and strict and address != direct_session_id:
+            continue
+        return item
     return None
 
 
-def next_wakeable_agent_inbox_message_for_agent(agent_id: str) -> dict[str, Any] | None:
+def next_wakeable_agent_inbox_message_for_agent(
+    agent_id: str, *, target_subscription_session_id: str = "",
+) -> dict[str, Any] | None:
     """Return the oldest pending inbox message that requested an automatic wake."""
     s = _service()
 
@@ -2069,7 +2092,10 @@ def next_wakeable_agent_inbox_message_for_agent(agent_id: str) -> dict[str, Any]
     if not agent:
         return None
     path = s._agent_workspace_event_path(agent, "agent_inbox_messages.jsonl")
-    return _wakeable_agent_inbox_message_from_path(path)
+    return _wakeable_agent_inbox_message_from_path(
+        path, target_subscription_session_id=target_subscription_session_id,
+        direct_session_id="" if target_subscription_session_id else str(agent.get("directSessionId") or "").strip(),
+    )
 
 
 def normalize_conversation_index_kind(value: Any) -> str:

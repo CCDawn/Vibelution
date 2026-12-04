@@ -1,4 +1,4 @@
-"""Launcher-only receipt wakeups, using the native proactive Session owner.
+"""Launcher-only wakeups using the native proactive Session owner.
 
 The ledger is an idempotency/attempt record, not a transcript. An uncertain
 submission is never retried, even after restart. The host owns one instance
@@ -19,6 +19,7 @@ from typing import Any
 
 from core.external_agent.contracts import TASK_ACTIVE_STATUSES, TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
+from .conversations.events import CONVERSATION_SUBSCRIPTION, conversation_event
 from .migration_io import check_path, pinned_target_directory, strict_json
 from .team_patrol import TeamPatrolObserver, team_event
 from .runtime_watch import RuntimeWatchObserver, runtime_event, management_event
@@ -35,6 +36,8 @@ _SEALED_TEAM_ACTIONS = frozenset({"team_run", "flow_start"})
 _INTERVAL = 15 * 60
 _HOUR = 3600
 _MAX_PER_HOUR = 2
+_CONVERSATION_INTERVAL = 60
+_CONVERSATION_MAX_PER_HOUR = 12
 _MAX_ENTRIES = 4096
 _RECHECK_INTERVAL = 60.0
 _RECHECK_BATCH = 16
@@ -53,6 +56,8 @@ def _event(row: dict[str, Any]) -> dict[str, Any] | None:
         return runtime_event(row)
     if row.get("kind") == "team_run":
         return team_event(row)
+    if row.get("kind") == CONVERSATION_SUBSCRIPTION:
+        return conversation_event(row)
     receipt = row.get("receipt")
     if row.get("stateInvalid") or row.get("lastError") is not None or not isinstance(receipt, dict):
         return None
@@ -67,6 +72,18 @@ def _event(row: dict[str, Any]) -> dict[str, Any] | None:
     encoded = json.dumps(event, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     event["eventId"] = hashlib.sha256(encoded.encode()).hexdigest()
     return event
+
+
+def _delivery_kind(event):
+    if event.get("kind") == CONVERSATION_SUBSCRIPTION:
+        return "launcher_conversation_subscription"
+    return "launcher_dispatch_receipt"
+
+
+def _conversation_owner():
+    from .conversations.engine import owner
+
+    return owner()
 
 
 class LauncherPatrol:
@@ -391,7 +408,8 @@ class LauncherPatrol:
         old_journal_loaded = False
         if any(item["state"] not in {"completed", "cancelled"} for item in entries):
             try:
-                old_journal = load_session_conversation_events_cached(previous_session_id, project_root=self.root)
+                old_journal = self._index_journal(
+                    load_session_conversation_events_cached(previous_session_id, project_root=self.root))
                 old_journal_loaded = True
             except Exception:
                 old_journal = None
@@ -461,7 +479,7 @@ class LauncherPatrol:
             if (not isinstance(item, dict) or not {"event", "token", "state", "createdAt"}.issubset(item)
                     or set(item) - {"event", "token", "state", "createdAt", "attempts", "cancelProof", "priorTurnId",
                                    "history", "visibleReport", "escalation", "projectBinding", "acknowledged",
-                                   "submissionStarted"}
+                                   "submissionStarted", "reportDeferred"}
                     or not isinstance(item["event"], dict) or not isinstance(item["token"], str)
                     or not _TOKEN.fullmatch(item["token"])
                     or item["state"] not in {"reserved", "accepted", "completed", "cancelled", "unknown", "observed",
@@ -477,6 +495,9 @@ class LauncherPatrol:
             if "acknowledged" in item and type(item["acknowledged"]) is not bool:
                 raise RuntimeError("patrol_state_invalid")
             if "submissionStarted" in item and type(item["submissionStarted"]) is not bool:
+                raise RuntimeError("patrol_state_invalid")
+            if "reportDeferred" in item and (item["reportDeferred"] is not True
+                    or item["event"].get("kind") != CONVERSATION_SUBSCRIPTION):
                 raise RuntimeError("patrol_state_invalid")
             if "projectBinding" in item and (not isinstance(item["projectBinding"], str) or not _TOKEN.fullmatch(item["projectBinding"])):
                 raise RuntimeError("patrol_state_invalid")
@@ -503,7 +524,8 @@ class LauncherPatrol:
                 raise RuntimeError("patrol_state_invalid")
             event = item["event"]
             rebuilt = _event({**event, "receipt": {"taskId": event.get("nativeTaskId"), "status": event.get("status")}})
-            if rebuilt != event or event["eventId"] in seen_events or item["token"] in seen_tokens:
+            if (rebuilt != event or event["eventId"] in seen_events or item["token"] in seen_tokens
+                    or event.get("kind") == CONVERSATION_SUBSCRIPTION and "projectBinding" not in item):
                 raise RuntimeError("patrol_state_invalid")
             seen_events.add(event["eventId"]); seen_tokens.add(item["token"])
 
@@ -532,7 +554,7 @@ class LauncherPatrol:
     def _entry(self, token):
         return next((item for item in self._state["entries"] if item["token"] == token), None)
 
-    def _eligible(self, event):
+    def _eligible(self, event, *, assessed_token=None):
         from . import native
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         from core.web.services.session.queued_turns import session_queue_hold_active
@@ -545,6 +567,10 @@ class LauncherPatrol:
             assistant = native._projection().get("assistant") or {}
             if (assistant.get("agentId"), assistant.get("directSessionId")) != (self.agent_id, self.session_id):
                 return False
+            if event.get("kind") == CONVERSATION_SUBSCRIPTION:
+                engine = _conversation_owner()
+                return engine is not None and (engine.current(event)
+                    or (assessed_token is not None and self._assessed_turn(engine, event, assessed_token)))
             with self.dispatch._dispatch_state:
                 self.dispatch._check_dispatch_unfenced()
                 if event["projectId"] not in self.dispatch._admitted_projects():
@@ -557,7 +583,25 @@ class LauncherPatrol:
         except Exception:
             return False
 
-    def current(self, agent_id, revision, token):
+    def _assessed_turn(self, engine, event, token):
+        from core.web.services.session import proactive
+        with proactive._PROACTIVE_CONTEXTS_LOCK:
+            context = proactive._PROACTIVE_CONTEXTS.get(token)
+        if not context or context.get("_proactive_admitted") is not True:
+            return False
+        metadata = context.get("proactive_plugin") or {}
+        if (context.get("agent_id") != self.agent_id or context.get("session_id") != self.session_id
+                or context.get("origin") != "proactive_plugin"
+                or metadata.get("pluginId") != "personal-assistant-dialogue"
+                or metadata.get("sourceKind") != "personal-assistant-dialogue"
+                or metadata.get("bindingRevision") != 1 or metadata.get("deliveryToken") != token
+                or metadata.get("triggerId") != event["eventId"]):
+            return False
+        # The same native turn has already made an authenticated assessment.
+        # Preserve its final response when the observed content moves forward.
+        return engine.report_turn_is_assessed(event, context.get("turn_id"))
+
+    def current(self, agent_id, revision, token, *, allow_assessed=True):
         from core.web.services.personal_assistant_patrol_service import is_pa_patrol_enabled, is_pa_patrol_wake_enabled
         with self._lock:
             item = self._entry(token)
@@ -565,7 +609,7 @@ class LauncherPatrol:
                         and not getattr(self, "_broken", False) and agent_id == self.agent_id
                         and revision == 1 and token in self._active and item
                         and item["state"] in {"reserved", "accepted"} and self._entry_authorized(item)
-                        and self._eligible(item["event"]))
+                        and self._eligible(item["event"], assessed_token=token if allow_assessed else None))
 
     async def refresh_stale_terminals(self, rows, *, now=None):
         """Re-read error-marked terminal tasks through their authorized native owner.
@@ -591,7 +635,7 @@ class LauncherPatrol:
                 if not isinstance(row, dict) or not isinstance(row.get("lastError"), dict):
                     continue
                 event = _event({**row, "lastError": None})
-                if event is None:
+                if event is None or "dispatchId" not in event:
                     continue
                 if event["eventId"] in self._sealed_event_ids:
                     continue
@@ -659,16 +703,45 @@ class LauncherPatrol:
                 raise RuntimeError("patrol_project_not_authorized")
             return hashlib.sha256(str(projects[project]).encode()).hexdigest()
 
-    def _entry_authorized(self, item):
+    def _event_binding(self, event):
+        if event.get("kind") != CONVERSATION_SUBSCRIPTION:
+            return self._project_binding(event["projectId"])
+        engine = _conversation_owner()
+        binding = engine.binding(event) if engine is not None else None
+        if not isinstance(binding, str) or not _TOKEN.fullmatch(binding):
+            raise RuntimeError("patrol_subscription_not_authorized")
+        return binding
+
+    @staticmethod
+    def _conversation_snapshot():
         try:
-            return item.get("projectBinding") == self._project_binding(item["event"]["projectId"])
+            engine = _conversation_owner()
+            if engine is not None:
+                bindings, pending, admitted = engine.patrol_snapshot()
+                return engine, bindings, pending, admitted
+        except Exception:
+            pass
+        return None, {}, set(), set()
+
+    def _entry_authorized(self, item, conversation_bindings=None):
+        event = item["event"]
+        try:
+            if conversation_bindings is not None and event.get("kind") == CONVERSATION_SUBSCRIPTION:
+                binding = conversation_bindings.get(event["subscriptionId"])
+            else:
+                binding = self._event_binding(event)
+            return bool(binding and item.get("projectBinding") == binding)
         except Exception:
             return False
 
     @property
     def delivery_escalations(self):
+        _, bindings, _, _ = self._conversation_snapshot()
+        return self._delivery_escalations(bindings)
+
+    def _delivery_escalations(self, bindings):
         with self._lock:
-            count = sum(bool(item.get("escalation")) and self._entry_authorized(item)
+            count = sum(bool(item.get("escalation")) and self._entry_authorized(item, bindings)
                         for item in self._state["entries"])
             return {"state": "requires_review" if count else "clear", "unresolved": count,
                     "notice": "有自动汇报结果尚未确认，请查看现有会话；不会重放未知操作。" if count else ""}
@@ -676,7 +749,8 @@ class LauncherPatrol:
     @staticmethod
     def _recoverable(item):
         return (item["state"] in {"failed", "interrupted"} and item.get("visibleReport") is False
-                and bool(item.get("priorTurnId")) and len(item.get("history", [])) < _MAX_REPORT_RECOVERIES)
+                and not item.get("reportDeferred") and bool(item.get("priorTurnId"))
+                and len(item.get("history", [])) < _MAX_REPORT_RECOVERIES)
 
     @staticmethod
     def _banner_pending(item):
@@ -691,20 +765,22 @@ class LauncherPatrol:
         """User acknowledged the unreported-delivery banner: every entry that
         still counts toward it is marked so it stops counting. The next re-armed
         recovery attempt starts unacknowledged and counts again if it fails."""
+        snapshot = self._conversation_snapshot()
+        _, bindings, _, _ = snapshot
         with self._lock:
             if getattr(self, "_broken", False):
                 raise RuntimeError("patrol_state_unknown")
             changed = False
             for item in self._state["entries"]:
-                if item["state"] in _BANNER_STATES and self._entry_authorized(item) and self._banner_pending(item):
+                if item["state"] in _BANNER_STATES and self._entry_authorized(item, bindings) and self._banner_pending(item):
                     item["acknowledged"] = True
                     changed = True
             if changed:
                 self._save()
-            return self.reconcile()
+        return self._reconcile(snapshot)
 
     def inspect(self, rows, *, now=None):
-        """Inspect current native snapshots, attempting at most one receipt wake."""
+        """Inspect current snapshots, attempting at most one proactive wake."""
         from . import native
         from core.web.services.personal_assistant_patrol_service import is_pa_patrol_enabled, is_pa_patrol_wake_enabled
         from core.web.services.session.proactive import submit_session_proactive_turn
@@ -715,8 +791,10 @@ class LauncherPatrol:
                          and isinstance(row.get("receipt"), dict)
                          and row["receipt"].get("status") in TASK_ACTIVE_STATUSES),
                    "terminal": len(events), "wake": "none"}
-        summary["deliveryStates"] = self.reconcile()
-        summary["deliveryEscalations"] = self.delivery_escalations
+        snapshot = self._conversation_snapshot()
+        _, bindings, _, _ = snapshot
+        summary["deliveryStates"] = self._reconcile(snapshot)
+        summary["deliveryEscalations"] = self._delivery_escalations(bindings)
         if not is_pa_patrol_enabled() or not is_pa_patrol_wake_enabled():
             return summary
         with self._lock:
@@ -725,16 +803,29 @@ class LauncherPatrol:
             known = {item["event"]["eventId"]: item for item in self._state["entries"]}
             eligible = [event for event in events if event["eventId"] not in self._sealed_event_ids
                         and (event["eventId"] not in known
-                             or known[event["eventId"]]["state"] == "cancelled_pre_admission"
+                             or (known[event["eventId"]]["state"] == "cancelled_pre_admission"
+                                 and not known[event["eventId"]].get("reportDeferred"))
                              or self._recoverable(known[event["eventId"]]))
-                        and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]]))
+                        and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]], bindings))
                         and self._eligible(event)]
-            recent = [stamp for item in self._state["entries"]
-                      for stamp in item.get("attempts", [item["createdAt"]])
-                      if stamp > observed - _HOUR]
-            if not eligible or (recent and observed - max(recent) < _INTERVAL) or len(recent) >= _MAX_PER_HOUR:
+            if not eligible:
                 return summary
-            event = eligible[0]
+            recent = {False: [], True: []}
+            for item in self._state["entries"]:
+                subscription = item["event"].get("kind") == CONVERSATION_SUBSCRIPTION
+                recent[subscription].extend(stamp for stamp in item.get("attempts", [item["createdAt"]])
+                                            if stamp > observed - _HOUR)
+            available = {
+                subscription for subscription, interval, maximum in (
+                    (False, _INTERVAL, _MAX_PER_HOUR),
+                    (True, _CONVERSATION_INTERVAL, _CONVERSATION_MAX_PER_HOUR),
+                ) if len(recent[subscription]) < maximum
+                and (not recent[subscription] or observed - max(recent[subscription]) >= interval)
+            }
+            event = next((event for event in eligible
+                          if (event.get("kind") == CONVERSATION_SUBSCRIPTION) in available), None)
+            if event is None:
+                return summary
             item = known.get(event["eventId"])
             if item is not None:
                 # A pre-admission cancellation preserves its token. A proved
@@ -755,9 +846,16 @@ class LauncherPatrol:
                 item.pop("priorTurnId", None)
                 token = item["token"]
             else:
+                try:
+                    binding = self._event_binding(event)
+                except Exception:
+                    # The observed target can be revoked before reservation.
+                    if event.get("kind") == CONVERSATION_SUBSCRIPTION:
+                        return summary
+                    raise
                 token = self._new_token()
                 item = {"event": event, "token": token, "state": "reserved", "createdAt": observed,
-                        "attempts": [observed], "projectBinding": self._project_binding(event["projectId"])}
+                        "attempts": [observed], "projectBinding": binding}
                 self._state["entries"].append(item)
             item["submissionStarted"] = False
             self._save()  # Commit before any native scheduling.
@@ -778,7 +876,7 @@ class LauncherPatrol:
                         origin="proactive_plugin", source_kind="personal-assistant-dialogue",
                         plugin_id="personal-assistant-dialogue", trigger_id=event["eventId"],
                         delivery_token=token, binding_revision=1,
-                        trigger={"deliveryKind": "launcher_dispatch_receipt"})
+                        trigger={"deliveryKind": _delivery_kind(event)})
                 except Exception as error:
                     # The native facade wraps SessionValidationError on exit,
                     # so capture this proof before leaving its context.
@@ -843,7 +941,38 @@ class LauncherPatrol:
             item["state"] = self._journal_state(item)
             self._active.discard(token)
             self._save()
-            return {"state": item["state"]}
+            state = item["state"]
+            proof = dict(item)
+        if (state != "unknown" and proof["event"].get("kind") == CONVERSATION_SUBSCRIPTION
+                and self._entry_authorized(proof)):
+            self._settle_conversation_report(_conversation_owner(), proof)
+        return {"state": state}
+
+    def _settle_conversation_report(self, engine, item):
+        if engine is None:
+            return
+        try:
+            state, event = item["state"], item["event"]
+            if state == "unknown":
+                engine.defer_report(event)
+                return
+            context = {"agent_id": self.agent_id, "session_id": self.session_id,
+                       "turn_id": item.get("priorTurnId")}
+            if state == "completed" and item.get("visibleReport") is True:
+                settled = engine.reported(event, context)
+            elif state in {"failed", "interrupted"}:
+                settled = engine.retire_report(event, context)
+            else:
+                return
+            if settled and item.get("reportDeferred"):
+                with self._lock:
+                    current = self._entry(item["token"])
+                    if current is not None and current["state"] == state and current.get("reportDeferred"):
+                        current.pop("reportDeferred")
+                        self._save()
+        except Exception:
+            # Patrol keeps the original Journal evidence for the next pass.
+            pass
 
     def cancel(self, agent_id, token):
         from core.web.services.session import proactive
@@ -863,15 +992,26 @@ class LauncherPatrol:
                     self._active.discard(token)
                     self._save()
 
-    def _journal_state(self, item, events=None):
+    @staticmethod
+    def _index_journal(events):
+        starts, triggers, turns = {}, {}, {}
+        for event in events:
+            kind = getattr(event, "event_type", "")
+            if kind == "turn_started":
+                starts.setdefault(getattr(event, "correlation_id", ""), []).append(event)
+            elif kind == "internal_turn_trigger":
+                triggers.setdefault(getattr(event, "correlation_id", ""), []).append(event)
+            turns.setdefault(getattr(event, "turn_id", ""), []).append(event)
+        return starts, triggers, turns
+
+    def _journal_state(self, item, journal=None):
         from core.web.services.session.journal_bridge import load_session_conversation_events_cached
-        if events is None:
-            events = load_session_conversation_events_cached(self.session_id, project_root=self.root)
+        if journal is None:
+            journal = self._index_journal(
+                load_session_conversation_events_cached(self.session_id, project_root=self.root))
+        starts_by_token, triggers_by_token, turns = journal
         token, expected = item["token"], item["event"]["eventId"]
-        starts = [e for e in events if getattr(e, "event_type", "") == "turn_started"
-                  and getattr(e, "correlation_id", "") == token]
-        triggers = [e for e in events if getattr(e, "event_type", "") == "internal_turn_trigger"
-                    and getattr(e, "correlation_id", "") == token]
+        starts, triggers = starts_by_token.get(token, ()), triggers_by_token.get(token, ())
         if not starts and not triggers:
             # Older reservations and submissions past the durable fence can
             # have an unknown outcome. Only an explicit pre-call record is safe.
@@ -891,14 +1031,16 @@ class LauncherPatrol:
                 or getattr(starts[0], "source_kind", "") != "personal-assistant-dialogue"
                 or getattr(trigger, "source_kind", "") != "personal-assistant-dialogue"
                 or payload.get("agentId") != self.agent_id or payload.get("bindingRevision") != 1
-                or payload.get("deliveryKind") != "launcher_dispatch_receipt"
+                or payload.get("deliveryKind") != _delivery_kind(item["event"])
                 or payload.get("pluginId") != "personal-assistant-dialogue"
                 or payload.get("triggerId") != expected or payload.get("deliveryToken") != token):
             return "unknown"
-        turn_events = [e for e in events if getattr(e, "turn_id", "") == turn]
+        turn_events = turns.get(turn, ())
         terminal = [e for e in turn_events if getattr(e, "event_type", "")
                     in {"turn_completed", "turn_failed", "turn_interrupted"}]
         if not terminal:
+            if item["event"].get("kind") == CONVERSATION_SUBSCRIPTION:
+                item["priorTurnId"] = turn
             return "observed"
         if len(terminal) != 1:
             return "unknown"
@@ -946,6 +1088,10 @@ class LauncherPatrol:
             return True
         if not turn or item["state"] == "cancelled_pre_admission" and item.get("cancelProof") != "context_cancelled":
             return False
+        return LauncherPatrol._native_turn_released(turn)
+
+    @staticmethod
+    def _native_turn_released(turn):
         # Native releases the proactive registry just before releasing its
         # scheduler slot. Check both, under the scheduler's own condition.
         from core.web.services import session_service as sessions
@@ -957,47 +1103,75 @@ class LauncherPatrol:
 
     def reconcile(self):
         """Classify the original turn from Journal; never replay uncertain work."""
+        return self._reconcile(self._conversation_snapshot())
+
+    def _reconcile(self, snapshot):
         from core.web.services.session.journal_bridge import load_session_conversation_events_cached
+        engine, bindings, pending, admitted = snapshot
+        states = dict.fromkeys(("unknown", "observed", "failed", "interrupted",
+                               "completed", "cancelled_pre_admission"), 0)
+        reports = []
         with self._lock:
             journal = None
             changed = False
             for item in self._state["entries"]:
-                if "projectBinding" not in item and self._eligible(item["event"]):
+                event = item["event"]
+                subscription = event.get("kind") == CONVERSATION_SUBSCRIPTION
+                if "projectBinding" not in item and not subscription and self._eligible(event):
                     # Legacy records may bind only after a fresh original-object
                     # read. Project ID alone cannot authorize old metadata.
-                    item["projectBinding"] = self._project_binding(item["event"]["projectId"])
+                    item["projectBinding"] = self._event_binding(event)
                     changed = True
-                if not self._entry_authorized(item):
+                if not self._entry_authorized(item, bindings):
                     continue
-                if item["state"] not in {"reserved", "accepted", "unknown", "observed", "cancelled_pre_admission", "failed", "interrupted"}:
-                    continue
+                state = item["state"]
+                hot_report = subscription and event["eventId"] in pending
+                awaiting_report = hot_report or item.get("reportDeferred")
+                can_defer = subscription and event["eventId"] in admitted
                 token = item["token"]
-                if token in self._submitting or not self._pre_admission_released(item):
-                    continue
-                self._active.discard(token)
-                if journal is None:
-                    journal = load_session_conversation_events_cached(self.session_id, project_root=self.root)
-                before = self._encoded(item)
-                state = self._journal_state(item, journal)
-                if state != item["state"]:
-                    item["state"] = state
-                    changed = True
-                if state == "unknown":
-                    item["escalation"] = "delivery_outcome_unknown"
-                elif state in {"failed", "interrupted"}:
-                    if item.get("visibleReport"):
-                        item["escalation"] = "delivery_already_visible"
-                    elif len(item.get("history", [])) >= _MAX_REPORT_RECOVERIES:
-                        item["escalation"] = "recovery_exhausted"
-                elif state == "completed":
-                    item.pop("escalation", None)
-                changed = changed or before != self._encoded(item)
+                if ((not subscription or awaiting_report) and state in {
+                        "reserved", "accepted", "unknown", "observed", "cancelled_pre_admission",
+                        "failed", "interrupted"} and token not in self._submitting
+                        and self._pre_admission_released(item)):
+                    self._active.discard(token)
+                    if journal is None:
+                        journal = self._index_journal(
+                            load_session_conversation_events_cached(self.session_id, project_root=self.root))
+                    before = self._encoded(item)
+                    state = item["state"] = self._journal_state(item, journal)
+                    if (subscription and state == "observed" and item.get("priorTurnId")
+                            and self._native_turn_released(item["priorTurnId"])):
+                        state = item["state"] = "unknown"
+                    if state == "unknown":
+                        item["escalation"] = "delivery_outcome_unknown"
+                        if can_defer:
+                            item["reportDeferred"] = True
+                    elif state in {"failed", "interrupted"}:
+                        if item.get("visibleReport"):
+                            item["escalation"] = "delivery_already_visible"
+                        elif len(item.get("history", [])) >= _MAX_REPORT_RECOVERIES:
+                            item["escalation"] = "recovery_exhausted"
+                    elif state == "completed":
+                        item.pop("escalation", None)
+                    changed = changed or before != self._encoded(item)
+                    if awaiting_report and (state in {"completed", "failed", "interrupted"}
+                                            or state == "unknown" and can_defer):
+                        reports.append(dict(item))
+                elif state == "completed" and awaiting_report:
+                    # Re-prove the native Journal identity after a restart.
+                    if journal is None:
+                        journal = self._index_journal(
+                            load_session_conversation_events_cached(self.session_id, project_root=self.root))
+                    proof = dict(item)
+                    if self._journal_state(proof, journal) == "completed" and proof["priorTurnId"] == item.get("priorTurnId"):
+                        reports.append(proof)
+                if state in states and (state not in _BANNER_STATES or self._banner_pending(item)):
+                    states[state] += 1
             if changed:
                 self._save()
-            return {state: sum(item["state"] == state and self._entry_authorized(item)
-                               and (state not in _BANNER_STATES or self._banner_pending(item))
-                               for item in self._state["entries"])
-                    for state in ("unknown", "observed", "failed", "interrupted", "completed", "cancelled_pre_admission")}
+        for item in reports:
+            self._settle_conversation_report(engine, item)
+        return states
 
     def prompt(self, agent_id, session_id, run_id):
         from core.web.services.session import proactive
@@ -1007,12 +1181,24 @@ class LauncherPatrol:
             metadata = context.get("proactive_plugin") or {}
             token = metadata.get("deliveryToken")
             if (context.get("turn_id") == run_id and context.get("session_id") == session_id
-                    and context.get("origin") == "proactive_plugin"
+                    and context.get("agent_id") == agent_id and context.get("origin") == "proactive_plugin"
                     and metadata.get("pluginId") == "personal-assistant-dialogue"
                     and metadata.get("sourceKind") == "personal-assistant-dialogue"
                     and self.current(agent_id, metadata.get("bindingRevision"), token)
                     and metadata.get("triggerId") == self._entry(token)["event"]["eventId"]):
                 event = self._entry(token)["event"]
+                if event.get("kind") == CONVERSATION_SUBSCRIPTION:
+                    engine = _conversation_owner()
+                    if engine is None or not engine.current(event):
+                        return ""
+                    if context.get("_proactive_admitted") is True:
+                        history = self._entry(token).get("history", [])
+                        previous = history[-1]["turnId"] if history else None
+                        if not engine.record_report_turn(event, run_id, replace_turn_id=previous):
+                            return ""
+                    block = engine.prompt(event)
+                    return block if self.current(agent_id, metadata.get("bindingRevision"), token,
+                                                 allow_assessed=False) else ""
                 if event.get("kind") == "management_request":
                     return ("收到授权项目的原管理请求未决信号。请先用以下原 project_id、action、request_id 查询 "
                             "management_reconcile 和 management_receipt，核实持久原生证据；"

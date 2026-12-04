@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from contextlib import nullcontext
 from functools import partial
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -330,6 +330,21 @@ class DispatchCorruptDismiss(BaseModel):
     dispatchId: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
     confirmed: bool
     reason: str = Field(default="", max_length=300)
+
+
+class ConversationNoticeQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ConversationReportsRead(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    eventIds: list[Annotated[str, Field(pattern=r"^conversation-[a-f0-9]{64}$")]] = Field(min_length=1, max_length=20)
+
+
+class ConversationNoticeSettlement(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    eventId: str = Field(pattern=r"^conversation-[a-f0-9]{64}$")
+    state: Literal["shown", "failed", "unknown"]
 
 
 class ReminderSettlement(BaseModel):
@@ -897,11 +912,20 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                     await patrol.refresh_stale_terminals(dispatch.list_dispatches())
                     teams = await patrol.refresh_team_runs()
                     platform = await patrol.refresh_platform_runs()
-                    result = await patrol_call(patrol.inspect, [*dispatch.list_dispatches(), *teams, *platform])
+                    conversations = getattr(app.state, "conversations", None)
+                    conversation_events = []
+                    if conversations is not None:
+                        # Subscription state failure must not block other patrol sources.
+                        try:
+                            conversation_events = await patrol_call(conversations.pending_events)
+                        except Exception:
+                            app.state.conversation_status = {"state": "unavailable"}
+                    result = await patrol_call(patrol.inspect, [*dispatch.list_dispatches(), *teams, *platform,
+                                                               *conversation_events])
                     app.state.patrol_status = {"state": "ready", "deliveryStates": result.get("deliveryStates", {}),
                                               "teamRuns": patrol.team_observation,
                                               "platform": patrol.platform_observation,
-                                              "deliveryEscalations": patrol.delivery_escalations}
+                                              "deliveryEscalations": result.get("deliveryEscalations", {})}
                 contacts = getattr(dispatch, "contacts", None)
                 if contacts is not None:
                     # Keep contact polling after the task heartbeat and patrol.
@@ -914,15 +938,46 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                     app.state.patrol_status = {"state": "unavailable", "deliveryStates": {}}
             await asyncio.sleep(10)
 
+    async def maintain_conversations():
+        # Window reads may be slow. They must not hold native dispatch
+        # heartbeats or the event loop, and migration waits for their exit.
+        while True:
+            conversations = getattr(app.state, "conversations", None)
+            if conversations is not None and not migration["gate"]:
+                migration["writers"] += 1
+                try:
+                    result = await patrol_call(conversations.refresh)
+                    app.state.conversation_status = {**app.state.conversation_status, **result, "state": "ready"}
+                except Exception:
+                    app.state.conversation_status = {**app.state.conversation_status, "state": "unavailable"}
+                finally:
+                    migration["writers"] -= 1
+                    migration["changed"].set()
+            await asyncio.sleep(10)
+
+    async def close_conversation_resource(resource):
+        try:
+            close = getattr(resource, "close", None)
+            if callable(close):
+                await patrol_call(close)
+        except Exception:
+            logging.getLogger(__name__).warning("assistant_conversation_close_failed")
+
     @asynccontextmanager
     async def lifespan(app):
         task = None
+        conversation_task = None
+        conversations = None
+        conversation_adapters = {}
         bound = False
         reminder_executor = None
         legacy_reminder_executor = None
         patrol = None
         app.state.patrol = None
         app.state.patrol_status = None
+        app.state.conversations = None
+        app.state.conversation_status = None
+        app.state.conversations_stopping = False
         try:
             if dispatch is not None:
                 from .actions import bind_actions, unbind_actions
@@ -943,6 +998,42 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 app.state.legacy_reminder_receipts = await asyncio.get_running_loop().run_in_executor(
                     legacy_reminder_executor, LegacyReminderReceipts, native.root / "legacy_reminder_receipts")
             if dispatch is not None and isinstance(native, NativeFacade):
+                from .conversations.engine import Engine, bind_owner
+
+                try:
+                    from .conversations.codex import CodexDesktopAdapter
+                    conversation_adapters["codex_desktop"] = CodexDesktopAdapter(
+                        cancelled=lambda: migration["gate"] or app.state.conversations_stopping)
+                except Exception:
+                    logging.getLogger(__name__).warning("assistant_conversation_codex_unavailable")
+                try:
+                    from .conversations.native_adapter import NativeSessionAdapter
+                    conversation_adapters["native_session"] = NativeSessionAdapter({
+                        "agentId": native.assistant["agentId"],
+                        "sessionId": native.assistant["directSessionId"],
+                        "sourceKind": "launcher_assistant",
+                    })
+                except Exception:
+                    logging.getLogger(__name__).warning("assistant_conversation_native_unavailable")
+                try:
+                    conversations = Engine(native.root, native.assistant["agentId"],
+                                           native.assistant["directSessionId"], adapters=conversation_adapters)
+                    app.state.conversations = bind_owner(conversations)
+                    app.state.conversation_status = {
+                        "state": "ready",
+                        "adapters": {kind: "ready" if kind in conversation_adapters else "unavailable"
+                                     for kind in ("codex_desktop", "native_session")},
+                    }
+                    conversation_task = asyncio.create_task(maintain_conversations())
+                except Exception:
+                    # Preserve the durable subscription state and the ordinary native chat.
+                    await close_conversation_resource(conversations)
+                    conversations = None
+                    for adapter in conversation_adapters.values():
+                        await close_conversation_resource(adapter)
+                    conversation_adapters.clear()
+                    app.state.conversations = None
+                    app.state.conversation_status = {"state": "unavailable"}
                 from .contact_observer import AssistantTaskContacts
                 dispatch.contacts = AssistantTaskContacts(dispatch, native.assistant["agentId"],
                                                           native.assistant["directSessionId"])
@@ -990,6 +1081,7 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 on_ready()
             yield
         finally:
+            app.state.conversations_stopping = True
             barrier_task = migration["task"]
             if barrier_task is not None and not barrier_task.done():
                 barrier_task.cancel()
@@ -1007,6 +1099,16 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 task.cancel()
                 with suppress(asyncio.CancelledError):
                     await task
+            # Close the Engine before joining refresh so in-flight adapters see
+            # cancellation. Adapter teardown waits for the refresh worker to exit.
+            await close_conversation_resource(conversations)
+            app.state.conversations = None
+            if conversation_task is not None:
+                conversation_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await conversation_task
+            for adapter in conversation_adapters.values():
+                await close_conversation_resource(adapter)
             # Native own chat is drained; remote tasks are never cancelled by
             # an HTTP connection, renderer close, or this host's shutdown.
             try:
@@ -1093,9 +1195,10 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
         path = request.url.path
         control = path.startswith("/api/assistant/migration-barrier/") or path == "/api/assistant/shutdown"
         writing = request.method not in {"GET", "HEAD", "OPTIONS"} and not control
-        # Existing control deliveries must be able to settle normally; their
-        # native waiter remains part of the barrier until settlement finishes.
+        # A migration blocks new deliveries. Previously granted deliveries can
+        # settle against their existing receipts while writers remain tracked.
         settling_control = path in {"/api/assistant/main-control/settle", "/api/assistant/legacy-reminders/settle",
+                                   "/api/assistant/conversations/notices/settle",
                                    "/api/assistant/legacy-reminders/abandon", "/api/assistant/legacy-reminders/permit/release",
                                    "/api/assistant/computer/confirm"} or (
             path.startswith("/api/assistant/configuration-reference/contexts/") and path.endswith("/ack"))
@@ -1134,6 +1237,41 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 **({"initialMigrationControlVersion": 1} if main_control is not None and getattr(main_control, "initial_migration_enabled", False) else {}),
                 **({"appearanceControlVersion": 1} if main_control is not None and getattr(main_control, "appearance_enabled", False) else {}),
                 **({"browserControlVersion": 1} if main_control is not None and getattr(main_control, "browser_enabled", False) else {})}
+
+    async def conversation_notice_call(request: Request, method: str, *args):
+        from .conversations.store import SubscriptionStoreError
+
+        if request.query_params:
+            raise HTTPException(422, detail="Invalid conversation notice request")
+        subscriptions = getattr(app.state, "conversations", None)
+        unavailable = {"code": "CONVERSATION_SUBSCRIPTION_UNAVAILABLE"}
+        if subscriptions is None or app.state.conversations_stopping:
+            raise HTTPException(503, detail=unavailable)
+        try:
+            return await patrol_call(getattr(subscriptions, method), *args)
+        except SubscriptionStoreError as error:
+            status = {"CONVERSATION_EVENT_NOT_FOUND": 404,
+                      "CONVERSATION_NOTICE_TRANSITION_INVALID": 409}.get(error.code)
+            if status is not None:
+                raise HTTPException(status, detail={"code": error.code}) from None
+            raise HTTPException(503, detail=unavailable) from None
+        except Exception:
+            raise HTTPException(503, detail=unavailable) from None
+
+    @app.post("/api/assistant/conversations/notices/next")
+    async def conversation_notice_next(payload: ConversationNoticeQuery, request: Request):
+        notice = await conversation_notice_call(request, "claim_notice")
+        return JSONResponse({"notice": notice}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/assistant/conversations/notices/settle")
+    async def conversation_notice_settle(payload: ConversationNoticeSettlement, request: Request):
+        await conversation_notice_call(request, "settle_notice", payload.eventId, payload.state)
+        return JSONResponse({"settled": True}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/assistant/conversations/reports/read")
+    async def conversation_reports_read(payload: ConversationReportsRead, request: Request):
+        await conversation_notice_call(request, "mark_reports_read", payload.eventIds)
+        return JSONResponse({"marked": True}, headers={"Cache-Control": "no-store"})
 
     async def reminder_call(method, *args, **kwargs):
         from .reminder_receipts import ReminderReceiptError
@@ -1613,6 +1751,15 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
         result = native.identity() if callable(getattr(native, "identity", None)) else app.state.assistant
         patrol_status = getattr(app.state, "patrol_status", None)
         if isinstance(result, dict):
+            subscriptions = getattr(app.state, "conversations", None)
+            conversation_status = {"state": "unavailable"}
+            if subscriptions is not None:
+                try:
+                    conversation_status = subscriptions.status_snapshot()
+                    if (getattr(app.state, "conversation_status", None) or {}).get("state") == "unavailable":
+                        conversation_status = {"state": "unavailable"}
+                except Exception:
+                    pass
             supported = callable(getattr(getattr(dispatch, "management", None), "list_requests", None))
             queue_supported = all(callable(getattr(native, operation, None)) for operation in (
                 "update_queued_turn", "remove_queued_turn", "send_now_queued_turn"))
@@ -1620,7 +1767,9 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             return {**result, **({"teamRunsVersion": 1} if supported else {}),
                     **({"followupQueueVersion": 1} if queue_supported else {}),
                     **({"nativeSubmissionReceiptVersion": 1} if receipt_supported else {}),
-                    **({"patrol": patrol_status} if patrol_status is not None else {})}
+                    **({"patrol": patrol_status} if patrol_status is not None else {}),
+                    **({"conversationSubscriptionsVersion": 1, "conversations": conversation_status}
+                       if isinstance(native, NativeFacade) and dispatch is not None else {})}
         return result
 
     @app.post("/api/assistant/model")

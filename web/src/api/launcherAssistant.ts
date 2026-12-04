@@ -32,7 +32,14 @@ export type LauncherAssistantModelChoice = {
 
 export type LauncherManagementPermission = { preset: AgentPermissionPreset; revision: number };
 
+export type LauncherConversationSubscriptions = { state: "unavailable" } | {
+  state: "ready"; active: number; paused: number; cancelled: number; unavailable: number;
+  waitingIdle: number; unread: number; total: number; unreadIds: string[]; hasMoreUnread: boolean;
+};
+
 export type LauncherAssistantStatus = {
+  conversationSubscriptionsVersion?: 1;
+  conversations?: LauncherConversationSubscriptions;
   followupQueueVersion?: 1;
   submissionReceiptVersion?: 1;
   teamRunsVersion?: 1;
@@ -117,6 +124,7 @@ export type LauncherAssistantRequest =
   | { operation: "submissionReceipt"; requestId: string }
   | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "assistantAvatar" }
   | { operation: "acknowledgePatrolDelivery" }
+  | { operation: "readConversationReports"; eventIds: string[] }
   | { operation: "resolveApproval"; requestId: string; decision: "accept" | "decline" }
   | { operation: "previewDispatchApproval"; dispatchId: string; taskId: string; approvalId: string }
   | { operation: "declineDispatchApproval"; dispatchId: string; taskId: string; approvalId: string; revision: string }
@@ -380,6 +388,25 @@ export async function getLauncherOperatorAsset(kind: LauncherOperatorAssetKind, 
   return { schemaVersion: 1, kind, readability, image };
 }
 
+function validReportEventIds(value: unknown, minimum = 0): value is string[] {
+  return Array.isArray(value) && value.length >= minimum && value.length <= 20
+    && Array.from(value).every(id => typeof id === "string" && /^conversation-[a-f0-9]{64}(?![\s\S])/.test(id))
+    && new Set(value).size === value.length;
+}
+
+function conversationSubscriptionStatus(value: unknown): LauncherConversationSubscriptions {
+  const unavailable = { state: "unavailable" } as const;
+  const counters = ["active", "paused", "cancelled", "unavailable", "waitingIdle", "unread", "total"];
+  if (!exactFields(value, ["state", ...counters, "unreadIds", "hasMoreUnread"]) || value.state !== "ready"
+    || !counters.every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0)
+    || !validReportEventIds(value.unreadIds)) return unavailable;
+  const ready = value as Extract<LauncherConversationSubscriptions, { state: "ready" }>;
+  if (ready.active + ready.paused + ready.cancelled > 128 || ready.unavailable + ready.waitingIdle > ready.active
+    || ready.unread > ready.total || ready.total > 128 * 128 || ready.unreadIds.length !== Math.min(ready.unread, 20)
+    || ready.hasMoreUnread !== (ready.unread > 20)) return unavailable;
+  return ready;
+}
+
 export async function getLauncherAssistantStatus(): Promise<LauncherAssistantStatus> {
   const result = await launcherAssistantBridge().invoke({ operation: "status" });
   if (!record(result) || !record(result.assistant)
@@ -445,7 +472,17 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
       throw new Error("Launcher 回执自动汇报状态不可用。");
     }
   }
-  return result as LauncherAssistantStatus;
+  const { conversationSubscriptionsVersion, conversations, ...status } = result;
+  if (conversationSubscriptionsVersion === 1) {
+    return { ...status, conversationSubscriptionsVersion, conversations: conversationSubscriptionStatus(conversations) } as LauncherAssistantStatus;
+  }
+  return status as LauncherAssistantStatus;
+}
+
+export async function markLauncherConversationReportsRead(eventIds: string[]): Promise<void> {
+  if (!validReportEventIds(eventIds, 1)) throw new Error("ASSISTANT_REQUEST_INVALID");
+  const result = await launcherAssistantInvoke({ operation: "readConversationReports", eventIds });
+  if (!exactFields(result, ["marked"]) || result.marked !== true) throw new Error("ASSISTANT_RESPONSE_INVALID");
 }
 
 /** The user acknowledged the "unreported delivery" banner: pending patrol

@@ -20,7 +20,7 @@ afterEach(() => {
   }
 });
 
-function fixture(options: { stale?: boolean; noReadyFirst?: boolean; graceful?: boolean; pythonArguments?: string[]; env?: NodeJS.ProcessEnv; projectsSuspended?: boolean; initialMigrationControl?: boolean; mainControl?: AssistantHostOptions["mainControl"] } = {}) {
+function fixture(options: { stale?: boolean; noReadyFirst?: boolean; graceful?: boolean; pythonArguments?: string[]; env?: NodeJS.ProcessEnv; projectsSuspended?: boolean; initialMigrationControl?: boolean; conversationSubscriptions?: boolean; mainControl?: AssistantHostOptions["mainControl"] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "assistant-host-test-"));
   tempRoots.push(root);
   const python = join(root, "pythonw.exe");
@@ -51,7 +51,8 @@ function fixture(options: { stale?: boolean; noReadyFirst?: boolean; graceful?: 
     if (url.endsWith("/health")) return Response.json({ status: "ok", protocolVersion: 1, role: "launcher_assistant",
       ...(options.initialMigrationControl ? { initialMigrationControlVersion: 1 } : {}),
       ...(options.mainControl ? { mainControlVersion: 1 } : {}) });
-    if (url.endsWith("/api/assistant")) return Response.json({ assistant: { agentId: "a", directSessionId: "s", displayName: "Assistant" } });
+    if (url.endsWith("/api/assistant")) return Response.json({ assistant: { agentId: "a", directSessionId: "s", displayName: "Assistant" },
+      ...(options.conversationSubscriptions ? { conversationSubscriptionsVersion: 1 } : {}) });
     if (url.endsWith("/api/assistant/session")) return Response.json({ id: "s", messages: [] });
     if (url.endsWith("/migration-barrier/status")) return Response.json({ schemaVersion: 1, state: "ready" });
     if (url.endsWith("/shutdown")) {
@@ -78,6 +79,36 @@ function usageSnapshot() {
 }
 
 describe("AssistantHost", () => {
+  it("claims and settles bounded conversation notices only through main-owned RPC", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true, conversationSubscriptions: true });
+    await host.start();
+    const notice = { eventId: `conversation-${"a".repeat(64)}`, reportRef: "s/t", outcome: "completed",
+      title: "托管会话目标已完成" };
+    fetchImpl.mockResolvedValueOnce(Response.json({ notice }));
+    await expect(host.nextConversationNotice()).resolves.toEqual(notice);
+    expect(String(fetchImpl.mock.calls.at(-1)![0]).endsWith("/conversations/notices/next")).toBe(true);
+    fetchImpl.mockResolvedValueOnce(Response.json({ settled: true }));
+    await host.settleConversationNotice(notice.eventId, "shown");
+    expect(fetchImpl.mock.calls.at(-1)![1]?.body).toBe(JSON.stringify({ eventId: notice.eventId, state: "shown" }));
+    for (const invalid of [{ ...notice, title: "external text" }, { ...notice, outcome: "progress" },
+      { ...notice, eventId: "foreign" }, { ...notice, token: "secret" }]) {
+      fetchImpl.mockResolvedValueOnce(Response.json({ notice: invalid }));
+      await expect(host.nextConversationNotice()).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    }
+    fetchImpl.mockResolvedValueOnce(Response.json({ notice: null }));
+    await expect(host.nextConversationNotice()).resolves.toBeNull();
+    await expect(host.request({ operation: "nextConversationNotice" } as unknown as AssistantHostRequest))
+      .rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    await host.stop();
+  });
+  it("does not poll missing conversation endpoints on a host generation without the capability", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    const calls = fetchImpl.mock.calls.length;
+    for (let i = 0; i < 3; i++) await expect(host.nextConversationNotice()).resolves.toBeNull();
+    expect(fetchImpl.mock.calls).toHaveLength(calls);
+    await host.stop();
+  });
   it("exposes the submission receipt capability only when the native host supports it", async () => {
     const { host, fetchImpl } = fixture({ graceful: true });
     await host.start();

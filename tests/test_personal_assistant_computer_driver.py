@@ -294,6 +294,26 @@ def test_driver_refusal_is_localized_without_exposing_untrusted_payload(monkeypa
     assert str(error.value).startswith("驱动拒绝操作")
 
 
+def test_only_query_dom_can_accept_bounded_text_reader_result():
+    class Driver:
+        result = {"content": [{"type": "text", "text": 'Edit value=""'}]}
+        def call(self, *args, **kwargs):
+            return self.result
+    connection = adapter.Connection(lambda: "")
+    connection.driver = Driver()
+    assert connection.rpc("page", accept_text=True, action="query_dom")[0] == {"text": 'Edit value=""'}
+    for name, action, accept in [("click", "query_dom", True), ("page", "click", True),
+                                 ("page", "query_dom", False)]:
+        with pytest.raises(adapter.ComputerBlocked):
+            connection.rpc(name, accept_text=accept, action=action)
+    for invalid in [{"content": [{"type": "text", "text": "x" * 64001}]},
+                    {"content": [{"type": "image", "data": "x"}]},
+                    {"content": [{"type": "text", "text": "refused"}], "isError": True}]:
+        connection.driver.result = invalid
+        with pytest.raises(adapter.ComputerBlocked):
+            connection.rpc("page", accept_text=True, action="query_dom")
+
+
 def test_existing_single_message_exception_preserves_original_content(monkeypatch):
     message = "第三方内容 unchanged"
     error = adapter.ComputerBlocked(message)

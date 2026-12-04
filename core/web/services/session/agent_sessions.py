@@ -3572,11 +3572,56 @@ def wake_agent_for_inbox_message(
     """
     s = _service()
 
+    metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
+    message_id = str(message.get("messageId") or message.get("eventId") or "").strip()
+    strict_subscription = (message.get("createdBy") == "launcher_assistant_subscription"
+                            and metadata.get("strictSubscriptionSession") is True
+                            and re.fullmatch(r"pa-session-[a-f0-9]{64}", message_id) is not None)
+    if not strict_subscription:
+        return _wake_agent_for_inbox_message(message, ignore_delegation_wake_policy=ignore_delegation_wake_policy)
+
+    # Pin the exact subscription address across validation and native admission.
+    # The file lock is reentrant in the same thread for the nested native submit.
+    from .admission_lock import SessionAdmissionLock
+    from core.web.services.external_management.service import ManagementError
+    from core.web.services.external_management.session_message import authorize_queued_message
+
+    session_id = str(message.get("targetSessionId") or "").strip()
+    target_agent_id = str(message.get("targetAgentId") or "").strip()
+    delivery = {"wakeRequested": True, "messageId": message_id, "targetAgentId": target_agent_id,
+                "targetSessionId": session_id, "turnId": ""}
+    try:
+        # Revocation and admission serialize on the original subject before taking the Session lock.
+        with authorize_queued_message(s.PROJECT_ROOT, message, message_id):
+            lock = SessionAdmissionLock(s.PROJECT_ROOT, session_id)
+            try:
+                lock.acquire(timeout=0)
+            except s.SessionBusyError:
+                return {**delivery, "wakeStatus": "skipped_busy", "reason": "target_session_busy"}
+            try:
+                return _wake_agent_for_inbox_message(message, strict_subscription=True)
+            finally:
+                lock.release()
+    except ManagementError as exc:
+        if exc.code in {"SUBJECT_DENIED", "SUBJECT_REVOKED", "SCOPE_DENIED", "SUBSCRIPTION_INTENT_UNCONFIRMED"}:
+            s.agent_directory_service.revoke_agent_inbox_message(
+                target_agent_id, message_id, revoked_by="launcher_assistant_subscription", reason=exc.code,
+            )
+        return {**delivery, "wakeStatus": "failed", "reason": exc.code}
+    except (TimeoutError, OSError, ValueError, KeyError, TypeError):
+        return {**delivery, "wakeStatus": "failed", "reason": "subscription_authorization_unavailable"}
+
+
+def _wake_agent_for_inbox_message(
+    message: dict[str, Any], *, ignore_delegation_wake_policy: bool = False, strict_subscription: bool = False,
+) -> dict[str, Any]:
+    s = _service()
     message_id = str(message.get("messageId") or message.get("eventId") or "").strip()
     target_agent_id = str(message.get("targetAgentId") or "").strip()
     target_agent = s.get_agent(target_agent_id, include_archived=False) if target_agent_id else None
     archived_target_agent = None if target_agent else (s.get_agent(target_agent_id, include_archived=True) if target_agent_id else None)
     persisted_target_session_id = str(message.get("targetSessionId") or "").strip()
+    message_metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
     current_target_session_id = str((target_agent or {}).get("directSessionId") or "").strip()
     # Prefer explicit session landing; only fall back to direct when unset.
     target_session_id = persisted_target_session_id or (
@@ -3586,7 +3631,31 @@ def wake_agent_for_inbox_message(
     )
     # If an explicit session was set, verify it still exists; else fall back to direct.
     redirected_from_missing_session = False
-    if persisted_target_session_id:
+    if strict_subscription:
+        from core.web.services.external_management.service import ManagementError
+        from core.web.services.external_management.session_message import strict_target
+        from core.web.services import agent_directory_service
+
+        try:
+            strict_target(s.PROJECT_ROOT, agent_directory_service, persisted_target_session_id, target_agent_id)
+        except ManagementError as exc:
+            unavailable = exc.status_code >= 500 or exc.code == "TARGET_BINDING_CHANGED"
+            delivery = {
+                "wakeRequested": True,
+                "wakeStatus": "failed" if unavailable else "skipped_invalid_session",
+                "messageId": message_id,
+                "targetAgentId": target_agent_id,
+                "targetSessionId": persisted_target_session_id,
+                "turnId": "",
+                "reason": exc.code,
+            }
+            if not unavailable:
+                agent_directory_service.revoke_agent_inbox_message(
+                    target_agent_id, message_id, revoked_by="launcher_assistant_subscription",
+                    reason=exc.code,
+                )
+            return delivery
+    elif persisted_target_session_id:
         try:
             detail = s.get_session_detail(persisted_target_session_id, message_limit=0, transcript_scope="none")
         except Exception:
@@ -3692,7 +3761,6 @@ def wake_agent_for_inbox_message(
         s._AGENT_INBOX_WAKE_IN_FLIGHT_MESSAGE_IDS.add(message_id)
 
     try:
-        message_metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
         research_org_metadata = {
             "researchOrgMessageId": str(message_metadata.get("researchOrgMessageId") or "").strip(),
             "researchOrgDeliveryMode": str(message_metadata.get("researchOrgDeliveryMode") or "").strip(),
@@ -3700,6 +3768,18 @@ def wake_agent_for_inbox_message(
             "researchOrgIntent": str(message_metadata.get("researchOrgIntent") or "").strip(),
             "communicationEdgeId": str(message_metadata.get("communicationEdgeId") or "").strip(),
         }
+        if strict_subscription:
+            from core.web.services.external_management.store import digest
+            if message_metadata.get("subscriptionBodyDigest") != digest(str(message.get("content") or "").strip()):
+                delivery["wakeStatus"] = "failed"
+                delivery["reason"] = "subscription_body_unconfirmed"
+                return delivery
+        subscription_metadata = ({
+            key: message_metadata[key] for key in (
+                "sourceKind", "sourceSubjectId", "targetProjectId", "externalSourceAgentId",
+                "sourceOperatorSubjectId", "subscriptionBodyDigest"
+            )
+        } if strict_subscription else {})
         prompt = s._format_agent_inbox_wake_prompt(message)
         try:
             detail = s.submit_session_message(
@@ -3721,9 +3801,11 @@ def wake_agent_for_inbox_message(
                     "targetAgentName": str(message.get("targetAgentName") or "").strip(),
                     "targetSessionId": target_session_id,
                     **{key: value for key, value in research_org_metadata.items() if value},
+                    **subscription_metadata,
                 },
                 message_source="agent_inbox",
                 include_started_turn_id=True,
+                **({"client_submission_id": message_id} if strict_subscription else {}),
             )
         except s.SessionBusyError:
             delivery["wakeStatus"] = "skipped_busy"
@@ -3736,7 +3818,22 @@ def wake_agent_for_inbox_message(
             s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="warning")
             return delivery
 
-        turn_id = str(detail.get("startedTurnId") or "").strip()
+        if strict_subscription:
+            from core.web.services.external_management.session_message import confirm_delivery
+
+            # A native idempotent replay reports turnId instead of startedTurnId.
+            # In either case the same admissible Journal event authorizes compaction.
+            proof = confirm_delivery(
+                s.PROJECT_ROOT, target_session_id, target_agent_id, message_id,
+                {**subscription_metadata, "sourceSessionId": str(message.get("sourceSessionId") or "").strip()},
+            )
+            if proof is None:
+                delivery["wakeStatus"] = "failed"
+                delivery["reason"] = "subscription_turn_unconfirmed"
+                return delivery
+            turn_id = proof["turnId"]
+        else:
+            turn_id = str(detail.get("startedTurnId") or "").strip()
         try:
             s.consume_agent_inbox_message(
                 target_agent_id,
@@ -5487,6 +5584,9 @@ def _format_agent_inbox_wake_prompt(message: dict[str, Any]) -> str:
     source_name = str(message.get("sourceAgentName") or "").strip()
     source_agent_id = str(message.get("sourceAgentId") or "").strip()
     source_label = " · ".join(item for item in (source_code, source_name) if item) or source_agent_id or "外部来源"
+    metadata = message.get("metadata") or {}
+    if message.get("createdBy") == "launcher_assistant_subscription" and metadata.get("strictSubscriptionSession") is True:
+        source_label = "Launcher 个人助理"
     inbox_kind = str(message.get("kind") or "").strip()
     content = str(message.get("content") or "").strip()
     summary = s.trim_lines(str(message.get("summary") or ""), max_lines=4)
