@@ -104,6 +104,7 @@ function fixture() {
     startAssistantReminderPump: vi.fn(() => vi.fn(async () => undefined)),
     createReminderTransportWarningGate, REMINDER_TRANSPORT_FAILURE_LIMIT,
     startAssistantEventPump: vi.fn(() => ({ done: Promise.resolve() })),
+    startConversationNoticePump: vi.fn(() => ({ stop: vi.fn(async () => undefined) })),
     AssistantProjectRegistryConnection: vi.fn(function () { return projects; }),
     createAssistantTray: vi.fn(() => ({ destroy: vi.fn() })), requestDesktopShellExit: vi.fn(),
     requestOpenLauncherFromAssistant: vi.fn(async () => ({ opened: true })),
@@ -270,6 +271,24 @@ describe("resident assistant followed by an ordinary project entry", () => {
 });
 
 describe("resident assistant startup", () => {
+  it("binds conversation notices to the resident host and aborts them on teardown", async () => {
+    const { context, host, window, paths } = fixture();
+    let state = "ready";
+    Object.assign(host, { snapshot: vi.fn(() => ({ state })) });
+    host.stop.mockImplementation(async () => { state = "stopped"; return undefined; });
+    await context.start(paths);
+    expect(context.startConversationNoticePump).toHaveBeenCalledOnce();
+    const options = context.startConversationNoticePump.mock.calls[0][0];
+    expect(options.host).toBe(host);
+    expect(options.signal.aborted).toBe(false);
+    expect(options.available()).toBe(true);
+    await options.openAssistant();
+    expect(window.open).toHaveBeenCalledWith({ show: true });
+    await context.stop();
+    expect(options.signal.aborted).toBe(true);
+    expect(options.available()).toBe(false);
+  });
+
   it("starts the idle code-reload watch with the resident host and stops it on teardown", async () => {
     const { context, paths, assistantCodeReloadStop } = fixture();
     await context.start(paths);

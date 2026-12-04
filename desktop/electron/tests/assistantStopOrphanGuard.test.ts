@@ -75,6 +75,7 @@ function fixture() {
     startAssistantReminderPump: vi.fn(() => vi.fn(async () => undefined)),
     createReminderTransportWarningGate, REMINDER_TRANSPORT_FAILURE_LIMIT,
     startAssistantEventPump: vi.fn(() => ({ done: Promise.resolve() })),
+    startConversationNoticePump: vi.fn(() => ({ stop: vi.fn(async () => undefined) })),
     AssistantProjectRegistryConnection: vi.fn(function () { return projects; }),
     createAssistantTray: vi.fn(() => ({ destroy: vi.fn() })), requestDesktopShellExit: vi.fn(),
     requestOpenLauncherFromAssistant: vi.fn(async () => ({ opened: true })),
