@@ -541,7 +541,9 @@ async def test_engine_requeues_only_native_pre_admission_proof(native_env, tmp_p
     target = {"kind": "native_session", "projectId": "target", "agentId": env.agent_id, "sessionId": env.main_id}
     runtime = Engine(profile, ORIGIN["agentId"], ORIGIN["sessionId"],
                      adapters={"native_session": adapter_module.NativeSessionAdapter(ORIGIN)})
-    class HostCrash(RuntimeError):
+    # A process exit must bypass the engine's recoverable-adapter exception
+    # boundary, leaving the durable reservation unsettled for the next host.
+    class HostCrash(BaseException):
         pass
 
     def crash_before_outbox_cas(*_):

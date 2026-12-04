@@ -600,7 +600,10 @@ async def test_expired_management_wait_releases_local_locks_and_preserves_native
         class Future:
             def result(self, timeout):
                 assert timeout == 125
-                assert entered.wait(2)
+                # Startup includes persisted management admission. Give that
+                # readiness barrier its own budget under parallel Windows I/O;
+                # the operation timeout below remains deliberately short.
+                assert entered.wait(10), "native writer did not reach the readiness barrier"
                 return pending.result(timeout=0.03)
 
             def cancel(self):
