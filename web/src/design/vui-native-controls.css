@@ -177,7 +177,7 @@
   opacity: 0.58;
 }
 
-[data-vui-app] :is(input[type="checkbox"], input[type="radio"]) {
+[data-vui-app] :is(input[type="checkbox"], input[type="radio"]):not([role="switch"]):not([data-renderer]):not([data-renderer="shadcn"] input) {
   width: 14px;
   height: 14px;
   margin: 0;

@@ -70,6 +70,16 @@ describe("VUI native controls", () => {
     expect(bridgeSource).not.toContain("width: 100%");
   });
 
+  it("excludes role=switch and shadcn renderer inputs from native checkbox/radio sizing", () => {
+    const checkboxRadioRule = bridgeSource.match(
+      /\[data-vui-app\]\s*:is\(input\[type="checkbox"\],\s*input\[type="radio"\]\)[^{]*/,
+    )?.[0];
+    expect(checkboxRadioRule).toBeTruthy();
+    expect(checkboxRadioRule).toContain(':not([role="switch"])');
+    expect(checkboxRadioRule).toContain(':not([data-renderer])');
+    expect(checkboxRadioRule).toContain(':not([data-renderer="shadcn"] input)');
+  });
+
   it("keeps the native controls baseline free of raw color fallbacks outside the token source", () => {
     expect(bridgeSource).not.toMatch(/#[0-9a-fA-F]{3,8}/);
     expect(bridgeSource).not.toMatch(/rgba?\(/);

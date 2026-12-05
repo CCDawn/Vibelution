@@ -67,7 +67,7 @@ export const ShadcnSwitch = forwardRef<HTMLInputElement, ShadcnSwitchProps>(
     };
 
     return (
-      <span
+      <label
         className={[
           "relative inline-grid place-items-center",
           vuiControlMinHeightClass(density),
@@ -125,7 +125,7 @@ export const ShadcnSwitch = forwardRef<HTMLInputElement, ShadcnSwitchProps>(
             />
           </span>
         </span>
-      </span>
+      </label>
     );
   },
 );
