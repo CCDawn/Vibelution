@@ -144,6 +144,51 @@ function reportUnsettledOptimisticUserWindow(
   });
 }
 
+// A merge runs on every detail apply and SSE frame, so only one that costs more
+// than a frame is worth reporting, and at most once per throttle window;
+// otherwise a slow transcript floods the runtime scene.
+const TRANSCRIPT_MERGE_SLOW_MS = 16;
+const TRANSCRIPT_MERGE_REPORT_THROTTLE_MS = 2000;
+let lastTranscriptMergeReportAtMs = 0;
+
+function transcriptMergeNowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function reportSlowTranscriptMerge(
+  path: "append" | "merge",
+  previousCount: number,
+  nextCount: number,
+  durationMs: number,
+): void {
+  if (durationMs < TRANSCRIPT_MERGE_SLOW_MS) {
+    return;
+  }
+  const nowMs = Date.now();
+  if (nowMs - lastTranscriptMergeReportAtMs < TRANSCRIPT_MERGE_REPORT_THROTTLE_MS) {
+    return;
+  }
+  lastTranscriptMergeReportAtMs = nowMs;
+  try {
+    postBrowserTelemetry({
+      phase: "chat_session_state",
+      eventCode: "browser.chat_session_state.transcript_merge_slow",
+      message: "Transcript window merge exceeded one frame.",
+      level: "info",
+      fields: {
+        path,
+        previousCount,
+        nextCount,
+        durationMs: Math.round(durationMs),
+      },
+    });
+  } catch {
+    // Telemetry must never break the apply path.
+  }
+}
+
 /** Canonical user rows can lose `clientSubmissionId` on the way through the
  * server projection. Falling back to the turn binding and then to a bounded
  * content+time pairing keeps the optimistic twin from surviving forever, while
@@ -614,9 +659,16 @@ function mergeConversationMessageWindows(
   nextMessages: ConversationMessage[],
   sessionId?: string,
 ): ConversationMessage[] {
+  const startedAtMs = transcriptMergeNowMs();
   const appended = tailAppendOnlyMerge(previousMessages, nextMessages);
   if (appended) {
     reportUnsettledOptimisticUserWindow(appended, sessionId);
+    reportSlowTranscriptMerge(
+      "append",
+      previousMessages.length,
+      nextMessages.length,
+      transcriptMergeNowMs() - startedAtMs,
+    );
     return appended;
   }
   const orderById = new Map<string, number>();
@@ -663,6 +715,12 @@ function mergeConversationMessageWindows(
   });
   // Element identity alone is not enough: a fresh array reference still
   // invalidates every consumer that memoizes on the transcript array.
+  reportSlowTranscriptMerge(
+    "merge",
+    previousMessages.length,
+    nextMessages.length,
+    transcriptMergeNowMs() - startedAtMs,
+  );
   if (ordered.length === previousMessages.length
     && ordered.every((message, index) => message === previousMessages[index])) {
     return previousMessages;
@@ -1411,3 +1469,4 @@ export function shouldAcceptSessionStreamEvent(
     || payload.type === "session_journal_event"
     || payload.type === "stream_resume";
 }
+
