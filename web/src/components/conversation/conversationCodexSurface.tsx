@@ -473,44 +473,56 @@ export function createConversationCodexSurface({
       ? resolveConversationTurnWorkSummary(message)
       : null;
     const hasWorkDisclosure = processCells.length > 0 || Boolean(transcriptWorkSummary);
+    // Codex parks the folded work summary at the tail of the turn: while the trail is
+    // open it still precedes the answer, but once collapsed the summary line belongs
+    // under the final response instead of being pinned above it.
+    const workOpen = getExpansionState(message.id, "work", finalCells.length === 0
+      || turnWorkForceExpand(message)
+      || processCells.some(conversationToolActivityNeedsAttention));
+    const workBlock = hasWorkDisclosure ? (
+      <ConversationProcessDisclosure
+        presentation="flow"
+        cells={processCells}
+        language={lang === "en" ? "en" : "zh"}
+        messageOrder={activeTimelineMessageOrder}
+        onUserToggle={handleProcessDisclosureUserToggle}
+        focusScope={`${sessionId}:${rowIdentity.processKey}`}
+        workExpanded={workOpen}
+        onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
+        turnStreaming={assistantTurnIsStreaming(message)}
+        turnStartedAt={(message as ConversationMessage & { turnStartedAt?: string }).turnStartedAt || message.timestamp}
+        activeStage={phase === "stopping" ? "stopping" : resolveActiveTurnProgressStage(message)}
+        workSummary={transcriptWorkSummary}
+      >
+        {renderTimelineNodes(
+          processCells,
+          // Approvals stay composer-adjacent only (toolApprovalFallback).
+          { attachToolApproval: false, reasoningPresentation: "flow" },
+        )}
+      </ConversationProcessDisclosure>
+    ) : null;
+    const answerBlock = finalCells.length > 0 ? (
+      <div data-codex-final-response="true">
+        {renderTimelineNodes(finalCells, { attachToolApproval: false })}
+      </div>
+    ) : null;
     const node = (
       <div
         className={styles.codexTranscriptSurface}
         data-codex-transcript-surface="true"
         data-conversation-part-key={`${rowIdentity.messageKey}:codex-transcript`}
       >
-        {hasWorkDisclosure ? (
-          <ConversationProcessDisclosure
-            presentation="flow"
-            cells={processCells}
-            language={lang === "en" ? "en" : "zh"}
-            messageOrder={activeTimelineMessageOrder}
-            onUserToggle={handleProcessDisclosureUserToggle}
-            focusScope={`${sessionId}:${rowIdentity.processKey}`}
-            // Codex collapses the finished work trail as soon as the final answer
-            // starts rendering; keep it open only while no answer exists yet or the
-            // turn still needs attention.
-            workExpanded={getExpansionState(message.id, "work", finalCells.length === 0
-              || turnWorkForceExpand(message)
-              || processCells.some(conversationToolActivityNeedsAttention))}
-            onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
-            turnStreaming={assistantTurnIsStreaming(message)}
-            turnStartedAt={(message as ConversationMessage & { turnStartedAt?: string }).turnStartedAt || message.timestamp}
-            activeStage={phase === "stopping" ? "stopping" : resolveActiveTurnProgressStage(message)}
-            workSummary={transcriptWorkSummary}
-          >
-            {renderTimelineNodes(
-              processCells,
-              // Approvals stay composer-adjacent only (toolApprovalFallback).
-              { attachToolApproval: false, reasoningPresentation: "flow" },
-            )}
-          </ConversationProcessDisclosure>
-        ) : null}
-        {finalCells.length > 0 ? (
-          <div data-codex-final-response="true">
-            {renderTimelineNodes(finalCells, { attachToolApproval: false })}
-          </div>
-        ) : null}
+        {workOpen ? (
+          <>
+            {workBlock}
+            {answerBlock}
+          </>
+        ) : (
+          <>
+            {answerBlock}
+            {workBlock}
+          </>
+        )}
         {!isCompanionMode ? (
           <ConversationFileDeliveries
             cells={cells}
