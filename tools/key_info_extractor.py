@@ -18,6 +18,23 @@ from typing import Any, Dict, List, Optional
 from core.infrastructure.runtime_input import is_external_request_message
 
 
+def _content_text(content: Any) -> str:
+    """提取消息中的文本，忽略图片及其他非文本内容块。"""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ''
+    parts = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict) and block.get('type') in (None, 'text', 'input_text', 'output_text'):
+            text = block.get('text')
+            if isinstance(text, str):
+                parts.append(text)
+    return '\n'.join(parts)
+
+
 class KeyInfoExtractor:
     """
     从消息历史中提取关键信息
@@ -69,7 +86,7 @@ class KeyInfoExtractor:
 
         for msg in messages:
             msg_type = getattr(msg, 'type', 'unknown')
-            content = getattr(msg, 'content', '')
+            content = _content_text(getattr(msg, 'content', ''))
             tool_calls = getattr(msg, 'tool_calls', None)
 
             # 记录当前工具
@@ -115,7 +132,7 @@ class KeyInfoExtractor:
 
         for msg in messages:
             msg_type = getattr(msg, 'type', 'unknown')
-            content = getattr(msg, 'content', '')
+            content = _content_text(getattr(msg, 'content', ''))
 
             # 记录最后一条外部任务输入作为上下文
             if is_external_request_message(msg):
@@ -151,7 +168,7 @@ class KeyInfoExtractor:
 
         for msg in messages:
             msg_type = getattr(msg, 'type', 'unknown')
-            content = getattr(msg, 'content', '')
+            content = _content_text(getattr(msg, 'content', ''))
             tool_calls = getattr(msg, 'tool_calls', None)
 
             # 记录当前工具
@@ -193,7 +210,7 @@ class KeyInfoExtractor:
 
         for msg in messages:
             msg_type = getattr(msg, 'type', 'unknown')
-            content = getattr(msg, 'content', '')
+            content = _content_text(getattr(msg, 'content', ''))
 
             # 只从 AI 回复中提取
             if msg_type == 'ai' and not getattr(msg, 'tool_calls', None):

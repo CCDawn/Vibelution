@@ -28,6 +28,44 @@ class TestKeyInfoExtractor:
         """每个测试前重置单例"""
         reset_key_info_extractor()
 
+    def test_multimodal_summary_uses_text_and_ignores_images(self):
+        extractor = KeyInfoExtractor()
+        messages = [
+            MockMessage('human', [
+                {'type': 'text', 'text': '请处理截图'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,错误SECRET'}},
+            ]),
+            MockMessage('ai', [
+                {'type': 'text', 'text': '决定采用方案A。'},
+                {'type': 'image', 'text': '错误SECRET'},
+                {'type': 'output_text', 'text': '发现一个规律。'},
+            ]),
+            MockMessage('ai', '', tool_calls=[{'name': 'execute_shell'}]),
+            MockMessage('tool', [
+                {'type': 'text', 'text': 'Error: command failed'},
+                {'type': 'image_url', 'image_url': {'url': 'SECRET'}},
+            ]),
+        ]
+        summary = extractor.extract_key_info_summary(messages)
+        assert '决定采用方案A' in summary
+        assert '发现一个规律' in summary
+        assert 'Error: command failed' in summary
+        assert 'SECRET' not in summary
+        result = extractor.extract_tool_results(messages)[0]
+        assert result['result'] == 'Error: command failed'
+        assert result['length'] == len('Error: command failed')
+
+    def test_nontext_and_malformed_content_are_ignored(self):
+        extractor = KeyInfoExtractor()
+        messages = [MockMessage('ai', [
+            {'type': 'image_url', 'image_url': {'url': '错误'}},
+            {'type': 'text', 'text': None},
+            {'type': 'text', 'text': {'unexpected': '错误'}},
+            None,
+        ]), MockMessage('human', None)]
+        assert extractor.extract_key_info_summary(messages) == ''
+        assert extractor.extract_tool_results(messages) == []
+
     def test_init(self):
         """测试初始化"""
         extractor = KeyInfoExtractor()
