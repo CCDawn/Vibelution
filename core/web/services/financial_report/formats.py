@@ -294,6 +294,7 @@ def render_docx(text: str, *, completed_at: str) -> bytes:
     paragraph: list[str] = []
     code_lines: list[str] | None = None
     index = 0
+    ordered_index = 0
 
     def flush_paragraph() -> None:
         if paragraph:
@@ -302,6 +303,8 @@ def render_docx(text: str, *, completed_at: str) -> bytes:
 
     while index < len(lines):
         line = lines[index]
+        if not _ORDERED.match(line):
+            ordered_index = 0
         if code_lines is not None:
             if line.strip().startswith("```"):
                 for code_line in code_lines:
@@ -326,7 +329,8 @@ def render_docx(text: str, *, completed_at: str) -> bytes:
         elif _UNORDERED.match(line):
             flush_paragraph(); _paragraph(body, _UNORDERED.match(line).group(1), indent=360, bullet="•")
         elif _ORDERED.match(line):
-            flush_paragraph(); _paragraph(body, _ORDERED.match(line).group(1), indent=360, bullet="1.")
+            ordered_index += 1
+            flush_paragraph(); _paragraph(body, _ORDERED.match(line).group(1), indent=360, bullet=f"{ordered_index}.")
         elif line.startswith(">"):
             flush_paragraph(); _paragraph(body, line.lstrip()[1:].lstrip(), indent=360)
         elif not line.strip():
