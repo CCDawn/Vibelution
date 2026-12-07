@@ -19,6 +19,7 @@ from typing import Any
 
 from core.infrastructure.owned_process import OwnedProcess
 from core.infrastructure.conpty_launch_gate import ConptyLaunchGate
+from core.infrastructure.posix_terminal import PosixTerminal, supports_posix_terminal
 from core.infrastructure.windows_process_job import WindowsProcessJob
 from . import cli_agent_service
 from . import cli_agent_task_kernel
@@ -501,7 +502,7 @@ class _TerminalRuntime:
     def send_input(self, data: str) -> None:
         if not data:
             return
-        if self.transport == "conpty":
+        if self.transport in {"conpty", "posix-pty"}:
             self.process.write(data)
             return
         stdin = getattr(self.process, "stdin", None)
@@ -520,7 +521,7 @@ class _TerminalRuntime:
             self.state.update(_terminal_screen_state_fields(self.screen.snapshot()))
             self.state["updatedAt"] = _now_iso()
             _write_state(self.state)
-        if self.transport == "conpty":
+        if self.transport in {"conpty", "posix-pty"}:
             try:
                 self.process.setwinsize(rows, cols)
             except Exception:
@@ -656,7 +657,7 @@ class _TerminalRuntime:
 
     def is_alive(self) -> bool:
         try:
-            if self.transport == "conpty":
+            if self.transport in {"conpty", "posix-pty"}:
                 return bool(self.process.isalive())
             return self.process.poll() is None
         except Exception:
@@ -666,6 +667,8 @@ class _TerminalRuntime:
         with self.lock:
             self.state.update(_terminal_screen_state_fields(self.screen.snapshot()))
             payload = dict(self.state)
+            if payload.get("adapterId") == "codex_code":
+                payload["promptReady"] = self._codex_composer_ready(payload["screenText"])
         payload["alive"] = self.is_alive()
         payload["transport"] = self.transport
         snapshot = (
@@ -680,12 +683,18 @@ class _TerminalRuntime:
         payload = _merge_transcript_snapshot(payload, snapshot)
         return _public_state(payload)
 
+    def _codex_composer_ready(self, screen_text: str) -> bool:
+        return cli_agent_protocols.codex_idle_composer(screen_text, self.screen.cursor_row, self.screen.cursor_col)
+
     def _reader_loop(self) -> None:
         try:
             while not self.stop_requested.is_set():
                 chunk = self._read_chunk()
                 if not chunk:
-                    if not self.is_alive():
+                    if self.transport == "posix-pty":
+                        if self.process.read_finished:
+                            break
+                    elif not self.is_alive():
                         break
                     time.sleep(0.05)
                     continue
@@ -733,6 +742,8 @@ class _TerminalRuntime:
                         owner.terminate(timeout=0.0)
                     elif owner is not None:
                         owner.request_stop()
+                        if self.transport == "posix-pty":
+                            owner.wait_until_stopped(time.monotonic() + TERMINAL_SHUTDOWN_TIMEOUT_SECONDS)
                     return
                 except Exception as exc:  # noqa: BLE001 - final shutdown can retry the owner
                     _debug_logger.warning(
@@ -775,6 +786,8 @@ class _TerminalRuntime:
         self._process_retired = True
 
     def _read_chunk(self) -> str:
+        if self.transport == "posix-pty":
+            return self.process.read()
         try:
             if self.transport == "conpty":
                 return str(self.process.read() or "")
@@ -861,6 +874,7 @@ def ensure_cli_agent_terminal_session(
     send_initial_task: bool = False,
     allow_unsafe_permissions: bool = False,
     intent: str = "task",
+    bind_source_session: bool = False,
 ) -> dict[str, Any]:
     """Return an attached or newly started terminal session for a configured CLI Agent."""
 
@@ -869,6 +883,8 @@ def ensure_cli_agent_terminal_session(
     if not normalized_type:
         raise CliAgentTerminalError("MISSING_CLI_AGENT", "CLI Agent type is required.")
     normalized_source_session_id = str(source_session_id or "").strip()
+    if bind_source_session and not normalized_source_session_id:
+        raise CliAgentTerminalError("MISSING_SOURCE_SESSION", "A source session is required.")
     normalized_source_message_id = str(source_message_id or "").strip()
     normalized_source_run_id = str(source_run_id or "").strip()
     scope_cwd = _scope_cwd(cwd, mode=mode)
@@ -912,11 +928,14 @@ def ensure_cli_agent_terminal_session(
                 "A previous CLI Agent terminal spawn is still being cleaned up.",
             )
         runtime = _RUNTIMES.get(terminal_session_id)
+        if runtime is not None:
+            _require_reusable_source(runtime.state, normalized_source_session_id, bind_source_session)
         if runtime and runtime.is_alive():
             _link_runtime_source(
                 runtime,
                 source_message_id=normalized_source_message_id,
                 source_run_id=normalized_source_run_id,
+                bind_source_session=bind_source_session and normalized_intent != "view",
             )
             _supersede_related_terminal_states(runtime.state, keep_terminal_session_id=terminal_session_id)
             snapshot = runtime.snapshot()
@@ -932,7 +951,9 @@ def ensure_cli_agent_terminal_session(
                 )
 
         existing_state = _read_state(terminal_session_id)
-        if not existing_state:
+        if existing_state:
+            _require_reusable_source(existing_state, normalized_source_session_id, bind_source_session)
+        else:
             existing_state = _find_related_terminal_state(
                 cli_run_id=cli_run_id,
                 lock_key=lock_key,
@@ -941,6 +962,7 @@ def ensure_cli_agent_terminal_session(
                 cwd=scope_cwd or cwd,
                 mode=mode,
                 exclude_terminal_session_id=terminal_session_id,
+                source_bound=bind_source_session,
             )
         related_live_runtime = _find_active_related_runtime(
             existing_state,
@@ -951,12 +973,15 @@ def ensure_cli_agent_terminal_session(
             cwd=scope_cwd or cwd,
             mode=mode,
             exclude_terminal_session_id=terminal_session_id,
+            source_bound=bind_source_session,
         )
         if related_live_runtime is not None:
+            _require_reusable_source(related_live_runtime.state, normalized_source_session_id, bind_source_session)
             _link_runtime_source(
                 related_live_runtime,
                 source_message_id=normalized_source_message_id,
                 source_run_id=normalized_source_run_id,
+                bind_source_session=bind_source_session and normalized_intent != "view",
             )
             keep_terminal_session_id = str(related_live_runtime.state.get("terminalSessionId") or "")
             _supersede_related_terminal_states(
@@ -1032,10 +1057,9 @@ def ensure_cli_agent_terminal_session(
         requested_mode = mode or str(existing_state.get("mode") or "readonly")
         requested_model = model or str(existing_state.get("model") or "")
         requested_agent = agent or str(existing_state.get("agent") or "")
-        existing_cli_session_id = str(cli_session_id or "").strip()
-        if normalized_intent != "start":
-            existing_cli_session_id = existing_cli_session_id or str(existing_state.get("cliSessionId") or "")
-        if not existing_cli_session_id and existing_state:
+        fresh_start = normalized_intent == "start"
+        existing_cli_session_id = "" if fresh_start else str(cli_session_id or existing_state.get("cliSessionId") or "").strip()
+        if not fresh_start and not existing_cli_session_id and existing_state:
             existing_cli_session_id = _discover_existing_cli_session_id(
                 agent_type=normalized_type,
                 state={
@@ -1058,6 +1082,7 @@ def ensure_cli_agent_terminal_session(
             agent=requested_agent,
             cli_session_id=existing_cli_session_id,
             allow_unsafe_permissions=allow_unsafe_permissions,
+            enforce_codex_sandbox=bind_source_session or existing_state.get("sourceSessionBound") is True,
         )
         lock_key = _stable_cli_lock_key(
             adapter_id=normalized_type,
@@ -1079,10 +1104,12 @@ def ensure_cli_agent_terminal_session(
         )
         locked_runtime = _find_active_locked_runtime(lock_key, exclude_terminal_session_id=terminal_session_id)
         if locked_runtime is not None:
+            _require_reusable_source(locked_runtime.state, normalized_source_session_id, bind_source_session)
             _link_runtime_source(
                 locked_runtime,
                 source_message_id=normalized_source_message_id,
                 source_run_id=normalized_source_run_id,
+                bind_source_session=bind_source_session,
             )
             _supersede_related_terminal_states(
                 locked_runtime.state,
@@ -1103,6 +1130,8 @@ def ensure_cli_agent_terminal_session(
             rows=rows,
             cols=cols,
             previous_state=existing_state,
+            fresh_start=fresh_start,
+            source_bound=bind_source_session,
         )
         process, transport = _spawn_terminal_process(command["args"], cwd=command["cwd"], rows=rows, cols=cols)
         state["transport"] = transport
@@ -1150,16 +1179,20 @@ def ensure_cli_agent_terminal_session(
         return runtime.snapshot()
 
 
-def get_cli_agent_terminal_session(terminal_session_id: str, *, include_transcript_tail: bool = False) -> dict[str, Any]:
+def get_cli_agent_terminal_session(
+    terminal_session_id: str, *, include_transcript_tail: bool = False, expected_source_session_id: str = "",
+) -> dict[str, Any]:
     session_id = _normalize_terminal_session_id(terminal_session_id)
     with _RUNTIMES_LOCK:
         runtime = _RUNTIMES.get(session_id)
         if runtime:
+            _require_terminal_source(runtime.state, expected_source_session_id)
             return runtime.snapshot(include_transcript_tail=include_transcript_tail)
         state = _read_state(session_id)
         if not state:
             raise CliAgentTerminalError("TERMINAL_SESSION_NOT_FOUND", "Terminal session not found.")
-        related_live_runtime = _find_active_related_runtime(
+        _require_terminal_source(state, expected_source_session_id)
+        related_live_runtime = None if expected_source_session_id else _find_active_related_runtime(
             state,
             exclude_terminal_session_id=session_id,
         )
@@ -1264,14 +1297,35 @@ def write_cli_agent_terminal_input(terminal_session_id: str, data: str) -> dict[
     return _terminal_action_ack(runtime, action="input")
 
 
+def write_bound_codex_task_input(terminal_session: dict[str, Any], data: str) -> None:
+    """Write only into the exact still-focused Codex process from preflight."""
+    source = str(terminal_session.get("sourceSessionId") or "")
+    generation = terminal_session.get("processStartedAtMs")
+    if not source or type(generation) is not int:
+        raise CliAgentTerminalError("TERMINAL_SESSION_NOT_FOUND", "Invalid source-bound terminal identity.")
+    with _RUNTIMES_LOCK:
+        runtime = _require_runtime(terminal_session["terminalSessionId"])
+        with runtime.lock:
+            state = runtime.state
+            _require_terminal_source(state, source)
+            if (state.get("processStartedAtMs") != generation or state.get("adapterId") != "codex_code"
+                    or state.get("userClosed") or not runtime._codex_composer_ready(runtime.screen.snapshot().text)):
+                raise CliAgentTerminalError("CLI_TERMINAL_NOT_READY", "Codex is not waiting in its empty composer.")
+            runtime.send_input(data)
+
+
 def resize_cli_agent_terminal_session(terminal_session_id: str, rows: int, cols: int) -> dict[str, Any]:
     runtime = _require_runtime(terminal_session_id)
     runtime.resize(rows, cols)
     return _terminal_action_ack(runtime, action="resize")
 
 
-def stop_cli_agent_terminal_session(terminal_session_id: str) -> dict[str, Any]:
+def stop_cli_agent_terminal_session(
+    terminal_session_id: str, *, expected_source_session_id: str = "",
+) -> dict[str, Any]:
     session_id = _normalize_terminal_session_id(terminal_session_id)
+    if expected_source_session_id:
+        return _stop_bound_cli_agent_terminal(session_id, expected_source_session_id)
     with _RUNTIMES_LOCK:
         runtime = _RUNTIMES.get(session_id)
         runtime_state = dict(runtime.state) if runtime is not None else {}
@@ -1334,6 +1388,29 @@ def stop_cli_agent_terminal_session(terminal_session_id: str) -> dict[str, Any]:
             _read_transcript_snapshot(_transcript_path(session_id)),
         )
     )
+
+
+def _stop_bound_cli_agent_terminal(session_id: str, source_session_id: str) -> dict[str, Any]:
+    with _RUNTIMES_LOCK:
+        runtime = _RUNTIMES.get(session_id)
+        state = runtime.state if runtime is not None else _read_state(session_id)
+        if not state:
+            raise CliAgentTerminalError("TERMINAL_SESSION_NOT_FOUND", "Terminal session not found.")
+        _require_terminal_source(state, source_session_id)
+        if runtime is None:
+            _mark_terminal_state_closed(state, closed_at=_now_iso(), closed_ids=[session_id])
+            _write_state(state)
+            return _public_state(state)
+        with runtime.lock:
+            state.update(status="stopping", userClosed=True, closeRequestedAt=_now_iso())
+            _write_state(state)
+        runtime.stop()
+
+    # The process owner retires this exact runtime and persists its own close.
+    # No second lookup by shared adapter/cwd can redirect the stop.
+    timeout = TERMINAL_SHUTDOWN_TIMEOUT_SECONDS if runtime.process_owner is not None else 0.1
+    runtime.wait_stopped(time.monotonic() + timeout)
+    return runtime.snapshot()
 
 
 def shutdown_cli_agent_terminal_sessions() -> dict[str, Any]:
@@ -1468,6 +1545,7 @@ def _build_terminal_command(
     agent: str,
     cli_session_id: str,
     allow_unsafe_permissions: bool = False,
+    enforce_codex_sandbox: bool = False,
 ) -> dict[str, Any]:
     adapters = cli_agent_service._load_adapter_definitions()
     adapter = adapters.get(agent_type)
@@ -1506,9 +1584,12 @@ def _build_terminal_command(
         "agent": str(agent or adapter.get("defaultAgent") or ""),
         "cliSessionId": str(cli_session_id or ""),
         "permissionMode": _terminal_permission_mode(agent_type, normalized_mode),
+        "sandbox": "workspace-write" if normalized_mode == "worktree" else "read-only",
     }
     executable_args = _terminal_executable_args(executable)
     args = _render_terminal_argv_template(argv_template, context, executable_args)
+    if agent_type == "codex_code" and enforce_codex_sandbox:
+        args = _source_bound_codex_args(args, executable_args, context["sandbox"])
     initial_template = str(terminal.get("initialInput") or "")
     initial_input = "" if use_resume else _render_template_arg(initial_template, context)
     if (
@@ -1540,6 +1621,23 @@ def _build_terminal_command(
         "sessionDiscovery": dict(session_discovery_spec),
         "resumed": use_resume,
     }
+
+
+def _source_bound_codex_args(args: list[str], executable_args: list[str], sandbox: str) -> list[str]:
+    options = args[len(executable_args):]
+    sandbox_args = []
+    for index, option in enumerate(options):
+        if option in {"--dangerously-bypass-approvals-and-sandbox", "--yolo", "--full-auto"}:
+            raise CliAgentTerminalError("TERMINAL_PROTOCOL_INVALID", "Managed Codex cannot bypass its sandbox.")
+        if option in {"-s", "--sandbox"}:
+            sandbox_args.append(options[index + 1] if index + 1 < len(options) else "")
+        elif option.startswith("--sandbox=") or option.startswith("-s="):
+            sandbox_args.append(option.partition("=")[2])
+    if sandbox_args and sandbox_args != [sandbox]:
+        raise CliAgentTerminalError("TERMINAL_PROTOCOL_INVALID", "Managed Codex sandbox does not match its selected mode.")
+    if not sandbox_args:
+        return [*executable_args, "--sandbox", sandbox, *options]
+    return args
 
 
 def _render_terminal_argv_template(
@@ -1631,6 +1729,10 @@ def _spawn_terminal_process(args: list[str], *, cwd: str, rows: int, cols: int) 
             raise _retire_failed_conpty_spawn(
                 owner, "TERMINAL_PROCESS_OWNERSHIP_FAILED", "CLI Agent terminal process ownership could not be confirmed"
             )
+    if not _is_windows_platform() and supports_posix_terminal():
+        if env.get("TERM", "").strip().lower() in {"", "dumb"}:
+            env["TERM"] = "xterm-256color"
+        return PosixTerminal.spawn(args, cwd=cwd, env=env, rows=rows, cols=cols), "posix-pty"
     owner = OwnedProcess.spawn(
         args,
         cwd=cwd,
@@ -1701,11 +1803,13 @@ def _initial_state(
     rows: int,
     cols: int,
     previous_state: dict[str, Any],
+    fresh_start: bool = False,
+    source_bound: bool = False,
 ) -> dict[str, Any]:
     now = _now_iso()
     process_started_at_ms = _now_epoch_ms()
-    cli_session_id = str(command.get("cliSessionId") or previous_state.get("cliSessionId") or "")
-    previous_screen_current = _screen_state_is_current(previous_state)
+    cli_session_id = str(command.get("cliSessionId") or "")
+    previous_screen_current = not fresh_start and _screen_state_is_current(previous_state)
     return {
         "schemaVersion": 1,
         "terminalSessionId": terminal_session_id,
@@ -1713,6 +1817,7 @@ def _initial_state(
         "agentType": str(command.get("adapterId") or ""),
         "label": str(command.get("label") or command.get("adapterId") or ""),
         "sourceSessionId": source_session_id,
+        "sourceSessionBound": source_bound or previous_state.get("sourceSessionBound") is True,
         "sourceMessageId": source_message_id,
         "sourceRunId": source_run_id,
         "linkedSourceMessageIds": _append_unique(previous_state.get("linkedSourceMessageIds") or [], source_message_id),
@@ -1727,7 +1832,7 @@ def _initial_state(
         "taskHash": cli_agent_service._task_hash(task),
         "taskPreview": cli_agent_service._clip(task, 500),
         "cliSessionId": cli_session_id,
-        "cliSessionIdSource": str(previous_state.get("cliSessionIdSource") or ("resume_state" if cli_session_id else "")),
+        "cliSessionIdSource": str(previous_state.get("cliSessionIdSource") or "resume_state") if cli_session_id else "",
         "sessionDiscoveryStatus": "skipped" if cli_session_id else "",
         "commandPreview": list(command.get("preview") or []),
         "resumed": bool(command.get("resumed")),
@@ -1777,14 +1882,17 @@ def _find_active_related_runtime(
     cwd: str = "",
     mode: str = "",
     exclude_terminal_session_id: str = "",
+    source_bound: bool = False,
 ) -> _TerminalRuntime | None:
     state = state or {}
+    source_bound = source_bound or state.get("sourceSessionBound") is True
     normalized_lock_key = str(lock_key or state.get("lockKey") or "").strip()
     locked_runtime = _find_active_locked_runtime(
         normalized_lock_key,
         exclude_terminal_session_id=exclude_terminal_session_id,
     )
-    if locked_runtime is not None:
+    requested_source = str(source_session_id or state.get("sourceSessionId") or "").strip()
+    if locked_runtime is not None and _reusable_source(locked_runtime.state, requested_source, source_bound):
         return locked_runtime
 
     excluded = str(exclude_terminal_session_id or "").strip()
@@ -1792,7 +1900,8 @@ def _find_active_related_runtime(
         "cli_run_id": str(cli_run_id or state.get("cliRunId") or "").strip(),
         "lock_key": normalized_lock_key,
         "adapter_id": str(adapter_id or state.get("adapterId") or state.get("agentType") or "").strip(),
-        "source_session_id": str(source_session_id or state.get("sourceSessionId") or "").strip(),
+        "source_session_id": requested_source,
+        "source_bound": source_bound,
         "cwd": str(cwd or state.get("cwd") or "").strip(),
         "mode": str(mode or state.get("mode") or "").strip(),
     }
@@ -1820,6 +1929,7 @@ def _find_related_terminal_state(
     cwd: str,
     mode: str,
     exclude_terminal_session_id: str = "",
+    source_bound: bool = False,
 ) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     excluded = str(exclude_terminal_session_id or "").strip()
@@ -1835,6 +1945,7 @@ def _find_related_terminal_state(
             source_session_id=source_session_id,
             cwd=cwd,
             mode=mode,
+            source_bound=source_bound,
         ):
             continue
         candidates.append(state)
@@ -1872,9 +1983,26 @@ def _related_terminal_session_ids(state: dict[str, Any]) -> list[str]:
             source_session_id=source_session_id,
             cwd=cwd,
             mode=mode,
+            source_bound=state.get("sourceSessionBound") is True,
         ):
             result = _append_unique(result, terminal_session_id)
     return result
+
+
+def _reusable_source(state: dict[str, Any], source_session_id: str, source_bound: bool) -> bool:
+    if source_bound or state.get("sourceSessionBound") is True:
+        return bool(source_session_id and state.get("sourceSessionId") == source_session_id)
+    return True
+
+
+def _require_reusable_source(state: dict[str, Any], source_session_id: str, source_bound: bool) -> None:
+    if not _reusable_source(state, source_session_id, source_bound):
+        raise CliAgentTerminalError("TERMINAL_SOURCE_CONFLICT", "Terminal belongs to another source session.")
+
+
+def _require_terminal_source(state: dict[str, Any], source_session_id: str) -> None:
+    if source_session_id and (state.get("sourceSessionBound") is not True or state.get("sourceSessionId") != source_session_id):
+        raise CliAgentTerminalError("TERMINAL_SESSION_NOT_FOUND", "Terminal session not found.")
 
 
 def _terminal_state_matches_scope(
@@ -1886,7 +2014,10 @@ def _terminal_state_matches_scope(
     source_session_id: str,
     cwd: str,
     mode: str,
+    source_bound: bool = False,
 ) -> bool:
+    if not _reusable_source(state, source_session_id, source_bound):
+        return False
     if cli_run_id and str(state.get("cliRunId") or "").strip() == cli_run_id:
         return True
     if lock_key and str(state.get("lockKey") or "").strip() == lock_key:
@@ -1963,8 +2094,14 @@ def _timestamp_sort_key(value: str) -> float:
         return 0.0
 
 
-def _link_runtime_source(runtime: _TerminalRuntime, *, source_message_id: str, source_run_id: str) -> None:
+def _link_runtime_source(
+    runtime: _TerminalRuntime, *, source_message_id: str, source_run_id: str, bind_source_session: bool = False,
+) -> None:
     with runtime.lock:
+        if bind_source_session and runtime.state.get("sourceSessionBound") is not True:
+            # A running legacy process cannot acquire a verified sandbox
+            # retroactively. The operator can start a managed terminal after it exits.
+            raise CliAgentTerminalError("TERMINAL_SOURCE_CONFLICT", "An unmanaged terminal is already running.")
         runtime.state["linkedSourceMessageIds"] = _append_unique(
             runtime.state.get("linkedSourceMessageIds") or [],
             source_message_id,
@@ -2796,6 +2933,7 @@ def _public_state(state: dict[str, Any]) -> dict[str, Any]:
         "transcriptTailReplayable",
         "transcriptTailRenderReason",
         "screenText",
+        "promptReady",
         "screenReplay",
         "screenQuality",
         "screenRows",

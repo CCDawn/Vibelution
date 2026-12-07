@@ -1016,13 +1016,22 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 except Exception:
                     logging.getLogger(__name__).warning("assistant_conversation_native_unavailable")
                 try:
+                    from .conversations.cli_terminal_adapter import CliTerminalAdapter
+                    conversation_adapters["cli_terminal"] = CliTerminalAdapter({
+                        "agentId": native.assistant["agentId"],
+                        "sessionId": native.assistant["directSessionId"],
+                        "sourceKind": "launcher_assistant",
+                    })
+                except Exception:
+                    logging.getLogger(__name__).warning("assistant_conversation_cli_terminal_unavailable")
+                try:
                     conversations = Engine(native.root, native.assistant["agentId"],
                                            native.assistant["directSessionId"], adapters=conversation_adapters)
                     app.state.conversations = bind_owner(conversations)
                     app.state.conversation_status = {
                         "state": "ready",
                         "adapters": {kind: "ready" if kind in conversation_adapters else "unavailable"
-                                     for kind in ("codex_desktop", "native_session")},
+                                     for kind in ("codex_desktop", "native_session", "cli_terminal")},
                     }
                     conversation_task = asyncio.create_task(maintain_conversations())
                 except Exception:

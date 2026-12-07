@@ -945,6 +945,15 @@ class ManagementAdapter:
             operation="management.subscription_authorization",
         )
 
+    async def cli_terminal_read(self, project_id: str, **parameters):
+        async def observe(client):
+            result = await client.management_cli_terminal_read(**parameters)
+            if result["projectId"] != project_id:
+                raise DispatchError("CLI terminal project changed.", code="PROJECT_BINDING_CHANGED")
+            return result
+
+        return await self._bound_read(project_id, observe, operation="management.cli_terminal_read")
+
     async def session_content_summary(self, project_id: str, **parameters):
         return await self._bound_read(
             project_id,

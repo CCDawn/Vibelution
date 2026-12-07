@@ -1,6 +1,7 @@
 """Small native acknowledgements for the additive platform control actions."""
 from .asset_contracts import ASSET_ACTION_MODELS, AssetMutationResponse
 from .configuration_actions import CONFIGURATION_ACTION_MODELS
+from .cli_terminal_contracts import CLI_ACTION_MODELS, CliTerminalReceipt
 from .team_lifecycle_contracts import TEAM_LIFECYCLE_ACTION_MODELS
 from .flow_contracts import FLOW_ACTION_MODELS, FlowMutationResponse
 from .runtime_contracts import RuntimeCommandResponse
@@ -8,8 +9,8 @@ from .research_contracts import ResearchCommandResponse
 from .team_recovery_contracts import TeamRecoveryDeploymentResponse
 
 
-PLATFORM_ACTIONS = frozenset({"runtime_command", "research_command", "team_recovery_confirm_deployment", *ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS, *FLOW_ACTION_MODELS})
-RESULT_FIELDS = {"runtime_command": "operation", **{key: "asset" for key in {*ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS}},
+PLATFORM_ACTIONS = frozenset({"runtime_command", "research_command", "team_recovery_confirm_deployment", *CLI_ACTION_MODELS, *ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS, *FLOW_ACTION_MODELS})
+RESULT_FIELDS = {**dict.fromkeys(CLI_ACTION_MODELS, "cliTerminal"), "runtime_command": "operation", **{key: "asset" for key in {*ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS}},
                  **{key: "flow" for key in FLOW_ACTION_MODELS}, "research_command": "research",
                  "team_recovery_confirm_deployment": "recovery"}
 
@@ -17,6 +18,11 @@ RESULT_FIELDS = {"runtime_command": "operation", **{key: "asset" for key in {*AS
 def native_result(action, raw):
     if action not in PLATFORM_ACTIONS:
         raise ValueError("Unknown platform action")
+    if action in CLI_ACTION_MODELS:
+        receipt = CliTerminalReceipt.model_validate(raw)
+        if receipt.action != action:
+            raise ValueError("CLI acknowledgement belongs to a different action")
+        return receipt.model_dump(exclude_none=True)
     model = (TeamRecoveryDeploymentResponse if action == "team_recovery_confirm_deployment" else
              RuntimeCommandResponse if action == "runtime_command" else ResearchCommandResponse if action == "research_command" else
              AssetMutationResponse if action in {*ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS} else FlowMutationResponse)
@@ -30,7 +36,11 @@ def native_result(action, raw):
 
 
 def verify_target(action, result, parameters, marker=None):
-    if action == "team_recovery_confirm_deployment":
+    if action in CLI_ACTION_MODELS:
+        valid = (result["action"] == action and result["sourceSessionId"] == parameters["source_session_id"]
+                 and (result["mode"] == parameters["mode"] if action == "cli_terminal_start"
+                      else result["terminalSessionId"] == parameters["terminal_session_id"]))
+    elif action == "team_recovery_confirm_deployment":
         from .runtime_operations import _fingerprint
         valid = ((result["teamId"], result["flowId"], result["runId"]) ==
             (parameters["team_id"], parameters["flow_id"], parameters["run_id"])
@@ -68,7 +78,7 @@ def verify_target(action, result, parameters, marker=None):
         raise ValueError("Native acknowledgement target changed")
 
 
-def execute(native, action, parameters, marker):
+def execute(native, action, parameters, marker, *, cli_task=""):
     from .operation_receipts import owner, record_success
     if action == "agent_dispatch_access_set":
         from .dispatch_access import DispatchAccessControl
@@ -82,7 +92,10 @@ def execute(native, action, parameters, marker):
         previous = outcome.read(action, parameters, marker)
         if previous is not None:
             return previous
-    if action == "team_recovery_confirm_deployment":
+    if action in CLI_ACTION_MODELS:
+        from .cli_terminal import execute as execute_cli_terminal
+        raw = execute_cli_terminal(native, action, parameters, marker, task_text=cli_task)
+    elif action == "team_recovery_confirm_deployment":
         from .team_recovery_control import confirm_deployment
         raw = confirm_deployment(native, parameters)
     elif action == "runtime_command":
@@ -137,7 +150,13 @@ def reconcile(native, action, parameters, marker):
         result = outcome.read(action, parameters, marker) if outcome is not None else None
         if result is not None:
             return response("confirmed", "native_outcome", result)
-        if action == "runtime_command" and parameters.get("kind") in {"supervised_run", "self_evolution_run"}:
+        if action == "cli_terminal_task":
+            from .cli_terminal import reconcile_task
+            result = reconcile_task(native, parameters, marker)
+            if result is None:
+                return response("requires_review")
+            evidence = "native_outcome"
+        elif action == "runtime_command" and parameters.get("kind") in {"supervised_run", "self_evolution_run"}:
             from .runtime_operations import read_command_receipt
             result = read_command_receipt(native, parameters, request_id=marker["requestKey"])
             if result is None:
@@ -179,7 +198,7 @@ def public_receipt(payload, action, request_id, parameters=None):
     elif receipt.verified is not False or receipt.code != "OPERATION_UNCONFIRMED" or result is not None:
         raise ValueError("Unconfirmed request cannot carry a success result")
     if any(getattr(receipt, key) is not None for key in
-           ("agent", "session", "authorization", "purge", "operation", "asset", "flow", "research", "recovery", "teamRun", "phase", "resumeAllowed") if key != field):
+           ("agent", "session", "authorization", "purge", "operation", "asset", "flow", "research", "recovery", "cliTerminal", "teamRun", "phase", "resumeAllowed") if key != field):
         raise ValueError("Unexpected native result for this action")
     result = receipt.model_dump(exclude_none=True)
     if action == "runtime_command" and "operation" in result:

@@ -167,6 +167,63 @@ describe("Launcher platform approval metadata", () => {
     assistantPlatformPreviewVersion: 1, assistantAction: action, assistantTargets: { project_id: "project-a", request_id: "request-a", ...targets },
     assistantParametersDigest: "a".repeat(64), assistantChangedFields: [...fields].sort(), assistantDelta: delta,
     assistantContentOmitted: content, assistantDetailsOmitted: false });
+  const cliSource = { source_session_id: "session-a" };
+  const cliTerminal = { ...cliSource, terminal_session_id: "terminal-a" };
+  const cliStart = platform("cli_terminal_start", cliSource, {
+    operation: "start", agentType: "codex_code", mode: "readonly", cwd: "",
+  }, ["terminal"]);
+  const cliWorktree = platform("cli_terminal_start", cliSource, {
+    ...cliStart.assistantDelta, mode: "worktree", cwd: "/project/.worktrees/codex",
+  }, ["terminal"]);
+  const cliTask = platform("cli_terminal_task", cliTerminal, {
+    operation: "submit_task", taskChars: "22", taskDigest: "dd3d6d549713a87338b9cd4d837e2e7adf1b9f9384365d525f843f911e039e6a",
+  }, ["task"], true);
+  const cliStop = platform("cli_terminal_stop", cliTerminal, { operation: "stop" }, ["terminal"]);
+
+  it.each([
+    [cliStart, "启动 Codex CLI", ["来源会话 ID: session-a", '权限模式 (mode): "readonly"', "工作目录留空时使用项目目录"]],
+    [cliWorktree, "启动 Codex CLI", ['权限模式 (mode): "worktree"', '工作目录 (cwd): "/project/.worktrees/codex"']],
+    [cliTask, "提交 Codex 任务", ["终端会话 ID: terminal-a", '任务字符数 (taskChars): "22"', "任务摘要 (taskDigest)", "用户正文未记录"]],
+    [cliStop, "停止 Codex CLI", ["终端会话 ID: terminal-a", '操作 (operation): "stop"']],
+  ] as const)("accepts server-shaped CLI approval metadata for %#", (metadata, title, content) => {
+    expect(platformManagementActionIsKnown(metadata.assistantAction)).toBe(true);
+    expect(managementApprovalActionIsKnown(metadata.assistantAction)).toBe(true);
+    expect(platformManagementPreviewIsValid(metadata)).toBe(true);
+    const preview = toolApprovalActionPreview(metadata, "personal_assistant_manage_tool", "zh");
+    expect(preview.split("\n")[0]).toBe(title);
+    for (const fragment of content) expect(preview).toContain(fragment);
+    expect(preview).not.toContain("Summarize the project.");
+    expect(toolApprovalActionPreview(metadata, "personal_assistant_manage_tool", "en")).toContain("Source session ID: session-a");
+  });
+
+  it("rejects mismatched CLI target identities, permission modes, and task metadata", () => {
+    const invalid = [
+      { ...cliStart, assistantTargets: cliTask.assistantTargets },
+      { ...cliStart, assistantTargets: { ...cliStart.assistantTargets, source_session_id: "session-a\n" } },
+      { ...cliStart, assistantTargets: { ...cliStart.assistantTargets, request_id: "request:a" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, mode: "unrestricted" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, mode: "worktree" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, cwd: " /project" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, cwd: "/project\u202e" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, cwd: "a".repeat(513) } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, agentType: "other_cli" } },
+      { ...cliStart, assistantDelta: { ...cliStart.assistantDelta, operation: "stop" } },
+      { ...cliStart, assistantChangedFields: ["task"] },
+      { ...cliTask, assistantTargets: cliStart.assistantTargets },
+      { ...cliTask, assistantContentOmitted: false },
+      { ...cliTask, assistantDelta: { ...cliTask.assistantDelta, task: "hidden content" } },
+      { ...cliTask, assistantDelta: { ...cliTask.assistantDelta, taskDigest: "invalid" } },
+      ...["0", "01", "4001", 22].map(taskChars => ({ ...cliTask, assistantDelta: { ...cliTask.assistantDelta, taskChars } })),
+      { ...cliStop, assistantContentOmitted: true },
+      { ...cliStop, assistantDelta: { operation: "stop", cwd: "/project" } },
+      { ...cliStop, assistantTargets: { ...cliStop.assistantTargets, terminal_session_id: "" } },
+    ];
+    for (const metadata of invalid) {
+      expect(platformManagementPreviewIsValid(metadata)).toBe(false);
+      expect(toolApprovalActionPreview(metadata, "personal_assistant_manage_tool", "zh")).toContain("参数无法核对");
+    }
+  });
+
   const sessionCreate = platform("session_create", { agent_id: "agent-a" }, { title: "验收会话", activate: false }, ["session"]);
   const sessionCleanup = { ...summary, assistantAction: "task_session_cleanup",
     assistantTargets: { ...summary.assistantTargets, session_id: "session-a", expected_revision: "9007199254740993" },
@@ -832,6 +889,28 @@ it("requires the complete subscription consent scope and refuses unrecognized or
   expect(conversationSubscriptionPreviewIsValid({ ...summary, assistantTargets: { ...summary.assistantTargets,
     target: codex, goal: "Verify the artifact\nThen report." } })).toBe(true);
   expect(conversationSubscriptionPreviewIsValid({ ...summary, assistantDetailsOmitted: true })).toBe(false);
+});
+
+it("requires the exact project, source session, and terminal for a CLI subscription", () => {
+  const target = { kind: "cli_terminal", projectId: "project-a", sessionId: "session-a", terminalSessionId: "terminal-a" };
+  const summary = { argumentKeys: ["action", "arguments_json"], assistantConversationPreviewVersion: 1,
+    assistantAction: "conversation_subscribe", assistantTargets: { subscription_id: "watch-1", goal: "Verify the artifact", target } };
+  expect(conversationSubscriptionPreviewIsValid(summary)).toBe(true);
+  for (const identity of [target.projectId, target.sessionId, target.terminalSessionId]) {
+    expect(toolApprovalActionPreview(summary, "personal_assistant_manage_tool", "en")).toContain(identity);
+  }
+
+  for (const invalid of [
+    { kind: target.kind, projectId: target.projectId, terminalSessionId: target.terminalSessionId },
+    { ...target, terminalSessionId: ["terminal-a"] },
+    { ...target, sessionId: "session-a\n" },
+    { ...target, projectId: "" },
+    { ...target, agentId: "agent-a" },
+  ]) {
+    const metadata = { ...summary, assistantTargets: { ...summary.assistantTargets, target: invalid } };
+    expect(conversationSubscriptionPreviewIsValid(metadata)).toBe(false);
+    expect(toolApprovalActionPreview(metadata, "personal_assistant_manage_tool", "en")).toContain("Target scope cannot be verified");
+  }
 });
 
 describe("Conversation subscription acceptance criteria", () => {

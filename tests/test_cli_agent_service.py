@@ -259,7 +259,7 @@ def test_codex_readonly_uses_exec_with_readonly_sandbox(monkeypatch, tmp_path):
     assert result["internalStatus"] == "sent"
     assert result["code"] == "CLI_AGENT_TASK_SENT"
     args, kwargs = spawned[0]
-    assert args == [r"C:\tools\codex.exe", "-c", "tui.disable_paste_burst=true", "--cd", str(project_root)]
+    assert args == [r"C:\tools\codex.exe", "-c", "tui.disable_paste_burst=true", "--sandbox", "read-only", "--cd", str(project_root)]
     assert kwargs["cwd"] == str(project_root)
     assert len(writes) == 1
     assert writes[0].startswith("\x1b[200~Inspect the repository without changing files.")
@@ -281,7 +281,7 @@ def test_builtin_codex_interactive_commands_disable_paste_burst_per_process(monk
         agent_type="codex_code", task="First\r\nSecond\rThird", cwd=str(project_root), mode="readonly",
         model="", agent="", cli_session_id=session_id,
     )
-    expected = [r"C:\tools\codex.exe", "-c", "tui.disable_paste_burst=true"]
+    expected = [r"C:\tools\codex.exe", "-c", "tui.disable_paste_burst=true", "--sandbox", "read-only"]
     if session_id:
         expected += ["resume", session_id]
     expected += ["--cd", str(project_root)]
@@ -2003,7 +2003,8 @@ def test_cli_agent_terminal_resume_intent_spawns_stale_session(monkeypatch, tmp_
     assert session["canResume"] is False
 
 
-def test_cli_agent_lifecycle_close_event_persists_once(monkeypatch, tmp_path):
+@pytest.mark.parametrize("generation", [None, 1000])
+def test_cli_agent_lifecycle_close_event_persists_once(monkeypatch, tmp_path, generation):
     _isolate_developer_sandbox(monkeypatch, tmp_path)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *args, **kwargs: None)
@@ -2031,6 +2032,9 @@ def test_cli_agent_lifecycle_close_event_persists_once(monkeypatch, tmp_path):
         "cliSessionId": "MIMO-1",
     }
 
+    if generation is not None:
+        terminal_session["processStartedAtMs"] = generation
+
     first = session_service.append_cli_agent_lifecycle_event(
         "session-1",
         event="closed",
@@ -2056,6 +2060,14 @@ def test_cli_agent_lifecycle_close_event_persists_once(monkeypatch, tmp_path):
     assert [event.event_type for event in journal_events] == [EVENT_CLI_SESSION_LIFECYCLE]
     visible = model_visible_messages_from_events(journal_events)
     assert visible[0]["content"] == "MiMo Code 已关闭。"
+    if generation is not None:
+        terminal_session["processStartedAtMs"] = generation + 1
+        reopened = session_service.append_cli_agent_lifecycle_event("session-1", event="linked", terminal_session=terminal_session)
+        reclosed = session_service.append_cli_agent_lifecycle_event("session-1", event="closed", terminal_session=terminal_session)
+        assert reclosed["metadata"]["lifecycleKey"] != first["metadata"]["lifecycleKey"]
+        assert reopened["metadata"]["lifecycleKey"].endswith(":1001:MIMO-1")
+        assert len(load_turn_events(tmp_path, "session-1")) == 3
+
 
 
 def test_cli_agent_lifecycle_ledger_restores_detail_without_chat_state_messages(monkeypatch, tmp_path):
@@ -2140,6 +2152,17 @@ def test_cli_agent_lifecycle_link_event_persists_cli_session_id(monkeypatch, tmp
     lifecycle = journal_events[0].payload["lifecycle"]
     assert lifecycle["event"] == "linked"
     assert lifecycle["cliSessionId"] == "ses_linked"
+    from concurrent.futures import ThreadPoolExecutor
+    def retry(_):
+        return session_service.append_cli_agent_lifecycle_event("session-1", event="linked", terminal_session={
+            "terminalSessionId": "term-1", "cliRunId": "cli-run-1", "adapterId": "mimo_code",
+            "label": "MiMo Code", "cliSessionId": "ses_linked",
+        })
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replies = list(pool.map(retry, range(8)))
+    assert all(reply["id"] == event["id"] for reply in replies)
+    assert len(load_turn_events(tmp_path, "session-1")) == 1
+
 
 
 def test_cli_agent_terminal_reads_only_bounded_transcript_tail(tmp_path):

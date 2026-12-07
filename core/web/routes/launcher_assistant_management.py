@@ -163,6 +163,7 @@ async def runtime_item(request: Request):
     return await _operator_call(request, lambda: _service().read_runtime(*_credentials(request), "get", query))
 
 
+from core.web.services.external_management.cli_terminal_contracts import CliTerminalReadQuery, CliTerminalReadResponse
 from core.web.services.external_management.knowledge_catalog_contracts import KnowledgeCatalogQuery, KnowledgeCatalogResponse
 from core.web.services.external_management.platform_overview_contracts import PlatformOverviewQuery, PlatformOverviewResponse
 from core.web.services.external_management.research_contracts import ResearchReadQuery, ResearchReadResponse
@@ -206,6 +207,13 @@ async def read_session_content_summary(session_id: str, request: Request, max_tu
     if values.get("include_activity") == "true":
         query["include_activity"] = True
     return await _call(lambda: _service().read_session_content_summary(*_credentials(request), query))
+
+
+@router.get("/cli-terminal", response_model=CliTerminalReadResponse)
+async def read_cli_terminal(request: Request):
+    _require_control(request)
+    query = _closed_query(request, CliTerminalReadQuery)
+    return await _call(lambda: _service().read_cli_terminal(*_credentials(request), query))
 
 
 @router.get("/team-runs/recovery", response_model=TeamRecoveryResponse)

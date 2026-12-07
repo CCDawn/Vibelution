@@ -18,6 +18,7 @@ from .configuration_actions import CONFIGURATION_ACTION_MODELS, CONFIGURATION_AC
 from .team_lifecycle_contracts import TEAM_LIFECYCLE_ACTION_MODELS, TEAM_LIFECYCLE_ACTION_SCOPES, TEAM_LIFECYCLE_ACTION_HELP
 from .flow_contracts import FLOW_ACTION_MODELS, FLOW_ACTION_SCOPES, FLOW_ACTION_HELP, FLOW_SCOPES, FlowMutationResponse
 from .team_blueprint_contracts import TeamBlueprint
+from .cli_terminal_contracts import CLI_ACTION_HELP, CLI_ACTION_MODELS, CliTerminalReceipt
 
 Scope = Literal["agents:read", "agents:create", "agents:create:files", "agents:update", "agents:avatar", "agents:archive", "teams:run", "teams:read", "teams:results:read", "teams:directory:read", "rooms:read", "platform:describe", "platform:overview:read", "sessions:read", "sessions:pin", "sessions:parameters:read", "sessions:content:read", "legacy:receipts:read", "tasks:read", "source:read", "knowledge:catalog:read", "agents:directory:read", "agents:purge", "operations:read", "operations:control", "teams:manage:read", "teams:write", "agents:tool-policy:read", "agents:tool-policy:write", "knowledge:acl:read", "knowledge:acl:write", "teams:flows:read", "teams:flows:write", "teams:flows:run", "agents:dispatch-access:read", "agents:dispatch-access:write", "teams:create", "teams:archive", "agents:configuration:read", "agents:configuration:write", "sessions:create", "teams:run:blueprint", "sessions:message:send"]
 # Add scopes at the end so legacy bootstrap prefixes keep their meaning.
@@ -357,6 +358,8 @@ class ConfigUpdate(Closed):
 
 ACTION_MODELS = {"agent_create": AgentCreate, "agent_update": AgentUpdate, "agent_avatar": AgentAvatar, "agent_archive": AgentArchive, "agent_purge": AgentPurge, "agent_purge_batch": AgentPurgeBatch, "team_run": TeamRun, "session_pin": SessionPin, "authorization_upgrade": AuthorizationUpgrade, "runtime_command": RuntimeCommand}
 ACTION_SCOPES = {"agent_create": "agents:create", "agent_update": "agents:update", "agent_avatar": "agents:avatar", "agent_archive": "agents:archive", "agent_purge": "agents:purge", "agent_purge_batch": "agents:purge", "team_run": "teams:run", "session_pin": "sessions:pin", "authorization_upgrade": None, "runtime_command": "operations:control"}
+ACTION_MODELS.update(CLI_ACTION_MODELS)
+ACTION_SCOPES.update(dict.fromkeys(CLI_ACTION_MODELS, "operations:control"))
 ACTION_MODELS["session_create"] = SessionCreate
 ACTION_SCOPES["session_create"] = "sessions:create"
 ACTION_MODELS["session_message"] = SessionMessage
@@ -381,6 +384,7 @@ ACTION_SCOPES["team_recovery_confirm_deployment"] = "operations:control"
 
 def contracts() -> dict:
     descriptions = {
+        **CLI_ACTION_HELP,
         "runtime_command": "按 runtime_list/runtime_get 的精确 kind、resourceId、owner引用和 revision 控制原生工作。command仅允许该对象返回的commands；沿用独立operations:control及当前原生管理审批策略，full_access可自动批准。稳定request_id，unknown只查询原management_receipt，不换ID重放。外层completed仅证明原生控制应答；stopRequested/accepted不是实际终态，后续用runtime_get复核。revisionCheck=preflight_only表示版本只作预检，原生owner继续决定当前状态是否可执行。",
         "agent_create": "默认不授予任何工具或读写范围，派遣写任务也不会自动增加工具权限。文件任务可选固定 project_files_v1，须通过 personal_assistant_manage_tool 并具备 agents:create 和独立 agents:create:files；缺少时先 authorization_status，再用 authorization_upgrade 仅增加此权限。创建和权限升级按助理当前原生权限策略执行，full_access 可能自动批准。授权五个工具并持久生效；写入按当前权限和协作模式审批，edit/yolo 等模式可能自动批准。目标派遣任务的审批只有在完整预览、版本和执行参数均可验证时才能批准。目录遵守平台动态边界，含项目、Agent 工作区、项目存储、工具目录、临时目录和用户配置允许目录，未来可能变化；不能运行命令或测试。必须选择模型和稳定 request_id，未知结果查询原回执。",
         "agent_update": "按原生 configRevision 更新普通 Agent 名称、对话模型、提示词或人物/任务档案；拒绝权限、身份与生命周期字段。",
@@ -402,7 +406,7 @@ def contracts() -> dict:
     descriptions.update(AUTHORIZATION_REDUCTION_HELP)
     descriptions["research_command"] = "使用research_get返回的精确run/team/flow/node/task/checkpoint引用与revision推进研究任务；支持失败节点重试、人工任务裁决及运行对账。沿用真实operator、operations:control和原生CAS/稳定request_id；unknown只读原management_receipt，不换ID重放。人工裁决须有明确依据，受理不等于业务完成。"
     return {name: {"action": name, "description": descriptions[name], "parameters": model.model_json_schema(),
-                   "governed": name in {"team_run", "session_pin", "session_create", "session_message", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "runtime_command", "research_command", "team_recovery_confirm_deployment", *ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS, *FLOW_ACTION_MODELS, *AUTHORIZATION_REDUCTION_MODELS}, "scope": ACTION_SCOPES[name] or "operator:control"} for name, model in ACTION_MODELS.items()}
+                   "governed": name in {"team_run", "session_pin", "session_create", "session_message", "agent_archive", "agent_purge", "agent_purge_batch", "authorization_upgrade", "runtime_command", "research_command", "team_recovery_confirm_deployment", *CLI_ACTION_MODELS, *ASSET_ACTION_MODELS, *CONFIGURATION_ACTION_MODELS, *TEAM_LIFECYCLE_ACTION_MODELS, *FLOW_ACTION_MODELS, *AUTHORIZATION_REDUCTION_MODELS}, "scope": ACTION_SCOPES[name] or "operator:control"} for name, model in ACTION_MODELS.items()}
 
 
 # --- Launcher-canonical PA managed writes ------------------------------------
@@ -1272,7 +1276,7 @@ class AuthorizationStateResponse(Closed):
 
 class ReceiptResponse(Closed):
     status: Literal["completed", "unknown"]
-    action: Literal["agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "session_message", "authorization_upgrade", "runtime_command", "team_recovery_confirm_deployment", "team_update", "agent_tool_policy_update", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "research_command", "authorization_reduce", "authorization_revoke", "agent_dispatch_access_set", "team_create", "team_member_add", "team_member_remove", "team_archive", "agent_parameters_update", "agent_prompt_update"]
+    action: Literal["agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "agent_purge_batch", "team_run", "session_pin", "session_create", "session_message", "authorization_upgrade", "runtime_command", "team_recovery_confirm_deployment", "team_update", "agent_tool_policy_update", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "research_command", "authorization_reduce", "authorization_revoke", "agent_dispatch_access_set", "team_create", "team_member_add", "team_member_remove", "team_archive", "agent_parameters_update", "agent_prompt_update", "cli_terminal_start", "cli_terminal_task", "cli_terminal_stop"]
     requestId: str
     verified: bool
     reused: bool
@@ -1282,6 +1286,7 @@ class ReceiptResponse(Closed):
     authorization: AuthorizationView | AuthorizationReductionResult | None = None
     purge: AgentPurgeResult | None = None
     purgeBatch: AgentPurgeBatchResult | None = None
+    cliTerminal: CliTerminalReceipt | None = None
     operation: RuntimeCommandResponse | None = None
     recovery: TeamRecoveryDeploymentResponse | None = None
     asset: AssetMutationResponse | None = None
@@ -1348,10 +1353,11 @@ class DocumentationDescribeQuery(Closed):
         return value.strip()
 
 
-DocumentationAction = Literal["runtime_list", "runtime_get", "runtime_command", "team_asset_get", "team_update", "agent_tool_policy_get", "agent_tool_policy_update", "knowledge_acl_get", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_list", "flow_get", "flow_save", "flow_start", "session_list", "agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "session_config_get", "session_config_compare", "session_parameters_get", "session_pin", "team_list", "team_get", "room_list", "room_get", "authorization_status", "legacy_observers", "legacy_receipts", "knowledge_list", "research_get", "research_command", "management_reconcile", "agent_dispatch_access_get", "agent_dispatch_access_set", "team_create", "team_member_add", "team_member_remove", "team_archive", "team_archive_preview", "agent_config_get", "agent_prompt_get", "agent_tool_policy_inspect", "agent_parameters_update", "agent_prompt_update"]
+DocumentationAction = Literal["cli_terminal_read", "runtime_list", "runtime_get", "runtime_command", "team_asset_get", "team_update", "agent_tool_policy_get", "agent_tool_policy_update", "knowledge_acl_get", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_list", "flow_get", "flow_save", "flow_start", "session_list", "agent_create", "agent_update", "agent_avatar", "agent_archive", "agent_purge", "session_config_get", "session_config_compare", "session_parameters_get", "session_pin", "team_list", "team_get", "room_list", "room_get", "authorization_status", "legacy_observers", "legacy_receipts", "knowledge_list", "research_get", "research_command", "management_reconcile", "agent_dispatch_access_get", "agent_dispatch_access_set", "team_create", "team_member_add", "team_member_remove", "team_archive", "team_archive_preview", "agent_config_get", "agent_prompt_get", "agent_tool_policy_inspect", "agent_parameters_update", "agent_prompt_update"]
 # This maps documentation to already-migrated semantic actions. It grants no
 # HTTP execution and deliberately advertises no other registered API operation.
 DOCUMENTATION_ACTIONS = {
+    ("GET", "/api/v1/launcher-assistant-management/cli-terminal"): "cli_terminal_read",
     ("GET", "/api/v1/launcher-assistant-management/assets/agent-config"): "agent_config_get",
     ("GET", "/api/v1/launcher-assistant-management/assets/agent-prompt"): "agent_prompt_get",
     ("GET", "/api/v1/launcher-assistant-management/assets/tool-policy-inspect"): "agent_tool_policy_inspect",

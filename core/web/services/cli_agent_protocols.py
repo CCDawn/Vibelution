@@ -177,6 +177,26 @@ def detect_task_status(adapter_id: str, text: str, *, completion_marker: str = "
     return ""
 
 
+def codex_idle_composer(screen_text: str, cursor_row: int, cursor_col: int) -> bool:
+    """Recognize an empty, focused Codex composer on a rendered live screen."""
+    if cursor_col != 2:
+        return False
+    lines = screen_text.splitlines()
+    if not 0 <= cursor_row < len(lines):
+        return False
+    # Cursor and placeholder together distinguish an empty composer from a
+    # visible old composer or an edited draft with the cursor moved left.
+    composer = lines[cursor_row].rstrip()
+    if composer not in {"›", "› Ask Codex to do anything"}:
+        return False
+    footer = [line.strip() for line in lines[cursor_row + 1:] if line.strip()]
+    if not footer or len(footer) > 2:
+        return False
+    if len(footer) == 2 and (" · Context " not in footer[0] or " left" not in footer[0]):
+        return False
+    return re.fullmatch(r"(?:← for agents · )?\? for shortcuts(?: +⚠ [0-9]+ warnings? · f2 to view)?", footer[-1]) is not None
+
+
 def codex_screen_answer(screen_text: str, completion_marker: str) -> str | None:
     """Read the visible answer before the task's standalone completion marker."""
     if not completion_marker:

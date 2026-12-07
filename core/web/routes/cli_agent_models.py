@@ -8,7 +8,29 @@ response_model_exclude_unset=True.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class CliAgentLaunchPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agentType: str = Field(default="codex_code", min_length=1, max_length=80)
+    sourceSessionId: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$")
+    cwd: str = Field(default="", max_length=4096)
+    mode: Literal["readonly", "worktree"] = "readonly"
+
+
+class CliAgentAdapterResponse(BaseModel):
+    id: str
+    label: str
+    available: bool
+    supportedModes: list[str]
+
+
+class CliAgentAdaptersResponse(BaseModel):
+    adapters: list[CliAgentAdapterResponse]
 
 
 class CliAgentTerminalEnsurePayload(BaseModel):

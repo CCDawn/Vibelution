@@ -1039,6 +1039,23 @@ class ManagedAgentBackendClient:
             result.pop("activity", None)
         return result
 
+    async def management_cli_terminal_read(self, **parameters) -> dict[str, Any]:
+        from pydantic import ValidationError
+        from core.web.services.external_management.cli_terminal_contracts import CliTerminalReadQuery, CliTerminalReadResponse
+        try:
+            query = CliTerminalReadQuery.model_validate(parameters)
+        except ValidationError:
+            raise BackendClientError("Invalid CLI terminal query.", code="INVALID_MANAGEMENT_REQUEST") from None
+        result = await self._management_directory_read(
+            "/cli-terminal?" + urlencode(query.model_dump()), CliTerminalReadResponse,
+        )
+        task = result["task"]
+        if ((result["sourceSessionId"], result["terminalSessionId"]) != (query.source_session_id, query.terminal_session_id)
+                or task is not None and task["sourceRequestId"] is not None and task["sourceRequestId"] != query.task_request_id
+                or len(result["output"]) > query.limit):
+            raise BackendClientError("CLI terminal read identity changed.", code="BACKEND_PROTOCOL_ERROR")
+        return result
+
     async def management_team_recovery(self, **parameters):
         from pydantic import ValidationError
         from core.web.services.external_management.team_recovery_contracts import TeamRecoveryQuery, TeamRecoveryResponse
@@ -1222,7 +1239,7 @@ class ManagedAgentBackendClient:
                 return _platform_receipt(payload, action, request_id)
             except (ValidationError, ValueError, TypeError, KeyError):
                 raise BackendClientError("Invalid platform management receipt.", code="BACKEND_PROTOCOL_ERROR") from None
-        if any(payload.get(key) is not None for key in ("operation", "asset", "flow", "research", "recovery")):
+        if any(payload.get(key) is not None for key in ("operation", "asset", "flow", "research", "recovery", "cliTerminal")):
             raise BackendClientError("Unexpected platform management result.", code="BACKEND_PROTOCOL_ERROR")
         if action in {"authorization_reduce", "authorization_revoke"}:
             from core.web.services.external_management.authorization_reduction_contracts import AuthorizationReductionResponse

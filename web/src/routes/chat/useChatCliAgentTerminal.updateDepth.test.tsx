@@ -11,8 +11,9 @@
  */
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { ConversationMessage } from "../../api/types";
 import {
   useChatCliAgentTerminal,
   type UseChatCliAgentTerminalOptions,
@@ -26,9 +27,11 @@ type DerivedSnapshot = {
 };
 
 let hookResults: DerivedSnapshot[] = [];
+let latestResult: ReturnType<typeof useChatCliAgentTerminal>;
 
 function Host({ options }: { options: UseChatCliAgentTerminalOptions }) {
-  const { cliAgentRunTabs, mountedCliAgentRuns } = useChatCliAgentTerminal(options);
+  latestResult = useChatCliAgentTerminal(options);
+  const { cliAgentRunTabs, mountedCliAgentRuns } = latestResult;
   hookResults.push({ cliAgentRunTabs, mountedCliAgentRuns });
   return null;
 }
@@ -78,4 +81,60 @@ describe("useChatCliAgentTerminal update-depth regression", () => {
       root.unmount();
     });
   });
+});
+
+it("reopens the same terminal scope after close and waits for its persisted link before selecting it", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const setActiveTab = vi.fn();
+  const options = baseOptions({ setActiveTab });
+  const linkedMessage: ConversationMessage = {
+    id: "first-open",
+    role: "assistant",
+    timestamp: "2026-12-07T12:00:00Z",
+    metadata: {
+      kind: "cli_agent_lifecycle",
+      event: "linked",
+      cliRunId: "run-1",
+      adapterId: "codex_code",
+      cwd: "/project",
+      terminalSessionId: "terminal-1",
+    },
+  };
+  const closedMessage: ConversationMessage = {
+    ...linkedMessage,
+    id: "closed",
+    metadata: { ...linkedMessage.metadata, event: "closed" },
+  };
+
+  try {
+    await act(async () => {
+      root.render(<Host options={{ ...options, detailMessages: [linkedMessage] }} />);
+    });
+    const [run] = latestResult.cliAgentRunTabs;
+    expect(run.id).toBe("run-1");
+
+    await act(async () => {
+      latestResult.handleCliAgentTerminalSessionChange(run.id, { status: "closed", terminalSessionId: "terminal-1" });
+    });
+    await act(async () => latestResult.closeCliAgentRun(run));
+    expect(latestResult.cliAgentRunTabs).toEqual([]);
+
+    await act(async () => {
+      root.render(<Host options={{ ...options, detailMessages: [linkedMessage, closedMessage] }} />);
+    });
+    await act(async () => latestResult.reopenCliAgentRun("s1", "run-1"));
+    expect(setActiveTab).not.toHaveBeenCalled();
+
+    const relaunched = { ...linkedMessage, id: "second-open" };
+    await act(async () => {
+      root.render(<Host options={{ ...options, detailMessages: [linkedMessage, closedMessage, relaunched] }} />);
+    });
+    expect(latestResult.cliAgentRunTabs.map((tab) => tab.id)).toEqual(["run-1"]);
+    expect(setActiveTab).toHaveBeenCalledExactlyOnceWith("s1", "cli-agent-run:run-1");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
 });

@@ -265,6 +265,7 @@ def test_pipe_spawn_preserves_term_without_claiming_terminal_capabilities(monkey
 
     monkeypatch.setattr(cli_agent_service, "_run_environment", lambda: dict(source_env))
     monkeypatch.setattr(terminal_service, "_is_windows_platform", lambda: windows)
+    monkeypatch.setattr(terminal_service, "supports_posix_terminal", lambda: False)
     monkeypatch.setattr(terminal_service, "PtyProcess", None)
     monkeypatch.setattr(terminal_service, "OwnedProcess", SimpleNamespace(spawn=spawn))
 

@@ -131,6 +131,10 @@ def _target(value: dict) -> dict:
         for key in ("projectId", "agentId", "sessionId"):
             _string(value[key], 160)
             _require(value[key] == value[key].strip())
+    elif kind == "cli_terminal":
+        _require(set(value) == {"kind", "projectId", "sessionId", "terminalSessionId"})
+        for key in ("projectId", "sessionId", "terminalSessionId"):
+            _identifier(value[key])
     else:
         _require(False)
     return dict(value)
@@ -722,7 +726,9 @@ class SubscriptionStore:
         with self._state(write=True) as subscriptions:
             row = self._row(subscriptions, subscription_id)
             send = row["outbox"].get(request_id)
-            if (row["target"]["kind"] != "native_session" or send is None or send["state"] not in {"reserved", "unknown"}
+            kind = row["target"]["kind"]
+            known_unsent = kind == "native_session" or (kind == "cli_terminal" and reason == "CONVERSATION_SEND_CANCELLED")
+            if (not known_unsent or send is None or send["state"] not in {"reserved", "unknown"}
                     or send["state"] != snapshot["state"] or send["deliveryEvidence"]
                     or send["updatedAt"] != snapshot["updatedAt"] or send["contentHash"] != snapshot["contentHash"]):
                 return False

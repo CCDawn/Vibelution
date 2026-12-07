@@ -15,6 +15,7 @@ import { AgentSessionTabStrip, type AgentSessionTabStripProps, type SessionBarRa
 import { CompanionConversationHeader } from "../companions/CompanionConversationHeader";
 import styles from "../ChatCodingRoute.styles";
 import { ChatCenterTabStrip } from "./ChatCenterTabStrip";
+import { ChatCliAgentLaunchButton } from "./ChatCliAgentLaunchButton";
 import { ChatTokenSpeedIndicator } from "./ChatTokenSpeedIndicator";
 import { cliAgentRunTabId, type CliAgentRunView } from "./cliAgentRunModel";
 import type { PaneDockPayload, SessionBarDockChip } from "./chatPaneDock";
@@ -34,6 +35,7 @@ export type ChatCodingCenterTabsProps = {
   selectedChatAgentId: string;
   agentSessionTabs: SessionSummary[];
   cliAgentRunTabs: CliAgentRunView[];
+  onCliAgentLaunched?: (sessionId: string, cliRunId: string) => Promise<void>;
   activeCompanion: VirtualHumanCompanion | null;
   leftOverlayVisible: boolean;
   rightOverlayVisible: boolean;
@@ -105,6 +107,7 @@ export function ChatCodingCenterTabs({
   selectedChatAgentId,
   agentSessionTabs,
   cliAgentRunTabs,
+  onCliAgentLaunched,
   activeCompanion,
   leftOverlayVisible,
   rightOverlayVisible,
@@ -228,14 +231,30 @@ export function ChatCodingCenterTabs({
             : String(agentSessionTabs.length)}
         </VButton>
       ) : null}
-      sessionActionsControl={headerExportVisible && conversationModel ? <ConversationShareExportButton
-        key={conversationModel.sessionId}
-        sessionId={conversationModel.sessionId}
-        messages={conversationModel.messages}
-        language={lang}
-        presentation="menu"
-        isDisabled={conversationModel.messages.length === 0}
-      /> : undefined}
+      sessionActionsControl={
+        (activeSessionId && onCliAgentLaunched) || (headerExportVisible && conversationModel) ? (
+          <>
+            {activeSessionId && onCliAgentLaunched && (
+              <ChatCliAgentLaunchButton
+                key={activeSessionId}
+                lang={lang}
+                sourceSessionId={activeSessionId}
+                onLaunched={(cliRunId) => onCliAgentLaunched(activeSessionId, cliRunId)}
+              />
+            )}
+            {headerExportVisible && conversationModel && (
+              <ConversationShareExportButton
+                key={conversationModel.sessionId}
+                sessionId={conversationModel.sessionId}
+                messages={conversationModel.messages}
+                language={lang}
+                presentation="menu"
+                isDisabled={conversationModel.messages.length === 0}
+              />
+            )}
+          </>
+        ) : undefined
+      }
       taskProgressControl={taskPlan && activeSessionId ? (
         <ConversationTodoProgressButton
           key={activeSessionId}

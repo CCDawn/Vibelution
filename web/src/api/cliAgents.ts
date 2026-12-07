@@ -9,6 +9,23 @@ function sendJson<T>(url: string, method: string, body?: unknown, signal?: Abort
   });
 }
 
+export type CliAgentLaunchMode = "readonly" | "worktree";
+
+export function listCliAgentAdapters(): Promise<{
+  adapters: Array<{ id: string; label: string; available: boolean }>;
+}> {
+  return sendJson("/api/cli-agents/adapters", "GET");
+}
+
+export function launchCliAgentTerminalSession(body: {
+  agentType: string;
+  sourceSessionId: string;
+  cwd: string;
+  mode: CliAgentLaunchMode;
+}): Promise<{ cliRunId: string }> {
+  return sendJson("/api/cli-agents/terminal-sessions/launch", "POST", body);
+}
+
 export function ensureCliAgentTerminalSession<T>(
   body: Record<string, unknown>,
   options?: { signal?: AbortSignal },

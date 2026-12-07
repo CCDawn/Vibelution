@@ -521,6 +521,25 @@ class ManagementService:
             raise ManagementError("AUTHORIZATION_CONFLICT", 409)
         return result
 
+    def read_cli_terminal(self, subject: str, capability: str, parameters: dict) -> dict:
+        from .cli_terminal import read
+        from .cli_terminal_contracts import CLI_READ_SCOPES, CliTerminalReadQuery, CliTerminalReadResponse
+
+        visibility, content = CLI_READ_SCOPES
+        grant = self._authorize(subject, capability, visibility)
+        self._authorize(subject, capability, content)
+        try:
+            query = CliTerminalReadQuery.model_validate(parameters)
+        except ValidationError:
+            raise ManagementError("INVALID_INPUT", 422) from None
+        key = self._request_key(subject, "cli_terminal_task", query.task_request_id) if query.task_request_id else ""
+        result = CliTerminalReadResponse.model_validate(
+            read(self.native, query, project_id=grant["binding"]["projectId"], request_key=key)
+        ).model_dump()
+        if self._authorize(subject, capability, content) != grant:
+            raise ManagementError("AUTHORIZATION_CONFLICT", 409)
+        return result
+
     def read_session_config(self, subject: str, capability: str, session_id: str) -> dict:
         from .contracts import SessionMetadataQuery
         self._authorize(subject, capability, "sessions:read")
@@ -807,6 +826,10 @@ class ManagementService:
             # The target's Session Journal owns the body. Keep only its digest in the management intent.
             retained_parameters = {key: value for key, value in parameters.items() if key != "text"}
             retained_parameters["textDigest"] = digest(parameters["text"])
+        if action == "cli_terminal_task":
+            # Recovery uses the target and digest. The native task owns the body.
+            retained_parameters = {key: value for key, value in parameters.items() if key != "task"}
+            retained_parameters["taskDigest"] = digest(parameters["task"])
         fingerprint = digest(retained_parameters)
         path = self.store.path("requests", key)
         subject_lock = self.store.lock("subjects", subject) if launcher_bound_write else nullcontext()
@@ -875,7 +898,9 @@ class ManagementService:
                             # deletion; replay never re-executes a recorded item.
                             self.store.write(path, record)
                 elif action in PLATFORM_ACTIONS:
-                    record["nativeResult"] = execute_platform_action(self.native, action, parameters, marker)
+                    record["nativeResult"] = execute_platform_action(
+                        self.native, action, retained_parameters, marker, cli_task=parameters.get("task", "")
+                    )
                 else:
                     agent = getattr(self.native, {"agent_create": "create", "agent_update": "update", "agent_avatar": "avatar", "agent_archive": "archive"}[action])(parameters, marker)
             except ManagementError as exc:

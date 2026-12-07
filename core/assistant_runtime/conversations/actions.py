@@ -45,6 +45,13 @@ class _NativeTarget(_Arguments):
     sessionId: _Identifier
 
 
+class _CliTerminalTarget(_Arguments):
+    kind: Literal["cli_terminal"]
+    projectId: _Identifier
+    sessionId: _Identifier = Field(description="CLI 终端的 sourceSessionId")
+    terminalSessionId: _Identifier
+
+
 class _Reference(_Arguments):
     subscription_id: _Identifier
 
@@ -55,7 +62,7 @@ class _Criterion(_Arguments):
 
 
 class _Subscribe(_Reference):
-    target: _CodexTarget | _NativeTarget = Field(discriminator="kind")
+    target: _CodexTarget | _NativeTarget | _CliTerminalTarget = Field(discriminator="kind")
     goal: str = Field(min_length=1, max_length=MAX_GOAL)
     acceptance_criteria: list[_Criterion] | None = Field(default=None, min_length=1, max_length=MAX_CRITERIA)
 

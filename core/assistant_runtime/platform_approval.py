@@ -7,9 +7,10 @@ import re
 import unicodedata
 
 from pydantic import ValidationError
+from core.web.services.external_management.cli_terminal_contracts import CLI_ACTION_MODELS
 from .team_management_approval import TEAM_MANAGEMENT_ACTIONS, team_management_approval_summary
 
-PLATFORM_MANAGEMENT_ACTIONS = frozenset({"dispatch_cancel", "session_create", "task_session_cleanup", "runtime_command", "team_update", "team_recovery_confirm_deployment",
+PLATFORM_MANAGEMENT_ACTIONS = frozenset({"dispatch_cancel", "session_create", "task_session_cleanup", "runtime_command", *CLI_ACTION_MODELS, "team_update", "team_recovery_confirm_deployment",
     "agent_parameters_update", "agent_prompt_update",
     "agent_tool_policy_update", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "agent_dispatch_access_set", *TEAM_MANAGEMENT_ACTIONS})
 
@@ -59,7 +60,7 @@ def platform_management_approval_summary(action, parameters):
     except (ValidationError, TypeError, KeyError, UnicodeError, RecursionError) as error:
         raise ValueError("Invalid platform management arguments") from error
     target_keys = {"project_id", "request_id", "dispatch_id", "native_task_id", "agent_id", "team_id", "flow_id",
-        "kind", "resource_id", "session_id", "knowledge_base_id", "target_agent_id", "expected_revision",
+        "kind", "resource_id", "session_id", "source_session_id", "terminal_session_id", "knowledge_base_id", "target_agent_id", "expected_revision",
         "expected_config_revision", "expected_agent_updated_at", "expected_policy_fingerprint",
         "expected_registry_version", "expected_registry_fingerprint", "expected_team_fingerprint",
         "expected_acl_fingerprint", "expectedRevision", "expected_public_config_hash", "expected_eligibility_fingerprint",
@@ -68,7 +69,7 @@ def platform_management_approval_summary(action, parameters):
     for key, value in targets.items():
         if not _displayable(value):
             raise ValueError("Platform target cannot be displayed safely")
-        if (key in {"project_id", "agent_id", "team_id", "flow_id", "resource_id", "session_id", "native_task_id", "target_agent_id"}
+        if (key in {"project_id", "agent_id", "team_id", "flow_id", "resource_id", "session_id", "source_session_id", "terminal_session_id", "native_task_id", "target_agent_id"}
                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", value) is None):
             raise ValueError("Platform target identity is invalid")
     delta, content_omitted, details_omitted = {}, False, False
@@ -78,6 +79,15 @@ def platform_management_approval_summary(action, parameters):
         changed, delta = ["session"], {"title": values["title"], "activate": False}
     elif action == "task_session_cleanup":
         changed, delta = ["session"], {"operation": "delete_task_session", "preserveTaskReceipt": True, "preserveWorkspace": True}
+    elif action == "cli_terminal_start":
+        changed, delta = ["terminal"], {"operation": "start", "agentType": "codex_code",
+                                        "mode": values["mode"], "cwd": values["cwd"]}
+    elif action == "cli_terminal_task":
+        changed, delta = ["task"], {"operation": "submit_task", "taskChars": str(len(values["task"])),
+                                    "taskDigest": _digest(values["task"])}
+        content_omitted = True
+    elif action == "cli_terminal_stop":
+        changed, delta = ["terminal"], {"operation": "stop"}
     elif action == "runtime_command":
         changed, delta = ["command"], {"command": values["command"]}
     elif action == "team_recovery_confirm_deployment":

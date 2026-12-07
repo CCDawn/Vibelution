@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 import uuid
@@ -53,13 +54,51 @@ def _task_store() -> task_registry.RuntimeTaskStore:
         return store
 
 
+def _request_task_id(client_request_id: str) -> str:
+    if not isinstance(client_request_id, str) or not client_request_id.strip() or len(client_request_id) > 512:
+        raise ValueError("Invalid CLI task request id")
+    return "cli-request-" + hashlib.sha256(client_request_id.encode()).hexdigest()
+
+
+def read_cli_agent_task_for_request(client_request_id: str) -> dict[str, Any]:
+    """Read the original durable task; never dispatch input during recovery."""
+    return _read_task_state(_request_task_id(client_request_id))
+
+
 def submit_cli_agent_task(
+    *, terminal_session: dict[str, Any], task: str, timeout_seconds: int,
+    output_limit: int, source: str = "tool_call", client_request_id: str | None = None,
+) -> dict[str, Any]:
+    arguments = dict(terminal_session=terminal_session, task=task, timeout_seconds=timeout_seconds,
+                     output_limit=output_limit, source=source)
+    if client_request_id is None:
+        return _submit_cli_agent_task(**arguments)
+    task_id = _request_task_id(client_request_id)
+    fingerprint = hashlib.sha256(json.dumps({
+        "terminalSessionId": terminal_session.get("terminalSessionId"),
+        "sourceSessionId": terminal_session.get("sourceSessionId"),
+        "task": str(task or "").strip(), "source": source,
+        "timeoutSeconds": timeout_seconds, "outputLimit": output_limit,
+    }, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+    with cross_process_file_lock(_task_store().task_state_path(task_id).with_suffix(".admission")):
+        previous = _read_task_state(task_id)
+        if previous:
+            if previous.get("requestFingerprint") != fingerprint:
+                return _error_result("CLI_AGENT_TASK_REQUEST_CONFLICT", "Request id is already bound to another task.")
+            return _public_task_result(previous, terminal_session=terminal_session)
+        return _submit_cli_agent_task(**arguments, request_identity={
+            "taskId": task_id, "clientRequestId": client_request_id, "requestFingerprint": fingerprint,
+        })
+
+
+def _submit_cli_agent_task(
     *,
     terminal_session: dict[str, Any],
     task: str,
     timeout_seconds: int,
     output_limit: int,
     source: str = "tool_call",
+    request_identity: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Send one logical task to a persistent terminal, respecting adapter+cwd task locks."""
 
@@ -101,6 +140,7 @@ def submit_cli_agent_task(
             output_limit=output_chars,
             source=source,
             created_at=now,
+            request_identity=request_identity,
         )
         # Registration goes through the unified runtime task registry: the
         # branchGeneration fencing stamp is mandatory there (missing session
@@ -120,7 +160,10 @@ def submit_cli_agent_task(
     try:
         from . import cli_agent_terminal_service
 
-        cli_agent_terminal_service.write_cli_agent_terminal_input(terminal_session_id, payload)
+        if source == "pa_management":
+            cli_agent_terminal_service.write_bound_codex_task_input(terminal_session, payload)
+        else:
+            cli_agent_terminal_service.write_cli_agent_terminal_input(terminal_session_id, payload)
     except Exception as exc:
         with _TASK_LOCK:
             task_state = _read_task_state(str(task_state.get("taskId") or "")) or task_state
@@ -135,6 +178,7 @@ def submit_cli_agent_task(
 
     with _TASK_LOCK:
         task_state = _read_task_state(str(task_state.get("taskId") or "")) or task_state
+        task_state.setdefault("sentAt", _now_iso())
         # The reader can publish progress or settle the task while input is
         # being written. An acknowledgement must not reopen that newer state.
         if task_state.get("status") == "queued":
@@ -142,7 +186,7 @@ def submit_cli_agent_task(
             task_state["code"] = "CLI_AGENT_TASK_SENT"
             task_state["sentAt"] = _now_iso()
             task_state["updatedAt"] = task_state["sentAt"]
-            _write_task_state(task_state)
+        _write_task_state(task_state)
     return _public_task_result(task_state, terminal_session=terminal_session, output_limit=output_chars)
 
 
@@ -155,7 +199,7 @@ def ingest_terminal_output(terminal_session: dict[str, Any], chunk: str) -> None
     finalized: dict[str, Any] | None = None
     with _TASK_LOCK:
         task_state = _active_task_for_terminal(terminal_session_id)
-        if not task_state:
+        if not task_state or not _same_terminal_generation(task_state, terminal_session):
             return
         adapter_id = str(task_state.get("adapterId") or terminal_session.get("adapterId") or "").strip()
         task_state["status"] = "running"
@@ -164,7 +208,7 @@ def ingest_terminal_output(terminal_session: dict[str, Any], chunk: str) -> None
         task_state["output"] = _bounded_output(str(task_state.get("output") or "") + str(chunk or ""))
         _capture_terminal_screen(task_state, terminal_session)
         marker = str(task_state.get("completionMarker") or "")
-        if adapter_id == "codex_code" and terminal_session.get("transport") == "conpty":
+        if adapter_id == "codex_code" and terminal_session.get("transport") in {"conpty", "posix-pty"}:
             # ConPTY emits cursor moves and redraws, not a linear transcript.
             answer = protocols.codex_screen_answer(str(task_state.get("screenTextDelta") or ""), marker)
             detected = "completed" if answer is not None else ""
@@ -201,7 +245,7 @@ def mark_terminal_closed(terminal_session: dict[str, Any], *, status: str = "exi
     finalized: dict[str, Any] | None = None
     with _TASK_LOCK:
         task_state = _active_task_for_terminal(terminal_session_id)
-        if not task_state:
+        if not task_state or not _same_terminal_generation(task_state, terminal_session):
             return
         _complete_task_state(
             task_state,
@@ -292,13 +336,37 @@ def _restore_pending_finalizations() -> None:
 
 
 def recover_pending_cli_agent_task_results_on_startup() -> dict[str, Any]:
-    """Start receipt recovery without submitting or restarting any CLI child."""
+    """Reconcile lost owners before a reopened terminal can accept new work."""
+    from . import cli_agent_terminal_service as terminals
+
+    states = _task_store().active_task_states()
+    for previous in states:
+        if previous.get("status") not in ACTIVE_STATUSES:
+            continue
+        try:
+            terminal = terminals.get_cli_agent_terminal_session(previous["terminalSessionId"])
+        except terminals.CliAgentTerminalError:
+            terminal = {}
+        if terminal.get("alive") and _same_terminal_generation(previous, terminal):
+            continue
+        with _TASK_LOCK:
+            current = _read_task_state(previous["taskId"])
+            if current.get("status") in ACTIVE_STATUSES:
+                _complete_task_state(current, status="failed", code="CLI_AGENT_TERMINAL_UNCONFIRMED",
+                                     reason="runtime_owner_lost")
+                _persist_task_for_finalization(current)
     with _TASK_LOCK:
         _restore_pending_finalizations()
         count = len(_PENDING_FINALIZATIONS)
-    if count:
+        active_count = sum(state.get("status") in ACTIVE_STATUSES for state in _task_store().active_task_states())
+    if count or active_count:
         _ensure_watcher_started()
-    return {"pendingResultCount": count}
+    return {"pendingResultCount": count, "activeTaskCount": active_count}
+
+
+def _same_terminal_generation(task: dict[str, Any], terminal: dict[str, Any]) -> bool:
+    generation = task.get("terminalProcessStartedAt")
+    return not generation or generation == terminal.get("processStartedAt")
 
 
 def _result_delivery_pending(state: dict[str, Any]) -> bool:
@@ -396,13 +464,15 @@ def _initial_task_state(
     output_limit: int,
     source: str,
     created_at: str,
+    request_identity: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     adapter_id = cli_agent_service._normalize_id(terminal_session.get("adapterId") or terminal_session.get("agentType") or "")
     terminal_session_id = str(terminal_session.get("terminalSessionId") or "").strip()
-    task_id = _stable_task_id(terminal_session_id=terminal_session_id, task=task, created_at=created_at)
+    task_id = (request_identity or {}).get("taskId") or _stable_task_id(terminal_session_id=terminal_session_id, task=task, created_at=created_at)
     protocol = protocols.protocol_for_adapter(adapter_id)
     completion_marker = protocols.completion_marker_for_task(task_id) if protocol.marker_completion_required else ""
     return {
+        **(request_identity or {}),
         "schemaVersion": 1,
         "taskId": task_id,
         "status": "queued",
@@ -411,6 +481,7 @@ def _initial_task_state(
         "adapterId": adapter_id,
         "label": str(terminal_session.get("label") or adapter_id or "CLI Agent").strip(),
         "terminalSessionId": terminal_session_id,
+        "terminalProcessStartedAt": terminal_session.get("processStartedAt"),
         "cliRunId": str(terminal_session.get("cliRunId") or "").strip(),
         "lockKey": str(terminal_session.get("lockKey") or "").strip(),
         "sourceSessionId": str(terminal_session.get("sourceSessionId") or "").strip(),

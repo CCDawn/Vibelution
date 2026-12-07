@@ -6,6 +6,8 @@ from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import StreamingResponse
 
 from core.web.routes.cli_agent_models import (
+    CliAgentLaunchPayload,
+    CliAgentAdaptersResponse,
     CliAgentTerminalEnsurePayload,
     CliAgentTerminalInputPayload,
     CliAgentTerminalResizePayload,
@@ -26,11 +28,29 @@ from core.web.services.session_service import append_cli_agent_lifecycle_event
 router = APIRouter(tags=["cli-agents"])
 
 
+@router.get("/cli-agents/adapters", response_model=CliAgentAdaptersResponse)
+def cli_agent_adapters() -> dict:
+    from core.web.services.cli_agent_service import list_cli_agent_adapters
+    return {"adapters": list_cli_agent_adapters()}
+
+
+@router.post("/cli-agents/terminal-sessions/launch", response_model=CliAgentTerminalSessionResponse,
+             response_model_exclude_unset=True)
+def cli_agent_terminal_launch(payload: CliAgentLaunchPayload) -> dict:
+    from core.web.services.cli_agent_workbench import launch
+    try:
+        return launch(agent_type=payload.agentType, source_session_id=payload.sourceSessionId,
+                      cwd=payload.cwd, mode=payload.mode)
+    except CliAgentTerminalError as exc:
+        _raise_terminal_error(exc)
+
+
 def _raise_terminal_error(exc: CliAgentTerminalError) -> None:
     status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
     if exc.code in {"TERMINAL_SESSION_NOT_FOUND", "UNSUPPORTED_CLI_AGENT"}:
         status_code = status.HTTP_404_NOT_FOUND
-    if exc.code in {"TERMINAL_SESSION_NOT_RUNNING", "TERMINAL_SESSION_CLOSED", "WORKTREE_REQUIRED", "CWD_OUTSIDE_ALLOWED_ROOTS"}:
+    if exc.code in {"TERMINAL_SESSION_NOT_RUNNING", "TERMINAL_SESSION_CLOSED", "WORKTREE_REQUIRED", "CWD_OUTSIDE_ALLOWED_ROOTS",
+                    "TERMINAL_SOURCE_CONFLICT", "OPERATION_UNCONFIRMED"}:
         status_code = status.HTTP_409_CONFLICT
     detail = {"code": exc.code, "message": exc.message}
     detail.update(getattr(exc, "details", {}) or {})
@@ -128,7 +148,7 @@ def cli_agent_terminal_stop(terminal_session_id: str) -> dict:
     try:
         session = stop_cli_agent_terminal_session(terminal_session_id)
         source_session_id = str(session.get("sourceSessionId") or "").strip()
-        if source_session_id:
+        if source_session_id and not session.get("alive") and session.get("status") in {"closed", "stopped", "exited"}:
             lifecycle_event = append_cli_agent_lifecycle_event(
                 source_session_id,
                 event="closed",

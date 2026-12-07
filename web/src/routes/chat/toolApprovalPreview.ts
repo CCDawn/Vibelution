@@ -9,7 +9,7 @@ export { autonomyActionIsKnown, autonomyApprovalPreviewIsValid } from "./autonom
 
 const PLATFORM_MANAGE_ACTIONS = new Set(["dispatch_cancel", "runtime_command", "team_update", "agent_tool_policy_update",
   "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "agent_dispatch_access_set",
-  "session_create", "task_session_cleanup"]);
+  "session_create", "task_session_cleanup", "cli_terminal_start", "cli_terminal_task", "cli_terminal_stop"]);
 type PreviewRule = (value: unknown) => boolean;
 const previewRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const previewText = (value: unknown, max = 160, empty = false) => typeof value === "string"
@@ -81,6 +81,31 @@ export function platformManagementPreviewIsValid(summary: Record<string, unknown
     return previewExact(targets, targetRules) && sameFields("session") && summary.assistantContentOmitted === false
       && previewExact(delta, { operation: previewOneOf("delete_task_session"),
         preserveTaskReceipt: previewOneOf(true), preserveWorkspace: previewOneOf(true) });
+  }
+  if (action === "cli_terminal_start") {
+    targetRules.source_session_id = previewId;
+    return previewExact(targets, targetRules) && sameFields("terminal") && summary.assistantContentOmitted === false
+      && previewExact(delta, {
+        operation: previewOneOf("start"),
+        agentType: previewOneOf("codex_code"),
+        mode: previewOneOf("readonly", "worktree"),
+        cwd: value => typeof value === "string" && previewText(value, 512, delta.mode === "readonly")
+          && value.trim() === value,
+      });
+  }
+  if (action === "cli_terminal_task" || action === "cli_terminal_stop") {
+    targetRules.source_session_id = previewId;
+    targetRules.terminal_session_id = previewId;
+    if (!previewExact(targets, targetRules)) return false;
+    if (action === "cli_terminal_task") {
+      return sameFields("task") && summary.assistantContentOmitted === true && previewExact(delta, {
+        operation: previewOneOf("submit_task"),
+        taskChars: value => previewDecimal(value) && Number(value) >= 1 && Number(value) <= 4000,
+        taskDigest: previewDigest,
+      });
+    }
+    return sameFields("terminal") && summary.assistantContentOmitted === false
+      && previewExact(delta, { operation: previewOneOf("stop") });
   }
   if (action === "runtime_command") {
     targetRules.kind = previewOneOf("session_turn", "runtime_task", "external_task", "team_run", "supervised_run", "self_evolution_run", "research_run");
@@ -401,6 +426,8 @@ export function conversationSubscriptionPreviewIsValid(summary: Record<string, u
     || !text(values.goal, 2000, { multiline: true }) || !previewRecord(values.target)
     || (hasCriteria && !conversationAcceptanceCriteriaAreValid(values.acceptance_criteria))) return false;
   const target = values.target as Record<string, unknown>;
+  if (target.kind === "cli_terminal") return Object.keys(target).length === 4
+    && ["projectId", "sessionId", "terminalSessionId"].every(key => id(target[key]));
   if (target.kind === "native_session") return Object.keys(target).length === 4
     && ["projectId", "agentId", "sessionId"].every(key => id(target[key]));
   return target.kind === "codex_desktop" && target.app === "codex"
@@ -542,7 +569,9 @@ export function toolApprovalActionPreview(
       const targetLabels: Record<string, [string, string]> = { project_id: ["项目", "Project"], request_id: ["请求 ID", "Request ID"],
         dispatch_id: ["原派遣 ID", "Original dispatch ID"], native_task_id: ["原生任务 ID", "Native task ID"],
         agent_id: ["Agent", "Agent"], team_id: ["团队", "Team"], flow_id: ["Flow", "Flow"], kind: ["运行类型", "Run kind"],
-        resource_id: ["运行 ID", "Run ID"], session_id: ["会话 ID", "Session ID"], knowledge_base_id: ["知识库", "Knowledge base"],
+        resource_id: ["运行 ID", "Run ID"], session_id: ["会话 ID", "Session ID"],
+        source_session_id: ["来源会话 ID", "Source session ID"], terminal_session_id: ["终端会话 ID", "Terminal session ID"],
+        knowledge_base_id: ["知识库", "Knowledge base"],
         target_agent_id: ["目标 Agent", "Target agent"], expected_revision: ["预期版本", "Expected revision"], expectedRevision: ["Flow 预期版本", "Expected Flow revision"],
         expected_config_revision: ["预期配置版本", "Expected config revision"], expected_agent_updated_at: ["Agent 原更新时间", "Previous agent update"],
         expected_policy_fingerprint: ["原工具策略指纹", "Previous policy fingerprint"], expected_registry_version: ["工具注册表版本", "Tool registry version"],
@@ -553,6 +582,8 @@ export function toolApprovalActionPreview(
       const quote = (value: unknown) => JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
         char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
       const deltaLabels: Record<string, [string, string]> = { operation: ["操作", "Operation"], command: ["控制命令", "Control command"],
+        agentType: ["CLI 类型", "CLI type"], mode: ["权限模式", "Access mode"], cwd: ["工作目录", "Working directory"],
+        taskChars: ["任务字符数", "Task character count"], taskDigest: ["任务摘要", "Task digest"],
         title: ["会话标题", "Session title"], activate: ["切换到新会话", "Switch to the new session"],
         preserveTaskReceipt: ["保留任务回执", "Keep task receipt"], preserveWorkspace: ["保留工作区", "Keep workspace"],
         enabled: ["允许所示 Agent 接单", "Allow this agent to receive tasks"],
@@ -574,6 +605,9 @@ export function toolApprovalActionPreview(
         localIntegration: ["本地合入", "Local integration"] };
       let scopeText = lang === "zh" ? "对象、版本和权限变化绑定本次原生请求；控制受理不代表任务完成。"
         : "Targets, revisions and permission changes bind this native request; acceptance does not prove completion.";
+      if (action === "cli_terminal_start") scopeText = lang === "zh"
+        ? "在所示会话启动 Codex CLI。工作目录留空时使用项目目录。"
+        : "Start Codex CLI in this session. A blank working directory uses the project directory.";
       if (action === "session_create") scopeText = lang === "zh" ? "为所示 Agent 创建会话，保持当前会话。"
         : "Create a session for this agent and keep the current session active.";
       if (action === "task_session_cleanup") scopeText = lang === "zh" ? "仅删除所示任务的会话，保留任务回执和工作区。"

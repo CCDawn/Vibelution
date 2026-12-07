@@ -22,7 +22,7 @@ _RETRY_MAX_SECONDS = 300
 _HUMAN_WAIT = ("FOREGROUND_HUMAN_ACTIVE", "FOREGROUND_HUMAN_TAKEOVER", "FOREGROUND_CANCELLED")
 _COVERAGE_UNAVAILABLE = ("offline", "unavailable")
 _INDETERMINATE = ("reserved", "unknown")
-_NO_SEND = ("busy", "waiting_human", "offline", "draft", "waiting_idle")
+_NO_SEND = ("busy", "waiting_human", "offline", "draft", "waiting_idle", "closed")
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}")
 _OWNER_LOCK = threading.RLock()
 _OWNER = None
@@ -139,6 +139,10 @@ class Engine:
             self._require_open()
             row = self._store.get(subscription_id)
             self._require_adapter(row["target"])
+            if row["target"]["kind"] == "cli_terminal":
+                from .cli_terminal_adapter import CliTerminalAdapter
+
+                CliTerminalAdapter.validate_task(row["target"], text)
             return _receipt(self._store.queue_send(subscription_id, request_id, text))
 
     def control(self, subscription_id, command):
@@ -490,9 +494,13 @@ class Engine:
             return self._store.observe(subscription_id, cursor, facts, now, baseline=baseline)
 
     def _requeue_native_send(self, adapter, row, proof, *, reservation=None):
+        from .cli_terminal_adapter import CliTerminalAdapter
         from .native_adapter import NativeSessionAdapter, NativeSubscriptionDeferred
 
-        if type(adapter) is not NativeSessionAdapter or type(proof) is not NativeSubscriptionDeferred:
+        if type(proof) is not NativeSubscriptionDeferred:
+            return False
+        if not (type(adapter) is NativeSessionAdapter
+                or (type(adapter) is CliTerminalAdapter and proof.reason == "CONVERSATION_SEND_CANCELLED")):
             return False
         snapshot = reservation if reservation is not None else row["outbox"].get(proof.request_id)
         if snapshot is not None and self._store.requeue_native_send(row["subscriptionId"], snapshot, proof.reason):

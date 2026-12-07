@@ -318,6 +318,7 @@ import {
 } from "./chatSessionQuerySeams";
 
 import {
+  buildCliAgentRunViews,
   cliAgentRunIdFromTabId,
   cliAgentRunTabId,
 } from "./cliAgentRunModel";
@@ -1833,6 +1834,7 @@ export function ChatCodingRouteWorkbench() {
     mountedCliAgentRuns,
     handleCliAgentTerminalSessionChange,
     closeCliAgentRun,
+    reopenCliAgentRun,
     cliAgentCloseConfirm,
     cliAgentCloseStopping,
     confirmCliAgentClose,
@@ -3345,6 +3347,26 @@ export function ChatCodingRouteWorkbench() {
             </FollowupQueueTogglePauseContext.Provider>
   );
 
+  const cliAgentLaunchEnabled = chatRouteSelection.kind === "session"
+    && ordinarySessionNotificationsEnabled && !embeddedSurface && !sessionBrowserVisible && !paneDock.showCenterPane
+    && !tempSessionShell && Boolean(detail && detail.id === activeSessionId
+      && !detail.readOnly && !detail.teamId && !detail.hiddenFromIndex && !detail.parentSessionId
+      && (!detail.sessionKind || detail.sessionKind === "main")
+      && (!detail.conversationIndexKind || ["user_chat", "personal_agent"].includes(detail.conversationIndexKind))
+      && (!detail.conversationIndexVisibility || detail.conversationIndexVisibility === "user_visible")
+      && !isSessionArchived(detail))
+    && !sessionDetailErrorState.blockingError && !invalidChildSessionLinkMessage;
+
+  async function openLaunchedCliAgent(sessionId: string, cliRunId: string) {
+    const queryKey = queryKeys.session(sessionId);
+    await queryClient.refetchQueries({ queryKey, exact: true, type: "all" }, { throwOnError: true });
+    const refreshedDetail = queryClient.getQueryData<SessionDetail>(queryKey);
+    if (!buildCliAgentRunViews(refreshedDetail?.messages ?? [], sessionId).some((run) => run.id === cliRunId)) {
+      throw new Error(lang === "zh" ? "会话记录尚未显示此终端" : "This terminal has not appeared in the session history yet");
+    }
+    reopenCliAgentRun(sessionId, cliRunId);
+  }
+
   const sessionTabStrip = (
           <ChatCodingCenterTabs
             lang={lang}
@@ -3362,6 +3384,7 @@ export function ChatCodingRouteWorkbench() {
             onPaneDockDrop={ordinaryChangeRail ? paneDock.onSessionBarDrop : undefined}
             onSessionTabSelected={paneDock.dismissCenter}
             cliAgentRunTabs={cliAgentRunTabs}
+            onCliAgentLaunched={cliAgentLaunchEnabled ? openLaunchedCliAgent : undefined}
             activeCompanion={activeCompanion}
             leftOverlayVisible={responsiveLayout.leftVisible}
             rightOverlayVisible={responsiveLayout.rightVisible}

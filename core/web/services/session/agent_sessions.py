@@ -3970,6 +3970,8 @@ def append_cli_agent_lifecycle_event(
 ) -> dict[str, Any] | None:
     """Append a folded CLI Agent lifecycle event to the persisted conversation."""
     s = _service()
+    from core.chat.turn_journal import load_turn_events, turn_journal_path
+    from core.infrastructure.file_lock import cross_process_file_lock
 
     normalized_session_id = str(session_id or "").strip()
     if not normalized_session_id:
@@ -3981,7 +3983,14 @@ def append_cli_agent_lifecycle_event(
     lifecycle_subject = cli_run_id or terminal_session_id
     if not lifecycle_subject:
         return None
+    # Reopening a persistent terminal is a new lifecycle, while retries of
+    # the same process must still resolve to its original journal event.
+    generation = terminal.get("processStartedAtMs") or terminal.get("processStartedAt")
+    if generation:
+        lifecycle_subject = f"{lifecycle_subject}:{generation}"
     lifecycle_key = f"cli_agent_lifecycle:{normalized_event}:{lifecycle_subject}"
+    if normalized_event in {"linked", "session_linked"} and terminal.get("cliSessionId"):
+        lifecycle_key += ":" + str(terminal["cliSessionId"])
     label = str(terminal.get("label") or terminal.get("adapterId") or terminal.get("agentType") or "CLI Agent").strip()
     lang = s.get_web_language()
     timestamp = s._now_timestamp()
@@ -4027,33 +4036,37 @@ def append_cli_agent_lifecycle_event(
         "resumedAt": timestamp if normalized_event == "resumed" else "",
         "folded": True,
     }
-    with s._CHAT_STATE_LOCK:
+    with s._CHAT_STATE_LOCK, cross_process_file_lock(
+        turn_journal_path(s.PROJECT_ROOT, normalized_session_id).with_suffix(".cli-lifecycle")
+    ):
         conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
         if conversation is None:
             return None
-        existing = s._find_cli_agent_lifecycle_message(
-            normalized_session_id,
-            s._session_ledger_visible_messages(normalized_session_id),
-            lifecycle_key=lifecycle_key,
-        )
-        if existing is not None:
-            return existing
+        for prior in reversed(load_turn_events(s.PROJECT_ROOT, normalized_session_id)):
+            if prior.event_type == s.EVENT_CLI_SESSION_LIFECYCLE and prior.correlation_id == lifecycle_key:
+                replay = s._make_chat_message("assistant", content, metadata=prior.payload["lifecycle"])
+                replay.update(id=prior.event_id, eventId=prior.event_id, timestamp=prior.timestamp)
+                normalized = s._normalize_messages(normalized_session_id, [replay])
+                return normalized[0] if normalized else replay
         event_entry = s._make_chat_message("assistant", content, metadata=metadata)
         conversation.pop("messages", None)
         conversation["updated_at"] = event_entry["timestamp"]
         s.save_session_chat_state(s.PROJECT_ROOT, normalized_session_id, conversation)
-    s._append_session_conversation_event(
-        normalized_session_id,
-        str(terminal.get("sourceTurnId") or terminal.get("turnId") or f"cli-lifecycle:{lifecycle_subject}"),
-        s.EVENT_CLI_SESSION_LIFECYCLE,
-        status=normalized_event,
-        payload={"lifecycle": metadata},
-        source="cli_agent_lifecycle",
-        visible_in_model=normalized_event in {"closed", "failed", "timeout"},
-        projection_kind="cli_agent_lifecycle",
-        correlation_id=lifecycle_key,
-        source_kind="cli_agent",
-    )
+        journal_event = s._append_session_conversation_event(
+            normalized_session_id,
+            str(terminal.get("sourceTurnId") or terminal.get("turnId") or f"cli-lifecycle:{lifecycle_subject}"),
+            s.EVENT_CLI_SESSION_LIFECYCLE,
+            status=normalized_event,
+            payload={"lifecycle": metadata},
+            source="cli_agent_lifecycle",
+            visible_in_model=normalized_event in {"closed", "failed", "timeout"},
+            projection_kind="cli_agent_lifecycle",
+            correlation_id=lifecycle_key,
+            source_kind="cli_agent",
+        )
+        if journal_event is None:
+            return None
+        event_entry.update(id=journal_event.event_id, eventId=journal_event.event_id)
     s._record_session_cycle_message(
         normalized_session_id,
         event_entry,

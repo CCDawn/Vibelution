@@ -5,6 +5,7 @@ import type { ConversationMessage } from "../../api/types";
 import {
   buildCliAgentRunViews,
   cliAgentRunCloseToken,
+  cliAgentRunTabId,
   isCliAgentRunActiveForClose,
   type CliAgentRunView,
   type CliAgentTerminalSession,
@@ -37,6 +38,7 @@ export type UseChatCliAgentTerminalResult = {
   cliAgentTerminalSessions: Record<string, CliAgentTerminalSession>;
   handleCliAgentTerminalSessionChange: (runId: string, session: CliAgentTerminalSession) => void;
   closeCliAgentRun: (run: CliAgentRunView) => Promise<void>;
+  reopenCliAgentRun: (sessionId: string, runId: string) => void;
   /** Pending close of an active terminal session, confirmed through the VConfirmDialog request state. */
   cliAgentCloseConfirm: CliAgentCloseConfirmRequest | null;
   cliAgentCloseStopping: boolean;
@@ -58,6 +60,7 @@ export function useChatCliAgentTerminal({
   setActiveTab,
   refetchSessionDetail,
 }: UseChatCliAgentTerminalOptions): UseChatCliAgentTerminalResult {
+  const [launchedRunIdsBySession, setLaunchedRunIdsBySession] = useState<Record<string, string>>({});
   const [closedCliAgentRunTokensBySession, setClosedCliAgentRunTokensBySession] = useState<Record<string, string[]>>({});
   const [cliAgentTerminalSessions, setCliAgentTerminalSessions] = useState<Record<string, CliAgentTerminalSession>>({});
   const [mountedCliAgentRunIdsBySession, setMountedCliAgentRunIdsBySession] = useState<Record<string, string[]>>({});
@@ -138,6 +141,35 @@ export function useChatCliAgentTerminal({
       setActiveTab(activeSessionId, "agent");
     }
   }, [activeCliAgentRunId, activeSessionId, cliAgentRunTabs, setActiveTab]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const runId = launchedRunIdsBySession[activeSessionId];
+    if (!runId || !cliAgentRunTabs.some((run) => run.id === runId)) return;
+
+    // Wait for the refreshed transcript and the local close state to be reflected
+    // in the same tab list before selecting the run in the workspace store.
+    setActiveTab(activeSessionId, cliAgentRunTabId(runId));
+    setLaunchedRunIdsBySession((current) => {
+      const { [activeSessionId]: _opened, ...remaining } = current;
+      return remaining;
+    });
+  }, [activeSessionId, cliAgentRunTabs, launchedRunIdsBySession, setActiveTab]);
+
+  const reopenCliAgentRun = useCallback((sessionId: string, runId: string) => {
+    setClosedCliAgentRunTokensBySession((current) => {
+      const closedTokens = current[sessionId];
+      if (!closedTokens?.includes(runId)) return current;
+
+      const remaining = closedTokens.filter((token) => token !== runId);
+      if (remaining.length === 0) {
+        const { [sessionId]: _reopened, ...otherSessions } = current;
+        return otherSessions;
+      }
+      return { ...current, [sessionId]: remaining };
+    });
+    setLaunchedRunIdsBySession((current) => ({ ...current, [sessionId]: runId }));
+  }, []);
 
   const handleCliAgentTerminalSessionChange = useCallback((runId: string, session: CliAgentTerminalSession) => {
     setCliAgentTerminalSessions((current) => {
@@ -266,6 +298,7 @@ export function useChatCliAgentTerminal({
     cliAgentTerminalSessions,
     handleCliAgentTerminalSessionChange,
     closeCliAgentRun,
+    reopenCliAgentRun,
     cliAgentCloseConfirm,
     cliAgentCloseStopping,
     confirmCliAgentClose,

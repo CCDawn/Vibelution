@@ -99,6 +99,7 @@ def test_send_ack_preserves_task_state_written_by_terminal_reader(monkeypatch, t
     assert result["status"] == reader_status
     assert result["internalStatus"] == reader_status
     assert task_kernel._read_task_state(result["taskId"])["status"] == reader_status
+    assert task_kernel._read_task_state(result["taskId"])["sentAt"]
     if reader_status != "running":
         assert result["completedAt"]
         assert len(finalized) == 1
@@ -264,11 +265,12 @@ def test_codex_own_marker_completes_once_across_chunks_and_preserves_answer(code
 
 
 @pytest.mark.parametrize("redraw_marker", [False, True])
-def test_codex_conpty_returns_rendered_answer_and_completes_once(codex_task, redraw_marker):
+@pytest.mark.parametrize("transport", ["conpty", "posix-pty"])
+def test_codex_conpty_returns_rendered_answer_and_completes_once(codex_task, redraw_marker, transport):
     from core.web.services.terminal_screen_buffer import TerminalScreenBuffer
 
     terminal, result, _, delivered = codex_task("Return the receipt")
-    terminal["transport"] = "conpty"
+    terminal["transport"] = transport
     marker = task_kernel._read_task_state(result["taskId"])["completionMarker"]
     screen = TerminalScreenBuffer(rows=20, cols=100)
 

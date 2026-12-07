@@ -13,7 +13,7 @@ with project transport decided by [ADR 0013](../../docs/adr/0013-launcher-assist
 | `host.py` | Narrow private HTTP transport; no public token, arbitrary Session or generic proxy |
 | `actions.py` | Bind the canonical assistant tool to the host's event loop and authorized project IDs |
 | `dispatch.py` | Native task associations and bounded receipts; separate native credentials per project |
-| `external_management` | Project-bound neutral operator grants, native Agent/Team intents and untrusted API documentation |
+| `external_management` | Project-bound operator grants, native Agent/Team intents, and bounded reads and controls for Session-bound Codex terminals |
 | `conversations` | Fixed native/Codex chat subscriptions, bounded durable effects, guarded GUI adapters, and report references; no second transcript |
 
 ## Continuous conversation subscriptions

@@ -62,6 +62,7 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
     "management.research",
     "management.asset",
     "management.session_content_summary",
+    "management.cli_terminal_read",
     # Explicitly allowlisted ManagementAdapter read queries
     "management.agent_list",
     "management.agent",

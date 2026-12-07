@@ -56,6 +56,10 @@ rules:
     paths:
       - "core/web/services/cli_agent_protocols.py"
       - "core/web/services/cli_agent_task_kernel.py"
+      - "core/web/services/cli_agent_workbench.py"
+      - "core/web/routes/cli_agents.py"
+      - "core/web/routes/cli_agent_models.py"
+      - "core/infrastructure/posix_terminal.py"
       - "core/web/services/cli_agent_terminal_service.py"
       - "core/web/services/cli_agent_service.py"
       - "core/web/services/session/control.py"
@@ -65,6 +69,9 @@ rules:
       - "core/web/services/agent_directory/ops_residual.py"
       - "tests/test_cli_agent_protocols.py"
       - "tests/test_cli_agent_task_kernel.py"
+      - "tests/test_cli_agent_task_idempotency.py"
+      - "tests/test_cli_agent_workbench.py"
+      - "tests/test_cli_agent_posix_terminal.py"
       - "tests/test_cli_agent_terminal_teardown.py"
       - "tests/test_cli_agent_service.py"
       - "tests/test_session_control.py"
@@ -72,8 +79,8 @@ rules:
       - "tests/test_cli_agent_store.py"
       - "tests/test_runtime_goal_cli_tasks.py"
     commands:
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_protocols.py tests/test_cli_agent_task_kernel.py tests/test_cli_agent_wake_bridge.py tests/test_cli_agent_store.py tests/test_cli_agent_service.py tests/test_session_control.py tests/test_runtime_goal_cli_tasks.py tests/test_agent_protocol.py -q"
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_terminal_teardown.py -m serial -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_workbench.py tests/test_cli_agent_task_idempotency.py tests/test_cli_agent_route_contract.py tests/test_cli_agent_protocols.py tests/test_cli_agent_task_kernel.py tests/test_cli_agent_wake_bridge.py tests/test_cli_agent_store.py tests/test_cli_agent_service.py tests/test_session_control.py tests/test_runtime_goal_cli_tasks.py tests/test_agent_protocol.py -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_posix_terminal.py tests/test_cli_agent_terminal_teardown.py -m serial -n 0 -q"
   - id: personal-assistant
     description: "Personal assistant identity, public overview, governed tools and native Session reuse."
     executionLayers:
@@ -118,8 +125,9 @@ rules:
       - "core/assistant_runtime/conversations/**"
       - "tests/test_assistant_conversation_*.py"
       - "tests/test_assistant_codex_desktop.py"
+      - "tests/test_assistant_cli_terminal_subscription.py"
     commands:
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_assistant_conversation_approval.py tests/test_assistant_conversation_engine.py tests/test_assistant_conversation_foreground.py tests/test_assistant_conversation_host.py tests/test_assistant_conversation_native.py tests/test_assistant_conversation_patrol.py tests/test_assistant_conversation_subscriptions.py tests/test_assistant_codex_desktop.py -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_assistant_cli_terminal_subscription.py tests/test_assistant_conversation_approval.py tests/test_assistant_conversation_engine.py tests/test_assistant_conversation_foreground.py tests/test_assistant_conversation_host.py tests/test_assistant_conversation_native.py tests/test_assistant_conversation_patrol.py tests/test_assistant_conversation_subscriptions.py tests/test_assistant_codex_desktop.py -q"
   - id: assistant-platform-autonomy
     description: "Closed whole-platform assistant contracts, provenance, monitoring, recovery and configuration reference authority."
     executionLayers:
@@ -134,8 +142,9 @@ rules:
       - "tools/personal_assistant_tools.py"
       - "tools/pa_config_actions.py"
       - "tests/test_assistant_*"
+      - "tests/test_pa_cli_terminal_management.py"
     commands:
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_assistant_autonomy_transport.py tests/test_assistant_runtime_snapshot.py tests/test_assistant_research_control.py tests/test_assistant_knowledge_owner_catalog.py tests/test_assistant_operation_reconciliation.py tests/test_assistant_authorization_reduction.py tests/test_assistant_delegation.py tests/test_assistant_delegation_directory.py tests/test_assistant_delegation_journal.py tests/test_assistant_platform_watch.py tests/test_assistant_management_watch.py tests/test_assistant_patrol_recovery.py tests/test_assistant_configuration_protocol.py tests/test_assistant_configuration_contexts.py tests/test_assistant_configuration_control.py tests/test_assistant_global_model_references.py tests/test_launcher_assistant_tool_description.py -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_pa_cli_terminal_management.py tests/test_assistant_autonomy_transport.py tests/test_assistant_runtime_snapshot.py tests/test_assistant_research_control.py tests/test_assistant_knowledge_owner_catalog.py tests/test_assistant_operation_reconciliation.py tests/test_assistant_authorization_reduction.py tests/test_assistant_delegation.py tests/test_assistant_delegation_directory.py tests/test_assistant_delegation_journal.py tests/test_assistant_platform_watch.py tests/test_assistant_management_watch.py tests/test_assistant_patrol_recovery.py tests/test_assistant_configuration_protocol.py tests/test_assistant_configuration_contexts.py tests/test_assistant_configuration_control.py tests/test_assistant_global_model_references.py tests/test_launcher_assistant_tool_description.py -q"
   - id: assistant-team-lifecycle
     description: "Launcher Team creation, membership, archive effects, authority and original native receipts."
     executionLayers:
