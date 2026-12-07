@@ -303,6 +303,9 @@ def test_windows_offline_execute_fails_closed_before_resolving_or_spawning(
 
 def test_windows_explicit_full_access_is_not_treated_as_offline(monkeypatch, tmp_path):
     recorded = {}
+    monkeypatch.setattr(shell_tools, "CURRENT_SYSTEM", "windows")
+    monkeypatch.setattr(shell_tools, "IS_WINDOWS", True)
+    monkeypatch.setattr(shell_tools, "IS_UNIX", False)
     monkeypatch.setattr(codex_cli_sandbox, "_host_platform", lambda: "windows")
     monkeypatch.setattr(
         codex_cli_sandbox,
@@ -315,19 +318,21 @@ def test_windows_explicit_full_access_is_not_treated_as_offline(monkeypatch, tmp
         lambda: r"C:\Windows\System32\cmd.exe",
     )
 
-    def fake_popen(argv, **kwargs):
-        recorded["argv"] = argv
+    def fake_popen(command_line, **kwargs):
+        recorded["command_line"] = command_line
         return _CompletedProcess()
 
     monkeypatch.setattr(codex_cli_sandbox.subprocess, "Popen", fake_popen)
 
     result = codex_cli_sandbox.execute_codex_sandbox_command(
-        "echo explicit-full-access",
+        "dir explicit-full-access",
         cwd=str(tmp_path),
     )
 
     assert result == "sandbox ok"
-    assert recorded["argv"][0] == r"C:\Windows\System32\cmd.exe"
+    assert recorded["command_line"] == (
+        r'C:\Windows\System32\cmd.exe /d /s /c "dir explicit-full-access"'
+    )
 
 
 def test_sandbox_runs_relative_python_command_with_escaped_code_quotes_without_cmd_roundtrip(monkeypatch):
@@ -418,6 +423,9 @@ def test_full_access_argv_bypasses_codex_workspace_write_sandbox(monkeypatch):
 
 def test_execute_full_access_does_not_require_codex_sandbox_binary(monkeypatch, tmp_path):
     recorded = {}
+    monkeypatch.setattr(shell_tools, "CURRENT_SYSTEM", "windows")
+    monkeypatch.setattr(shell_tools, "IS_WINDOWS", True)
+    monkeypatch.setattr(shell_tools, "IS_UNIX", False)
     monkeypatch.setattr(codex_cli_sandbox, "_host_platform", lambda: "windows")
     monkeypatch.setattr(
         codex_cli_sandbox,
@@ -437,21 +445,20 @@ def test_execute_full_access_does_not_require_codex_sandbox_binary(monkeypatch, 
         lambda: r"C:\Windows\System32\cmd.exe",
     )
 
-    def fake_popen(argv, **kwargs):
-        recorded["argv"] = argv
+    def fake_popen(command_line, **kwargs):
+        recorded["command_line"] = command_line
         recorded["kwargs"] = kwargs
         return _CompletedProcess()
 
     monkeypatch.setattr(codex_cli_sandbox.subprocess, "Popen", fake_popen)
 
     result = codex_cli_sandbox.execute_codex_sandbox_command(
-        command="echo unrestricted",
+        command="dir unrestricted",
         cwd=str(tmp_path),
     )
 
     assert result == "sandbox ok"
-    assert recorded["argv"][0] == r"C:\Windows\System32\cmd.exe"
-    assert "sandbox" not in recorded["argv"]
+    assert recorded["command_line"] == r'C:\Windows\System32\cmd.exe /d /s /c "dir unrestricted"'
     assert recorded["kwargs"]["shell"] is False
 
 
