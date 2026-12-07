@@ -1010,6 +1010,7 @@ def test_run_session_turn_aborts_when_prepare_context_interrupted(monkeypatch, t
 
 
 def test_run_session_turn_stop_during_agent_create_aborts_before_context_build(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_kwargs: {"ok": True})
     """A stop landing while the runtime agent is being built must not pay for context assembly."""
 
     calls: list[str] = []

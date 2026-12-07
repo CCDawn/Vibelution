@@ -17,6 +17,7 @@ agent 边界 + 真实 event bus 事件，其余全走生产代码。
 from __future__ import annotations
 
 import threading
+import socket
 import time
 from collections import deque
 
@@ -158,6 +159,16 @@ class _HttpSseReader:
     def abort(self) -> None:
         """模拟客户端断连：直接弃掉连接（底层 TCP 随 client 关闭）。"""
         self._stop.set()
+        # On POSIX, close() in another thread need not wake a blocking recv.
+        # Shut down this test-owned socket to simulate a real TCP disconnect.
+        response = self._response
+        stream = response.extensions.get("network_stream") if response is not None else None
+        connection = stream.get_extra_info("socket") if stream is not None else None
+        if connection is not None:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         client = self._client
         self._client = None
         if client is not None:
@@ -165,6 +176,9 @@ class _HttpSseReader:
                 client.close()
             except Exception:  # noqa: BLE001
                 pass
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            assert not self._thread.is_alive(), "test SSE reader did not stop"
 
 
 def _wait_subscribers_drained(timeout_s: float = _SUBSCRIBER_DRAIN_TIMEOUT_S) -> None:

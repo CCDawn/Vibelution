@@ -114,6 +114,8 @@ def _completed_turn_result(*, text: str, reasoning: str) -> dict:
 
 
 def _seed_streamed_session(tmp_path, monkeypatch, agent: _E2EChatAgent) -> None:
+    # The fake Agent does not need credentials from the real operator profile.
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_kwargs: {"ok": True})
     (tmp_path / "web" / "src" / "routes").mkdir(parents=True, exist_ok=True)
     (tmp_path / "core" / "web" / "services").mkdir(parents=True, exist_ok=True)
     (tmp_path / "web" / "src" / "routes" / "ChatCodingRoute.tsx").write_text("export {};\n", encoding="utf-8")

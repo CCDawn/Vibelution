@@ -2438,6 +2438,9 @@ def test_session_summary_prefers_real_conversation_title_over_generated_agent_na
 
 
 def _patch_supervised_session_model_choice(monkeypatch, *, provider_id: str) -> None:
+    # These tests supply a synthetic model and exercise Session/workspace routing,
+    # so they must not synchronize credentials from the operator's host profile.
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_kwargs: {"ok": True})
     monkeypatch.setattr(
         session_service,
         "_session_llm_model_choices",
