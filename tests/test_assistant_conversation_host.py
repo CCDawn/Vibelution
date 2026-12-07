@@ -197,10 +197,8 @@ def test_notice_reservation_survives_restart_and_cleanup_failure_does_not_leak_o
     assert calls.count("native shutdown") == 2
 
 
-@pytest.mark.parametrize(("failed_kind", "available_kind"), [
-    ("native_session", "codex_desktop"), ("codex_desktop", "native_session"),
-])
-def test_one_unavailable_adapter_does_not_disable_the_other(isolated_host, monkeypatch, failed_kind, available_kind):
+@pytest.mark.parametrize("failed_kind", ["native_session", "codex_desktop", "cli_terminal"])
+def test_one_unavailable_adapter_does_not_disable_the_other(isolated_host, monkeypatch, failed_kind):
     app, client, _, _, _ = isolated_host
 
     def unavailable(*args, **kwargs):
@@ -208,10 +206,16 @@ def test_one_unavailable_adapter_does_not_disable_the_other(isolated_host, monke
 
     if failed_kind == "native_session":
         monkeypatch.setattr(native_adapter, "NativeSessionAdapter", unavailable)
-    else:
+    elif failed_kind == "codex_desktop":
         monkeypatch.setattr(codex, "CodexDesktopAdapter", unavailable)
+    else:
+        from core.assistant_runtime.conversations import cli_terminal_adapter
+        monkeypatch.setattr(cli_terminal_adapter, "CliTerminalAdapter", unavailable)
     with client:
-        assert app.state.conversation_status["adapters"] == {failed_kind: "unavailable", available_kind: "ready"}
+        assert app.state.conversation_status["adapters"] == {
+            kind: "unavailable" if kind == failed_kind else "ready"
+            for kind in ("native_session", "codex_desktop", "cli_terminal")
+        }
         assert client.post(NEXT, json={}).json() == {"notice": None}
 
 
