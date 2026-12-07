@@ -898,9 +898,12 @@ class ManagementService:
                             # deletion; replay never re-executes a recorded item.
                             self.store.write(path, record)
                 elif action in PLATFORM_ACTIONS:
-                    record["nativeResult"] = execute_platform_action(
-                        self.native, action, retained_parameters, marker, cli_task=parameters.get("task", "")
-                    )
+                    if action == "cli_terminal_task":
+                        record["nativeResult"] = execute_platform_action(
+                            self.native, action, retained_parameters, marker, cli_task=parameters["task"]
+                        )
+                    else:
+                        record["nativeResult"] = execute_platform_action(self.native, action, parameters, marker)
                 else:
                     agent = getattr(self.native, {"agent_create": "create", "agent_update": "update", "agent_avatar": "avatar", "agent_archive": "archive"}[action])(parameters, marker)
             except ManagementError as exc:
