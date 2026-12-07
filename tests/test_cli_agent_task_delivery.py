@@ -116,7 +116,8 @@ def test_recovered_pending_result_obeys_current_notification_fences(monkeypatch,
     assert kernel._PENDING_FINALIZATIONS == {}
 
 
-def test_journal_acknowledged_before_callback_error_does_not_duplicate_wake(monkeypatch, completed_task, tmp_path):
+@pytest.mark.parametrize(("source", "expected_wakes"), [("tool_call", [True]), ("pa_management", [])])
+def test_journal_acknowledged_before_callback_error_does_not_duplicate_wake(monkeypatch, completed_task, tmp_path, source, expected_wakes):
     from core.chat.turn_journal import EVENT_CLI_TASK_RESULT, load_turn_events
     from core.ui.chat_state import build_chat_state, save_chat_state
 
@@ -127,6 +128,8 @@ def test_journal_acknowledged_before_callback_error_does_not_duplicate_wake(monk
     wakes = []
     monkeypatch.setattr(session_service, "_wake_agent_for_cli_agent_task_result", lambda *args, **kwargs: wakes.append(True) or "wake_scheduled")
     save_chat_state(tmp_path, build_chat_state([], conversation_id="parent-session", title="parent"))
+    completed_task["source"] = source
+    kernel._task_store().save_state(completed_task)
     # Simulate a failure after Journal append and wake, before the caller's ack.
     monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("publish interrupted")))
     kernel._finalize_task_result(completed_task, reason="protocol_pattern")
@@ -141,7 +144,7 @@ def test_journal_acknowledged_before_callback_error_does_not_duplicate_wake(monk
     events = [event for event in load_turn_events(tmp_path, "parent-session") if event.event_type == EVENT_CLI_TASK_RESULT]
     assert len(events) == 1
     assert events[0].correlation_id == "cli_agent_task_result:cli-receipt:completed"
-    assert wakes == [True]
+    assert wakes == expected_wakes
     assert kernel._task_store().load_state(completed_task["taskId"])["resultDeliveryState"] == "delivered"
 
 

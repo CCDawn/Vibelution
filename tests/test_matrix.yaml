@@ -70,6 +70,7 @@ rules:
       - "tests/test_cli_agent_protocols.py"
       - "tests/test_cli_agent_task_kernel.py"
       - "tests/test_cli_agent_task_idempotency.py"
+      - "tests/test_cli_agent_task_delivery.py"
       - "tests/test_cli_agent_workbench.py"
       - "tests/test_cli_agent_posix_terminal.py"
       - "tests/test_cli_agent_terminal_teardown.py"
@@ -79,7 +80,7 @@ rules:
       - "tests/test_cli_agent_store.py"
       - "tests/test_runtime_goal_cli_tasks.py"
     commands:
-      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_workbench.py tests/test_cli_agent_task_idempotency.py tests/test_cli_agent_route_contract.py tests/test_cli_agent_protocols.py tests/test_cli_agent_task_kernel.py tests/test_cli_agent_wake_bridge.py tests/test_cli_agent_store.py tests/test_cli_agent_service.py tests/test_session_control.py tests/test_runtime_goal_cli_tasks.py tests/test_agent_protocol.py -q"
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_workbench.py tests/test_cli_agent_task_idempotency.py tests/test_cli_agent_task_delivery.py tests/test_cli_agent_route_contract.py tests/test_cli_agent_protocols.py tests/test_cli_agent_task_kernel.py tests/test_cli_agent_wake_bridge.py tests/test_cli_agent_store.py tests/test_cli_agent_service.py tests/test_session_control.py tests/test_runtime_goal_cli_tasks.py tests/test_agent_protocol.py -q"
       - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_cli_agent_posix_terminal.py tests/test_cli_agent_terminal_teardown.py -m serial -n 0 -q"
   - id: personal-assistant
     description: "Personal assistant identity, public overview, governed tools and native Session reuse."

@@ -643,7 +643,9 @@ def _deliver_task_result(task_state: dict[str, Any], *, reason: str) -> None:
         receipt = session_service.append_cli_agent_task_result_event(
             session_id,
             task_result=_public_task_result(task_state, output_limit=int(task_state.get("outputLimit") or cli_agent_service.DEFAULT_OUTPUT_LIMIT)),
-            wake_agent=True,
+            # Managed CLI work is continued by the PA subscription owner.
+            # Keep its result in the source Journal without waking a second controller.
+            wake_agent=task_state.get("source") != "pa_management",
             wake_reason=reason,
         )
         if not isinstance(receipt, dict):
