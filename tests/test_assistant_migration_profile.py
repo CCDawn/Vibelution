@@ -1,7 +1,37 @@
 """Offline migration locks the actual native assistant before bootstrap."""
+import os
+
+import pytest
+
+from tests.test_assistant_migration_io import requires_windows_migration
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
 
 
+@pytest.mark.skipif(os.name == "nt", reason="unsupported-platform refusal")
+def test_offline_profile_refuses_before_bootstrap_without_windows(tmp_path):
+    _run(tmp_path, """
+        import os
+        from pathlib import Path
+        from core.assistant_runtime import native
+        from core.assistant_runtime.migration_io import MigrationIOError
+        from core.assistant_runtime.migration_profile import offline_migration_profile
+
+        root = Path(os.environ['VIBELUTION_ASSISTANT_NATIVE_ROOT'])
+        before = {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+        def unexpected(_root):
+            raise AssertionError('bootstrap callback ran')
+        try:
+            with offline_migration_profile(before_bootstrap=unexpected):
+                raise AssertionError('offline profile was opened')
+        except MigrationIOError as error:
+            assert str(error) == 'migration_writes_require_windows'
+        assert not native._STARTED
+        assert before == {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+        assert not (root / 'host-owner.lock').exists()
+    """, config_text=TEST_MODEL_CONFIG)
+
+
+@requires_windows_migration
 def test_offline_profile_stays_owned_and_restores_identity_on_restart(tmp_path):
     _run(tmp_path, """
         import json, os
@@ -47,6 +77,7 @@ def test_offline_profile_stays_owned_and_restores_identity_on_restart(tmp_path):
     """, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_busy_profile_is_rejected_before_bootstrap(tmp_path):
     _run(tmp_path, """
         import os
@@ -66,6 +97,7 @@ def test_busy_profile_is_rejected_before_bootstrap(tmp_path):
     """, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_before_bootstrap_runs_under_owner_and_rejection_never_bootstraps(tmp_path):
     _run(tmp_path, """
         import os
@@ -98,6 +130,7 @@ def test_before_bootstrap_runs_under_owner_and_rejection_never_bootstraps(tmp_pa
     """, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_offline_profile_never_recovers_or_stops_a_pending_native_turn(tmp_path):
     _run(tmp_path, """
         import os
@@ -143,6 +176,7 @@ def test_offline_profile_never_recovers_or_stops_a_pending_native_turn(tmp_path)
     """, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_failed_native_shutdown_keeps_profile_locked_until_recovered(tmp_path):
     _run(tmp_path, """
         import os
@@ -177,6 +211,7 @@ def test_failed_native_shutdown_keeps_profile_locked_until_recovered(tmp_path):
     """, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_failed_bootstrap_cleanup_keeps_profile_locked_until_confirmed(tmp_path):
     _run(tmp_path, """
         import os
@@ -208,6 +243,7 @@ def test_failed_bootstrap_cleanup_keeps_profile_locked_until_confirmed(tmp_path)
         with locked_sidecar(root / 'host-owner', timeout=0):
             assert not native._STARTED
     """, config_text=TEST_MODEL_CONFIG)
+@requires_windows_migration
 def test_directory_close_failure_keeps_profile_locked_even_after_writer_stops(tmp_path):
     from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
     _run(tmp_path, '''

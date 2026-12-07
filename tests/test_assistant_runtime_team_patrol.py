@@ -8,6 +8,7 @@ import pytest
 
 from core.assistant_runtime import patrol, team_patrol
 from core.web.services.session import proactive
+from tests.test_assistant_runtime_patrol import run_isolated_native_patrol
 from tests.test_assistant_runtime_patrol import setup as dispatch_setup
 
 
@@ -371,9 +372,7 @@ def test_forged_team_snapshot_without_native_observation_never_wakes(team_setup)
 
 @pytest.mark.parametrize("terminal", ["completed", "failed", "stopped"])
 def test_real_native_team_receipt_and_session_wait_without_second_submission(tmp_path, terminal):
-    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
-
-    _run(tmp_path, "TERMINAL = " + repr(terminal) + "\n" + r'''
+    run_isolated_native_patrol(tmp_path, "TERMINAL = " + repr(terminal) + "\n" + r'''
 import asyncio
 import os
 from pathlib import Path
@@ -481,7 +480,7 @@ finally:
     runtime.close()
     native.shutdown()
     patches.undo()
-''', config_text=TEST_MODEL_CONFIG)
+''')
 
 
 def test_host_heartbeat_passes_dispatch_team_and_platform_snapshots_to_same_patrol(tmp_path, monkeypatch):
@@ -538,7 +537,7 @@ def test_host_heartbeat_passes_dispatch_team_and_platform_snapshots_to_same_patr
         def inspect(self, rows):
             assert rows == [dispatch_row, team_row, platform_row]
             calls.append("inspect")
-            return {"deliveryStates": {}}
+            return {"deliveryStates": {}, "deliveryEscalations": self.delivery_escalations}
 
         def close(self):
             pass

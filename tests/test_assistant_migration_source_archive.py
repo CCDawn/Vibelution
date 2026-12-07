@@ -1,11 +1,13 @@
 """Custom data copies are immutable sources, never runnable or active state."""
 import json
+import os
 
 import pytest
 
 from core.assistant_runtime.migration_io import MigrationIOError
 from core.assistant_runtime.migration_paths import resolve_source_paths, source_snapshot
 from core.assistant_runtime.migration_source_archive import import_source_snapshots as _import_source_snapshots
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 def import_source_snapshots(*args, **kwargs):
@@ -35,6 +37,12 @@ def test_approved_custom_data_import_is_exact_idempotent_and_not_executable(tmp_
     project, workspace, external, snapshots = source(tmp_path)
     before = {p: p.read_bytes() for root in (project, external) for p in root.rglob("*") if p.is_file()}
     target = tmp_path / "target"
+    if os.name != "nt":
+        with pytest.raises(MigrationIOError, match="^migration_writes_require_windows$"):
+            import_source_snapshots(snapshots, target, "migration-1", source_roots=(project, workspace))
+        assert not target.exists()
+        assert before == {p: p.read_bytes() for root in (project, external) for p in root.rglob("*") if p.is_file()}
+        return
     first = import_source_snapshots(snapshots, target, "migration-1", source_roots=(project, workspace))
     assert first["published"] and not first["readyForCutover"]
     second = import_source_snapshots(snapshots, target, "migration-1", source_roots=(project, workspace))
@@ -56,7 +64,7 @@ def test_custom_data_source_change_refuses_before_target_write(tmp_path):
     project, workspace, external, snapshots = source(tmp_path)
     (external / "original.jsonl").write_bytes(b"changed")
     target = tmp_path / "target"
-    with pytest.raises(MigrationIOError):
+    with pytest.raises(MigrationIOError, match="^source_changed$"):
         import_source_snapshots(snapshots, target, "migration-1", source_roots=(project, workspace))
     assert not target.exists()
 
@@ -72,6 +80,7 @@ def test_source_target_alias_cannot_write_into_source(tmp_path):
     assert set(project.rglob("*")) == before
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("published", [False, True])
 def test_unlisted_target_file_is_never_published_or_reused(tmp_path, published):
     project, workspace, _, snapshots = source(tmp_path)
@@ -87,18 +96,23 @@ def test_unlisted_target_file_is_never_published_or_reused(tmp_path, published):
         assert not (directory.parent / "migration-1").exists()
 
 
+@requires_windows_migration
 def test_leaf_mutation_at_publish_never_returns_success(tmp_path, monkeypatch):
     from core.assistant_runtime import migration_source_archive as owner
     original = owner.publish_directory
     project, workspace, _, snapshots = source(tmp_path)
+    attempted = []
     def tamper(pending, final, identity):
+        attempted.append(pending)
         next(pending.rglob("original.jsonl")).write_bytes(b"tampered")
         original(pending, final, identity)
     monkeypatch.setattr(owner, "publish_directory", tamper)
     with pytest.raises(MigrationIOError):
         import_source_snapshots(snapshots, tmp_path / "target", "migration-1", source_roots=(project, workspace))
+    assert len(attempted) == 1
 
 
+@requires_windows_migration
 def test_reused_archive_rechecks_source_after_reading_target(tmp_path, monkeypatch):
     from core.assistant_runtime import migration_source_archive as owner
     project, workspace, external, snapshots = source(tmp_path)
@@ -115,6 +129,7 @@ def test_reused_archive_rechecks_source_after_reading_target(tmp_path, monkeypat
         import_source_snapshots(snapshots, target, "migration-1", source_roots=(project, workspace))
 
 
+@requires_windows_migration
 def test_failed_post_publication_authority_check_keeps_archive_unconfirmed_until_verified_retry(tmp_path):
     project, workspace, _, snapshots = source(tmp_path)
     target = tmp_path / "target"
@@ -136,6 +151,7 @@ def test_failed_post_publication_authority_check_keeps_archive_unconfirmed_until
     assert result["reused"] and (archive / ".confirmed").is_dir()
 
 
+@requires_windows_migration
 def test_old_archive_is_confirmed_only_after_matching_source_is_reverified(tmp_path):
     project, workspace, _, snapshots = source(tmp_path)
     target = tmp_path / "target"
@@ -159,6 +175,7 @@ def test_unverified_source_never_creates_a_confirmed_archive(tmp_path):
     assert not target.exists()
 
 
+@requires_windows_migration
 def test_source_file_remains_locked_during_confirmation(tmp_path, monkeypatch):
     from core.assistant_runtime import migration_source_archive as owner
     project, workspace, external, snapshots = source(tmp_path)
@@ -177,6 +194,7 @@ def test_source_file_remains_locked_during_confirmation(tmp_path, monkeypatch):
     assert result["published"] and denied == [True]
 
 
+@requires_windows_migration
 def test_source_guard_preserves_callers_busy_error(tmp_path):
     from core.assistant_runtime.migration_io import pinned_source_files, read_stable_file
     path = tmp_path / "source.json"

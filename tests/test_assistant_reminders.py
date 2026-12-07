@@ -1,4 +1,5 @@
 """Launcher-only reminder protocol against isolated native profiles."""
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -8,6 +9,20 @@ from core.assistant_runtime.host import create_app
 from core.assistant_runtime.reminder_receipts import ReminderReceiptError
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
 from tests.test_assistant_runtime_host import Native
+
+
+windows_receipts = pytest.mark.skipif(os.name != "nt", reason="native reminder receipts require Windows file handles")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="unsupported-platform contract")
+def test_reminder_owner_refuses_to_create_an_unpinned_receipt_store(tmp_path):
+    from core.assistant_runtime.migration_io import MigrationIOError
+    from core.assistant_runtime.reminders import LauncherReminders
+
+    reminders = LauncherReminders(tmp_path, "assistant")
+    with pytest.raises(MigrationIOError, match="^migration_writes_require_windows$"):
+        reminders._store("20261207", create=True)
+    assert not (tmp_path / "reminder_receipts").exists()
 
 
 @pytest.mark.parametrize(('error', 'status'), [
@@ -34,6 +49,7 @@ def test_reminder_protocol_distinguishes_permanent_and_transient_errors(error, s
             assert response.json()['detail']['code'] == error
 
 
+@windows_receipts
 def test_native_due_reminder_persists_across_restart_and_blocks_imported_profile(tmp_path):
     _run(tmp_path, r'''
 import json, os
@@ -102,6 +118,7 @@ with TestClient(create_app(native=NativeFacade(root), token='isolated-main-token
 ''', config_text=TEST_MODEL_CONFIG)
 
 
+@windows_receipts
 def test_cross_day_keeps_inflight_owner_then_reopens_for_click(tmp_path):
     _run(tmp_path, r'''
 import os
@@ -135,6 +152,7 @@ with TestClient(app, base_url='http://127.0.0.1') as client:
 ''', config_text=TEST_MODEL_CONFIG)
 
 
+@windows_receipts
 def test_queued_fallback_recovers_after_restart_until_user_interacts(tmp_path):
     _run(tmp_path, r'''
 import json, os
@@ -212,6 +230,7 @@ with TestClient(create_app(native=NativeFacade(root), token='isolated-main-token
 ''', config_text=TEST_MODEL_CONFIG)
 
 
+@windows_receipts
 def test_daily_capacity_is_visible_and_never_resubmits(tmp_path):
     _run(tmp_path, r'''
 import os
@@ -235,6 +254,7 @@ with TestClient(app, base_url='http://127.0.0.1') as client:
 ''', config_text=TEST_MODEL_CONFIG)
 
 
+@windows_receipts
 def test_unread_system_toast_is_requeued_once_through_attention_fallback(tmp_path):
     _run(tmp_path, r'''
 import json, os
@@ -280,6 +300,7 @@ with TestClient(app, base_url='http://127.0.0.1') as client:
 ''', config_text=TEST_MODEL_CONFIG)
 
 
+@windows_receipts
 def test_unread_system_toast_survives_restart_and_requeues_once(tmp_path):
     _run(tmp_path, r'''
 import json, os

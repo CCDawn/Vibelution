@@ -4,22 +4,25 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from core.assistant_runtime import migration_io
 from core.assistant_runtime.dispatch import DispatchError
 from core.assistant_runtime.management import ManagementAdapter
 from core.assistant_runtime.receipt_recovery import parameter_fingerprint
 from core.assistant_runtime.team_task_cards import read_team_task_cards
 from core.chat.conversation_store import ConversationStore
-from scripts.recover_assistant_receipts import reconcile
+from scripts import recover_assistant_receipts
 from tests.test_assistant_flow_result import flow_env
 from tests.test_external_management_team import env
 from tests.test_external_management_team_result import result_env
 from tests.test_conversation_store import _create_agent
 from tests.test_assistant_management_watch import dispatch_setup, watch, refresh, install_context
+from tests.test_assistant_runtime_patrol import isolated_target_directory
 
 
 @pytest.fixture
@@ -81,8 +84,12 @@ def recovery(flow_env, monkeypatch, tmp_path_factory):
     backup = (tmp_path_factory.getbasetemp() / "Vibelution/assistant-receipt-recovery"
               / tmp_path_factory.mktemp("backup-id").name)
     backup.mkdir(parents=True)
+    if os.name != "nt":
+        monkeypatch.setattr(recover_assistant_receipts, "pinned_target_directory", isolated_target_directory(backup))
+        monkeypatch.setattr(migration_io, "pinned_target_directory", isolated_target_directory(profile))
+
     def run(**kwargs):
-        return reconcile(profile, root, "p", "source-session", backup_dir=backup, **kwargs)
+        return recover_assistant_receipts.reconcile(profile, root, "p", "source-session", backup_dir=backup, **kwargs)
     return SimpleNamespace(c=c, adapter=adapter, path=path, profile=profile, calls=calls, run=run,
                            events=events, save_events=save_events, backup=backup, binding=binding)
 
@@ -273,7 +280,7 @@ def test_marker_precedes_link_and_failed_link_can_resume(recovery, monkeypatch):
             raise OSError("interrupted link publish")
         return write(path, *args, **kwargs)
     monkeypatch.setattr(repair, "atomic_write_json", interrupted)
-    with pytest.raises(MigrationIOError):
+    with pytest.raises(MigrationIOError, match="target_namespace_unavailable"):
         r.run(apply=True)
     run = r.c.run
     assert "flowObservation" not in json.loads(r.path.read_text())
@@ -624,8 +631,8 @@ def test_changed_original_prompt_cannot_supply_a_historical_result(recovery):
 def test_backup_outside_explicit_task_namespace_is_rejected(recovery):
     r = recovery
     with pytest.raises(ValueError, match="backup_directory_not_task_owned"):
-        reconcile(r.profile, r.c.env.root, "p", "source-session", apply=True,
-                  backup_dir=r.c.env.root / "native-runtime/backups")
+        recover_assistant_receipts.reconcile(r.profile, r.c.env.root, "p", "source-session", apply=True,
+                                             backup_dir=r.c.env.root / "native-runtime/backups")
     assert "flowObservation" not in json.loads(r.path.read_text())
 
 

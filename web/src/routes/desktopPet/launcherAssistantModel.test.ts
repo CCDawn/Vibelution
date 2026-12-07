@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -40,6 +40,7 @@ let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 let client: QueryClient | undefined;
 beforeAll(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+beforeEach(() => vi.useFakeTimers());
 afterAll(() => vi.unstubAllGlobals());
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
@@ -53,6 +54,7 @@ afterEach(async () => {
   vi.clearAllMocks();
   // clearAllMocks keeps implementations; put the push channel back to "absent".
   bridge.subscribeLauncherAssistantSessionEvent.mockImplementation(() => null);
+  vi.useRealTimers();
 });
 
 async function renderAssistant(initialDetail?: Record<string, unknown>, initialStatus?: Record<string, unknown>, statusRequest?: () => Promise<unknown>, routeProps: Partial<ComponentProps<typeof LauncherAssistantRoute>> = {}, detailRequest?: () => Promise<unknown>) {
@@ -71,15 +73,13 @@ async function renderAssistant(initialDetail?: Record<string, unknown>, initialS
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   await act(async () => {
     root?.render(createElement(QueryClientProvider, { client }, createElement(LauncherAssistantRoute, { key: "pet", ...routeProps })));
-    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(10);
-    else await new Promise(resolve => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(10);
   });
   await settle();
 }
 async function settle() {
   await act(async () => {
-    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(10);
-    else await new Promise(resolve => setTimeout(resolve, 10));
+    await vi.advanceTimersByTimeAsync(10);
   });
 }
 async function click(label: string) {
@@ -101,7 +101,7 @@ async function showPet() {
   await settle(); await settle();
 }
 async function pollCycle() {
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
   await settle();
 }
 function changedAppearance() {
@@ -376,7 +376,6 @@ describe("Launcher assistant state", () => {
   });
 
   it("keeps reading an unconfirmed send back while hidden and stops once the evidence lands", async () => {
-    vi.useFakeTimers();
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
     try {
       // An unknown send outcome keeps the conservative unconfirmed lock and the
@@ -416,7 +415,6 @@ describe("Launcher assistant state", () => {
       expect(bridge.getLauncherAssistantDetail).toHaveBeenCalledTimes(healed);
     } finally {
       visibility.mockRestore();
-      vi.useRealTimers();
     }
   });
 
@@ -1194,12 +1192,12 @@ describe("Launcher assistant route lifecycle", () => {
       { id: "native-user", role: "user", content: "hello", metadata: { clientSubmissionId: requestId, turnId: "turn-new" } },
       { id: "answer", role: "assistant", content: "done" },
     ] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     expect(bridge.getLauncherAssistantDetail.mock.calls.length).toBeGreaterThan(initialReads);
     expect(conversation?.messages).toEqual([expect.objectContaining({ id: "native-user" }), expect.objectContaining({ id: "answer" })]);
     const terminalReads = bridge.getLauncherAssistantDetail.mock.calls.length;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(bridge.getLauncherAssistantDetail).toHaveBeenCalledTimes(terminalReads);
     expect(bridge.sendLauncherAssistantMessage).toHaveBeenCalledTimes(1);
   });
@@ -1230,10 +1228,10 @@ describe("Launcher assistant route lifecycle", () => {
     await act(async () => conversation?.onSubmit());
     await settle();
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "ready", lastTurnTerminalTurnId: "later-turn", terminalReason: "success", messages: [] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     const idleReads = bridge.getLauncherAssistantDetail.mock.calls.length;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(bridge.getLauncherAssistantDetail).toHaveBeenCalledTimes(idleReads);
     expect(bridge.sendLauncherAssistantMessage).toHaveBeenCalledTimes(1);
   });
@@ -1252,23 +1250,23 @@ describe("Launcher assistant route lifecycle", () => {
     expect(container?.textContent).toContain("已排队，正在读取原生队列");
     const requestId = bridge.sendLauncherAssistantMessage.mock.calls[0][1];
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "ready", messages: [], queuedTurns: [{ id: "queue-1", clientSubmissionId: requestId, status: "queued" }] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     expect(container?.querySelector("[data-launcher-assistant-queue]")?.textContent).toBe("已排队");
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "ready", messages: [], queuedTurns: [{ id: "queue-1", clientSubmissionId: requestId, status: "starting" }] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     expect(container?.querySelector("[data-launcher-assistant-queue]")?.textContent).toBe("排队消息正在入场");
     const message = { id: "native-user", role: "user", content: "queued hello", metadata: { clientSubmissionId: requestId, turnId: "admitted-turn" } };
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "running", activeTurnId: "admitted-turn", messages: [message], queuedTurns: [] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     expect(container?.querySelector("[data-launcher-assistant-queue]")).toBeNull();
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "ready", terminalReason: "success", lastTurnTerminalTurnId: "admitted-turn", messages: [message], queuedTurns: [] });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     await settle();
     const terminalReads = bridge.getLauncherAssistantDetail.mock.calls.length;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(bridge.getLauncherAssistantDetail).toHaveBeenCalledTimes(terminalReads);
     expect(bridge.sendLauncherAssistantMessage).toHaveBeenCalledTimes(1);
   });
@@ -1285,7 +1283,7 @@ describe("Launcher assistant route lifecycle", () => {
     expect(container?.querySelector("[data-launcher-assistant-queue]")?.textContent).toContain(launcherAssistantQueueLabel(queueStatus, "zh"));
     expect(container?.querySelector("header [role='status']")?.textContent).toBe(launcherAssistantQueueLabel(queueStatus, "zh"));
     const heldReads = bridge.getLauncherAssistantDetail.mock.calls.length;
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 2100)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_100); });
     expect(bridge.getLauncherAssistantDetail).toHaveBeenCalledTimes(heldReads);
     bridge.getLauncherAssistantDetail.mockResolvedValue({ id: "s", status: "ready", messages: [], queuedTurns: [] });
     await click("刷新");

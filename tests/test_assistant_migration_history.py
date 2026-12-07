@@ -1,10 +1,12 @@
 """The PA archive is a retained, immutable view, never Session admission."""
 import json
+import os
 from pathlib import Path
 
 import pytest
 
 from core.assistant_runtime import migration_history as history
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 AGENT = "agent-pa"
@@ -48,6 +50,26 @@ def discover(workspace, **kwargs):
         project_id="project-1", instance_id="instance-1", assistant_agent_id=AGENT, **kwargs)
 
 
+def seed_retained_archive(found, target, migration_id, *, incremental=False, version=2):
+    """Place a retained archive on disk for tests of the read-only APIs."""
+    assert found.report["historyComplete"]
+    migrations = target / "history_archive/migrations"
+    manifest, copies = history._manifest(found, migration_id)
+    if incremental:
+        manifest, copies = history._incremental_manifest(migrations, manifest, copies)
+    archive = migrations / migration_id
+    archive.mkdir(parents=True)
+    for relative, snapshot in copies:
+        file = archive / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(snapshot.raw)
+    if version == 1:
+        manifest["schemaVersion"] = version
+    else:
+        (archive / ".confirmed").mkdir()
+    (archive / "manifest.json").write_bytes(history._encoded(manifest))
+
+
 def test_retained_history_import_and_projection_are_read_only(tmp_path):
     workspace = source(tmp_path, [{"id": "direct", "agent_id": AGENT},
         {"id": "archived", "agentId": AGENT, "archived": True},
@@ -60,11 +82,18 @@ def test_retained_history_import_and_projection_are_read_only(tmp_path):
     assert found.report["historyComplete"] is True
     assert len(found.sessions) == 3
     assert "PRIVATE_PROMPT" not in json.dumps(found.report)
-    result = history.import_history(found, tmp_path / "target", "migration-1")
+    target = tmp_path / "target"
+    if os.name != "nt":
+        with pytest.raises(history.MigrationIOError, match="^migration_writes_require_windows$"):
+            history.import_history(found, target, "migration-1")
+        assert not target.exists()
+        assert before == {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
+        return
+    result = history.import_history(found, target, "migration-1")
     assert result["published"] is True
-    listing = history.list_history(tmp_path / "target")
+    listing = history.list_history(target)
     assert len(listing) == 3 and "PRIVATE_PROMPT" not in json.dumps(listing)
-    detail = history.history_detail(tmp_path / "target", listing[0]["historyId"])
+    detail = history.history_detail(target, listing[0]["historyId"])
     assert detail["readOnly"] and detail["untrustedContent"] and not detail["canContinue"]
     assert detail["events"][0]["eventId"].endswith("-e1")
     assert "PRIVATE_PROMPT" in json.dumps(detail)
@@ -130,8 +159,14 @@ def test_database_without_root_uses_legacy_and_tombstone_excludes_assets(tmp_pat
     found = discover(workspace)
     assert found.report["historyComplete"] and found.report["authority"] == "legacy_json"
     assert not found.sessions and found.report["counts"]["deletedSessions"] == 1
-    history.import_history(found, tmp_path / "target", "empty")
-    assert history.list_history(tmp_path / "target") == []
+    target = tmp_path / "target"
+    if os.name == "nt":
+        history.import_history(found, target, "empty")
+    else:
+        with pytest.raises(history.MigrationIOError, match="^migration_writes_require_windows$"):
+            history.import_history(found, target, "empty")
+        assert not target.exists()
+    assert history.list_history(target) == []
 
 
 def test_other_agent_excluded_and_unknown_owner_reported(tmp_path):
@@ -208,6 +243,7 @@ def test_nonempty_wal_refused_before_sqlite_and_source_not_written(tmp_path, mon
     assert before == {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
 
 
+@requires_windows_migration
 def test_import_is_idempotent_but_changed_source_and_target_are_rejected(tmp_path):
     workspace = source(tmp_path)
     found = discover(workspace)
@@ -235,6 +271,7 @@ def append_turn(workspace, sid):
         stream.write("".join(json.dumps(row) + "\n" for row in rows))
 
 
+@requires_windows_migration
 def test_reimport_append_keeps_old_archive_and_selects_proven_extension(tmp_path):
     workspace = source(tmp_path)
     asset = workspace / "sessions/direct/artifacts/image.png"
@@ -253,6 +290,7 @@ def test_reimport_append_keeps_old_archive_and_selects_proven_extension(tmp_path
     assert all((target / p).read_bytes() == data for p, data in old.items())
 
 
+@requires_windows_migration
 def test_incremental_multi_round_history_does_not_recopy_large_base(tmp_path):
     workspace = source(tmp_path)
     assets = workspace / "sessions/direct/artifacts"
@@ -275,6 +313,7 @@ def test_incremental_multi_round_history_does_not_recopy_large_base(tmp_path):
     assert total < 9 * 1024 * 1024
 
 
+@requires_windows_migration
 def test_incremental_large_source_multiple_rounds_fit_physical_budget(tmp_path):
     workspace = source(tmp_path)
     assets = workspace / "sessions/direct/artifacts"
@@ -296,9 +335,9 @@ def test_incremental_large_source_multiple_rounds_fit_physical_budget(tmp_path):
 def test_incremental_reference_or_payload_damage_is_rejected(tmp_path, damage):
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     root = target / "history_archive/migrations"
     path = root / "two/manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -338,9 +377,9 @@ def test_incremental_rejects_changed_inherited_asset_metadata(tmp_path):
     asset.parent.mkdir(parents=True)
     asset.write_bytes(b"asset")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     root = target / "history_archive/migrations"
     path = root / "two/manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -351,6 +390,7 @@ def test_incremental_rejects_changed_inherited_asset_metadata(tmp_path):
     assert history._load_archive(root / "one")[0]["histories"][0]["assets"][0]["size"] == 5
 
 
+@requires_windows_migration
 def test_incremental_retry_keeps_frozen_parent_after_other_import(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
@@ -375,6 +415,7 @@ def test_incremental_retry_keeps_frozen_parent_after_other_import(tmp_path, monk
     assert history.list_history(target)[0]["watermark"]["eventCount"] == 6
 
 
+@requires_windows_migration
 def test_incremental_chain_depth_limit_rebases_on_verified_ancestor(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
@@ -393,6 +434,7 @@ def test_incremental_chain_depth_limit_rebases_on_verified_ancestor(tmp_path, mo
     assert history.list_history(target)[0]["watermark"]["eventCount"] == 8
 
 
+@requires_windows_migration
 def test_many_real_appends_continue_after_repeated_rebasing(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
@@ -411,6 +453,7 @@ def test_many_real_appends_continue_after_repeated_rebasing(tmp_path, monkeypatc
     assert len(history.history_detail(target, row["historyId"])["events"]) == 18
 
 
+@requires_windows_migration
 def test_identical_import_reuses_existing_archive_without_growing_chain(tmp_path):
     workspace = source(tmp_path)
     target = tmp_path / "target"
@@ -425,6 +468,7 @@ def test_identical_import_reuses_existing_archive_without_growing_chain(tmp_path
     assert sorted(p.name for p in root.iterdir() if p.is_dir()) == ["one", "two"]
 
 
+@requires_windows_migration
 def test_equal_v1_and_v2_prefer_confirmed_parent(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
@@ -468,6 +512,7 @@ def test_parent_files_are_pinned_through_confirmation(tmp_path, monkeypatch):
     assert attempts and history.list_history(target)[0]["watermark"]["eventCount"] == 6
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("change", ["rewrite", "truncate", "attachment_changed", "attachment_removed", "same_journal_new_asset"])
 def test_reimport_rejects_non_append_or_changed_attachments_without_hiding_prior(tmp_path, change):
     workspace = source(tmp_path)
@@ -496,19 +541,16 @@ def test_reimport_rejects_non_append_or_changed_attachments_without_hiding_prior
     assert history.history_detail(target, before[0]["historyId"])["migrationId"] == "one"
 
 
-def test_existing_divergent_versions_are_isolated_to_their_history(tmp_path, monkeypatch):
+def test_existing_divergent_versions_are_isolated_to_their_history(tmp_path):
     workspace = source(tmp_path, [{"id": "direct", "agent_id": AGENT},
                                   {"id": "other", "agent_id": AGENT}])
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     rows = history.list_history(target)
     ids = {row["sessionId"]: row["historyId"] for row in rows}
     path = workspace / "sessions/direct/turn_journal.jsonl"
     path.write_bytes(path.read_bytes().replace(b"answer", b"edited"))
-    # Reproduce archives published by the old importer before this guard.
-    monkeypatch.setattr(history, "_validate_history_extension", lambda *args, **kwargs: None)
-    monkeypatch.setattr(history, "_incremental_manifest", lambda root, manifest, copies, **kwargs: (manifest, copies))
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two")
     assert [row["sessionId"] for row in history.list_history(target)] == ["other"]
     assert history.history_detail(target, ids["other"])["sessionId"] == "other"
     with pytest.raises(history.MigrationIOError, match="history_archive_identity_conflict"):
@@ -518,9 +560,9 @@ def test_existing_divergent_versions_are_isolated_to_their_history(tmp_path, mon
 def test_proven_chain_selection_does_not_depend_on_archive_iteration_order(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     original = history._archives
     def reversed_archives(root, *, budget, **kwargs):
         yield from reversed(list(original(root, budget=budget, **kwargs)))
@@ -536,29 +578,23 @@ def test_newest_common_extension_does_not_hide_incomparable_older_versions(tmp_p
     assets.mkdir(parents=True)
     (assets / "x").write_bytes(b"x")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     hid = history.list_history(target)[0]["historyId"]
-    validate = history._validate_history_extension
-    incremental = history._incremental_manifest
-    monkeypatch.setattr(history, "_validate_history_extension", lambda *args, **kwargs: None)
-    monkeypatch.setattr(history, "_incremental_manifest", lambda root, manifest, copies, **kwargs: (manifest, copies))
     append_turn(workspace, "direct")
     (assets / "x").unlink()
     (assets / "y").write_bytes(b"y")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two")
     (assets / "x").write_bytes(b"x")
     path = workspace / "sessions/direct/turn_journal.jsonl"
     with path.open("a", encoding="utf-8") as stream:
         for sequence, kind in ((7, "turn_started"), (8, "turn_completed")):
             stream.write(json.dumps(dict(eventId=f"third-{sequence}", sessionId="direct",
                 turnId="turn-3", sequence=sequence, eventType=kind, payload={})) + "\n")
-    monkeypatch.setattr(history, "_validate_history_extension", validate)
-    monkeypatch.setattr(history, "_incremental_manifest", incremental)
-    with pytest.raises(history.MigrationIOError, match="history_archive_identity_conflict"):
-        history.import_history(discover(workspace), target, "three")
-    monkeypatch.setattr(history, "_validate_history_extension", lambda *args, **kwargs: None)
-    monkeypatch.setattr(history, "_incremental_manifest", lambda root, manifest, copies, **kwargs: (manifest, copies))
-    history.import_history(discover(workspace), target, "three")
+    if os.name == "nt":
+        with pytest.raises(history.MigrationIOError, match="history_archive_identity_conflict"):
+            history.import_history(discover(workspace), target, "three")
+    seed_retained_archive(discover(workspace), target, "three")
+
     original = history._archives
     monkeypatch.setattr(history, "_archives", lambda root, *, budget, **kwargs: reversed(list(original(root, budget=budget, **kwargs))))
     assert history.list_history(target) == []
@@ -566,6 +602,7 @@ def test_newest_common_extension_does_not_hide_incomparable_older_versions(tmp_p
         history.history_detail(target, hid)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("dimension", ["bytes", "files", "rows", "archives"])
 def test_candidate_that_would_exceed_reader_budget_is_never_published(tmp_path, monkeypatch, dimension):
     workspace = source(tmp_path)
@@ -591,6 +628,7 @@ def test_candidate_that_would_exceed_reader_budget_is_never_published(tmp_path, 
     assert history.history_detail(target, hid, **kwargs)["migrationId"] == "one"
 
 
+@requires_windows_migration
 def test_candidate_at_exact_reader_budget_remains_readable(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     first = discover(workspace)
@@ -619,6 +657,7 @@ def test_candidate_at_exact_reader_budget_remains_readable(tmp_path, monkeypatch
     assert history.history_detail(target, row["historyId"], **kwargs)["migrationId"] == "two"
 
 
+@requires_windows_migration
 def test_restart_resumes_exact_pending_copy_and_never_lists_it_early(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     found, target = discover(workspace), tmp_path / "target"
@@ -636,6 +675,7 @@ def test_restart_resumes_exact_pending_copy_and_never_lists_it_early(tmp_path, m
     assert len(history.list_history(target)) == 1
 
 
+@requires_windows_migration
 def test_source_changes_during_copy_do_not_publish(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     found, target = discover(workspace), tmp_path / "target"
@@ -650,6 +690,7 @@ def test_source_changes_during_copy_do_not_publish(tmp_path, monkeypatch):
     assert history.list_history(target) == []
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("failure", ["source", "authority", "interrupted"])
 def test_published_directory_stays_invisible_until_final_confirmation(tmp_path, monkeypatch, failure):
     workspace = source(tmp_path)
@@ -693,17 +734,13 @@ def test_published_directory_stays_invisible_until_final_confirmation(tmp_path, 
 def test_v1_archives_remain_readable_and_idempotent(tmp_path):
     workspace = source(tmp_path)
     found, target = discover(workspace), tmp_path / "target"
-    history.import_history(found, target, "one")
-    archive = target / "history_archive/migrations/one"
-    (archive / ".confirmed").rmdir()
-    manifest_path = archive / "manifest.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest["schemaVersion"] = 1
-    manifest_path.write_bytes(history._encoded(manifest))
+    seed_retained_archive(found, target, "one", version=1)
     assert len(history.list_history(target)) == 1
-    assert history.import_history(found, target, "one")["idempotent"]
+    if os.name == "nt":
+        assert history.import_history(found, target, "one")["idempotent"]
 
 
+@requires_windows_migration
 def test_process_crash_before_confirmation_stays_hidden_and_direct_retry_recovers(tmp_path):
     import subprocess
     import sys
@@ -799,7 +836,7 @@ def test_tool_item_and_message_event_ids_survive_native_projection(tmp_path):
     rows[-1]["sequence"] = 5
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     item = history.list_history(target)[0]
     detail = history.history_detail(target, item["historyId"])
     assert detail["turnItems"][0]["itemId"] == "item-1"
@@ -825,7 +862,7 @@ def test_published_extra_files_and_hardlinks_fail_integrity(tmp_path):
     import os
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     archive = target / "history_archive/migrations/one"
     extra = archive / "extra"
     extra.write_bytes(b"unmanifested")
@@ -858,13 +895,13 @@ def test_archive_read_budgets_are_shared_before_reading_next_archive(tmp_path, m
     workspace = source(tmp_path)
     target = tmp_path / "target"
     found = discover(workspace)
-    history.import_history(found, target, "one")
+    seed_retained_archive(found, target, "one")
     history_id = history.list_history(target)[0]["historyId"]
     archive = target / "history_archive/migrations/one"
     manifest_size = (archive / "manifest.json").stat().st_size
     single_bytes = sum(p.stat().st_size for p in archive.rglob("*") if p.is_file()) + 2 * manifest_size
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     kwargs = {"bytes": {"max_total_bytes": single_bytes + 10},
               "files": {"max_files": 10}, "rows": {"max_history_rows": 1},
               "archives": {"max_archives": 1}}[limit]
@@ -891,9 +928,9 @@ def test_archive_iterator_does_not_eagerly_read_later_archives(tmp_path, monkeyp
     workspace = source(tmp_path)
     target = tmp_path / "target"
     found = discover(workspace)
-    history.import_history(found, target, "one")
+    seed_retained_archive(found, target, "one")
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     loaded = []
     original = history._load_archive
     def observed(path, **kwargs):
@@ -927,7 +964,8 @@ def test_target_windows_aliases_fail_before_mkdir(tmp_path, name):
     workspace = source(tmp_path)
     found = discover(workspace)
     before = {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")}
-    with pytest.raises(history.MigrationIOError, match="source_path_alias"):
+    reason = "migration_writes_require_windows" if os.name != "nt" and name == "target:stream" else "source_path_alias"
+    with pytest.raises(history.MigrationIOError, match=f"^{reason}$"):
         history.import_history(found, tmp_path / name, "alias")
     assert {str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")} == before
 
@@ -954,6 +992,7 @@ def test_windows_writer_pins_parent_before_exclusive_file_creation(tmp_path, mon
     assert len(history.list_history(target)) == 1
 
 
+@requires_windows_migration
 def test_rebound_pending_directory_cannot_be_published_after_verification(tmp_path, monkeypatch):
     from core.assistant_runtime.migration_io import publish_directory
     workspace = source(tmp_path)

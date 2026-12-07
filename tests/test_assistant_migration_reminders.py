@@ -4,6 +4,7 @@ from __future__ import annotations
 import textwrap
 
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 _SETUP = r'''
@@ -66,6 +67,7 @@ def run(tmp_path, code):
     _run(tmp_path, _SETUP + textwrap.dedent(code), config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_matching_native_copy_still_rejects_cutover_after_process_restart(tmp_path):
     code = r'''
         with offline_migration_profile() as lease:
@@ -99,6 +101,7 @@ def test_matching_native_copy_still_rejects_cutover_after_process_restart(tmp_pa
         run(tmp_path, code)
 
 
+@requires_windows_migration
 def test_preview_reports_missing_and_changed_items_without_importing_or_delivering(tmp_path):
     run(tmp_path, r'''
         with offline_migration_profile() as lease:
@@ -131,6 +134,7 @@ def test_preview_reports_missing_and_changed_items_without_importing_or_deliveri
     ''')
 
 
+@requires_windows_migration
 def test_changed_source_target_and_invalid_bindings_reject_without_mutation(tmp_path):
     run(tmp_path, r'''
         from dataclasses import replace
@@ -170,8 +174,24 @@ def test_changed_source_target_and_invalid_bindings_reject_without_mutation(tmp_
     ''')
 
 
+@requires_windows_migration
 def test_concurrent_native_edit_and_preview_never_claim_delivery_or_cutover(tmp_path):
-    run(tmp_path, r'''
+    child_code = r"""
+import sys
+def no_network(event, _args):
+    if event == 'socket.connect':
+        raise AssertionError('competing preview contacted a provider')
+sys.addaudithook(no_network)
+from core.assistant_runtime import native
+from core.assistant_runtime.migration_profile import offline_migration_profile
+try:
+    with offline_migration_profile():
+        raise AssertionError('competing process acquired live target profile')
+except TimeoutError:
+    assert not native._STARTED
+    print('profile_busy')
+"""
+    run(tmp_path, "child_code = " + repr(child_code) + "\n" + textwrap.dedent(r'''
         import threading
         with offline_migration_profile() as lease:
             migrate(lease)
@@ -221,21 +241,6 @@ def test_concurrent_native_edit_and_preview_never_claim_delivery_or_cutover(tmp_
             # ownership of this same profile's OS lock. It must stop before
             # native bootstrap, observation or reminder-consumer activation.
             import subprocess
-            child_code = """
-import sys
-def no_network(event, _args):
-    if event == 'socket.connect':
-        raise AssertionError('competing preview contacted a provider')
-sys.addaudithook(no_network)
-from core.assistant_runtime import native
-from core.assistant_runtime.migration_profile import offline_migration_profile
-try:
-    with offline_migration_profile():
-        raise AssertionError('competing process acquired live target profile')
-except TimeoutError:
-    assert not native._STARTED
-    print('profile_busy')
-"""
             ledger = service.store._path(lease.agent_id, 'affairs/items.jsonl')
             ledger_before = ledger.read_bytes()
             child = subprocess.run([sys.executable, '-c', child_code], capture_output=True,
@@ -243,4 +248,4 @@ except TimeoutError:
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             assert child.returncode == 0 and child.stdout.strip() == 'profile_busy', child.stderr
             assert ledger.read_bytes() == ledger_before and source.read_bytes() == raw
-    ''')
+    '''))

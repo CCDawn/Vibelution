@@ -2,6 +2,7 @@
 import pytest
 
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 _ISOLATED_IMPORTS = r'''
@@ -80,6 +81,7 @@ def _create_isolated_source(tmp_path):
     _run(source_case, _ISOLATED_SOURCE, config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_knowledge_operation_plan_and_completion_proof(tmp_path):
     _create_isolated_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -104,6 +106,7 @@ def test_knowledge_operation_plan_and_completion_proof(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_knowledge_completion_proof_survives_target_edits_and_detects_corruption(tmp_path):
     _create_isolated_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -146,6 +149,7 @@ def test_knowledge_completion_proof_survives_target_edits_and_detects_corruption
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_new_knowledge_import_records_immutable_full_target_fingerprint(tmp_path):
     _create_isolated_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -175,6 +179,7 @@ def test_new_knowledge_import_records_immutable_full_target_fingerprint(tmp_path
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_knowledge_plan_includes_items_not_started_when_import_is_interrupted(tmp_path):
     source_case = tmp_path / 'source-case'
     source_case.mkdir()
@@ -243,6 +248,7 @@ def _create_revision_source(tmp_path, *, state='active'):
         revision + "            workspace = root.parent / 'legacy-workspace'"), config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_native_governed_revision_import_survives_restart_without_replaying_review(tmp_path):
     _create_revision_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -283,6 +289,7 @@ def test_native_governed_revision_import_survives_restart_without_replaying_revi
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('fault', ['missing_proposal', 'missing_review_receipt', 'missing_batch_receipt',
     'wrong_status', 'wrong_batch', 'parent_hash', 'missing_parent', 'root', 'branch', 'reviewer',
     'source_revision', 'required_reviewer', 'parent_content'])
@@ -343,6 +350,7 @@ def test_governed_revision_incomplete_proof_fails_before_target_writes(tmp_path,
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('operation', ['create', 'collect'])
 @pytest.mark.parametrize('authority', ['config', 'active'])
 @pytest.mark.parametrize('mutation', ['write', 'replace'])
@@ -384,6 +392,7 @@ def test_native_knowledge_pins_routing_authorities_during_native_call(tmp_path, 
 
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('state', ['withdrawn', 'expired', 'future'])
 def test_governed_revision_source_lifecycle_never_reactivates_ancestors(tmp_path, state):
     _create_revision_source(tmp_path, state=state)
@@ -402,6 +411,7 @@ def test_governed_revision_source_lifecycle_never_reactivates_ancestors(tmp_path
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_developer_mode_refuses_native_promotion_before_any_import_write(tmp_path):
     _create_isolated_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -426,6 +436,7 @@ def test_developer_mode_refuses_native_promotion_before_any_import_write(tmp_pat
     ''', config_text=TEST_MODEL_CONFIG + '\n[launcher.developer_mode]\nenabled = true\n')
 
 
+@requires_windows_migration
 def test_developer_mode_with_only_withdrawn_source_never_seeds_formal_knowledge(tmp_path):
     import json
     _create_isolated_source(tmp_path)
@@ -452,6 +463,7 @@ def test_developer_mode_with_only_withdrawn_source_never_seeds_formal_knowledge(
     ''', config_text=TEST_MODEL_CONFIG + '\n[launcher.developer_mode]\nenabled = true\n')
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('phase', ['base_intent', 'collect_intent', 'review_intent', 'published'])
 @pytest.mark.parametrize('change', ['enable', 'rewrite_same_bytes', 'authority'])
 def test_routing_change_at_native_boundary_fails_closed(tmp_path, phase, change):
@@ -495,6 +507,7 @@ def test_routing_change_at_native_boundary_fails_closed(tmp_path, phase, change)
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('identity', ['agent_workspace', 'private_path', 'central_path'])
 def test_target_identity_mismatch_refuses_before_import_writes(tmp_path, identity):
     _create_isolated_source(tmp_path)
@@ -515,6 +528,7 @@ def test_target_identity_mismatch_refuses_before_import_writes(tmp_path, identit
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_native_knowledge_restart_keeps_mapping_and_single_import(tmp_path):
     _create_isolated_source(tmp_path)
     _run(tmp_path, _ISOLATED_SNAPSHOTS + r'''
@@ -542,6 +556,7 @@ def test_native_knowledge_restart_keeps_mapping_and_single_import(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_native_private_knowledge_migration_and_crash_safety(tmp_path):
     _run(tmp_path, r'''
         import json, os, shutil, sys
@@ -650,6 +665,7 @@ def test_native_private_knowledge_migration_and_crash_safety(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("stage", ["base_after", "collect_after", "collect_before", "review_before", "item_after", "source_acl",
     "missing_owner_ref", "revision_chain", "future_expiry", "expired", "foreign_owner", "target_corrupt"])
 def test_native_unknown_outcome_never_repeats_create_or_review(tmp_path, stage):

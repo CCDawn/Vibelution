@@ -9,6 +9,7 @@ import pytest
 
 import scripts.assistant_migration_inventory as cli
 from tests.test_assistant_migration_history import AGENT, source
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 def fixture(tmp_path, monkeypatch):
@@ -44,19 +45,26 @@ def authorized_fixture(tmp_path, monkeypatch):
     return paths.workspace, paths
 
 
-def test_cli_imports_all_retained_history_into_only_the_explicit_target(tmp_path, monkeypatch, capsys):
+def test_cli_history_import_requires_supported_platform_and_explicit_target(tmp_path, monkeypatch, capsys):
     workspace = fixture(tmp_path, monkeypatch)
     target = tmp_path / "target"
     before = {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
     assert call(monkeypatch, "--history-preview", AGENT) == 0
     assert json.loads(capsys.readouterr().out)["historyComplete"]
-    assert call(monkeypatch, "--history-import", AGENT, "--target-profile", target, "--migration-id", "migration-1") == 0
-    assert json.loads(capsys.readouterr().out)["import"]["published"]
+    exit_code = call(monkeypatch, "--history-import", AGENT, "--target-profile", target, "--migration-id", "migration-1")
+    result = json.loads(capsys.readouterr().out)
+    if os.name == "nt":
+        assert exit_code == 0 and result["import"]["published"]
+        assert list(target.rglob("manifest.json"))
+    else:
+        assert exit_code == 1
+        assert result == {"ok": False, "code": "SOURCE_MIGRATION_UNAVAILABLE",
+                          "reason": "migration_writes_require_windows"}
+        assert not target.exists()
     assert before == {p: p.read_bytes() for p in workspace.rglob("*") if p.is_file()}
-    assert list(target.rglob("manifest.json"))
 
 
-def test_source_path_grants_and_import_preserve_exact_external_bytes(tmp_path, monkeypatch, capsys):
+def test_source_import_with_grants_preserves_exact_external_bytes(tmp_path, monkeypatch, capsys):
     workspace, paths = authorized_fixture(tmp_path, monkeypatch)
     external = tmp_path / "external-memory"
     external.mkdir()
@@ -71,12 +79,20 @@ def test_source_path_grants_and_import_preserve_exact_external_bytes(tmp_path, m
         "grants": [{"category": "memory", "root": str(external), "revision": 1}]}), encoding="utf-8")
     source_config = tmp_path / 'source-config.toml'
     source_config.write_text('[launcher.developer_mode]\nenabled=false\n', encoding='utf8')
-    assert call(monkeypatch, "--source-import", AGENT, "--path-grants", grant,
-                "--target-profile", tmp_path / "target", "--migration-id", "source-1", "--source-config", source_config) == 0
+    target = tmp_path / "target"
+    exit_code = call(monkeypatch, "--source-import", AGENT, "--path-grants", grant,
+                     "--target-profile", target, "--migration-id", "source-1", "--source-config", source_config)
     result = json.loads(capsys.readouterr().out)
-    assert result["import"]["published"] and result["readyForCutover"] is False
     assert "PRIVATE_MEMORY" not in json.dumps(result)
-    assert next((tmp_path / "target").rglob("memory.jsonl")).read_bytes() == body
+    assert (external / "memory.jsonl").read_bytes() == body
+    if os.name == "nt":
+        assert exit_code == 0 and result["import"]["published"] and result["readyForCutover"] is False
+        assert next(target.rglob("memory.jsonl")).read_bytes() == body
+    else:
+        assert exit_code == 1
+        assert result == {"ok": False, "code": "SOURCE_MIGRATION_UNAVAILABLE",
+                          "reason": "migration_writes_require_windows"}
+        assert not target.exists()
 
 
 @pytest.mark.parametrize("args", [("--history-import", AGENT), ("--target-profile", "C:/target"),
@@ -134,6 +150,7 @@ def test_recovery_cli_does_not_infer_grants_from_stale_canonical_path(tmp_path, 
     assert report["temporaryGrants"]["reason"] == "explicit_governance_path_authorization_required"
 
 
+@requires_windows_migration
 def test_active_knowledge_cli_imports_native_private_knowledge_and_restarts(tmp_path, monkeypatch, capsys):
     from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
     workspace, _ = authorized_fixture(tmp_path, monkeypatch)
@@ -387,6 +404,7 @@ def active_personal_case(tmp_path, monkeypatch):
     return workspace, target, args
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('category', ['personal', 'knowledge'])
 @pytest.mark.parametrize('route,active_state', [('canonical', False), ('legacy-default', False),
     ('legacy-configured', False), ('canonical', True)])
@@ -758,6 +776,7 @@ def test_initial_private_entry_rejects_missing_or_untrusted_channel(monkeypatch,
     assert 'VIBELUTION_INITIAL_MIGRATION_TOKEN' not in os.environ
 
 
+@requires_windows_migration
 @pytest.mark.parametrize('legacy', ['profile', 'model'])
 @pytest.mark.parametrize('config_kind', ['offline', 'matching'])
 def test_offline_bootstrap_legacy_model_repair_depends_on_target_config(tmp_path, legacy, config_kind):
@@ -796,6 +815,7 @@ def test_offline_bootstrap_legacy_model_repair_depends_on_target_config(tmp_path
     ''', config_text=offline_config if config_kind == 'offline' else TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_synthetic_v2_secret_free_model_snapshot_preserves_repair_resolution(tmp_path):
     """Evaluate the project's parser/serializer on an isolated config, not the operator config."""
     import tomllib
@@ -918,6 +938,7 @@ def test_initial_model_config_never_overwrites_and_rejects_unsupported_schema(tm
     assert not destination.exists()
 
 
+@requires_windows_migration
 def test_initial_model_config_is_isolated_per_original_operation_id(tmp_path):
     from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG
     from scripts.assistant_migration_activate import prepare_initial_model_config
@@ -950,6 +971,7 @@ def test_initial_model_config_is_isolated_per_original_operation_id(tmp_path):
         prepare_initial_model_config(source_config, target, second, second_id, 'invalid')
 
 
+@requires_windows_migration
 def test_real_child_uses_explicit_source_data_home_with_competing_canonical_workspace(tmp_path, monkeypatch, capsys):
     workspace, target, args = active_personal_case(tmp_path, monkeypatch)
     override = tmp_path / 'configured-data'
@@ -1057,6 +1079,7 @@ def test_unproven_source_environment_or_developer_route_fails_closed(tmp_path, m
     assert not (target / 'history_sources').exists()
 
 
+@requires_windows_migration
 def test_active_personal_cli_imports_in_isolated_native_process_and_recovers(tmp_path, monkeypatch, capsys):
     from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
     workspace, target, args = active_personal_case(tmp_path, monkeypatch)
@@ -1085,6 +1108,7 @@ def test_active_personal_cli_imports_in_isolated_native_process_and_recovers(tmp
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_offline_conflict_preparation_archives_source_and_never_changes_target(tmp_path, monkeypatch, capsys):
     workspace, target, args = active_personal_case(tmp_path, monkeypatch)
     assert call(monkeypatch, *args) == 0
@@ -1201,16 +1225,20 @@ for operation in (
     except PermissionError: pass
     else: raise AssertionError('offline isolation escape')
 (target / 'allowed.txt').write_text('allowed')
-Path('\\\\?\\' + str(target / 'allowed-extended.txt')).write_text('allowed')
+if os.name == 'nt':
+    Path('\\\\?\\' + str(target / 'allowed-extended.txt')).write_text('allowed')
 '''
     result = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(activation.ROOT), str(target),
         str(workspace / "agents/agents.json")], env=env, capture_output=True,
         text=True, encoding="utf-8", shell=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15)
     assert result.returncode == 0, result.stderr
     assert (target / "allowed.txt").read_text() == "allowed"
+    if os.name == "nt":
+        assert (target / "allowed-extended.txt").read_text() == "allowed"
     assert not (workspace / "agents/unexpected").exists()
 
 
+@requires_windows_migration
 def test_activation_keeps_confirmed_native_commit_when_child_final_source_check_fails(tmp_path, monkeypatch, capsys):
     import subprocess
     workspace, target, args = active_personal_case(tmp_path, monkeypatch)
@@ -1251,6 +1279,7 @@ raise SystemExit(cli._child())
     assert list((target / "episodic_migrations").rglob("*.json"))
 
 
+@requires_windows_migration
 def test_activation_keeps_receipts_when_source_changes_after_child_returns(tmp_path, monkeypatch, capsys):
     import subprocess
     workspace, target, args = active_personal_case(tmp_path, monkeypatch)
@@ -1284,6 +1313,7 @@ def test_non_activation_read_mode_still_fails_final_source_authority_check(tmp_p
     assert json.loads(capsys.readouterr().out)["code"] == "SOURCE_MIGRATION_UNAVAILABLE"
 
 
+@requires_windows_migration
 def test_observer_cli_shares_native_credential_owner_and_refuses_busy_profile(tmp_path, monkeypatch, capsys):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1318,6 +1348,7 @@ def test_observer_cli_shares_native_credential_owner_and_refuses_busy_profile(tm
             future.result(timeout=5)
 
 
+@requires_windows_migration
 def test_observer_cli_uses_registered_project_and_original_sdk_state(tmp_path, monkeypatch, capsys):
     import hashlib
     from core.assistant_runtime.dispatch import DispatchService
@@ -1358,6 +1389,7 @@ def observer_route(tmp_path, monkeypatch, workspace):
     return config
 
 
+@requires_windows_migration
 def test_explicit_existing_source_config_imports_sandbox_without_formal_read_or_repair(tmp_path, monkeypatch, capsys):
     from core.infrastructure import developer_sandbox
     from core.assistant_runtime.migration_history import list_history

@@ -5,19 +5,24 @@ import pytest
 
 from core.assistant_runtime import history_actions as actions
 from core.assistant_runtime import migration_history as history
-from tests.test_assistant_migration_history import discover, source
+from tests.test_assistant_migration_history import AGENT, append_turn, discover, seed_retained_archive, source
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
-def imported(tmp_path, monkeypatch):
+def retained_history(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "import-1")
+    seed_retained_archive(discover(workspace), target, "import-1")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     return actions.execute("history_list", {})["histories"][0]["historyId"]
 
 
+@requires_windows_migration
 def test_import_is_readable_through_closed_native_history_actions(tmp_path, monkeypatch):
-    hid = imported(tmp_path, monkeypatch)
+    target = tmp_path / "target"
+    history.import_history(discover(source(tmp_path)), target, "import-1")
+    monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
+    hid = actions.execute("history_list", {})["histories"][0]["historyId"]
     listing = actions.execute("history_list", {})
     assert listing["total"] == 1 and listing["nextOffset"] is None
     assert listing["partial"] is False and listing["conflictCount"] == 0 and listing["unavailableArchiveCount"] == 0
@@ -33,14 +38,10 @@ def test_listing_discloses_conflicts_without_blocking_other_history(tmp_path, mo
     workspace = source(tmp_path, [{"id": "direct", "agent_id": "agent-pa"},
                                   {"id": "other", "agent_id": "agent-pa"}])
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     journal = workspace / "sessions/direct/turn_journal.jsonl"
     journal.write_bytes(journal.read_bytes().replace(b"answer", b"edited"))
-    with monkeypatch.context() as patch:
-        # Recreate a legacy v2 import that predates both chain guards.
-        patch.setattr(history, "_validate_history_extension", lambda *args, **kwargs: None)
-        patch.setattr(history, "_incremental_manifest", lambda root, manifest, copies, **kwargs: (manifest, copies))
-        history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     result = actions.execute("history_list", {})
     assert result["partial"] is True and result["conflictCount"] == 1 and result["total"] == 1
@@ -53,13 +54,12 @@ def test_listing_discloses_conflicts_without_blocking_other_history(tmp_path, mo
 
 def test_listing_reports_unavailable_v3_and_returns_independent_history(tmp_path, monkeypatch):
     workspace = source(tmp_path)
-    other = source(tmp_path / "other")
+    other = source(tmp_path / "other", [{"id": "standalone", "agent_id": AGENT}])
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
-    history.import_history(discover(other), target, "other")
-    from tests.test_assistant_migration_history import append_turn
+    seed_retained_archive(discover(workspace), target, "one")
+    seed_retained_archive(discover(other), target, "other")
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     path = target / "history_archive/migrations/two/manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
     manifest["histories"][0]["base"] = None
@@ -73,7 +73,7 @@ def test_listing_reports_unavailable_v3_and_returns_independent_history(tmp_path
 
 
 def test_chunks_reconstruct_the_requested_original_message_without_loss(tmp_path, monkeypatch):
-    hid = imported(tmp_path, monkeypatch)
+    hid = retained_history(tmp_path, monkeypatch)
     offset, parts = 0, []
     while True:
         result = actions.execute("history_read", {"history_id": hid, "character_offset": offset, "max_characters": 7})
@@ -112,7 +112,7 @@ def test_invalid_history_list_limit_reports_usable_bound_without_echoing_input(m
 
 
 def test_navigation_and_escaped_text_remain_inside_native_model_budget(tmp_path, monkeypatch):
-    hid = imported(tmp_path, monkeypatch)
+    hid = retained_history(tmp_path, monkeypatch)
     detail = history.history_detail(tmp_path / "target", hid)
     detail["messages"] = [{"role": "user", "content": "\x00" * 10000}]
     monkeypatch.setattr(history, "history_detail", lambda *_: detail)
@@ -131,7 +131,7 @@ def test_empty_and_unknown_archive_return_bounded_unavailable(tmp_path, monkeypa
 
 
 def test_search_finds_visible_text_and_read_uses_returned_index(tmp_path, monkeypatch):
-    hid = imported(tmp_path, monkeypatch)
+    hid = retained_history(tmp_path, monkeypatch)
     result = actions.execute("history_search", {"query": "  private_prompt  "})
     match, = result["matches"]
     assert {key: match[key] for key in ("historyId", "messageIndex", "role")} == {
@@ -150,7 +150,7 @@ def test_search_paging_binds_query_and_archive_snapshot(tmp_path, monkeypatch):
     workspace = source(tmp_path, [{"id": "direct", "agent_id": "agent-pa"},
                                   {"id": "other", "agent_id": "agent-pa"}])
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     first = actions.execute("history_search", {"query": "PRIVATE_PROMPT", "limit": 1})
     cursor = first["nextCursor"]
@@ -159,15 +159,14 @@ def test_search_paging_binds_query_and_archive_snapshot(tmp_path, monkeypatch):
     assert first["matches"][0] != second["matches"][0] and second["nextCursor"] is None
     invalid = actions.execute("history_search", {"query": "answer", "cursor": cursor})
     assert invalid["error"] == "history_search_cursor_invalidated"
-    from tests.test_assistant_migration_history import append_turn
     append_turn(workspace, "direct")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     changed = actions.execute("history_search", {"query": "private_prompt", "cursor": cursor})
     assert changed["error"] == "history_search_cursor_invalidated"
 
 
 def test_search_limits_and_invalid_parameters_do_not_echo(monkeypatch, tmp_path):
-    imported(tmp_path, monkeypatch)
+    retained_history(tmp_path, monkeypatch)
     for args in ({"query": " "}, {"query": "\ud800"}, {"query": "SECRET", "path": "C:/private"},
                  {"query": "SECRET", "limit": 13}, {"query": "SECRET", "cursor": "invalid"}):
         try:
@@ -190,7 +189,7 @@ def test_search_limits_and_invalid_parameters_do_not_echo(monkeypatch, tmp_path)
 def test_search_native_catalog_dispatch_and_ignores_non_message_data(tmp_path, monkeypatch):
     from core.assistant_runtime import local_actions
     from core.assistant_runtime.actions import _index_page
-    imported(tmp_path, monkeypatch)
+    retained_history(tmp_path, monkeypatch)
     contracts = local_actions.contracts()
     page = _index_page({"query": "关键词"}, {}, contracts, {})
     assert "history_search" in {item["action"] for item in page["actions"]}
@@ -211,7 +210,7 @@ def test_search_native_catalog_dispatch_and_ignores_non_message_data(tmp_path, m
 
 
 def test_search_archive_budget_failure_is_explicit(tmp_path, monkeypatch):
-    imported(tmp_path, monkeypatch)
+    retained_history(tmp_path, monkeypatch)
     original = history._select_history_versions
     def limited(root, budget, **kwargs):
         budget.bytes_left = 1
@@ -226,7 +225,7 @@ def test_search_archive_budget_failure_is_explicit(tmp_path, monkeypatch):
 def test_search_binding_rejects_after_edit_branch_replaces_message(tmp_path, monkeypatch):
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     match, = actions.execute("history_search", {"query": "PRIVATE_PROMPT"})["matches"]
     read_args = {"history_id": match["historyId"], "message_index": match["messageIndex"],
@@ -240,7 +239,7 @@ def test_search_binding_rejects_after_edit_branch_replaces_message(tmp_path, mon
         for seq, (kind, payload) in enumerate(events, 5):
             stream.write(json.dumps({"eventId": f"edit-{seq}", "sessionId": "direct", "turnId": "turn-2",
                 "sequence": seq, "eventType": kind, "payload": payload}) + "\n")
-    history.import_history(discover(workspace), target, "two")
+    seed_retained_archive(discover(workspace), target, "two", incremental=True)
     stale = actions.execute("history_read", read_args)
     assert stale["error"] == "history_version_changed" and "text" not in stale
     assert "changed request" in actions.execute("history_read", {"history_id": match["historyId"]})["text"]
@@ -266,7 +265,7 @@ def test_real_multimodal_events_expose_only_explicit_text_parts(tmp_path, monkey
         {"type": "image_url", "image_url": {"url": "SECRET_IMAGE"}}]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     for role, query in (("user", "visible user words"), ("assistant", "visible assistant words")):
         match, = actions.execute("history_search", {"query": query})["matches"]
@@ -279,10 +278,9 @@ def test_real_multimodal_events_expose_only_explicit_text_parts(tmp_path, monkey
 
 
 def test_bound_read_uses_the_same_selected_bytes_when_archive_changes_during_read(tmp_path, monkeypatch):
-    from tests.test_assistant_migration_history import append_turn
     workspace = source(tmp_path)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     match, = actions.execute("history_search", {"query": "PRIVATE_PROMPT"})["matches"]
     original = history._select_history_versions
@@ -290,7 +288,7 @@ def test_bound_read_uses_the_same_selected_bytes_when_archive_changes_during_rea
         selected = original(*args, **kwargs)
         monkeypatch.setattr(history, "_select_history_versions", original)
         append_turn(workspace, "direct")
-        history.import_history(discover(workspace), target, "two")
+        seed_retained_archive(discover(workspace), target, "two", incremental=True)
         return selected
     monkeypatch.setattr(history, "_select_history_versions", selected_then_append)
     args = {"history_id": match["historyId"], "message_index": match["messageIndex"],
@@ -310,7 +308,7 @@ def test_real_tool_lifecycle_is_not_searchable_or_exposed_as_message_text(tmp_pa
                     "payload": {"lifecycle": {"event": "linked", "label": {"path": "SECRET_TOOL_PATH"}}}})
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     assert not actions.execute("history_search", {"query": "SECRET_TOOL_PATH"})["matches"]
     hid = actions.execute("history_list", {})["histories"][0]["historyId"]
@@ -325,7 +323,7 @@ def test_search_maximum_page_stays_inside_model_output_budget(tmp_path, monkeypa
         {"id": f"session-{i}", "agent_id": "agent-pa"} for i in range(11)]
     workspace = source(tmp_path, rows)
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     result = actions.execute("history_search", {"query": "PRIVATE_PROMPT", "limit": 12})
     assert len(result["matches"]) == 12 and len(json.dumps(result, ensure_ascii=False)) <= 3300
@@ -347,7 +345,7 @@ def test_real_guidance_events_keep_text_and_derive_source_from_journal(tmp_path,
                     "payload": {"lifecycle": {"event": "linked", "label": "SECRET_TOOL_TEXT"}}})
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     for index, query in ((1, "GUIDANCE_WORDS"), (2, "INTERRUPT_WORDS")):
         result = actions.execute("history_search", {"query": query})
@@ -375,7 +373,7 @@ def test_search_scope_excludes_timeline_only_commentary_and_partial_delta(tmp_pa
                     "payload": {"content": "PARTIAL_TEXT"}})
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     target = tmp_path / "target"
-    history.import_history(discover(workspace), target, "one")
+    seed_retained_archive(discover(workspace), target, "one")
     monkeypatch.setattr(actions, "assistant_native_root", lambda: target)
     for query in ("COMMENTARY_TEXT", "PARTIAL_TEXT"):
         result = actions.execute("history_search", {"query": query})

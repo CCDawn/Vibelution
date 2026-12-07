@@ -9,6 +9,7 @@ import { resetControlTokenForTests, seedControlTokenForTests } from "../api/clie
 import { VuiProvider } from "../components/vui/VuiProvider";
 import { AppShell } from "./AppShell";
 import { resetBrowserTelemetryDeliveryBufferForTests, setBrowserTelemetryStartupPending } from "./browserTelemetry";
+import { SHELL_DEFERRED_POLL_BOOT_DELAY_MS } from "./pollingPolicy";
 import { WorkbenchStartupReadyContext } from "./workbenchStartupReady";
 import { resetWorkbenchUiPreferencesSyncForTests } from "./workbenchUiPreferencesSync";
 import { resetWorkbenchWindowMemoryForTests } from "./workbenchWindowMemory";
@@ -112,7 +113,10 @@ async function mountShell(options: { health: Record<string, unknown>; freshness:
   await act(async () => {
     root!.render(<VuiProvider><QueryClientProvider client={client!}><RouterProvider router={router} /></QueryClientProvider></VuiProvider>);
   });
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  await advanceClock(20);
+  await advanceClock(SHELL_DEFERRED_POLL_BOOT_DELAY_MS);
+  await advanceClock(20);
+  expect(freshnessFetches).toBeGreaterThan(0);
 }
 
 function button(text: string): HTMLButtonElement {
@@ -121,25 +125,25 @@ function button(text: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
+async function advanceClock(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
 async function click(text: string) {
-  await act(async () => {
-    button(text).click();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  await act(async () => button(text).click());
+  await advanceClock(20);
 }
 
 async function openUpdatePopover() {
   await click("待刷新");
 }
 
-/** The freshness poll starts behind the 6s boot stagger; wait it out. */
-async function waitForBanner(text: string) {
-  await vi.waitFor(() => {
-    expect(container!.textContent).toContain(text);
-  }, { timeout: 20_000, interval: 250 });
+function expectBanner(text: string) {
+  expect(container!.textContent).toContain(text);
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   switchResponses = [];
   consoleWarn = vi.fn();
   assistantInvoke = vi.fn();
@@ -160,6 +164,7 @@ afterEach(async () => {
   resetControlTokenForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("layered freshness banner in the workbench shell", () => {
@@ -170,7 +175,7 @@ describe("layered freshness banner in the workbench shell", () => {
       freshness: freshnessPayload("reload_page"),
     });
     // Reload-only state reads as refresh in the topbar entry and the badge.
-    await waitForBanner("待刷新");
+    expectBanner("待刷新");
     expect(document.body.querySelector("[data-badge-action='refresh']")).toBeTruthy();
     await openUpdatePopover();
     expect(document.body.textContent).toContain("刷新即可生效");
@@ -181,7 +186,7 @@ describe("layered freshness banner in the workbench shell", () => {
     );
     // Degradation: the banner now demands a backend restart, topbar entry and
     // badge included. The popover may still be open or closed on the click.
-    await waitForBanner("有更新");
+    expectBanner("有更新");
     expect(document.body.querySelector("[data-badge-action='restart']")?.textContent).toBe("待重启");
     if (!document.body.textContent.includes("重启后端才能生效")) {
       await click("有更新");
@@ -201,7 +206,7 @@ describe("layered freshness banner in the workbench shell", () => {
         health: { servingRelease: "release-serving", activeRelease: "release-serving" },
         freshness: freshnessPayload("reload_page"),
       });
-      await waitForBanner("待刷新");
+      expectBanner("待刷新");
       await openUpdatePopover();
       expect(document.body.textContent).toContain("刷新即可生效");
       await click("刷新页面");
@@ -227,7 +232,7 @@ describe("layered freshness banner in the workbench shell", () => {
       health: { servingRelease: "release-serving", activeRelease: "release-active" },
       freshness: freshnessPayload("reload_page"),
     });
-    await waitForBanner("待刷新");
+    expectBanner("待刷新");
     await openUpdatePopover();
     await click("暂不提醒");
     // The topbar trigger is gone; the non-dismissible badge marker remains.
@@ -247,7 +252,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
       freshness: assistantHostFreshnessPayload(),
     });
     // The page itself needs nothing, so the topbar reads "有更新", not "待刷新".
-    await waitForBanner("有更新");
+    expectBanner("有更新");
     expect(document.body.querySelector("[data-badge-action='restart']")).toBeNull();
     expect(document.body.querySelector("[data-badge-action='refresh']")).toBeNull();
     await click("有更新");
@@ -256,9 +261,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
     await click("重载个人助理");
     expect(assistantInvoke).toHaveBeenCalledExactlyOnceWith({ operation: "restartHost", reason: "code_reload" });
     // Success invalidates the freshness verdict so the banner re-evaluates.
-    await vi.waitFor(() => {
-      expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
-    }, { timeout: 10_000, interval: 250 });
+    expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
   });
 
   it("keeps the banner with an auto-reload note when the host is busy", async () => {
@@ -268,7 +271,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
       health: { servingRelease: "release-serving", activeRelease: "release-serving" },
       freshness: assistantHostFreshnessPayload(),
     });
-    await waitForBanner("有更新");
+    expectBanner("有更新");
     await click("有更新");
     expect(document.body.textContent).toContain("个人助理需要重载才能用上新代码");
     await click("重载个人助理");
@@ -286,7 +289,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
       health: { servingRelease: "release-serving", activeRelease: "release-serving" },
       freshness: assistantHostFreshnessPayload(),
     });
-    await waitForBanner("有更新");
+    expectBanner("有更新");
     await click("有更新");
     const freshnessFetchesBefore = freshnessFetches;
     await click("重载个人助理");
@@ -297,9 +300,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
     await click("重载个人助理");
     expect(assistantInvoke).toHaveBeenCalledTimes(2);
     expect(document.body.textContent).not.toContain("重载个人助理失败，可稍后重试");
-    await vi.waitFor(() => {
-      expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
-    }, { timeout: 10_000, interval: 250 });
+    expect(freshnessFetches).toBeGreaterThan(freshnessFetchesBefore);
   });
 
   it("stays hidden when only the assistant layer is current (requiredAction none)", async () => {
@@ -307,7 +308,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
       health: { servingRelease: "release-serving", activeRelease: "release-serving" },
       freshness: { ...assistantHostFreshnessPayload(), requiredAction: "none" },
     });
-    await waitForBanner("v3.6.1");
+    expectBanner("v3.6.1");
     expect(container!.textContent).not.toContain("个人助理需要重载");
     expect(container!.textContent).not.toContain("有更新");
   });

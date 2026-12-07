@@ -8,6 +8,7 @@ import pytest
 from core.assistant_runtime.migration_affairs import _parse_rows
 from core.assistant_runtime.migration_io import MigrationIOError
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 def item(item_id="affair-one", **changes):
@@ -46,6 +47,7 @@ def test_valid_unicode_native_ledger_above_four_mib_is_accepted():
     assert _parse_rows(raw) == rows
 
 
+@requires_windows_migration
 def test_real_native_import_receipt_crash_recovery_and_conflicts(tmp_path):
     _run(tmp_path, r'''
         import hashlib, json, os, sys
@@ -203,6 +205,7 @@ def test_real_native_import_receipt_crash_recovery_and_conflicts(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_native_ledger_lock_and_capacity_never_drop_existing_items(tmp_path):
     _run(tmp_path, r'''
         import hashlib, json, os, sys, threading
@@ -289,6 +292,7 @@ def test_native_ledger_lock_and_capacity_never_drop_existing_items(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_pending_request_is_durable_before_ledger_change_and_cannot_be_retargeted(tmp_path):
     _run(tmp_path, r'''
         import hashlib, json, sys
@@ -401,6 +405,7 @@ def test_ordinary_runtime_cannot_supply_an_affairs_target(tmp_path, role):
     ''', role=role)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("mutation", ["remove", "partial-remove", "replace", "edit", "before-write", "unchanged"])
 def test_pending_receipt_never_replays_changed_or_missing_rows_after_restart(tmp_path, mutation):
     setup = r'''

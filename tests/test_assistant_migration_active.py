@@ -4,8 +4,10 @@ from pathlib import Path
 
 from tests.test_assistant_migration_history import AGENT, source
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
+@requires_windows_migration
 def test_authorized_personal_data_reaches_native_tools_and_survives_restart(tmp_path):
     workspace = source(tmp_path)
     events = workspace / 'agents' / AGENT / 'events/episodic_events.jsonl'
@@ -89,6 +91,7 @@ def test_authorized_personal_data_reaches_native_tools_and_survives_restart(tmp_
     assert before == {path: path.read_bytes() for path in workspace.rglob('*') if path.is_file()}
 
 
+@requires_windows_migration
 def test_invalid_or_unauthorized_selection_never_creates_archive_or_active_data(tmp_path):
     workspace = source(tmp_path)
     (tmp_path / 'migration-source.json').write_text(json.dumps({'workspace': str(workspace),

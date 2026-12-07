@@ -7,12 +7,14 @@ from core.assistant_runtime.migration_source_archive import import_source_snapsh
 from tests.test_assistant_migration_history import AGENT, discover, source
 from tests.test_assistant_migration_source_archive import source as custom_source
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 def _bytes_under(*roots):
     return {path: path.read_bytes() for root in roots for path in root.rglob("*") if path.is_file()}
 
 
+@requires_windows_migration
 def test_imported_history_survives_native_process_restart(tmp_path):
     workspace = source(tmp_path, [
         {"id": "direct", "agent_id": AGENT},
@@ -168,6 +170,7 @@ def test_imported_history_survives_native_process_restart(tmp_path):
         assert retained_before == _bytes_under(root / "history_archive")
 
 
+@requires_windows_migration
 def test_custom_source_archive_survives_native_restart_without_activating_queue(tmp_path):
     from core.assistant_runtime.migration_paths import _identity_chain
 

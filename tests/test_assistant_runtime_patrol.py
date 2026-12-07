@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import contextmanager
+from textwrap import dedent
 from threading import Event, RLock
 from types import SimpleNamespace
 
 import pytest
 
-from core.assistant_runtime import native, patrol
+from core.assistant_runtime import migration_io, native, patrol
 from core.agent_plugins.personal_assistant_dialogue import PERSONAL_ASSISTANT_DIALOGUE_RUNTIME_EXTENSION as extension
 from core.infrastructure import native_runtime
 from core.web.services.session import proactive, queued_turns, journal_bridge
@@ -45,6 +47,46 @@ class Dispatch:
         return [self.row]
 
 
+def isolated_target_directory(root):
+    """Exercise ledger logic inside pytest's private tree without Win32 leases."""
+    root = root.resolve()
+
+    @contextmanager
+    def directory(path, *, create=False):
+        target = migration_io.validate_path(path)
+        if not target.is_relative_to(root):
+            raise AssertionError("test target is outside the private directory")
+        migration_io.check_path(target, missing_ok=create)
+        if create:
+            target.mkdir(parents=True, exist_ok=True)
+        if not migration_io.check_path(target).is_dir():
+            raise migration_io.MigrationIOError("target_directory_unavailable")
+        try:
+            yield target
+        except (OSError, ValueError) as error:
+            if isinstance(error, (migration_io.MigrationIOError, TimeoutError)):
+                raise
+            raise migration_io.MigrationIOError("target_namespace_unavailable") from None
+
+    return directory
+
+
+def run_isolated_native_patrol(tmp_path, code):
+    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
+
+    if os.name != "nt":
+        code = dedent("""\
+            import os
+            from pathlib import Path
+            from core.assistant_runtime import patrol
+            from tests.test_assistant_runtime_patrol import isolated_target_directory
+            patrol.pinned_target_directory = isolated_target_directory(
+                Path(os.environ["ASSISTANT_TEST_WRITE_ROOT"]) / "native"
+            )
+            """) + dedent(code)
+    _run(tmp_path, code, config_text=TEST_MODEL_CONFIG)
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     row = {"projectId": "project-a", "dispatchId": "dispatch-1", "nativeTaskId": "task-1",
@@ -61,6 +103,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "_STOP_REQUESTED", Event())
     monkeypatch.setattr(queued_turns, "session_queue_hold_active", lambda _: False)
     monkeypatch.setattr(journal_bridge, "load_session_conversation_events_cached", lambda *a, **kw: [])
+    if os.name != "nt":
+        monkeypatch.setattr(patrol, "pinned_target_directory", isolated_target_directory(tmp_path))
     monkeypatch.delenv("VIBELUTION_PA_PATROL", raising=False)
     monkeypatch.delenv("VIBELUTION_PA_PATROL_WAKE", raising=False)
 
@@ -72,6 +116,18 @@ def setup(tmp_path, monkeypatch):
     yield tmp_path, row, dispatch
     if patrol.owner() is not None:
         patrol.owner().close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="applies when Win32 namespace leases are unavailable")
+def test_patrol_fails_closed_without_native_directory_lease(setup, monkeypatch):
+    root, _, dispatch = setup
+    monkeypatch.setattr(patrol, "pinned_target_directory", migration_io.pinned_target_directory)
+
+    with pytest.raises(migration_io.MigrationIOError, match="migration_writes_require_windows"):
+        patrol.LauncherPatrol(root, "pa", "session", dispatch)
+
+    assert not (root / "assistant_patrol").exists()
+    assert patrol.owner() is None
 
 
 @pytest.mark.parametrize("schema", [1, 2])
@@ -533,9 +589,7 @@ def test_terminal_read_admitted_before_suspend_can_settle(setup):
 
 
 def test_real_native_proactive_admission_in_isolated_process(tmp_path):
-    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
-
-    _run(tmp_path, r'''
+    run_isolated_native_patrol(tmp_path, r'''
         import os
         from pathlib import Path
         from threading import RLock
@@ -574,12 +628,10 @@ def test_real_native_proactive_admission_in_isolated_process(tmp_path):
         finally:
             runtime.close()
             native.shutdown()
-    ''', config_text=TEST_MODEL_CONFIG)
+    ''')
 
 
 def test_real_native_hold_and_restart_reconcile_use_original_journal_token(tmp_path):
-    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
-
     common = r'''
 from pathlib import Path
 from threading import RLock
@@ -597,7 +649,7 @@ class Dispatch:
     def _admitted_projects(self): return {'project-a': root}
     def list_dispatches(self, project_id): return [row]
 '''
-    _run(tmp_path, common + r'''
+    run_isolated_native_patrol(tmp_path, common + r'''
 result = native.bootstrap(root)
 agent, sid = result['assistant']['agentId'], result['assistant']['directSessionId']
 runtime = LauncherPatrol(root, agent, sid, Dispatch())
@@ -615,8 +667,8 @@ context = scheduled[0]
 assert proactive.admit_session_proactive_turn(context) == 'admitted'
 assert context['proactive_plugin']['deliveryToken'] == runtime._state['entries'][0]['token']
 os._exit(0)
-''', config_text=TEST_MODEL_CONFIG)
-    _run(tmp_path, common + r'''
+''')
+    run_isolated_native_patrol(tmp_path, common + r'''
 sessions._schedule_session_turn = lambda context: None
 result = native.bootstrap(root)
 agent, sid = result['assistant']['agentId'], result['assistant']['directSessionId']
@@ -636,13 +688,11 @@ try:
 finally:
     runtime.close()
     native.shutdown()
-''', config_text=TEST_MODEL_CONFIG)
+''')
 
 
 def test_real_pre_admission_hold_cancellation_can_resume_same_token(tmp_path):
-    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
-
-    _run(tmp_path, r'''
+    run_isolated_native_patrol(tmp_path, r'''
         import os
         from pathlib import Path
         from threading import RLock
@@ -688,13 +738,11 @@ def test_real_pre_admission_hold_cancellation_can_resume_same_token(tmp_path):
         finally:
             runtime.close()
             native.shutdown()
-    ''', config_text=TEST_MODEL_CONFIG)
+    ''')
 
 
 def test_real_native_precheck_hold_race_preserves_original_token(tmp_path):
-    from tests.test_assistant_runtime_native import _run, TEST_MODEL_CONFIG
-
-    _run(tmp_path, r'''
+    run_isolated_native_patrol(tmp_path, r'''
         import os
         from pathlib import Path
         from threading import RLock
@@ -738,4 +786,4 @@ def test_real_native_precheck_hold_race_preserves_original_token(tmp_path):
         finally:
             runtime.close()
             native.shutdown()
-    ''', config_text=TEST_MODEL_CONFIG)
+    ''')

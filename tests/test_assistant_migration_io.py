@@ -17,7 +17,12 @@ from core.assistant_runtime.migration_io import (
 )
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows physical namespace pinning")
+requires_windows_migration = pytest.mark.skipif(
+    os.name != "nt", reason="requires Windows migration filesystem guarantees",
+)
+
+
+@requires_windows_migration
 def test_existing_migration_lock_rejects_missing_empty_and_linked_leaf(tmp_path):
     target = tmp_path / "ledger"
     leaf = tmp_path / "ledger.lock"
@@ -40,7 +45,7 @@ def test_existing_migration_lock_rejects_missing_empty_and_linked_leaf(tmp_path)
     assert leaf.read_bytes() == alias.read_bytes() == b"L"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows physical namespace pinning")
+@requires_windows_migration
 def test_existing_migration_lock_excludes_writer_across_processes_without_writes(tmp_path):
     from core.infrastructure.file_lock import cross_process_file_lock
 
@@ -91,7 +96,7 @@ def test_existing_migration_lock_excludes_writer_across_processes_without_writes
     assert replacement.read_bytes() == b"other"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows physical namespace pinning")
+@requires_windows_migration
 def test_affairs_readonly_keeps_offline_wait_and_online_nonblocking(tmp_path, monkeypatch):
     from core.assistant_runtime import migration_affairs_conflicts as conflicts, native
     from core.infrastructure import native_runtime

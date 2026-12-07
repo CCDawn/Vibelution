@@ -8,6 +8,7 @@ import pytest
 from core.assistant_runtime.migration_episodic import _parse_rows
 from core.assistant_runtime.migration_io import MigrationIOError
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
+from tests.test_assistant_migration_io import requires_windows_migration
 
 
 def episode(episode_id="episode-old", **changes):
@@ -50,6 +51,7 @@ def test_strict_rows_fail_closed_without_content(raw, code):
     assert "PRIVATE" not in str(caught.value)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("developer_mode", [False, True])
 def test_native_import_preserves_history_restart_and_user_edits(tmp_path, developer_mode):
     config = TEST_MODEL_CONFIG + ('\n[launcher.developer_mode]\nenabled = true\n' if developer_mode else '')
@@ -181,6 +183,7 @@ def test_caller_cannot_forge_offline_lease(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_target_corruption_limits_and_noncanonical_policy_are_untouched(tmp_path):
     _run(tmp_path, r'''
         import hashlib, os
@@ -233,6 +236,7 @@ def test_target_corruption_limits_and_noncanonical_policy_are_untouched(tmp_path
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 def test_workspace_routing_change_before_commit_fails_closed(tmp_path):
     _run(tmp_path, r'''
         import hashlib, os
@@ -275,6 +279,7 @@ def test_workspace_routing_change_before_commit_fails_closed(tmp_path):
     ''', config_text=TEST_MODEL_CONFIG + '\n[launcher.developer_mode]\nenabled = true\n')
 
 
+@requires_windows_migration
 def test_ledger_published_before_receipt_recovers_after_abrupt_process_exit(tmp_path):
     setup = r'''
         import hashlib, json, os
@@ -314,6 +319,7 @@ def test_ledger_published_before_receipt_recovers_after_abrupt_process_exit(tmp_
     ''', config_text=TEST_MODEL_CONFIG)
 
 
+@requires_windows_migration
 @pytest.mark.parametrize("mutation", ["remove", "partial-remove", "replace", "edit", "before-write", "unchanged"])
 def test_pending_receipt_never_replays_changed_or_missing_rows_after_restart(tmp_path, mutation):
     setup = r'''
