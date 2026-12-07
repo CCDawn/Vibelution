@@ -38,9 +38,11 @@ class Adapter:
         return {"fingerprint": self.fingerprint, "facts": self.facts, "receipts": self.receipts,
                 "baseline": self.baseline}
 
-    def send(self, target, text, request_id, reserve, *, cancelled):
+    def send(self, target, text, request_id, reserve, *, cancelled, observation_matches=None):
         if cancelled() or self.preflight != "ready":
             return {"state": "waiting_idle"}
+        if observation_matches is not None and not observation_matches(self.fingerprint):
+            return {"state": "observation_changed"}
         assert reserve()["acquired"]
         assert not reserve()["acquired"]
         self.calls.append((target["title"], request_id, text))
@@ -331,6 +333,236 @@ def test_engine_and_patrol_record_visible_delivery_without_resending(active, set
     runtime.refresh()
     assert patrol_owner.inspect(runtime.pending_events(), now=10100)["wake"] == "none"
     assert len(adapter.calls) == len(calls) == 1
+
+
+def test_governed_acceptance_checks_and_followup_use_the_original_conversation(active):
+    runtime, adapter = active
+    bind_owner(runtime)
+    identity = {"agentId": "pa", "sessionId": "session", "turnId": "turn-1"}
+    criteria = [{"id": "build", "description": "核对运行产物"}, {"id": "tests", "description": "核对测试结果"}]
+    subscribe = {"subscription_id": "sub", "target": TARGET, "goal": "Verify artifacts", "acceptance_criteria": criteria}
+    assert actions.approval_summary("conversation_subscribe", subscribe)["assistantTargets"] == subscribe
+    for invalid in ([], [criteria[0], criteria[0]], [{"id": "tag", "description": "a\u2028b"}]):
+        with pytest.raises(ValueError):
+            actions.approval_summary("conversation_subscribe", {**subscribe, "acceptance_criteria": invalid})
+    assert actions.execute("conversation_subscribe", subscribe, identity)["status"] == "approval_required"
+    assert actions.execute("conversation_subscribe", subscribe, identity, governed=True)["subscription"]["status"] == "active"
+
+    runtime.refresh()
+    stale_cursor = runtime.read("sub")["cursor"]
+    adapter.fingerprint = "partial delivery"
+    runtime.refresh()
+    event, = runtime.pending_events()
+    prompt = runtime.prompt(event)
+    data = json.loads(prompt.split("\n", 1)[1])
+    assert data["acceptanceCriteria"] == criteria
+    assert "登记到原会话发件队列" in prompt and "核对原任务历史" in prompt
+    read_args = {"subscription_id": "sub"}
+    view = actions.execute("conversation_read", read_args, identity)
+    assert view["acceptanceCriteria"] == criteria
+    args = {**read_args, "outcome": "completed", "evidence_ref": "artifact:build", "expected_cursor": view["cursor"]}
+    build = {"id": "build", "status": "passed", "evidence_ref": "artifact:build"}
+    tests = {"id": "tests", "status": "missing", "evidence_ref": "history:partial-delivery"}
+    for supplied, code in (
+        ({}, "CRITERION_RESULTS_REQUIRED"),
+        ({"criterion_results": [build]}, "CRITERION_RESULTS_REQUIRED"),
+        ({"criterion_results": [build, build]}, "CRITERION_RESULT_INVALID"),
+        ({"criterion_results": [build, {**tests, "id": "foreign"}]}, "CRITERION_RESULT_INVALID"),
+        ({"criterion_results": [build, tests]}, "ACCEPTANCE_INCOMPLETE"),
+        ({"criterion_results": [build, tests], "expected_cursor": stale_cursor}, "ASSESSMENT_STALE"),
+        ({"criterion_results": [build, {**tests, "status": "needs_user"}], "outcome": "progress"}, "ACCEPTANCE_NEEDS_USER"),
+    ):
+        assert actions.execute("conversation_assess", {**args, **supplied}, identity, governed=True)["error"] == f"CONVERSATION_{code}"
+    assert runtime.read("sub")["assessment"] is None
+
+    missing_args = {**args, "outcome": "progress", "criterion_results": [build, {**tests, "follow_up": True}]}
+    missing = actions.execute("conversation_assess", missing_args, identity, governed=True)["assessment"]
+    assert missing["criterionResults"][1] == {"id": "tests", "status": "missing",
+                                              "evidenceRef": "history:partial-delivery", "followUp": True}
+    followups = actions.execute("conversation_read", read_args, identity)["acceptanceFollowups"]
+    assert set(followups) == {"tests"}
+    request_id = followups["tests"]["requestId"]
+    receipt_args = {**read_args, "request_id": request_id}
+    assert actions.execute("conversation_read", receipt_args, identity)["receipts"][0]["state"] == "queued"
+    runtime.refresh()
+    assert actions.execute("conversation_read", receipt_args, identity)["receipts"][0]["state"] == "delivered"
+    sent = adapter.calls[0]
+    assert sent[:2] == (TARGET["title"], request_id)
+    assert criteria[1]["description"] in sent[2] and criteria[0]["description"] not in sent[2]
+
+    adapter.fingerprint = "reply with tests"
+    runtime.refresh()
+    assert actions.execute("conversation_read", receipt_args, identity)["receipts"][0]["state"] == "delivered"
+    completed_args = {**args, "expected_cursor": runtime.read("sub")["cursor"],
+                      "criterion_results": [build, {**tests, "status": "passed", "evidence_ref": "artifact:test-log"}]}
+    completed = actions.execute("conversation_assess", completed_args, {**identity, "turnId": "turn-2"}, governed=True)
+    assert completed["assessment"]["outcome"] == "completed"
+    assert len(adapter.calls) == 1
+
+
+def test_followup_recovery_holds_for_needs_user_and_only_retries_on_new_evidence(active, setup):
+    runtime, adapter = active
+    root, _, _ = setup
+    criteria = [{"id": "tests", "description": "Check the test log"}]
+    runtime.subscribe("sub", TARGET, "Verify artifacts", acceptance_criteria=criteria)
+    runtime.refresh()
+    adapter.fingerprint = "missing test log"
+    runtime.refresh()
+
+    waiting = {"id": "tests", "status": "needs_user", "evidence_ref": "note:decision-needed"}
+    missing = {"id": "tests", "status": "missing", "evidence_ref": "artifact:missing-a", "follow_up": True}
+    runtime.assess("sub", outcome="needs_user", evidence_ref="note:decision-needed", expected_cursor=runtime.read("sub")["cursor"],
+                   criterion_results=[waiting], turn_id="turn-wait")
+    runtime.refresh()
+    assert runtime.read("sub")["receipts"] == [] and adapter.calls == []
+
+    def assess(engine, turn_id, result):
+        return engine.assess("sub", outcome="progress", evidence_ref=result["evidence_ref"],
+                             expected_cursor=engine.read("sub")["cursor"], turn_id=turn_id, criterion_results=[result])
+
+    assess(runtime, "turn-first", missing)
+    first = runtime.read("sub")["acceptanceFollowups"]["tests"]
+    assert first["state"] == "queued"
+    runtime.close()
+    adapter.facts["busy"] = True
+    recovered = Engine(root, "pa", "session", adapters={"codex_desktop": adapter})
+    try:
+        assert recovered.read("sub")["acceptanceFollowups"]["tests"] == first
+        recovered.refresh()
+        assert adapter.calls == []
+        assess(recovered, "turn-first", missing)
+        assert len(recovered.read("sub")["receipts"]) == 1
+        adapter.facts["busy"] = False
+        recovered.refresh()
+        assert [call[1] for call in adapter.calls] == [first["requestId"]]
+
+        adapter.fingerprint = "still missing"
+        recovered.refresh()
+        new_evidence = {**missing, "evidence_ref": "artifact:missing-b"}
+        assess(recovered, "turn-undelivered-reply", new_evidence)
+        assert len(recovered.read("sub")["receipts"]) == 1
+        adapter.fingerprint = "partial reply to the original followup"
+        adapter.receipts = [{"requestId": first["requestId"], "state": "replied", "evidence": {"messageRef": "answer-1"}}]
+        recovered.refresh()
+        assess(recovered, "turn-duplicate-evidence", missing)
+        assert len(recovered.read("sub")["receipts"]) == 1
+        assess(recovered, "turn-new-evidence", new_evidence)
+        second = recovered.read("sub")["acceptanceFollowups"]["tests"]
+        assert second["state"] == "queued" and second["requestId"] != first["requestId"]
+        recovered.refresh()
+        assert [call[1] for call in adapter.calls] == [first["requestId"], second["requestId"]]
+    finally:
+        recovered.close()
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("completed", "passed"), ("needs_user", "needs_user")])
+def test_new_assessment_withdraws_only_an_unsent_followup(active, outcome, status):
+    runtime, adapter = active
+    runtime.subscribe("sub", TARGET, "Deliver artifacts", acceptance_criteria=[{"id": "log", "description": "Test log"}])
+    runtime.refresh()
+    adapter.fingerprint = "missing artifact"
+    runtime.refresh()
+    runtime.assess("sub", outcome="progress", evidence_ref="artifact:missing", expected_cursor=runtime.read("sub")["cursor"],
+                   turn_id="turn-a", criterion_results=[{"id": "log", "status": "missing",
+                                                        "evidence_ref": "artifact:missing", "follow_up": True}])
+    original = runtime.read("sub")["acceptanceFollowups"]["log"]
+    assert original["state"] == "queued"
+
+    adapter.fingerprint = "new evidence before sending"
+    runtime.refresh()
+    assert adapter.calls == []
+    runtime.assess("sub", outcome=outcome, evidence_ref="artifact:new-evidence", expected_cursor=runtime.read("sub")["cursor"],
+                   turn_id="turn-b", criterion_results=[{"id": "log", "status": status, "evidence_ref": "artifact:new-evidence"}])
+    retired, = runtime.read("sub", request_id=original["requestId"])["receipts"]
+    assert retired["state"] == "cancelled"
+    runtime.refresh()
+    assert adapter.calls == []
+
+
+def test_an_indeterminate_followup_cannot_be_withdrawn_or_replaced(active):
+    runtime, adapter = active
+    runtime.subscribe("sub", TARGET, "Deliver artifacts", acceptance_criteria=[{"id": "log", "description": "Test log"}])
+    runtime.refresh()
+
+    def assess(outcome, status, evidence, turn_id, *, follow_up=False):
+        return runtime.assess("sub", outcome=outcome, evidence_ref=evidence, expected_cursor=runtime.read("sub")["cursor"],
+                              turn_id=turn_id, criterion_results=[{"id": "log", "status": status,
+                                                                  "evidence_ref": evidence, "follow_up": follow_up}])
+
+    assess("progress", "missing", "artifact:initial", "turn-a", follow_up=True)
+    adapter.unknown_after_input = True
+    runtime.refresh()
+    original = runtime.read("sub")["acceptanceFollowups"]["log"]
+    assert original["state"] == "unknown"
+    adapter.fingerprint = "new evidence before original input reconciled"
+    runtime.refresh()
+    assess("progress", "missing", "artifact:new-evidence", "turn-b", follow_up=True)
+    assess("needs_user", "needs_user", "note:decision-needed", "turn-c")
+    runtime.refresh()
+    assert runtime.read("sub")["acceptanceFollowups"]["log"] == original
+    assert len(runtime.read("sub")["receipts"]) == 1
+    assert [call[1] for call in adapter.calls] == [original["requestId"]]
+
+
+def test_followup_waiting_for_a_fresh_assessment_does_not_hide_a_stall(active, monkeypatch):
+    runtime, adapter = active
+    criteria = [{"id": "build", "description": "Check the build"}, {"id": "tests", "description": "Check the tests"}]
+    runtime.subscribe("sub", TARGET, "Deliver artifacts", acceptance_criteria=criteria)
+    runtime.refresh()
+    results = [{"id": criterion["id"], "status": "missing", "evidence_ref": "artifact:incomplete", "follow_up": True}
+               for criterion in criteria]
+    runtime.assess("sub", outcome="progress", evidence_ref="artifact:incomplete", expected_cursor=runtime.read("sub")["cursor"],
+                   turn_id="turn-a", criterion_results=results)
+
+    send = adapter.send
+
+    def input_with_own_echo(*args, **kwargs):
+        receipt = send(*args, **kwargs)
+        adapter.fingerprint = "own echo after sending the first followup"
+        adapter.baseline = True
+        receipt["evidence"]["snapshotDigest"] = adapter.fingerprint
+        return receipt
+
+    monkeypatch.setattr(adapter, "send", input_with_own_echo)
+    runtime.refresh()
+    runtime.refresh()
+    assert runtime.pending_events() == []
+    assert [entry["state"] for entry in runtime.read("sub")["acceptanceFollowups"].values()] == ["delivered", "queued"]
+    monkeypatch.setattr(engine_module, "_STALL_AFTER", timedelta(0))
+    runtime.refresh()
+    event, = runtime.pending_events()
+    assert event["issue"] == "stalled"
+    assert runtime.current(event)
+    assert len(adapter.calls) == 1
+    runtime.assess("sub", outcome="progress", evidence_ref="artifact:incomplete", expected_cursor=runtime.read("sub")["cursor"],
+                   turn_id="turn-b", criterion_results=results)
+    runtime.refresh()
+    assert len(adapter.calls) == 2
+
+
+def test_new_evidence_replaces_only_the_unsent_followup_and_is_used_for_dedup(active):
+    runtime, adapter = active
+    runtime.subscribe("sub", TARGET, "Deliver artifacts", acceptance_criteria=[{"id": "log", "description": "Test log"}])
+    runtime.refresh()
+
+    def assess(evidence, turn_id):
+        runtime.assess("sub", outcome="progress", evidence_ref=evidence, expected_cursor=runtime.read("sub")["cursor"],
+                       turn_id=turn_id, criterion_results=[{"id": "log", "status": "missing",
+                                                           "evidence_ref": evidence, "follow_up": True}])
+        return runtime.read("sub")["acceptanceFollowups"]["log"]
+
+    first = assess("artifact:a", "turn-a")
+    adapter.fingerprint = "updated evidence before delivery"
+    runtime.refresh()
+    second = assess("artifact:b", "turn-b")
+    assert second["state"] == "queued" and second["requestId"] != first["requestId"]
+    assert runtime.read("sub", request_id=first["requestId"])["receipts"][0]["state"] == "cancelled"
+    runtime.refresh()
+    adapter.fingerprint = "reply to latest request"
+    adapter.receipts = [{"requestId": second["requestId"], "state": "replied", "evidence": {"messageRef": "answer"}}]
+    runtime.refresh()
+    assert assess("artifact:b", "turn-c") == {"requestId": second["requestId"], "state": "replied"}
+    assert [call[1] for call in adapter.calls] == [second["requestId"]]
 
 
 @pytest.mark.parametrize(("outcome", "notice_state"), [("progress", "not_eligible"), ("completed", "pending")])

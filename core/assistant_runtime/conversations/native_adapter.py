@@ -35,6 +35,21 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _final_reply(turn):
+    reply = turn.get("assistant")
+    return reply if reply and reply.get("text") and reply.get("status", "") in _FINAL else None
+
+
+def _meaningful_turns(turns, sent_turns):
+    meaningful = []
+    for turn in turns:
+        assistant = _final_reply(turn)
+        user = turn.get("user") if turn["turnId"] not in sent_turns else None
+        if assistant or user:
+            meaningful.append({"turnId": turn["turnId"], "user": user, "assistant": assistant})
+    return meaningful[-3:]
+
+
 class NativeSessionAdapter:
     def __init__(self, runtime):
         if runtime.get("sourceKind") != "launcher_assistant":
@@ -93,9 +108,7 @@ class NativeSessionAdapter:
             raise
         busy, waiting, summary = self._activity(result, target)
         turns = summary["turns"]
-        finished = {turn["turnId"] for turn in turns if turn.get("assistant")
-                    and turn["assistant"].get("text") and turn["assistant"].get("status", "") in _FINAL}
-        replies = {turn["turnId"] for turn in turns if turn["turnId"] in finished
+        replies = {turn["turnId"] for turn in turns if _final_reply(turn) is not None
                    and turn["assistant"].get("status", "") in _REPLIED}
         receipts, deferred = [], []
         sent_turns = set(summary["activity"]["launcherSubscriptionTurnIds"])
@@ -126,22 +139,17 @@ class NativeSessionAdapter:
             if item["state"] != state and item["state"] != "replied":
                 receipts.append({"requestId": item["requestId"], "state": state, "evidence": evidence})
 
-        meaningful = []
-        for turn in turns:
-            assistant = turn.get("assistant") if turn["turnId"] in finished else None
-            user = turn.get("user") if turn["turnId"] not in sent_turns else None
-            if assistant or user:
-                meaningful.append({"turnId": turn["turnId"], "user": user, "assistant": assistant})
+        meaningful = _meaningful_turns(turns, sent_turns)
         facts = {"state": "waiting_human" if waiting else "busy" if busy else "idle",
-                 "busy": busy, "waiting": waiting, "turns": meaningful[-3:], "untrustedContent": True}
+                 "busy": busy, "waiting": waiting, "turns": meaningful, "untrustedContent": True}
         if any(item["state"] == "queued" for item in outbox) and not cancelled():
             scopes = set(self._call("authorization", target, cancelled=cancelled).get("scopes", []))
             if _SEND_SCOPE not in scopes:
                 facts["sendCode"] = "SCOPE_DENIED"
-        return {"fingerprint": _digest([target, waiting, meaningful[-3:]]), "facts": facts, "receipts": receipts,
+        return {"fingerprint": _digest([target, waiting, meaningful]), "facts": facts, "receipts": receipts,
                 "deferred": deferred}
 
-    def send(self, target, text, request_id, reserve, *, cancelled):
+    def send(self, target, text, request_id, reserve, *, cancelled, observation_matches=None):
         if cancelled():
             return {"state": "queued"}
         try:
@@ -152,8 +160,14 @@ class NativeSessionAdapter:
         if not (_READ_SCOPES | {_SEND_SCOPE}) <= scopes:
             return {"state": "queued", "evidence": {"reason": "SCOPE_DENIED"}}
         result = self._call("observe", target, cancelled=cancelled)
-        busy, waiting, _ = self._activity(result, target)
-        if busy or waiting or cancelled() or reserve().get("acquired") is not True:
+        busy, waiting, summary = self._activity(result, target)
+        if busy or waiting or cancelled():
+            return {"state": "queued"}
+        if observation_matches is not None:
+            meaningful = _meaningful_turns(summary["turns"], set(summary["activity"]["launcherSubscriptionTurnIds"]))
+            if not observation_matches(_digest([target, waiting, meaningful])):
+                return {"state": "observation_changed"}
+        if reserve().get("acquired") is not True:
             return {"state": "queued"}
         receipt_id = self._request_id(target, request_id)
         try:

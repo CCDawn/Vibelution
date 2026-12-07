@@ -372,16 +372,17 @@ class CodexDesktopAdapter:
             raise CodexDesktopError("CODEX_DRAFT_UNVERIFIED")
         return json.loads(value[1])
 
-    def send(self, target, text, request_id, reserve, *, cancelled=lambda: False):
+    def send(self, target, text, request_id, reserve, *, cancelled=lambda: False, observation_matches=None):
         restoration = {}
-        result = self._send(target, text, request_id, reserve, cancelled=cancelled, restoration=restoration)
+        result = self._send(target, text, request_id, reserve, cancelled=cancelled, restoration=restoration,
+                            observation_matches=observation_matches)
         if restoration.get('state') == 'unconfirmed':
             # Keep any confirmed send evidence even if restoring the previous
             # chat failed. The engine can expose this independent failure.
             result['restoreState'] = 'unconfirmed'
         return result
 
-    def _send(self, target, text, request_id, reserve, *, cancelled, restoration):
+    def _send(self, target, text, request_id, reserve, *, cancelled, restoration, observation_matches):
         try:
             with self._chat(target, input_required=True, cancelled=cancelled,
                             restoration=restoration) as (connection, window, snapshot, lease):
@@ -415,6 +416,8 @@ class CodexDesktopAdapter:
                     if snapshot.busy or snapshot.waiting:
                         return {'state': 'busy' if snapshot.busy else 'waiting_human'}
                     lease.check()
+                    if observation_matches is not None and not observation_matches(snapshot.fingerprint):
+                        return {"state": "observation_changed"}
                     if not reserve().get("acquired"):
                         return {"state": "already_reserved"}
                     payload = _newlines(text) + '\n\n' + marker(request_id)

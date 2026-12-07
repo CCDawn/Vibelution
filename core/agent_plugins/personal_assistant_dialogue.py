@@ -48,6 +48,7 @@ class PersonalAssistantDialogueRuntimeExtension:
         normalized_session_id = str(session_id or "").strip()
         if not normalized_agent_id or not normalized_session_id:
             return []
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
         from core.web.services import personal_assistant_service as personal
         from core.web.services import virtual_human_life_service as facade
 
@@ -77,6 +78,13 @@ class PersonalAssistantDialogueRuntimeExtension:
                 *personal.PLATFORM_OPERATION_GUIDANCE,
                 _PROPOSALS[settings["preferenceProposalMode"]],
             ]
+            if is_launcher_assistant_process():
+                instructions.append(
+                    "用户指定会话并要求持续跟进时，用 conversation_subscribe 把用户给出的验收条件逐项写入 "
+                    "acceptance_criteria，以原意设置稳定 ID。派单或组队时，把同一组条件交给执行者。"
+                    "收到交付后逐项查原始记录或产物；回报每项证据和缺口。已有授权可补的缺项继续在原会话跟进；"
+                    "涉及取舍、审批或扩大范围时，说明受影响的条件、可选方案和需要用户决定的问题。"
+                )
         except Exception:  # noqa: BLE001 - optional prompt provider fails closed
             return []
         segments = [{

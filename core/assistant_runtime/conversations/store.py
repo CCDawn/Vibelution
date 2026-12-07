@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import unicodedata
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,26 +28,36 @@ MAX_SUBSCRIPTIONS = 128
 MAX_OUTBOX = 64
 MAX_RECENT_RECEIPTS = 64
 MAX_ARCHIVE_BYTES = 8192
+MAX_REPORT_ARCHIVE_BYTES = 32 * 1024
 MAX_EVENTS = 32
 MAX_REPORTS = 128
 MAX_GOAL = 2000
+MAX_CRITERIA = 8
+MAX_CRITERION_DESCRIPTION = 400
+MAX_CRITERION_EVIDENCE = 512
 MAX_TEXT = 8000
 MAX_FACTS = 4000
 MAX_EVIDENCE = 2000
 MAX_STORAGE_BYTES = 16 * 1024 * 1024
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+CRITERION_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}"
+_CRITERION_ID = re.compile(CRITERION_ID_PATTERN)
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _EVENT_ID = re.compile(r"conversation-[0-9a-f]{64}")
+_FOLLOWUP_ID = re.compile(r"acceptance-[0-9a-f]{64}")
 _SEND_TRANSITIONS = {
     "queued": set(),
     "reserved": {"unknown", "delivered", "replied"},
     "unknown": {"delivered", "replied"},
     "delivered": {"replied"},
     "replied": set(),
+    "cancelled": set(),
 }
+_FINAL_SEND_STATES = {"replied", "cancelled"}
 _EVENT_STATES = {"pending", "superseded", "reported", "dismissed"}
 _ASSESSMENT_OUTCOMES = {"progress", "milestone", "completed", "needs_user", "failed"}
+_CRITERION_STATUSES = {"passed", "missing", "needs_user"}
 _NOTICE_TITLES = {
     "milestone": "托管会话有关键进展",
     "completed": "托管会话目标已完成",
@@ -182,16 +193,76 @@ _ROW_FIELDS = (
 )
 
 
-def _validate_assessment(assessment: dict) -> None:
-    _fields(assessment, "outcome evidenceRef cursor turnId revision")
+def validate_acceptance_criteria(criteria: list[dict]) -> None:
+    _require(isinstance(criteria, list) and 1 <= len(criteria) <= MAX_CRITERIA)
+    ids = set()
+    for criterion in criteria:
+        _fields(criterion, "id description")
+        criterion_id = _identifier(criterion["id"], _CRITERION_ID)
+        description = _string(criterion["description"], MAX_CRITERION_DESCRIPTION)
+        _require(criterion_id not in ids and all(unicodedata.category(char) not in {"Cc", "Cf", "Zl", "Zp"}
+                                                 for char in description))
+        ids.add(criterion_id)
+
+
+def _criterion_results(criteria, results, outcome) -> list[dict]:
+    _require(isinstance(results, list) and len(results) == len(criteria),
+             "CONVERSATION_CRITERION_RESULTS_REQUIRED")
+    by_id = {}
+    ids = [criterion["id"] for criterion in criteria]
+    for result in results:
+        opted_in = isinstance(result, dict) and "followUp" in result
+        _fields(result, "id status evidenceRef followUp" if opted_in else "id status evidenceRef")
+        criterion_id = _identifier(result["id"], _CRITERION_ID)
+        _require(criterion_id in ids and criterion_id not in by_id, "CONVERSATION_CRITERION_RESULT_INVALID")
+        _require(isinstance(result["status"], str) and result["status"] in _CRITERION_STATUSES)
+        _string(result["evidenceRef"], MAX_CRITERION_EVIDENCE)
+        if opted_in:
+            _require(result["followUp"] is True and result["status"] == "missing" and outcome != "needs_user",
+                     "CONVERSATION_ACCEPTANCE_FOLLOWUP_INELIGIBLE")
+        by_id[criterion_id] = result
+    statuses = {result["status"] for result in results}
+    _require(outcome != "completed" or statuses == {"passed"}, "CONVERSATION_ACCEPTANCE_INCOMPLETE")
+    _require("needs_user" not in statuses or outcome == "needs_user", "CONVERSATION_ACCEPTANCE_NEEDS_USER")
+    return [by_id[criterion_id] for criterion_id in ids]
+
+
+def _followup_id(agent_id: str, subscription_id: str, criterion_id: str, evidence_ref: str) -> str:
+    payload = json.dumps([agent_id, subscription_id, criterion_id, evidence_ref],
+                         ensure_ascii=False, separators=(",", ":"))
+    return "acceptance-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def send_eligible(row: dict, request_id: str, agent_id: str) -> bool:
+    followups = row.get("acceptanceFollowups", {})
+    criterion_id = next((key for key, value in followups.items() if request_id == value), None)
+    if criterion_id is None:
+        return True
+    assessment = row["assessment"]
+    if (assessment is None or assessment["cursor"] != row["cursor"]
+            or assessment.get("revision") != row.get("revision")):
+        return False
+    return any(
+        item["id"] == criterion_id and item.get("followUp") is True
+        and request_id == _followup_id(agent_id, row["subscriptionId"], criterion_id, item["evidenceRef"])
+        for item in assessment["criterionResults"]
+    )
+
+
+def _validate_assessment(assessment: dict, criteria: list[dict] | None) -> None:
+    fields = "outcome evidenceRef cursor turnId revision"
+    _fields(assessment, fields if criteria is None else fields + " criterionResults")
     _require(assessment["outcome"] in _ASSESSMENT_OUTCOMES
              and type(assessment["revision"]) is int and 1 <= assessment["revision"] < 2**53)
     _string(assessment["evidenceRef"], 512)
     _string(assessment["cursor"], 256)
     _identifier(assessment["turnId"], _TURN_ID)
+    if criteria is not None:
+        results = assessment["criterionResults"]
+        _require(results == _criterion_results(criteria, results, assessment["outcome"]))
 
 
-def _validate_report(report: dict, event_id: str) -> None:
+def _validate_report(report: dict, event_id: str, criteria: list[dict] | None) -> None:
     fields = "eventId reportRef assessment reportedAt unread noticeState"
     if isinstance(report, dict) and "archiveKey" in report:
         _identifier(report["archiveKey"], _DIGEST)
@@ -204,7 +275,7 @@ def _validate_report(report: dict, event_id: str) -> None:
     _validate_timestamp(report["reportedAt"])
     assessment = report["assessment"]
     if assessment is not None:
-        _validate_assessment(assessment)
+        _validate_assessment(assessment, criteria)
         _require(_matches_report_turn(report["reportRef"], assessment["turnId"]))
     critical = assessment is not None and assessment["outcome"] in _NOTICE_TITLES
     _require(critical == (report["noticeState"] != "not_eligible"))
@@ -220,7 +291,9 @@ def _validate_send(request_id: str, send: dict) -> None:
     _fields(send, "requestId state text contentHash evidence deliveryEvidence createdAt updatedAt")
     _require(send["requestId"] == request_id and send["state"] in _SEND_TRANSITIONS)
     content_hash = _identifier(send["contentHash"], _DIGEST)
-    if send["state"] in {"delivered", "replied"}:
+    if send["state"] == "cancelled":
+        _identifier(request_id, _FOLLOWUP_ID)
+    if send["state"] in {"delivered", *_FINAL_SEND_STATES}:
         _require(send["text"] is None and bool(send["evidence"]))
     else:
         text = _string(send["text"], MAX_TEXT, multiline=True)
@@ -233,7 +306,20 @@ def _validate_send(request_id: str, send: dict) -> None:
 
 
 def _validate_row(row: dict, subscription_id: str, agent_id: str) -> None:
-    _fields(row, _ROW_FIELDS + " assessment reports receipts")
+    fields = _ROW_FIELDS + " assessment reports receipts"
+    if isinstance(row, dict) and "acceptanceCriteria" in row:
+        fields += " acceptanceCriteria"
+        if "acceptanceFollowups" in row:
+            fields += " acceptanceFollowups"
+    _fields(row, fields)
+    criteria = row.get("acceptanceCriteria")
+    if "acceptanceCriteria" in row:
+        validate_acceptance_criteria(criteria)
+    if "acceptanceFollowups" in row:
+        followups = row["acceptanceFollowups"]
+        _require(isinstance(followups, dict) and set(followups) <= {criterion["id"] for criterion in criteria})
+        for request_id in followups.values():
+            _identifier(request_id, _FOLLOWUP_ID)
     _require(row["subscriptionId"] == subscription_id)
     _target(row["target"])
     _string(row["goal"], MAX_GOAL, multiline=True)
@@ -258,10 +344,10 @@ def _validate_row(row: dict, subscription_id: str, agent_id: str) -> None:
     _require(not row["outbox"].keys() & row["receipts"].keys())
     for request_id, send in row["outbox"].items():
         _validate_send(request_id, send)
-        _require(send["state"] != "replied")
+        _require(send["state"] not in _FINAL_SEND_STATES)
     for request_id, send in row["receipts"].items():
         _validate_send(request_id, send)
-        _require(send["state"] == "replied")
+        _require(send["state"] in _FINAL_SEND_STATES)
 
     _require(isinstance(row["events"], dict) and len(row["events"]) <= MAX_EVENTS)
     pending = 0
@@ -273,7 +359,7 @@ def _validate_row(row: dict, subscription_id: str, agent_id: str) -> None:
         else:
             _require(event["reportTurn"] == "")
         if event["assessment"] is not None:
-            _validate_assessment(event["assessment"])
+            _validate_assessment(event["assessment"], criteria)
             _require(event["assessment"]["turnId"] == event["reportTurn"]
                      and event["assessment"]["cursor"] == event["fingerprint"]
                      and event["assessment"]["revision"] == event["revision"])
@@ -290,11 +376,11 @@ def _validate_row(row: dict, subscription_id: str, agent_id: str) -> None:
                      and event["revision"] == row["revision"] and event["fingerprint"] == row["cursor"])
     _require(pending <= 1)
     if row["assessment"] is not None:
-        _validate_assessment(row["assessment"])
+        _validate_assessment(row["assessment"], criteria)
         _require(row["assessment"]["revision"] <= row["revision"])
     _require(isinstance(row["reports"], dict) and len(row["reports"]) <= MAX_REPORTS)
     for event_id, report in row["reports"].items():
-        _validate_report(report, event_id)
+        _validate_report(report, event_id, criteria)
         assessment = report["assessment"]
         if assessment is not None:
             _require(event_id == _event_id(agent_id, subscription_id, assessment["revision"], assessment["cursor"]))
@@ -305,12 +391,15 @@ def _validate_row(row: dict, subscription_id: str, agent_id: str) -> None:
 
 def _report_view(report: dict) -> dict:
     assessment = report["assessment"]
-    return {
+    view = {
         "eventId": report["eventId"], "reportRef": report["reportRef"],
         "outcome": assessment["outcome"] if assessment is not None else None,
         "reportedAt": report["reportedAt"], "unread": report["unread"],
         "noticeState": report["noticeState"],
     }
+    if assessment is not None and "criterionResults" in assessment:
+        view["criterionResults"] = assessment["criterionResults"]
+    return view
 
 
 def _report_order(report: dict) -> tuple[datetime, str]:
@@ -335,6 +424,8 @@ def _public_row(row: dict) -> dict:
         "outcome": assessment["outcome"], "evidenceRef": assessment["evidenceRef"], "turnId": assessment["turnId"],
         "cursor": _cursor_token(row["subscriptionId"], assessment["revision"], assessment["cursor"]),
     }
+    if assessment is not None and "criterionResults" in assessment:
+        view["assessment"]["criterionResults"] = assessment["criterionResults"]
     view["reports"] = [_report_view(report) for report in sorted(row["reports"].values(), key=_report_order, reverse=True)]
     return view
 
@@ -353,8 +444,13 @@ def _report_counts(subscriptions: dict) -> dict:
 def _upgrade_state(state: dict) -> None:
     """Retain pre-release reports without granting permission for old toasts."""
     version = state["schemaVersion"]
-    _require(type(version) is int and version in {1, 2, _SCHEMA_VERSION})
+    _require(type(version) is int and version in {1, 2, 3, _SCHEMA_VERSION})
     if version == _SCHEMA_VERSION:
+        return
+    if version == 3:
+        for row in state["subscriptions"].values():
+            _fields(row, _ROW_FIELDS + " assessment reports receipts")
+        state["schemaVersion"] = _SCHEMA_VERSION
         return
     for row in state["subscriptions"].values():
         _fields(row, _ROW_FIELDS + (" assessment reports" if version == 2 else ""))
@@ -490,13 +586,18 @@ class SubscriptionStore:
         _require(row is not None, "CONVERSATION_SUBSCRIPTION_NOT_FOUND")
         return row
 
-    def subscribe(self, subscription_id: str, target: dict, goal: str, now=None) -> dict:
+    def subscribe(self, subscription_id: str, target: dict, goal: str, now=None, *,
+                  acceptance_criteria: list[dict] | None = None) -> dict:
         subscription_id, target = _identifier(subscription_id), _target(target)
         goal, now = _string(goal, MAX_GOAL, multiline=True), _when(now)
+        if acceptance_criteria is not None:
+            validate_acceptance_criteria(acceptance_criteria)
+            acceptance_criteria = [dict(criterion) for criterion in acceptance_criteria]
         with self._state(write=True, create=True) as subscriptions:
             existed = subscriptions.get(subscription_id)
             if existed is not None:
-                _require(existed["target"] == target and existed["goal"] == goal,
+                _require(existed["target"] == target and existed["goal"] == goal
+                         and existed.get("acceptanceCriteria") == acceptance_criteria,
                          "CONVERSATION_SUBSCRIPTION_CONFLICT")
                 return _public_row(existed)
             _require(len(subscriptions) < MAX_SUBSCRIPTIONS, "CONVERSATION_SUBSCRIPTION_CAPACITY")
@@ -506,6 +607,8 @@ class SubscriptionStore:
                 "observation": None, "baselinePending": False, "revision": 0, "outbox": {}, "events": {},
                 "assessment": None, "reports": {}, "receipts": {},
             }
+            if acceptance_criteria is not None:
+                row["acceptanceCriteria"] = acceptance_criteria
             subscriptions[subscription_id] = row
             return _public_row(row)
 
@@ -585,27 +688,34 @@ class SubscriptionStore:
         content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
         with self._state(write=True) as subscriptions:
             row = self._row(subscriptions, subscription_id)
-            outbox = row["outbox"]
             existing = self._find_send(row, request_id)
             if existing is not None:
                 _require(existing["contentHash"] == content_hash, "CONVERSATION_SEND_CONFLICT")
                 if not reserve or existing["state"] != "queued":
                     return {**existing, "acquired": False}
+                if not send_eligible(row, request_id, self.agent_id):
+                    return {**existing, "acquired": False}
             _require(row["status"] == "active", "CONVERSATION_SUBSCRIPTION_INACTIVE")
             _require(not (reserve and row["baselinePending"]), "CONVERSATION_SUBSCRIPTION_OBSERVATION_REQUIRED")
             if existing is None:
-                _require(not any(item["state"] in {"reserved", "unknown"} and item["contentHash"] == content_hash
-                                 for item in outbox.values()), "CONVERSATION_SEND_RECONCILE_ORIGINAL")
-                _require(len(outbox) < MAX_OUTBOX, "CONVERSATION_OUTBOX_CAPACITY")
-                existing = {"requestId": request_id, "state": "queued", "text": text,
-                            "contentHash": content_hash, "evidence": {}, "deliveryEvidence": {},
-                            "createdAt": now, "updatedAt": now}
-                outbox[request_id] = existing
+                existing = self._queue_new_send(row, request_id, text, content_hash, now)
             if reserve:
                 existing["state"] = "reserved"
                 existing["updatedAt"] = now
             row["updatedAt"] = now
             return {**existing, "acquired": reserve}
+
+    @staticmethod
+    def _queue_new_send(row, request_id, text, content_hash, now):
+        outbox = row["outbox"]
+        _require(not any(item["state"] in {"reserved", "unknown"} and item["contentHash"] == content_hash
+                         for item in outbox.values()), "CONVERSATION_SEND_RECONCILE_ORIGINAL")
+        _require(len(outbox) < MAX_OUTBOX, "CONVERSATION_OUTBOX_CAPACITY")
+        send = {"requestId": request_id, "state": "queued", "text": text,
+                "contentHash": content_hash, "evidence": {}, "deliveryEvidence": {},
+                "createdAt": now, "updatedAt": now}
+        outbox[request_id] = send
+        return send
 
     def requeue_native_send(self, subscription_id: str, snapshot: dict, reason: str) -> bool:
         request_id = _identifier(snapshot["requestId"])
@@ -645,13 +755,16 @@ class SubscriptionStore:
             now = _when()
             send["updatedAt"] = row["updatedAt"] = now
             if state == "replied":
-                recent = row["receipts"]
-                if len(recent) >= MAX_RECENT_RECEIPTS:
-                    oldest = next(iter(recent))
-                    self._archive_send(row["subscriptionId"], recent[oldest])
-                    del recent[oldest]
-                recent[request_id] = row["outbox"].pop(request_id)
+                self._finalize_send(row, request_id)
             return dict(send)
+
+    def _finalize_send(self, row: dict, request_id: str) -> None:
+        recent = row["receipts"]
+        if len(recent) >= MAX_RECENT_RECEIPTS:
+            oldest = next(iter(recent))
+            self._archive_send(row["subscriptionId"], recent[oldest])
+            del recent[oldest]
+        recent[request_id] = row["outbox"].pop(request_id)
 
     def _archive_path(self, subscription_id: str, request_id: str) -> Path:
         digest = hashlib.sha256(f"{subscription_id}\0{request_id}".encode("utf-8")).hexdigest()
@@ -667,7 +780,7 @@ class SubscriptionStore:
             _require(record["agentId"] == self.agent_id and record["subscriptionId"] == subscription_id)
             receipt = record["receipt"]
             _validate_send(request_id, receipt)
-            _require(receipt["state"] == "replied")
+            _require(receipt["state"] in _FINAL_SEND_STATES)
             return receipt
         except (SubscriptionStoreError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
             raise SubscriptionStoreError("CONVERSATION_SEND_ARCHIVE_INVALID") from None
@@ -684,7 +797,7 @@ class SubscriptionStore:
         self._write_archive(path, {"agentId": self.agent_id, "subscriptionId": subscription_id,
                                    "receipt": receipt})
 
-    def _write_archive(self, path: Path, record: dict) -> None:
+    def _write_archive(self, path: Path, record: dict, *, max_bytes: int = MAX_ARCHIVE_BYTES) -> None:
         if os.name != "nt":
             path.parent.mkdir(parents=True, exist_ok=True)
         pinned = pinned_target_directory(path.parent, create=True) if os.name == "nt" else nullcontext()
@@ -695,7 +808,7 @@ class SubscriptionStore:
             protected_lock = pinned_mutable_file(lock) if os.name == "nt" else nullcontext()
             with protected_lock:
                 encoded = self._encode(record)
-                _require(len(encoded.encode("utf-8")) <= MAX_ARCHIVE_BYTES)
+                _require(len(encoded.encode("utf-8")) <= max_bytes)
                 atomic_write_text(path, encoded, ensure_parent_dir=False, strict_replace=True, lock_timeout_seconds=5)
 
     def _find_send(self, row: dict, request_id: str) -> dict | None:
@@ -713,8 +826,63 @@ class SubscriptionStore:
             next_offset = offset + limit
             return receipts[offset:next_offset], next_offset if next_offset < len(receipts) else None
 
+    def acceptance_followups(self, subscription_id: str) -> dict:
+        with self._state() as subscriptions:
+            row = self._row(subscriptions, subscription_id)
+            followups = {}
+            for criterion_id, request_id in row.get("acceptanceFollowups", {}).items():
+                receipt = self._find_send(row, request_id)
+                _require(receipt is not None, "CONVERSATION_SUBSCRIPTION_STORAGE_INVALID")
+                followups[criterion_id] = {"requestId": request_id, "state": receipt["state"]}
+            return followups
+
+    def _queue_acceptance_followups(self, row: dict, results: list[dict], now: str) -> None:
+        if not any(result.get("followUp") for result in results):
+            return
+        if any(send["state"] in {"reserved", "unknown"} for send in row["outbox"].values()):
+            return
+        followups = row.setdefault("acceptanceFollowups", {})
+        descriptions = {criterion["id"]: criterion["description"] for criterion in row["acceptanceCriteria"]}
+        for result in results:
+            if not result.get("followUp"):
+                continue
+            criterion_id = result["id"]
+            request_id = _followup_id(self.agent_id, row["subscriptionId"], criterion_id, result["evidenceRef"])
+            prior_id = followups.get(criterion_id)
+            if prior_id is not None:
+                prior = self._find_send(row, prior_id)
+                _require(prior is not None, "CONVERSATION_SUBSCRIPTION_STORAGE_INVALID")
+                if prior_id == request_id:
+                    continue
+                if prior["state"] == "queued":
+                    self._cancel_queued_send(row, prior_id, "newer_evidence", now)
+                elif prior["state"] not in _FINAL_SEND_STATES:
+                    continue
+            if self._find_send(row, request_id) is not None:
+                continue
+            text = ("请继续处理原任务，并仅补齐下面已约定的验收项所需的产物或证据。"
+                    "若需要用户选择或另行授权，请说明所需决定并等待。\n"
+                    f"{criterion_id}: {descriptions[criterion_id]}")
+            self._queue_new_send(row, request_id, text, hashlib.sha256(text.encode("utf-8")).hexdigest(), now)
+            followups[criterion_id] = request_id
+
+    def _retire_unsent_acceptance_followups(self, row: dict, assessment: dict, now: str) -> None:
+        for result in assessment["criterionResults"]:
+            if assessment["outcome"] != "needs_user" and result["status"] != "passed":
+                continue
+            request_id = row.get("acceptanceFollowups", {}).get(result["id"])
+            reason = "needs_user" if assessment["outcome"] == "needs_user" else "criterion_passed"
+            self._cancel_queued_send(row, request_id, reason, now)
+
+    def _cancel_queued_send(self, row: dict, request_id: str | None, reason: str, now: str) -> None:
+        send = row["outbox"].get(request_id)
+        if send is None or send["state"] != "queued":
+            return
+        send.update(state="cancelled", text=None, updatedAt=now, evidence={"reason": reason})
+        self._finalize_send(row, request_id)
+
     def record_assessment(self, subscription_id: str, outcome: str, evidence_ref: str,
-                          expected_cursor: str, turn_id: str) -> dict:
+                          expected_cursor: str, turn_id: str, *, criterion_results: list[dict] | None = None) -> dict:
         _require(isinstance(outcome, str) and outcome in _ASSESSMENT_OUTCOMES)
         expected_cursor = _identifier(expected_cursor, _EVENT_ID)
         evidence_ref, turn_id = _string(evidence_ref, 512), _identifier(turn_id, _TURN_ID)
@@ -726,11 +894,32 @@ class SubscriptionStore:
                      "CONVERSATION_ASSESSMENT_STALE")
             captured = {"outcome": outcome, "evidenceRef": evidence_ref, "cursor": row["cursor"],
                         "turnId": turn_id, "revision": row["revision"]}
+            criteria = row.get("acceptanceCriteria")
+            if criteria is None:
+                _require(criterion_results is None, "CONVERSATION_CRITERION_RESULTS_UNEXPECTED")
+            else:
+                _require(isinstance(criterion_results, list) and len(criterion_results) == len(criteria),
+                         "CONVERSATION_CRITERION_RESULTS_REQUIRED")
+                results = []
+                for result in criterion_results:
+                    opted_in = isinstance(result, dict) and "follow_up" in result
+                    _fields(result, "id status evidence_ref follow_up" if opted_in else "id status evidence_ref")
+                    captured_result = {"id": result["id"], "status": result["status"],
+                                       "evidenceRef": result["evidence_ref"]}
+                    if opted_in:
+                        _require(type(result["follow_up"]) is bool)
+                        if result["follow_up"]:
+                            captured_result["followUp"] = True
+                    results.append(captured_result)
+                captured["criterionResults"] = _criterion_results(criteria, results, outcome)
             prior = row["assessment"]
             if prior is not None and prior["turnId"] == turn_id and prior["revision"] == row["revision"]:
                 _require(prior == captured, "CONVERSATION_ASSESSMENT_CONFLICT")
             else:
                 row["assessment"], row["updatedAt"] = captured, _when()
+            if criteria is not None:
+                self._retire_unsent_acceptance_followups(row, captured, row["updatedAt"])
+                self._queue_acceptance_followups(row, captured["criterionResults"], row["updatedAt"])
             event = row["events"].get(_event_id(self.agent_id, subscription_id, row["revision"], row["cursor"]))
             if event is not None and event["state"] == "pending" and event["reportTurn"] in ("", turn_id):
                 event["reportTurn"], event["assessment"] = turn_id, captured
@@ -760,7 +949,7 @@ class SubscriptionStore:
         path = self._report_archive_path(key)
         if not self._is_regular_file(path):
             return None
-        record = strict_json(read_stable_file(path, MAX_ARCHIVE_BYTES).raw)
+        record = strict_json(read_stable_file(path, MAX_REPORT_ARCHIVE_BYTES).raw)
         _fields(record, "agentId sessionId subscriptionId event")
         _require(record["agentId"] == self.agent_id and record["subscriptionId"] == row["subscriptionId"])
         _identifier(record["sessionId"])
@@ -775,7 +964,7 @@ class SubscriptionStore:
         _validate_timestamp(event["createdAt"])
         _identifier(event["reportTurn"], _TURN_ID)
         if event["assessment"] is not None:
-            _validate_assessment(event["assessment"])
+            _validate_assessment(event["assessment"], row.get("acceptanceCriteria"))
             _require(event["assessment"]["turnId"] == event["reportTurn"]
                      and event["assessment"]["cursor"] == event["fingerprint"]
                      and event["assessment"]["revision"] == event["revision"])
@@ -796,7 +985,7 @@ class SubscriptionStore:
                       "subscriptionId": subscription_id, "event": event}
             existing = self._read_report_archive(row, key)
             if existing is None:
-                self._write_archive(self._report_archive_path(key), record)
+                self._write_archive(self._report_archive_path(key), record, max_bytes=MAX_REPORT_ARCHIVE_BYTES)
             else:
                 _require(existing == record)
             # The cold copy precedes the hot-state commit. A crash may leave

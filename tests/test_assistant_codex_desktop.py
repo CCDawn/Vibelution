@@ -321,6 +321,19 @@ def test_new_busy_or_human_wait_before_typing_does_not_reserve(monkeypatch, wait
     assert not lease.typed and not lease.entered
 
 
+def test_followup_checks_for_a_new_reply_at_the_final_pre_reserve_snapshot(monkeypatch):
+    previous = Snapshot(state())
+    replied = Snapshot(message_state([("assistant", "The test log is now available")]))
+    instance, lease = adapter(monkeypatch, previous)
+    snapshots = iter([previous, replied])
+    monkeypatch.setattr(instance, "_snapshot", lambda *args: next(snapshots))
+    monkeypatch.setattr(instance, "_draft", lambda *args: "")
+    result = instance.send(TARGET, "work", "r1", lambda: pytest.fail("new reply reserved a send"),
+                           observation_matches=lambda fingerprint: fingerprint == previous.fingerprint)
+    assert result == {"state": "observation_changed"}
+    assert not lease.typed and not lease.entered
+
+
 def test_new_busy_after_typing_never_submits(monkeypatch):
     instance, lease = adapter(monkeypatch)
     snapshots = iter([Snapshot(state()), Snapshot(state()), Snapshot(state(busy=True)), Snapshot(state(busy=True))])

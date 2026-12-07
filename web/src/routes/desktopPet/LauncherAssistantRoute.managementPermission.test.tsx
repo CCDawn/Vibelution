@@ -81,6 +81,33 @@ async function choose(preset: string) {
 const calls = (operation: string) => invoke.mock.calls.filter(([request]) => request.operation === operation);
 
 describe("Launcher permission composer toolbar integration", () => {
+  it.each([true, false])("shows complete criteria and gates subscription consent when valid=%s", async valid => {
+    const visible = "🧭".repeat(399) + "终";
+    const summary = {
+      argumentKeys: ["action", "arguments_json"],
+      assistantConversationPreviewVersion: 1,
+      assistantAction: "conversation_subscribe",
+      assistantTargets: {
+        subscription_id: "watch-1",
+        goal: "核对构建结果",
+        target: { kind: "native_session", projectId: "project-a", agentId: "agent-a", sessionId: "session-a" },
+        acceptance_criteria: [{ id: "build", description: valid ? visible : `${visible}多` }],
+      },
+    };
+    await renderRoute({ approval: true, summary });
+    const approval = container.querySelector<HTMLElement>('[data-chat-tool-approval-variant="composer"]')!;
+    const preview = approval.querySelector<HTMLElement>("[data-approval-full-preview]")!;
+    expect(approval.querySelector<HTMLElement>("[data-approval-scroll-body]")?.tabIndex).toBe(0);
+    expect(preview.textContent).toContain(valid ? `验收条件\n1. build — ${visible}` : "目标范围无法核对");
+    const accept = [...approval.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.includes("允许本次"))!;
+    expect(accept.disabled).toBe(!valid);
+    if (!valid) await act(async () => preview.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true })));
+    await act(async () => accept.click()); await settle();
+    expect(calls("resolveApproval").map(([request]) => request)).toEqual(valid
+      ? [{ operation: "resolveApproval", requestId: "original-approval", decision: "accept" }]
+      : []);
+  });
+
   const providerSummary = () => ({ argumentKeys: ["action", "arguments_json"], assistantAction: "provider_model_resolve",
     assistantProviderPreviewVersion: 1, assistantParametersDigest: "a".repeat(64), assistantDetailsOmitted: false,
     assistantTargets: { provider_id: "relay-1", model_query: "Opus 5.5", upstream_id: "vendor/claude-opus-5.5", verify: "true", offset: "0", limit: "20" } });

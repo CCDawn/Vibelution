@@ -364,6 +364,23 @@ export function conversationSubscriptionActionIsKnown(value: unknown): boolean {
   return value === "conversation_subscribe" || value === "conversation_control";
 }
 
+type ConversationAcceptanceCriterion = { id: string; description: string };
+
+function conversationAcceptanceCriteriaAreValid(value: unknown): boolean {
+  if (!Array.isArray(value) || !value.length || value.length > 8) return false;
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!previewRecord(item) || Object.keys(item).length !== 2
+      || !Object.hasOwn(item, "id") || !Object.hasOwn(item, "description")) return false;
+    const { id, description } = item;
+    if (typeof id !== "string" || !previewId(id, 64) || seen.has(id)
+      || typeof description !== "string" || !description.trim()
+      || !previewText(description, 400) || /[\p{Zl}\p{Zp}]/u.test(description)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 export function conversationSubscriptionPreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
   if (!summary || summary.assistantConversationPreviewVersion !== 1 || !conversationSubscriptionActionIsKnown(summary.assistantAction)
     || Object.keys(summary).some(key => !["argumentKeys", "assistantConversationPreviewVersion", "assistantAction", "assistantTargets"].includes(key))
@@ -378,8 +395,11 @@ export function conversationSubscriptionPreviewIsValid(summary: Record<string, u
   if (!id(values.subscription_id)) return false;
   if (summary.assistantAction === "conversation_control") return Object.keys(values).length === 2
     && typeof values.command === "string" && ["pause", "resume", "cancel"].includes(values.command);
-  if (Object.keys(values).length !== 3 || !text(values.goal, 2000, { multiline: true }) || !values.target
-    || typeof values.target !== "object" || Array.isArray(values.target)) return false;
+  const hasCriteria = Object.hasOwn(values, "acceptance_criteria");
+  if (Object.keys(values).length !== (hasCriteria ? 4 : 3)
+    || !Object.hasOwn(values, "subscription_id") || !Object.hasOwn(values, "goal") || !Object.hasOwn(values, "target")
+    || !text(values.goal, 2000, { multiline: true }) || !previewRecord(values.target)
+    || (hasCriteria && !conversationAcceptanceCriteriaAreValid(values.acceptance_criteria))) return false;
   const target = values.target as Record<string, unknown>;
   if (target.kind === "native_session") return Object.keys(target).length === 4
     && ["projectId", "agentId", "sessionId"].every(key => id(target[key]));
@@ -490,12 +510,21 @@ export function toolApprovalActionPreview(
     }
     if (conversationSubscriptionActionIsKnown(action)) {
       if (!conversationSubscriptionPreviewIsValid(summary)) return `${title}\n${lang === "zh" ? "目标范围无法核对，不能批准。" : "Target scope cannot be verified."}`;
-      const scope = JSON.stringify(summary.assistantTargets, null, 2).replace(/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
+      const { acceptance_criteria: criteria, ...targets } = summary.assistantTargets as Record<string, unknown> & {
+        acceptance_criteria?: ConversationAcceptanceCriterion[];
+      };
+      const scope = JSON.stringify(targets, null, 2).replace(/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
         char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
       const note = action === "conversation_subscribe"
         ? lang === "zh" ? "持续托管所示目标和任务。后续在此范围内自动跟进、核验和汇报，可请个人助理暂停或取消。" : "Standing consent for the shown target and goal. Follow-up and reporting stay within this scope. Ask the personal assistant to pause or cancel."
         : lang === "zh" ? "操作所示订阅。恢复后会先重新核对已绑定的会话，再按原范围继续。" : "Apply the shown operation to the existing subscription. On resume, the assistant rechecks the original target and continues within its existing scope.";
-      return `${title}\n${note}\n${scope}`;
+      const criteriaLines = criteria ? [
+        "",
+        lang === "zh" ? "验收条件" : "Acceptance criteria",
+        ...criteria.map(({ id, description }, index) => `${index + 1}. ${id} — ${description}`),
+        "",
+      ] : [];
+      return [title, note, ...criteriaLines, scope].join("\n");
     }
     if (["provider_model_resolve", "provider_test_batch"].includes(action) || Object.hasOwn(summary, "assistantProviderPreviewVersion")) {
       return providerModelApprovalText(summary, lang);

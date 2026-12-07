@@ -399,7 +399,7 @@ def test_legacy_report_upgrade_preserves_reference_without_replaying_notificatio
     assert store.get("experiment")["reports"][0]["reportRef"] == "source-session/source-turn"
     assert store.claim_notice() is None
     store.mark_reports_read([event_id])
-    assert json.loads(store.path.read_bytes())["schemaVersion"] == 3
+    assert json.loads(store.path.read_bytes())["schemaVersion"] == 4
 
 def test_completed_receipts_rotate_and_original_request_remains_idempotent(store, tmp_path, monkeypatch):
     store.subscribe("experiment", TARGET, "Watch", T0)
@@ -480,7 +480,58 @@ def test_version_two_ready_receipt_and_assessed_episode_survive_upgrade(store, t
     reopened.ack_event(at_a["eventId"], "reported", "session/turn-a")
     assert reopened.pending_events()[0]["eventId"] == at_b["eventId"]
     assert reopened.claim_notice()["eventId"] == at_a["eventId"]
-    assert json.loads(store.path.read_bytes())["schemaVersion"] == 3
+    assert json.loads(store.path.read_bytes())["schemaVersion"] == 4
+
+
+def test_version_three_subscription_without_criteria_preserves_legacy_assessment(store):
+    store.subscribe("experiment", TARGET, "Watch")
+    observed = store.observe("experiment", "baseline", {})
+    assessment = store.record_assessment("experiment", "completed", "artifact:a", observed["cursor"], "turn-a")
+    legacy = json.loads(store.path.read_bytes())
+    legacy["schemaVersion"] = 3
+    store.path.write_bytes(json.dumps(legacy).encode())
+
+    row = store.get("experiment")
+    assert "acceptanceCriteria" not in row
+    assert row["assessment"] == assessment
+    assert store.record_assessment("experiment", "completed", "artifact:a", row["cursor"], "turn-a") == assessment
+    assert json.loads(store.path.read_bytes())["schemaVersion"] == 4
+
+
+def test_acceptance_criteria_are_fixed_and_survive_deferred_report_recovery(store, tmp_path):
+    criteria = [{"id": "build", "description": "核对已交付的构建产物"},
+                {"id": "test", "description": "核对已交付的测试日志"}]
+    criteria.extend({"id": f"check-{index}", "description": "核对其他已交付产物"}
+                    for index in range(subscription_store.MAX_CRITERIA - len(criteria)))
+    initial = store.subscribe("experiment", TARGET, "Verify artifacts", acceptance_criteria=criteria)
+    assert initial == store.subscribe("experiment", TARGET, "Verify artifacts", acceptance_criteria=criteria)
+    for changed in (None, [*reversed(criteria)], [{**criteria[0], "description": "Changed"}, *criteria[1:]]):
+        with pytest.raises(SubscriptionStoreError, match="SUBSCRIPTION_CONFLICT"):
+            store.subscribe("experiment", TARGET, "Verify artifacts", acceptance_criteria=changed)
+
+    store.observe("experiment", "changed:baseline", {})
+    observed = store.observe("experiment", "changed:with-artifacts", {})
+    result = [{"id": criterion["id"], "status": "passed", "evidence_ref": "🧪" * subscription_store.MAX_CRITERION_EVIDENCE}
+              for criterion in criteria]
+    assessment = store.record_assessment("experiment", "completed", "artifact:checks", observed["cursor"],
+                                         "turn-a", criterion_results=result)
+    assert store.record_assessment("experiment", "completed", "artifact:checks", observed["cursor"], "turn-a",
+                                   criterion_results=list(reversed(result))) == assessment
+    assert [item["id"] for item in assessment["criterionResults"]] == [criterion["id"] for criterion in criteria]
+    event, = store.pending_events()
+    key = subscription_store.patrol_event(event)["eventId"]
+    assert store.report_turn("experiment", event["eventId"], "turn-a")
+    store.observe("experiment", "changed:newer", {})
+    assert store.defer_report("experiment", event["eventId"], key, "assistant-session")
+    assert store._report_archive_path(key).stat().st_size > subscription_store.MAX_ARCHIVE_BYTES
+
+    reopened = SubscriptionStore(tmp_path, "assistant-a")
+    assert reopened.get("experiment")["acceptanceCriteria"] == criteria
+    assert reopened.get("experiment")["assessment"] == assessment
+    assert reopened.settle_deferred_report("experiment", key, "assistant-session", "turn-a", publish=True)
+    report, = reopened.get("experiment")["reports"]
+    assert report["criterionResults"] == assessment["criterionResults"]
+    assert report["outcome"] == "completed"
 
 def test_admitted_journal_turn_can_replace_a_manual_assessment_but_needs_its_own(store):
     store.subscribe("experiment", TARGET, "Watch")

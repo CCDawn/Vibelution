@@ -833,3 +833,50 @@ it("requires the complete subscription consent scope and refuses unrecognized or
     target: codex, goal: "Verify the artifact\nThen report." } })).toBe(true);
   expect(conversationSubscriptionPreviewIsValid({ ...summary, assistantDetailsOmitted: true })).toBe(false);
 });
+
+describe("Conversation subscription acceptance criteria", () => {
+  const summary = {
+    argumentKeys: ["action", "arguments_json"],
+    assistantConversationPreviewVersion: 1,
+    assistantAction: "conversation_subscribe",
+    assistantTargets: {
+      subscription_id: "watch-1",
+      goal: "Verify the artifact",
+      target: { kind: "native_session", projectId: "project-a", agentId: "agent-a", sessionId: "session-a" },
+    },
+  };
+  const withCriteria = (acceptance_criteria: unknown) => ({ ...summary, assistantTargets: { ...summary.assistantTargets, acceptance_criteria } });
+  const criterion = { id: "release.docs:v2_0", description: "查看发布文档中的变更列表" };
+
+  it("renders every complete clause in the original order in both languages", () => {
+    const criteria = [criterion, { ...criterion, id: criterion.id.toUpperCase() },
+      ...Array.from({ length: 6 }, (_, index) => ({ id: `item-${index}`, description: "🧭".repeat(399) + "终" }))];
+    const input = withCriteria(criteria);
+    expect(conversationSubscriptionPreviewIsValid(input)).toBe(true);
+    for (const [lang, header] of [["zh", "验收条件"], ["en", "Acceptance criteria"]] as const) {
+      const preview = toolApprovalActionPreview(input, "personal_assistant_manage_tool", lang);
+      expect(preview).toContain("Verify the artifact");
+      expect(preview).toContain("session-a");
+      expect(preview).toContain([header, ...criteria.map(({ id, description }, index) => `${index + 1}. ${id} — ${description}`)].join("\n"));
+      expect(toolApprovalActionPreview(summary, "personal_assistant_manage_tool", lang)).not.toContain(header);
+    }
+  });
+
+  it("rejects malformed clauses or extra parameters before approval", () => {
+    for (const criteria of [
+      undefined, null, [], ["criterion"], [null], Array(1), criterion,
+      [criterion, criterion], [{ ...criterion, source: "hidden" }], [{ id: criterion.id }],
+      Array.from({ length: 9 }, (_, index) => ({ ...criterion, id: `item-${index}` })),
+      ...["", "a".repeat(65), "id\n", "release/criteria", "标准"].map(id => [{ ...criterion, id }]),
+      ...[123, "", "\u00a0", "🧭".repeat(401), "a\nb", "a\u0085b", "a\u2028b", "a\u2029b", "a\u202eb", "a\ud800b"]
+        .map(description => [{ ...criterion, description }]),
+    ]) {
+      expect(conversationSubscriptionPreviewIsValid(withCriteria(criteria))).toBe(false);
+      expect(toolApprovalActionPreview(withCriteria(criteria), "personal_assistant_manage_tool", "en")).toContain("Target scope cannot be verified");
+    }
+    const control = { ...summary, assistantAction: "conversation_control",
+      assistantTargets: { subscription_id: "watch-1", command: "pause" } };
+    expect(conversationSubscriptionPreviewIsValid(control)).toBe(true);
+    expect(conversationSubscriptionPreviewIsValid({ ...control, assistantTargets: { ...control.assistantTargets, acceptance_criteria: [criterion] } })).toBe(false);
+  });
+});

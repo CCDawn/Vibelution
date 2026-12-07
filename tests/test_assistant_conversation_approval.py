@@ -50,3 +50,15 @@ def test_subscription_approval_preview_preserves_complete_fixed_target():
     assert summary["assistantTargets"] == json.loads(request["arguments_json"])
     invalid = call("conversation_subscribe", subscription_id="sub", target={**TARGET, "foreign": "value"}, goal="Check")
     assert _assistant_management_summary(invalid)["assistantArgumentsInvalid"]
+
+
+def test_subscription_approval_preserves_every_acceptance_condition():
+    criteria = [{"id": f"check-{i}", "description": f"{i}" + "验" * 399} for i in range(8)]
+    parameters = {"subscription_id": "review", "target": TARGET, "goal": "核对交付",
+                  "acceptance_criteria": criteria}
+    request = {"action": "conversation_subscribe", "arguments_json": json.dumps(parameters, ensure_ascii=False)}
+    assert _assistant_management_summary(request)["assistantTargets"] == parameters
+
+    criteria[-1]["id"] = criteria[0]["id"]
+    request["arguments_json"] = json.dumps(parameters, ensure_ascii=False)
+    assert _assistant_management_summary(request)["assistantArgumentsInvalid"]

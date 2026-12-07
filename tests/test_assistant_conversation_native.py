@@ -167,6 +167,9 @@ def test_native_adapter_outbox_keeps_original_transport_key_and_filters_outbound
     assert latest["fingerprint"] != readback["fingerprint"]
     assert latest["receipts"][0]["state"] == "replied"
     assert latest["facts"]["turns"][0]["user"] is None
+    assert after_restart.send(target, BODY, "followup", lambda: pytest.fail("new reply reserved a send"),
+                              observation_matches=lambda fingerprint: fingerprint == readback["fingerprint"],
+                              **kwargs) == {"state": "observation_changed"}
     failing_receipt = True
     reply.clear()
     assert after_restart.observe(target, outbox, **kwargs)["fingerprint"] == readback["fingerprint"]
