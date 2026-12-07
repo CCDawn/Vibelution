@@ -250,6 +250,9 @@ def test_isolate_chat_room_kernel_invalidates_cached_workspace_route(tmp_path, m
 
 
 def _install_chat_room_test_llm_config(monkeypatch, model_id: str = "chat-room-test-model") -> dict[str, dict[str, str]]:
+    # These tests use synthetic model bindings and mocked Agents; the direct
+    # session worker must not synchronize the host's persisted credentials.
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_kwargs: {"ok": True})
     base_config = session_service.get_config().model_copy(deep=True)
     try:
         provider_id = str(
