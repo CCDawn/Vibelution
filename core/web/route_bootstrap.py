@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.routing import compile_path
 
 from .router_registry import import_web_route_modules, register_web_routers_from_modules
@@ -167,12 +167,17 @@ def register_spa_routes(app: FastAPI, web_dist: Path | None = None) -> None:
     )
     index_release_id = resolve_index_release_id(dist, serving_frontend)
 
-    @app.get("/", include_in_schema=False)
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     def index(request: Request):
         from .control import ensure_control_source
 
         ensure_control_source(request)
-        return web_index_response(dist, index_release_id)
+        response = web_index_response(dist, index_release_id)
+        if request.method == "HEAD" and not isinstance(response, FileResponse):
+            # Preserve GET's representation headers without sending its body.
+            # FileResponse already handles HEAD, including its stat validators.
+            return Response(status_code=response.status_code, headers=response.headers)
+        return response
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str, request: Request):

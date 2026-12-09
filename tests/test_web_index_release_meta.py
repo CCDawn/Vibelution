@@ -1,8 +1,11 @@
 """Index document carries the release identity meta for the layered freshness UI."""
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from core.web.app import create_app
+from core.web.route_bootstrap import register_spa_routes
 from core.web.static_spa import (
     FALLBACK_RELEASE_ID,
     RELEASE_META_NAME,
@@ -116,3 +119,58 @@ def test_index_response_without_release_meta_argument_resolves_itself(tmp_path):
 
     response = web_index_response(dist)
     assert f'<meta name="{RELEASE_META_NAME}"' in response.body.decode("utf-8")
+
+
+def test_index_head_probe_matches_get_headers_without_a_body(tmp_path):
+    dist = _seed_dist(tmp_path, release_name="release-head-probe")
+    app = FastAPI()
+    register_spa_routes(app, web_dist=dist)
+    client = TestClient(app)
+
+    document = client.get("/")
+    probe = client.head("/")
+
+    assert document.status_code == probe.status_code == 200
+    assert probe.content == b""
+    assert document.headers["etag"].startswith('"')
+    assert document.headers["etag"].endswith('"')
+    assert document.headers["content-length"] == str(len(document.content))
+    for header in ("etag", "content-type", "content-length", "cache-control", "pragma", "expires"):
+        assert probe.headers[header] == document.headers[header]
+
+
+@pytest.mark.parametrize("changed_surface", ["html", "release"])
+def test_index_etag_is_stable_until_served_document_changes(tmp_path, changed_surface):
+    dist = _seed_dist(tmp_path)
+    original = web_index_response(dist, "release-a")
+    unchanged = web_spa_fallback_response("chat", dist, "release-a")
+
+    assert original.body == unchanged.body
+    assert original.headers["etag"] == unchanged.headers["etag"]
+
+    if changed_surface == "html":
+        index_path = dist / "index.html"
+        index_path.write_text(index_path.read_text(encoding="utf-8").replace("app shell", "new shell"), encoding="utf-8")
+        changed = web_index_response(dist, "release-a")
+    else:
+        changed = web_index_response(dist, "release-b")
+
+    assert original.body != changed.body
+    assert original.headers["etag"] != changed.headers["etag"]
+    assert changed.headers["cache-control"] == original.headers["cache-control"]
+
+
+def test_index_head_preserves_frontend_unavailable_status(tmp_path):
+    dist = _seed_dist(tmp_path)
+    app = FastAPI()
+    register_spa_routes(app, web_dist=dist)
+    dist.rename(tmp_path / "removed-dist")
+    client = TestClient(app)
+
+    document = client.get("/")
+    probe = client.head("/")
+
+    assert document.status_code == probe.status_code == 503
+    assert probe.content == b""
+    assert "etag" not in probe.headers
+    assert probe.headers["content-length"] == document.headers["content-length"]

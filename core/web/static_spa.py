@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 
@@ -110,10 +111,11 @@ def _index_document_response(web_dist: Path, release_id: str = ""):
         # An unreadable index must not turn a serving shell into a 500;
         # FileResponse keeps the previous behavior for that edge.
         return FileResponse(index_path, headers=INDEX_CACHE_HEADERS)
+    document = inject_release_meta(html, release_id).encode("utf-8")
     return Response(
-        inject_release_meta(html, release_id),
+        document,
         media_type="text/html",
-        headers=INDEX_CACHE_HEADERS,
+        headers={**INDEX_CACHE_HEADERS, "ETag": f'"{sha256(document).hexdigest()}"'},
     )
 
 

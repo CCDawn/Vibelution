@@ -72,6 +72,8 @@ Playwright 浏览器或 CDP 连接验收；Windows/Electron 专属行为单独�
 Agent 页还须等待目录载入。
 聊天页 Ctrl+K 会委托会话搜索，不应在那里等待 `global-command-palette`。
 收集未捕获异常及 HTTP 错误；任何例外逐条说明，不把构建成功当页面通过。
+构建探测须核对 `HEAD /` 返回 200、响应体为空，且 ETag 与同一实例的 `GET /`
+一致；HTML 或注入的 release 标识变化时 ETag 也应变化。
 这组基础验收不发送模型请求，不代替模型、多轮 Agent 或 Electron 原生能力验收。
 
 结束时用**同一 supervisor、目标和环境**执行 `--action stop --no-browser --host 127.0.0.1`，
