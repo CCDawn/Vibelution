@@ -2162,6 +2162,8 @@ def test_cli_agent_terminal_stop_route_records_lifecycle_event(monkeypatch):
         "cliRunId": "cli-run-1",
         "adapterId": "mimo_code",
         "label": "MiMo Code",
+        "status": "closed",
+        "alive": False,
     }
 
     def fake_append(session_id, *, event, terminal_session):
@@ -2337,6 +2339,11 @@ def test_edit_resubmit_session_message_rejects_archived_agent_without_mutating_s
 def test_run_session_turn_blocks_if_agent_archived_after_scheduling(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        session_service,
+        "sync_llm_key_env_from_persisted_user_env",
+        lambda **_kwargs: {"ok": True},
+    )
     _dialogue_cfg = session_service.get_config()
     _dialogue_profile = _dialogue_cfg.llm.get_profile(role="primary")
     _dialogue_model_id, _ = _dialogue_cfg.llm.get_model_library_entry_for_profile(_dialogue_profile)
