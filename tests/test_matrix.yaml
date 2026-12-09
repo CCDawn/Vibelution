@@ -15,6 +15,19 @@ default:
     - "No focused rule matched; use the runner smoke as a small signal and decide broader validation from the changed surface."
 
 rules:
+  - id: development-workspace
+    description: "Editable development documents, private Git synchronization and an offline index."
+    executionLayers:
+      - "focused"
+    paths:
+      - "scripts/dev_workspace.py"
+      - "scripts/development_workspace/**"
+      - "tests/test_dev_workspace_*.py"
+    commands:
+      - ".\\.venv\\Scripts\\python.exe -m pytest tests/test_dev_workspace_sync.py tests/test_dev_workspace_view.py tests/test_dev_workspace_catalog.py -n 8 --dist loadfile -q"
+    notes:
+      - "Uses temporary native Git peers; real Windows pythonw, SSH and desktop acceptance remain separate."
+
   - id: assistant-team-loop-completion
     description: "Launcher waiting notices, native deployment recovery, and original Flow results."
     executionLayers:
