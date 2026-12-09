@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 from io import BytesIO
 from pathlib import Path
@@ -25,6 +26,17 @@ _FONT_VARIANTS = (
     ("Deng.ttf", 0, "VibelutionFinancialReportDeng"),
 )
 _EMOJI_FONT = ("seguiemj.ttf", 0, "VibelutionFinancialReportEmoji")
+_LINUX_FONT_VARIANTS = (
+    ("wqy/wqy-zenhei.ttc", 0, "VibelutionFinancialReportWenQuanYiZenHei"),
+    ("wqy/wqy-microhei.ttc", 0, "VibelutionFinancialReportWenQuanYiMicroHei"),
+    ("arphic/uming.ttc", 0, "VibelutionFinancialReportUMing"),
+    ("arphic/ukai.ttc", 0, "VibelutionFinancialReportUKai"),
+)
+_LINUX_SYMBOL_VARIANTS = (
+    ("ancient-scripts/Symbola_hint.ttf", 0, "VibelutionFinancialReportSymbola"),
+    ("ancient-scripts/Symbola.ttf", 0, "VibelutionFinancialReportSymbolaUnhinted"),
+    ("noto/NotoSansSymbols2-Regular.ttf", 0, "VibelutionFinancialReportNotoSymbols2"),
+)
 _INLINE = re.compile(
     r"(?P<code>`[^`\n]+`)|(?P<strong>\*\*.+?\*\*|__.+?__)|"
     r"(?P<strike>~~.+?~~)|(?P<em>\*[^*\n]+\*|_[^_\n]+_)|"
@@ -45,13 +57,31 @@ class FinancialPdfTooLarge(ValueError):
 
 def _font_candidates() -> tuple[tuple[Path, int, str], ...]:
     windows_root = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
-    if not windows_root:
-        return ()
-    fonts = Path(windows_root) / "Fonts"
-    return tuple(
-        (fonts / filename, subfont_index, font_name)
-        for filename, subfont_index, font_name in _FONT_VARIANTS
-    )
+    candidates = []
+    if windows_root:
+        fonts = Path(windows_root) / "Fonts"
+        candidates.extend(
+            (fonts / filename, subfont_index, font_name)
+            for filename, subfont_index, font_name in _FONT_VARIANTS
+        )
+    if sys.platform.startswith("linux"):
+        fonts = Path("/usr/share/fonts/truetype")
+        candidates.extend(
+            (fonts / filename, subfont_index, font_name)
+            for filename, subfont_index, font_name in _LINUX_FONT_VARIANTS
+        )
+    return tuple(candidates)
+
+
+def _emoji_font_candidates(primary_path: Path) -> tuple[tuple[Path, int, str], ...]:
+    candidates = [(primary_path.parent / _EMOJI_FONT[0], _EMOJI_FONT[1], _EMOJI_FONT[2])]
+    if sys.platform.startswith("linux"):
+        fonts = Path("/usr/share/fonts/truetype")
+        candidates.extend(
+            (fonts / filename, subfont_index, font_name)
+            for filename, subfont_index, font_name in _LINUX_SYMBOL_VARIANTS
+        )
+    return tuple(candidates)
 
 
 def _ensure_fonts(required_text: str) -> tuple[str, str | None, frozenset[str]]:
@@ -89,19 +119,21 @@ def _ensure_fonts(required_text: str) -> tuple[str, str | None, frozenset[str]]:
                 if not missing:
                     return font_name, None, frozenset()
 
-                emoji_path = path.parent / _EMOJI_FONT[0]
-                emoji_name = _EMOJI_FONT[2]
-                if emoji_name not in registered and emoji_path.is_file():
-                    emoji_font = TTFont(
-                        emoji_name, str(emoji_path), subfontIndex=_EMOJI_FONT[1]
-                    )
-                    pdfmetrics.registerFont(emoji_font)
-                    registered.add(emoji_name)
-                if emoji_name in registered:
-                    emoji_font = pdfmetrics.getFont(emoji_name)
-                    emoji_widths = getattr(emoji_font.face, "charWidths", {})
-                    if all(ord(character) in emoji_widths for character in missing):
-                        return font_name, emoji_name, missing
+                for emoji_path, emoji_index, emoji_name in _emoji_font_candidates(path):
+                    try:
+                        if emoji_name not in registered and emoji_path.is_file():
+                            emoji_font = TTFont(
+                                emoji_name, str(emoji_path), subfontIndex=emoji_index
+                            )
+                            pdfmetrics.registerFont(emoji_font)
+                            registered.add(emoji_name)
+                        if emoji_name in registered:
+                            emoji_font = pdfmetrics.getFont(emoji_name)
+                            emoji_widths = getattr(emoji_font.face, "charWidths", {})
+                            if all(ord(character) in emoji_widths for character in missing):
+                                return font_name, emoji_name, missing
+                    except (OSError, ValueError, KeyError, TypeError, TTFError):
+                        continue
             except (OSError, ValueError, KeyError, TypeError, TTFError):
                 continue
     raise FinancialPdfUnavailable(

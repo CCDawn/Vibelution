@@ -12,7 +12,8 @@ def _reader(content: bytes) -> PdfReader:
     return PdfReader(BytesIO(content))
 
 
-def _has_embedded_truetype_font(reader: PdfReader) -> bool:
+def _embedded_truetype_fonts(reader: PdfReader) -> set[str]:
+    names = set()
     for page in reader.pages:
         resources = page.get("/Resources")
         if not resources:
@@ -25,8 +26,8 @@ def _has_embedded_truetype_font(reader: PdfReader) -> bool:
             for descendant_reference in descendants:
                 descriptor = descendant_reference.get_object().get("/FontDescriptor")
                 if descriptor and descriptor.get("/FontFile2"):
-                    return True
-    return False
+                    names.add(str(font.get("/BaseFont", "")))
+    return names
 
 
 def test_report_is_a_real_embedded_chinese_pdf_with_markdown_layout() -> None:
@@ -64,7 +65,7 @@ def test_report_is_a_real_embedded_chinese_pdf_with_markdown_layout() -> None:
     unwrapped = "".join(extracted.split())
     assert long_token[:80] in unwrapped and long_token[-80:] in unwrapped
     assert "research.example" in extracted and "结论字段" in extracted
-    assert _has_embedded_truetype_font(reader)
+    assert _embedded_truetype_fonts(reader)
 
 
 def test_report_adds_page_numbers_to_multi_page_output() -> None:
@@ -111,16 +112,33 @@ def test_emoji_fallback_is_embedded_and_extracts_as_exact_unicode() -> None:
 
     reader = _reader(pdf.render_pdf(source, title="行情 📊", completed_at="2026-10-07"))
     extracted = "\n".join(page.extract_text() or "" for page in reader.pages)
-    font_names = {
-        str(font_reference.get_object().get("/BaseFont", ""))
-        for page in reader.pages
-        for font_reference in page.get("/Resources", {}).get("/Font", {}).values()
-    }
-
     assert "市场观察 📊 🐂 🐻" in extracted
     assert "行情 📊" in extracted
-    assert any("SegoeUIEmoji" in font_name for font_name in font_names)
-    assert _has_embedded_truetype_font(reader)
+    assert len(_embedded_truetype_fonts(reader)) >= 2
+
+
+def test_windows_font_discovery_keeps_native_directory_and_priority(monkeypatch):
+    monkeypatch.setattr(pdf.sys, "platform", "win32")
+    monkeypatch.setenv("WINDIR", "C:/Windows")
+    monkeypatch.setenv("SystemRoot", "D:/OtherWindows")
+
+    candidates = pdf._font_candidates()
+
+    assert candidates[0][0].as_posix() == "C:/Windows/Fonts/msyh.ttc"
+    assert all(path.parent.as_posix() == "C:/Windows/Fonts" for path, _, _ in candidates)
+    assert pdf._emoji_font_candidates(candidates[0][0])[0][0].name == "seguiemj.ttf"
+
+
+def test_linux_font_discovery_does_not_require_windows_environment(monkeypatch):
+    monkeypatch.setattr(pdf.sys, "platform", "linux")
+    monkeypatch.delenv("WINDIR", raising=False)
+    monkeypatch.delenv("SystemRoot", raising=False)
+
+    candidates = pdf._font_candidates()
+
+    assert candidates
+    assert all(path.is_absolute() for path, _, _ in candidates)
+    assert pdf._emoji_font_candidates(candidates[0][0])
 
 
 def test_uncovered_supplementary_glyph_still_fails_explicitly() -> None:
