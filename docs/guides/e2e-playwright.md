@@ -9,6 +9,76 @@ localStorage 覆盖/冲突抢占）与会话 SSE keep-warm 回归（`test_keep_w
 交互与生命周期用例的 arrange 优先走实例 API（`helpers/agent_factory.py`，
 POST /api/sessions、POST /api/agents 等，控制令牌同 GET 口径）。
 
+## msa2 Linux 验收入口（默认）
+
+开发中的实际页面、交互、截图与浏览器 E2E 全部在 msa2 服务器执行。
+下文原生 EXE、`desktop_ipc`、`instances.json` 和 `Scripts/python.exe` 的 pytest
+fixture 仍依赖 Windows Launcher，不能直接当作 Linux 已通过的验收车道。
+Linux 使用现有跨平台 headless Launcher adapter 启动真实分支实例，再用
+Playwright 浏览器或 CDP 连接验收；Windows/Electron 专属行为单独保留未验。
+
+2026-12-09 已在 msa2 验证 Python Playwright **1.60.0**、Chromium headless shell
+**148.0.7778.96 / revision 1223**、中文字体、浏览器共享库及 Xvfb。Python 包版本
+要和本机浏览器缓存匹配，不要直接套用下文旧 Windows 示例中的版本。
+本次缺项为 Python Playwright，已补进根 checkout 的 `.venv`，未改产品依赖清单：
+
+```bash
+# 在根 main checkout；已有正确版本时不重复安装。
+.venv/bin/python -m pip install --index-url https://pypi.org/simple playwright==1.60.0
+.venv/bin/python -m playwright install chromium --only-shell
+.venv/bin/python -m pip check
+```
+
+启动前在 `codex/` 任务 worktree 准备独立配置和空数据目录；临时文件放 Git common-dir
+的任务专属缓存，验收截图/报告放仓外。环境变量必须在启动前设置，并在 stop 时原样使用：
+
+| 环境变量 | 验收实例取值 |
+| --- | --- |
+| `VIBELUTION_WORKSPACE_ROOT` | 当前任务 worktree 的绝对路径 |
+| `VIBELUTION_PROJECTS_HOME` | 本任务临时目录下的 `projects` |
+| `VIBELUTION_CONFIG_HOME` | 本任务临时目录下的 `config` |
+| `VIBELUTION_CONFIG_PATH` | 上述目录中的独立 `config.toml`，权限 `600` |
+| `VIBELUTION_DATA_HOME` | 本任务独立且首次启动前为空的 `data` |
+
+配置用 `config.operator_bootstrap.render_default_operator_config_text` 生成，传
+`env_reader=lambda _: None`、`include_unconfigured_providers=False`、
+`credential_env_overrides={}`，不复制正式 operator 配置或凭据；明确设置
+`[launcher.developer_mode] enabled = false`。隔离依靠显式 DATA_HOME，不能只依赖
+开发沙箱：启用沙箱时存在从 formal workspace 首次复制引用数据的语义。
+正式路径与 `route_workspace_path(..., seed=True)` 都应解析到本任务 `data/workspace`。
+空实例仍会创建产品自带 Agent、团队与 direct sessions，不能按列表非空判定串库。
+
+从任务 worktree 用 `git rev-parse --path-format=absolute --git-common-dir` 的父目录
+解析根 checkout。前端依赖可复用 `tests.e2e.helpers.ensure_web_build` 的
+`ensure_node_modules_junction(worktree)`；Linux 创建 symlink，无需重复安装。
+设置好上述环境后，用根 checkout 作为 supervisor、任务 worktree 作为目标启动：
+
+```bash
+# acceptance_root 为已解析的根 checkout；acceptance_port 为已探测的空闲 loopback 端口。
+"$acceptance_root/.venv/bin/python" "$acceptance_root/scripts/vibelution_launcher.py" \
+  --action start --no-browser --host 127.0.0.1 --port "$acceptance_port"
+```
+
+不要裸起 uvicorn 或绑定 `0.0.0.0`。Launcher 负责前端类型检查、构建和 release 选择。
+从该任务 `resolve_active_project_storage_paths(worktree).runtime/launcher/state.json`
+读取实际端口，轮询 `/api/health`，同时核对 workspaceRoot、storageWorkspaceRoot、
+`routesReady`、`shellReady`、backend HEAD、frontend builtFromCommit、releaseStale
+与 runtime scene；监听和健康通过之后才开始页面验收。
+
+基础页面验收至少覆盖：`/chat` 输入框可编辑、主导航切到 `/agents` 与 `/memory`、
+在 `/agents` 用 Ctrl+K 打开命令面板并用 Escape 关闭、1440×900 与 1280×720 截图。
+等业务数据和控件加载完成，不能只等 recipe 出现就截骨架：对话等待
+`role=textbox` / `aria-label=发送消息`，连续编辑和切页前还要等「读取模型…」结束；
+Agent 页还须等待目录载入。
+聊天页 Ctrl+K 会委托会话搜索，不应在那里等待 `global-command-palette`。
+收集未捕获异常及 HTTP 错误；任何例外逐条说明，不把构建成功当页面通过。
+这组基础验收不发送模型请求，不代替模型、多轮 Agent 或 Electron 原生能力验收。
+
+结束时用**同一 supervisor、目标和环境**执行 `--action stop --no-browser --host 127.0.0.1`，
+核实本任务 backend PID 退出、端口释放、runtime scene 封存，再清理本任务临时配置和数据。
+保留注明执行机器、目标源码/release、结果及截图路径的仓外报告；不保存控制令牌、
+业务数据库或包含它们的浏览器 trace。缺环境或 Windows 专属行为保留未验，不能自行移到笔记本。
+
 ## 车道与挂载约定
 
 - pytest.ini **没有 `e2e` marker（已刻意删除，禁止重新注册）**。本目录所有模块
