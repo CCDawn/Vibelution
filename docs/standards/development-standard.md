@@ -535,6 +535,8 @@ When reporting Bun validation, distinguish Bun runtime failures from TypeScript,
 
 ## 11. Test Strategy
 
+开发阶段的前端验收统一在服务器 msa2 执行，包括实际页面加载、交互操作、视觉和截图对照、Playwright/CDP 及浏览器 E2E（来源：用户 2026-12-09 明确要求）。验收记录注明执行机器、目标版本/实例、结果与证据路径；笔记本用于需求编辑、资料审阅和查看验收报告。服务器缺少所需环境，或某项前端行为依赖 Windows 桌面时，明确保留未验项与原因，不自行改到笔记本完成验收；改变验收地点须有用户后续明确指令。构建、类型检查、接口和测试通过仍不能替代实际页面验收。
+
 Choose the lowest test layer that proves behavior:
 
 - unit tests for isolated parsing, formatting, policy, state decisions, and helper logic;

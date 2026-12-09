@@ -55,6 +55,7 @@
 
 ## 4. Execution Baseline
 
+- 开发前端验收统一在服务器 msa2 执行，覆盖实际页面、交互、截图对照与浏览器 E2E；执行环境和未验项按 [开发标准 §11](docs/standards/development-standard.md#11-test-strategy) 记录。
 - 本地开发和验证按“现有 API → Playwright/CDP → 必要时桌面 UI”操作，能后台完成时不得抢焦点。本地桌面启动默认开放 loopback 调试端口且不弹 DevTools；使用 `scripts/desktop_debug.py --project "<project-root>"` 发现真实地址，按角色/instanceId/URL 选择窗口，完整重启后重新发现和连接。不得猜端口、用首个页面代替窗口识别或绕过 active-work guard。细则：[桌面调试](docs/guides/desktop-debugging.md)。
 
 - 工作分级为 `FAST_PATCH / STANDARD_TASK / HIGH_RISK`，使用足以保护正确性、并发与证据的最轻流程。
