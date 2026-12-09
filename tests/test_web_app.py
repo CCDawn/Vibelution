@@ -333,6 +333,13 @@ def use_isolated_session_config(monkeypatch: pytest.MonkeyPatch):
             entry["context_window"] = 200000
     monkeypatch.setattr(session_service, "get_config", lambda **_kwargs: config)
     monkeypatch.setattr(session_service, "get_web_language", lambda: "zh")
+    # Web contract tests use fake agents; persisted operator credentials must
+    # not change their worker setup or make results depend on test order.
+    monkeypatch.setattr(
+        session_service,
+        "sync_llm_key_env_from_persisted_user_env",
+        lambda **_kwargs: {"ok": True},
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2339,11 +2346,6 @@ def test_edit_resubmit_session_message_rejects_archived_agent_without_mutating_s
 def test_run_session_turn_blocks_if_agent_archived_after_scheduling(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(
-        session_service,
-        "sync_llm_key_env_from_persisted_user_env",
-        lambda **_kwargs: {"ok": True},
-    )
     _dialogue_cfg = session_service.get_config()
     _dialogue_profile = _dialogue_cfg.llm.get_profile(role="primary")
     _dialogue_model_id, _ = _dialogue_cfg.llm.get_model_library_entry_for_profile(_dialogue_profile)
