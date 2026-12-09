@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from pathlib import PurePosixPath
 
 import pytest
 from pypdf import PdfReader
@@ -131,6 +132,7 @@ def test_windows_font_discovery_keeps_native_directory_and_priority(monkeypatch)
 
 def test_linux_font_discovery_does_not_require_windows_environment(monkeypatch):
     monkeypatch.setattr(pdf.sys, "platform", "linux")
+    monkeypatch.setattr(pdf, "Path", PurePosixPath)
     monkeypatch.delenv("WINDIR", raising=False)
     monkeypatch.delenv("SystemRoot", raising=False)
 
