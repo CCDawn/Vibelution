@@ -33,7 +33,7 @@ msa2 执行开发重任务；Windows 笔记本负责编辑、审阅、审批与�
 
 - 服务器公开资料：`~/Documents/DevelopmentWorkspace`。
 - 共享版本库：`~/Documents/DevelopmentWorkspace.git`；只通过现有 SSH 访问，没有新网络监听服务。
-- Windows 公开资料：实际系统桌面下的 `开发工作台/`；同级 `开发工作台.url` 打开首页。
+- Windows 公开资料：实际系统桌面下的 `开发工作台/`；同级 `开发工作台.lnk` 以原生 Unicode 文件路径打开 `首页.html`。
 - 服务器后台：用户级 `development-workspace.service`；Windows 后台：计划任务 `Development Workspace Sync`，登录后使用 `pythonw.exe`。
 - 安装包是独立目录，包含本工具及原样复用的 `core/infrastructure/no_console_git.py`；不依赖 Vibelution 服务运行，不重启产品。
 
@@ -44,6 +44,8 @@ msa2 执行开发重任务；Windows 笔记本负责编辑、审阅、审批与�
 ## 使用与维护
 
 用户打开桌面快捷入口，按项目浏览和修改需求、验收报告。首页是生成物；新增需求放在 `项目/<项目>/需求与原型/`。`记忆/` 下维护确认过的事实和偏好；记录来源、日期及确认状态。四个工具读取入口只追加在各自的受管区段之外，原始字节保存在本机 `.workspace/reader-backups/`，不修改凭据、已有 hooks 或工具内部自动记忆。
+
+桌面入口使用 `WScript.Shell.CreateShortcut` 创建 `.lnk`，`TargetPath` 为实际桌面中的 `开发工作台/首页.html`，`WorkingDirectory` 为该资料目录。不要改回 `.url` 文件入口：本机旧式 InternetShortcut 处理程序会将文件 URL 的中文路径解码为乱码。验收必须从实际 `.lnk` 打开并检查首页；仅检查目标存在，或直接在浏览器打开文件 URL，不足以证明入口可用。2026-12-09 的旧入口备份保留在本机文档目录 `DesktopOrganization/shortcut-fix-20261209-110641/`。
 
 任务进度是 `进度/<任务ID>.json`，由当前任务 owner 登记；所需字段为 `id, project, title, status, summary, nextStep, evidence, executor, updatedAt`。缺少有效来源时首页显示“来源未登记”，不展示其完成声明。服务器的工作区观察使用禁止可选锁的 Git 只读命令，包含未跟踪文件；无法读取时明确标示不可用。观察不是任务完成证据。
 
