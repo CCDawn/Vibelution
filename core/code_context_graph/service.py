@@ -901,9 +901,11 @@ def _is_index_fresh(payload: dict[str, Any], *, _cancel_checker: CancelChecker =
             stat = path.stat()
         except OSError:
             return False
-        if int(indexed.get("sizeBytes") or -1) != stat.st_size:
+        size_bytes = indexed.get("sizeBytes")
+        if not isinstance(size_bytes, int) or size_bytes != stat.st_size:
             return False
-        if int(indexed.get("modifiedTimeNs") or -1) != stat.st_mtime_ns:
+        modified_time_ns = indexed.get("modifiedTimeNs")
+        if not isinstance(modified_time_ns, int) or modified_time_ns != stat.st_mtime_ns:
             return False
     return True
 
