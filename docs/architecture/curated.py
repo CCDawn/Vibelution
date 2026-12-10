@@ -4,7 +4,7 @@ Inventory grouping is navigational. Only make_views describes reviewed execution
 relationships. Update these descriptions after reviewing changed source evidence.
 """
 
-REVIEWED_COMMIT = '2b8175647d21de3caacb5c351f3e30324500dccc'
+REVIEWED_COMMIT = 'e0120df0bf17a6db420834b0cb8b2f133435de7e'
 
 DOMAIN_ROWS = [
  ('desktop','桌面与生命周期','Electron 主进程、Launcher、Runtime Manager、实例与进程管理。','#5b67c7'),
@@ -158,7 +158,7 @@ def make_views(ref):
         ('router','transport','页面发起请求','以 Chat composer 提交为例：页面动作进入 submitSessionMessage，再经 fetchJson；Launcher 控制另走 IPC。','web/src/api/chat.ts','export function submitSessionMessage('),
         ('transport','guard','HTTP 请求','请求进入中间件链，拒绝不可信控制来源。','core/web/app.py','app.add_middleware(WebControlGuardMiddleware)'),
         ('guard','routes','受控分发','通过控制校验后按注册的路由处理。','core/web/control.py','class WebControlGuardMiddleware('),
-        ('bootstrap','routes','include_router','所有注册业务模块统一添加 /api。','core/web/router_registry.py','app.include_router(module.router, prefix="/api")'),
+        ('bootstrap','routes','include_router','业务模块的 router 统一添加 /api；模块另暴露的 root_router（如 /pair/enroll）按原路径挂载，不加前缀。','core/web/router_registry.py','app.include_router(module.router, prefix="/api")'),
         ('lifecycle','bootstrap','分阶段启动','lifespan 和 route bootstrap 分工管理就绪。','core/web/app.py','from .route_bootstrap import ensure_web_routes_registered'),
     ])
     # Additional reviewed domain flows are appended below by the source audit.
