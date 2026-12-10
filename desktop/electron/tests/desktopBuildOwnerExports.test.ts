@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { copyKoffiRuntime, runDesktopPackageBuild, validateWindowsBuild } from "../scripts/buildDesktopPackage.js";
 
 const temporaryRoots: string[] = [];
@@ -50,16 +51,63 @@ afterEach(() => {
   }
 });
 
+// Must mirror the koffiRuntimePackages allowlist in scripts/buildDesktopPackage.js.
+const koffiRuntimeAllowlist = [
+  "koffi/LICENSE.txt",
+  "koffi/package.json",
+  "koffi/index.cjs",
+  "koffi/src/koffi/index.cjs",
+  "koffi/src/koffi/src/static.cjs",
+  "@koromix/koffi-win32-x64/package.json",
+  "@koromix/koffi-win32-x64/index.js",
+  "@koromix/koffi-win32-x64/win32_x64/koffi.node"
+];
+const koffiExcludedFiles = [
+  "koffi/README.md",
+  "koffi/CHANGELOG.md",
+  "koffi/cnoke.cjs",
+  "koffi/index.js",
+  "koffi/index.d.ts",
+  "koffi/indirect.cjs",
+  "koffi/indirect.js",
+  "koffi/doc/reference.md",
+  "koffi/lib/native/base/base.cc",
+  "koffi/src/koffi/CMakeLists.txt",
+  "koffi/src/koffi/index.js",
+  "koffi/src/koffi/src/base.cc",
+  "koffi/vendor/node-api-headers/node_api.h",
+  "@koromix/koffi-win32-x64/README.md",
+  "@koromix/koffi-win32-x64/win32_x64/koffi.lib"
+];
+
 function createKoffiFixture(packageRoot: string) {
   const koffi = join(packageRoot, "node_modules", "koffi");
   const koromix = join(packageRoot, "node_modules", "@koromix", "koffi-win32-x64");
-  mkdirSync(koffi, { recursive: true });
-  mkdirSync(join(koromix, "win32_x64"), { recursive: true });
-  writeFileSync(join(koffi, "package.json"), "{}");
-  writeFileSync(join(koffi, "index.cjs"), "module.exports = {};");
-  writeFileSync(join(koromix, "package.json"), "{}");
-  writeFileSync(join(koromix, "index.js"), "module.exports = {};");
-  writeFileSync(join(koromix, "win32_x64", "koffi.node"), "binary");
+  for (const file of [...koffiRuntimeAllowlist, ...koffiExcludedFiles]) {
+    const path = file.startsWith("@koromix/") ? join(koromix, file.slice("@koromix/koffi-win32-x64/".length)) : join(koffi, file.slice("koffi/".length));
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "fixture");
+  }
+  writeFileSync(join(koffi, "package.json"), JSON.stringify({ name: "koffi", version: "3.5.0", main: "./index.cjs" }));
+}
+
+function listRelativeFiles(root: string): string[] {
+  const collect = (directory: string): string[] => {
+    if (!existsSync(directory)) return [];
+    const files: string[] = [];
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) files.push(...collect(path));
+      else files.push(relative(root, path).replaceAll("\\", "/"));
+    }
+    return files;
+  };
+  return collect(root).sort();
+}
+
+function thrownMessage(run: () => unknown): string {
+  try { run(); } catch (error) { return (error as Error).message; }
+  throw new Error("expected the call to throw");
 }
 
 /** Mirror the on-disk asar layout: four UInt32LE sizes, then the header JSON. */
@@ -74,21 +122,45 @@ function writeFakeAsar(path: string, header: unknown) {
   writeFileSync(path, buffer);
 }
 
-function koffiAsarHeader(options: { jsPacked?: boolean | "missing"; binaryUnpacked?: boolean } = {}) {
+function koffiAsarHeader(options: { jsPacked?: boolean | "missing"; binaryUnpacked?: boolean; extraFiles?: string[] } = {}) {
   const jsPacked = options.jsPacked ?? true;
   const binaryUnpacked = options.binaryUnpacked ?? true;
-  const koffiFiles = jsPacked === "missing" ? {}
-    : { "index.cjs": jsPacked ? { size: 1, offset: "0" } : { size: 1, offset: "0", unpacked: true } };
-  const koromixFiles = jsPacked === "missing" ? {
-    "win32_x64": { files: { "koffi.node": { size: 2, offset: "16", unpacked: binaryUnpacked } } }
-  } : {
-    "index.js": jsPacked ? { size: 1, offset: "8" } : { size: 1, offset: "8", unpacked: true },
-    "win32_x64": { files: { "koffi.node": { size: 2, offset: "16", unpacked: binaryUnpacked } } }
+  const fileEntry = (unpacked: boolean) => (unpacked
+    ? { size: 1, offset: "0", unpacked: true }
+    : { size: 1, offset: "0" });
+  const koffiFiles: Record<string, unknown> = jsPacked === "missing" ? {} : {
+    "LICENSE.txt": { size: 1, offset: "0" },
+    "package.json": { size: 1, offset: "4" },
+    "index.cjs": fileEntry(jsPacked),
+    "src": { files: { "koffi": { files: {
+      "index.cjs": fileEntry(jsPacked),
+      "src": { files: { "static.cjs": fileEntry(jsPacked) } }
+    } } } }
   };
-  return { files: { "node_modules": { files: {
+  const koromixFiles: Record<string, unknown> = {
+    "package.json": { size: 1, offset: "8" },
+    ...(jsPacked === "missing" ? {} : { "index.js": fileEntry(jsPacked) }),
+    "win32_x64": { files: { "koffi.node": { size: 2, offset: "12", unpacked: binaryUnpacked } } }
+  };
+  const header = { files: { "node_modules": { files: {
     "koffi": { files: koffiFiles },
     "@koromix": { files: { "koffi-win32-x64": { files: koromixFiles } } }
-  } } } };
+  } } } } as { files: { "node_modules": { files: Record<string, unknown> } } };
+  for (const extra of options.extraFiles ?? []) {
+    addAsarHeaderFile(header.files["node_modules"].files, extra);
+  }
+  return header;
+}
+
+/** Places an extra fixture file entry (like "koffi/CHANGELOG.md") under node_modules. */
+function addAsarHeaderFile(nodeModulesFiles: Record<string, unknown>, path: string): void {
+  const segments = path.split("/");
+  let files = nodeModulesFiles;
+  for (const segment of segments.slice(0, -1)) {
+    files[segment] ??= { files: {} };
+    files = (files[segment] as { files: Record<string, unknown> }).files;
+  }
+  files[segments[segments.length - 1]] = { size: 1, offset: "0" };
 }
 
 function createPackagedOutput(root: string, header: unknown) {
@@ -111,18 +183,55 @@ function createPackagedOutput(root: string, header: unknown) {
 }
 
 describe("koffi runtime staging", () => {
-  it("copies the koffi runtime packages into the packaged app directory", () => {
+  it("copies only the koffi runtime files into the packaged app directory", () => {
     const root = createFixture();
     const packageRoot = resolve(root, "desktop/electron");
     const appRoot = join(root, "app");
     createKoffiFixture(packageRoot);
+    const run = vi.fn(() => ({ status: 0, stdout: "3.5.0", stderr: "" }));
 
-    copyKoffiRuntime(packageRoot, appRoot);
+    copyKoffiRuntime(packageRoot, appRoot, { run });
 
-    expect(readdirSync(join(appRoot, "node_modules"))).toEqual(["@koromix", "koffi"]);
-    expect(readdirSync(join(appRoot, "node_modules", "koffi"))).toEqual(["index.cjs", "package.json"]);
-    expect(readdirSync(join(appRoot, "node_modules", "@koromix", "koffi-win32-x64", "win32_x64")))
-      .toEqual(["koffi.node"]);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run.mock.calls[0][0]).toBe(process.execPath);
+    expect(run.mock.calls[0][1][0]).toBe("-e");
+    expect(run.mock.calls[0][1][1]).toContain('require("koffi")');
+    expect(run.mock.calls[0][2]).toMatchObject({ cwd: appRoot, shell: false });
+    const nodeModules = join(appRoot, "node_modules");
+    expect(readdirSync(nodeModules)).toEqual(["@koromix", "koffi"]);
+    expect(listRelativeFiles(nodeModules)).toEqual(koffiRuntimeAllowlist.slice().sort());
+    for (const excluded of koffiExcludedFiles) {
+      expect(existsSync(join(nodeModules, excluded))).toBe(false);
+    }
+  });
+
+  it("fails when a koffi runtime file is missing instead of shipping a broken package", () => {
+    const root = createFixture();
+    const packageRoot = resolve(root, "desktop/electron");
+    createKoffiFixture(packageRoot);
+    rmSync(join(packageRoot, "node_modules", "koffi", "src", "koffi", "index.cjs"));
+    const run = vi.fn();
+
+    expect(() => copyKoffiRuntime(packageRoot, join(root, "app"), { run }))
+      .toThrow(/koffi runtime file is missing/);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("fails the build when the copied koffi runtime cannot load", () => {
+    const root = createFixture();
+    const packageRoot = resolve(root, "desktop/electron");
+    const appRoot = join(root, "app");
+    createKoffiFixture(packageRoot);
+    const run = vi.fn(() => ({
+      status: 1, stdout: "", stderr: "Error: Cannot find module './src/koffi/index.cjs'"
+    }));
+
+    const message = thrownMessage(() => copyKoffiRuntime(packageRoot, appRoot, { run }));
+
+    expect(message).toContain("failed to load from the app directory");
+    expect(message).toContain(appRoot);
+    expect(message).toContain("Cannot find module './src/koffi/index.cjs'");
+    expect(message).toContain("koffiRuntimePackages allowlist");
   });
 
   it("fails fast when koffi is not installed in desktop/electron", () => {
@@ -130,6 +239,18 @@ describe("koffi runtime staging", () => {
 
     expect(() => copyKoffiRuntime(resolve(root, "desktop/electron"), join(root, "app")))
       .toThrow("koffi runtime is missing");
+  });
+
+  // Loads the real installed koffi through a child Node process from the
+  // copied app directory, so an allowlist that misses a file koffi resolves
+  // at require() time fails here instead of only in a full package build.
+  it.skipIf(process.platform !== "win32")("really loads the installed koffi from the copied app directory", () => {
+    const appRoot = join(createFixture(), "app");
+    const installedElectronRoot = fileURLToPath(new URL("..", import.meta.url));
+
+    copyKoffiRuntime(installedElectronRoot, appRoot);
+
+    expect(listRelativeFiles(join(appRoot, "node_modules"))).toEqual(koffiRuntimeAllowlist.slice().sort());
   });
 });
 
@@ -174,6 +295,43 @@ describe("windows package validation", () => {
     createPackagedOutput(outputRoot, koffiAsarHeader({ binaryUnpacked: false }));
 
     expect(() => validateWindowsBuild(outputRoot)).toThrow("unpack the koffi .node binary");
+  });
+
+  it.each([
+    "koffi/CHANGELOG.md",
+    "koffi/README.md",
+    "koffi/cnoke.cjs",
+    "koffi/doc/reference.md",
+    "koffi/vendor/node-api-headers/node_api.h",
+    "koffi/lib/native/base/base.cc",
+    "koffi/src/koffi/src/base.cc",
+    "koffi/index.js",
+    "@koromix/koffi-win32-x64/README.md",
+    "@koromix/koffi-win32-x64/win32_x64/koffi.lib"
+  ])("rejects a package that ships excluded koffi file %s in the archive", (extra) => {
+    const root = createFixture();
+    const outputRoot = join(root, "builder-output");
+    createPackagedOutput(outputRoot, koffiAsarHeader({ extraFiles: [extra] }));
+
+    const message = thrownMessage(() => validateWindowsBuild(outputRoot));
+
+    expect(message).toMatch(/non-runtime koffi files/);
+    expect(message).toContain(`app.asar: node_modules/${extra}`);
+    expect(message).toContain("koffi runtime allowlist");
+  });
+
+  it("rejects a package that unpacks non-runtime koffi files next to the archive", () => {
+    const root = createFixture();
+    const outputRoot = join(root, "builder-output");
+    createPackagedOutput(outputRoot, koffiAsarHeader());
+    const unpackedNodeModules = join(outputRoot, "win-unpacked", "resources", "app.asar.unpacked", "node_modules");
+    mkdirSync(join(unpackedNodeModules, "koffi"), { recursive: true });
+    writeFileSync(join(unpackedNodeModules, "koffi", "README.md"), "docs");
+
+    const message = thrownMessage(() => validateWindowsBuild(outputRoot));
+
+    expect(message).toMatch(/non-runtime koffi files/);
+    expect(message).toContain("app.asar.unpacked/node_modules: koffi/README.md");
   });
 });
 

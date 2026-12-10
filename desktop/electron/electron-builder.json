@@ -9,8 +9,14 @@
     "desktop-entry-catalog.json",
     "package-provenance.json",
     "package.json",
-    "node_modules/koffi/**/*",
-    "node_modules/@koromix/**/*"
+    "node_modules/koffi/LICENSE.txt",
+    "node_modules/koffi/package.json",
+    "node_modules/koffi/index.cjs",
+    "node_modules/koffi/src/koffi/index.cjs",
+    "node_modules/koffi/src/koffi/src/static.cjs",
+    "node_modules/@koromix/koffi-win32-x64/package.json",
+    "node_modules/@koromix/koffi-win32-x64/index.js",
+    "node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node"
   ],
   "asarUnpack": [
     "package-provenance.json",

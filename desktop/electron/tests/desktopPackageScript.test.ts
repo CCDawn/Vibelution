@@ -18,15 +18,19 @@ const packageOwnerPath = fileURLToPath(new URL("../scripts/runDesktopPackage.js"
 const provenanceWriterPath = fileURLToPath(new URL("../src/scripts/writePackageProvenance.ts", import.meta.url));
 const frontendBundlePath = fileURLToPath(new URL("../src/packaging/frontendBundle.ts", import.meta.url));
 
-// Full package-build fixtures need the koffi runtime that
-// runDesktopPackageBuild copies into the app directory.
+// Full package-build fixtures need the koffi runtime files that
+// runDesktopPackageBuild copies into the app directory; the set must mirror
+// the koffiRuntimePackages allowlist in scripts/buildDesktopPackage.js.
 function writeFakeKoffiRuntime(root: string) {
   const koffi = join(root, "node_modules", "koffi");
   const koromix = join(root, "node_modules", "@koromix", "koffi-win32-x64");
-  mkdirSync(koffi, { recursive: true });
+  mkdirSync(join(koffi, "src", "koffi", "src"), { recursive: true });
   mkdirSync(join(koromix, "win32_x64"), { recursive: true });
   writeFileSync(join(koffi, "package.json"), "{}");
   writeFileSync(join(koffi, "index.cjs"), "module.exports = {};");
+  writeFileSync(join(koffi, "LICENSE.txt"), "MIT");
+  writeFileSync(join(koffi, "src", "koffi", "index.cjs"), "module.exports = {};");
+  writeFileSync(join(koffi, "src", "koffi", "src", "static.cjs"), "module.exports = {};");
   writeFileSync(join(koromix, "package.json"), "{}");
   writeFileSync(join(koromix, "index.js"), "module.exports = {};");
   writeFileSync(join(koromix, "win32_x64", "koffi.node"), "binary");
@@ -109,6 +113,7 @@ describe("installed Electron package runtime", () => {
       let compilerReached = false;
       try {
         const options = { workspaceRoot: workspace, electronRoot: root, run: (_exe: string, args: string[]) => {
+          if (args[0] === "-e") return { status: 0, stdout: "", stderr: "" }; // koffi load probe
           compilerReached = args[0].endsWith("tsc");
           throw new Error("fixture compile gate");
         } };

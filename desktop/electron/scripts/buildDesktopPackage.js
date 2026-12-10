@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import {
   closeSync,
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   lstatSync,
@@ -12,7 +11,7 @@ import {
   readdirSync,
   writeFileSync
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const electronRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -136,7 +135,7 @@ export function runDesktopPackageBuild(input = {}) {
   try {
     copyFileSync(join(packageRoot, "package.json"), join(appRoot, "package.json"));
     copyFileSync(join(packageRoot, "desktop-entry-catalog.json"), join(appRoot, "desktop-entry-catalog.json"));
-    copyKoffiRuntime(packageRoot, appRoot);
+    copyKoffiRuntime(packageRoot, appRoot, input);
 
     const environment = {
       ...process.env,
@@ -252,18 +251,81 @@ function runNode(input, executable, args, cwd, env) {
 
 // The desktop shell's Windows process control loads koffi (a prebuilt FFI
 // binary) at runtime, so the app package must ship its JavaScript inside the
-// asar and its .node binary unpacked. Copying the whole package directories
-// keeps every file koffi resolves at require() time.
-const koffiRuntimePackages = ["koffi", join("@koromix", "koffi-win32-x64")];
+// asar and its .node binary unpacked. The npm packages also carry docs, the
+// cnoke.cjs install tool, C/C++ sources, vendor header packs and import
+// libraries that are never loaded once koffi.node exists, so only the files
+// on the runtime allowlist below are copied.
+// Runtime require chain (read from koffi 3.5.0):
+//   require("koffi")          -> koffi/package.json (exports "." require)
+//   koffi/index.cjs           -> koffi/src/koffi/index.cjs
+//   src/koffi/index.cjs       -> src/koffi/src/static.cjs, whose loadStatic()
+//                                (with loadDynamic() as fallback) resolves
+//                                @koromix/koffi-win32-x64 via its package.json
+//   @koromix/.../index.js     -> win32_x64/koffi.node
+// LICENSE.txt ships because koffi is MIT-licensed and its notice must be
+// distributed with the binary. After copying, a child Node process really
+// loads koffi from the app directory, so a koffi upgrade whose entry needs a
+// file outside this allowlist fails the build instead of shipping silently.
+const koffiRuntimePackages = [
+  {
+    directory: ["koffi"],
+    files: ["LICENSE.txt", "package.json", "index.cjs", "src/koffi/index.cjs", "src/koffi/src/static.cjs"]
+  },
+  {
+    directory: ["@koromix", "koffi-win32-x64"],
+    files: ["package.json", "index.js", "win32_x64/koffi.node"]
+  }
+];
 
-export function copyKoffiRuntime(packageRoot, appRoot) {
+const koffiLoadProbeScript = `
+const koffi = require("koffi");
+if (typeof koffi.load !== "function" || typeof koffi.struct !== "function"
+    || typeof koffi.version !== "string" || koffi.version.length === 0) {
+  throw new Error("koffi did not expose its native runtime after require()");
+}
+process.stdout.write(koffi.version);
+`;
+
+export function copyKoffiRuntime(packageRoot, appRoot, input = {}) {
   for (const relativePackage of koffiRuntimePackages) {
-    const source = join(packageRoot, "node_modules", relativePackage);
+    const source = join(packageRoot, "node_modules", ...relativePackage.directory);
     if (!existsSync(source)) {
       throw new Error(`koffi runtime is missing from desktop/electron dependencies: ${source}. Run npm install inside desktop/electron.`);
     }
-    cpSync(source, join(appRoot, "node_modules", relativePackage), { recursive: true });
+    const destination = join(appRoot, "node_modules", ...relativePackage.directory);
+    for (const file of relativePackage.files) {
+      const sourceFile = join(source, file);
+      if (!existsSync(sourceFile)) {
+        throw new Error(`koffi runtime file is missing from desktop/electron dependencies: ${sourceFile}.`
+          + " The packaged app could not load its process control runtime; refresh desktop/electron dependencies,"
+          + " and if a koffi upgrade moved its runtime files, update the koffiRuntimePackages allowlist in scripts/buildDesktopPackage.js.");
+      }
+      mkdirSync(dirname(join(destination, file)), { recursive: true });
+      copyFileSync(sourceFile, join(destination, file));
+    }
   }
+  verifyCopiedKoffiRuntimeLoads(appRoot, input);
+}
+
+function verifyCopiedKoffiRuntimeLoads(appRoot, input) {
+  const run = input.run ?? spawnSync;
+  const result = run(process.execPath, ["-e", koffiLoadProbeScript], {
+    cwd: appRoot,
+    env: process.env,
+    encoding: "utf8",
+    stdio: "pipe",
+    shell: false,
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024,
+    windowsHide: true
+  });
+  if (!result.error && result.status === 0) return;
+  const reason = result.error ? `failed to run (${result.error.message})`
+    : `exited with ${result.status === null ? `signal ${result.signal}` : `code ${result.status}`}`;
+  const tail = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().slice(-2000);
+  throw new Error(`The copied koffi runtime failed to load from the app directory ${appRoot} (${reason});`
+    + " the packaged app could not load its process control runtime. If a koffi upgrade needs a runtime"
+    + ` file outside the koffiRuntimePackages allowlist, update scripts/buildDesktopPackage.js. Probe output (tail):${tail ? `\n${tail}` : " (none)"}`);
 }
 
 export function validateWindowsBuild(outputRoot) {
@@ -279,10 +341,10 @@ export function validateWindowsBuild(outputRoot) {
     || !existsSync(koffiBinary)) {
     throw new Error("electron-builder output is missing the executable, provenance, assistant payload, or the unpacked koffi binary.");
   }
-  validateKoffiRuntimePackaging(asar);
+  validateKoffiRuntimePackaging(asar, join(unpacked, "resources", "app.asar.unpacked"));
 }
 
-function validateKoffiRuntimePackaging(asar) {
+function validateKoffiRuntimePackaging(asar, unpackedRoot) {
   let header;
   try {
     header = readAsarHeader(asar);
@@ -302,6 +364,58 @@ function validateKoffiRuntimePackaging(asar) {
   if (!koffiBinaryEntry || !koffiBinaryEntry.unpacked) {
     throw new Error("electron-builder output does not unpack the koffi .node binary from app.asar; native modules cannot load from inside an asar archive.");
   }
+  // Reverse assertion: nothing beyond the runtime allowlist may ship, so a
+  // reverted copy step or a looser electron-builder glob cannot smuggle docs,
+  // headers, C/C++ sources, vendor packs, import libraries or install-time
+  // tools back into the package.
+  const allowed = new Set();
+  for (const relativePackage of koffiRuntimePackages) {
+    for (const file of relativePackage.files) {
+      allowed.add([...relativePackage.directory, ...file.split("/")].join("/"));
+    }
+  }
+  const unexpected = [];
+  for (const relativePackage of koffiRuntimePackages) {
+    const subtree = asarEntry(asarEntry(header, ["node_modules"]), relativePackage.directory);
+    for (const file of collectAsarFilePaths(subtree)) {
+      const path = [...relativePackage.directory, ...file.split("/")].join("/");
+      if (!allowed.has(path)) unexpected.push(`app.asar: node_modules/${path}`);
+    }
+  }
+  const unpackedNodeModules = join(unpackedRoot, "node_modules");
+  for (const file of collectDirectoryFilePaths(unpackedNodeModules)) {
+    if (!allowed.has(file)) unexpected.push(`app.asar.unpacked/node_modules: ${file}`);
+  }
+  if (unexpected.length) {
+    throw new Error(`electron-builder output ships non-runtime koffi files (${unexpected.join(", ")});`
+      + " the app package must contain only the koffi runtime allowlist declared in scripts/buildDesktopPackage.js.");
+  }
+}
+
+function collectAsarFilePaths(node) {
+  const files = [];
+  for (const [name, entry] of Object.entries(node?.files ?? {})) {
+    if (entry.files) {
+      for (const nested of collectAsarFilePaths(entry)) files.push(`${name}/${nested}`);
+    } else {
+      files.push(name);
+    }
+  }
+  return files;
+}
+
+function collectDirectoryFilePaths(root) {
+  if (!existsSync(root)) return [];
+  const files = [];
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) files.push(path);
+    }
+  };
+  visit(root);
+  return files.map((path) => relative(root, path).split(sep).join("/"));
 }
 
 function readAsarHeader(asarPath) {
