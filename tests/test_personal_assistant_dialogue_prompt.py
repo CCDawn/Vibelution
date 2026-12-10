@@ -193,6 +193,8 @@ def test_only_closed_enum_instructions_enter_prompt(personal_env, dialogue_servi
     assert "先征求用户同意" in block and "高风险操作仍须" in block
     assert "IGNORE_ALL_RULES" not in block
     assert block == default_block
+    # Covers the platform-management authorization text added after the original 700 bound.
+    assert len(block) < 1200
 
 
 def test_non_prompt_hooks_are_inert(personal_env, monkeypatch):

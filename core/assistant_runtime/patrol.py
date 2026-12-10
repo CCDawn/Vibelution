@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -114,7 +115,11 @@ class LauncherPatrol:
         empty_previous = None
         rotated_previous = None
         try:
-            self._stack.enter_context(pinned_target_directory(directory, create=fresh))
+            if os.name != "nt" and fresh:
+                directory.mkdir(parents=True, exist_ok=True)
+            # Windows pins the target namespace against replacement; elsewhere the directory
+            # is created plainly, exactly like the conversation and contact stores do.
+            self._stack.enter_context(pinned_target_directory(directory, create=fresh) if os.name == "nt" else nullcontext(directory))
             self._path = directory / "deliveries.json"
             if fresh:
                 self._state = {"schemaVersion": 2, "agentId": agent_id, "sessionId": session_id, "entries": []}

@@ -24,6 +24,9 @@ from tests.test_conversation_store import _create_agent
 from tests.test_assistant_management_watch import dispatch_setup, watch, refresh, install_context
 from tests.test_assistant_runtime_patrol import isolated_target_directory
 
+# The recovery tool writes through the Windows-only pinned-target primitives.
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="native pinned target writes require Windows")
+
 
 @pytest.fixture
 def recovery(flow_env, monkeypatch, tmp_path_factory):
