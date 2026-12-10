@@ -180,7 +180,11 @@ def _read(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     rows: list[dict[str, Any]] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise CorruptWorkflowStoreError(path, "invalid UTF-8", cause=exc) from exc
+    for line_number, line in enumerate(contents.splitlines(), start=1):
         text = line.strip()
         if not text:
             continue
