@@ -1,17 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it } from "vitest";
 
-const addon = process.env.VIBELUTION_MUTEX_TEST_ADDON;
 const pythonw = process.env.VIBELUTION_TEST_PYTHONW;
 const electron = resolve("node_modules/electron/dist/electron.exe");
-it.skipIf(!addon || !pythonw || !existsSync(electron))("uses the real Electron main and Python private receipt RPC across host restart", () => {
+it.skipIf(process.platform !== "win32" || !pythonw || !existsSync(electron))("uses the real Electron main and Python private receipt RPC across host restart", () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "legacy-private-rpc-")));
   try {
     mkdirSync(join(root, "scripts"));
+    // The bundled Electron main loads koffi through the real loader from its
+    // temp outfile; a junction gives that require a resolvable node_modules.
+    symlinkSync(resolve("node_modules"), join(root, "node_modules"), "junction");
     writeFileSync(join(root, "scripts", "assistant_host.py"), `
 import argparse, json, os, socket, sys
 from pathlib import Path
@@ -55,12 +57,14 @@ server.run(sockets=[sock])
     const script = join(root, "electron-main.mjs");
     writeFileSync(join(root, "package.json"), JSON.stringify({ name: "legacy-rpc-fixture", version: "1.0.0", type: "module", main: "electron-main.mjs" }));
     const source = resolve("src/assistant/assistantHost.ts");
+    const jobSource = resolve("src/process/workbenchJob.ts");
     buildSync({ stdin: { resolveDir: process.cwd(), sourcefile: "fixture.ts", contents: `
-      import { app } from 'electron'; import { createRequire } from 'node:module'; import { join } from 'node:path';
+      import { app } from 'electron'; import { join } from 'node:path';
       import { AssistantHost } from ${JSON.stringify(source)};
+      import { loadWorkbenchJobNative } from ${JSON.stringify(jobSource)};
       app.setPath('userData',join(process.env.FIXTURE_ROOT,'electron-data')); app.disableHardwareAcceleration();
       app.whenReady().then(async () => {
-        const root=process.env.FIXTURE_ROOT, native=createRequire(import.meta.url)(process.env.FIXTURE_ADDON);
+        const root=process.env.FIXTURE_ROOT, native=loadWorkbenchJobNative();
         const options={profileRoot:join(root,'profile'),runtimeRoot:join(root,'runtime'),sourceRoot:root,pythonPath:process.env.FIXTURE_PYTHONW,
           projects:{},native,env:{FIXTURE_SOURCE:process.env.FIXTURE_SOURCE}};
         const eventId='affair-reminder:fixture:'+new Date().toISOString().slice(0,10).replaceAll('-',''), sourceKey='a'.repeat(64);
@@ -77,8 +81,8 @@ server.run(sockets=[sock])
       }).catch(error=>{process.stderr.write(String(error && error.stack || error));app.exit(1);});
     ` }, bundle: true, platform: "node", format: "esm", outfile: script, external: ["electron"], logLevel: "silent" });
     const result = spawnSync(electron, [root, "--disable-gpu"], { windowsHide: true, encoding: "utf8", timeout: 30000,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, FIXTURE_ROOT: root, FIXTURE_ADDON: addon,
-        FIXTURE_PYTHONW: pythonw, FIXTURE_SOURCE: resolve("../..") } });
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined, FIXTURE_ROOT: root,
+        FIXTURE_PYTHONW: pythonw, FIXTURE_SOURCE: resolve("../.."), NODE_PATH: resolve("node_modules") } });
     if (result.status !== 0) {
       const logs = join(root, "runtime");
       const detail = existsSync(logs) ? readdirSync(logs).map(name => {

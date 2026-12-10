@@ -12,14 +12,25 @@ from core.assistant_runtime.reminder_source_identity import observe_reminder_sou
 from core.infrastructure.reminder_source_mutex import trusted_reminder_source_mutex_key
 from tests.test_assistant_history_preview import setup_preview  # noqa: F401
 
+# The cross-runtime mutex exercises the desktop shell's compiled process
+# module (desktop/electron/dist/process/workbenchJob.js), whose
+# loadWorkbenchJobNative() replaces the removed C addon.
+DESKTOP_DIST_VAR = "VIBELUTION_DESKTOP_ELECTRON_DIST"
+_NATIVE_LOADER = (
+    "import { pathToFileURL } from 'node:url';\n"
+    "const { loadWorkbenchJobNative } = await import(pathToFileURL(process.env.MUTEX_TEST_DIST + '/process/workbenchJob.js').href);\n"
+    "const a = loadWorkbenchJobNative();\n"
+)
+
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows source mutex")
 def test_real_source_write_refuses_busy_ledger_and_recovers(setup_preview, monkeypatch):
     from core.web.services import personal_affairs_service, personal_assistant_service
     from tools import personal_affairs_tools
-    addon = os.environ.get("VIBELUTION_MUTEX_TEST_ADDON", "")
-    if not addon or not Path(addon).is_file():
-        pytest.skip("requires an isolated test addon")
+    dist = os.environ.get(DESKTOP_DIST_VAR, "")
+    if not dist or not (Path(dist) / "process" / "workbenchJob.js").is_file():
+        pytest.skip("requires the compiled desktop shell process module: run 'npx tsc -p tsconfig.json'"
+                    f" in desktop/electron, then point {DESKTOP_DIST_VAR} at that dist directory")
     dispatch, workspace, _ = setup_preview
     registry = workspace / "agents/agents.json"
     rows = json.loads(registry.read_text(encoding="utf-8"))
@@ -38,9 +49,9 @@ def test_real_source_write_refuses_busy_ledger_and_recovers(setup_preview, monke
     first = service.add_item("agent-pa", kind="todo", title="initial")
     with observe_reminder_source(dispatch, dispatch.history_preview, "registered:1", 1) as source:
         key = trusted_reminder_source_mutex_key(source)
-        env = {**os.environ, "MUTEX_TEST_ADDON": addon, "MUTEX_TEST_KEY": key}
-        script = "const a=require(process.env.MUTEX_TEST_ADDON),h=a.tryAcquireReminderMutex(process.env.MUTEX_TEST_KEY); if(!h)process.exit(2); console.log('held'); process.stdin.once('data',()=>{a.releaseReminderMutex(h.handle);process.exit(0)})"
-        child = subprocess.Popen(["node", "-e", script], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env = {**os.environ, "MUTEX_TEST_DIST": dist, "MUTEX_TEST_KEY": key}
+        script = _NATIVE_LOADER + "const h=a.tryAcquireReminderMutex(process.env.MUTEX_TEST_KEY); if(!h)process.exit(2); console.log('held'); process.stdin.once('data',()=>{a.releaseReminderMutex(h.handle);process.exit(0)})"
+        child = subprocess.Popen(["node", "--input-type=module", "-e", script], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             ready = Queue()

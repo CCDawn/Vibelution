@@ -420,7 +420,7 @@ describe("runPythonJsonBridge", () => {
     const { spawnImpl } = fakeSpawnWithOutput(JSON.stringify({
       schemaVersion: 1,
       ok: false,
-      message: "EBUSY workbench_job.node",
+      message: "EBUSY stale-launcher.lock",
     }), 1);
     await expect(
       runPythonJsonBridge({
@@ -432,7 +432,7 @@ describe("runPythonJsonBridge", () => {
         timeoutMs: 5_000,
         killPolicy: "child",
       })
-    ).rejects.toThrow("EBUSY workbench_job.node");
+    ).rejects.toThrow("EBUSY stale-launcher.lock");
   });
 
   it("keeps a stderr tail when a nonzero exit has no JSON message", () => {

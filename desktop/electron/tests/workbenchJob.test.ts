@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { buildSync } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { beginNaturalWorkbenchShutdown } from "../src/process/workbenchBackend.js";
 
@@ -14,6 +14,7 @@ import {
   hasTrackedWorkbenchJob,
   spawnTrackedWorkbenchProcess,
   terminateTrackedWorkbenchJob,
+  type WorkbenchJobDrainStatus,
   type WorkbenchJobHandle,
   type WorkbenchJobNative
 } from "../src/process/workbenchJob.js";
@@ -387,9 +388,7 @@ nativeAddon("windows workbench job", () => {
   it("does not terminate a live descendant after the captured root exits", async () => {
     __setWorkbenchJobNativeForTests(undefined);
     const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
-    const native = process.env.VIBELUTION_TEST_JOB_ADDON
-      ? createRequire(import.meta.url)(process.env.VIBELUTION_TEST_JOB_ADDON) as WorkbenchJobNative
-      : loadWorkbenchJobNative();
+    const native = loadWorkbenchJobNative() as WorkbenchJobNative;
     const terminate = vi.fn((job: WorkbenchJobHandle) => native.terminate(job));
     const observed: string[] = [];
     __setWorkbenchJobNativeForTests({ ...native, terminate, activeCount: (job) => { const value = native.activeCount(job); observed.push(`active:${value}`); return value; }, close: (job) => { observed.push("close"); native.close(job); } });
@@ -445,16 +444,14 @@ nativeAddon("windows workbench job", () => {
       captured.release();
       if (hasTrackedWorkbenchJob(directory)) await terminateTrackedWorkbenchJob(directory);
       __setWorkbenchJobNativeForTests(undefined);
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDirectory(directory);
     }
   }, 15_000);
 
   it("waits for a real task and graceful backend exit without terminating its Job", async () => {
     __setWorkbenchJobNativeForTests(undefined);
     const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
-    const native = process.env.VIBELUTION_TEST_JOB_ADDON
-      ? createRequire(import.meta.url)(process.env.VIBELUTION_TEST_JOB_ADDON) as WorkbenchJobNative
-      : loadWorkbenchJobNative();
+    const native = loadWorkbenchJobNative() as WorkbenchJobNative;
     const terminate = vi.fn((job: WorkbenchJobHandle) => native.terminate(job));
     const observed: string[] = [];
     __setWorkbenchJobNativeForTests({ ...native, terminate, activeCount: (job) => { const value = native.activeCount(job); observed.push(`active:${value}`); return value; }, close: (job) => { observed.push("close"); native.close(job); } });
@@ -491,7 +488,7 @@ nativeAddon("windows workbench job", () => {
       captured.release();
       if (hasTrackedWorkbenchJob(directory)) await terminateTrackedWorkbenchJob(directory);
       __setWorkbenchJobNativeForTests(undefined);
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDirectory(directory);
     }
   }, 30_000);
 
@@ -524,7 +521,7 @@ nativeAddon("windows workbench job", () => {
     } finally {
       await terminateTrackedWorkbenchJob(directory);
       __setWorkbenchJobNativeForTests(undefined);
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDirectory(directory);
     }
   }, 10_000);
 
@@ -563,7 +560,7 @@ nativeAddon("windows workbench job", () => {
       expect(hasTrackedWorkbenchJob(directory)).toBe(false);
     } finally {
       await terminateTrackedWorkbenchJob(directory);
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDirectory(directory);
     }
   }, 12_000);
 
@@ -584,7 +581,7 @@ nativeAddon("windows workbench job", () => {
       expect(hasTrackedWorkbenchJob(directory)).toBe(false);
     } finally {
       await terminateTrackedWorkbenchJob(directory);
-      rmSync(directory, { recursive: true, force: true });
+      await removeTempDirectory(directory);
     }
   }, 10_000);
   it("kills the spawned process and the child it starts", async () => {
@@ -631,19 +628,7 @@ nativeAddon("windows workbench job", () => {
       expect(pidAlive(spawned.pid)).toBe(false);
       expect(pidAlive(childPid)).toBe(false);
     } finally {
-      try {
-        native.close(spawned.job);
-      } catch {
-        // Already closed after a verified termination.
-      }
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        try {
-          rmSync(directory, { recursive: true, force: true });
-          break;
-        } catch {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-      }
+      await cleanupNativeJob(native, spawned.job, directory);
     }
   }, 20_000);
 
@@ -692,19 +677,7 @@ nativeAddon("windows workbench job", () => {
       rmSync(directory, { recursive: true, force: false });
       expect(existsSync(directory)).toBe(false);
     } finally {
-      try {
-        if (native.activeCount(spawned.job) > 0) native.terminate(spawned.job);
-        const deadline = Date.now() + 8_000;
-        while (Date.now() < deadline && (native.activeCount(spawned.job) > 0 || !native.drainStatus(spawned.job).complete)) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (native.activeCount(spawned.job) === 0 && native.drainStatus(spawned.job).complete) {
-          native.close(spawned.job);
-        }
-      } catch {
-        // Preserve the original assertion; the native finalizer remains the last cleanup owner.
-      }
-      rmSync(directory, { recursive: true, force: true });
+      await cleanupNativeJob(native, spawned.job, directory);
     }
   }, 20_000);
 
@@ -739,20 +712,7 @@ nativeAddon("windows workbench job", () => {
       expect(statSync(`${stdoutPath}.1`).size).toBe(maxLogBytes);
       native.close(spawned.job);
     } finally {
-      try {
-        if (native.activeCount(spawned.job) > 0) native.terminate(spawned.job);
-        const deadline = Date.now() + 8_000;
-        while (Date.now() < deadline
-          && (native.activeCount(spawned.job) > 0 || !native.drainStatus(spawned.job).complete)) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (native.activeCount(spawned.job) === 0 && native.drainStatus(spawned.job).complete) {
-          native.close(spawned.job);
-        }
-      } catch {
-        // Preserve the original assertion; the native finalizer remains the last cleanup owner.
-      }
-      rmSync(directory, { recursive: true, force: true });
+      await cleanupNativeJob(native, spawned.job, directory);
     }
   }, 15_000);
 
@@ -794,47 +754,424 @@ nativeAddon("windows workbench job", () => {
       expect(readFileSync(stdoutPath)).toEqual(Buffer.alloc(outputBytes - (maxLogBytes - existingBytes), 0x42));
       native.close(spawned.job);
     } finally {
-      try {
-        if (native.activeCount(spawned.job) > 0) native.terminate(spawned.job);
-        const deadline = Date.now() + 8_000;
-        while (Date.now() < deadline
-          && (native.activeCount(spawned.job) > 0 || !native.drainStatus(spawned.job).complete)) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        if (native.activeCount(spawned.job) === 0 && native.drainStatus(spawned.job).complete) {
-          native.close(spawned.job);
-        }
-      } catch {
-        // Preserve the original assertion; the native finalizer remains the last cleanup owner.
-      }
-      rmSync(directory, { recursive: true, force: true });
+      await cleanupNativeJob(native, spawned.job, directory);
     }
   }, 15_000);
+
+  it("drains multi-megabyte stdout and stderr byte-exactly", async () => {
+    const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
+    const native = loadWorkbenchJobNative();
+    const directory = mkdtempSync(join(tmpdir(), "vibelution-big-drain-"));
+    const stdoutPath = join(directory, "stdout.log");
+    const stderrPath = join(directory, "stderr.log");
+    const blockBytes = 32 * 1024;
+    const stdoutBlocks = 96; // 3 MiB
+    const stderrBlocks = 8;
+    const script = [
+      "const fs=require('node:fs');const block=Buffer.alloc(32*1024);",
+      "function emit(count,fd,tag){for(let i=0;i<count;i++){block.fill(0);",
+      "block.write(tag+String(i).padStart(7,'0'),0,'utf8');",
+      "for(let o=16;o<block.length;o++)block[o]=(i*31+o)&0xff;fs.writeSync(fd,block);}}",
+      `emit(${stdoutBlocks},1,'S');emit(${stderrBlocks},2,'E');`
+    ].join("");
+    const spawned = native.spawn({
+      executable: process.execPath, arguments: ["-e", script], cwd: directory,
+      env: { ...process.env }, stdoutPath, stderrPath
+    });
+    try {
+      const deadline = Date.now() + 20_000;
+      let status = native.drainStatus(spawned.job);
+      while (Date.now() < deadline && (native.activeCount(spawned.job) > 0 || !status.complete)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        status = native.drainStatus(spawned.job);
+      }
+      expect(status.complete).toBe(true);
+      expect(status.channels.every((channel) => channel.complete && channel.errorCode === 0 && channel.droppedBytes === 0)).toBe(true);
+      const expected = (count: number, tag: string): Buffer => {
+        const parts: Buffer[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const block = Buffer.alloc(blockBytes);
+          block.write(tag + String(i).padStart(7, "0"), 0, "utf8");
+          for (let o = 16; o < block.length; o += 1) block[o] = (i * 31 + o) & 0xff;
+          parts.push(block);
+        }
+        return Buffer.concat(parts);
+      };
+      expect(readFileSync(stdoutPath)).toEqual(expected(stdoutBlocks, "S"));
+      expect(readFileSync(stderrPath)).toEqual(expected(stderrBlocks, "E"));
+      expect(native.exitCode(spawned.job)).toBe(0);
+      native.close(spawned.job);
+    } finally {
+      await cleanupNativeJob(native, spawned.job, directory);
+    }
+  }, 30_000);
+
+  it("keeps draining through a synchronous main-thread stall and finishes idle", async () => {
+    const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
+    const native = loadWorkbenchJobNative();
+    const directory = mkdtempSync(join(tmpdir(), "vibelution-busy-pump-"));
+    const stdoutPath = join(directory, "stdout.log");
+    const chunks = 48;
+    const chunkBytes = 4096;
+    const script = [
+      "const fs=require('node:fs');let i=0;",
+      "const timer=setInterval(()=>{if(i>=48){clearInterval(timer);return;}",
+      "fs.writeSync(1,Buffer.alloc(4096,0x50+(i%7)));i+=1;},5);"
+    ].join("");
+    const spawned = native.spawn({
+      executable: process.execPath, arguments: ["-e", script], cwd: directory,
+      env: { ...process.env }, stdoutPath, stderrPath: join(directory, "stderr.log")
+    });
+    try {
+      // Starve the pump while the child fills and blocks on the 64 KiB pipe.
+      const stallStart = Date.now();
+      while (Date.now() - stallStart < 300) { /* deliberate synchronous busy wait */ }
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && (native.activeCount(spawned.job) > 0 || !native.drainStatus(spawned.job).complete)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const status = native.drainStatus(spawned.job);
+      expect(status.complete).toBe(true);
+      expect(status.channels.every((channel) => channel.complete && channel.errorCode === 0)).toBe(true);
+      const parts: Buffer[] = [];
+      for (let i = 0; i < chunks; i += 1) parts.push(Buffer.alloc(chunkBytes, 0x50 + (i % 7)));
+      expect(readFileSync(stdoutPath)).toEqual(Buffer.concat(parts));
+      expect(native.exitCode(spawned.job)).toBe(0);
+      native.close(spawned.job);
+    } finally {
+      await cleanupNativeJob(native, spawned.job, directory);
+    }
+  }, 20_000);
+
+  it("tracks job activity across root exit and termination", async () => {
+    const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
+    const native = loadWorkbenchJobNative();
+    const directory = mkdtempSync(join(tmpdir(), "vibelution-active-count-"));
+    const grandchildPidPath = join(directory, "grandchild-pid.txt");
+    let grandchildPid = 0; // Kept out here so the finally block can clean up.
+    try {
+      // A single live child keeps the Job count at exactly one.
+      const sleeping = native.spawn({
+        executable: process.execPath, arguments: ["-e", "setInterval(()=>{},250)"], cwd: directory,
+        env: { ...process.env }, stdoutPath: join(directory, "s-out.log"), stderrPath: join(directory, "s-err.log")
+      });
+      expect(native.activeCount(sleeping.job)).toBe(1);
+      native.terminate(sleeping.job);
+      await waitNativeIdle(native, sleeping.job, 15_000);
+      expect(native.activeCount(sleeping.job)).toBe(0);
+      native.close(sleeping.job);
+
+      // The root spawns a detached grandchild and then exits. Detachment is
+      // what makes the assertion stable: libuv reaps non-detached children
+      // when their parent dies, which says nothing about Job membership.
+      const script = [
+        "const {spawn}=require('node:child_process');const fs=require('node:fs');",
+        "const hb=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{detached:true,stdio:'ignore',windowsHide:true});",
+        "hb.unref();",
+        `fs.writeFileSync(${JSON.stringify(grandchildPidPath)},String(hb.pid));`,
+        "setTimeout(()=>process.exit(0),300);"
+      ].join("");
+      const owned = native.spawn({
+        executable: process.execPath, arguments: ["-e", script], cwd: directory,
+        env: { ...process.env }, stdoutPath: join(directory, "o-out.log"), stderrPath: join(directory, "o-err.log"),
+        containDescendants: true
+      });
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline && grandchildPid <= 0) {
+        try { grandchildPid = Number(readFileSync(grandchildPidPath, "utf8")); } catch { await new Promise((r) => setTimeout(r, 25)); }
+      }
+      expect(grandchildPid).toBeGreaterThan(0);
+      while (Date.now() < deadline && native.exitCode(owned.job) === null) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(native.exitCode(owned.job)).toBe(0);
+      expect(pidAlive(owned.pid)).toBe(false);
+      // The detached grandchild stays in the Job after the root exits.
+      let settled = false;
+      while (Date.now() < deadline) {
+        if (native.activeCount(owned.job) === 1 && pidAlive(grandchildPid)) { settled = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(settled, `active=${native.activeCount(owned.job)} alive=${pidAlive(grandchildPid)} pid=${grandchildPid}`).toBe(true);
+      // Terminating the Job ends the surviving descendant.
+      native.terminate(owned.job);
+      const gone = Date.now() + 15_000;
+      while (Date.now() < gone && (native.activeCount(owned.job) > 0 || pidAlive(grandchildPid))) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(native.activeCount(owned.job)).toBe(0);
+      expect(pidAlive(grandchildPid), `grandchild ${grandchildPid} outlived its termination`).toBe(false);
+      await waitNativeIdle(native, owned.job, 15_000);
+      native.close(owned.job);
+      grandchildPid = 0; // Fully reaped; the finally block has nothing left to clean.
+    } finally {
+      // Never leak the detached interval child on an assertion failure.
+      if (grandchildPid > 0 && pidAlive(grandchildPid)) {
+        try { process.kill(grandchildPid); } catch { /* Already gone. */ }
+        const until = Date.now() + 2_000;
+        while (Date.now() < until && pidAlive(grandchildPid)) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          rmSync(directory, { recursive: true, force: true });
+          break;
+        } catch {
+          // The terminated grandchild's directory handle lingers briefly.
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+    }
+  }, 30_000);
+
+  it("rejects an early close, closes once idle, and rejects closed handles", async () => {
+    const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
+    const native = loadWorkbenchJobNative();
+    const directory = mkdtempSync(join(tmpdir(), "vibelution-close-lifecycle-"));
+    const spawned = native.spawn({
+      executable: process.execPath, arguments: ["-e", "setInterval(()=>{},250)"], cwd: directory,
+      env: { ...process.env }, stdoutPath: join(directory, "out.log"), stderrPath: join(directory, "err.log")
+    });
+    try {
+      expect(() => native.close(spawned.job))
+        .toThrow("workbench job cannot close until processes and stdout/stderr drains exit");
+      native.terminate(spawned.job);
+      await waitNativeIdle(native, spawned.job, 15_000);
+      expect(native.close(spawned.job)).toBeUndefined();
+      const job: WorkbenchJobHandle = spawned.job;
+      expect(() => native.activeCount(job)).toThrow("workbench job handle is closed");
+      expect(() => native.terminate(job)).toThrow("workbench job handle is closed");
+      expect(() => native.drainStatus(job)).toThrow("workbench job handle is closed");
+      expect(() => native.exitCode!(job)).toThrow("workbench job handle is closed");
+      expect(() => native.close(job)).toThrow("workbench job handle is closed");
+    } finally {
+      // On an early assertion failure the job is still live; full teardown
+      // keeps the failure reason visible instead of an EPERM from rmSync.
+      await cleanupNativeJob(native, spawned.job, directory);
+    }
+  }, 20_000);
+
+  it("passes quoted arguments and unicode environment values verbatim", async () => {
+    const { loadWorkbenchJobNative } = await import("../src/process/workbenchJob.js");
+    const native = loadWorkbenchJobNative();
+    const directory = mkdtempSync(join(tmpdir(), "vibelution-argv-echo-"));
+    const stdoutPath = join(directory, "stdout.log");
+    const args = ["plain", "with space", "with\ttab", 'quote"in', "trail\\", "", "中文值", "eq=sign"];
+    const echo = "process.stdout.write(JSON.stringify({argv:process.argv.slice(1),"
+      + "env:{A:process.env.A,B:process.env.B,C:process.env.C,D:process.env.D}}));";
+    const env = {
+      PATH: process.env.PATH ?? "", SYSTEMROOT: process.env.SYSTEMROOT ?? "",
+      A: "v", B: "with space", C: "x=y", D: "值"
+    };
+    const spawned = native.spawn({
+      executable: process.execPath, arguments: ["-e", echo, ...args], cwd: directory,
+      env, stdoutPath, stderrPath: join(directory, "stderr.log")
+    });
+    try {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && (native.activeCount(spawned.job) > 0 || !native.drainStatus(spawned.job).complete)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(native.drainStatus(spawned.job).complete).toBe(true);
+      const parsed = JSON.parse(readFileSync(stdoutPath, "utf8")) as { argv: string[]; env: Record<string, string> };
+      expect(parsed.argv).toEqual(args);
+      expect(parsed.env).toEqual({ A: "v", B: "with space", C: "x=y", D: "值" });
+      native.close(spawned.job);
+    } finally {
+      await cleanupNativeJob(native, spawned.job, directory);
+    }
+  }, 20_000);
+
+  it("pins a real dist directory with an open main.js handle until released", async () => {
+    vi.resetModules();
+    const { pathToFileURL } = await import("node:url");
+    const { pinRunningDist, pinnedDistMain } = await import("../src/process/win32/distPin.js");
+    const { getKernel32 } = await import("../src/process/win32/kernel32.js");
+    const root = mkdtempSync(join(tmpdir(), "vibelution-dist-pin-"));
+    try {
+      const modulePath = join(root, "dist", "process", "win32", "workbenchJobNative.js");
+      const mainPath = join(root, "dist", "main.js");
+      mkdirSync(join(root, "dist", "process", "win32"), { recursive: true });
+      writeFileSync(modulePath, "export {};\n", "utf8");
+      writeFileSync(mainPath, "// pinned\n", "utf8");
+      pinRunningDist(pathToFileURL(modulePath).href);
+      const handle = pinnedDistMain();
+      expect(handle).not.toBe(0n);
+      // The launcher's rename-based publish must see the dist as busy.
+      expect(() => renameSync(join(root, "dist"), join(root, "dist-moved"))).toThrow();
+      getKernel32().CloseHandle(handle);
+      renameSync(join(root, "dist"), join(root, "dist-moved"));
+      renameSync(join(root, "dist-moved"), join(root, "dist"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      vi.resetModules();
+    }
+  }, 15_000);
+
+  it("terminates an abandoned job when its handle is garbage-collected", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-gc-finalizer-"));
+    try {
+      // The fixture runs in its own --expose-gc process: dropping the handle,
+      // forcing GC with real event-loop waits, and observing the child must
+      // all happen where the FinalizationRegistry callback can fire.
+      const script = join(root, "fixture.mjs");
+      buildSync({
+        stdin: { resolveDir: process.cwd(), sourcefile: "fixture.ts", contents: `
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { loadWorkbenchJobNative } from ${JSON.stringify(resolve("src/process/workbenchJob.ts"))};
+          const root = process.env.FIXTURE_ROOT;
+          const native = loadWorkbenchJobNative();
+          const pidPath = join(root, 'child-pid.txt');
+          // Spawn inside a function so the handle binding dies with the call;
+          // a top-level const would stay reachable for the whole module and
+          // the finalizer would never fire.
+          const pid = (() => {
+            const spawned = native.spawn({
+              executable: process.execPath, arguments: ['-e', 'setInterval(()=>{},1000)'],
+              cwd: root, env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+              stdoutPath: join(root, 'out.log'), stderrPath: join(root, 'err.log')
+            });
+            writeFileSync(pidPath, String(spawned.pid));
+            return spawned.pid;
+          })();
+          for (let round = 0; round < 12; round += 1) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+            global.gc();
+          }
+          let dead = false;
+          const until = Date.now() + 5000;
+          while (Date.now() < until) {
+            try { process.kill(pid, 0); } catch { dead = true; break; }
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+            global.gc();
+          }
+          process.stdout.write(JSON.stringify({ dead, pid }));
+        ` },
+        bundle: true, platform: "node", format: "esm", outfile: script, logLevel: "silent"
+      });
+      const child = spawnSync(process.execPath, ["--expose-gc", script], {
+        windowsHide: true, encoding: "utf8", timeout: 30_000,
+        env: { ...process.env, FIXTURE_ROOT: root, NODE_PATH: resolve("node_modules") }
+      });
+      expect(child.status, String(child.error ?? child.stderr)).toBe(0);
+      const result = JSON.parse(child.stdout) as { dead: boolean; pid: number };
+      expect(result.pid).toBeGreaterThan(0);
+      expect(result.dead, `child ${result.pid} survived its abandoned handle`).toBe(true);
+    } finally {
+      await removeTempDirectory(root);
+    }
+  }, 30_000);
 });
 
+/** Deletes a test temp directory whose handles may linger briefly. */
+async function removeTempDirectory(directory: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+      return;
+    } catch {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
+    }
+  }
+}
+
+/** Polls a native-level job until the root exit, both drains, and idle agree. */
+async function waitNativeIdle(
+  native: WorkbenchJobNative,
+  job: WorkbenchJobHandle,
+  timeoutMs: number
+): Promise<WorkbenchJobDrainStatus> {
+  const deadline = Date.now() + timeoutMs;
+  let status = native.drainStatus(job);
+  while (Date.now() < deadline && (native.activeCount(job) > 0 || !status.complete || native.exitCode?.(job) === null)) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    status = native.drainStatus(job);
+  }
+  return status;
+}
+
+/** Best-effort native-level cleanup that mirrors the addon's finalizer. */
+async function cleanupNativeJob(
+  native: WorkbenchJobNative,
+  job: WorkbenchJobHandle,
+  directory: string
+): Promise<void> {
+  try {
+    if (native.activeCount(job) > 0) native.terminate(job);
+    await waitNativeIdle(native, job, 8_000);
+    try { native.close(job); } catch { /* Already closed by a verified path. */ }
+  } catch {
+    // The native finalizer remains the last cleanup owner.
+  }
+  await removeTempDirectory(directory);
+}
+
 describe("workbench job native capability", () => {
-  it("rejects production addons missing root exit status instead of caching an unsafe binding", async () => {
+  /** Isolates the loader from the real FFI while pinning the win32 platform. */
+  async function withIsolatedLoader(
+    nativeModuleFactory: () => unknown,
+    body: (isolated: typeof import("../src/process/workbenchJob.js")) => Promise<void> | void
+  ): Promise<void> {
     vi.resetModules();
-    const load = vi.fn(() => ({ drainStatus: completeDrainStatus }));
-    vi.doMock("node:module", async (importOriginal) => ({
-      ...await importOriginal<typeof import("node:module")>(), createRequire: () => load
+    const load = vi.fn(nativeModuleFactory);
+    vi.doMock("../src/process/win32/workbenchJobNative.js", () => ({ createWorkbenchJobNativeModule: load }));
+    vi.doMock("node:worker_threads", async (importOriginal) => ({
+      ...await importOriginal<typeof import("node:worker_threads")>(), isMainThread: true
     }));
-    vi.doMock("node:fs", async (importOriginal) => ({
-      ...await importOriginal<typeof import("node:fs")>(), existsSync: () => true
-    }));
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
     try {
       const isolated = await import("../src/process/workbenchJob.js");
-      expect(() => isolated.loadWorkbenchJobNative()).toThrow("root process exit status; rebuild the desktop addon");
-      expect(() => isolated.loadWorkbenchJobNative()).toThrow("root process exit status; rebuild the desktop addon");
+      await body(isolated);
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
+      vi.doUnmock("../src/process/win32/workbenchJobNative.js");
+      vi.doUnmock("node:worker_threads");
+      vi.resetModules();
+    }
+  }
+
+  it("rejects production bindings missing root exit status instead of caching an unsafe binding", async () => {
+    const load = vi.fn(() => ({ drainStatus: completeDrainStatus }));
+    await withIsolatedLoader(load, async (isolated) => {
+      expect(() => isolated.loadWorkbenchJobNative()).toThrow("root process exit status");
+      expect(() => isolated.loadWorkbenchJobNative()).toThrow("root process exit status");
       expect(load).toHaveBeenCalledTimes(2);
       isolated.__setWorkbenchJobNativeForTests({
         spawn: () => ({ pid: process.pid, job: {} }), terminate: () => true,
         activeCount: () => 0, drainStatus: completeDrainStatus, close: () => undefined
       });
       expect(isolated.loadWorkbenchJobNative().exitCode).toBeUndefined();
+    });
+  });
+
+  it("refuses to load the FFI off the main thread before touching koffi", async () => {
+    vi.resetModules();
+    vi.doMock("node:worker_threads", async (importOriginal) => ({
+      ...await importOriginal<typeof import("node:worker_threads")>(), isMainThread: false
+    }));
+    try {
+      const isolated = await import("../src/process/workbenchJob.js");
+      expect(() => isolated.loadWorkbenchJobNative())
+        .toThrow("workbench job native binding is only available on the main thread");
     } finally {
-      vi.doUnmock("node:module");
-      vi.doUnmock("node:fs");
+      vi.doUnmock("node:worker_threads");
+      vi.resetModules();
+    }
+  });
+
+  it("reports the Windows-only boundary instead of probing the FFI elsewhere", async () => {
+    vi.resetModules();
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "linux" });
+    try {
+      const isolated = await import("../src/process/workbenchJob.js");
+      expect(() => isolated.loadWorkbenchJobNative())
+        .toThrow("workbench job objects are only available on Windows");
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform });
       vi.resetModules();
     }
   });

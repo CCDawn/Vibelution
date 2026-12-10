@@ -17,6 +17,7 @@
 | [0013](0013-launcher-assistant-reuses-native-project-sdk.md) | Launcher 助理直接复用原生项目 SDK，生命周期仍归 Electron main | Accepted |
 | [0014](0014-workbench-window-close-keeps-background-retirement.md) | Workbench 窗口及时关闭，Launcher 持续确认后台清退 | Accepted |
 | [0015](0015-legacy-dispatch-handoff-is-observation-only.md) | 旧派遣仅交接观察及回执，控制操作重新原生授权 | Accepted |
+| [0016](0016-workbench-job-is-typescript-over-ffi.md) | 桌面壳进程作业用 TypeScript 经 FFI 实现，不再自带需要 VS 编译的 C 原生模块 | Accepted |
 
 ## 写法
 

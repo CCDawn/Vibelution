@@ -118,7 +118,7 @@ export async function runOwnedFrontendBuildBridge(input: {
   if (input.signal?.aborted) throw failure("aborted", "frontend build preflight was aborted before spawn");
   const native = loadWorkbenchJobNative() as BuildNative;
   if (typeof native.exitCode !== "function" || typeof native.drainStatus !== "function") {
-    throw new Error("frontend build requires root exit status and bounded drains; rebuild the desktop addon");
+    throw new Error("frontend build requires root exit status and bounded drains");
   }
   const directory = mkdtempSync(join(tmpdir(), "vibelution-frontend-build-"));
   const stdoutPath = join(directory, "stdout.log");

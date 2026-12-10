@@ -1,13 +1,27 @@
 """Exercise the offline worker with real source and target processes."""
+import os
 import textwrap
 import subprocess
+from pathlib import Path
+
 import pytest
 
 from tests.test_assistant_runtime_native import TEST_MODEL_CONFIG, _run
 
+# The fixture's Electron main loads the desktop shell's compiled process
+# module (desktop/electron/dist/process/workbenchJob.js), whose
+# loadWorkbenchJobNative() replaces the removed C addon.
+DESKTOP_DIST_VAR = "VIBELUTION_DESKTOP_ELECTRON_DIST"
+
 
 @pytest.mark.parametrize('configured', [True, False], ids=['configured-home', 'default-home'])
 def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured, monkeypatch):
+    dist_value = os.environ.get(DESKTOP_DIST_VAR, '')
+    dist_dir = Path(dist_value) if dist_value else None
+    if (os.name != 'nt' or dist_dir is None or not dist_dir.is_dir()
+            or not (dist_dir / 'process' / 'workbenchJob.js').is_file()):
+        pytest.skip("requires the compiled desktop shell process module: run 'npx tsc -p tsconfig.json'"
+                    f" in desktop/electron, then point {DESKTOP_DIST_VAR} at that dist directory")
     # This fixture includes several real owned processes and can take longer
     # than the native helper's single-operation timeout on a busy host.
     run = subprocess.run
@@ -365,7 +379,7 @@ def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured
             # private Python child; a second Job resumes the original ID.
             repo = Path.cwd()
             electron_dir = repo / 'desktop/electron'
-            addon = electron_dir / 'dist/native/workbench_job.node'
+            dist_dir = Path(__DESKTOP_ELECTRON_DIST__)
             electron = electron_dir / 'node_modules/electron/dist/electron.exe'
             fixture = work / 'electron-worker'
             fixture.mkdir()
@@ -374,8 +388,8 @@ def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured
                 import { app } from 'electron';
                 import { createHash } from 'node:crypto';
                 import { spawnSync } from 'node:child_process';
-                import { createRequire } from 'node:module';
                 import { join } from 'node:path';
+                import { pathToFileURL } from 'node:url';
                 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
                 import { AssistantProjectRegistryConnection } from __REGISTRY__;
                 import { runReminderOfflineJob } from __JOB__;
@@ -384,7 +398,8 @@ def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured
                 app.setPath('userData', join(process.env.FIXTURE_ROOT, 'electron-data'));
                 app.disableHardwareAcceleration();
                 app.whenReady().then(async () => {
-                  const native = createRequire(import.meta.url)(process.env.FIXTURE_ADDON);
+                  const { loadWorkbenchJobNative } = await import(pathToFileURL(join(process.env.FIXTURE_DIST, 'process/workbenchJob.js')).href);
+                  const native = loadWorkbenchJobNative();
                   const connection = new AssistantProjectRegistryConnection(join(process.env.FIXTURE_ROOT, 'registry.json'));
                   const admission = new ProjectAdmission();
                   await connection.reconcile({schemaVersion:1,integrationRoot:process.env.FIXTURE_PROJECT,
@@ -492,7 +507,7 @@ def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured
             assert build.returncode == 0, build.stderr
             env = os.environ.copy()
             env.pop('ELECTRON_RUN_AS_NODE', None)
-            env.update({'FIXTURE_ROOT':str(fixture), 'FIXTURE_ADDON':str(addon), 'FIXTURE_PROJECT':str(project),
+            env.update({'FIXTURE_ROOT':str(fixture), 'FIXTURE_DIST':str(dist_dir), 'FIXTURE_PROJECT':str(project),
                 'FIXTURE_REPO':str(repo), 'FIXTURE_PYTHON':sys.executable, 'FIXTURE_SOURCE_CONFIG':str(config),
                 'FIXTURE_PROJECTS_HOME':os.environ['VIBELUTION_PROJECTS_HOME'], 'FIXTURE_TARGET':str(root),
                 'FIXTURE_HANDOFF_TEMPLATE':json.dumps(template)})
@@ -547,4 +562,4 @@ def test_offline_worker_snapshot_sync_and_original_recovery(tmp_path, configured
             except Exception: pass
             else: raise AssertionError('changed original source authority was accepted')
             assert snapshot.read_bytes() == saved_snapshot
-    ''').replace('__CONFIGURED__', repr(configured)), config_text=TEST_MODEL_CONFIG)
+    ''').replace('__CONFIGURED__', repr(configured)).replace('__DESKTOP_ELECTRON_DIST__', repr(str(dist_dir))), config_text=TEST_MODEL_CONFIG)

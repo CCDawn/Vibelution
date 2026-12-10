@@ -106,9 +106,7 @@
 | [core/web/services/team_workflow/source_collection/](../../../core/web/services/team_workflow/source_collection/) | 来源搜索、候选、阶段任务、写回、核对和持久化 |
 | [desktop/](../../../desktop/) | 桌面宿主与原生运行支持 |
 | [desktop/electron/](../../../desktop/electron/) | Electron 工程：依赖、构建、main/preload、生命周期与测试 |
-| [desktop/electron/native/](../../../desktop/electron/native/) | Electron 使用的本地原生扩展 |
-| [desktop/electron/native/workbench-job/](../../../desktop/electron/native/workbench-job/) | C 实现 Windows Job Object 进程树归属与回收 |
-| [desktop/electron/scripts/](../../../desktop/electron/scripts/) | 桌面编译/打包、原生组件与 provenance 准备脚本 |
+| [desktop/electron/scripts/](../../../desktop/electron/scripts/) | 桌面编译/打包与 provenance 准备脚本 |
 | [desktop/electron/src/](../../../desktop/electron/src/) | Electron TypeScript 主进程、preload 与桌面模块 |
 | [desktop/electron/src/cli/](../../../desktop/electron/src/cli/) | 桌面命令行动作解析与转发 |
 | [desktop/electron/src/debugging/](../../../desktop/electron/src/debugging/) | 只绑定 loopback 的动态桌面调试发现 |
@@ -119,6 +117,7 @@
 | [desktop/electron/src/notifications/](../../../desktop/electron/src/notifications/) | 会话/审批/个人提醒等桌面通知 |
 | [desktop/electron/src/packaging/](../../../desktop/electron/src/packaging/) | 前端 bundle 与桌面包的来源/版本元数据 |
 | [desktop/electron/src/process/](../../../desktop/electron/src/process/) | 后端/子进程、安全 spawn、健康探测、归属、新鲜度与回收 |
+| [desktop/electron/src/process/win32/](../../../desktop/electron/src/process/win32/) | TypeScript + koffi 实现 Windows Job Object 进程树归属与回收 |
 | [desktop/electron/src/protocol/](../../../desktop/electron/src/protocol/) | IPC、deep link、Launcher 请求/回执与受限 HTTP 桥 |
 | [desktop/electron/src/runtime/](../../../desktop/electron/src/runtime/) | 桌面运行期通用保护，如 broken-pipe guard |
 | [desktop/electron/src/scripts/](../../../desktop/electron/src/scripts/) | 写 launch profile/provenance 等内部构建入口 |

@@ -1886,8 +1886,8 @@ def _bounded_tail_lines(text: str, *, max_lines: int) -> list[str]:
 def _build_output_tail(stdout_log: Any, stderr_log: Any) -> str:
     """Combine both captured stream tails into one bounded block.
 
-    stderr keeps the whole line budget when the streams compete: node-gyp and
-    Node fs errors report there, while stdout chatter fills any remainder.
+    stderr keeps the whole line budget when the streams compete: tsc, esbuild,
+    and Node fs errors report there, while stdout chatter fills any remainder.
     """
 
     budget = BUILD_FAILURE_TAIL_MAX_LINES
@@ -2322,7 +2322,7 @@ def gc_desktop_shell_build_dirs(
     """Reclaim abandoned ``dist/.desktop-shell-build-*`` staging trees.
 
     A package build retires its own session tree in ``finally``, but Windows
-    sharing violations on mapped ``.node`` files make that removal
+    sharing violations on files held open by the running shell make that removal
     best-effort, and a killed builder never reaches ``finally`` at all. Nothing
     else reclaims those directories, so every aborted or blocked build leaves a
     multi-hundred-megabyte tree behind for good. Only trees past the grace
@@ -2598,8 +2598,6 @@ def ensure_unpackaged_electron(project_root: Path | str = PROJECT_ROOT) -> dict[
 
 def _unpackaged_electron_dist_is_complete(stage: Path) -> bool:
     required = [stage / "main.js", stage / "preload.cjs"]
-    if os.name == "nt":
-        required.append(stage / "native" / "workbench_job.node")
     return all(path.is_file() for path in required)
 
 
@@ -3368,7 +3366,7 @@ def _rename_dir(src: Path, dest: Path) -> None:
 
 
 def _retire_previous_electron_dists(parent: Path) -> None:
-    """Retry only our backup directories; loaded Windows images remain owned."""
+    """Retry only our backup directories; handles held by a live shell remain owned."""
 
     for previous in parent.glob(".dist-previous*"):
         suffix = previous.name.removeprefix(".dist-previous")
@@ -3387,7 +3385,8 @@ def _retire_previous_electron_dists(parent: Path) -> None:
             shutil.rmtree(previous)
         except OSError:
             # Cleanup is retryable and must not undo a successfully published
-            # replacement. A mapped .node can outlive its original directory.
+            # replacement. A running shell keeps a read handle on its old
+            # dist main.js, which can outlive its original directory.
             continue
 
 
@@ -3404,7 +3403,7 @@ def _publish_staged_electron_dist(stage: Path, dist: Path) -> None:
         shutil.rmtree(incoming)
     shutil.copytree(stage, incoming)
     busy = UnpackagedElectronPublishBusy(
-        "桌面壳正在使用 workbench_job.node，这次没有替换正在运行的壳，也没有改动已经装好的 dist。"
+        "桌面壳正在运行并占用已装好的构建产物，这次没有替换正在运行的壳，也没有改动已经装好的 dist。"
     )
     try:
         if dist.exists():
@@ -3449,7 +3448,6 @@ def _rebuild_unpackaged_electron(project_root: Path, *, prepare_only: bool = Fal
         env["VIBELUTION_DESKTOP_BUILD_MANAGED"] = "1"
         env["VIBELUTION_DESKTOP_BUILD_ROOT"] = str(stage)
         env["VIBELUTION_ELECTRON_DIST"] = str(stage)
-        env["VIBELUTION_WORKBENCH_JOB_BUILD_ROOT"] = str(stage / ".workbench-job-build")
         commands = [
             [
                 node_command,
@@ -3469,7 +3467,6 @@ def _rebuild_unpackaged_electron(project_root: Path, *, prepare_only: bool = Fal
                 f"--outfile={stage / 'preload.cjs'}",
                 "--external:electron",
             ],
-            [node_command, str(electron_dir / "scripts" / "buildWorkbenchJob.js")],
         ]
         for command in commands:
             try:

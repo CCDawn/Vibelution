@@ -3,17 +3,17 @@
   One-shot Windows setup for Vibelution desktop assistant and workbench.
 
 .DESCRIPTION
-  Checks Python / Node / Git and the VS C++ build toolchain, creates .venv,
+  Checks Python / Node / Git, creates .venv,
   installs the Python runtime dependencies, ensures web and desktop/electron
   build dependencies (including the electron prebuilt binary), verifies the
   native Launcher, then builds and publishes the managed desktop package.
   Optionally starts a project.
 
   Build prerequisites are system Python 3.11+ and Node 22.12+ (Vite 8 and
-  Electron 43 both require it). The managed desktop package build additionally
-  needs Visual Studio 2022 Build Tools with the C++ workload. The managed
-  desktop package carries the sealed assistant runtime produced by the shared
-  owner.
+  Electron 43 both require it). The desktop shell's process control ships as
+  TypeScript plus a prebuilt koffi binary, so no C++ compiler is needed. The
+  managed desktop package carries the sealed assistant runtime produced by the
+  shared owner.
 #>
 [CmdletBinding()]
 param(
@@ -328,33 +328,6 @@ function Test-FrontendDistFresh {
     return ($distWriteTime -ge $newestSourceTime)
 }
 
-function Assert-VsCppBuildToolchain {
-    # The managed desktop package build compiles workbench_job.node with
-    # node-gyp, which needs the MSVC C++ toolchain. Detect it up front via
-    # vswhere and fail with an actionable message instead of an opaque
-    # compiler error buried in the packaging step.
-    param(
-        [string]$VswherePath = (Join-Path ([Environment]::GetFolderPath("ProgramFilesX86")) "Microsoft Visual Studio\Installer\vswhere.exe")
-    )
-
-    $installations = @()
-    if (Test-Path -LiteralPath $VswherePath -PathType Leaf) {
-        $rawOutput = @()
-        try {
-            $rawOutput = @(& $VswherePath "-products" "*" "-requires" "Microsoft.VisualStudio.Component.VC.Tools.x86.x64" "-property" "installationPath" 2>$null)
-        } catch {
-            $rawOutput = @()
-        }
-        $installations = @($rawOutput | Where-Object { $_ -and $_.Trim() })
-    }
-    if ($installations.Count -eq 0) {
-        throw "Visual Studio C++ build tools are missing, but building the managed desktop package must compile workbench_job.node with node-gyp. Install Visual Studio 2022 Build Tools with the 'Desktop development with C++' workload (MSVC + Windows SDK):
-  winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override `"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"
-Then open a NEW terminal (refreshed PATH) and re-run this installer. Prerequisites are listed in docs\guides\install-windows.md ('你需要什么')."
-    }
-    Write-Host "  VS C++ toolchain found: $($installations[0].Trim())"
-}
-
 Write-Host "Vibelution Windows desktop install"
 Write-Host "Project: $ProjectDir"
 
@@ -377,10 +350,6 @@ $nodeMinor = [int]$nodeVersionMatch.Groups[2].Value
 if ($nodeMajor -lt 22 -or ($nodeMajor -eq 22 -and $nodeMinor -lt 12)) {
     throw "Node.js 22.12+ is required (found $nodeVer); Vite 8 and Electron 43 both require it. Install the current LTS from https://nodejs.org/ and re-run (see docs\guides\install-windows.md, '你需要什么')."
 }
-# The managed desktop package build (last step) needs the MSVC C++ toolchain
-# for node-gyp; check it here so a missing toolchain fails fast instead of
-# after minutes of pip/npm/frontend work.
-Assert-VsCppBuildToolchain
 
 Write-Step "Create / reuse project virtualenv"
 if (-not (Test-Path -LiteralPath $VenvPython)) {

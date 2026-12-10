@@ -2017,7 +2017,7 @@ export function spawnWorkbenchBackend(input: {
   const host = input.host?.trim() || DEFAULT_WORKBENCH_HOST;
   const fileExists = input.fileExists ?? existsSync;
   // The tracked Windows spawn already creates the child with CREATE_NO_WINDOW
-  // and file-redirected stdio inside a Job (native/workbench-job), so the
+  // and file-redirected stdio inside a Job (win32 workbench job FFI), so the
   // plain console executable stays windowless there. Keeping python.exe on
   // that path avoids the venv pythonw stub whose base-interpreter delegation
   // splits the real server into an unregistered grandchild pid. Callers

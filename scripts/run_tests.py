@@ -9,7 +9,8 @@ burned 27.7 GB over three days). The workbench got the same containment in
 commit 696f59a29 ("fix(launcher): tie each workbench to a Windows job"); this
 wrapper applies the identical technique to the test pipeline.
 
-How it works (mirrors desktop/electron/native/workbench-job/job_object.c):
+How it works (mirrors the desktop shell's Windows job containment in
+desktop/electron/src/process/win32/, implemented in TypeScript via koffi):
 - One job object owns the whole run. It is created with
   JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE whenever the machine allows it, so every
   remaining process of the run dies with the job handle whenever this wrapper

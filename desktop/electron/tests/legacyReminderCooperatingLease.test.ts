@@ -6,15 +6,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/process/workbenchJob.js", async () => {
-  const { createRequire } = await import("node:module");
-  return { loadWorkbenchJobNative: () => createRequire(import.meta.url)(process.env.VIBELUTION_MUTEX_TEST_ADDON!) };
-});
 import { LegacyReminderCoordinator, LegacyReminderDailyIntentStores } from "../src/notifications/legacyReminderCoordinator.js";
 import { tryAcquireReminderSourceMutex } from "../src/notifications/reminderSourceMutex.js";
 import { LegacyReminderEvidenceIndex, inventoryLegacyReminderIntents, reconcileLegacyReminderEvidence } from "../src/notifications/legacyReminderEvidence.js";
 
-describe.skipIf(!process.env.VIBELUTION_MUTEX_TEST_ADDON)("cooperating legacy source lease", () => {
+describe.skipIf(process.platform !== "win32")("cooperating legacy source lease", () => {
   it("drains settlement and excludes the real Python affairs writer until release", async () => {
     const root = mkdtempSync(join(tmpdir(), "legacy-source-lease-"));
     const profile = join(root, "user"), temp = join(root, "tmp");

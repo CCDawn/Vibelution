@@ -37,10 +37,9 @@ def forbid_builds(monkeypatch):
 
 def unpackaged(root: Path, *, staged: bool = False, main: bytes = b"main") -> Path:
     dist = root / desktop_shell.UNPACKAGED_STAGING_RELATIVE if staged else desktop_shell.unpackaged_main_js(root).parent
-    (dist / "native").mkdir(parents=True)
+    dist.mkdir(parents=True, exist_ok=True)
     (dist / "main.js").write_bytes(main)
     (dist / "preload.cjs").write_bytes(b"preload")
-    (dist / "native/workbench_job.node").write_bytes(b"native")
     (dist / "unpackaged-provenance.json").write_text(json.dumps({
         "schemaVersion": 1, "electronTreeHash": TREE,
         "sourceCommit": COMMIT, "builtAt": "2026-11-06T00:00:00Z",
@@ -136,7 +135,7 @@ def test_unpackaged_rejects_incomplete_staging_and_uses_complete_live(tmp_path):
     assert result["availableBuild"]["id"] == desktop_shell._frontend_directory_content_sha256(live)
 
 
-@pytest.mark.parametrize("missing", ["main.js", "preload.cjs", "native/workbench_job.node"])
+@pytest.mark.parametrize("missing", ["main.js", "preload.cjs"])
 def test_unpackaged_requires_complete_platform_bundles(tmp_path, monkeypatch, missing):
     dist = unpackaged(tmp_path)
     (dist / missing).unlink()
@@ -148,7 +147,7 @@ def test_unpackaged_requires_complete_platform_bundles(tmp_path, monkeypatch, mi
 def test_unpackaged_same_commit_different_artifact_bytes_have_different_id(tmp_path):
     dist = unpackaged(tmp_path)
     first = build_identity.inspect_available_launcher_build(tmp_path, shell_kind="unpackaged")["availableBuild"]
-    (dist / "native/workbench_job.node").write_bytes(b"new native artifact")
+    (dist / "preload.cjs").write_bytes(b"new preload artifact")
     second = build_identity.inspect_available_launcher_build(tmp_path, shell_kind="unpackaged")["availableBuild"]
     assert first["sourceCommit"] == second["sourceCommit"] == COMMIT
     assert first["id"] != second["id"]

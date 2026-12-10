@@ -9,7 +9,6 @@
   },
   "scripts": {
     "build": "node scripts/runDesktopPackage.js --mode unpackaged",
-    "build:job": "node scripts/runDesktopPackage.js --mode unpackaged",
     "build:preload": "node scripts/runDesktopPackage.js --mode unpackaged",
     "package:dir": "node scripts/runDesktopPackage.js --mode dir",
     "package:staging": "node scripts/runDesktopPackage.js --mode staging",
@@ -17,7 +16,9 @@
     "test": "vitest run tests",
     "dev": "npm run build && electron dist/main.js"
   },
-  "dependencies": {},
+  "dependencies": {
+    "koffi": "^3.5.0"
+  },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "electron": "43.8.3",

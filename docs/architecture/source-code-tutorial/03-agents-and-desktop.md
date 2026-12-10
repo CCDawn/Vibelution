@@ -302,9 +302,9 @@ Windows 桌面快捷方式 .lnk
 
 图标无法启动时，先检查快捷方式的项目路径和官方 Launcher 是否存在；密钥是否正确不是这一阶段的决定因素。启动还可能需要 Node、Python、Git 运行环境和匹配构建，路径与虚拟化目录解析也会影响结果。
 
-点 × 时桌面不只是把 HTML 隐藏：它还要协调活动任务、保存终态、停止后台及回收子进程。当前源码包含有界快速退出实现，包含 Windows Job 进程树管理、超时回收等。`native/workbench-job/job_object.c` 是真实的原生进程管理代码，不是 Python 聊天模型的一部分。
+点 × 时桌面不只是把 HTML 隐藏：它还要协调活动任务、保存终态、停止后台及回收子进程。当前源码包含有界快速退出实现，包含 Windows Job 进程树管理、超时回收等。这部分进程管理是 TypeScript 通过 koffi（带 Windows 预编译二进制的 FFI 库）调用系统接口实现的，位于 `desktop/electron/src/process/win32/`，不是 Python 聊天模型的一部分，也不再需要任何 C++ 编译器。
 
-源码定位：[desktop/electron/src/process/fastWorkbenchClose.ts](../../../desktop/electron/src/process/fastWorkbenchClose.ts)；[desktop/electron/src/shutdown/shutdownCoordinator.ts](../../../desktop/electron/src/shutdown/shutdownCoordinator.ts)；[desktop/electron/native/workbench-job/job_object.c](../../../desktop/electron/native/workbench-job/job_object.c)。
+源码定位：[desktop/electron/src/process/fastWorkbenchClose.ts](../../../desktop/electron/src/process/fastWorkbenchClose.ts)；[desktop/electron/src/shutdown/shutdownCoordinator.ts](../../../desktop/electron/src/shutdown/shutdownCoordinator.ts)；[desktop/electron/src/process/win32/](../../../desktop/electron/src/process/win32/)。
 
 ### 14.7 为什么“服务未连接”时旧界面仍在
 

@@ -8,11 +8,13 @@
     "dist/**/*",
     "desktop-entry-catalog.json",
     "package-provenance.json",
-    "package.json"
+    "package.json",
+    "node_modules/koffi/**/*",
+    "node_modules/@koromix/**/*"
   ],
   "asarUnpack": [
     "package-provenance.json",
-    "dist/native/workbench_job.node"
+    "node_modules/@koromix/**/*.node"
   ],
   "win": {
     "icon": "../../assets/icons/vibelution.ico",

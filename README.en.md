@@ -54,7 +54,7 @@ Assign planning, development, and review to different Agents. See their responsi
 <a id="start"></a>
 ## Start your first conversation
 
-Start with the **Windows desktop workbench**. Install Python 3.11+ (3.12 recommended), Node.js 22.12+ (24.x verified, 25+ not yet supported), Git, and VS 2022 Build Tools (C++ workload; install commands in the [Windows installation guide](docs/guides/install-windows.en.md)), then open a new PowerShell window and run:
+Start with the **Windows desktop workbench**. Install Python 3.11+ (3.12 recommended), Node.js 22.12+ (24.x verified, 25+ not yet supported), and Git, then open a new PowerShell window and run:
 
 ```powershell
 git clone https://github.com/CCDawn/Vibelution.git

@@ -2,8 +2,8 @@
 # Runs under Windows PowerShell 5.1, no Pester dependency: prints PASS/FAIL
 # lines and exits non-zero when anything fails. The installer's pure logic is
 # extracted verbatim from the real script via the language parser AST, so
-# these tests exercise the shipped code, not a copy. External effects (VS
-# install, electron download) are mocked with throwaway .cmd fixtures.
+# these tests exercise the shipped code, not a copy. External effects (electron
+# download) are mocked with throwaway .cmd fixtures.
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -79,7 +79,7 @@ Assert-True -Name "installer parses with zero errors" -Condition (@($parseErrors
     -Detail "(errors: $($parseErrorLines -join '; '))"
 
 # --- Extract the real functions under test from the installer --------------
-$wantedFunctions = @("Invoke-Native", "Ensure-ElectronBinary", "Get-RuntimeRequirementLines", "Test-FrontendDistFresh", "Assert-VsCppBuildToolchain")
+$wantedFunctions = @("Invoke-Native", "Ensure-ElectronBinary", "Get-RuntimeRequirementLines", "Test-FrontendDistFresh")
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($InstallerPath, [ref]$parseTokens, [ref]$parseErrors)
 $definitions = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $wantedFunctions -contains $node.Name }, $true))
 Assert-True -Name "all target functions extractable" -Condition ($definitions.Count -eq $wantedFunctions.Count) `
@@ -266,23 +266,6 @@ try {
     Expect-Throw -Name "missing installer message is actionable" `
         -Block { Ensure-ElectronBinary -DesktopDir $desktopDir -NodeExecutable $fakeNodeCreate } `
         -MustContain @("installer not found", "npm ci")
-
-    # --- Assert-VsCppBuildToolchain (mocked vswhere) -------------------------
-    Write-Host "-- Assert-VsCppBuildToolchain --"
-    Expect-Throw -Name "missing vswhere -> actionable error" `
-        -Block { Assert-VsCppBuildToolchain -VswherePath (Join-Path $tempRoot "no-such-vswhere.exe") } `
-        -MustContain @("winget install --id Microsoft.VisualStudio.2022.BuildTools", "workbench_job.node", "docs\guides\install-windows.md")
-
-    $vswhereEmpty = Join-Path $tempRoot "vswhere_empty.cmd"
-    New-FixtureCmd -Path $vswhereEmpty -Lines @("@echo off", "exit /b 0")
-    Expect-Throw -Name "no VC tools -> actionable error" `
-        -Block { Assert-VsCppBuildToolchain -VswherePath $vswhereEmpty } `
-        -MustContain @("winget install --id Microsoft.VisualStudio.2022.BuildTools", "Desktop development with C++")
-
-    $vswhereOk = Join-Path $tempRoot "vswhere_ok.cmd"
-    New-FixtureCmd -Path $vswhereOk -Lines @("@echo off", "echo C:\Program Files\Microsoft Visual Studio\2022\BuildTools", "exit /b 0")
-    Expect-NoThrow -Name "vswhere with VC tools passes" `
-        -Block { Assert-VsCppBuildToolchain -VswherePath $vswhereOk }
 } finally {
     if (Test-Path -LiteralPath $tempRoot) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -297,16 +280,6 @@ Assert-True -Name "Node gate raised to 22.12" -Condition (
 Assert-True -Name "electron fallback wired into dependency step" -Condition (
     $source.Contains('Ensure-ElectronBinary -DesktopDir $DesktopDir') -and
     $source.Contains("node_modules\electron\dist\electron.exe"))
-Assert-True -Name "VS precheck uses required component id" -Condition (
-    $source.Contains("Microsoft.VisualStudio.Component.VC.Tools.x86.x64") -and
-    $source.Contains("winget install --id Microsoft.VisualStudio.2022.BuildTools"))
-# Fail-fast: the toolchain check must run in the prerequisites step, before
-# any venv/pip/npm work, and before the managed package build that needs it.
-$vsCallIndex = $source.IndexOf("`nAssert-VsCppBuildToolchain")
-$venvStepIndex = $source.IndexOf('Write-Step "Create / reuse project virtualenv"')
-$managedBuildIndex = $source.IndexOf('Write-Step "Build and publish managed desktop assistant package"')
-Assert-True -Name "VS precheck runs in prerequisites (before venv and managed build)" -Condition (
-    $vsCallIndex -ge 0 -and $venvStepIndex -gt $vsCallIndex -and $managedBuildIndex -gt $vsCallIndex)
 Assert-True -Name "runtime-only pip install with fail-open fallback" -Condition (
     $source.Contains("installing runtime dependencies only") -and
     $source.Contains("Write-Warning") -and

@@ -1732,10 +1732,6 @@ def test_ensure_unpackaged_electron_rebuilds_stale_bundle(tmp_path, monkeypatch)
                 outfile = Path(command[command.index(outfile_arg) + 1])
             outfile.parent.mkdir(parents=True, exist_ok=True)
             outfile.write_text("preload\n", encoding="utf-8")
-        if str(command[-1]).endswith("buildWorkbenchJob.js"):
-            native = stage / "native"
-            native.mkdir(parents=True, exist_ok=True)
-            (native / "workbench_job.node").write_bytes(b"node")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
@@ -1778,34 +1774,72 @@ def test_publish_staged_electron_dist_keeps_live_dist_when_rename_is_busy(tmp_pa
     assert not (electron / ".dist-incoming").exists()
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows loaded-image file locking")
-def test_publish_staged_electron_dist_retries_locked_previous_cleanup(tmp_path):
+def _open_read_handle_denying_write_delete(path):
+    """Hold ``path`` open the way a live shell holds its dist main.js: other
+    processes may still read it, but writes and deletion are refused."""
     import ctypes
     from ctypes import wintypes
 
+    generic_read = 0x80000000
+    file_share_read = 0x1
+    open_existing = 3
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    handle = kernel.CreateFileW(str(path), generic_read, file_share_read, None, open_existing, 0, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return kernel, handle
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file-share-mode locking")
+def test_publish_staged_electron_dist_retries_locked_previous_cleanup(tmp_path):
     electron = tmp_path / "desktop" / "electron"
     dist = electron / "dist"
     dist.mkdir(parents=True)
     (dist / "main.js").write_text("old", encoding="utf-8")
     previous = electron / ".dist-previous"
-    native = previous / "native" / "workbench_job.node"
-    native.parent.mkdir(parents=True)
-    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", native)
-    loaded = ctypes.WinDLL(str(native))
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.FreeLibrary.argtypes = [wintypes.HMODULE]
-    kernel.FreeLibrary.restype = wintypes.BOOL
+    previous.mkdir(parents=True)
+    locked = previous / "main.js"
+    locked.write_text("retired", encoding="utf-8")
+    kernel, held = _open_read_handle_denying_write_delete(locked)
     stage = electron / ".build-stage"
     stage.mkdir()
     (stage / "main.js").write_text("new", encoding="utf-8")
     try:
         desktop_shell._publish_staged_electron_dist(stage, dist)
         assert (dist / "main.js").read_text(encoding="utf-8") == "new"
-        assert native.is_file()
+        assert locked.is_file()
     finally:
-        assert kernel.FreeLibrary(loaded._handle)
+        assert kernel.CloseHandle(held)
     desktop_shell._publish_staged_electron_dist(stage, dist)
     assert not previous.exists()
+    assert not list(electron.glob(".dist-previous-*"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file-share-mode locking")
+def test_publish_staged_electron_dist_keeps_live_dist_while_main_js_is_held(tmp_path):
+    electron = tmp_path / "desktop" / "electron"
+    dist = electron / "dist"
+    dist.mkdir(parents=True)
+    (dist / "main.js").write_text("old", encoding="utf-8")
+    stage = electron / ".build-stage"
+    stage.mkdir()
+    (stage / "main.js").write_text("new", encoding="utf-8")
+    kernel, held = _open_read_handle_denying_write_delete(dist / "main.js")
+    try:
+        with pytest.raises(desktop_shell.UnpackagedElectronPublishBusy):
+            desktop_shell._publish_staged_electron_dist(stage, dist)
+        assert (dist / "main.js").read_text(encoding="utf-8") == "old"
+        assert not (electron / ".dist-incoming").exists()
+        assert not list(electron.glob(".dist-previous-*"))
+    finally:
+        assert kernel.CloseHandle(held)
+    desktop_shell._publish_staged_electron_dist(stage, dist)
+    assert (dist / "main.js").read_text(encoding="utf-8") == "new"
     assert not list(electron.glob(".dist-previous-*"))
 
 
@@ -1815,9 +1849,6 @@ def _install_unpackaged_update_compiler(root, monkeypatch, calls, tree):
         stage = Path(kwargs["env"]["VIBELUTION_ELECTRON_DIST"])
         (stage / "main.js").write_text("new-main", encoding="utf-8")
         (stage / "preload.cjs").write_text("new-preload", encoding="utf-8")
-        native = stage / "native" / "workbench_job.node"
-        native.parent.mkdir(exist_ok=True)
-        native.write_bytes(b"new-native")
 
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda *_: tree[0])
     monkeypatch.setattr(desktop_shell, "_run_owned_process", compile_stage)
@@ -1840,10 +1871,10 @@ def test_latest_launcher_prepares_without_publishing_and_refresh_promotes_after_
     assert main.read_bytes() == old
     assert desktop_shell.inspect_unpackaged_electron(tmp_path)["stale"] is True
     staged = tmp_path / desktop_shell.UNPACKAGED_STAGING_RELATIVE
-    assert (staged / "native" / "workbench_job.node").read_bytes() == b"new-native"
-    assert len(calls) == 3
+    assert (staged / "preload.cjs").read_text(encoding="utf-8") == "new-preload"
+    assert len(calls) == 2
     assert desktop_shell.ensure_latest_launcher(tmp_path)["electron"]["prepared"] is True
-    assert len(calls) == 3
+    assert len(calls) == 2
 
     events = []
     def wait_for_exit(pid, **_kwargs):
@@ -1865,7 +1896,7 @@ def test_latest_launcher_prepares_without_publishing_and_refresh_promotes_after_
     )
     assert result["refreshed"] is True
     assert events == ["old-exited", "launch"]
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert not staged.exists()
 
 
@@ -1878,7 +1909,7 @@ def test_prepared_launcher_source_change_rebuilds_before_promotion(tmp_path, mon
     tree[0] = "c" * 40
     result = desktop_shell.ensure_unpackaged_electron(tmp_path)
     assert result["rebuilt"] is True
-    assert len(calls) == 6
+    assert len(calls) == 4
     assert desktop_shell.inspect_unpackaged_electron(tmp_path)["bundledElectronTree"] == tree[0]
     assert not (tmp_path / desktop_shell.UNPACKAGED_STAGING_RELATIVE).exists()
 
@@ -1946,7 +1977,7 @@ def test_prepared_launcher_failed_promotion_restores_live_and_can_retry(tmp_path
     assert not list(main.parent.parent.glob(".dist-previous-*"))
     monkeypatch.setattr(desktop_shell, "_rename_dir", rename)
     assert desktop_shell.ensure_unpackaged_electron(tmp_path)["ensured"] is True
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_ensure_latest_launcher_prepares_electron_and_frontend(tmp_path, monkeypatch):

@@ -18,6 +18,20 @@ const packageOwnerPath = fileURLToPath(new URL("../scripts/runDesktopPackage.js"
 const provenanceWriterPath = fileURLToPath(new URL("../src/scripts/writePackageProvenance.ts", import.meta.url));
 const frontendBundlePath = fileURLToPath(new URL("../src/packaging/frontendBundle.ts", import.meta.url));
 
+// Full package-build fixtures need the koffi runtime that
+// runDesktopPackageBuild copies into the app directory.
+function writeFakeKoffiRuntime(root: string) {
+  const koffi = join(root, "node_modules", "koffi");
+  const koromix = join(root, "node_modules", "@koromix", "koffi-win32-x64");
+  mkdirSync(koffi, { recursive: true });
+  mkdirSync(join(koromix, "win32_x64"), { recursive: true });
+  writeFileSync(join(koffi, "package.json"), "{}");
+  writeFileSync(join(koffi, "index.cjs"), "module.exports = {};");
+  writeFileSync(join(koromix, "package.json"), "{}");
+  writeFileSync(join(koromix, "index.js"), "module.exports = {};");
+  writeFileSync(join(koromix, "win32_x64", "koffi.node"), "binary");
+}
+
 describe("installed Electron package runtime", () => {
   function fixture(run: (root: string, dist: string) => void) {
     const root = mkdtempSync(join(tmpdir(), "vibelution-electron-dist-"));
@@ -87,6 +101,7 @@ describe("installed Electron package runtime", () => {
       writeFileSync(join(assistantRoot, "manifest.json"), "{}");
       writeFileSync(join(root, "package.json"), "{}");
       writeFileSync(join(root, "desktop-entry-catalog.json"), "{}");
+      writeFakeKoffiRuntime(root);
       vi.stubEnv("VIBELUTION_DESKTOP_BUILD_MANAGED", "1");
       vi.stubEnv("VIBELUTION_DESKTOP_BUILD_ROOT", session);
       vi.stubEnv("VIBELUTION_ASSISTANT_PAYLOAD_ROOT", assistantRoot);
@@ -249,6 +264,7 @@ describe("Electron runtime auto-install before packaging", () => {
       mkdirSync(builderPackage, { recursive: true });
       writeFileSync(join(assistantRoot, "manifest.json"), "{}");
       writeFileSync(join(root, "desktop-entry-catalog.json"), "{}");
+      writeFakeKoffiRuntime(root);
       writeFileSync(join(builderPackage, "package.json"), JSON.stringify({ bin: { "electron-builder": "cli.js" } }));
       const run = vi.fn((_command: string, args: string[]): SpawnResult => {
         if (args[0] === join(installed, "install.js")) writeRuntime(dist);
@@ -317,7 +333,7 @@ describe("desktop package script", () => {
     expect(packageJson.scripts?.["package:dir"]).toContain("runDesktopPackage.js --mode dir");
     expect(packageJson.scripts?.["package:staging"]).toContain("runDesktopPackage.js --mode staging");
     expect(packageJson.scripts?.["package:linux-arm64:dir"]).toContain("runDesktopPackage.js --mode linux-arm64");
-    for (const entry of ["build", "build:preload", "build:job"]) {
+    for (const entry of ["build", "build:preload"]) {
       expect(packageJson.scripts?.[entry]).toContain("runDesktopPackage.js --mode unpackaged");
     }
     expect(owner).toContain("build_desktop_shell_package.py");

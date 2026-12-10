@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRequire } from "node:module";
 import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
@@ -8,13 +7,8 @@ import { resolve } from "node:path";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { loadWorkbenchJobNative } from "../src/process/workbenchJob.js";
 
-const addonPath = process.env.VIBELUTION_MUTEX_TEST_ADDON;
-vi.mock("../src/process/workbenchJob.js", async () => {
-  const { createRequire } = await import("node:module");
-  const require = createRequire(import.meta.url);
-  return { loadWorkbenchJobNative: () => require(process.env.VIBELUTION_MUTEX_TEST_ADDON!) };
-});
 import { tryAcquireReminderSourceMutex } from "../src/notifications/reminderSourceMutex.js";
 import { LegacyReminderCoordinator, LegacyReminderDailyIntentStores } from "../src/notifications/legacyReminderCoordinator.js";
 
@@ -29,7 +23,7 @@ function evidenceFixture() {
   } };
 }
 
-describe.skipIf(!addonPath)("Windows source mutex wrapper", () => {
+describe.skipIf(process.platform !== "win32")("Windows source mutex wrapper", () => {
   it("checks trusted binding and never permits recursive acquire", () => {
     const key = randomBytes(32).toString("hex"), verify = vi.fn();
     const first = tryAcquireReminderSourceMutex({ ledgerKey: key, verify });
@@ -55,9 +49,12 @@ describe.skipIf(!addonPath)("Windows source mutex wrapper", () => {
   });
 
   it("rejects unsafe native input and wrong external handles", () => {
-    const addon = createRequire(import.meta.url)(addonPath!);
-    expect(() => addon.tryAcquireReminderMutex("a".repeat(65))).toThrow("REMINDER_MUTEX_INVALID");
-    expect(() => addon.releaseReminderMutex({})).toThrow("REMINDER_MUTEX_INVALID");
+    const native = loadWorkbenchJobNative() as unknown as {
+      tryAcquireReminderMutex(key: unknown): unknown;
+      releaseReminderMutex(handle: unknown): void;
+    };
+    expect(() => native.tryAcquireReminderMutex("a".repeat(65))).toThrow("REMINDER_MUTEX_INVALID");
+    expect(() => native.releaseReminderMutex({})).toThrow("REMINDER_MUTEX_INVALID");
   });
 
   it("keeps the real sender mutex through settlement and reports contention before any intent", async () => {

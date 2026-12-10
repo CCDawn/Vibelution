@@ -411,7 +411,7 @@ def test_json_action_failure_prints_the_exception_message(monkeypatch, capsys):
     monkeypatch.setattr(entry, "_append_log", lambda *args, **kwargs: None)
 
     def boom(_args):
-        raise RuntimeError("EBUSY workbench_job.node")
+        raise RuntimeError("EBUSY dist\\main.js")
 
     monkeypatch.setattr(entry, "_ensure_latest_launcher_bridge", boom)
     code = entry.main(["--action", "ensure-latest-launcher", "--output", "json", "--no-browser"])
@@ -420,7 +420,7 @@ def test_json_action_failure_prints_the_exception_message(monkeypatch, capsys):
     assert code == 1
     assert payload["ok"] is False
     assert payload["errorType"] == "RuntimeError"
-    assert "EBUSY workbench_job.node" in payload["message"]
+    assert "EBUSY dist\\main.js" in payload["message"]
 
 
 def test_direct_lifecycle_actions_return_electron_takeover_error(monkeypatch, capsys):

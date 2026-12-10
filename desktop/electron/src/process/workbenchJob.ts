@@ -1,8 +1,7 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { isMainThread } from "node:worker_threads";
 import { appendSupervisorEventFallback } from "../lifecycle/supervisorEventFallback.js";
+import { createWorkbenchJobNativeModule } from "./win32/workbenchJobNative.js";
 
 const JOB_TERMINATE_WAIT_MS = 8_000;
 const JOB_TERMINATE_POLL_MS = 20;
@@ -114,18 +113,8 @@ function ensureReaper(): void {
   reapTimer.unref?.();
 }
 
-const requireNative = createRequire(import.meta.url);
-
 function jobKey(workspaceRoot: string): string {
   return resolve(workspaceRoot).replaceAll("\\", "/").toLowerCase();
-}
-
-function addonCandidates(): string[] {
-  const here = dirname(fileURLToPath(import.meta.url));
-  return [
-    join(here, "../native/workbench_job.node"),
-    join(here, "../../dist/native/workbench_job.node")
-  ];
 }
 
 export function loadWorkbenchJobNative(): WorkbenchJobNative {
@@ -138,15 +127,16 @@ export function loadWorkbenchJobNative(): WorkbenchJobNative {
   if (nativeModule !== null) {
     return nativeModule;
   }
-  const found = addonCandidates().find((candidate) => existsSync(candidate));
-  if (!found) {
-    throw new Error(
-      `Windows workbench job addon is not built. Run npm run build:job in desktop/electron. Looked in ${addonCandidates().join(", ")}`
-    );
+  // koffi cannot coexist with the main thread's instance inside a worker.
+  if (!isMainThread) {
+    throw new Error("workbench job native binding is only available on the main thread");
   }
-  const loaded = requireNative(found) as WorkbenchJobNative;
+  if (process.platform !== "win32") {
+    throw new Error("workbench job objects are only available on Windows");
+  }
+  const loaded = createWorkbenchJobNativeModule();
   if (typeof loaded.exitCode !== "function") {
-    throw new Error("workbench job native binding does not expose root process exit status; rebuild the desktop addon");
+    throw new Error("workbench job native binding does not expose root process exit status");
   }
   nativeModule = loaded;
   return nativeModule;
@@ -175,7 +165,7 @@ export function spawnTrackedWorkbenchProcess(
 ): { pid: number } {
   const native = loadWorkbenchJobNative();
   if (typeof native.drainStatus !== "function") {
-    throw new Error("workbench job native binding does not expose bounded stdio drain status; rebuild the desktop addon");
+    throw new Error("workbench job native binding does not expose bounded stdio drain status");
   }
   const key = jobKey(workspaceRoot);
   const previous = tracked.get(key);

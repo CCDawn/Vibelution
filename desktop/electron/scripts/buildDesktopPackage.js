@@ -1,10 +1,14 @@
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   writeFileSync
 } from "node:fs";
@@ -121,7 +125,6 @@ export function runDesktopPackageBuild(input = {}) {
   const appRoot = join(buildRoot, "app");
   const distRoot = join(appRoot, "dist");
   const frontendRoot = join(buildRoot, "package-web-dist");
-  const nativeBuildRoot = join(buildRoot, "native-workbench-job");
   const outputRoot = join(buildRoot, "builder-output");
   const generatedConfigPath = join(buildRoot, "electron-builder.generated.json");
   const assistantRoot = join(buildRoot, "launcher-assistant");
@@ -133,12 +136,12 @@ export function runDesktopPackageBuild(input = {}) {
   try {
     copyFileSync(join(packageRoot, "package.json"), join(appRoot, "package.json"));
     copyFileSync(join(packageRoot, "desktop-entry-catalog.json"), join(appRoot, "desktop-entry-catalog.json"));
+    copyKoffiRuntime(packageRoot, appRoot);
 
     const environment = {
       ...process.env,
       VIBELUTION_DESKTOP_BUILD_MANAGED: "1",
-      VIBELUTION_ELECTRON_DIST: distRoot,
-      VIBELUTION_WORKBENCH_JOB_BUILD_ROOT: nativeBuildRoot
+      VIBELUTION_ELECTRON_DIST: distRoot
     };
     runNode(input, join(packageRoot, "node_modules", "typescript", "bin", "tsc"), [
       "-p", "tsconfig.json", "--outDir", distRoot
@@ -147,7 +150,6 @@ export function runDesktopPackageBuild(input = {}) {
       "src/preload.ts", "--bundle", "--platform=node", "--format=cjs",
       `--outfile=${join(distRoot, "preload.cjs")}`, "--external:electron"
     ], packageRoot, environment);
-    runNode(input, join(packageRoot, "scripts", "buildWorkbenchJob.js"), [], packageRoot, environment);
 
     const provenanceArgs = [
       "--workspace-root", root,
@@ -248,17 +250,85 @@ function runNode(input, executable, args, cwd, env) {
   }
 }
 
-function validateWindowsBuild(outputRoot) {
+// The desktop shell's Windows process control loads koffi (a prebuilt FFI
+// binary) at runtime, so the app package must ship its JavaScript inside the
+// asar and its .node binary unpacked. Copying the whole package directories
+// keeps every file koffi resolves at require() time.
+const koffiRuntimePackages = ["koffi", join("@koromix", "koffi-win32-x64")];
+
+export function copyKoffiRuntime(packageRoot, appRoot) {
+  for (const relativePackage of koffiRuntimePackages) {
+    const source = join(packageRoot, "node_modules", relativePackage);
+    if (!existsSync(source)) {
+      throw new Error(`koffi runtime is missing from desktop/electron dependencies: ${source}. Run npm install inside desktop/electron.`);
+    }
+    cpSync(source, join(appRoot, "node_modules", relativePackage), { recursive: true });
+  }
+}
+
+export function validateWindowsBuild(outputRoot) {
   const unpacked = join(outputRoot, "win-unpacked");
   const executable = join(unpacked, "Vibelution.exe");
   const asar = join(unpacked, "resources", "app.asar");
   const provenance = join(unpacked, "resources", "app.asar.unpacked", "package-provenance.json");
   const assistant = join(unpacked, "resources", "launcher-assistant");
+  const koffiBinary = join(unpacked, "resources", "app.asar.unpacked", "node_modules", "@koromix", "koffi-win32-x64", "win32_x64", "koffi.node");
   if (!existsSync(executable) || !existsSync(asar) || !existsSync(provenance)
     || !existsSync(join(assistant, "manifest.json")) || !existsSync(join(assistant, "python", "pythonw.exe"))
-    || !existsSync(join(assistant, "source", "scripts", "assistant_host.py")) || !readJsonFile(provenance).assistant) {
-    throw new Error("electron-builder output is missing the executable, provenance, or assistant payload.");
+    || !existsSync(join(assistant, "source", "scripts", "assistant_host.py")) || !readJsonFile(provenance).assistant
+    || !existsSync(koffiBinary)) {
+    throw new Error("electron-builder output is missing the executable, provenance, assistant payload, or the unpacked koffi binary.");
   }
+  validateKoffiRuntimePackaging(asar);
+}
+
+function validateKoffiRuntimePackaging(asar) {
+  let header;
+  try {
+    header = readAsarHeader(asar);
+  } catch (error) {
+    throw new Error(`electron-builder output has an unreadable app.asar header (${error.message}).`);
+  }
+  // electron-builder's smart unpack may keep koffi's JavaScript inside the
+  // asar or unpack it next to the binary; both load fine. What must hold is
+  // that the runtime JavaScript ships at all and the .node binary is
+  // unpacked, because native modules cannot load from inside an asar.
+  const koffiEntry = asarEntry(header, ["node_modules", "koffi", "index.cjs"]);
+  const koromixEntry = asarEntry(header, ["node_modules", "@koromix", "koffi-win32-x64", "index.js"]);
+  const koffiBinaryEntry = asarEntry(header, ["node_modules", "@koromix", "koffi-win32-x64", "win32_x64", "koffi.node"]);
+  if (!koffiEntry || !koromixEntry) {
+    throw new Error("electron-builder output does not ship koffi's runtime JavaScript in the app package; the packaged app could not load its process control runtime.");
+  }
+  if (!koffiBinaryEntry || !koffiBinaryEntry.unpacked) {
+    throw new Error("electron-builder output does not unpack the koffi .node binary from app.asar; native modules cannot load from inside an asar archive.");
+  }
+}
+
+function readAsarHeader(asarPath) {
+  const fd = openSync(asarPath, "r");
+  try {
+    const sizes = Buffer.alloc(16);
+    if (readSync(fd, sizes, 0, sizes.length, 0) !== sizes.length) {
+      throw new Error("truncated size prefix");
+    }
+    const jsonLength = sizes.readUInt32LE(12);
+    const json = Buffer.alloc(jsonLength);
+    if (readSync(fd, json, 0, json.length, sizes.length) !== json.length) {
+      throw new Error("truncated header json");
+    }
+    return JSON.parse(json.toString("utf8"));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function asarEntry(header, segments) {
+  let node = header;
+  for (const segment of segments) {
+    node = node?.files?.[segment];
+    if (!node) return undefined;
+  }
+  return node;
 }
 
 function readJsonFile(path) {

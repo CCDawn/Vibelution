@@ -1,19 +1,19 @@
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createRequire } from "node:module";
 import { expect, it } from "vitest";
 import { AssistantProjectRegistryConnection } from "../src/assistant/projectRegistryConnection.js";
+import { loadWorkbenchJobNative } from "../src/process/workbenchJob.js";
 
-const addon = process.env.VIBELUTION_MUTEX_TEST_ADDON, python = process.env.VIBELUTION_TEST_PYTHONW;
-it.skipIf(process.platform !== "win32" || !addon || !python).each(["inventory", "admission"])("orders real cross-process %s revocation after the captured Job drains", async reason => {
+const python = process.env.VIBELUTION_TEST_PYTHONW;
+it.skipIf(process.platform !== "win32" || !python).each(["inventory", "admission"])("orders real cross-process %s revocation after the captured Job drains", async reason => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "assistant-recovery-gate-")));
   const project = join(root, "project"), integration = join(root, "integration"), registry = join(root, "registry", "projects.json");
   for (const path of [project, integration]) { mkdirSync(join(path, ".vibelution"), { recursive: true });
     writeFileSync(join(path, ".vibelution", "project.json"), JSON.stringify({ projectId: "project" })); }
   const payload = { schemaVersion: 1, integrationRoot: integration, items: [{ id: "source", path: project, checkedOut: true }] };
   const original = new AssistantProjectRegistryConnection(registry);
-  const native = createRequire(import.meta.url)(addon!);
+  const native = loadWorkbenchJobNative();
   let job: object | undefined, ready = false, drained = false;
   const resume = join(root, "resume"), started = join(root, "started");
   const deadline = async (predicate: () => boolean) => {

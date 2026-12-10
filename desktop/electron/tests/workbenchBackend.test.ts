@@ -1644,9 +1644,9 @@ describe("workbench backend spawn executable selection", () => {
     }
   });
 
-  it("keeps CREATE_NO_WINDOW console suppression in the native tracked spawn source", () => {
+  it("keeps CREATE_NO_WINDOW console suppression in the tracked spawn source", () => {
     const source = readFileSync(
-      fileURLToPath(new URL("../native/workbench-job/job_object.c", import.meta.url)),
+      fileURLToPath(new URL("../src/process/win32/workbenchJobNative.ts", import.meta.url)),
       "utf8"
     );
     // §8.0 no visible console: the tracked spawn that now launches the plain
