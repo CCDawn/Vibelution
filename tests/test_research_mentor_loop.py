@@ -100,3 +100,18 @@ def test_codex_does_not_accept_tool_actions_or_unavailable_choices():
     events[1]["item"]["type"] = "command_execution"
     with pytest.raises(RuntimeError, match="tool action"):
         parse()
+
+
+def test_codex_stop_can_end_without_a_question():
+    def parse(decision, reason):
+        answer = {"decision": decision, "reason": reason, "next_question": ""}
+        events = [{"type": "thread.started", "thread_id": "t"},
+                  {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
+                  {"type": "turn.completed"}]
+        return _read_turn("\n".join(map(json.dumps, events)), _spec("director", ["stop", "continue"]))
+
+    assert parse("stop", "no follow-up")["answer"]["next_question"] == ""
+    with pytest.raises(ValueError, match="next_question"):
+        parse("continue", "new data")
+    with pytest.raises(ValueError, match="reason"):
+        parse("stop", "")
