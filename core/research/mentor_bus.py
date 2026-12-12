@@ -80,7 +80,13 @@ class MentorBus:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode:
-            raise RuntimeError(f"Mentor message {action} failed: child exited {result.returncode}")
+            # Expose only exception types and code locations, never mailbox contents.
+            import re
+
+            frames = re.findall(r'File "[^"]*[/\\]([\w.]+)", line (\d+)', result.stderr)
+            errors = re.findall(r"^([\w.]+(?:Error|Exception)):", result.stderr, re.MULTILINE)
+            detail = f"{errors[-1:]} {frames[-3:]}"
+            raise RuntimeError(f"Mentor message {action} failed: child exited {result.returncode} {detail}")
         response = json.loads(result.stdout)
         if "conflict" in response:
             raise ValueError(response["conflict"])
