@@ -57,8 +57,25 @@ def _payload(role, number, record, context):
               "gate": check_evidence(bundle)}
     if "matched" in bundle["artifact"]:
         report["matched"] = bundle["artifact"]["matched"]
+    if proposal["method"] != "paired":
+        report["splitRule"] = ("Mentor and director counts are development only. Reviewer tests blind scores. "
+                               "Counts across splits are not expected to match. No blind scores in feedback.")
+        checkpoint = bundle["artifact"]["checkpoint"]["sha256"]
+        for i in range(1, number):
+            earlier = record[f"{i}.executor"]["artifact"]["checkpoint"]
+            if earlier and earlier["sha256"] == checkpoint:
+                report["duplicateOfRound"] = i
+                report["gate"] = "veto"
+                break
     if role == "reviewer":
-        return dict(report, metrics=result["metrics"], claim=proposal["reason"],
+        if "item_scores" in bundle["artifact"]:
+            report["development"] = bundle["artifact"]["development_metrics"]
+            report["itemBits"] = bundle["artifact"]["item_scores"]
+            report["bitKey"] = "Same index within split. 1 = conflict for mask, correct for model."
+            report["blind"] = result["metrics"]
+        else:
+            report["metrics"] = result["metrics"]
+        return dict(report, claim=proposal["reason"], prediction=proposal["next_question"],
                     rule="Synthetic promotion requires strict gain over parent and linear control, no old loss. "
                          "Paired cap_exact_p is descriptive only. Same-group variants are dependent.")
     return dict(report, next_scope="synthetic binary recall only, no further Dawn observations",
@@ -119,7 +136,7 @@ def _drive(ledger, bus, run_id, data, rounds, offline, limit):
     for number in range(1, rounds + 1):
         context = dict(feedback, remaining=rounds-number, data=config["data"], parent=sha256_hex(parent),
                        scope="paired replay of anonymized observations, not a new inference" if number == 1 else
-                       "synthetic binary recall only, linear control, fixed training budget")
+                       "synthetic binary recall, linear control; development only. Avoid identical method/rate repeats.")
         prefix = f"{number}."
         for i, role in enumerate(_ROLES):
             key = prefix + role
@@ -157,6 +174,8 @@ def _drive(ledger, bus, run_id, data, rounds, offline, limit):
             raise ValueError("director assignment mismatch")
         director = {"evidence": bound["evidence"], **director}
         ruling = decide(bundle, proposal, review, director)
+        if bound["gate"] == "veto":
+            ruling = "veto"
         if ruling == "inherit":
             parent = bundle["artifact"]["checkpoint"]
         action = director["answer"]["decision"]
@@ -169,7 +188,7 @@ def _drive(ledger, bus, run_id, data, rounds, offline, limit):
         if action in ("stop", "inherit_stop") or number == rounds:
             break
         feedback = {"question": director["answer"]["next_question"], "ruling": ruling,
-                    "priorMethod": proposal["answer"]["method"],
+                    "priorMethod": proposal["answer"]["method"], "priorRate": proposal["answer"]["rate"],
                     "development": bundle["artifact"].get("development_metrics", bundle["result"]["metrics"])}
     summary = {"status": "finished", "run": run_id, "rounds": number, "parent": sha256_hex(parent),
                "lastQuestion": director["answer"]["next_question"], "productionPromotion": False}

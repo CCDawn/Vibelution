@@ -125,8 +125,20 @@ def probe(*, architecture: str, rate: float, parent: dict | None = None) -> dict
     baseline = _train(parent_weights, "linear", rate, training)
     candidate = _train(parent_weights, architecture, rate, training)
 
-    def measure(seed: int) -> dict[str, int]:
+    item_scores = {}
+
+    def measure(seed: int, split: str) -> dict[str, int]:
         samples = _samples(seed, _EVAL_GROUP_SIZE * 2)
+        # Aligned bit strings keep both splits within the private 6 KB inbox envelope.
+        def correct_bits(weights, method):
+            return "".join(str(int((_logit(weights, _ACTIVE[method], x) >= 0) == bool(y)))
+                           for x, y, _ in samples)
+
+        item_scores[split] = {
+            "conflict": "".join(str(int(conflict)) for _, _, conflict in samples),
+            "linear": correct_bits(baseline, "linear"),
+            "candidate": correct_bits(candidate, architecture),
+        }
         parent_old, parent_new = _scores(parent_weights, parent_architecture, samples)
         baseline_old, baseline_new = _scores(baseline, "linear", samples)
         candidate_old, candidate_new = _scores(candidate, architecture, samples)
@@ -147,8 +159,9 @@ def probe(*, architecture: str, rate: float, parent: dict | None = None) -> dict
 
     return {
         "checkpoint": _checkpoint(architecture, candidate),
-        "metrics": measure(_BLIND_SEED),
-        "development_metrics": measure(_DEVELOPMENT_SEED),
+        "metrics": measure(_BLIND_SEED, "blind"),
+        "development_metrics": measure(_DEVELOPMENT_SEED, "development"),
+        "item_scores": item_scores,
         "config": {
             "task": "synthetic_memory_readout",
             "architecture": architecture,

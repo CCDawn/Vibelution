@@ -116,3 +116,29 @@ def test_codex_stop_can_end_without_a_question():
         parse("continue", "new data")
     with pytest.raises(ValueError, match="reason"):
         parse("stop", "")
+
+
+def test_reviewer_receives_separate_aligned_splits_and_duplicates_cannot_advance(tmp_path):
+    from core.research.mentor_bus import MentorBus
+    from core.research.mentor_experiment import execute
+    from core.research.mentor_loop import _options, _payload
+
+    proposal = {"method": "gated", "rate": 0.08, "reason": "development", "next_question": "test"}
+    bundle = execute("signals", 2, proposal, {}, None)
+    state = {"1.executor": {"artifact": {"checkpoint": None}}, "2.executor": bundle,
+             "2.mentor": {"answer": proposal}, "2.reviewer": {"answer": {"decision": "accept"}}}
+    ctx = {"scope": "synthetic", "remaining": 1}
+    review = _payload("reviewer", 2, state, ctx)
+    for split in ("development", "blind"):
+        bits = review["itemBits"][split]
+        assert bits["candidate"].count("1") == review[split]["candidate_correct"]
+        assert bits["linear"].count("1") == review[split]["baseline_correct"]
+        assert len(bits["conflict"]) == review[split]["total"]
+    MentorBus(tmp_path)._envelope(message_id="r", sender="executor", recipient="reviewer",
+                                  intent="task_assignment", payload=review)
+    director = _payload("director", 2, state, ctx)
+    assert "blind" not in director and "itemBits" not in director
+    state.update({"3.executor": bundle, "3.mentor": state["2.mentor"], "3.reviewer": state["2.reviewer"]})
+    duplicate = _payload("director", 3, state, {"scope": "synthetic", "remaining": 0})
+    assert duplicate["gate"] == "veto" and duplicate["duplicateOfRound"] == 2
+    assert _options("director", 3, duplicate) == ["stop"]
