@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from core.infrastructure.file_lock import cross_process_file_lock
+from core.infrastructure.owned_process import OwnedProcess
 
 _SOURCE_ROOT = Path(__file__).resolve().parents[2]
 _SOURCE = "research_mentor"
@@ -34,7 +35,16 @@ class MentorBus:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
 
-    def deliver(
+    def deliver(self, **task) -> dict[str, Any]:
+        """Passive delivery remains available for non-waking reports."""
+        return self._call("deliver", self._envelope(**task))
+
+    def dispatch(self, task, *, run_id, number, data, parent, offline):
+        """Start a private recipient process. Only an admitted signal can run a turn."""
+        work = {"run": run_id, "number": number, "data": data, "parent": parent, "offline": offline}
+        return self._call("wake", {"envelope": self._envelope(**task), "work": work})
+
+    def _envelope(
         self, *, message_id: str, sender: str, recipient: str, intent: str, payload: dict[str, Any],
     ) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -49,7 +59,7 @@ class MentorBus:
         body = _encode(envelope)
         if len(body.encode("utf-8")) > _MAX_ENVELOPE_BYTES:
             raise ValueError("Mentor message exceeds the 6000-byte envelope limit.")
-        return self._call("deliver", envelope)
+        return envelope
 
     def ack(self, *, message_id: str, recipient: str) -> dict[str, Any]:
         """Mark a persisted inbox message consumed after recipient work completes."""
@@ -68,26 +78,25 @@ class MentorBus:
             VIBELUTION_CONFIG_PATH=str(self.root / "config" / "config.toml"),
             VIBELUTION_PROJECTS_HOME=str(self.root / "projects"),
         )
-        result = subprocess.run(
+        child = OwnedProcess.spawn(
             [sys.executable, "-m", "core.research.mentor_bus", action, str(self.root)],
-            cwd=_SOURCE_ROOT,
-            env=env,
-            input=_encode(envelope),
-            capture_output=True,
-            encoding="utf-8",
-            timeout=60,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            cwd=_SOURCE_ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, encoding="utf-8",
         )
-        if result.returncode:
+        try:
+            output, errors_text = child.process.communicate(_encode(envelope), timeout=245 if action == "wake" else 60)
+            code = child.process.returncode
+        finally:
+            child.close()
+        if code:
             # Expose only exception types and code locations, never mailbox contents.
             import re
 
-            frames = re.findall(r'File "[^"]*[/\\]([\w.]+)", line (\d+)', result.stderr)
-            errors = re.findall(r"^([\w.]+(?:Error|Exception)):", result.stderr, re.MULTILINE)
+            frames = re.findall(r'File "[^"]*[/\\]([\w.]+)", line (\d+)', errors_text)
+            errors = re.findall(r"^([\w.]+(?:Error|Exception)):", errors_text, re.MULTILINE)
             detail = f"{errors[-1:]} {frames[-3:]}"
-            raise RuntimeError(f"Mentor message {action} failed: child exited {result.returncode} {detail}")
-        response = json.loads(result.stdout)
+            raise RuntimeError(f"Mentor message {action} failed: child exited {code} {detail}")
+        response = json.loads(output)
         if "conflict" in response:
             raise ValueError(response["conflict"])
         return response
@@ -117,7 +126,7 @@ def _read_inbox(agent_id: str, message_id: str) -> dict[str, Any]:
     return matches[0]
 
 
-def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
+def _run(action: str, root: Path, envelope: dict[str, Any], *, signal=None) -> dict[str, Any]:
     from vibelution_storage import resolve_active_project_storage_paths
 
     storage = resolve_active_project_storage_paths(_SOURCE_ROOT)
@@ -141,6 +150,7 @@ def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
         except kernel.KernelNotFoundError:
             # The append-only event can outlive an interrupted index write.
             event = next((row for row in store.read_stream("events") if row["eventId"] == inbox_id), None)
+        recovery = event is not None
         if event is None:
             if action == "ack":
                 return {"conflict": "Cannot acknowledge an unknown mentor message."}
@@ -152,14 +162,14 @@ def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
                 source_id=inbox_id,
                 event_id=inbox_id,
                 idempotency_key=inbox_id,
-                wake_target=False,
+                wake_target=signal is not None,
                 metadata={"sourceMessageId": inbox_id, "inboxKind": _SOURCE, "promptEligible": False},
             )
-            event = kernel.handle_kernel_event(event_payload)["event"]
+            event = kernel.handle_kernel_event(event_payload, inbox_signal=signal)["event"]
 
         body = event["semanticPayload"]["payload"]["content"]
         stored = json.loads(body)
-        if (action == "deliver" and body != _encode(envelope)) or stored["recipient"] != envelope["recipient"]:
+        if (action != "ack" and body != _encode(envelope)) or stored["recipient"] != envelope["recipient"]:
             return {"conflict": "Mentor message ID already belongs to another envelope or recipient."}
 
         agent_id = event["recipients"][0]
@@ -172,6 +182,14 @@ def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
             or row["promptEligible"]
         ):
             raise RuntimeError("Native mentor inbox does not match the kernel delivery.")
+        if signal is not None:
+            if (row["status"] != "pending" or _ensure_agent(stored["recipient"]) != agent_id
+                    or _ensure_agent(stored["sender"]) != row["sourceAgentId"]):
+                raise ValueError("Inactive or mismatched recipient")
+            if recovery:
+                # The original event may predate wake support. Requeue only the
+                # matching durable pending row, without creating a second event.
+                signal(row)
         if action == "ack":
             kernel.ack_agent_inbox_message(agent_id, inbox_id)
             row = _read_inbox(agent_id, inbox_id)
@@ -179,6 +197,7 @@ def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
                 raise RuntimeError("Native mentor inbox acknowledgment was not persisted.")
         return {
             **json.loads(row["content"]),
+            **({"recovered": recovery} if signal is not None else {}),
             "kernelEventId": event["eventId"],
             "kernelTaskId": row["metadata"]["kernelTaskId"],
             "inboxMessageId": row["messageId"],
@@ -189,5 +208,11 @@ def _run(action: str, root: Path, envelope: dict[str, Any]) -> dict[str, Any]:
 
 if __name__ == "__main__":
     with redirect_stdout(sys.stderr):
-        receipt = _run(sys.argv[1], Path(sys.argv[2]), json.load(sys.stdin))
+        action, root, request = sys.argv[1], Path(sys.argv[2]), json.load(sys.stdin)
+        if action == "wake":
+            from core.research.mentor_wake import receive
+
+            receipt = receive(root, request, _run)
+        else:
+            receipt = _run(action, root, request)
     print(_encode(receipt))

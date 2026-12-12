@@ -10,7 +10,6 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
-from .mentor_codex import codex_turn
 from .mentor_experiment import check_evidence
 from .mentor_loop import run, verify_input
 from .workflow.contracts import sha256_hex
@@ -46,7 +45,14 @@ def inspect_run(root, run_id, data):
                 raise ValueError("executor used different observations")
         if key.endswith(".reviewer"):
             reviews[key] = value["answer"]["decision"]
-    return {"run": run_id, "events": len(state), "rounds": scope["rounds"],
+    wakes = {k: v["wake"] for k, v in state.items() if "wake" in v}
+    for key, wake in wakes.items():
+        if (wake["inbox"] != state[key]["kernelEventId"]
+                or (key + ".ack" in state and wake["inbox"] != state[key + ".ack"]["inbox"])):
+            raise ValueError("wake and acknowledgment differ")
+    decisions = [v for k, v in state.items() if k.endswith(".decision")]
+    return {"run": run_id, "events": len(state), "rounds": scope["rounds"], "wakes": wakes,
+            "decisions": decisions,
             "acks": sum(k.endswith(".ack") for k in state), "pending": pending, "reviews": reviews,
             "finished": "finished" in state, "productionPromotion": False}
 
@@ -67,15 +73,14 @@ def diagnostic(home, *, online=False):
     data = {"source": "0" * 64, "checkpoint": "0" * 64, "step": 0,
             "pairs": [[1, v, False, False, True, False, False, True]
                       for v in ("original", "changed", "no_evidence")]}
-    turns = codex_turn if online else _fixture_turn
-    paused = run(root, run_id, data, 1, turns=turns, limit=2)
+    paused = run(root, run_id, data, 1, offline=not online, limit=2)
     before = _read(root, run_id)
     if paused != {"status": "paused", "after": "1.executor"}:
         raise RuntimeError("diagnostic failed to pause")
-    run(root, run_id, data, 1, turns=turns)
+    run(root, run_id, data, 1, offline=not online)
     after = _read(root, run_id)
     report = inspect_run(root, run_id, data)
-    if (not report["finished"] or report["acks"] != 4 or report["pending"]
+    if (not report["finished"] or report["acks"] != 4 or len(report["wakes"]) != 4 or report["pending"]
             or any(after[k] != v for k, v in before.items())
             or (not online and after["1.decision"]["ruling"] != "veto")):
         raise RuntimeError("diagnostic failed to resume or settle")
@@ -87,7 +92,7 @@ def diagnostic(home, *, online=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "check", "codex-check", "resume"))
+    parser.add_argument("action", choices=("status", "check", "codex-check", "resume", "audit"))
     parser.add_argument("--home", required=True, type=Path)
     parser.add_argument("--run")
     parser.add_argument("--sha256")
@@ -101,6 +106,10 @@ def main():
             raise ValueError("research input hash mismatch")
         data = json.loads(body)
         root = home / "state"
+        if args.action == "audit":
+            # One separate, idempotent follow-up. Never extend a director's stopped campaign.
+            args.run = args.run + "-audit"
+            run(root, args.run, data, 1)
         report = inspect_run(root, args.run, data)
         if args.action == "resume" and not report["finished"]:
             run(root, args.run, data, report["rounds"])

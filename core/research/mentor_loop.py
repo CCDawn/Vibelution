@@ -11,7 +11,6 @@ from pathlib import Path
 from core.infrastructure.file_lock import cross_process_file_lock
 
 from .mentor_bus import MentorBus
-from .mentor_codex import codex_turn
 from .mentor_experiment import check_evidence, execute, paired_metrics
 from .mentor_ledger import MentorLedger
 from .workflow.contracts import sha256_hex
@@ -56,6 +55,8 @@ def _payload(role, number, record, context):
     report = {"kind": context["scope"],
               "method": proposal["method"], "evidence": result["receipt"]["evidenceHash"],
               "gate": check_evidence(bundle)}
+    if "matched" in bundle["artifact"]:
+        report["matched"] = bundle["artifact"]["matched"]
     if role == "reviewer":
         return dict(report, metrics=result["metrics"], claim=proposal["reason"],
                     rule="Synthetic promotion requires strict gain over parent and linear control, no old loss. "
@@ -95,7 +96,7 @@ def _process(run_id, number, role, message, data, parent, turns):
     return result
 
 
-def _drive(ledger, bus, run_id, data, rounds, turns, limit):
+def _drive(ledger, bus, run_id, data, rounds, offline, limit):
     events = ledger.events()
     state = {event["key"]: event["data"] for event in events}
 
@@ -104,6 +105,8 @@ def _drive(ledger, bus, run_id, data, rounds, turns, limit):
         state[key] = value
 
     config = {"rounds": rounds, "data": sha256_hex(data), "schema": 1}
+    if offline:
+        config["offline"] = True
     if "scope" not in state:
         save("scope", "scope_frozen", config)
     if config != state["scope"]:
@@ -111,11 +114,11 @@ def _drive(ledger, bus, run_id, data, rounds, turns, limit):
     if "finished" in state:
         return state["finished"]
     parent = None
-    feedback = {"question": "Did 64 internal steps improve correctness over 0? Compare truncation and changed answers."}
+    feedback = {"question": "Audit paired 0/64-step correctness, first token and truncation. Check group-level reversals."}
     completed = 0
     for number in range(1, rounds + 1):
         context = dict(feedback, remaining=rounds-number, data=config["data"], parent=sha256_hex(parent),
-                       scope="paired replay of supplied observations" if number == 1 else
+                       scope="paired replay of anonymized observations, not a new inference" if number == 1 else
                        "synthetic binary recall only, linear control, fixed training budget")
         prefix = f"{number}."
         for i, role in enumerate(_ROLES):
@@ -129,16 +132,19 @@ def _drive(ledger, bus, run_id, data, rounds, turns, limit):
                     "intent": "decision_request" if role == "director" else "task_assignment",
                     "payload": _payload(role, number, state, context)})
             task = state[assignment]
+            if role in {"reviewer", "director"}:
+                bundle = state[prefix + "executor"]
+                check_evidence(bundle)
+                if task["payload"]["evidence"] != bundle["result"]["receipt"]["evidenceHash"]:
+                    raise ValueError("stale assignment evidence")
             if key not in state:
-                message = bus.deliver(**task)
-                if (message["payload"] != task["payload"] or message["recipient"] != role
-                        or message["status"] == "consumed"):
-                    raise ValueError("inbox assignment mismatch")
-                value = _process(run_id, number, role, message, data, parent, turns)
-                value["kernelEventId"] = message["kernelEventId"]
+                value = bus.dispatch(task, run_id=run_id, number=number, data=data,
+                                     parent=parent, offline=offline)
+                if not value["kernelEventId"] or value["wake"]["inbox"] != value["kernelEventId"]:
+                    raise ValueError("unbound wake receipt")
                 save(key, "work_completed", value)
             ack = bus.ack(message_id=task["message_id"], recipient=role)
-            if ack["status"] != "consumed":
+            if ack["status"] != "consumed" or ack["inboxMessageId"] != state[key]["kernelEventId"]:
                 raise RuntimeError("inbox acknowledgment pending")
             save(key + ".ack", "message_consumed", {"inbox": ack["inboxMessageId"]})
             completed += 1
@@ -171,7 +177,7 @@ def _drive(ledger, bus, run_id, data, rounds, turns, limit):
     return summary
 
 
-def run(root, run_id, data, rounds=3, *, turns=codex_turn, limit=None):
+def run(root, run_id, data, rounds=3, *, offline=False, limit=None):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,48}", run_id) or not 1 <= rounds <= 20:
         raise ValueError("invalid run ID or round count")
     verify_input(data)
@@ -179,7 +185,7 @@ def run(root, run_id, data, rounds=3, *, turns=codex_turn, limit=None):
     with cross_process_file_lock(root / run_id, timeout=2):
         ledger = MentorLedger(root, run_id)
         try:
-            return _drive(ledger, MentorBus(root / "mailbox"), run_id, data, rounds, turns, limit)
+            return _drive(ledger, MentorBus(root / "mailbox"), run_id, data, rounds, offline, limit)
         finally:
             ledger.close()
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -62,8 +63,13 @@ class KernelNotFoundError(KernelError):
     """Raised when a kernel object is missing."""
 
 
-def handle_kernel_event(payload: dict[str, Any], *, session_subscription_origin=None) -> dict[str, Any]:
-    """Accept one input event and run the minimal kernel loop."""
+InboxSignal = Callable[[dict[str, Any]], None]
+
+
+def handle_kernel_event(
+    payload: dict[str, Any], *, session_subscription_origin=None, inbox_signal: InboxSignal | None = None,
+) -> dict[str, Any]:
+    """Accept one event. A private non-session receiver may queue a signal, never run work under the lock."""
 
     if not isinstance(payload, dict):
         raise KernelValidationError("Kernel event payload must be an object.")
@@ -71,6 +77,11 @@ def handle_kernel_event(payload: dict[str, Any], *, session_subscription_origin=
         store = _store()
         index = store.load_index()
         event = _normalize_event(payload)
+        if inbox_signal is not None:
+            metadata = event.get("metadata") or {}
+            if (session_subscription_origin is not None or metadata.get("targetSessionId")
+                    or metadata.get("promptEligible") is not False or len(event["recipients"]) != 1):
+                raise KernelValidationError("Private inbox signal requires a single non-session recipient.")
         if session_subscription_origin is not None:
             # This internal option is supplied by the authenticated Launcher management owner.
             # Payload/metadata fields do not activate the strict native delivery path.
@@ -117,7 +128,7 @@ def handle_kernel_event(payload: dict[str, Any], *, session_subscription_origin=
             _persist_execution_transition(store, index, execution, "created", persist_index=False)
             _persist_execution_transition(store, index, execution, "running", persist_index=False)
 
-            deliveries = [] if trace_only else _deliver_event_to_recipients(event, task)
+            deliveries = [] if trace_only else _deliver_event_to_recipients(event, task, inbox_signal)
             failed_deliveries = [item for item in deliveries if str(item.get("status") or "") != "delivered"]
             if trace_only:
                 outcome_status = "succeeded"
@@ -561,12 +572,16 @@ def _persist_execution_transition(
         store.save_index(index)
 
 
-def _deliver_event_to_recipients(event: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+def _deliver_event_to_recipients(
+    event: dict[str, Any], task: dict[str, Any], inbox_signal: InboxSignal | None = None,
+) -> list[dict[str, Any]]:
     with agent_directory_service.scoped_project_root(_active_project_root()):
-        return _deliver_event_to_recipients_in_project(event, task)
+        return _deliver_event_to_recipients_in_project(event, task, inbox_signal)
 
 
-def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+def _deliver_event_to_recipients_in_project(
+    event: dict[str, Any], task: dict[str, Any], inbox_signal: InboxSignal | None = None,
+) -> list[dict[str, Any]]:
     semantic = event.get("semanticPayload") if isinstance(event.get("semanticPayload"), dict) else {}
     payload = semantic.get("payload") if isinstance(semantic.get("payload"), dict) else {}
     content = str(payload.get("content") or payload.get("message") or task.get("goal") or "").strip()
@@ -668,6 +683,14 @@ def _deliver_event_to_recipients_in_project(event: dict[str, Any], task: dict[st
             wake_message["summary"] = message_summary
             if wake_target:
                 try:
+                    if inbox_signal is not None:
+                        if resolved_target_session or prompt_eligible:
+                            raise KernelValidationError("Unexpected session on a private inbox delivery.")
+                        inbox_signal(deepcopy(message))
+                        delivery["wake"]["wakeStatus"] = "queued"
+                        delivery["historyStatus"] = "not_applicable"
+                        deliveries.append(delivery)
+                        continue
                     delivery["wake"] = session_service.wake_agent_for_inbox_message(wake_message)
                     wake_status = str((delivery.get("wake") or {}).get("wakeStatus") or "").strip()
                     turn_id = str((delivery.get("wake") or {}).get("turnId") or "").strip()
@@ -773,7 +796,7 @@ def _append_collab_body_to_session(
     try:
         _ensure_session_root()
         turn_id = f"collab-{message_id or utc_now_iso()}"
-        session_service._append_session_conversation_event(  # noqa: SLF001 — kernel landing path
+        session_service._append_session_conversation_event(
             normalized_session_id,
             turn_id,
             session_service.EVENT_USER_MESSAGE,

@@ -25,8 +25,9 @@ def test_reopen_during_assignment_and_veto(tmp_path, observations, monkeypatch):
         def __init__(self, root):
             self.root = root
 
-        def deliver(self, **task):
-            return dict(task, kernelEventId=task["message_id"], status="pending")
+        def dispatch(self, task, *, run_id, number, data, parent, offline):
+            value = mentor_loop._process(run_id, number, task["recipient"], task, data, parent, turn)
+            return dict(value, kernelEventId=task["message_id"], wake={"inbox": task["message_id"]})
 
         def ack(self, *, message_id, recipient):
             return {"status": "consumed", "inboxMessageId": message_id}
@@ -49,13 +50,13 @@ def test_reopen_during_assignment_and_veto(tmp_path, observations, monkeypatch):
         return response
 
     def resume():
-        return run(tmp_path, "resume", observations, 2, turns=turn)
+        return run(tmp_path, "resume", observations, 2)
 
     with pytest.raises(TimeoutError):
         resume()
     assert inspect_run(tmp_path, "resume", observations)["pending"] == ["1.reviewer"]
     with pytest.raises(ValueError, match="frozen scope"):
-        run(tmp_path, "resume", observations, 1, turns=turn)
+        run(tmp_path, "resume", observations, 1)
     before = _read(tmp_path, "resume")
     result = resume()
     assert resume() == result

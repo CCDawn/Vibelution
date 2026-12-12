@@ -43,7 +43,12 @@ def paired_metrics(data):
     low = min(totals["cap_to_eos"], totals["eos_to_cap"])
     # Exact paired test concerns truncation only. Triplet dependence limits inference.
     p = min(1.0, 2 * sum(comb(n, i) for i in range(low + 1)) / (2 ** n))
-    return dict(totals, pairs=len(rows), cap_exact_p=round(p, 6))
+    cap_delta = Counter()
+    for group, _, _, _, cap_a, cap_b, *_ in rows:
+        cap_delta[group] += int(cap_b) - int(cap_a)
+    return dict(totals, pairs=len(rows), cap_exact_p=round(p, 6),
+                groups=len(cap_delta), fewer_caps=sum(d < 0 for d in cap_delta.values()),
+                more_caps=sum(d > 0 for d in cap_delta.values()))
 
 
 class MentorExperiment:
@@ -72,6 +77,12 @@ class MentorExperiment:
         plan = prepared["plan"]
         if plan["method"] == "paired":
             body = {"metrics": paired_metrics(self.data), "checkpoint": None}
+            # Include the actual matched flags for small audits, never prompt or answer text.
+            if len(self.data["pairs"]) <= 24:
+                body["matched"] = {
+                    "fields": "group,variant,correct0,correct64,cap0,cap64,first_changed,text_changed",
+                    "rows": sorted(self.data["pairs"]), "source": self.data["source"],
+                }
         else:
             from .mentor_probe import probe
             body = probe(architecture=plan["method"], rate=plan["rate"], parent=self.parent)
