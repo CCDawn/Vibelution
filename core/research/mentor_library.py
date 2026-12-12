@@ -104,7 +104,7 @@ def recall(home):
     excluded = set()
     for rid in ids:
         s = _read(root, rid)
-        if "finished" not in s or s["scope"].get("offline"):
+        if "finished" not in s or s["scope"].get("offline") or s["scope"].get("mode") == "agenda":
             continue
         for key, decision in s.items():
             if not key.endswith(".decision"):

@@ -31,6 +31,18 @@ def receive(root, request, deliver):
     prior = _ROLES[_ROLES.index(role) - 1]
     previous = f"{number - (role == 'mentor')}.{prior}"
     predecessor = None if key == "1.mentor" else state[previous + ".ack"]["inbox"]
+    if key == "1.mentor" and scope.get("mode") == "micro":
+        from .mentor_agenda import parent_cause
+
+        link = work["data"].get("commission", {})
+        if link != envelope["payload"].get("commission", {}):
+            raise ValueError("agenda message mismatch")
+        if link:
+            agenda = _read(root.parent, "agenda-" + link["agenda"])
+            issued = agenda.get(f"{link['index']}.issue")
+            if "finished" in agenda or issued != {"run": run_id, "link": link}:
+                raise ValueError("missing active commission")
+        predecessor = parent_cause(root.parent, link)
     signals = SimpleQueue()
     receipt = deliver("wake", root, envelope, signal=signals.put)
     if "conflict" in receipt:

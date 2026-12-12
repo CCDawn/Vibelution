@@ -13,6 +13,7 @@ from pathlib import Path
 from core.infrastructure.file_lock import cross_process_file_lock
 from core.infrastructure.owned_process import OwnedProcess
 
+from .mentor_agenda import agenda, agenda_status, choices, outlook
 from .mentor_bus import MentorBus
 from .mentor_codex import structured_turn
 from .mentor_ledger import MentorLedger
@@ -26,6 +27,12 @@ RULE = (
     "no lower dev /32 and no lower immediate /64 vs equally trained linear. "
     "Also beat a single hidden tanh control of similar parameter count on delayed blind, "
     "no loss vs it on immediate. 16 blind groups. No production claims."
+)
+SCOPE = (
+    "Exactly ONE prespecified delay and ONE seed per study. No tuning, "
+    "development sweep, selection on outcomes or cross-seed confirmation. "
+    "Limit question, prediction and falsifier to this executable single screen. "
+    "Broader ideas in past records are future work only."
 )
 TASKS = {
     "first": "first marker is 2",
@@ -81,18 +88,21 @@ def compile_spec(answer):
 
 
 def propose(context, data):
+    link = data.get("commission", {})
+    follow = link.get("parent")
     topic = structured_turn(
         "mentor-topic",
         "You are Dawn's research mentor. Pick an open scientific question from prior evidence. "
         "Choose one task and evidence card. Follow up the most recent micro-study when available. "
         "Select its memory ID, address the limitation and avoid the same design. "
+        "Respect the supplied single-screen scope, adapting any broader commission. "
         "Explain how the source affects the design. Do not assume results of other models transfer.",
         schema(
             question=None,
             motivation=None,
-            task=list(TASKS),
+            task=list(context["tasks"]),
             card=list(data["cards"]),
-            memory=[n["id"] for n in data["memory"]["notes"][-5:]],
+            memory=[follow + "/1"] if follow else [n["id"] for n in context["history"]],
         ),
         context,
     )
@@ -101,6 +111,8 @@ def propose(context, data):
     if cards(Path(data["dawn"]))[selection["card"]] != reference:
         raise ValueError("selected source has changed")
     note = next(n for n in data["memory"]["notes"] if n["id"] == selection["memory"])
+    if follow and note["evidence"] != link["evidence"]:
+        raise ValueError("commission refers to stale research memory")
     design = structured_turn(
         "mentor-design",
         "Design an experiment for this topic, using the card with its applicability boundary. "
@@ -116,7 +128,7 @@ def propose(context, data):
             alternative=None,
             falsifier=None,
             sourceUse=None,
-            ticks=[1, 2, 4, 8, 12, 16],
+            ticks=choices(data)[selection["task"]] if link else [1, 2, 4, 8, 12, 16],
             updates=[40, 80, 120],
             rate=[0.003, 0.01, 0.03],
         ),
@@ -273,10 +285,19 @@ def on_message(home, rid, role, payload, data):
             and payload["gate"] == "screen_pass"
         ):
             options.append("replicate")
+    extra = {}
+    if role == "director" and "outlook" in payload:
+        prompt += (
+            " Separately decide whether to commission a new micro study. If there is an "
+            "informative untested alternative, select an eligible next_task and give a specific "
+            "next_question for that task. Accepted negatives are useful. Avoid ceiling effects. "
+            "Stop if blocked, redundant or out of budget. Do not quote blind results. " + SCOPE
+        )
+        extra["next_task"] = ["stop", *payload["outlook"]["eligible"]]
     response = structured_turn(
         role,
         prompt,
-        schema(decision=options, reason=None, next_question=None),
+        schema(decision=options, reason=None, next_question=None, **extra),
         payload,
         options,
     )
@@ -287,17 +308,23 @@ def on_message(home, rid, role, payload, data):
 def assignment(home, rid, role, state, data):
     if role == "mentor":
         memory = data["memory"]
+        link = data.get("commission", {})
+        tasks = list(choices(data)) if link else list(TASKS)
+        if link.get("parent"):
+            tasks = [link["task"]]
+        history = memory["notes"][-3:] if link else memory["notes"][-5:]
         return {
-            "protocol": RULE
+            **({"commission": link} if link else {}),
+            "protocol": RULE + " " + SCOPE
             + " Real CTM with tiny random 24-layer CPU operator fixture; "
             "learn only decision graph over six normalized synchrony values, frozen stream. "
             "6 tokens with markers 1 or 2 at positions 1 and 4, rest nuisance. "
             "96 train /32 dev /64 blind grouped. Delayed score after silent ticks, immediate guard.",
-            "tasks": TASKS,
+            "tasks": {t: TASKS[t] for t in tasks},
             "catalog": {k: v["title"] for k, v in data["cards"].items()},
             "history": [
                 {k: n[k] for k in ("id", "topic", "ruling", "development", "next")}
-                for n in memory["notes"][-5:]
+                for n in history
             ],
             "avoid": memory["negativeIds"][-5:],
         }
@@ -314,7 +341,10 @@ def assignment(home, rid, role, state, data):
         "development": obs["development"],
     }
     if role == "director":
-        return dict(base, review=state["1.reviewer"]["answer"])
+        review = state["1.reviewer"]["answer"]
+        if "commission" in data:
+            base.update(outlook=outlook(data, proposal, review), currentTask=proposal["task"])
+        return dict(base, review=review)
     return dict(
         base,
         design=proposal,
@@ -323,11 +353,20 @@ def assignment(home, rid, role, state, data):
         matched=result.get("matched"),
         reload=result["reloadExact"],
         frozen=result["bodyUnchanged"],
-        scope="micro CTM decision branch, frozen random tiny native-shaped Ling, synthetic tokens",
+        scope="micro CTM decision branch, frozen random tiny native-shaped Ling, synthetic tokens. " + SCOPE,
     )
 
 
-def study(home, dawn, rid):
+def study(home, dawn, rid, *, commission=None):
+    if commission is None:
+        if rid.lower().startswith("micro-auto-"):
+            raise ValueError("resume this study through its agenda")
+        with cross_process_file_lock(home / "state" / "micro-admission", timeout=2):
+            return _study(home, dawn, rid, None)
+    return _study(home, dawn, rid, commission)
+
+
+def _study(home, dawn, rid, commission):
     if not re.fullmatch(r"micro-[a-zA-Z0-9_-]{1,32}", rid):
         raise ValueError("invalid micro study id")
     root = home / "state"
@@ -342,6 +381,13 @@ def study(home, dawn, rid):
 
             if "scope" not in state:
                 data = snapshot(home, dawn)
+                if commission:
+                    data["commission"] = commission
+                    available = choices(data)
+                    if not available or ("task" in commission and commission["task"] not in available):
+                        raise ValueError("research space exhausted")
+                    if len(data["memory"]["excluded"]) + 48 > 6**4:
+                        raise ValueError("sample space exhausted")
                 if not data["memory"]["notes"]:
                     raise ValueError("prior research evidence missing")
                 save(
@@ -357,6 +403,8 @@ def study(home, dawn, rid):
             data = state["scope"]["snapshot"]
             if sha256_hex(data) != state["scope"]["data"] or Path(data["dawn"]) != dawn:
                 raise ValueError("scope mismatch")
+            if data.get("commission") != commission:
+                raise ValueError("study belongs to another agenda")
             bus = MentorBus(root / "mailbox")
             for i, role in enumerate(_ROLES):
                 key = "1." + role
@@ -450,13 +498,19 @@ def status(home, rid):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["run", "status", "library"])
+    parser.add_argument("action", choices=["run", "status", "library", "agenda", "agenda-status"])
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument("--dawn", type=Path, required=True)
     parser.add_argument("--run", default="micro-dawn-001")
+    parser.add_argument("--agenda", default="dawn-001")
+    parser.add_argument("--limit", type=int, default=2)
     args = parser.parse_args()
     home, dawn = args.home.resolve(), args.dawn.resolve()
-    if args.action == "library":
+    if args.action == "agenda":
+        info = agenda(home, dawn, args.agenda, args.limit)
+    elif args.action == "agenda-status":
+        info = agenda_status(home, args.agenda)
+    elif args.action == "library":
         data = snapshot(home, dawn)
         info = {
             "cards": len(data["cards"]),
