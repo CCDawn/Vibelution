@@ -42,14 +42,39 @@ def test_http_search_and_rag_use_matching_formal_body_and_preserve_acl(tmp_path,
     assert exact.status_code == 200
     assert [row["knowledgeItemId"] for row in exact.json()["results"]] == [target["knowledgeItemId"]]
 
-    for mode in ("exact", "bm25", "semantic", "hybrid"):
-        result = client.get(
+    # A fresh data home has no prepared embeddings. Strict semantic must
+    # disclose this, while hybrid must still retrieve the full-body match.
+    from core.web.services.team_knowledge import semantic
+
+    def retrieve(mode):
+        return client.get(
             "/api/knowledge/rag/retrieve",
             params={**common, "query": "proposalPayload", "retrievalMode": mode, "topK": 1, "maxContextChars": 500},
         )
+
+    monkeypatch.setattr(semantic.embeddings, "readiness", lambda **_: {"status": "not_prepared"})
+    offline = retrieve("semantic").json()
+    assert offline["semanticRetrieval"]["status"] == "unavailable"
+    assert not offline["contexts"]
+    fallback = retrieve("hybrid").json()
+    assert fallback["semanticRetrieval"]["effectiveMode"] == "bm25"
+    assert fallback["citations"][0]["knowledgeItemId"] == target["knowledgeItemId"]
+    assert "proposalPayload" in fallback["contexts"][0]["text"]
+
+    # Exercise real indexing, chunk selection and ranking with deterministic
+    # two-dimensional test vectors, independent of local model downloads.
+    monkeypatch.setattr(semantic.embeddings, "readiness", lambda **_: {"status": "ready", "dimension": 2})
+    monkeypatch.setattr(
+        semantic.embeddings, "encode",
+        lambda texts, **_: [[1.0, 0.0] if "proposalpayload" in t.lower() else [0.0, 1.0] for t in texts],
+    )
+    built = semantic.build_knowledge_index(base_id, agent_id=lead["agentId"])
+    assert built["indexedItemCount"] == 2
+    for mode in ("exact", "bm25", "semantic", "hybrid"):
+        result = retrieve(mode)
         assert result.status_code == 200, result.text
         payload = result.json()
-        assert payload["summary"]["contextCount"] == 1
+        assert payload["summary"]["contextCount"] == 1, (mode, payload["summary"])
         assert "proposalPayload" in payload["contexts"][0]["text"]
         assert payload["citations"][0]["knowledgeItemId"] == target["knowledgeItemId"]
         assert payload["citations"][0]["sourceArtifactIds"] == [source["sourceArtifactId"]]

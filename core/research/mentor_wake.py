@@ -48,7 +48,12 @@ def receive(root, request, deliver):
     if delivered != envelope:
         raise ValueError("Wake body mismatch")
     turns = _fixture_turn if work["offline"] else codex_turn
-    value = _process(run_id, number, role, delivered, work["data"], work["parent"], turns)
+    if scope.get("mode") == "micro":
+        from .mentor_micro import on_message
+
+        value = on_message(root.parent.parent, run_id, role, delivered["payload"], work["data"])
+    else:
+        value = _process(run_id, number, role, delivered, work["data"], work["parent"], turns)
     value["kernelEventId"] = receipt["kernelEventId"]
     value["wake"] = {
         "agent": receipt["recipientAgentId"], "inbox": receipt["inboxMessageId"],
