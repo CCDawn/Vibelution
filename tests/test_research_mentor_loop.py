@@ -1,0 +1,102 @@
+"""Local bounded research worker recovery and evidence checks."""
+
+import json
+from contextlib import closing
+from sqlite3 import connect
+
+import pytest
+
+from core.research.mentor_codex import _read_turn, _spec
+from core.research.mentor_local import _fixture_turn, _read, inspect_run
+from core.research.mentor_loop import decide, run
+
+
+@pytest.fixture
+def observations():
+    return {"source": "a" * 64, "checkpoint": "b" * 64, "step": 10,
+            "pairs": [[0, variant, False, False, False, True, False, True]
+                      for variant in ("original", "changed", "no_evidence")]}
+
+
+def test_reopen_during_assignment_and_veto(tmp_path, observations, monkeypatch):
+    from core.research import mentor_loop
+
+    class Bus:
+        def __init__(self, root):
+            self.root = root
+
+        def deliver(self, **task):
+            return dict(task, kernelEventId=task["message_id"], status="pending")
+
+        def ack(self, *, message_id, recipient):
+            return {"status": "consumed", "inboxMessageId": message_id}
+
+    monkeypatch.setattr(mentor_loop, "MentorBus", Bus)
+    roles = []
+
+    def turn(role, payload, options):
+        response = _fixture_turn(role, payload, options)
+        if role == "reviewer" and role not in roles:
+            roles.append(role)
+            raise TimeoutError
+        roles.append(role)
+        if role == "director":
+            assert "inherit" not in options and "inherit_stop" not in options
+            if payload["remaining"]:
+                response["answer"]["decision"] = "continue"
+        if role == "mentor" and "gated" in options:
+            response["answer"]["method"] = "gated"
+        return response
+
+    def resume():
+        return run(tmp_path, "resume", observations, 2, turns=turn)
+
+    with pytest.raises(TimeoutError):
+        resume()
+    assert inspect_run(tmp_path, "resume", observations)["pending"] == ["1.reviewer"]
+    with pytest.raises(ValueError, match="frozen scope"):
+        run(tmp_path, "resume", observations, 1, turns=turn)
+    before = _read(tmp_path, "resume")
+    result = resume()
+    assert resume() == result
+    assert roles == ["mentor", "reviewer", "reviewer", "director", "mentor", "reviewer", "director"]
+    state = _read(tmp_path, "resume")
+    assert before["1.executor"] == state["1.executor"]
+    assert state["2.decision"]["ruling"] == "veto"
+    assert state["2.decision"]["parent"] == state["1.decision"]["parent"]
+    assert result["productionPromotion"] is False
+    with closing(connect(tmp_path / "mentor-workflow.sqlite3")) as db:
+        assert db.execute("SELECT status FROM workflow_runs").fetchone() == ("succeeded",)
+    bundle, proposal, review, director = [state["2." + k] for k in ("executor", "mentor", "reviewer", "director")]
+    with pytest.raises(ValueError, match="independent"):
+        decide(bundle, proposal, review, dict(director, thread=review["thread"]))
+    with pytest.raises(ValueError, match="different evidence"):
+        decide(bundle, proposal, review, dict(director, evidence="unrelated"))
+    bundle["artifact"]["metrics"]["old_correct"] = -1
+    with pytest.raises(ValueError, match="receipt"):
+        decide(bundle, proposal, review, director)
+
+
+def test_status_never_creates_a_run(tmp_path, observations):
+    import sqlite3
+
+    with pytest.raises(sqlite3.OperationalError):
+        inspect_run(tmp_path, "missing", observations)
+    assert not list(tmp_path.iterdir())
+
+
+def test_codex_does_not_accept_tool_actions_or_unavailable_choices():
+    schema = _spec("director", ["stop"])
+    answer = {"decision": "inherit", "reason": "x", "next_question": "y"}
+    events = [{"type": "thread.started", "thread_id": "t"},
+              {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(answer)}},
+              {"type": "turn.completed"}]
+
+    def parse():
+        return _read_turn("\n".join(map(json.dumps, events)), schema)
+
+    with pytest.raises(ValueError, match="choice"):
+        parse()
+    events[1]["item"]["type"] = "command_execution"
+    with pytest.raises(RuntimeError, match="tool action"):
+        parse()
