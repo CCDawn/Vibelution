@@ -33,7 +33,8 @@ _SHORT_REVISION = re.compile(r"[A-Za-z0-9._:/-]{1,12}\Z")
 _FAILURES = {"failed", "error", "timed_out", "timeout", "incomplete", "budget_exhausted"}
 _TERMINAL = _FAILURES | {"done", "completed", "succeeded", "success", "stopped", "cancelled", "canceled",
                        "closed", "dropped", "exited", "stale", "superseded", "archived", "settled"}
-_ACTIVE = {"created", "queued", "sent", "running", "waiting_external", "stopping", "cancelling",
+_PASSIVE_HISTORY = _TERMINAL - _FAILURES
+_ACTIVE = {"created", "queued", "starting", "sent", "running", "waiting_external", "stopping", "cancelling",
            "pausing", "pause_requested", "stop_unconfirmed"}
 _ATTENTION = {"blocked", "reconciliation_required", "waiting", "waiting_human", "awaiting_approval",
               "needs_continue", "paused_limit"}
@@ -276,7 +277,9 @@ class RuntimeWatchObserver:
     def _prune(self, projects):
         for category in ("sources", "rows"):
             self._state[category] = {key: item for key, item in self._state[category].items()
-                if projects.get(item["projectId"]) == item["binding"]}
+                if projects.get(item["projectId"]) == item["binding"]
+                and not (category == "rows" and item["runtimeKind"] in KINDS
+                         and item.get("status") in _PASSIVE_HISTORY and not item.get("wasActive"))}
         self._fresh = {key: value for key, value in self._fresh.items()
                        if value[0]["projectId"] in projects and self.current(value[0])}
         self._runtime_fresh.intersection_update(self._fresh)
@@ -411,22 +414,43 @@ class RuntimeWatchObserver:
         return event
 
     def _observe(self, project, row, binding, now):
-        ref = _reference(project, row)
-        if self._runtime_observation_only(ref):
-            return []
-        status, revision = row.get("status"), row.get("revision")
-        if not isinstance(status, str) or not _ID.fullmatch(status) or not isinstance(revision, str) or not 1 <= len(revision) <= 160:
-            raise ValueError("runtime_watch_metadata_invalid")
-        key = _digest(ref)
-        progress = row.get("progressFingerprint")
-        if progress is not None and (not isinstance(progress, str) or not _HASH.fullmatch(progress)):
-            raise ValueError("runtime_watch_progress_invalid")
+        return self._observe_page(project, [row], binding, now)
+
+    def _observe_page(self, project, rows, binding, now):
+        # Validate the whole page before advancing any episode or its grace period.
+        pending, seen = [], set()
+        for row in rows:
+            ref = _reference(project, row)
+            key = _digest(ref)
+            if key in seen:
+                raise ValueError("runtime_watch_page_invalid")
+            seen.add(key)
+            if self._runtime_observation_only(ref):
+                continue
+            status, revision = row.get("status"), row.get("revision")
+            if (not isinstance(status, str) or not _ID.fullmatch(status)
+                    or not isinstance(revision, str) or not 1 <= len(revision) <= 160):
+                raise ValueError("runtime_watch_metadata_invalid")
+            progress = row.get("progressFingerprint")
+            if progress is not None and (not isinstance(progress, str) or not _HASH.fullmatch(progress)):
+                raise ValueError("runtime_watch_progress_invalid")
+            if status in _PASSIVE_HISTORY and key not in self._state["rows"]:
+                continue
+            pending.append((key, ref, status, progress))
+        new_rows = sum(key not in self._state["rows"] for key, *_ in pending)
+        if len(self._state["rows"]) + new_rows > _MAX_ROWS:
+            raise ValueError("runtime_watch_capacity")
+        events = []
+        for key, ref, status, progress in pending:
+            events.extend(self._record_observation(key, ref, status, progress, binding, now))
+        return events
+
+    def _record_observation(self, key, ref, status, progress, binding, now):
+        project = ref["projectId"]
         # Control CAS versions and updatedAt can change on every heartbeat.
         # Without owner progress evidence only a status transition is progress.
         fingerprint = _digest([status, progress])
         previous = self._state["rows"].get(key)
-        if previous is None and len(self._state["rows"]) >= _MAX_ROWS:
-            raise ValueError("runtime_watch_capacity")
         changed = previous is None or previous["fingerprint"] != fingerprint
         for event_id, observation in list(self._fresh.items()):
             if all(observation[0].get(field) == ref.get(field) for field in ("projectId", *_FIELDS)):
@@ -578,12 +602,9 @@ class RuntimeWatchObserver:
             raise ValueError("runtime_watch_page_invalid")
         if query["offset"] and source.get("snapshot") and page["snapshot"] != source["snapshot"]:
             raise ValueError("runtime_watch_snapshot_changed")
-        events, seen = [], set()
-        for row in page["operations"]:
-            if not isinstance(row, dict) or row.get("kind") != kind or row.get("resourceId") in seen:
-                raise ValueError("runtime_watch_page_invalid")
-            seen.add(row["resourceId"])
-            events.extend(self._observe(project, row, source["binding"], now))
+        if any(not isinstance(row, dict) or row.get("kind") != kind for row in page["operations"]):
+            raise ValueError("runtime_watch_page_invalid")
+        events = self._observe_page(project, page["operations"], source["binding"], now)
         source["offset"], source["snapshot"] = following or 0, page["snapshot"]
         if query["offset"] == 0:
             source["scanFromZero"], source["scanSnapshot"] = True, page["snapshot"]

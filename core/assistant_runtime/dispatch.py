@@ -38,6 +38,7 @@ from core.external_agent.contracts import TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
 
 _PROJECT_DISCOVERY_SECONDS = 4.0
+_PROJECT_OVERVIEW_SECONDS = 8.0
 _RESTART_RECOVERY_WINDOW_SECONDS = 60.0
 _RECOVERY_WAIT_MAX_SECONDS = 10.0
 _RECOVERY_FAST_FAIL_MAX_SECONDS = 2.5
@@ -1246,9 +1247,12 @@ class DispatchService:
         return {**payload, "projectId": project_id, "scope": scope, "dispatchContext": context, "catalogComplete": False}
 
     async def available_projects(self, *, offset: int = 0, limit: int = 8,
-                                 expected_revision: int | None = None) -> dict[str, Any]:
+                                 expected_revision: int | None = None, include_overview: bool = False) -> dict[str, Any]:
         """List callable projects without starting offline worktrees or tasks."""
         revision = self._registry_revision
+        generation = self._registry_gate_generation
+        if include_overview:
+            limit = min(limit, 4)
         if (offset or expected_revision is not None) and expected_revision != revision:
             raise DispatchError("项目授权列表已变化或续页缺少版本，请从 projects 首页重新查询。", code="PROJECT_REGISTRY_CHANGED")
         registered = self.project_ids()
@@ -1352,6 +1356,27 @@ class DispatchService:
             async with anyio.create_task_group() as tasks:
                 for key in project_ids:
                     tasks.start_soon(check, key)
+        summaries = {}
+        if include_overview:
+            from .management_projection import project_overview_for_model
+
+            async def summarize(key):
+                try:
+                    result = await self.management.platform_overview(
+                        key, sections=["inventory", "dispatches", "recent_errors"])
+                    summaries[key] = project_overview_for_model(result, key)
+                except Exception:
+                    # A denied or malformed read cannot erase another project's facts.
+                    summaries[key] = {"status": "unavailable"}
+
+            if generation != self._registry_gate_generation:
+                raise DispatchError("项目授权已变化，请重新查询。", code="PROJECT_REGISTRY_CHANGED")
+            with anyio.move_on_after(_PROJECT_OVERVIEW_SECONDS):
+                async with anyio.create_task_group() as tasks:
+                    for key in available:
+                        tasks.start_soon(summarize, key)
+            if generation != self._registry_gate_generation:
+                raise DispatchError("项目授权已变化，请重新查询。", code="PROJECT_REGISTRY_CHANGED")
         current = self._admitted_projects()
         for key in tuple(available):
             if current.get(key) != bindings[key]:
@@ -1359,7 +1384,11 @@ class DispatchService:
                 skipped[key] = {"projectId": key, "code": "PROJECT_BINDING_CHANGED",
                                 "message": "检查期间项目授权发生变化，本轮已跳过。"}
         reasons = list(dict.fromkeys(row["message"] for row in skipped.values()))
-        return {"projects": [{"projectId": key} for key in project_ids if key in available],
+        projects = [{"projectId": key} for key in project_ids if key in available]
+        if include_overview:
+            for row in projects:
+                row["overview"] = summaries.get(row["projectId"], {"status": "timeout"})
+        return {"projects": projects,
                 "skippedProjects": list(skipped.values()), "total": len(registered), "offset": offset,
                 "registryRevision": revision,
                 "nextOffset": offset + limit if offset + limit < len(registered) else None,

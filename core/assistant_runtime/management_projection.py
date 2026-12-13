@@ -86,3 +86,42 @@ def project_management_asset(action: str, result: dict, project_id: str, paramet
     if "code" in response:
         response["code"] = response["code"].replace("DOCUMENTATION_", "ASSET_")
     return response
+
+
+def project_overview_for_model(result: dict, project_id: str) -> dict:
+    """Only counts and known source names cross the multi-project boundary."""
+    from .runtime_watch import KINDS
+
+    if result.get("projectId") != project_id:
+        raise ValueError("overview_project_changed")
+    summary = {}
+    for section in ("inventory", "dispatches", "recentErrors"):
+        status = (result.get(section) or {}).get("status")
+        summary[section] = status if status in ("available", "partial", "unavailable") else "unavailable"
+
+    def count(value):
+        if type(value) is not int or not 0 <= value <= 10**12:
+            raise ValueError("invalid_overview_count")
+        return value
+
+    operations = (result.get("inventory") or {}).get("activeOperations") or {}
+    if summary["inventory"] != "unavailable" and operations.get("available") is True:
+        summary["activeOperations"] = count(operations["total"])
+        attention, gaps = operations.get("attentionByKind"), operations.get("incompleteKinds")
+        if (isinstance(attention, dict) and isinstance(gaps, list)
+                and all(k in KINDS for k in (*attention, *gaps))):
+            summary["attentionByKind"] = {k: count(v) for k, v in attention.items()}
+            summary["incompleteKinds"] = sorted(set(gaps))
+        else:
+            # Older backends cannot distinguish missing observations from zero.
+            summary["inventory"] = "partial"
+        if operations.get("partial") is not False or gaps:
+            summary["inventory"] = "partial"
+    elif summary["inventory"] == "available":
+        summary["inventory"] = "partial"
+    if summary["dispatches"] != "unavailable":
+        summary["pendingApprovals"] = count(result["dispatches"]["pendingApprovalsCount"])
+        summary["stuckOrFailedDispatches"] = count(result["dispatches"]["stuckOrFailedCount"])
+    if summary["recentErrors"] != "unavailable":
+        summary["errors24h"] = count(result["recentErrors"]["errorCount"])
+    return summary

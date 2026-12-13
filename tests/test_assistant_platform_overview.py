@@ -636,7 +636,14 @@ async def test_platform_overview_end_to_end_client_adapter_and_action(tmp_path: 
             return await fn(sdk)
 
         adapter = ManagementAdapter(tmp_path / "profile", {"proj-1": project_root}, call_project)
-        dispatch = SimpleNamespace(management=adapter, projects={"proj-1": project_root}, project_ids=lambda: ["proj-1"])
+        from core.assistant_runtime.dispatch import DispatchService
+
+        async def healthy():
+            return {"status": "healthy"}
+
+        monkeypatch.setattr(sdk, "diagnostics", healthy)
+        dispatch = DispatchService(tmp_path / "profile", {"proj-1": project_root}, client_factory=lambda *a, **k: sdk)
+        dispatch.management = adapter
         bind_actions(dispatch, asyncio.get_running_loop())
         try:
             described = await asyncio.to_thread(execute_action, "describe", {"action": "platform_overview"})
@@ -654,6 +661,14 @@ async def test_platform_overview_end_to_end_client_adapter_and_action(tmp_path: 
             assert result["untrustedContent"] is True
             # Default bind succeeded with platform:overview:read automatically
             assert OVERVIEW_SCOPE in sdk._state["management"]["scopes"]
+
+            monkeypatch.setattr(overview_mod, "_collect_active_operations_count", lambda gateway: {
+                "available": True, "total": 3, "partial": False, "incompleteKinds": [],
+                "byKind": {"team_run": 3}, "attentionByKind": {"team_run": 1}})
+            page = await asyncio.to_thread(execute_action, "projects", {"include_overview": True})
+            summary = page["projects"][0]["overview"]
+            assert summary["attentionByKind"] == {"team_run": 1} and summary["activeOperations"] == 3
+            assert len(json.dumps(page, ensure_ascii=False)) < ACTION_RESULT_MODEL_CHARS
         finally:
             unbind_actions(dispatch)
 
@@ -679,3 +694,61 @@ def test_collect_freshness_projects_assistant_host_layer(tmp_path: Path, monkeyp
     assert overview["status"] == "available"
     assert overview["requiredAction"] == "reload_assistant_host"
     assert overview["layers"]["assistantHost"] == {"current": False, "action": "reload_assistant_host"}
+
+
+def test_platform_followup_scene_failure_stays_unavailable_in_cache(tmp_path, monkeypatch):
+    from core.web.services import runtime_scene_service
+
+    def fail(*args, **kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(runtime_scene_service, "read_recent_scene_events", fail)
+    for _ in range(2):
+        assert overview_mod._scan_scene_events(tmp_path, max_hours=24, now=overview_mod._utcnow()) == ([], 0, False)
+
+
+def test_platform_followup_overview_reports_gaps_and_attention_without_identities(tmp_path, monkeypatch):
+    from core.web.services import session_service
+    from core.web.services.external_management import runtime_operations
+
+    def inventory(root, *, max_rows, include_journal):
+        assert include_journal is False
+        return {"sourceCoverage": [
+            {"source": "running_controller", "state": "available", "complete": True},
+            {"source": "scheduler", "state": "unavailable", "complete": False},
+            {"source": "persisted_queue", "state": "available", "complete": True}],
+            "turns": [{"status": "running"}], "queues": [{"status": "blocked", "sessionId": "private-id"}]}
+
+    def snapshot(gateway, kind):
+        states = {"external_task": ["succeeded", "awaiting_approval"], "research_run": ["archived", "waiting_human"],
+                  "self_evolution_run": ["done"], "runtime_task": ["idle", "unknown", "closed"]}
+        full = kind != "runtime_task"
+        return [{"status": s} for s in states.get(kind, [])], {
+            "source": kind, "state": "available" if full else "partial", "complete": full}
+
+    monkeypatch.setattr(session_service, "read_session_runtime_inventory", inventory)
+    monkeypatch.setattr(runtime_operations, "_snapshot", snapshot)
+    gateway, _ = _make_gateway(tmp_path)
+    result = gateway.read_platform_overview(PlatformOverviewQuery(sections=["inventory"]))
+    ops = result["inventory"]["activeOperations"]
+    assert ops["partial"] and ops["total"] == 4
+    assert set(ops["incompleteKinds"]) == {"session_turn", "runtime_task"}
+    assert ops["attentionByKind"] == {"session_queue": 1, "external_task": 1, "research_run": 1}
+    assert "private-id" not in json.dumps(result)
+    assert any("session_turn" in s and "runtime_task" in s for s in result["anomalies"])
+    assert any("3 项" in s and "待跟进" in s for s in result["anomalies"])
+
+
+def test_platform_followup_stable_pages_when_resource_ids_repeat(tmp_path, monkeypatch):
+    from core.web.services.external_management import runtime_operations
+
+    rows = [{"kind": "session_queue", "resourceId": "q", "sessionId": sid, "teamId": "", "flowId": "",
+             "status": "blocked"} for sid in ("a", "b")]
+    monkeypatch.setattr(runtime_operations, "_snapshot", lambda gateway, kind: (
+        list(rows), {"source": kind, "state": "available", "complete": True}))
+    gateway, _ = _make_gateway(tmp_path)
+    query = {"kind": "session_queue", "limit": 1}
+    first = runtime_operations.read_operations(gateway, query)
+    rows.reverse()
+    second = runtime_operations.read_operations(gateway, dict(query, offset=1, expected_snapshot=first["snapshot"]))
+    assert {page["operations"][0]["sessionId"] for page in (first, second)} == {"a", "b"}

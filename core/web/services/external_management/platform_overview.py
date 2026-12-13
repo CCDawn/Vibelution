@@ -59,7 +59,7 @@ def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> 
     with _SCENE_EVENT_CACHE_LOCK:
         cached = _SCENE_EVENT_CACHE.get(cache_key)
         if cached is not None and (time.monotonic() - cached["at"]) < _SCENE_EVENT_CACHE_TTL_SECONDS:
-            return list(cached["events"]), cached["scenes_scanned"], True
+            return list(cached["events"]), cached["scenes_scanned"], cached["available"]
 
     try:
         payload = runtime_scene_service.read_recent_scene_events(
@@ -79,6 +79,7 @@ def _scan_scene_events(project_root: Path, *, max_hours: int, now: datetime) -> 
             "at": time.monotonic(),
             "events": list(events),
             "scenes_scanned": scenes_scanned,
+            "available": available,
         }
     return list(events), scenes_scanned, available
 
@@ -217,8 +218,9 @@ def _collect_project_instances_count() -> dict[str, Any]:
         return {"available": False, "reason": "instances_unavailable"}
 
 
-_INACTIVE_OPERATION_STATUSES = frozenset({
-    "completed", "failed", "stopped", "cancelled", "timed_out", "settled", "idle", "empty",
+_FOLLOW_UP_STATUSES = frozenset({
+    "blocked", "waiting", "waiting_human", "awaiting_approval", "reconciliation_required",
+    "needs_continue", "paused_limit", "stop_unconfirmed",
 })
 
 
@@ -231,66 +233,64 @@ def _collect_active_operations_count(gateway: Any) -> dict[str, Any]:
     rather than walking up to 10,000 historical turn-journal directories on
     disk; historical journal-only turns are not counted here.
     """
+    from core.web.services import session_service
+
+    from . import runtime_operations
+
+    by_kind: dict[str, int] = {}
+    attention: dict[str, int] = {}
+    complete: set[str] = set()
+
+    def count(kind, rows, sources):
+        if not any(source.get("state") in {"available", "partial"} for source in sources):
+            return
+        active = waiting = 0
+        full = all(source.get("state") == "available" and source.get("complete") is True for source in sources)
+        for row in rows:
+            status = row.get("status") if isinstance(row, dict) else None
+            if not isinstance(status, str) or status in {"", "unknown"}:
+                full = False
+                continue
+            if status in _FOLLOW_UP_STATUSES:
+                waiting += 1
+            if status not in {"idle", "empty"} and not runtime_operations.is_terminal(kind, status):
+                active += 1
+        by_kind[kind] = active
+        if waiting:
+            attention[kind] = waiting
+        if full:
+            complete.add(kind)
+
     try:
-        from core.web.services import session_service
+        session_obs = session_service.read_session_runtime_inventory(
+            gateway.project_root, max_rows=_LIVE_RUNTIME_OPERATIONS_LIMIT, include_journal=False,
+        )
+        coverage = {item["source"]: item for item in session_obs["sourceCoverage"] if isinstance(item, dict)}
+        count("session_turn", session_obs["turns"], [coverage.get(src, {}) for src in ("running_controller", "scheduler")])
+        count("session_queue", session_obs["queues"], [coverage.get("persisted_queue", {})])
+    except Exception:  # noqa: BLE001 -- still collect independent runtime owners
+        pass
 
-        from . import runtime_operations
-
-        by_kind: dict[str, int] = {}
-        available_sources = 0
-
+    for kind in runtime_operations.KINDS:
+        if kind in {"session_turn", "session_queue"}:
+            continue
         try:
-            session_obs = session_service.read_session_runtime_inventory(
-                gateway.project_root,
-                max_rows=_LIVE_RUNTIME_OPERATIONS_LIMIT,
-                include_journal=False,
-            )
-            coverage_by_source = {
-                str(item.get("source") or ""): item
-                for item in (session_obs.get("sourceCoverage") or [])
-                if isinstance(item, dict)
-            }
-            if any(
-                coverage_by_source.get(src, {}).get("state") not in {None, "unavailable"}
-                for src in ("running_controller", "scheduler")
-            ):
-                available_sources += 1
-                by_kind["session_turn"] = sum(
-                    1
-                    for row in (session_obs.get("turns") or [])
-                    if isinstance(row, dict) and row.get("status") not in _INACTIVE_OPERATION_STATUSES
-                )
-            if coverage_by_source.get("persisted_queue", {}).get("state") not in {None, "unavailable"}:
-                available_sources += 1
-                by_kind["session_queue"] = sum(
-                    1
-                    for row in (session_obs.get("queues") or [])
-                    if isinstance(row, dict) and row.get("status") not in _INACTIVE_OPERATION_STATUSES
-                )
+            rows, source = runtime_operations._snapshot(gateway, kind)
+            count(kind, rows, [source])
         except Exception:  # noqa: BLE001
-            pass
+            continue
 
-        for kind in runtime_operations.KINDS:
-            if kind in {"session_turn", "session_queue"}:
-                continue
-            try:
-                rows, coverage = runtime_operations._snapshot(gateway, kind)
-                active_rows = [row for row in rows if row.get("status") not in _INACTIVE_OPERATION_STATUSES]
-                by_kind[kind] = len(active_rows)
-                if coverage.get("state") != "unavailable":
-                    available_sources += 1
-            except Exception:  # noqa: BLE001
-                continue
-        if available_sources == 0:
-            return {"available": False, "reason": "operations_unavailable"}
-        return {
-            "available": True,
-            "partial": available_sources < len(runtime_operations.KINDS),
-            "total": sum(by_kind.values()),
-            "byKind": {k: v for k, v in sorted(by_kind.items()) if v > 0},
-        }
-    except Exception:  # noqa: BLE001
+    if not by_kind:
         return {"available": False, "reason": "operations_unavailable"}
+    incomplete = sorted(set(runtime_operations.KINDS) - complete)
+    return {
+        "available": True,
+        "partial": bool(incomplete),
+        "incompleteKinds": incomplete,
+        "total": sum(by_kind.values()),
+        "byKind": {k: v for k, v in sorted(by_kind.items()) if v > 0},
+        "attentionByKind": dict(sorted(attention.items())),
+    }
 
 
 def _collect_sessions_count(project_root: Path) -> dict[str, Any]:
@@ -694,6 +694,12 @@ def _build_anomalies(payload: dict[str, Any]) -> list[str]:
             failed_sessions = int((sessions.get("byStatus") or {}).get("failed", 0))
             if failed_sessions > 0:
                 anomalies.append(f"会话异常：有 {failed_sessions} 个会话处于失败状态。")
+        operations = inventory.get("activeOperations") or {}
+        if operations.get("incompleteKinds"):
+            anomalies.append(f"运行清单不完整：{'、'.join(operations['incompleteKinds'])}，不能据此排除其他任务。")
+        attention = operations.get("attentionByKind") or {}
+        if attention:
+            anomalies.append(f"有 {sum(attention.values())} 项运行待跟进：{'、'.join(attention)}。")
         if inventory.get("status") != "available":
             missing = [
                 key for key in ("agents", "teams", "rooms", "projectInstances", "activeOperations", "sessions")

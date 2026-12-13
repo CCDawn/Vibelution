@@ -229,7 +229,9 @@ def _scan(folder, *, key, prefix="", budget=None):
     budget = [_MAX_FILES, _MAX_BYTES] if budget is None else budget
     with stable_directory_reader(folder) as read_file:
         for visited, path in enumerate(folder.iterdir()):
-            if visited >= _MAX_FILES * 3:
+            # Allow one overflow record plus registry index and lock entries
+            # even for small page budgets. Only JSON snapshots spend read slots.
+            if visited >= (_MAX_FILES + 1) * 3:
                 complete = False
                 break
             if path.name.endswith(".json") and path.name.startswith(prefix) and not path.name.startswith("_"):
@@ -595,6 +597,14 @@ def _source(gateway, kind):
         "team_run": _team_runs, "research_run": _research_runs}.get(kind, lambda g: _managed_runs(g, kind))(gateway)
 
 
+def _operation_identity(row):
+    return (row["kind"], row["resourceId"], row["sessionId"], row["teamId"], row["flowId"])
+
+
+def is_terminal(kind, status):
+    return status in _TERMINAL_BY_KIND.get(kind, _TERMINAL)
+
+
 def _snapshot(gateway, kind):
     try:
         source = _source(gateway, kind)
@@ -607,7 +617,7 @@ def _snapshot(gateway, kind):
     for item in raw:
         try:
             projected = _project(kind, item)
-            identity = tuple(projected[key] for key in ("resourceId", "sessionId", "teamId", "flowId"))
+            identity = _operation_identity(projected)
             if identity in seen:
                 raise ValueError("Ambiguous operation identity")
             seen.add(identity)
@@ -650,13 +660,13 @@ def read_operations(gateway, query):
         rows, source_state = _snapshot(gateway, selected)
         observed.extend(rows)
         operations.extend(row for row in rows if filter_state == "all" or
-            (row["status"] in _TERMINAL_BY_KIND.get(selected, _TERMINAL)) == (filter_state == "terminal"))
+            is_terminal(selected, row["status"]) == (filter_state == "terminal"))
         coverage.append(source_state)
-    operations.sort(key=lambda row: (row["kind"], row["resourceId"]))
+    operations.sort(key=_operation_identity)
     # Bind the entire admitted observation, including rows outside this page and
     # the state filter. A digest of partial coverage never proves an unseen tail.
     # This is a consistency fence between scans, not a frozen native snapshot.
-    observed.sort(key=lambda row: (row["kind"], row["resourceId"], row["sessionId"], row["teamId"], row["flowId"]))
+    observed.sort(key=_operation_identity)
     snapshot = _fingerprint({"kind": kind or None, "state": filter_state, "operations": observed, "coverage": coverage})
     if expected_snapshot is not None and expected_snapshot != snapshot:
         raise ManagementError("RUNTIME_SNAPSHOT_CHANGED", 409)
