@@ -35,7 +35,8 @@ _TERMINAL = _FAILURES | {"done", "completed", "succeeded", "success", "stopped",
                        "closed", "dropped", "exited", "stale", "superseded", "archived", "settled"}
 _ACTIVE = {"created", "queued", "sent", "running", "waiting_external", "stopping", "cancelling",
            "pausing", "pause_requested", "stop_unconfirmed"}
-_ATTENTION = {"blocked", "reconciliation_required", "waiting", "waiting_human", "awaiting_approval"}
+_ATTENTION = {"blocked", "reconciliation_required", "waiting", "waiting_human", "awaiting_approval",
+              "needs_continue", "paused_limit"}
 _ISSUES = {"terminal", "blocked", "attention_required", "no_progress", "read_failed", "coverage_unavailable", "control_settled"}
 _FIELDS = ("runtimeKind", "resourceId", "sessionId", "teamId", "flowId")
 _PAGE_SIZE = 3

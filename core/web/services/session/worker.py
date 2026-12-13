@@ -35,6 +35,7 @@ from .accepted_prompt_config import load_accepted_prompt_config, pin_agent_promp
 from . import control as _stop_control
 from core.orchestration.context_engine import AgentContextInterrupted
 from core.orchestration.turn_stop_signal import attach_stop_event
+from core.orchestration.verify_on_stop import reset_verify_on_stop_turn, update_pending_code_check
 from core.web.services.session.research_thinking_budget import (
     build_research_thinking_budget_segment,
 )
@@ -166,7 +167,7 @@ def _continuation_tool_observations(result: Any) -> list[tuple[str, bool]]:
             "name": name,
             "arguments": _normalized_tool_signature_value(arguments),
             "status": status,
-            "observation": _normalized_tool_signature_value(
+            "observation": turn_stuck_analyzer.normalize_observation(
                 error_code or error or result_value
             ),
         }
@@ -925,6 +926,13 @@ def _session_context_allows_internal_auto_continue(context: dict[str, Any]) -> b
     explicit = s._normalize_optional_bool(context.get("allow_internal_auto_continue"))
     if explicit is not None:
         return bool(explicit)
+    # Only the direct user's original message may opt this turn in. Never
+    # inspect composed context, attachments, tool output or agent messages.
+    if (context.get("raw_user_message_source") == "raw"
+            and context.get("user_message_source") in {"raw_meaningful", "raw_dialogue", "raw_with_attachments"}):
+        message = str(context.get("raw_user_message") or "").strip()
+        if message.startswith(("自主执行：", "自主执行:")) and message[len("自主执行："):].strip():
+            return True
     metadata = (
         context.get("message_metadata")
         if isinstance(context.get("message_metadata"), dict)
@@ -3027,6 +3035,12 @@ def _sync_agent_turn_status_token_budget(agent: Any, *, used: int, total: int) -
         return
 
 
+_PENDING_CHECK_GUIDANCE = (
+    "上次代码改动后还缺少通过的检查。请在原授权内核对改动、修复失败并复验，"
+    "不要重复已完成的操作。无法验证时说明具体阻碍并返回 blocked 或 needs_input。"
+)
+
+
 def _run_session_continuation_loop(
     agent: Any,
     *,
@@ -3126,6 +3140,7 @@ def _run_session_continuation_loop(
     turn_stuck_records: list = []
     consecutive_no_progress_turns = 0
     continuation_progress_advanced = False
+    pending_code_check = False
     if not history_messages:
         clear_provider_replay = getattr(agent, "clear_chat_provider_replay_state", None)
         if callable(clear_provider_replay):
@@ -3289,9 +3304,11 @@ def _run_session_continuation_loop(
                 used=cumulative_session_tokens,
                 total=token_budget_line,
             )
+            if allow_internal_auto_continue:
+                reset_verify_on_stop_turn()
             result = s.run_existing_agent_single_turn(
                 agent,
-                initial_prompt=prompt,
+                initial_prompt=prompt + "\n" + _PENDING_CHECK_GUIDANCE if pending_code_check else prompt,
                 attachments=turn_attachments,
                 disable_tools=disable_tools,
                 allowed_tool_names=allowed_tool_names or None,
@@ -3472,7 +3489,25 @@ def _run_session_continuation_loop(
                 turn_index=turn_index,
             )
             return s._annotate_continuation_result(result, turn_index, reached_limit=False)
-        if s._is_session_turn_terminal(result) and not required_tool_progress_missing:
+        if allow_internal_auto_continue and not disable_tools and isinstance(result, dict):
+            pending_code_check = update_pending_code_check(pending_code_check, result, result_contract)
+        needs_check = (
+            pending_code_check and isinstance(result, dict) and result_status == "completed"
+            and not result.get("stop_requested")
+            and not result_contract.get("required_user_input")
+            and not result_contract.get("needs_user_input")
+            and not (result.get("needs_user_input") or result.get("requires_user_input"))
+            and not result.get("blocked_reason")
+            and s._explicit_chat_result_outcome(result) not in {"blocked", "needs_input", "failed"}
+        )
+        if needs_check:
+            # Budget and no-progress exits must not publish an unverified
+            # completion claim as the last visible summary.
+            notice = "代码改动尚未验证通过。"
+            result = {**result, "summary": notice, "raw_output": notice,
+                      "outcome": "progress", "task_outcome": "progress",
+                      "recommended_next_action": "核对改动，修复失败项并复验。"}
+        if s._is_session_turn_terminal(result) and not required_tool_progress_missing and not needs_check:
             result = s._merge_continuation_visible_result(result, last_visible_result)
             terminal_visible_reply = s._visible_reply_candidate(result) if isinstance(result, dict) else ""
             terminal_contract = s.build_chat_coding_result_contract(result) if isinstance(result, dict) else {}

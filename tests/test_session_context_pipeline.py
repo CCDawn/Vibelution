@@ -2091,6 +2091,12 @@ def test_append_history_checkpoint_projects_visible_marker_without_answer_conten
     assert "历史检查点" not in serialized_model_messages
 
 
+@pytest.fixture(autouse=True)
+def _offline_context_worker(monkeypatch):
+    # Context assembly tests seed scripted sessions, never a live provider.
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_: {"ok": True})
+
+
 def test_run_session_turn_seeds_bounded_assembled_history(tmp_path, monkeypatch):
     messages = []
     for index in range(10):

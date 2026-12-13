@@ -381,3 +381,21 @@ def test_state_validation_accepts_new_fields_and_rejects_invalid_or_unknown_fiel
         write_source(bad)
         with pytest.raises(RuntimeError, match="runtime_watch_state_invalid"):
             RuntimeWatchObserver(dispatch, tmp_path)
+
+
+@pytest.mark.parametrize("status", ["needs_continue", "paused_limit"])
+def test_resting_session_surfaces_after_grace_without_replay(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
+    dispatch = StubDispatch(tmp_path)
+    key = ("project-a", "session_turn")
+    dispatch.management.rows[key] = [_operation("session_turn", status="running")]
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    assert _refresh(observer, 10000) == []
+    dispatch.management.rows[key] = [_operation("session_turn", status=status)]
+    assert _refresh(observer, 10100) == []
+    due = 10100 + runtime_watch._BLOCK_AFTER
+    events = _refresh(observer, due)
+    assert [(e["issue"], e["status"]) for e in events] == [("attention_required", status)]
+    assert _refresh(RuntimeWatchObserver(dispatch, tmp_path), due + 80) == events
+    dispatch.management.rows[key] = [_operation("session_turn", status="running")]
+    assert _refresh(observer, due + 180) == []

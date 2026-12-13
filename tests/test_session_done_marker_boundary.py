@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from core.ui.chat_state import CHAT_STATE_VERSION, load_chat_state, save_chat_state
 from core.web.services import agent_directory_service, session_service
 
@@ -37,7 +39,10 @@ def _seed_session(root: Path) -> None:
     )
 
 
-def test_bare_done_marker_keeps_previous_visible_continuation_reply(tmp_path, monkeypatch):
+@pytest.mark.parametrize("user_opt_in", [True, False])
+def test_bare_done_marker_keeps_previous_visible_continuation_reply(tmp_path, monkeypatch, user_opt_in):
+    # The scripted Agent never makes provider calls or needs operator credentials.
+    monkeypatch.setattr(session_service, "sync_llm_key_env_from_persisted_user_env", lambda **_: {"ok": True})
     _seed_session(tmp_path)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -86,13 +91,15 @@ def test_bare_done_marker_keeps_previous_visible_continuation_reply(tmp_path, mo
 
     (tmp_path / "README.md").write_text("# demo\n", encoding="utf-8")
     monkeypatch.setattr(session_service, "create_chat_agent", lambda **_kwargs: DoneMarkerAgent())
-    monkeypatch.setattr(
-        session_service,
-        "_schedule_session_turn",
-        lambda context: session_service._run_session_turn({**context, "allow_internal_auto_continue": True}),
-    )
+    def run_inline(context):
+        if not user_opt_in:
+            context = {**context, "allow_internal_auto_continue": True}
+        return session_service._run_session_turn(context)
 
-    payload = session_service.submit_session_message("session-live", "审查项目并汇报")
+    monkeypatch.setattr(session_service, "_schedule_session_turn", run_inline)
+
+    prompt = "自主执行：审查项目并汇报" if user_opt_in else "审查项目并汇报"
+    payload = session_service.submit_session_message("session-live", prompt)
 
     assert len(calls) == 2
     assistant = payload["messages"][-1]

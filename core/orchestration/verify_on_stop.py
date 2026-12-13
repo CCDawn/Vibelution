@@ -130,6 +130,50 @@ def note_tool_outcome(
         state.passes.append(state.generation)
 
 
+def update_pending_code_check(pending: bool, result: Mapping[str, Any], contract: Mapping[str, Any]) -> bool:
+    """Carry a code check across autonomous iterations, in tool execution order.
+
+    A turn may report changed files without a write trace. A later textual
+    completion claim alone cannot clear that debt. Never treat a failed or
+    still-running verification command as a pass.
+    """
+    from core.chat.chat_result_contract import verification_from_tool_record
+
+    # Native tool hooks see the whole iteration, even if the final trace
+    # only contains the most recent 20 records. Adapters may supply just
+    # changed_files and an ordered trace instead.
+    state = _state()
+    changed = contract.get("changed_files") or ()
+    has_code = pending or bool(state.generation) or any(not _is_non_code(str(path)) for path in changed)
+    passed = state.generation in state.passes
+    for record in result.get("tool_trace") or ():
+        if not isinstance(record, dict) or record.get("action") in ("skip", "tool_budget_exhausted"):
+            continue
+        name = str(record.get("name") or record.get("tool_name") or "")
+        args = record.get("args") or record.get("tool_args") or record.get("arguments") or {}
+        if not isinstance(args, Mapping):
+            args = {}
+        status = str(record.get("semanticStatus") or record.get("status") or "").lower()
+        exit_code = record.get("exitCode", record.get("exit_code"))
+        succeeded = (
+            status in {"", "ok", "success", "succeeded", "done", "completed", "passed"}
+            and not (record.get("error") or record.get("errorCode") or record.get("error_code"))
+            and (exit_code is None or type(exit_code) is int and exit_code == 0)
+        )
+        if name in _WRITE_TOOLS:
+            if succeeded and any(not _is_non_code(path) for path in _write_paths(name, args)):
+                has_code, passed = True, False
+            continue
+        if name not in _COMMAND_TOOLS and name not in _LINT_TOOLS and name != "run_test_for_tool":
+            continue
+        check, _, _ = verification_from_tool_record({**record, "args": args})
+        if check:
+            passed = succeeded and check == "passed"
+        elif name in _COMMAND_TOOLS and _is_verify_command(_command_text(args)):
+            passed = succeeded and (exit_code is not None or state.generation in state.passes)
+    return has_code and (not passed or contract.get("verification_status") == "failed")
+
+
 def decide_verify_finish() -> VerifyFinish:
     """看当前回合该不该收工。不消耗追问次数。"""
 

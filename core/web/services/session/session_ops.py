@@ -359,6 +359,8 @@ def _chat_turn_result_status(result_status: str, result: Any, *, stop_requested:
         visible = s._visible_reply_candidate(result)
         tool_count = s._coerce_nonnegative_int(result.get("tool_call_count") or 0)
         tool_trace = list(result.get("tool_trace") or result.get("tool_calls") or [])
+        if normalized == "completed" and _has_pending_commitment(result, contract, visible, explicit_outcome):
+            return "needs_continue"
         if normalized == "completed" and s._chat_contract_blocks_unexecuted_validation(contract):
             return "needs_continue"
         if normalized == "completed" and not visible and (tool_count > 0 or tool_trace):
@@ -561,6 +563,25 @@ def _is_contextual_confirmation_message(text: Any) -> bool:
     )
 
 
+# Restrict the fallback to a final first-person commitment. A suggested
+# next step, a question or a completed analysis is still an ordinary answer.
+_PENDING_COMMITMENT = re.compile(
+    r"(?:^|[。！？.!?\n]\s*|[，,；;]\s*(?=接下来|下一步))"
+    r"(?:(?:接下来|下一步)[，,：:\s]*(?:我将|我会|我先|会|将)|我(?:将|会)(?:继续|先|马上|立即)"
+    r"|(?:next[,:\s]+)?i(?:['’]ll| will)\s+(?!not\b))"
+    r"[^。！？.!?\n]{1,180}[。.!]?\s*$", re.IGNORECASE,
+)
+
+
+def _has_pending_commitment(result, contract, visible, explicit_outcome):
+    if explicit_outcome or contract.get("outcome") not in {"progress", "no_change", ""}:
+        return False
+    if (contract.get("required_user_input") or result.get("stop_requested")
+            or result.get("needs_user_input") or result.get("requires_user_input")):
+        return False
+    return bool(_PENDING_COMMITMENT.search(visible or ""))
+
+
 def _is_session_turn_terminal(result: Any) -> bool:
     s = _service()
     if not isinstance(result, dict):
@@ -578,6 +599,8 @@ def _is_session_turn_terminal(result: Any) -> bool:
     if status in {"failed", "timeout", "stopped"}:
         return True
     explicit_outcome = s._explicit_chat_result_outcome(result)
+    if status == "completed" and _has_pending_commitment(result, contract, visible, explicit_outcome):
+        return False
 
     if (
         status == "completed"
