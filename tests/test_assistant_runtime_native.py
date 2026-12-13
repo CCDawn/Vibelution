@@ -1599,7 +1599,8 @@ context_window = 8192
         sessions.get_session_llm_options = options
         settings = native.assistant_settings()
         assert settings["modelId"] == "local/test"
-        assert "local/other" in [row["modelId"] for row in settings["modelChoices"]]
+        other = next(row for row in settings["modelChoices"] if row["modelId"] == "local/other")
+        assert other.get("providerEnabled") is True, other
         assert "local/disabled" not in [row["modelId"] for row in settings["modelChoices"]]
         assert "PRIVATE_MODEL_CREDENTIAL" not in json.dumps(settings)
 

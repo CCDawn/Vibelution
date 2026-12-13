@@ -57,6 +57,9 @@ function launcherAssistantModelDisabledReason(
   choice: LauncherAssistantModelChoice,
   lang: "zh" | "en",
 ): string {
+  if (choice.providerEnabled === undefined) {
+    return lang === "zh" ? "未收到服务商状态，请更新并重启个人助理" : "Provider status missing. Update and restart the assistant.";
+  }
   if (choice.providerEnabled !== true) {
     return lang === "zh" ? "此服务未启用，请在模型设置中开启" : "This provider is disabled; enable it in model settings";
   }
@@ -221,6 +224,9 @@ export function LauncherAssistantModelControl({
       trigger={<ConversationModelControlTrigger label={label} fullName={label} open={open} isPending={pending}
         aria-label={`${zh ? "助理模型" : "Assistant model"}: ${label}`}
       />}>
+      {choices.length > 0 && choices.every(choice => choice.providerEnabled === undefined) ?
+        <p role="status" className={styles.servicesLabel}>{zh ? "未收到服务商状态，请更新并重启个人助理。" : "Provider status missing. Update and restart the assistant."}</p>
+        : null}
       <ConversationModelCandidateList lang={lang} groups={groups} selectedKey={modelId}
         disabled={locked} query={query} onQueryChange={setQuery}
         defaultExpandedGroupKeys={defaultExpandedGroupKeys}

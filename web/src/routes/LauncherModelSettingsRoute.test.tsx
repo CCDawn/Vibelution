@@ -114,6 +114,50 @@ describe("Launcher model connection", () => {
     }
   }
 
+  it("reads the live binding and verifies a change separately from the provider draft", async () => {
+    launcherInvoke.mockResolvedValue(passed(workspace()));
+    let bound = "relay/first";
+    assistantInvoke.mockImplementation(async ({ operation, modelId }) => {
+      if (operation === "setModel") {
+        bound = modelId;
+        return { modelId };
+      }
+      return {
+        assistant: { agentId: "pa", directSessionId: "sid", displayName: "助理" },
+        settings: { ok: true, displayName: "助理", modelId: bound,
+          preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: true, idleMessage: "" },
+          modelChoices: ["first", "second"].map(name => ({
+            modelId: "relay/" + name, label: name, providerLabel: "Relay", providerEnabled: true,
+            isDefault: name === "second", providerHealthy: true, missingApiKey: false, availability: "pinned",
+          })) },
+      };
+    });
+    await render();
+    const read = await waitForElement(() => button("查看助理模型"));
+    await act(async () => read.click());
+    const trigger = await waitForElement(() => host.querySelector<HTMLButtonElement>("[data-launcher-assistant-model-control] button"));
+    expect(host.textContent).toContain("relay/first");
+    expect(host.textContent).toContain("relay/second");
+    await act(async () => trigger.click());
+    const next = await waitForElement(() => [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => node.textContent?.includes("second") && !node.hasAttribute("aria-expanded")));
+    await act(async () => next.click());
+    await waitForElement(() => host.textContent?.includes("已核实切换") ? host : null);
+    expect(assistantInvoke.mock.calls.map(([call]) => call.operation)).toEqual(["status", "setModel", "status"]);
+    expect(bound).toBe("relay/second");
+    expect(host.textContent).not.toContain("relay/first");
+
+    // A matching write receipt cannot override a contradictory live read.
+    assistantInvoke.mockResolvedValueOnce({ modelId: "relay/first" });
+    await act(async () => trigger.click());
+    const first = await waitForElement(() => [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => node.textContent?.includes("first") && !node.hasAttribute("aria-expanded")));
+    await act(async () => first.click());
+    await waitForElement(() => host.textContent?.includes("尚未核实切换结果") ? host : null);
+    expect(host.textContent).not.toContain("已核实切换");
+    expect(host.textContent).toContain("relay/second");
+  });
+
   it("loads existing services, saves a real model edit, and returns with the new baseline", async () => {
     let saved = workspace();
     const applies: Array<{ baseHash: string; baseConfig: unknown; publicConfig: typeof originalConfig }> = [];

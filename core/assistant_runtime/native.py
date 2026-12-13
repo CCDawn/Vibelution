@@ -513,7 +513,7 @@ def assistant_settings() -> dict[str, Any]:
                 raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE")
             model = settings.get("model") or {}
             fields = ("modelId", "label", "providerLabel", "isDefault", "providerHealthy",
-                      "missingApiKey", "availability")
+                      "missingApiKey", "availability", "providerEnabled")
             return {"ok": True, "verified": True, "status": "completed",
                     "displayName": settings.get("displayName", ""),
                     "preferences": {key: value for key, value in (settings.get("preferences") or {}).items()
