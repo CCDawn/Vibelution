@@ -33,7 +33,7 @@ async function setup() {
       { id: "worktree:two", path: otherBranch, checkedOut: true, alive: false }] }],
   ]);
   // The backend can stop between its registration and the native command's fresh observation.
-  for (const inventory of inventories) await registry.reconcile({
+  for (const inventory of inventories.values()) await registry.reconcile({
     ...inventory, items: inventory.items.map(row => ({ ...row, alive: row.id !== "main" })),
   });
   const idFor = (path: string) => Object.entries(registry.snapshot().projects).find(([, registered]) => registered === path)![0];
