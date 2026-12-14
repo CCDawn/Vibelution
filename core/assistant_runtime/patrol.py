@@ -75,7 +75,7 @@ def _event(row: dict[str, Any]) -> dict[str, Any] | None:
     return event
 
 
-def _reported_dispatches(events, agent_id, candidates):
+def _reported_dispatches(events, agent_id, candidates, results):
     """Match a terminal tool receipt to a later visible answer in the same user turn."""
     from core.chat.turn_journal import fold_active_events
 
@@ -106,7 +106,7 @@ def _reported_dispatches(events, agent_id, candidates):
             if not isinstance(task, str) or task not in candidates or _event(row) != candidates[task]:
                 continue
             result = row["receipt"].get("resultSummary")
-            if isinstance(result, str) and result.strip():
+            if isinstance(result, str) and result.strip() and result == results.get(candidates[task]["eventId"]):
                 receipts[turn][task] = result.strip()
         elif (kind == "assistant_item_committed" and data.get("kind") == "assistant_message"
               and data.get("channel") == "answer" and data.get("phase") == "final_answer"
@@ -858,7 +858,7 @@ class LauncherPatrol:
                 self._save()
         return self._reconcile(snapshot)
 
-    def _pending_dispatch_reports(self, eligible):
+    def _pending_dispatch_reports(self, eligible, rows):
         from core.web.services import session_service as sessions
         from core.web.services.session.journal_bridge import load_session_conversation_events_cached
 
@@ -873,12 +873,21 @@ class LauncherPatrol:
             # Do not queue a second success report while the original answer is being written.
             skip = {event["eventId"] for event in candidates.values()}
         else:
+            results = {}
+            for row in rows:
+                if not isinstance(row, dict) or not isinstance(row.get("receipt"), dict):
+                    continue
+                result = row["receipt"].get("resultSummary")
+                if isinstance(result, str) and result.strip() and (event := _event(row)) in candidates.values():
+                    results[event["eventId"]] = result
+            if not results:
+                return eligible
             journal = load_session_conversation_events_cached(self.session_id, project_root=self.root)
             # Keep just a signature and event IDs, never message content.
             signature = (len(journal), getattr(journal[-1], "event_id", "") if journal else "",
-                         frozenset(event["eventId"] for event in candidates.values()))
+                         frozenset((key, hashlib.sha256(value.encode()).digest()) for key, value in results.items()))
             if self._report_cache is None or self._report_cache[0] != signature:
-                self._report_cache = (signature, _reported_dispatches(journal, self.agent_id, candidates))
+                self._report_cache = (signature, _reported_dispatches(journal, self.agent_id, candidates, results))
             skip = self._report_cache[1]
         return [event for event in eligible if event["eventId"] not in skip]
 
@@ -911,7 +920,7 @@ class LauncherPatrol:
                              or self._recoverable(known[event["eventId"]]))
                         and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]], bindings))
                         and self._eligible(event)]
-            eligible = self._pending_dispatch_reports(eligible)
+            eligible = self._pending_dispatch_reports(eligible, rows)
             if not eligible:
                 return summary
             recent = {False: [], True: []}

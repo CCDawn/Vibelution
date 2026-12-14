@@ -792,7 +792,7 @@ def test_real_native_precheck_hold_race_preserves_original_token(tmp_path):
     ''')
 
 
-@pytest.mark.parametrize("variant", ["visible", "missing", "wrong_task", "failed", "other_turn", "no_receipt"])
+@pytest.mark.parametrize("variant", ["visible", "missing", "wrong_task", "failed", "other_turn", "no_receipt", "changed_result"])
 def test_user_dispatch_report_requires_same_turn_receipt_and_visible_result(setup, monkeypatch, variant):
     from core.chat.turn_journal import TurnJournalEvent
     from core.web.services import session_service as sessions
@@ -818,6 +818,7 @@ def test_user_dispatch_report_requires_same_turn_receipt_and_visible_result(setu
 
     add("turn_started", {"agentId": "pa"})
     add("user_message", {"content": "please dispatch"})
+    row["receipt"]["resultSummary"] = "corrected" if variant == "changed_result" else "answer 1416"
     proof = dict(row, source="launcher-assistant", receipt=dict(row["receipt"], resultSummary="answer 1416"))
     if variant == "wrong_task":
         proof["nativeTaskId"] = proof["receipt"]["taskId"] = "task-2"
