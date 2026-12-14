@@ -1,4 +1,6 @@
 """No-start proof is usable only with the main fence and no business trace."""
+import os
+
 from core.assistant_runtime.knowledge_not_started import read_verified_not_started
 from core.assistant_runtime.migration_knowledge import _digest
 from tests.test_assistant_knowledge_sync_launcher import _record
@@ -10,6 +12,10 @@ def test_not_started_requires_intact_main_records_and_no_claim_or_plan(tmp_path)
     _record(root, operation + '.attempt', 'unknown')
     assert not read_verified_not_started(root, operation)
     _record(root, operation, 'not_started')
+    if os.name != "nt":
+        # Windows sharing locks are mandatory for a positive no-write proof.
+        assert not read_verified_not_started(root, operation)
+        return
     assert read_verified_not_started(root, operation)
     plan = root / 'knowledge_migrations/sync_operations' / (_digest(operation) + '.plan.json')
     plan.parent.mkdir(parents=True)

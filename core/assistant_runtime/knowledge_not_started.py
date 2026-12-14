@@ -3,16 +3,21 @@ import hashlib
 import re
 from pathlib import Path
 
-from .migration_io import pinned_target_directory, read_stable_file, strict_json
+from .migration_io import check_path, pinned_target_directory, read_stable_file, strict_json
 
 
 def read_verified_not_started(target_root, operation_id):
     if type(operation_id) is not str or re.fullmatch(r"(?:ksync|krec)-[a-f0-9]{40}", operation_id) is None:
         return False
-    root = Path(target_root)
-    directory = root.parent / "initial-migration-results"
     try:
+        # An 8.3 TEMP prefix can differ from the path reported by the Windows handle.
+        # Reject links before expanding short names and pin the canonical directory.
+        supplied = check_path(Path(target_root))
+        root = supplied.resolve(strict=True)
+        directory = root.parent / "initial-migration-results"
         with pinned_target_directory(directory):
+            if not check_path(supplied).samefile(root):
+                return False
             for request_id, state in ((operation_id + ".attempt", "unknown"), (operation_id, "not_started")):
                 path = directory / (hashlib.sha256(request_id.encode("utf-8")).hexdigest() + ".json")
                 row = strict_json(read_stable_file(path, 16384).raw)
@@ -28,7 +33,6 @@ def read_verified_not_started(target_root, operation_id):
             return False
         if category == "knowledge_sync":
             from . import migration_knowledge as k
-            from .migration_io import check_path
             folder = root / "knowledge_migrations"
             stem = k._digest(operation_id)
             artifacts = (folder / "sync_items" / stem,

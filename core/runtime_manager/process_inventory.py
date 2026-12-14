@@ -91,9 +91,23 @@ def _snapshot_process_names() -> list[dict[str, Any]]:
     if psutil is None:
         return []
     snapshots: list[dict[str, Any]] = []
-    for proc in psutil.process_iter(["pid", "ppid", "name"]):
+    # Windows psutil reads the entire process table for every individual ppid().
+    # Reuse one table only for this scan. Older psutil builds use the public API.
+    parents = None
+    read_parents = getattr(psutil, "_ppid_map", None)
+    if os.name == "nt" and callable(read_parents):
         try:
-            snapshots.append(dict(proc.info))
+            parents = read_parents()
+        except (OSError, psutil.Error):
+            pass
+    attrs = ["pid", "name"] if parents is not None else ["pid", "ppid", "name"]
+    for proc in psutil.process_iter(attrs):
+        try:
+            info = dict(proc.info)
+            if parents is not None:
+                pid = info["pid"]
+                info["ppid"] = parents[pid] if pid in parents else proc.ppid()
+            snapshots.append(info)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return snapshots

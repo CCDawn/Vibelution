@@ -100,3 +100,21 @@ def test_repo_workbench_backend_kind_uses_targeted_process_lookup(monkeypatch):
 
     assert workbench_controller._repo_workbench_backend_kind(4312) == "managed_workbench_backend"
     assert requested and requested[0][0] == 4312
+
+
+def test_windows_parent_snapshot_is_shared_only_within_one_scan(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    parents = Mock(side_effect=[{12: 7}, {12: 8}])
+    late = SimpleNamespace(info={"pid": 13, "name": "python"}, ppid=lambda: 12)
+    proc = SimpleNamespace(info={"pid": 12, "name": "host"})
+    def processes(attrs):
+        assert attrs == ["pid", "name"]
+        return [proc, late]
+
+    monkeypatch.setattr(process_inventory, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(process_inventory, "psutil", SimpleNamespace(_ppid_map=parents, process_iter=processes))
+    assert [x["ppid"] for x in process_inventory._snapshot_process_names()] == [7, 12]
+    assert [x["ppid"] for x in process_inventory._snapshot_process_names()] == [8, 12]
+    assert parents.call_count == 2

@@ -312,3 +312,15 @@ async def test_write_action_forwards_nonempty_canonical_requirements(tmp_path):
         assert calls[0][1]["required_tools"] == ["cli_tool", "read_file_tool"]
     finally:
         unbind_actions(service)
+
+
+def test_local_actions_are_not_missing_remote_grants():
+    from core.assistant_runtime.management_scopes import ORIGINAL_REFERENCE_ACTIONS, plan_project_scopes
+    from core.web.services.external_management.contracts import PA_MANAGED_WRITE_MODELS
+
+    cleanup = {"task_cleanup_preview", "task_cleanup"}
+    names = [*PA_MANAGED_WRITE_MODELS, *cleanup]
+    assert plan_project_scopes(names) == dict.fromkeys(names, [])
+    assert cleanup <= ORIGINAL_REFERENCE_ACTIONS
+    with pytest.raises(ValueError):
+        plan_project_scopes(["unknown_action"])

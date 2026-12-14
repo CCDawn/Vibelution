@@ -159,7 +159,11 @@ def _describe_missing_permissions(result, action, parameters):
 
 
 def personal_assistant_action_tool(action: str = "index", parameters: dict | None = None) -> str:
-    """Execute a registered action. In Launcher, use authorization_status with all current project actions to plan project grant recovery."""
+    """Execute a registered action. In Launcher, use authorization_status with all current project actions to plan project grant recovery.
+    用户要求派遣时，本轮先查 projects、agents，再用 dispatch_preflight 核实所需工具。
+    未指定执行者时自行匹配合适的候选，优先近期成功者。只读任务用 dispatch 并按原编号查询 receipt。
+    遇到项目版本冲突按返回的 nextAction 与 receiptAction 处理。不依据旧对话判断工具不可用。
+    """
     try:
         runtime = _identity()
         parameters = _coerce_action_parameters(parameters)

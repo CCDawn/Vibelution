@@ -90,6 +90,7 @@ READ_ONLY_RECOVERY_RETRY_OPERATIONS: frozenset[str] = frozenset({
     "management.legacy_receipts",
     # DispatchService read queries
     "dispatch.discover",
+    "dispatch.execution_profile",
     "dispatch.available_projects",
     "dispatch.reconcile_read_only",
     "dispatch.preview_approval",
@@ -348,6 +349,7 @@ def _identity_recovery(exc: BackendClientError, project_id: str) -> dict[str, An
         "tool": "personal_assistant_manage_tool",
         "receiptAction": "project_lifecycle_receipt",
         "bypassesProjectBackend": True,
+        **({"reason": "runtime_revision_mismatch"} if exc.reason == "runtime_revision_mismatch" else {}),
     }
 
 _DISPATCH_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
@@ -1243,7 +1245,40 @@ class DispatchService:
         )
         context = payload.get("dispatchContext", "external")
         scope = "launcher_local_dispatchable" if context == "launcher_local" else "externally_dispatchable"
+        if context == "launcher_local" and payload.get("agents"):
+            recent = self._recent_agent_outcomes(project_id)
+            payload = {**payload, "agents": [
+                {**row, "recentDispatch": recent[row["agentId"]]} if row.get("agentId") in recent else row
+                for row in payload["agents"]
+            ]}
         return {**payload, "projectId": project_id, "scope": scope, "dispatchContext": context, "catalogComplete": False}
+
+    def _recent_agent_outcomes(self, project_id: str) -> dict:
+        """Only current project receipts, no prompt, session or provider payload."""
+        latest = {}
+        now = time.time()
+        for record in self.list_dispatches(project_id):
+            agent = record.get("agentId")
+            receipt = record.get("receipt") or {}
+            if not agent or receipt.get("status") not in {"failed", "succeeded"}:
+                continue
+            try:
+                finished = datetime.fromisoformat(receipt["completedAt"].replace("Z", "+00:00"))
+                if finished.tzinfo is None or not 0 <= now - finished.timestamp() <= 86400:
+                    continue
+            except (KeyError, AttributeError, TypeError, ValueError, OverflowError, OSError):
+                continue
+            if agent in latest and latest[agent][0] >= finished:
+                continue
+            outcome = {"status": receipt["status"], "completedAt": finished.isoformat()}
+            error = receipt.get("error")
+            if receipt["status"] == "failed" and isinstance(error, dict) and error.get("code") in (
+                "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_AUTH_FAILED", "PROVIDER_RATE_LIMITED",
+                "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "CONTEXT_LIMIT",
+            ):
+                outcome["code"] = error["code"]
+            latest[agent] = (finished, outcome)
+        return {agent: result for agent, (_, result) in latest.items()}
 
     async def available_projects(self, *, offset: int = 0, limit: int = 8,
                                  expected_revision: int | None = None) -> dict[str, Any]:
@@ -1383,7 +1418,8 @@ class DispatchService:
 
         required = RequiredTools(required_tools=[] if required_tools is None else required_tools).required_tools
         return await self._call(project_id, lambda client: self._execution_profile(
-            client, agent_id=agent_id, permission_profile=permission_profile, required_tools=required))
+            client, agent_id=agent_id, permission_profile=permission_profile, required_tools=required),
+            operation="dispatch.execution_profile")
 
     @staticmethod
     async def _execution_profile(client, *, agent_id, permission_profile, required_tools):

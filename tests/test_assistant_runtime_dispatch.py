@@ -128,7 +128,7 @@ async def test_project_discovery_skips_offline_and_stale_backends_without_starti
     assert skipped["stale"]["recovery"] == {
         "action": "project_lifecycle", "operation": "restart", "projectId": "stale",
         "tool": "personal_assistant_manage_tool", "receiptAction": "project_lifecycle_receipt",
-        "bypassesProjectBackend": True}
+        "bypassesProjectBackend": True, "reason": "runtime_revision_mismatch"}
     assert "project_lifecycle" in skipped["stale"]["message"]
     assert "private" not in json.dumps(result)
     assert sorted(calls) == ["offline", "online", "stale"]
@@ -229,7 +229,7 @@ async def test_identity_drift_error_names_the_backend_free_restart_but_other_fai
     assert drift.value.recovery == {
         "action": "project_lifecycle", "operation": "restart", "projectId": "project-a",
         "tool": "personal_assistant_manage_tool", "receiptAction": "project_lifecycle_receipt",
-        "bypassesProjectBackend": True}
+        "bypassesProjectBackend": True, "reason": "runtime_revision_mismatch"}
     message = str(drift.value)
     assert "后台仍在运行其他版本" in message
     for needle in ("project_lifecycle", "operation=restart", "project_lifecycle_receipt", "原 ID 重试"):
@@ -1570,3 +1570,26 @@ async def test_refresh_reports_corrupt_shape_and_binding_change_instead_of_unkno
     rebound = DispatchService(tmp_path / "profile", {"project-a": tmp_path / "elsewhere"}, client_factory=probe.factory)
     binding = await rebound._refresh_batch(["dispatch-1"], include_terminal=False)
     assert binding[0]["lastError"]["code"] == "PROJECT_BINDING_CHANGED"
+
+
+@pytest.mark.anyio
+async def test_discover_reports_only_recent_bound_agent_outcomes(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    class Client:
+        async def diagnostics(self):
+            return {}
+
+        async def list_agents(self, **kwargs):
+            return {"dispatchContext": "launcher_local", "agents": [{"agentId": "a"}, {"agentId": "b"}]}
+
+    service = DispatchService(tmp_path / "profile", {"p": tmp_path}, client_factory=lambda *a, **kw: Client())
+    now = datetime.now(timezone.utc).isoformat()
+    rows = [{"agentId": "a", "receipt": {"status": "failed", "completedAt": now,
+             "error": {"code": "PROVIDER_QUOTA_EXHAUSTED", "message": "private"}}},
+            {"agentId": "b", "receipt": {"status": "failed", "completedAt": "2020-01-01T00:00:00Z"}}]
+    monkeypatch.setattr(service, "list_dispatches", lambda project: rows if project == "p" else [])
+    result = await service.discover("p")
+    assert result["agents"][0]["recentDispatch"] == {"status": "failed", "completedAt": now,
+                                                    "code": "PROVIDER_QUOTA_EXHAUSTED"}
+    assert "private" not in str(result) and "recentDispatch" not in result["agents"][1]

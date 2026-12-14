@@ -1,5 +1,23 @@
 import type { LauncherNotice, LauncherNoticeFeature } from "../../app/LauncherNotifications";
 
+import type { PatrolCoverage } from "../../api/launcherAssistant";
+
+export function patrolNotice(platform: PatrolCoverage | undefined, lang: "zh" | "en"): LauncherNotice | undefined {
+  if (!platform || !platform.authorizedProjects) return;
+  const offline = platform.unavailableProjects;
+  // Partial coverage while the first scan is running does not require user action.
+  if (!offline && !platform.backendCodeLagging) return;
+  const zh = lang === "zh";
+  const title = offline
+    ? (zh ? `有 ${offline} 个项目暂时连不上` : `${offline} project(s) unreachable`)
+    : (zh ? "项目后台需要更新" : "Project backend update needed");
+  const description = [
+    offline && (zh ? "这些项目的任务进度暂时无法核实，请检查项目是否已启动。" : "Check that these projects are running to resume progress updates."),
+    platform.backendCodeLagging && (zh ? "后台版本落后，部分操作可能受限。请在 Launcher 中更新并重启对应项目。" : "Update and restart the affected project in Launcher to restore all actions."),
+  ].filter(Boolean).join(zh ? "" : " ");
+  return { id: "assistant-patrol-coverage", kind: "project-connection", tone: "warning", title, description };
+}
+
 export type LauncherNoticeRead = {
   label: string;
   feature?: LauncherNoticeFeature;
@@ -31,6 +49,7 @@ export function launcherAssistantPageNotices(input: {
   reads: LauncherNoticeRead[];
   appearance: LauncherNoticeRead[];
   history?: { missing: boolean; failed: boolean; pending?: boolean; retry: () => unknown; refresh: () => unknown };
+  coverage?: LauncherNotice;
   deliveryUnreported?: boolean;
   deliveryUnavailable?: { pending: boolean; retry: () => unknown | Promise<unknown> };
   /** Ledger-only acknowledgment for the unreported-delivery banner; the notice
@@ -75,6 +94,7 @@ export function launcherAssistantPageNotices(input: {
       } }],
     });
   }
+  if (input.coverage && !input.deliveryUnavailable) notices.push(input.coverage);
   if (input.deliveryUnavailable) notices.push({
     id: "assistant-delivery-unavailable", kind: "delivery", tone: "warning",
     title: zh ? "任务自动汇报暂不可用" : "Automatic task reporting is unavailable",

@@ -81,7 +81,7 @@ import { useLauncherAssistantBudget } from "./useLauncherAssistantBudget";
 import { composerCacheUsageQueryKey, useComposerCacheUsage } from "../chat/useComposerCacheUsage";
 import { agentPurgeBatchPreviewIsValid, launcherAgentPurgeBatchActionPreview } from "./launcherAgentPurgeBatchPreview";
 import { usePublishLauncherNotices } from "../../app/LauncherNotifications";
-import { launcherAssistantPageNotices, launcherNoticeReadFailed } from "./launcherAssistantPageNotices";
+import { launcherAssistantPageNotices, launcherNoticeReadFailed, patrolNotice } from "./launcherAssistantPageNotices";
 import { useLauncherTasks } from "./assistantTasks/LauncherTaskContext";
 import { resolveLauncherApprovalTarget, useLauncherApprovalTarget } from "./launcherAssistantApprovalTarget";
 
@@ -1582,6 +1582,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const deliveryUnavailable = status.data?.patrol?.state === "unavailable";
   const deliveryUnreported = !deliveryUnavailable && ["unknown", "failed", "interrupted"]
     .some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0);
+  const coverage = !deliveryUnavailable && !launcherNoticeReadFailed(status)
+    ? patrolNotice(status.data?.patrol?.platform, lang) : undefined;
   const notificationsHosted = usePublishLauncherNotices(expanded ? launcherAssistantPageNotices({
     lang,
     reads: [
@@ -1596,6 +1598,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       { label: lang === "zh" ? "助理头像" : "Assistant avatar", failed: readingAssistantAvatar && launcherNoticeReadFailed(assistantAvatar), pending: assistantAvatar.isFetching, error: assistantAvatar.error, retry: assistantAvatar.refetch },
     ],
     history: { missing: historyAttachments.missingGenerated, failed: historyAttachments.failed, pending: historyAttachments.pending, retry: historyAttachments.retry, refresh: detail.refetch },
+    coverage,
     deliveryUnreported,
     deliveryUnavailable: deliveryUnavailable ? { pending: status.isFetching, retry: status.refetch } : undefined,
     deliveryAcknowledge: { pending: deliveryAckPending, run: () => acknowledgeDelivery() },
@@ -1885,6 +1888,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     {!notificationsHosted && (readingAssets && (avatar.isError || background.isError) || readingAssistantAvatar && assistantAvatar.isError) ? <VStateSurface tone="error"
       title={lang === "zh" ? "部分外观图片暂不可用，聊天仍可使用" : "Some appearance images are unavailable; chat is ready"}
       actions={<VButton onClick={() => { if (readingAssets && avatar.isError) void avatar.refetch(); if (readingAssets && background.isError) void background.refetch(); if (readingAssistantAvatar && assistantAvatar.isError) void assistantAvatar.refetch(); }}>{copy.retry}</VButton>} /> : null}
+    {!notificationsHosted && coverage
+      ? <VStateSurface tone="unavailable" title={coverage.title} description={coverage.description} /> : null}
     {!notificationsHosted && (deliveryUnavailable || deliveryUnreported)
       ? <VStateSurface tone="error" title={deliveryUnavailable
         ? (lang === "zh" ? "任务自动汇报暂不可用" : "Automatic task reporting is unavailable")

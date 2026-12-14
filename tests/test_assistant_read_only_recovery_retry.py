@@ -92,6 +92,7 @@ def test_centralized_allowlist_defaults_and_forbidden_writes() -> None:
         "management.legacy_observers",
         "management.legacy_receipts",
         "dispatch.discover",
+        "dispatch.execution_profile",
         "dispatch.available_projects",
         "dispatch.reconcile_read_only",
         "dispatch.preview_approval",
@@ -609,7 +610,7 @@ async def test_restart_window_perception_drift_inside_recovers_and_outside_fails
         #    preserves structured recovery, arms escape hatch, and does not
         #    trigger project_lifecycle or touch _fallback_attempted_requests.
         started = time.monotonic()
-        outside = await asyncio.to_thread(execute_action, "agents", {"project_id": "p:main"})
+        outside = await asyncio.to_thread(execute_action, "agents", {"project_id": "p:main"}, runtime={"turnId": "turn-1"})
         elapsed_outside = time.monotonic() - started
         assert outside["ok"] is False
         assert outside["code"] == "RUNTIME_IDENTITY_MISMATCH"
@@ -620,7 +621,12 @@ async def test_restart_window_perception_drift_inside_recovers_and_outside_fails
             "tool": "personal_assistant_manage_tool",
             "receiptAction": "project_lifecycle_receipt",
             "bypassesProjectBackend": True,
+            "reason": "runtime_revision_mismatch",
         }
+        assert outside["nextAction"]["tool"] == "personal_assistant_manage_tool"
+        assert outside["nextAction"]["parameters"] == outside["receiptAction"]["parameters"]
+        assert outside["nextAction"]["parameters"]["operation"] == "restart"
+        assert outside["receiptAction"]["action"] == "project_lifecycle_receipt"
         assert elapsed_outside < 1.0
         assert diag_calls == 1
         assert broker.calls == []

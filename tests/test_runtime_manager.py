@@ -157,6 +157,9 @@ def _patch_process_inventory_processes(monkeypatch, process_infos):
     processes = [FakeProc(info) for info in process_infos]
     by_pid = {proc.info["pid"]: proc for proc in processes}
 
+    # The fixture supplies its own parent relationships, never the live OS table.
+    monkeypatch.setattr(process_inventory.psutil, "_ppid_map", None, raising=False)
+
     def process_iter(attrs):
         assert attrs == ["pid", "ppid", "name"]
         return iter(processes)

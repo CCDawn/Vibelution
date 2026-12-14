@@ -2,7 +2,10 @@
 
 
 # These action names alone cannot determine the original request's scope.
-ORIGINAL_REFERENCE_ACTIONS = frozenset({"management_receipt", "management_reconcile"})
+ORIGINAL_REFERENCE_ACTIONS = frozenset({
+    "management_receipt", "management_reconcile", "task_cleanup_preview", "task_cleanup",
+    "task_session_cleanup_preview", "task_session_cleanup",
+})
 
 
 def read_scopes(action: str) -> list[str] | None:
@@ -44,14 +47,17 @@ def action_variants(action: str, parameters: dict) -> dict[str, str]:
 
 
 def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | None = None) -> dict[str, list[str]]:
-    from core.web.services.external_management.contracts import ACTION_SCOPES
+    from core.web.services.external_management.contracts import ACTION_SCOPES, PA_MANAGED_WRITE_MODELS
 
     required = {}
     for name in actions:
         scopes = read_scopes(name)
         if scopes is None:
-            if name in ORIGINAL_REFERENCE_ACTIONS or name in {"agents", "dispatch", "dispatch_preflight", "dispatch_list", "receipt", "dispatch_write", "contact_requests", "contact_reply",
-                    "task_session_cleanup_preview", "task_session_cleanup"}:
+            # Launcher-local writes use their native approval, not a remote project grant.
+            if name in PA_MANAGED_WRITE_MODELS or name in ORIGINAL_REFERENCE_ACTIONS or name in {
+                "agents", "dispatch", "dispatch_preflight", "dispatch_list", "receipt",
+                "dispatch_write", "contact_requests", "contact_reply",
+            }:
                 scopes = []
             elif name in ACTION_SCOPES:
                 scope = ACTION_SCOPES[name]

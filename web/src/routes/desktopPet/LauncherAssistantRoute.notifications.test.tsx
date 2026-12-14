@@ -154,6 +154,25 @@ afterEach(async () => {
 });
 
 describe("Launcher assistant hosted notifications", () => {
+  it("shows confirmed coverage incidents separately and clears them after recovery", async () => {
+    await mount();
+    const refresh = async (unavailableProjects: number, backendCodeLagging: boolean) => {
+      currentStatus = { ...currentStatus, patrol: { state: "ready", deliveryStates: {}, platform: {
+        state: "partial", authorizedProjects: 2, unavailableProjects, backendCodeLagging,
+      } } };
+      await act(async () => { await client.refetchQueries({ queryKey: ["launcher-assistant", "status"], exact: true }); });
+      await settle();
+    };
+    await refresh(0, false);
+    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+    await refresh(1, true);
+    await click(trigger());
+    expect(panel().textContent).toContain("有 1 个项目暂时连不上");
+    expect(panel().textContent).toContain("后台版本落后");
+    expect(panel().textContent).not.toContain("部分任务结果暂未汇报");
+    await refresh(0, false);
+    expect(trigger().getAttribute("aria-label")).toContain("0 项提醒");
+  });
   it("shows a delivery service failure without relabeling it as unreadable task progress", async () => {
     await mount();
     currentStatus = { ...currentStatus, patrol: { state: "unavailable", deliveryStates: {} } };

@@ -37,6 +37,23 @@ export type LauncherConversationSubscriptions = { state: "unavailable" } | {
   waitingIdle: number; unread: number; total: number; unreadIds: string[]; hasMoreUnread: boolean;
 };
 
+export type PatrolCoverage = {
+  state: "ready" | "partial";
+  authorizedProjects: number;
+  unavailableProjects: number;
+  backendCodeLagging: boolean;
+};
+
+function patrolCoverage(value: unknown): PatrolCoverage | undefined {
+  if (!record(value) || (value.state !== "ready" && value.state !== "partial")
+    || typeof value.backendCodeLagging !== "boolean") return undefined;
+  const { authorizedProjects, unavailableProjects } = value;
+  if (typeof authorizedProjects !== "number" || typeof unavailableProjects !== "number"
+    || !Number.isSafeInteger(authorizedProjects) || !Number.isSafeInteger(unavailableProjects)
+    || unavailableProjects < 0 || unavailableProjects > authorizedProjects) return undefined;
+  return { state: value.state, authorizedProjects, unavailableProjects, backendCodeLagging: value.backendCodeLagging };
+}
+
 export type LauncherAssistantStatus = {
   conversationSubscriptionsVersion?: 1;
   conversations?: LauncherConversationSubscriptions;
@@ -56,7 +73,7 @@ export type LauncherAssistantStatus = {
     /** Dialogue-model image-input capability for the attach gate; null or
      * absent means unknown, which never blocks a send (chat-page parity). */
     supportsImageInput?: boolean | null };
-  patrol?: { state: "ready" | "unavailable"; deliveryStates: Record<string, number> };
+  patrol?: { state: "ready" | "unavailable"; deliveryStates: Record<string, number>; platform?: PatrolCoverage };
 };
 
 export type LauncherAssistantAcceptance =
@@ -470,6 +487,10 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
       || !record(patrol.deliveryStates) || Array.isArray(patrol.deliveryStates)
       || Object.values(patrol.deliveryStates).some(value => !Number.isSafeInteger(value) || (value as number) < 0)) {
       throw new Error("Launcher 回执自动汇报状态不可用。");
+    }
+    if ("platform" in patrol) {
+      // A missing or warming-up sample must not invalidate chat or delivery status.
+      result.patrol = { ...patrol, platform: patrolCoverage(patrol.platform) };
     }
   }
   const { conversationSubscriptionsVersion, conversations, ...status } = result;

@@ -1144,3 +1144,20 @@ def test_recovery_lookup_reports_corrupted_store_as_degraded_not_absent(tmp_path
     assert fields["corruptedRecordCount"] == 2
     assert fields["corruptedTaskIds"] == ["eat-alsobad", "eat-corrupted"]
     assert degraded_events[0]["kwargs"]["outcome"] == "degraded"
+
+
+@pytest.mark.parametrize("reason,code", [("quota_exhausted", "PROVIDER_QUOTA_EXHAUSTED"),
+    ("auth_failed", "PROVIDER_AUTH_FAILED"), ("rate_limited", "PROVIDER_RATE_LIMITED"), ("unknown", "TURN_FAILED")])
+def test_failed_turn_receipt_only_exposes_sanitized_current_cause(tmp_path, reason, code):
+    runtime = FakeRuntime()
+    service = _service(tmp_path, runtime)
+    started = service.start_task(owner_id="host-a", adapter_connection_id="connection-a", capabilities=set(),
+        agent_id="coder", task="check", permission_profile="read_only", client_request_id="", title="", runtime_revision="rev-1")
+    record = service.store.get_task(started["taskId"])
+    detail = {"sessionId": record["sessionId"], "status": "failed", "lastTurnStatus": "failed_provider",
+        "lastTurnTerminalTurnId": record["turnId"], "lastTurnError": {"reasonCode": reason, "message": "private token"}}
+    runtime.details[record["sessionId"]] = detail
+    result = service.get_task(owner_id="host-a", task_id=started["taskId"])
+    assert result["status"] == "failed" and result["error"]["code"] == code
+    assert "private token" not in str(result)
+    assert service._turn_failure(record, {**detail, "lastTurnTerminalTurnId": "other"})["code"] == "TURN_FAILED"

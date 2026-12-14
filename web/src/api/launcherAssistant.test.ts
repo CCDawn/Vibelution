@@ -120,6 +120,18 @@ describe("Launcher assistant native queue API", () => {
     { operation: "sendNowQueuedTurn", call: sendNowLauncherAssistantQueuedTurn },
   ] as const;
 
+  it("only projects verified patrol counts and keeps chat available for incomplete samples", async () => {
+    const platform = { state: "partial", authorizedProjects: 1, unavailableProjects: 1, backendCodeLagging: false };
+    const status = (sample: unknown) => ({ assistant, patrol: { state: "ready", deliveryStates: {}, platform: sample } });
+    const invoke = vi.fn().mockResolvedValueOnce(status({ ...platform, revisionDrift: { private: true } }))
+      .mockResolvedValueOnce(status({ ...platform, unavailableProjects: 2 }))
+      .mockResolvedValueOnce(status({ state: "unknown" }));
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    expect((await getLauncherAssistantStatus()).patrol?.platform).toEqual(platform);
+    expect((await getLauncherAssistantStatus()).patrol?.platform).toBeUndefined();
+    expect((await getLauncherAssistantStatus()).patrol?.platform).toBeUndefined();
+  });
+
   it("keeps old hosts compatible and advertises queue support only at version one", async () => {
     const invoke = vi.fn().mockResolvedValueOnce({ assistant }).mockResolvedValueOnce({ assistant, followupQueueVersion: 1 });
     const fetch = vi.fn();
