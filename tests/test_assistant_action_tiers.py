@@ -199,7 +199,8 @@ async def test_closed_gate_blocks_both_tool_paths_before_any_dispatch(closed_gat
 
 
 @pytest.mark.anyio
-async def test_open_gate_restores_the_full_catalog_and_dispatch():
+async def test_default_open_gate_exposes_the_full_catalog_and_dispatch(monkeypatch):
+    monkeypatch.setattr(action_tiers, "read_operator_config_snapshot", lambda: {})
     invoked = []
     async def invoke(project_id, *, action, request_id, parameters):
         invoked.append((project_id, action, request_id))
