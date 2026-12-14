@@ -883,11 +883,30 @@ class LauncherPatrol:
 
         candidates = {event["nativeTaskId"]: event for event in eligible
                       if "dispatchId" in event and event["status"] == "succeeded"}
-        if not candidates:
+        failures = {event["dispatchId"] for event in eligible
+                    if "dispatchId" in event and event["status"] == "failed"}
+        if not candidates and not failures:
             return eligible
         scheduler = sessions._SESSION_TURN_SCHEDULER
         with scheduler._condition:
             busy = bool(scheduler._active_turn_ids_by_session.get(self.session_id))
+        if failures:
+            # Give the initiating turn time to recover. Once the exact successor
+            # settles, its own receipt (including failure) owns the notification.
+            settled = {(row["projectId"], row.get("agentId"), row["retryOf"], row["dispatchId"])
+                       for row in rows if isinstance(row, dict) and row.get("retryOf") in failures
+                       and _event(row) is not None}
+            deferred = set()
+            for row in rows:
+                if (not isinstance(row, dict) or row.get("dispatchId") not in failures
+                        or not row.get("modelRecovery")):
+                    continue
+                successor = row["modelRecovery"]["retryParameters"]["dispatch_id"]
+                if busy or (row["projectId"], row["agentId"], row["dispatchId"], successor) in settled:
+                    deferred.add(row["dispatchId"])
+            eligible = [event for event in eligible if event.get("dispatchId") not in deferred]
+        if not candidates:
+            return eligible
         if busy:
             # Do not queue a second success report while the original answer is being written.
             skip = {event["eventId"] for event in candidates.values()}

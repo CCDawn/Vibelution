@@ -852,3 +852,26 @@ def test_terminal_delivery_survives_new_observation_episode(setup, monkeypatch):
     assert patrol._unreported_turn_failures([observed], {}) == [observed]
     item.update(visibleReport=True, projectBinding="old")
     assert patrol._unreported_turn_failures([observed], {}) == [observed]
+
+
+def test_model_failure_waits_for_initiating_turn_and_follows_exact_successor(setup, monkeypatch):
+    from core.web.services import session_service as sessions
+    root, row, dispatch = setup
+    runtime = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    failed = {**row, "agentId": "a", "receipt": {"taskId": row["nativeTaskId"], "status": "failed"},
+              "modelRecovery": {"retryParameters": {"dispatch_id": "successor"}}}
+    event = patrol._event(failed)
+    active = sessions._SESSION_TURN_SCHEDULER._active_turn_ids_by_session
+    monkeypatch.setitem(active, "session", "turn")
+    assert runtime._pending_dispatch_reports([event], [failed]) == []
+    monkeypatch.delitem(active, "session")
+    assert runtime._pending_dispatch_reports([event], [failed]) == [event]
+    retry = {**row, "agentId": "a", "dispatchId": "successor", "retryOf": failed["dispatchId"],
+             "nativeTaskId": "child", "receipt": {"taskId": "child", "status": "succeeded"}}
+    for change in ({"agentId": "b"}, {"projectId": "p"}, {"dispatchId": "different"},
+                   {"retryOf": "different"}, {"lastError": {"code": "unknown"}}):
+        assert runtime._pending_dispatch_reports([event], [failed, {**retry, **change}]) == [event]
+    for status in ("failed", "succeeded"):
+        retry["receipt"]["status"] = status
+        child = patrol._event(retry)
+        assert runtime._pending_dispatch_reports([event, child], [failed, retry]) == [child]
