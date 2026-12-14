@@ -262,6 +262,8 @@ describe("instanceLock protocol", () => {
     expect(await waitForExit(child, 4000)).toBe(0);
     const events: Array<{ reason: string; previousPid: number | null }> = [];
     await withInstanceLock(registryPath, async () => undefined, {
+      // PID 99 may be a live kernel worker on the Linux validation host.
+      pidAlive: pid => pid !== 99,
       emitEvent: (_name, payload) => {
         events.push({ reason: payload.reason, previousPid: payload.previousPid });
       }

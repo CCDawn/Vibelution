@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { copyKoffiRuntime, runDesktopPackageBuild, validateWindowsBuild } from "../scripts/buildDesktopPackage.js";
 
 const temporaryRoots: string[] = [];
@@ -336,6 +336,14 @@ describe("windows package validation", () => {
 });
 
 describe("build owner exported APIs", () => {
+  // Exercise the Windows package owner checks even on a Linux test runner.
+  beforeEach(() => {
+    if (process.platform !== "win32") {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    }
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   it("rejects a directly imported package build before creating output paths", () => {
     const root = createFixture();
     const before = readdirSync(root);
