@@ -89,13 +89,15 @@ function renderWithQuery(node: React.ReactElement) {
 }
 
 describe("AgentConversationDirectory", () => {
-  it("keeps Agent navigation free of session counts, including Agents with multiple sessions", () => {
+  it("keeps zero-session Agents visible without adding counts to populated rows", () => {
     const sessions = ["s1", "s2"].map((id) => ({ id, title: id, agentId: "agent-1", status: "idle", taskSummary: "", lastActive: "", updatedAt: "", currentPhase: "" }));
     const render = (count: number) => renderWithQuery(<AgentConversationDirectory
       activeAgentId="" agents={[agent({ displayName: "gpt-pix" })]} avatarInitials={() => "G"}
       filterText="" formatTime={() => "12:00"} lang="zh" resolveModelLabel={() => "GPT-5.6 Luna"}
       sessions={sessions.slice(0, count)} statusLabel={(value) => value} onContextMenu={() => undefined} onOpenAgent={() => undefined}
     />);
+    expect(render(0)).toContain("0 个会话");
+    expect(render(0)).toContain("gpt-pix");
     const single = render(1);
     expect(single.match(/gpt-pix/g)).toHaveLength(1);
     expect(single).toContain("GPT-5.6 Luna");
@@ -115,7 +117,20 @@ describe("AgentConversationDirectory", () => {
     expect(render("资料员")).toContain("资料员");
     expect(render("does-not-exist")).toContain("没有匹配的 Agent 或团队");
   });
-  it("renders Agent identity as the left navigation item without session-count metadata", () => {
+  it("shows the empty conversation section without reviving archived Agents", () => {
+    for (const agents of [[], [agent({ displayName: "已归档助手", status: "archived" })]]) {
+      const markup = renderWithQuery(<AgentConversationDirectory
+        activeAgentId="" agents={agents} avatarInitials={() => "G"} filterText="" formatTime={() => ""}
+        lang="zh" resolveModelLabel={() => ""} sessions={[]} statusLabel={(value) => value}
+        onContextMenu={() => undefined} onOpenAgent={() => undefined}
+      />);
+      expect(markup).toContain("会话 Agent");
+      expect(markup).toContain("0 个 Agent");
+      expect(markup).toContain("新建 Agent");
+      expect(markup).not.toContain("已归档助手");
+    }
+  });
+  it("renders Agent identity as the left navigation item with its model", () => {
     expect(directorySource).toContain('aria-label={lang === "zh" ? "Agent 目录" : "Agent directory"}');
     expect(directorySource).toContain("agentDisplayInfo(agent, lang, { resolveModelLabel })");
     expect(directorySource).toContain("display.functionLabel");

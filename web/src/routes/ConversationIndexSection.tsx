@@ -9,6 +9,7 @@ type ConversationIndexSectionProps = {
   className?: string;
   count: number;
   countLabel: string;
+  showZeroCount?: boolean;
   activity?: ReactNode;
   expanded: boolean;
   label: string;
@@ -22,6 +23,7 @@ export function ConversationIndexSection({
   className = "",
   count,
   countLabel,
+  showZeroCount = false,
   activity,
   expanded,
   label,
@@ -51,7 +53,7 @@ export function ConversationIndexSection({
         <ChevronRight size={14} aria-hidden="true" />
         <span id={headerId} className={styles.conversationGroupIdentity}>
           <span className={styles.conversationGroupLabel}>{label}</span>
-          {expanded && count > 0 ? (
+          {(expanded && count > 0) || (showZeroCount && count === 0) ? (
             <span className={styles.conversationGroupCount} title={countLabel}>{countLabel}</span>
           ) : null}
           {activity}

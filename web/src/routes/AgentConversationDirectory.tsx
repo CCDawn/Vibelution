@@ -287,7 +287,9 @@ export function AgentConversationDirectory({
     const activityTone = activityByAgentId.get(agentId) || "none";
     const activityLabel = sessionActivityLabel(activityTone, lang);
     const modelLabel = display.modelLabel || (lang === "zh" ? "未配置模型" : "No model");
-    const subtitle = showRole && display.functionLabel !== display.name ? display.functionLabel : modelLabel;
+    const subtitle = !showRole && !latestSession
+      ? (lang === "zh" ? `0 个会话 · ${modelLabel}` : `0 sessions · ${modelLabel}`)
+      : showRole && display.functionLabel !== display.name ? display.functionLabel : modelLabel;
     const details = [display.name, display.functionLabel, modelLabel,
       latestSession ? formatTime(latestSession.updatedAt || latestSession.lastActive) : "",
       activityTone !== "none" ? activityLabel : "",
@@ -347,7 +349,7 @@ export function AgentConversationDirectory({
   };
 
   const renderAgentSection = (section: AgentDirectorySection, sectionAgents: AgentInstance[]) => {
-    if (!sectionAgents.length) {
+    if (!sectionAgents.length && (section !== "conversation" || filterText.trim())) {
       return null;
     }
     const label = section === "conversation"
@@ -358,13 +360,18 @@ export function AgentConversationDirectory({
       <ConversationIndexSection
         className={styles.agentSection}
         count={sectionAgents.length}
+        showZeroCount={section === "conversation"}
         countLabel={lang === "zh" ? `${sectionAgents.length} 个 Agent` : `${sectionAgents.length} Agents`}
         activity={sectionActivity(sectionAgents, expanded)}
         expanded={expanded}
         label={label}
         onToggle={() => toggleSection(section, DEFAULT_COLLAPSED_DIRECTORY_SECTIONS[section])}
       >
-        <div className={styles.agentDirectoryList}>{sectionAgents.map((agent) => renderAgent(agent, section === "special"))}</div>
+        <div className={styles.agentDirectoryList}>
+          {sectionAgents.length ? sectionAgents.map((agent) => renderAgent(agent, section === "special")) : (
+            <p className={styles.agentEmpty}>{lang === "zh" ? "点击上方「新建 Agent」开始对话" : "Select New Agent above to start chatting."}</p>
+          )}
+        </div>
       </ConversationIndexSection>
     );
   };
@@ -478,7 +485,7 @@ export function AgentConversationDirectory({
 
   return (
     <nav className={styles.agentDirectory} aria-label={lang === "zh" ? "Agent 目录" : "Agent directory"}>
-      {hasContent ? (
+      {hasContent || !filterText.trim() ? (
         <>
           {renderAgentSection("conversation", conversationAgents)}
           {visibleTeamBlocks.map(renderTeamBlock)}
@@ -486,9 +493,7 @@ export function AgentConversationDirectory({
         </>
       ) : (
         <p className={styles.agentEmpty}>
-          {filterText.trim()
-            ? (lang === "zh" ? "没有匹配的 Agent 或团队" : "No matching Agents or teams")
-            : (lang === "zh" ? "暂无可用 Agent。新建 Agent 后可在其下建立多个会话。" : "No available Agents. Create an Agent, then add sessions under it.")}
+          {lang === "zh" ? "没有匹配的 Agent 或团队" : "No matching Agents or teams"}
         </p>
       )}
       {management.hiddenTeams.length ? <VButton variant="ghost" density="compact" className={styles.hiddenTeamEntry}

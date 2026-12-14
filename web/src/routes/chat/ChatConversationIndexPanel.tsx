@@ -435,7 +435,7 @@ export function ChatConversationIndexPanel({
       sessionsTransientError={sessionsTransientError}
       sessionsBlockingError={sessionsBlockingError}
       conversationIndexLoading={conversationIndexLoading}
-        isEmpty={archiveVisibleAgents.length === 0}
+      isEmpty={showArchivedSessions && archiveVisibleAgents.length === 0}
       emptyTitle={showArchivedSessions ? t("noArchivedSessions") : t("noSessionsYet")}
     >
           {showArchivedSessions ? null : <>

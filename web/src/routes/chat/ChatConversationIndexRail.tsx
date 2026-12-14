@@ -1,5 +1,5 @@
 import {
-  Bot,
+  MessageSquarePlus,
   ChevronRight,
   MessageCircleHeart,
   UsersRound,
@@ -211,14 +211,13 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
-  // Session creation is the primary button action; the caret menu only carries
-  // the shapes that need a choice (Agent / group).
   const createItems = useMemo<VDropdownMenuItem[]>(() => [
     {
-      id: "new-agent",
-      icon: <Bot size={14} />,
-      label: lang === "zh" ? "新建 Agent" : "New Agent",
-      onSelect: onCreateAgent,
+      id: "new-session",
+      icon: <MessageSquarePlus size={14} />,
+      label: lang === "zh" ? "新建会话" : "New session",
+      disabled: createSessionPending,
+      onSelect: onCreateSession,
     },
     {
       id: "new-group",
@@ -227,7 +226,7 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
       disabled: createGroupRoomPending,
       onSelect: onToggleGroupComposer,
     },
-  ], [createGroupRoomPending, lang, onCreateAgent, onToggleGroupComposer]);
+  ], [createGroupRoomPending, createSessionPending, lang, onCreateSession, onToggleGroupComposer]);
 
   useEffect(() => {
     const openIndexSearch = (event: Event) => {
@@ -246,7 +245,7 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
         setOptionsOpen(false);
         setCreateMenuOpen(false);
         if (showArchivedSessions) onToggleShowArchivedSessions();
-        onCreateSession();
+        onCreateAgent();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -255,7 +254,7 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener(SESSION_INDEX_SEARCH_EVENT, openIndexSearch);
     };
-  }, [showArchivedSessions, onToggleShowArchivedSessions]);
+  }, [onCreateAgent, showArchivedSessions, onToggleShowArchivedSessions]);
 
   return (
       <aside
@@ -272,7 +271,7 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
             lang={lang} archived={showArchivedSessions} preferences={sessionListPreferences}
             onPreferencesChange={onSessionListPreferencesChange} onToggleArchive={onToggleShowArchivedSessions}
             onSearch={() => { setOptionsOpen(false); setCreateMenuOpen(false); setSearchOpen(true); }} onCollapse={onCollapseConversationIndex}
-            onCreateSession={onCreateSession} createSessionPending={createSessionPending}
+            onCreateAgent={onCreateAgent}
             createItems={createItems} createOpen={createMenuOpen} onCreateOpenChange={setCreateMenuOpen}
             createButtonRef={createAgentButtonRef} optionsOpen={optionsOpen} onOptionsOpenChange={setOptionsOpen}
           />

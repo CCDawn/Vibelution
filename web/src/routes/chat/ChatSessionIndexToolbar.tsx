@@ -13,10 +13,8 @@ export type ChatSessionIndexToolbarProps = {
   onToggleArchive: () => void;
   onSearch: () => void;
   onCollapse: () => void;
-  /** Primary action: create a session directly, without opening a menu first. */
-  onCreateSession: () => void;
-  createSessionPending?: boolean;
-  /** Secondary creation shapes (Agent / group) stay in the caret menu. */
+  onCreateAgent: () => void;
+  /** Secondary creation shapes (session / group) stay in the caret menu. */
   createItems: VDropdownMenuItem[];
   createOpen: boolean;
   onCreateOpenChange: (open: boolean) => void;
@@ -26,7 +24,7 @@ export type ChatSessionIndexToolbarProps = {
 };
 
 export function ChatSessionIndexToolbar({ lang, archived, preferences, onPreferencesChange, onToggleArchive,
-  onSearch, onCollapse, onCreateSession, createSessionPending = false, createItems, createOpen, onCreateOpenChange,
+  onSearch, onCollapse, onCreateAgent, createItems, createOpen, onCreateOpenChange,
   createButtonRef, optionsOpen, onOptionsOpenChange }: ChatSessionIndexToolbarProps) {
   const zh = lang === "zh";
   const sortId = useId();
@@ -35,9 +33,9 @@ export function ChatSessionIndexToolbar({ lang, archived, preferences, onPrefere
       onPress={onToggleArchive} aria-label={zh ? "返回会话" : "Back to chats"}>{zh ? "返回" : "Back"}</VButton> :
       <div className={styles.createGroup}>
         <VButton ref={createButtonRef} id="chat-agent-create-trigger" variant="primary"
-          className={styles.create} aria-label={zh ? "新建会话" : "New session"} aria-keyshortcuts="Control+N Meta+N"
-          title={zh ? "新建会话（Ctrl+N）" : "New session (Ctrl+N)"} icon={<Plus size={16} aria-hidden="true" />}
-          isDisabled={createSessionPending} onPress={onCreateSession}>{zh ? "新建会话" : "New session"}</VButton>
+          className={styles.create} aria-label={zh ? "新建 Agent" : "New Agent"} aria-keyshortcuts="Control+N Meta+N"
+          title={zh ? "新建 Agent（Ctrl+N）" : "New Agent (Ctrl+N)"} icon={<Plus size={16} aria-hidden="true" />}
+          onPress={onCreateAgent}>{zh ? "新建 Agent" : "New Agent"}</VButton>
         <VDropdownMenu aria-label={zh ? "更多新建方式" : "More create options"} align="start" open={createOpen}
           onOpenChange={onCreateOpenChange} items={createItems}
           trigger={<VIconButton tooltip="" className={styles.createCaret}

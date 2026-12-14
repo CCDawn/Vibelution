@@ -36,10 +36,10 @@ async function mount() {
     return <VuiProvider><ChatSessionIndexToolbar lang="zh" archived={archived} preferences={preferences}
       onPreferencesChange={patch => setPreferences(current => ({ ...current, ...patch }))}
       onToggleArchive={() => setArchived(v => !v)} onSearch={onSearch} onCollapse={() => {}}
-      onCreateSession={onCreateSession}
+      onCreateAgent={onCreateAgent}
       createOpen={createOpen} onCreateOpenChange={setCreateOpen}
       optionsOpen={optionsOpen} onOptionsOpenChange={setOptionsOpen}
-      createItems={[{ id: "new-agent", label: "新建 Agent", onSelect: onCreateAgent }]} /></VuiProvider>;
+      createItems={[{ id: "new-session", label: "新建会话", onSelect: onCreateSession }]} /></VuiProvider>;
   }
   host = document.createElement("div");
   document.body.append(host);
@@ -49,7 +49,7 @@ async function mount() {
 }
 
 describe("approved single-row session toolbar", () => {
-  it("creates a session from the primary button and keeps the caret menu for other shapes", async () => {
+  it("creates an Agent from the primary button and keeps the caret menu for other shapes", async () => {
     const { onSearch, onCreateSession, onCreateAgent } = await mount();
     // The list heading is gone: the rail itself is the session list.
     expect(host.querySelector("h2")).toBeNull();
@@ -59,9 +59,9 @@ describe("approved single-row session toolbar", () => {
     await act(async () => button("搜索会话、Agent 或团队").click());
     expect(onSearch).toHaveBeenCalledOnce();
 
-    await act(async () => button("新建会话").click());
-    expect(onCreateSession).toHaveBeenCalledOnce();
-    expect(onCreateAgent).not.toHaveBeenCalled();
+    await act(async () => button("新建 Agent").click());
+    expect(onCreateAgent).toHaveBeenCalledOnce();
+    expect(onCreateSession).not.toHaveBeenCalled();
 
     await act(async () => button("更多新建方式").dispatchEvent(
       new PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false }),
