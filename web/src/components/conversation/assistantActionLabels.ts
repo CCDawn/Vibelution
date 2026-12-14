@@ -154,6 +154,7 @@ const ASSISTANT_ACTION_DETAILS: Record<string, readonly [string, string, Assista
   cli_terminal_start: ["启动 Codex CLI", "Start Codex CLI", "execute"],
   cli_terminal_task: ["提交 Codex 任务", "Submit Codex task", "execute"],
   cli_terminal_stop: ["停止 Codex CLI", "Stop Codex CLI", "execute"],
+  task_cleanup: ["清理助理任务", "Clean up assistant tasks", "change"],
   task_session_cleanup: ["删除派遣任务会话", "Delete dispatched task session", "change"],
   session_update: ["修改会话", "Update session", "change"], session_stop: ["停止会话任务", "Stop session turn", "change"],
   session_delete: ["删除会话", "Delete session", "change"], knowledge_acl_grant: ["变更知识访问权限", "Change knowledge access", "change"],

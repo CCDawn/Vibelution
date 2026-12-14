@@ -899,7 +899,7 @@ class WorkRunStore:
                 snapshots.append(payload)
         return snapshots
 
-    def delete_snapshot(self, run_kind: str, run_id: str) -> dict[str, Any]:
+    def delete_snapshot(self, run_kind: str, run_id: str, *, expected_snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
         normalized = normalize_run_id(run_id)
         runs_dir = self.runs_dir(run_kind)
         target = runs_dir / f"{normalized}.json"
@@ -908,6 +908,8 @@ class WorkRunStore:
             active_run_ids = _bounded_active_run_ids(_index_active_run_ids(index))
             latest_run_id = str(index.get("latestRunId") or "").strip()
             existed = target.exists()
+            if expected_snapshot is not None and self.load_snapshot(run_kind, normalized) != expected_snapshot:
+                raise ValueError("work_run_snapshot_changed")
 
             try:
                 target.unlink(missing_ok=True)

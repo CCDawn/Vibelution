@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from core.web.services.external_management.cli_terminal_contracts import CLI_ACTION_MODELS
 from .team_management_approval import TEAM_MANAGEMENT_ACTIONS, team_management_approval_summary
 
-PLATFORM_MANAGEMENT_ACTIONS = frozenset({"dispatch_cancel", "session_create", "task_session_cleanup", "runtime_command", *CLI_ACTION_MODELS, "team_update", "team_recovery_confirm_deployment",
+PLATFORM_MANAGEMENT_ACTIONS = frozenset({"dispatch_cancel", "session_create", "task_cleanup", "task_session_cleanup", "runtime_command", *CLI_ACTION_MODELS, "team_update", "team_recovery_confirm_deployment",
     "agent_parameters_update", "agent_prompt_update",
     "agent_tool_policy_update", "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "agent_dispatch_access_set", *TEAM_MANAGEMENT_ACTIONS})
 
@@ -79,6 +79,10 @@ def platform_management_approval_summary(action, parameters):
         changed, delta = ["session"], {"title": values["title"], "activate": False}
     elif action == "task_session_cleanup":
         changed, delta = ["session"], {"operation": "delete_task_session", "preserveTaskReceipt": True, "preserveWorkspace": True}
+    elif action == "task_cleanup":
+        cleanup_targets = [{key: value for key, value in target.items() if key != "localOnly" and value is not None}
+                           for target in explicit["targets"]]
+        changed, delta = ["task"], {"operation": "delete_tasks", "targets": cleanup_targets}
     elif action == "cli_terminal_start":
         changed, delta = ["terminal"], {"operation": "start", "agentType": "codex_code",
                                         "mode": values["mode"], "cwd": values["cwd"]}

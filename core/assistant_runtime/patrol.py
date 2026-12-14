@@ -23,7 +23,7 @@ from core.infrastructure.atomic_io import atomic_write_json
 from .conversations.events import CONVERSATION_SUBSCRIPTION, conversation_event
 from .migration_io import check_path, pinned_target_directory, strict_json
 from .team_patrol import TeamPatrolObserver, team_event
-from .runtime_watch import RuntimeWatchObserver, runtime_event, management_event
+from .runtime_watch import RuntimeWatchObserver, dispatch_deletion_confirmed, management_event, runtime_event
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _DISPATCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
@@ -696,6 +696,18 @@ class LauncherPatrol:
             return []
         return await self._runtime.refresh(dispatch_rows=self.dispatch.list_dispatches())
 
+    def forget_cleaned_session_turn(self, project_id, session_id, turn_id, *, project_binding):
+        """Retire observations after the owner confirms exact native deletion."""
+        with self._lock:
+            if not self._runtime.forget_cleaned_session_turn(
+                    project_id, session_id, turn_id, project_binding=project_binding):
+                return False
+            self._remove_deleted_deliveries(lambda event:
+                event.get("kind") == "platform_runtime" and event.get("runtimeKind") == "session_turn"
+                and event.get("projectId") == project_id and event.get("sessionId") == session_id
+                and event.get("resourceId") == turn_id)
+            return True
+
     @property
     def platform_observation(self):
         return self._runtime.status
@@ -1110,6 +1122,14 @@ class LauncherPatrol:
         """Classify the original turn from Journal; never replay uncertain work."""
         return self._reconcile(self._conversation_snapshot())
 
+    def _remove_deleted_deliveries(self, removed):
+        entries = self._state["entries"]
+        retained = [item for item in entries if item["token"] in self._active or item["token"] in self._submitting
+                    or item["state"] == "completed" or not removed(item["event"])]
+        if len(retained) != len(entries):
+            self._state["entries"] = retained
+            self._save()
+
     def _reconcile(self, snapshot):
         from core.web.services.session.journal_bridge import load_session_conversation_events_cached
         engine, bindings, pending, admitted = snapshot
@@ -1117,6 +1137,8 @@ class LauncherPatrol:
                                "completed", "cancelled_pre_admission"), 0)
         reports = []
         with self._lock:
+            self._remove_deleted_deliveries(lambda event: "dispatchId" in event and dispatch_deletion_confirmed(
+                self.dispatch, event["projectId"], event["dispatchId"]))
             journal = None
             changed = False
             for item in self._state["entries"]:
@@ -1216,6 +1238,12 @@ class LauncherPatrol:
                     grouped = self._runtime.grouped_session_failures(event)
                     note = (f"首次巡检另有 {grouped} 条同类会话失败记录，合并提示。只核验下方样本，"
                             "不要推断其他会话的原因或结果。") if grouped else ""
+                    members = self._runtime.dispatch_failure_members(event)
+                    if members:
+                        refs = " ".join(f"dispatch_id={dispatch_id} resource_id={resource_id}"
+                                        for resource_id, dispatch_id in members[:10])
+                        note += (f"同一项目另有 {len(members)} 条同状态派遣返回后端不可用，合并提示。"
+                                 f"相关派遣（最多列出 10 条） {refs}。请逐条保留核验结果。\n")
                     return (note + "收到授权项目的原生运行监护信号。source-coverage 只代表来源覆盖，请用 runtime_list 核实；"
                             "其他引用请先使用 runtime_get 核实当前原生对象。"
                             "团队运行还应按原team/flow/run引用查询team_recovery_get，核对修复阶段；等待部署不等于修复完成。"

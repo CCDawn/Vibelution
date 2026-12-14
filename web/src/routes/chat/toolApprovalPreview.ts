@@ -9,7 +9,7 @@ export { autonomyActionIsKnown, autonomyApprovalPreviewIsValid } from "./autonom
 
 const PLATFORM_MANAGE_ACTIONS = new Set(["dispatch_cancel", "runtime_command", "team_update", "agent_tool_policy_update",
   "knowledge_acl_grant", "knowledge_acl_revoke", "flow_save", "flow_start", "agent_dispatch_access_set",
-  "session_create", "task_session_cleanup", "cli_terminal_start", "cli_terminal_task", "cli_terminal_stop"]);
+  "session_create", "task_cleanup", "task_session_cleanup", "cli_terminal_start", "cli_terminal_task", "cli_terminal_stop"]);
 type PreviewRule = (value: unknown) => boolean;
 const previewRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const previewText = (value: unknown, max = 160, empty = false) => typeof value === "string"
@@ -30,6 +30,31 @@ const previewRequestId = (value: unknown) => typeof value === "string" && /^[A-Z
 const previewDispatchId = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}(?![\s\S])/.test(value);
 const previewTool = (value: unknown) => typeof value === "string" && /^[a-z][a-z0-9_.:-]{1,127}(?![\s\S])/.test(value);
 const previewCount = (value: unknown) => previewDecimal(value) && (value as string).length <= 5 && BigInt(value as string) <= 10000n;
+
+function cleanupTargetsAreValid(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 8) return false;
+  const seen = new Set<string>();
+  for (const target of value) {
+    if (!previewRecord(target)) return false;
+    const rules: Record<string, PreviewRule> = { kind: previewOneOf(target.kind), projectId: previewId };
+    if (target.kind === "dispatch") {
+      rules.dispatchId = previewDispatchId;
+    } else if (target.kind === "team_run") {
+      rules.requestId = previewRequestId;
+      rules.originAction = previewOneOf("team_run", "flow_start");
+      for (const field of ["teamId", "flowId", "runId"]) {
+        if (Object.hasOwn(target, field)) rules[field] = previewId;
+      }
+    } else {
+      return false;
+    }
+    if (!previewExact(target, rules)) return false;
+    const key = JSON.stringify([target.kind, target.projectId, target.dispatchId, target.originAction, target.requestId]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
 
 export function platformManagementActionIsKnown(value: unknown): boolean {
   return typeof value === "string" && PLATFORM_MANAGE_ACTIONS.has(value);
@@ -74,6 +99,10 @@ export function platformManagementPreviewIsValid(summary: Record<string, unknown
         title: value => typeof value === "string" && previewText(value, 120) && value.trim() === value && !/[\p{Zl}\p{Zp}]/u.test(value),
         activate: previewOneOf(false),
       });
+  }
+  if (action === "task_cleanup") {
+    return previewExact(targets, {}) && sameFields("task") && summary.assistantContentOmitted === false
+      && previewExact(delta, { operation: previewOneOf("delete_tasks"), targets: cleanupTargetsAreValid });
   }
   if (action === "task_session_cleanup") {
     Object.assign(targetRules, { dispatch_id: previewDispatchId, native_task_id: previewId, session_id: previewId,
@@ -582,6 +611,7 @@ export function toolApprovalActionPreview(
       const quote = (value: unknown) => JSON.stringify(value, null, 2).replace(/[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
         char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
       const deltaLabels: Record<string, [string, string]> = { operation: ["操作", "Operation"], command: ["控制命令", "Control command"],
+        targets: ["任务", "Tasks"],
         agentType: ["CLI 类型", "CLI type"], mode: ["权限模式", "Access mode"], cwd: ["工作目录", "Working directory"],
         taskChars: ["任务字符数", "Task character count"], taskDigest: ["任务摘要", "Task digest"],
         title: ["会话标题", "Session title"], activate: ["切换到新会话", "Switch to the new session"],
@@ -612,6 +642,9 @@ export function toolApprovalActionPreview(
         : "Create a session for this agent and keep the current session active.";
       if (action === "task_session_cleanup") scopeText = lang === "zh" ? "仅删除所示任务的会话，保留任务回执和工作区。"
         : "Delete only this task's session and keep the task receipt and workspace.";
+      if (action === "task_cleanup") scopeText = lang === "zh"
+        ? "按预览清理所示任务及其可确认的独占资源。团队运行仅移除助理中的关联。"
+        : "Clean up the selected tasks and their verified exclusive resources. Team runs keep their source resources.";
       return [title, scopeText,
         ...Object.entries(targets as Record<string, string>).map(([key, value]) => `${targetLabels[key]?.[lang === "zh" ? 0 : 1] ?? key}: ${value}`),
         `${lang === "zh" ? "修改字段" : "Changed fields"}: ${(summary.assistantChangedFields as string[]).join(", ")}`,

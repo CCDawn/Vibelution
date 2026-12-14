@@ -3,7 +3,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from core.external_agent.contracts import TASK_TERMINAL_STATUSES
 from .dispatch import DispatchError
-from .task_cleanup import _retained
+from .task_cleanup import _retained, _retire_cleaned_session_turn
 
 
 class TaskSessionCleanupPreview(BaseModel):
@@ -47,6 +47,7 @@ async def task_session_cleanup(service, args, *, execute):
                   "alreadyDeleted": value.get("alreadyDeleted") is True,
                   "retained": _retained(value.get("retained") or [])}
         if execute:
+            _retire_cleaned_session_turn(service, row, value)
             result["failures"] = _retained(value.get("failures") or [])
         elif value["status"] == "ready" and not result["alreadyDeleted"]:
             try:

@@ -16,8 +16,9 @@ _ROUTINE = frozenset({
     "agent_parameters_update", "agent_prompt_update", "session_create",
 })
 _DESTRUCTIVE = frozenset({"agent_archive", "team_archive", "project_lifecycle",
-                          "branch_cleanup_execute", "task_session_cleanup"})
-_READS = frozenset({"delegation_goal_get", "delegation_goal_list", "branch_cleanup_plan", "task_session_cleanup_preview"})
+                          "branch_cleanup_execute", "task_cleanup", "task_session_cleanup"})
+_READS = frozenset({"delegation_goal_get", "delegation_goal_list", "branch_cleanup_plan",
+                    "task_cleanup_preview", "task_session_cleanup_preview"})
 
 
 def parse_arguments(raw: str) -> dict:

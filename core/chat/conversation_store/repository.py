@@ -518,6 +518,19 @@ class SessionDao:
         )
         return {"sessionId": session_id, "action": "touched"}
 
+    def clear_archived_hidden_preview(self, session_id: str, agent_id: str) -> None:
+        row = self._connection.execute(
+            "SELECT agent_id, archived_at_ms, conversation_index_kind, parent_session_id "
+            "FROM sessions WHERE session_id=?", (session_id,)
+        ).fetchone()
+        if row is None:
+            return
+        if row[0] != agent_id or row[1] is None or row[2] != "hidden" or row[3]:
+            raise ValueError("session_directory_shared")
+        self._connection.execute(
+            "UPDATE sessions SET last_preview='', last_preview_at_ms=NULL WHERE session_id=?", (session_id,)
+        )
+
     def archive(self, session_id: str) -> dict[str, Any] | None:
         existing = self.get(session_id)
         if existing is None:
@@ -1916,6 +1929,11 @@ class ConversationRepository:
         return self._writer.submit(
             lambda unit_of_work: unit_of_work.sessions.touch_directory_session(**values),
             force_flush=False,
+        )
+
+    def clear_archived_hidden_preview(self, session_id: str, agent_id: str) -> Future[None]:
+        return self._writer.submit(
+            lambda unit: unit.sessions.clear_archived_hidden_preview(session_id, agent_id), force_flush=True
         )
 
     def archive_directory_session(self, session_id: str) -> Future[dict[str, Any] | None]:

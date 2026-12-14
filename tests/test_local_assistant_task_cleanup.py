@@ -638,3 +638,62 @@ def test_failed_preparation_keeps_unknown_resources_visible_without_retagging_on
     with pytest.raises(ExternalAgentAccessError):
         cleanup.preview_task_cleanup(service, owner_id="private-task-owner", task_id=created[0])
     assert len(created) == 1 and runtime.create_calls == runtime.submit_calls == []
+
+
+def _turn_store(task, **changes):
+    from core.runtime_manager.work_run_store import WorkRunStore
+    store = WorkRunStore(root=task.tmp / "runtime" / "runtime-manager" / "work_runs")
+    payload = {"runKind": "chat_turn", "sessionId": "session-1", "agentId": "coder", "runId": "turn-1",
+               "status": "completed", "finishedAt": "2026-12-14T06:15:00Z", "userMessage": "private request",
+               "summary": "private answer", **changes}
+    store.persist_snapshot("chat_turn", payload)
+    return store
+
+
+def test_cleanup_removes_only_exact_terminal_turn_and_archived_preview(task, monkeypatch):
+    import sqlite3
+    from concurrent.futures import Future
+    from core.chat.conversation_store.repository import SessionDao
+    from core.web.services.session import directory_runtime
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sessions(session_id,agent_id,archived_at_ms,conversation_index_kind,"
+               "parent_session_id,last_preview,last_preview_at_ms)")
+    db.executemany("INSERT INTO sessions VALUES(?, 'coder', ?, ?, NULL, 'private answer', 1)",
+                   [("session-1", 2, "hidden"), ("active", None, "hidden"), ("normal", 2, "visible")])
+    dao = SessionDao(db)
+    def clear(sid, agent):
+        dao.clear_archived_hidden_preview(sid, agent)
+        done = Future()
+        done.set_result(None)
+        return done
+    pin = SimpleNamespace(store=SimpleNamespace(repository=SimpleNamespace(clear_archived_hidden_preview=clear)))
+    monkeypatch.setattr(directory_runtime, "pin_open_directory_store", lambda root: pin)
+    store = _turn_store(task)
+    result = execute(task)
+    assert result["status"] == "deleted"
+    assert (result["cleanedSessionId"], result["cleanedTurnId"]) == ("session-1", "turn-1")
+    assert store.load_snapshot("chat_turn", "turn-1") is None
+    assert store.load_latest_snapshot("chat_turn") is None
+    for other in ("active", "normal"):
+        with pytest.raises(ValueError):
+            dao.clear_archived_hidden_preview(other, "coder")
+    assert db.execute("SELECT last_preview,last_preview_at_ms FROM sessions ORDER BY rowid").fetchall() == [
+        ("", None), ("private answer", 1), ("private answer", 1)]
+
+
+@pytest.mark.parametrize("changes", [{"sessionId": "other"}, {"agentId": "other"},
+                                      {"status": "running", "finishedAt": ""}])
+def test_cleanup_blocks_unowned_or_live_turn_before_deleting_session(task, changes):
+    store = _turn_store(task, **changes)
+    assert preview(task)["status"] == "blocked"
+    assert task.state["calls"] == []
+    assert store.load_snapshot("chat_turn", "turn-1")["userMessage"] == "private request"
+
+
+def test_cleanup_revalidates_terminal_snapshot_under_write_lock(task):
+    store = _turn_store(task)
+    before = store.load_snapshot("chat_turn", "turn-1")
+    _turn_store(task, summary="new answer")
+    with pytest.raises(ValueError, match="work_run_snapshot_changed"):
+        store.delete_snapshot("chat_turn", "turn-1", expected_snapshot=before)
+    assert store.load_snapshot("chat_turn", "turn-1")["summary"] == "new answer"

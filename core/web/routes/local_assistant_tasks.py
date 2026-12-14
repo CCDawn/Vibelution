@@ -179,6 +179,8 @@ class CleanupTaskPayload(BaseModel):
 
 
 class CleanupTaskResponse(BaseModel):
+    cleanedSessionId: str | None = None
+    cleanedTurnId: str | None = None
     schemaVersion: Literal[1]
     taskId: str
     status: Literal["deleted", "partial", "blocked"]

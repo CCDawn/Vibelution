@@ -261,6 +261,22 @@ describe("Launcher platform approval metadata", () => {
     }
   });
 
+  it("displays exact whole-task cleanup targets and rejects altered scope", () => {
+    const dispatch = { kind: "dispatch", projectId: "project-a", dispatchId: "dispatch-a" };
+    const teamRun = { kind: "team_run", projectId: "project-b", requestId: "request-b", originAction: "flow_start",
+      teamId: "team-b", flowId: "flow-b", runId: "run-b" };
+    const cleanup = { ...summary, assistantAction: "task_cleanup", assistantTargets: {}, assistantChangedFields: ["task"],
+      assistantDelta: { operation: "delete_tasks", targets: [dispatch, teamRun] } };
+    expect(platformManagementPreviewIsValid(cleanup)).toBe(true);
+    const preview = toolApprovalActionPreview(cleanup, "personal_assistant_manage_tool", "zh");
+    for (const value of ["清理助理任务", "独占资源", "dispatch-a", "request-b", "run-b"]) expect(preview).toContain(value);
+    for (const targets of [[], [dispatch, { ...dispatch }], [teamRun, { ...teamRun, runId: "other" }],
+      [{ ...dispatch, localOnly: true }], [{ ...dispatch, dispatchId: "invalid/id" }],
+      [{ ...teamRun, originAction: "session_create" }]]) {
+      expect(platformManagementPreviewIsValid({ ...cleanup, assistantDelta: { operation: "delete_tasks", targets } })).toBe(false);
+    }
+  });
+
   it("declines missing or altered native session targets and scopes", () => {
     for (const value of [sessionCreate, sessionCleanup]) {
       for (const patch of [{ assistantPlatformPreviewVersion: undefined }, { assistantContentOmitted: true },

@@ -1,4 +1,4 @@
-"""Operator-only cleanup of registered Launcher tasks; never a model action.
+"""Cleanup of registered Launcher tasks.
 
 Previews are bounded, short-lived and bound to the active assistant and exact
 native identities. A partial deletion retains its local reference for retry.
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import logging
 import re
 import secrets
 import time
@@ -24,6 +25,7 @@ from core.infrastructure.atomic_io import atomic_write_json
 from core.infrastructure.file_lock import cross_process_file_lock
 from .dispatch import DispatchError, _bounded_native_request, _checked_task_receipt
 
+_LOGGER = logging.getLogger(__name__)
 _REQUEST_PROOF_BUDGET = 25.0
 _TEAM_TERMINAL_STATUSES = {"completed", "failed", "stopped"}
 # A source team receipt that can never be re-confirmed: the request record is
@@ -164,6 +166,31 @@ def _failure_reason(error):
     return reasons.get(code, "当前无法确认任务身份、终态或删除范围，请刷新后重试。")
 
 
+
+def _retire_cleaned_session_turn(dispatch, row, result):
+    """Retire patrol metadata after the source confirms this exact Turn deletion."""
+    session_id, turn_id = result.get("cleanedSessionId"), result.get("cleanedTurnId")
+    if (result.get("status") != "deleted" or result.get("taskId") != row.get("nativeTaskId")
+            or any(not isinstance(value, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}", value) is None
+                   for value in (session_id, turn_id))
+            or result.get("sessionId") not in (None, session_id)):
+        return
+    from .patrol import owner
+
+    patrol = owner()
+    if patrol is None or patrol.dispatch is not dispatch:
+        return
+    try:
+        project_id = row["projectId"]
+        _, project_root = dispatch._project_read_binding(project_id)
+        if row.get("projectBinding") == dispatch._binding(project_root):
+            patrol.forget_cleaned_session_turn(project_id, session_id, turn_id, project_binding=project_root)
+    except (OSError, RuntimeError, ValueError):
+        # Source cleanup already completed. Leave its result intact if patrol
+        # cannot persist its local checkpoint.
+        _LOGGER.warning("task_cleanup patrol_checkpoint_update_failed")
+
+
 def _retained(rows):
     reasons = {
         "shared_project_source": "项目源码由其他任务共用。",
@@ -196,9 +223,10 @@ def _retained(rows):
 
 
 class TaskCleanup:
-    def __init__(self, dispatch, identity):
+    def __init__(self, dispatch, identity, *, model_only=False):
         self.dispatch = dispatch
         self.identity = identity
+        self._model_only = model_only
         self._previews = OrderedDict()
         self._lock = anyio.Lock()
 
@@ -248,6 +276,17 @@ class TaskCleanup:
             if error.code not in {"PROJECT_NOT_AUTHORIZED", "PROJECT_BINDING_CHANGED"}:
                 raise
         return self.dispatch._read(dispatch_id, require_authorized=False)
+
+    def _check_dispatch_source(self, row, payload):
+        if self._model_only and "sourceRef" in row:
+            from .task_source import SourceReference
+
+            try:
+                source = SourceReference.model_validate(row["sourceRef"])
+            except ValueError:
+                raise ValueError("cleanup_source_unconfirmed") from None
+            if (source.agentId, source.sessionId) != (payload.agentId, payload.directSessionId):
+                raise ValueError("cleanup_source_unconfirmed")
 
     def _completed_plan(self, target, payload, path, *, pending_record=None):
         binding = self.dispatch._project_read_binding(target.projectId)
@@ -546,6 +585,8 @@ class TaskCleanup:
                 "sourceStatus": (status, proof), "bytes": size}, summary
 
     async def _plan(self, target, payload):
+        if self._model_only and target.localOnly:
+            raise ValueError("cleanup_source_unconfirmed")
         if target.kind == "dispatch":
             path = self.dispatch._path(target.dispatchId)
         else:
@@ -563,6 +604,7 @@ class TaskCleanup:
         if target.kind == "team_run":
             return await self._team_plan(target)
         row = self._row(target.dispatchId)
+        self._check_dispatch_source(row, payload)
         if row.get("projectId") != target.projectId:
             raise ValueError("cleanup_reference_changed")
         path = self.dispatch._path(target.dispatchId)
@@ -628,6 +670,15 @@ class TaskCleanup:
             "resources": [{"kind": "launcher_task_record", "count": 1, "bytes": _size(path)}, *native.get("resources", [])],
             "retained": _retained(native.get("retained", []))}
 
+    async def _checked_plan(self, target, payload):
+        plan, item = await self._plan(target, payload)
+        # The Launcher card can explicitly remove an unobservable association.
+        # Model cleanup requires terminal source proof, confirmed task absence,
+        # or a durable marker for a previous cleanup.
+        if self._model_only and plan.get("referenceOnly") and item.get("sourceConfirmed") != "task_absent":
+            raise ValueError("cleanup_source_unconfirmed")
+        return plan, item
+
     async def preview(self, payload):
         self._identity(payload)
         keys = [target_key(target) for target in payload.targets]
@@ -636,11 +687,16 @@ class TaskCleanup:
         items, plans = [], []
         for target, key in zip(payload.targets, keys):
             try:
-                plan, item = await self._plan(target, payload)
+                plan, item = await self._checked_plan(target, payload)
             except Exception as error:
                 plan = None
                 item = {"status": "blocked", "estimatedBytes": 0, "resources": [], "retained": [],
                         "reason": _failure_reason(error)}
+            if self._model_only and plan and plan.get("alreadyDeleted") and plan.get("pendingRecord") is None:
+                item["alreadyDeleted"] = True
+                source = plan["markerData"].get("sourceCleanup")
+                item["sourceCleanup"] = ("retained" if target.kind == "team_run" else
+                                         source if source in ("deleted", "absent", "retained") else "unconfirmed")
             items.append({"key": key, "title": target.dispatchId if target.kind == "dispatch" else target.requestId, **item})
             plans.append(plan)
         self._identity(payload)
@@ -705,13 +761,14 @@ class TaskCleanup:
                 elif target.kind == "dispatch":
                     async with self.dispatch._dispatch_lock(target.dispatchId):
                         row = self._row(target.dispatchId)
+                        self._check_dispatch_source(row, payload)
                         if _dispatch_binding(row) != plan["binding"]:
                             raise ValueError("cleanup_reference_changed")
                         marker = self._marker_path(target)
                         local_paths = [plan["path"], marker]
                         local_before = sum(_size(path) for path in local_paths if path.exists())
                         if plan.get("referenceOnly"):
-                            current, summary = await self._plan(target, payload)
+                            current, summary = await self._checked_plan(target, payload)
                             if (current is None or not current.get("referenceOnly") or any(current[key] != plan[key]
                                     for key in ("binding", "sourceStatus"))):
                                 raise ValueError("cleanup_reference_changed")
@@ -725,6 +782,7 @@ class TaskCleanup:
                         if not plan.get("referenceOnly"):
                             # Persist recovery before an irreversible native request.
                             # Local-only removal must not become a native-cleanup retry.
+                            self._identity(payload)
                             row["cleanupPending"] = True
                             self.dispatch._save(row)
                             native = plan["native"]
@@ -735,6 +793,7 @@ class TaskCleanup:
                             native_delta = result.get("storageDeltaBytes", result.get("releasedBytes", 0))
                             if type(native_delta) is not int:
                                 raise ValueError("cleanup_accounting_invalid")
+                            _retire_cleaned_session_turn(self.dispatch, row, result)
                             item.update(status=result.get("status", "partial"), releasedBytes=max(0, int(result.get("releasedBytes", 0))),
                                         retained=_retained(result.get("retained", [])), failures=[{
                                             "code": "TASK_RESOURCE_CLEANUP_FAILED", "message": "部分任务文件尚未删除，请重试清理。"
@@ -754,6 +813,11 @@ class TaskCleanup:
                             marker_data = {**self._marker_scope(target, payload,
                                 plan["binding"][2] if plan.get("referenceOnly") else None),
                                 "requestDigest": row["requestDigest"]}
+                            source = ("deleted" if not plan.get("referenceOnly") else
+                                      "absent" if item.get("sourceConfirmed") == "task_absent" else "retained")
+                            marker_data["sourceCleanup"] = source
+                            if self._model_only:
+                                item["sourceCleanup"] = source
                             atomic_write_json(marker, marker_data, strict_replace=True)
                             _size(plan["path"])
                             plan["path"].unlink()
@@ -762,7 +826,7 @@ class TaskCleanup:
                     adapter = self.dispatch.management
                     key = adapter._key(target.projectId, target.originAction, target.requestId)
                     async with adapter._locks.setdefault(key, anyio.Lock()):
-                        current, summary = await self._plan(target, payload)
+                        current, summary = await self._checked_plan(target, payload)
                         # Team plan bindings are `_project_read_binding`
                         # snapshots; fence on the admitted root only, the rest
                         # must still match exactly (see `_read_root`).
@@ -817,6 +881,7 @@ def create_task_cleanup_router(dispatch, native, app):
         return value
 
     service = TaskCleanup(dispatch, identity)
+    dispatch.model_task_cleanup = TaskCleanup(dispatch, identity, model_only=True)
 
     @router.post("/api/assistant/task-cleanup/preview")
     async def preview(payload: CleanupPreview):

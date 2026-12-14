@@ -450,6 +450,16 @@ def _management_contracts():
         result[name] = (schema, {"action": name, "description": description,
             "parameters": schema.model_json_schema(), "governed": name == "task_session_cleanup",
             "scope": "original_task_owner"})
+    from .noise_cleanup import NoiseCleanupExecute, NoiseCleanupPreview
+    for name, schema, description in (
+        ("task_cleanup_preview", NoiseCleanupPreview,
+         "只读预览或复查明确选定的一批助理任务。使用原派遣或团队运行关联标识。alreadyDeleted 证明关联已移除；检查 retained 确认保留范围。"),
+        ("task_cleanup", NoiseCleanupExecute,
+         "清理用户明确选定的已结束任务。将 task_cleanup_preview 返回的 executeArguments 原样提交原生管理审批。逐项查看结果和 retained；复查时再次调用 task_cleanup_preview。"),
+    ):
+        result[name] = (schema, {"action": name, "description": description,
+            "parameters": schema.model_json_schema(), "governed": name == "task_cleanup",
+            "scope": "original_task_owner"})
     from .delegation import contracts as delegation_contracts, GoalCreate, GoalQuery, GoalList, DerivedDispatch
     delegation_models = {"delegation_goal_create": GoalCreate, "delegation_goal_get": GoalQuery,
                          "delegation_goal_revoke": GoalQuery, "delegation_goal_list": GoalList,
@@ -1290,6 +1300,12 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         if not runtime:
             raise ValueError("Launcher native tool identity is required")
         coroutine = service.cancel(args["dispatch_id"], project_id=args["project_id"], expected_task_id=args["native_task_id"])
+    elif action in {"task_cleanup_preview", "task_cleanup"}:
+        execute = action == "task_cleanup"
+        if execute and governed is not True:
+            return {"ok": False, "status": "approval_required", "action": action, "tool": "personal_assistant_manage_tool"}
+        from .noise_cleanup import noise_cleanup
+        coroutine = noise_cleanup(service, args, runtime, execute=execute)
     elif action in {"task_session_cleanup_preview", "task_session_cleanup"}:
         execute = action == "task_session_cleanup"
         if execute and governed is not True:
@@ -1538,6 +1554,9 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             raise ValueError("Launcher外观操作尚未确认，请读取当前外观；不要自动重复上传或重新打开选择框。") from exc
         if action == "authorization_recover":
             raise ValueError("项目管理授权恢复尚未确认，请用 authorization_status 续查原审批。") from exc
+        if action in {"task_cleanup_preview", "task_cleanup"}:
+            return {"ok": False, "status": "unknown", "code": "TASK_CLEANUP_UNCONFIRMED",
+                    "message": "请用原任务标识重新预览，逐项复查清理状态。"}
         message = "原生请求尚未确认，请用原 dispatch_id 或 action/request_id 查询回执；不要更换 ID 重建对象。"
         if action == "project_lifecycle" and isinstance(args, dict) and args.get("operation") == "restart":
             receipt, hint = _maybe_launcher_restart_fallback(service, args, {"state": "unknown", "code": "timeout"})

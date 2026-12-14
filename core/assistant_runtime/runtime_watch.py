@@ -175,6 +175,29 @@ def management_event(row):
     return {**event, "eventId": _digest(event)}
 
 
+def dispatch_deletion_confirmed(dispatch, project, dispatch_id):
+    # The writer persists its fence before unlinking the original record.
+    # Keep patrol evidence while either proof is absent.
+    from .dispatch import _read_dispatch_cleanup_marker
+
+    try:
+        record = dispatch._path(dispatch_id)
+        marker_path = dispatch._root / "deleted" / record.name
+        if not marker_path.is_file():
+            return False
+        check_path(record.parent)
+        _, root = dispatch._project_read_binding(project)
+        marker = _read_dispatch_cleanup_marker(marker_path, dispatch_id)
+        if marker["projectId"] == project and marker["projectBinding"] == dispatch._binding(root):
+            try:
+                record.lstat()
+            except FileNotFoundError:
+                return True
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        pass
+    return False
+
+
 class RuntimeWatchObserver:
     def __init__(self, dispatch, directory):
         self.dispatch = dispatch
@@ -182,6 +205,8 @@ class RuntimeWatchObserver:
         self._lock = threading.RLock()
         self._fresh = {}
         self._dispatch_fresh = {}
+        self._dispatch_failure_groups = {}
+        self._cleaned_turns = {}
         self._runtime_fresh = set()
         self._runtime_denied = set()
         self._subject_denied = set()
@@ -217,7 +242,8 @@ class RuntimeWatchObserver:
                 allowed = {"projectId", "runtimeKind", "binding", "offset", "snapshot", "failures", "failedAt", "coverage",
                            "ref", "status", "fingerprint", "changedAt", "lastSeen", "samples", "wasActive",
                            "scanSnapshot", "scanComplete", "scanFromZero", "baselineComplete", "groupedFailure",
-                           "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt", "notFound"}
+                           "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt", "notFound",
+                           "dispatchId"}
                 if set(item) - allowed or not _HASH.fullmatch(item.get("binding", "")):
                     raise RuntimeError("runtime_watch_state_invalid")
                 if any(type(item[field]) is not bool for field in ("baselineComplete", "groupedFailure") if field in item):
@@ -242,6 +268,9 @@ class RuntimeWatchObserver:
                         raise RuntimeError("runtime_watch_state_invalid") from None
                     if ref != item["ref"]:
                         raise RuntimeError("runtime_watch_state_invalid")
+                if "dispatchId" in item and (category != "sources" or item["runtimeKind"] != "external_task"
+                        or "ref" not in item or not isinstance(item["dispatchId"], str) or not _ID.fullmatch(item["dispatchId"])):
+                    raise RuntimeError("runtime_watch_state_invalid")
                 if "status" in item and (not isinstance(item["status"], str) or not _ID.fullmatch(item["status"])):
                     raise RuntimeError("runtime_watch_state_invalid")
                 if "lastErrorCode" in item and (not isinstance(item["lastErrorCode"], str) or not _ERROR_CODE.fullmatch(item["lastErrorCode"])):
@@ -288,6 +317,8 @@ class RuntimeWatchObserver:
                        if value[0]["projectId"] in projects and self.current(value[0])}
         self._runtime_fresh.intersection_update(self._fresh)
         self._dispatch_fresh = {key: value for key, value in self._dispatch_fresh.items() if key in self._fresh}
+        self._dispatch_failure_groups = {key: value for key, value in self._dispatch_failure_groups.items()
+                                         if key in self._fresh}
         self._revision_drift = {project: info for project, info in self._revision_drift.items() if project in projects}
 
     def current(self, event):
@@ -307,6 +338,9 @@ class RuntimeWatchObserver:
                     return False
                 dispatch_id = self._dispatch_fresh.get(event["eventId"])
                 if dispatch_id is not None:
+                    group = self._dispatch_failure_groups.get(event["eventId"])
+                    if group is not None and not self._same_dispatch_failure(dispatch_id, group[0]):
+                        return False
                     # Recheck the original local reference at native admission.
                     # A later identity refusal must invalidate the earlier read
                     # failure without scanning the dispatch inventory or retrying.
@@ -419,7 +453,7 @@ class RuntimeWatchObserver:
 
     def _observe(self, project, row, binding, now, *, baseline=False):
         ref = _reference(project, row)
-        if self._runtime_observation_only(ref):
+        if self._runtime_observation_only(ref) or (_digest(ref), binding) in self._cleaned_turns:
             return []
         status, revision = row.get("status"), row.get("revision")
         if not isinstance(status, str) or not _ID.fullmatch(status) or not isinstance(revision, str) or not 1 <= len(revision) <= 160:
@@ -478,6 +512,44 @@ class RuntimeWatchObserver:
                        if row.get("groupedFailure") and row["projectId"] == event["projectId"]
                        and row["status"] == event["status"] and row["binding"] == sample["binding"])
 
+    def forget_cleaned_session_turn(self, project, session, turn, *, project_binding):
+        ref = _reference(project, {"kind": "session_turn", "sessionId": session, "resourceId": turn})
+        key = _digest(ref)
+        with self._lock:
+            binding = _digest(str(project_binding))
+            if self._binding(project) != binding:
+                return False
+            item = self._state["rows"].get(key)
+            # Also invalidate an in-flight list response taken before cleanup.
+            self._cleaned_turns[(key, binding)] = None
+            if len(self._cleaned_turns) > _MAX_ROWS:
+                self._cleaned_turns.pop(next(iter(self._cleaned_turns)))
+            if item is not None and item["binding"] == binding:
+                self._state["rows"].pop(key)
+                self._save()
+            for event_id, (event, _, _) in list(self._fresh.items()):
+                if all(event.get(field) == value for field, value in ref.items()):
+                    self._fresh.pop(event_id)
+                    self._runtime_fresh.discard(event_id)
+            return True
+
+    def dispatch_failure_members(self, event):
+        with self._lock:
+            if not self.current(event):
+                return ()
+            _, members = self._dispatch_failure_groups.get(event["eventId"], (None, ()))
+            return tuple((candidate["resourceId"], dispatch_id) for candidate, dispatch_id, status
+                         in members
+                         if self.current(candidate) and self._same_dispatch_failure(dispatch_id, status))
+
+    def _same_dispatch_failure(self, dispatch_id, status):
+        try:
+            row = self.dispatch._read(dispatch_id)
+            return (row.get("lastError", {}).get("code") == "BACKEND_UNAVAILABLE"
+                    and row.get("receipt", {}).get("status") == status)
+        except Exception:
+            return False
+
     def _failure(self, source, now, *, coverage=False, error_code=None):
         prev_failures = source.get("failures", 0)
         prev_code = source.get("lastErrorCode")
@@ -512,13 +584,27 @@ class RuntimeWatchObserver:
 
     def _dispatch_errors(self, rows, projects, now):
         """A stale receipt with lastError cannot masquerade as a fresh terminal."""
-        events = []
+        events, groups = [], {}
+        deleted = {(source["projectId"], source["dispatchId"])
+                   for source in self._state["sources"].values()
+                   if "dispatchId" in source
+                   and dispatch_deletion_confirmed(self.dispatch, source["projectId"], source["dispatchId"])}
+        for key, source in list(self._state["sources"].items()):
+            if (source["projectId"], source.get("dispatchId")) in deleted:
+                self._state["sources"].pop(key)
+        for event_id, dispatch_id in list(self._dispatch_fresh.items()):
+            observed = self._fresh.get(event_id)
+            if observed is not None and (observed[0]["projectId"], dispatch_id) in deleted:
+                self._fresh.pop(event_id, None)
+                self._dispatch_fresh.pop(event_id, None)
         for row in rows[:_MAX_ROWS]:
             if not isinstance(row, dict) or row.get("projectId") not in projects or row.get("stateInvalid"):
                 continue
             project, task, dispatch_id = row["projectId"], row.get("nativeTaskId"), row.get("dispatchId")
             if (not isinstance(task, str) or not _ID.fullmatch(task)
                     or not isinstance(dispatch_id, str) or not _ID.fullmatch(dispatch_id)):
+                continue
+            if (project, dispatch_id) in deleted:
                 continue
             key = _digest([project, "dispatch_read", task])
             identity_unavailable = (isinstance(row.get("lastError"), dict)
@@ -547,11 +633,29 @@ class RuntimeWatchObserver:
             source = self._state["sources"].setdefault(key, {"projectId": project, "runtimeKind": "external_task",
                 "binding": projects[project], "ref": _reference(project, {"kind": "external_task", "resourceId": task}),
                 "offset": 0, "coverage": "unknown", "failures": 0})
+            source["dispatchId"] = dispatch_id
             code = _sanitize_error_code(row["lastError"].get("code")) or "DISPATCH_READ_FAILED"
             failures = self._failure(source, now, error_code=code)
             for event in failures:
                 self._dispatch_fresh[event["eventId"]] = dispatch_id
-            events.extend(failures)
+                self._dispatch_failure_groups.pop(event["eventId"], None)
+            receipt = row.get("receipt")
+            status = receipt.get("status") if isinstance(receipt, dict) else None
+            if code == "BACKEND_UNAVAILABLE" and isinstance(status, str) and status in _ACTIVE | _TERMINAL | _ATTENTION:
+                groups.setdefault((project, status), []).extend(
+                    (event, dispatch_id, status, source["failedAt"]) for event in failures)
+            else:
+                events.extend(failures)
+        for candidates in groups.values():
+            members = sorted((candidate for candidate in candidates
+                              if self.current(candidate[0]) and self._same_dispatch_failure(candidate[1], candidate[2])),
+                             key=lambda candidate: (candidate[3], candidate[1]))
+            if not members:
+                continue
+            representative = members[0][0]
+            self._dispatch_failure_groups[representative["eventId"]] = (members[0][2], tuple(
+                (event, dispatch_id, status) for event, dispatch_id, status, _ in members[1:]))
+            events.append(representative)
         return events
 
     async def _runtime_read(self, project, operation, **parameters):
@@ -614,8 +718,9 @@ class RuntimeWatchObserver:
             if not isinstance(row, dict) or row.get("kind") != kind or row.get("resourceId") in seen:
                 raise ValueError("runtime_watch_page_invalid")
             seen.add(row["resourceId"])
-            events.extend(self._observe(project, row, source["binding"], now,
-                                        baseline=not source.get("baselineComplete") and page["complete"]))
+            with self._lock:
+                events.extend(self._observe(project, row, source["binding"], now,
+                                            baseline=not source.get("baselineComplete") and page["complete"]))
         source["offset"], source["snapshot"] = following or 0, page["snapshot"]
         if query["offset"] == 0:
             source["scanFromZero"], source["scanSnapshot"] = True, page["snapshot"]

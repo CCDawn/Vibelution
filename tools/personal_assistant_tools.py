@@ -258,6 +258,8 @@ def personal_assistant_manage_tool(action: str, arguments_json: str, _cancel_che
     Agent tool policy and knowledge ACL changes through its live describe
     contracts, plus agent_purge and bounded agent_purge_batch after
     agent_purge_preview for archived targets.
+    Use task_cleanup_preview in the action tool to select or recheck finished
+    tasks. Pass its executeArguments to task_cleanup in this tool.
     Other adapters accept no purge, arbitrary API, command, restore,
     or private data read.
     """

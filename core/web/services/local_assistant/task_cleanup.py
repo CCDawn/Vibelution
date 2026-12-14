@@ -312,14 +312,52 @@ def _workspace_plan(service, record):
     return {"path": path, "main": main, "branch": branch, "head": head.stdout.strip()}, files, ""
 
 
+def _turn_projection(native, record):
+    from core.runtime_manager.work_run_store import WorkRunStore, normalize_run_id, snapshot_is_settled
+    from vibelution_storage import resolve_project_runtime_home
+
+    turn = record.get("turnId")
+    if not turn:
+        return None
+    store = WorkRunStore(root=resolve_project_runtime_home(native.PROJECT_ROOT) / "runtime-manager" / "work_runs")
+    path = store.runs_dir("chat_turn") / (normalize_run_id(turn) + ".json")
+    if not _safe_tree(path):
+        return None
+    snapshot = store.load_snapshot("chat_turn", turn)
+    if (not snapshot or snapshot.get("runKind") != "chat_turn" or snapshot.get("runId") != turn
+            or snapshot.get("sessionId") != record["sessionId"] or snapshot.get("agentId") != record["agentId"]
+            or not snapshot_is_settled(snapshot)):
+        raise ValueError("task_turn_unconfirmed")
+    return store, path, snapshot
+
+
+def _clear_projections(native, record, projection):
+    from core.web.services.session import directory_runtime
+
+    pin = directory_runtime.pin_open_directory_store(native.PROJECT_ROOT)
+    if pin:
+        pin.store.repository.clear_archived_hidden_preview(record["sessionId"], record["agentId"]).result()
+    if projection:
+        store, path, snapshot = projection
+        _safe_tree(path)
+        store.delete_snapshot("chat_turn", record["turnId"], expected_snapshot=snapshot)
+        if path.exists():
+            raise ValueError("task_turn_delete_unconfirmed")
+
+
 def _plan(service, record, native, *, session_only=False):
     retained, failures = [], []
     directories, session_files, workspace, workspace_files = [], [], None, []
     session_absent = False
+    projection = None
     directory_pin = None
     if record.get("sessionId"):
         try:
             directories, session_files, session_absent, directory_pin = _session_plan(service, record, native)
+            if not session_absent:
+                projection = _turn_projection(native, record)
+                if projection:
+                    session_files.extend(_safe_tree(projection[1]))
             if session_absent:
                 retained.append({"kind": "session_guards", "reason": "native_recovery_and_admission_guards"})
         except (ValueError, OSError) as exc:
@@ -345,10 +383,10 @@ def _plan(service, record, native, *, session_only=False):
     retained.append({"kind": "shared_runtime_storage", "reason": "shared_database_and_git_objects"})
     retained.append({"kind": "cleanup_guard", "reason": "cross_process_cleanup_lock",
                      "bytes": (service.store.root / "cleanup.lock").stat().st_size})
-    internal = {"directories": directories, "sessionFiles": session_files, "workspace": workspace,
+    internal = {"projection": projection, "directories": directories, "sessionFiles": session_files, "workspace": workspace,
                 "workspaceFiles": workspace_files, "taskFiles": task_files, "failures": failures,
                 "sessionAbsent": session_absent, "sessionDirectoryPin": directory_pin}
-    fingerprint = _digest({"record": record, "sessionOnly": session_only, "files": [[str(path), size, modified, inode] for files in
+    fingerprint = _digest({"record": record, "turnDigest": _digest(projection[2]) if projection else None, "sessionOnly": session_only, "files": [[str(path), size, modified, inode] for files in
         (task_files, session_files, workspace_files) for path, size, modified, inode in files], "retained": retained,
         "failures": failures, "sessionAbsent": session_absent,
         "sessionDirectoryGeneration": directory_pin.generation if directory_pin else None})
@@ -400,7 +438,7 @@ def cleanup_task_session(service, *, owner_id, task_id, session_id, revision, fi
                          fingerprint=fingerprint, session_only=True, expected_session_id=session_id)
 
 
-def _delete_session_files(native, record, directories, progress, *, session_only=False):
+def _delete_session_files(native, record, directories, progress, *, projection=None, session_only=False):
     session_id = record["sessionId"]
     if native.load_session_chat_state(native.PROJECT_ROOT, session_id) is not None:
         if session_only:
@@ -416,6 +454,7 @@ def _delete_session_files(native, record, directories, progress, *, session_only
             or not any((directory / ".session_deleted").is_file() for directory in directories)):
         raise ValueError("native_session_delete_unconfirmed")
     progress["sessionDeleted"] = True
+    _clear_projections(native, record, projection)
     for directory in directories:
         for path, size, _modified, _inode in _safe_tree(directory):
             if path.relative_to(directory).as_posix() in _SESSION_GUARDS:
@@ -459,6 +498,8 @@ def _accounting_snapshot(service, record, plan):
     """Freeze the exact logical-byte surfaces before any cleanup writes."""
     paths = [(service.store.task_path(record["taskId"]), "file"),
              (service.store.tombstone_path(record["taskId"]), "file")]
+    if plan["projection"]:
+        paths.append((plan["projection"][1], "file"))
     paths.extend((directory, "directory") for directory in plan["directories"])
     if plan["workspace"]:
         paths.append((plan["workspace"]["path"], "directory"))
@@ -524,7 +565,7 @@ def _cleanup_task(service, *, owner_id, task_id, revision, fingerprint, session_
                 # unlink must be retryable after its runtime row has gone.
                 record = service.store.transition(task_id, status=record["status"], expected_revision=record["revision"],
                     fields={"localCleanupSessionDeleted": True})
-                _delete_session_files(native, record, plan["directories"], progress, session_only=session_only)
+                _delete_session_files(native, record, plan["directories"], progress, projection=plan["projection"], session_only=session_only)
             except Exception as exc:
                 failures.append({"kind": "session", "reason": type(exc).__name__})
             released += progress["released"]
@@ -575,6 +616,8 @@ def _cleanup_task(service, *, owner_id, task_id, revision, fingerprint, session_
         except (OSError, ValueError):
             storage_delta = 0
             failures.append({"kind": "accounting", "reason": "cleanup_accounting_unavailable"})
-        changed = bool(released or session_only and session_deleted)
+        if session_deleted and not failures and record.get("turnId"):
+            result_identity.update(cleanedSessionId=record["sessionId"], cleanedTurnId=record["turnId"])
+        changed = bool(released or session_deleted)
         return {"schemaVersion": 1, "taskId": task_id, **result_identity, "status": "partial" if failures and changed else "blocked" if failures else "deleted",
                 "releasedBytes": max(0, storage_delta), "storageDeltaBytes": storage_delta, "retained": retained, "failures": failures}
