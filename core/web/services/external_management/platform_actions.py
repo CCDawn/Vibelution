@@ -32,6 +32,7 @@ def native_result(action, raw):
     if action == "runtime_command":
         # Historical command receipts keep their closed SDK operation shape.
         result["operation"].pop("progressFingerprint", None)
+        result["operation"].pop("failureCode", None)
     return result
 
 
@@ -203,4 +204,5 @@ def public_receipt(payload, action, request_id, parameters=None):
     result = receipt.model_dump(exclude_none=True)
     if action == "runtime_command" and "operation" in result:
         result["operation"]["operation"].pop("progressFingerprint", None)
+        result["operation"]["operation"].pop("failureCode", None)
     return result

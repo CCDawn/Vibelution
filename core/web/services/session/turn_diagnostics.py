@@ -2430,7 +2430,7 @@ def _provider_error_user_reason(raw_error: Any, *, lang: str | None = None) -> d
     } or bool(
         re.search(
             r"\binsufficient\s+(?:account\s+)?balance\b|\b(?:account\s+)?balance\s+(?:is\s+)?insufficient\b",
-            nested_provider_message,
+            nested_provider_message or value,
             re.IGNORECASE,
         )
     )
@@ -2439,7 +2439,7 @@ def _provider_error_user_reason(raw_error: Any, *, lang: str | None = None) -> d
         # quota category, then let the shared classifier remain authoritative
         # for the category vocabulary.
         nested_category = classify_error(
-            LLMError("quota_error", nested_provider_message or nested_provider_type, retryable=False)
+            LLMError("quota_error", nested_provider_message or nested_provider_type or value, retryable=False)
         ).category
     elif nested_lower:
         nested_category = classify_error(RuntimeError(nested_lower)).category
