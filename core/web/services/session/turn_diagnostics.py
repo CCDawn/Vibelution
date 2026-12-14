@@ -2389,6 +2389,10 @@ def _provider_error_user_reason(raw_error: Any, *, lang: str | None = None) -> d
 
     if "api key" in lower and ("额度" in value or "限额" in value or "用完" in value or "quota" in lower or "rate_limit" in lower):
         return reason("quota_exhausted", "API Key 额度或当日限额已用完", "API key quota or daily limit is exhausted")
+    if ("is not supported by any configured account" in lower and "model " in lower
+            or re.search(r'["\'](?:code|type)["\']\s*:\s*["\']model_not_found["\']', lower)):
+        return reason("model_unavailable", "当前服务商账号无法使用所选模型，请检查模型绑定",
+                      "the selected model is unavailable to this provider account")
     # Preserve genuine local payload/tool protocol failures. A generic
     # ``provider_protocol_error`` prefix from a provider wrapper is not enough:
     # classify the concrete nested response first, when one is available.

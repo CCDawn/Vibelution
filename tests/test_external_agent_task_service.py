@@ -1161,3 +1161,18 @@ def test_failed_turn_receipt_only_exposes_sanitized_current_cause(tmp_path, reas
     assert result["status"] == "failed" and result["error"]["code"] == code
     assert "private token" not in str(result)
     assert service._turn_failure(record, {**detail, "lastTurnTerminalTurnId": "other"})["code"] == "TURN_FAILED"
+
+
+def test_unsupported_account_model_becomes_a_specific_safe_dispatch_receipt():
+    from core.web.services import session_service as session
+
+    raw = ('configuration_error: litellm.NotFoundError: NotFoundError: OpenAIException - '
+           'Model "private-name" is not supported by any configured account in this group')
+    turn = session._make_session_turn_error(raw, lang="zh", error_type="provider_error", turn_id="current")
+    detail = {"lastTurnTerminalTurnId": "current", "lastTurnError": session._session_turn_error_to_api(turn)}
+    receipt = ExternalAgentTaskService._turn_failure({"turnId": "current"}, detail)
+    assert receipt["code"] == "PROVIDER_MODEL_UNAVAILABLE"
+    assert "private-name" not in str(receipt)
+    detail["lastTurnError"]["turnId"] = "stale"
+    assert ExternalAgentTaskService._turn_failure({"turnId": "current"}, detail)["code"] == "TURN_FAILED"
+    assert session._provider_error_user_reason("NotFoundError: resource not found", lang="zh").get("code") != "model_unavailable"

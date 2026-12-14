@@ -20,6 +20,7 @@ from typing import Any
 from core.external_agent.contracts import (
     GUIDE_URI,
     GUIDE_VERSION,
+    TASK_FAILURE_REASONS,
     TASK_ACTIVE_STATUSES,
     TASK_TERMINAL_STATUSES,
 )
@@ -1331,15 +1332,9 @@ class ExternalAgentTaskService:
         # Keep provider bodies, credentials and stale turn errors out of external receipts.
         error = detail.get("lastTurnError")
         if record.get("turnId") and detail.get("lastTurnTerminalTurnId") == record["turnId"] and isinstance(error, dict):
-            reasons = {
-                "quota_exhausted": ("PROVIDER_QUOTA_EXHAUSTED", "模型服务商余额或额度不足，请检查账户额度或更换可用模型。"),
-                "auth_failed": ("PROVIDER_AUTH_FAILED", "模型服务商认证失败，请检查密钥和模型访问权限。"),
-                "rate_limited": ("PROVIDER_RATE_LIMITED", "模型服务商正在限流，请稍后重试。"),
-                "timeout": ("PROVIDER_TIMEOUT", "模型服务商响应超时，请稍后重试。"),
-                "upstream_unavailable": ("PROVIDER_UNAVAILABLE", "模型服务商暂不可用，请稍后重试。"),
-                "context_limit": ("CONTEXT_LIMIT", "任务内容超过模型上下文长度，请缩短输入。"),
-            }
-            reason = reasons.get(str(error.get("reasonCode") or ""))
+            if error.get("turnId") and error["turnId"] != record["turnId"]:
+                return {"code": "TURN_FAILED", "message": "Agent turn failed."}
+            reason = TASK_FAILURE_REASONS.get(str(error.get("reasonCode") or ""))
             if reason:
                 return {"code": reason[0], "message": reason[1]}
         return {"code": "TURN_FAILED", "message": "Agent turn failed."}

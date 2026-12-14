@@ -34,7 +34,7 @@ from core.external_agent.backend_client import (
     ManagedAgentBackendClient,
     _checkout_revision,
 )
-from core.external_agent.contracts import TASK_TERMINAL_STATUSES
+from core.external_agent.contracts import TASK_FAILURE_CODES, TASK_TERMINAL_STATUSES
 from core.infrastructure.atomic_io import atomic_write_json
 
 _PROJECT_DISCOVERY_SECONDS = 4.0
@@ -1272,10 +1272,7 @@ class DispatchService:
                 continue
             outcome = {"status": receipt["status"], "completedAt": finished.isoformat()}
             error = receipt.get("error")
-            if receipt["status"] == "failed" and isinstance(error, dict) and error.get("code") in (
-                "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_AUTH_FAILED", "PROVIDER_RATE_LIMITED",
-                "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE", "CONTEXT_LIMIT",
-            ):
+            if receipt["status"] == "failed" and isinstance(error, dict) and isinstance(error.get("code"), str) and error["code"] in TASK_FAILURE_CODES:
                 outcome["code"] = error["code"]
             latest[agent] = (finished, outcome)
         return {agent: result for agent, (_, result) in latest.items()}
