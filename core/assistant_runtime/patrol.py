@@ -75,6 +75,50 @@ def _event(row: dict[str, Any]) -> dict[str, Any] | None:
     return event
 
 
+def _reported_dispatches(events, agent_id, candidates):
+    """Match a terminal tool receipt to a later visible answer in the same user turn."""
+    from core.chat.turn_journal import fold_active_events
+
+    users, receipts, answers, reported = set(), {}, {}, set()
+    for entry in fold_active_events(events):
+        turn, kind, data = entry.turn_id, entry.event_type, entry.payload
+        if kind == "turn_started" and data.get("agentId") == agent_id:
+            receipts[turn] = {}
+        elif turn not in receipts:
+            continue
+        elif kind == "user_message":
+            users.add(turn)
+        elif kind == "tool_result" and turn in users:
+            call = data.get("toolCall")
+            if not isinstance(call, dict) or call.get("name") != "personal_assistant_action_tool":
+                continue
+            raw = call.get("result")
+            if not isinstance(raw, str) or '"nativeTaskId"' not in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(row, dict) or row.get("source") != "launcher-assistant"
+                    or not isinstance(row.get("receipt"), dict) or row["receipt"].get("status") != "succeeded"):
+                continue
+            task = row.get("nativeTaskId")
+            if not isinstance(task, str) or task not in candidates or _event(row) != candidates[task]:
+                continue
+            result = row["receipt"].get("resultSummary")
+            if isinstance(result, str) and result.strip():
+                receipts[turn][task] = result.strip()
+        elif (kind == "assistant_item_committed" and data.get("kind") == "assistant_message"
+              and data.get("channel") == "answer" and data.get("phase") == "final_answer"
+              and data.get("terminal") is True and not data.get("provisional")):
+            text = str(data.get("text") or "")
+            answers[turn] = {candidates[task]["eventId"] for task, result in receipts[turn].items()
+                             if result in text and (task in text or candidates[task]["dispatchId"] in text)}
+        elif kind == "turn_completed" and data.get("finalStatus") == "completed":
+            reported.update(answers.get(turn, ()))
+    return reported
+
+
 def _delivery_kind(event):
     if event.get("kind") == CONVERSATION_SUBSCRIPTION:
         return "launcher_conversation_subscription"
@@ -100,6 +144,7 @@ class LauncherPatrol:
             raise RuntimeError("patrol_identity_invalid")
         self.root, self.agent_id, self.session_id, self.dispatch = Path(root), agent_id, session_id, dispatch
         self._lock, self._stack = threading.RLock(), ExitStack()
+        self._report_cache = None
         self._active: set[str] = set()
         self._submitting: set[str] = set()
         self._persisted: dict[int, str] = {}
@@ -813,6 +858,30 @@ class LauncherPatrol:
                 self._save()
         return self._reconcile(snapshot)
 
+    def _pending_dispatch_reports(self, eligible):
+        from core.web.services import session_service as sessions
+        from core.web.services.session.journal_bridge import load_session_conversation_events_cached
+
+        candidates = {event["nativeTaskId"]: event for event in eligible
+                      if "dispatchId" in event and event["status"] == "succeeded"}
+        if not candidates:
+            return eligible
+        scheduler = sessions._SESSION_TURN_SCHEDULER
+        with scheduler._condition:
+            busy = bool(scheduler._active_turn_ids_by_session.get(self.session_id))
+        if busy:
+            # Do not queue a second success report while the original answer is being written.
+            skip = {event["eventId"] for event in candidates.values()}
+        else:
+            journal = load_session_conversation_events_cached(self.session_id, project_root=self.root)
+            # Keep just a signature and event IDs, never message content.
+            signature = (len(journal), getattr(journal[-1], "event_id", "") if journal else "",
+                         frozenset(event["eventId"] for event in candidates.values()))
+            if self._report_cache is None or self._report_cache[0] != signature:
+                self._report_cache = (signature, _reported_dispatches(journal, self.agent_id, candidates))
+            skip = self._report_cache[1]
+        return [event for event in eligible if event["eventId"] not in skip]
+
     def inspect(self, rows, *, now=None):
         """Inspect current snapshots, attempting at most one proactive wake."""
         from . import native
@@ -842,6 +911,7 @@ class LauncherPatrol:
                              or self._recoverable(known[event["eventId"]]))
                         and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]], bindings))
                         and self._eligible(event)]
+            eligible = self._pending_dispatch_reports(eligible)
             if not eligible:
                 return summary
             recent = {False: [], True: []}

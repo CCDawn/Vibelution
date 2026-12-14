@@ -790,3 +790,46 @@ def test_real_native_precheck_hold_race_preserves_original_token(tmp_path):
             runtime.close()
             native.shutdown()
     ''')
+
+
+@pytest.mark.parametrize("variant", ["visible", "missing", "wrong_task", "failed", "other_turn", "no_receipt"])
+def test_user_dispatch_report_requires_same_turn_receipt_and_visible_result(setup, monkeypatch, variant):
+    from core.chat.turn_journal import TurnJournalEvent
+    from core.web.services import session_service as sessions
+    root, row, dispatch = setup
+    runtime = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    scheduler = sessions._SESSION_TURN_SCHEDULER
+    monkeypatch.setitem(scheduler._active_turn_ids_by_session, "session", "user-turn")
+    calls = []
+
+    def submit(**kwargs):
+        calls.append(kwargs)
+        return {"accepted": True, "turnId": "notice"}
+
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", submit)
+    assert runtime.inspect([row], now=10000)["wake"] == "none"
+    assert not calls and runtime._state["entries"] == []
+    monkeypatch.delitem(scheduler._active_turn_ids_by_session, "session")
+    events = []
+    def add(kind, payload, turn="user-turn"):
+        events.append(TurnJournalEvent(1, f"e{len(events)}", "session", turn, len(events)+1, kind,
+            "completed", "2026-12-14T07:00:00Z", "raw", payload,
+            parent_event_id=events[-1].event_id if events else ""))
+
+    add("turn_started", {"agentId": "pa"})
+    add("user_message", {"content": "please dispatch"})
+    proof = dict(row, source="launcher-assistant", receipt=dict(row["receipt"], resultSummary="answer 1416"))
+    if variant == "wrong_task":
+        proof["nativeTaskId"] = proof["receipt"]["taskId"] = "task-2"
+    if variant != "no_receipt":
+        add("tool_result", {"toolCall": {"name": "personal_assistant_action_tool", "result": json.dumps(proof)}})
+    add("assistant_item_committed", {"kind": "assistant_message", "channel": "answer", "phase": "final_answer",
+        "text": "dispatch-1 " + ("pending" if variant == "missing" else "answer 1416"), "terminal": True},
+        turn="other" if variant == "other_turn" else "user-turn")
+    add("turn_failed" if variant == "failed" else "turn_completed", {"finalStatus": "completed"})
+    monkeypatch.setattr(journal_bridge, "load_session_conversation_events_cached", lambda *a, **kw: events)
+    assert runtime.inspect([row], now=10060)["wake"] == ("none" if variant == "visible" else "accepted")
+    assert len(calls) == (0 if variant == "visible" else 1)
+    if variant == "visible":
+        assert runtime.inspect([row], now=10120)["wake"] == "none"
+        assert not runtime._state["entries"]
