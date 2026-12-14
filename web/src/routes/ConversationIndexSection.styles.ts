@@ -2,7 +2,7 @@ const styles = {
   conversationGroupIdentity: "flex min-w-0 items-center gap-2",
   conversationGroupLabel: "truncate",
   agentCount: "shrink-0 rounded-full bg-[var(--vui-control-muted)] px-1.5 [font-size:var(--vui-type-caption-size)] font-medium leading-5 tabular-nums text-[var(--fg-tertiary)]",
-  emptyAgentHeader: "flex min-h-[var(--vui-control-height-md)] items-center pl-7 pr-1.5 [font-size:var(--vui-font-xs)] font-medium text-[var(--fg-secondary)]",
+  emptyAgentHeader: "flex min-h-[var(--vui-control-height-md)] items-center !pl-3 pr-1.5 [font-size:var(--vui-font-xs)] font-medium text-[var(--fg-secondary)]",
   conversationGroupCount: "conversationGroupCount shrink-0 [font-size:var(--vui-font-xs)] font-normal tabular-nums text-[var(--fg-tertiary)]",
   conversationGroup:
     "vui-routes-chatcodingroute conversationGroup grid min-w-0 gap-1.5",
