@@ -322,6 +322,23 @@ def test_offline_inventory_never_becomes_paid_task_across_projects_and_restart(p
     assert not calls and restarted._state["entries"] == []
 
 
+def test_first_scan_groups_existing_session_failures_but_keeps_new_transitions(platform):
+    root, dispatch, runtime = platform
+    rows = dispatch.management.rows["session_turn"]
+    rows.extend(operation("session_turn", f"old-{i}", "failed") for i in range(5))
+    rows.append(operation("session_turn", "current", "running"))
+    events = refresh(runtime, 10000) + refresh(runtime, 10005)
+    assert [event["resourceId"] for event in events] == ["old-0"]
+    assert runtime.platform_observation["groupedSessionFailures"] == 4
+    assert runtime._runtime.grouped_session_failures(events[0]) == 4
+    runtime.close()
+    restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    rows[-1]["status"] = "failed"
+    rows.append(operation("session_turn", "new", "failed"))
+    events = refresh(restarted, 10010) + refresh(restarted, 10015) + refresh(restarted, 10020)
+    assert {event["resourceId"] for event in events} == {"old-0", "current", "new"}
+
+
 def test_revocation_drops_observation_immediately_and_invalidates_old_prompt(platform, monkeypatch):
     _, dispatch, runtime = platform
     dispatch.management.rows["external_task"] = [operation(status="failed")]

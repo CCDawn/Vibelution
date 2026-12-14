@@ -39,6 +39,7 @@ _ATTENTION = {"blocked", "reconciliation_required", "waiting", "waiting_human", 
 _ISSUES = {"terminal", "blocked", "attention_required", "no_progress", "read_failed", "coverage_unavailable", "control_settled"}
 _FIELDS = ("runtimeKind", "resourceId", "sessionId", "teamId", "flowId")
 _PAGE_SIZE = 3
+_REFERENCE_PAGE_SIZE = 10
 _CALLS = 7  # A management lane may use four reads, inside the shared time budget.
 _BUDGET = 4.0
 _MAX_ROWS = 8192
@@ -46,7 +47,7 @@ _FRESH_FOR = 60.0
 _STALL_AFTER = 2 * 3600
 _BLOCK_AFTER = 5 * 60
 _FAIL_AFTER = 2 * 60
-_WITHHELD_RETRY_SECONDS = 24 * 3600
+_WITHHELD_RETRY_SECONDS = 600
 _BACKOFF_BASE_SECONDS = 60.0
 _BACKOFF_MAX_SECONDS = 600.0
 _READ_AUTHORITY_UNAVAILABLE = {"SCOPE_DENIED", "SUBJECT_DENIED", "SUBJECT_REVOKED", "UNKNOWN_MANAGEMENT_SUBJECT",
@@ -210,9 +211,11 @@ class RuntimeWatchObserver:
                     raise RuntimeError("runtime_watch_state_invalid")
                 allowed = {"projectId", "runtimeKind", "binding", "offset", "snapshot", "failures", "failedAt", "coverage",
                            "ref", "status", "fingerprint", "changedAt", "lastSeen", "samples", "wasActive",
-                           "scanSnapshot", "scanComplete", "scanFromZero",
+                           "scanSnapshot", "scanComplete", "scanFromZero", "baselineComplete", "groupedFailure",
                            "lastErrorCode", "lastFailedAt", "everAvailable", "backoffCount", "nextRetryAt", "notFound"}
                 if set(item) - allowed or not _HASH.fullmatch(item.get("binding", "")):
+                    raise RuntimeError("runtime_watch_state_invalid")
+                if any(type(item[field]) is not bool for field in ("baselineComplete", "groupedFailure") if field in item):
                     raise RuntimeError("runtime_watch_state_invalid")
                 for field in ("failedAt", "changedAt", "lastSeen", "lastFailedAt", "nextRetryAt"):
                     if field in item and (type(item[field]) not in (int, float) or not math.isfinite(item[field])):
@@ -409,7 +412,7 @@ class RuntimeWatchObserver:
             self._runtime_fresh.add(event["eventId"])
         return event
 
-    def _observe(self, project, row, binding, now):
+    def _observe(self, project, row, binding, now, *, baseline=False):
         ref = _reference(project, row)
         if self._runtime_observation_only(ref):
             return []
@@ -436,7 +439,19 @@ class RuntimeWatchObserver:
                 "changedAt": now if changed and not terminal_unchanged else previous["changedAt"], "lastSeen": now,
                 "samples": 1 if changed else previous["samples"] + 1,
                 "wasActive": status in _ACTIVE or bool(previous and previous["wasActive"])}
+        # During the first inventory, report one example per session failure
+        # status. A later transition (even on that same turn) always stands alone.
+        if ref["runtimeKind"] == "session_turn" and status in _FAILURES:
+            if previous is None and baseline:
+                item["groupedFailure"] = any(
+                    other.get("projectId") == project and other.get("runtimeKind") == "session_turn"
+                    and other.get("status") == status and other.get("groupedFailure") is False
+                    for other in self._state["rows"].values())
+            elif not changed and "groupedFailure" in previous:
+                item["groupedFailure"] = previous["groupedFailure"]
         self._state["rows"][key] = item
+        if item.get("groupedFailure"):
+            return []
         issue = None
         if status in _FAILURES or status in _TERMINAL and item["wasActive"]:
             issue = "terminal"
@@ -445,6 +460,18 @@ class RuntimeWatchObserver:
         elif status in _ACTIVE and item["samples"] >= 3 and now - item["changedAt"] >= _STALL_AFTER:
             issue = "no_progress"
         return [] if issue is None else [self._event(ref, issue, status, [key, issue, item["changedAt"]], binding, runtime_read=True)]
+
+    def grouped_session_failures(self, event):
+        if event.get("runtimeKind") != "session_turn" or event.get("issue") != "terminal":
+            return 0
+        with self._lock:
+            ref = _reference(event["projectId"], {**event, "kind": "session_turn"})
+            sample = self._state["rows"].get(_digest(ref), {})
+            if sample.get("groupedFailure") is not False or not self.current(event):
+                return 0
+            return sum(1 for row in self._state["rows"].copy().values()
+                       if row.get("groupedFailure") and row["projectId"] == event["projectId"]
+                       and row["status"] == event["status"] and row["binding"] == sample["binding"])
 
     def _failure(self, source, now, *, coverage=False, error_code=None):
         prev_failures = source.get("failures", 0)
@@ -582,7 +609,8 @@ class RuntimeWatchObserver:
             if not isinstance(row, dict) or row.get("kind") != kind or row.get("resourceId") in seen:
                 raise ValueError("runtime_watch_page_invalid")
             seen.add(row["resourceId"])
-            events.extend(self._observe(project, row, source["binding"], now))
+            events.extend(self._observe(project, row, source["binding"], now,
+                                        baseline=not source.get("baselineComplete") and page["complete"]))
         source["offset"], source["snapshot"] = following or 0, page["snapshot"]
         if query["offset"] == 0:
             source["scanFromZero"], source["scanSnapshot"] = True, page["snapshot"]
@@ -590,6 +618,8 @@ class RuntimeWatchObserver:
             source["scanFromZero"] = False
         source["scanComplete"] = (following is None and source.get("scanFromZero") is True
                                    and source.get("scanSnapshot") == page["snapshot"])
+        if source["scanComplete"] and page["complete"]:
+            source["baselineComplete"] = True
         if source.get("coverage") == "available":
             source["everAvailable"] = True
         self._clear_backoff(source)
@@ -710,10 +740,10 @@ class RuntimeWatchObserver:
         """Fairly inspect recorded refs; never invoke or replay a mutation."""
         from core.web.services.external_management.contracts import ACTION_MODELS
         offset = source.get("offset", 0)
-        page = self.dispatch.management.list_requests(project_id=project, action="", offset=offset, limit=1)
+        page = self.dispatch.management.list_requests(project_id=project, action="", offset=offset, limit=_REFERENCE_PAGE_SIZE)
         if (self._guard(project) != self._pass_guards[project] or not isinstance(page, dict)
                 or page.get("offset") != offset or not isinstance(page.get("requests"), list)
-                or len(page["requests"]) > 1 or type(page.get("total")) is not int or page["total"] < offset):
+                or len(page["requests"]) > _REFERENCE_PAGE_SIZE or type(page.get("total")) is not int or page["total"] < offset):
             source["offset"] = 0
             raise ValueError("runtime_watch_commands_invalid")
         end, following = offset + len(page["requests"]), page.get("nextOffset")
@@ -725,7 +755,7 @@ class RuntimeWatchObserver:
         # later references out of the lane, including across host restarts.
         source["offset"] = following or 0
         events, denied, denied_code = [], False, None
-        for row in page["requests"]:
+        for index, row in enumerate(page["requests"], start=offset + 1):
             if (not isinstance(row, dict) or set(row) != {"projectId", "action", "requestId"}
                     or row.get("projectId") != project or row.get("action") not in ACTION_MODELS
                     or not isinstance(row.get("requestId"), str) or not _REQUEST_ID.fullmatch(row["requestId"])):
@@ -742,13 +772,23 @@ class RuntimeWatchObserver:
                 "binding": source["binding"], "ref": ref, "status": "observing", "changedAt": now, "failures": 0})
             if item["status"] == "unrecoverable" or item["status"] == "confirmed" and ref["action"] != "runtime_command":
                 continue
-            if item["status"] == "withheld" and now < (item.get("nextRetryAt") or 0):
+            if item["status"] == "withheld" and 0 < item.get("nextRetryAt", 0) - now <= _WITHHELD_RETRY_SECONDS:
                 continue
+            # Skip settled references locally, but keep the one-target I/O budget.
+            source["offset"] = index if index < page["total"] else 0
             self._pending_management = item
             try:
                 events.extend(await self._request(project, ref, item, now))
             except Exception as error:
                 code = _error_code(error)
+                if code == "BACKEND_UNAVAILABLE":
+                    # One offline backend is not a separate failed business
+                    # outcome for each request. Keep every original reference.
+                    source.update(coverage="unavailable", lastErrorCode=code, lastFailedAt=now)
+                    self._record_backoff(source, code, now)
+                    self._clear_management_event(ref)
+                    self._pending_management = None
+                    return []
                 if code == "REQUEST_UNAVAILABLE":
                     # The current identity definitively has no such original
                     # record. Three observations settle it as unrecoverable
@@ -764,7 +804,7 @@ class RuntimeWatchObserver:
                 elif code in _READ_AUTHORITY_UNAVAILABLE:
                     if code == "SCOPE_DENIED":
                         # A scope this identity lacks withholds the single row,
-                        # not the whole lane; re-read once per day so a later
+                        # not the whole lane; recheck in ten minutes so a later
                         # scope upgrade re-evaluates it.
                         item.update(status="withheld", failures=0, lastSeen=now,
                                     nextRetryAt=now + _WITHHELD_RETRY_SECONDS)
@@ -779,6 +819,7 @@ class RuntimeWatchObserver:
                 else:
                     events.extend(self._management_failure(item, now))
             self._pending_management = None
+            break
         if source.get("coverage") == "available":
             source["everAvailable"] = True
         self._clear_backoff(source)
@@ -853,14 +894,27 @@ class RuntimeWatchObserver:
                 break
         cursor_advance = 0
         source = None
+        checked = set()
         with anyio.move_on_after(_BUDGET) as budget:
             for step_after, project, kind in due:
                 cursor_advance = step_after
                 self._pending_management = None
+                if kind != "commands" and project in self._runtime_denied:
+                    continue
                 source_key = _digest([project, kind])
                 source = self._state["sources"].setdefault(source_key, {"projectId": project, "runtimeKind": kind,
                     "binding": projects[project], "offset": 0, "failures": 0, "coverage": "unknown"})
                 try:
+                    if kind != "commands" and project not in checked:
+                        checked.add(project)
+                        probe = getattr(self.dispatch, "_authorize_receipt_observation", None)
+                        if source.get("lastErrorCode") == "SCOPE_DENIED" and callable(probe):
+                            # Only a proven missing scope can suppress a normal HTTP read.
+                            try:
+                                await anyio.to_thread.run_sync(probe, project, "operations:read")
+                            except Exception as error:
+                                if getattr(error, "code", None) == "SCOPE_DENIED":
+                                    raise
                     events.extend(await (self._commands(project, source, observed) if kind == "commands"
                                          else self._page(project, kind, source, observed)))
                 except Exception as error:
@@ -872,6 +926,9 @@ class RuntimeWatchObserver:
                     source["scanFromZero"], source["scanComplete"] = False, False
                     # A moving snapshot is ordinary progress, not a failing source.
                     if getattr(error, "code", None) in _READ_AUTHORITY_UNAVAILABLE:
+                        for denied_kind in KINDS:
+                            self._state["sources"].setdefault(_digest([project, denied_kind]), {
+                                "projectId": project, "runtimeKind": denied_kind, "binding": projects[project], "offset": 0})
                         self._deny_runtime_reads(project, error.code, now=observed)
                     elif getattr(error, "code", None) != "RUNTIME_SNAPSHOT_CHANGED":
                         if kind != "commands":
@@ -917,6 +974,8 @@ class RuntimeWatchObserver:
                 "authorizedProjects": len(current),
                 "sourcesObserved": len(sources),
                 "sourcesExpected": len(current) * len(KINDS),
+                "groupedSessionFailures": sum(1 for item in self._state["rows"].values()
+                                              if item.get("groupedFailure") and item["projectId"] not in self._runtime_denied),
                 "backendCodeLagging": bool(revision_drift),
                 "unrecoverableRequests": sum(1 for item in settled if item.get("status") == "unrecoverable"),
                 "withheldRequests": sum(1 for item in settled if item.get("status") == "withheld"),

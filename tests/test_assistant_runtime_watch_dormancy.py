@@ -268,6 +268,29 @@ def test_backoff_skips_offline_project_without_starving_healthy_project(tmp_path
     assert b_runtime_calls_after >= b_runtime_calls_before + len(runtime_watch.KINDS) + 2
 
 
+def test_one_runtime_denial_then_local_grant_probe_and_automatic_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
+    dispatch = StubDispatch(tmp_path)
+    denied = CodedError("missing", code="SCOPE_DENIED")
+    dispatch.management.errors[("project-a", "*")] = denied
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    assert _refresh(observer, 10000) == []
+    assert len(dispatch.management.calls) == 1
+
+    def probe(project, scope):
+        assert (project, scope) == ("project-a", "operations:read")
+        raise denied
+
+    monkeypatch.setattr(dispatch, "_authorize_receipt_observation", probe, raising=False)
+    assert _refresh(observer, 10020) == []
+    assert len(dispatch.management.calls) == 1
+    assert _source(observer, "project-a", "commands")["lastSeen"] == 10020
+    dispatch.management.errors.clear()
+    dispatch._authorize_receipt_observation = lambda *_: "verified"
+    assert _refresh(observer, 10040) == []
+    assert observer.status["state"] == "ready"
+
+
 def test_transition_logging_and_denied_main_project_recovery(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
     dispatch = StubDispatch(tmp_path)

@@ -55,6 +55,11 @@ async def test_authorization_status_plans_all_missing_scopes_in_one_read():
         })
         assert calls == [("test-project", ["agents:directory:read", "source:read", "teams:directory:read"])]
         assert result["missingScopes"] == ["agents:directory:read", "source:read"]
+        from core.assistant_runtime.actions import authorization_upgrade_approval_summary
+
+        upgrade = result["upgradeArguments"]
+        assert upgrade["expected_scopes"] == ["teams:directory:read"]
+        assert authorization_upgrade_approval_summary(upgrade)["assistantAddedScopes"] == result["missingScopes"]
         assert result["blockedActions"] == {
             "agent_list": ["agents:directory:read"], "source_read": ["source:read"], "source_search": ["source:read"],
         }
@@ -84,11 +89,41 @@ async def test_recovery_plan_explains_original_references_and_respects_operator_
         }, runtime={"turnId": "current"})
         scopes = ["agents:archive", "agents:directory:read", "teams:archive"] if operator_open else ["agents:directory:read"]
         assert calls == [("test-project", scopes, "current")]
+        assert "upgradeArguments" not in result
         assert result["missingScopes"] == result["recoveryArguments"]["scopes"] == scopes
         assert result["originalReferenceRequiredActions"] == ["management_receipt", "management_reconcile"]
         assert result["operatorTierRequiredActions"] == ([] if operator_open else ["team_archive"])
         assert result["blockedActions"] == {"agent_list": ["agents:directory:read"], **(
             {"team_archive": ["agents:archive", "teams:archive"]} if operator_open else {})}
+    finally:
+        unbind_actions(service)
+
+
+@pytest.mark.asyncio
+async def test_scope_denial_points_to_one_batch_plan_without_replaying(monkeypatch):
+    from core.assistant_runtime import action_tiers
+    monkeypatch.setattr(action_tiers, "operator_tier_enabled", lambda: True)
+    calls = []
+
+    async def runtime(*args, **kwargs):
+        calls.append("read")
+        raise DispatchError("denied", code="SCOPE_DENIED")
+
+    async def status(project_id, **kwargs):
+        return {"scopes": ["teams:run"], "grantRevision": 1}
+
+    service = Dispatch()
+    service.management = SimpleNamespace(runtime=runtime, authorization_status=status)
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        failure = await asyncio.to_thread(execute_action, "runtime_list", {"project_id": "test-project"})
+        plan = failure["nextAction"]["parameters"]
+        assert failure["nextAction"]["action"] == "authorization_status"
+        assert plan == {"project_id": "test-project", "actions": ["runtime_list"]}
+        plan.update(actions=["runtime_list", "team_run"], action_variants={"team_run": "blueprint"})
+        result = await asyncio.to_thread(execute_action, "authorization_status", plan)
+        assert result["upgradeArguments"]["add_scopes"] == ["operations:read", "teams:run:blueprint"]
+        assert calls == ["read"]
     finally:
         unbind_actions(service)
 

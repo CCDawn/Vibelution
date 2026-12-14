@@ -121,6 +121,9 @@ def setup(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name == "nt", reason="applies when Win32 namespace leases are unavailable")
 def test_patrol_fails_closed_without_native_directory_lease(setup, monkeypatch):
     root, _, dispatch = setup
+    # Exercise the Windows branch against an unavailable native lease.
+    # The real POSIX branch intentionally uses a plain directory.
+    monkeypatch.setattr(patrol, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(patrol, "pinned_target_directory", migration_io.pinned_target_directory)
 
     with pytest.raises(migration_io.MigrationIOError, match="migration_writes_require_windows"):

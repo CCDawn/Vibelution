@@ -216,7 +216,7 @@ def test_paginated_directory_skips_special_owners_and_completed_refs_without_sta
         add(action, request="first", receipt="completed")
     add("team_update", request="last")
     events = []
-    for now in range(10000, 10006):
+    for now in range(10000, 10002):
         before = len(remote.calls)
         events.extend(refresh(runtime, now))
         assert len(remote.calls) - before <= len(runtime_watch.KINDS) + 2
@@ -227,6 +227,31 @@ def test_paginated_directory_skips_special_owners_and_completed_refs_without_sta
     for now in range(11000, 11006):
         refresh(runtime, now)
     assert sum(row[:2] == ("receipt", "agent_archive") for row in remote.calls) == archive_reads == 1
+
+
+def test_offline_receipts_share_one_outage_and_recover_without_mutations(watch, monkeypatch):
+    _, dispatch, remote, runtime, add = watch
+    add("agent_archive", "one", receipt="completed")
+    add("team_update", "two", receipt="completed")
+    original = dispatch.management.receipt
+    calls = []
+
+    async def offline(*args, **kwargs):
+        calls.append(kwargs["request_id"])
+        error = RuntimeError("offline")
+        error.code = "BACKEND_UNAVAILABLE"
+        raise error
+
+    monkeypatch.setattr(dispatch.management, "receipt", offline)
+    for now in (10000, 10010, 10060, 10090, 10180):
+        assert refresh(runtime, now) == []
+    assert calls == ["one", "two", "one"]
+    assert runtime.platform_observation["state"] == "partial"
+    monkeypatch.setattr(dispatch.management, "receipt", original)
+    for now in (10420, 10421):
+        assert refresh(runtime, now) == []
+    assert {row["status"] for row in runtime._runtime._state["rows"].values()} == {"confirmed"}
+    assert runtime.platform_observation["state"] == "ready"
 
 
 def test_timed_out_head_advances_persisted_cursor_and_does_not_starve_other_requests(watch, monkeypatch):

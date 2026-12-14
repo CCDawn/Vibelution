@@ -1213,7 +1213,10 @@ class LauncherPatrol:
                 if event.get("kind") == "platform_runtime":
                     ref = " ".join(f"{key}={event[field]}" for key, field in (("session_id", "sessionId"),
                         ("team_id", "teamId"), ("flow_id", "flowId")) if event[field])
-                    return ("收到授权项目的原生运行监护信号。source-coverage 只代表来源覆盖，请用 runtime_list 核实；"
+                    grouped = self._runtime.grouped_session_failures(event)
+                    note = (f"首次巡检另有 {grouped} 条同类会话失败记录，合并提示。只核验下方样本，"
+                            "不要推断其他会话的原因或结果。") if grouped else ""
+                    return (note + "收到授权项目的原生运行监护信号。source-coverage 只代表来源覆盖，请用 runtime_list 核实；"
                             "其他引用请先使用 runtime_get 核实当前原生对象。"
                             "团队运行还应按原team/flow/run引用查询team_recovery_get，核对修复阶段；等待部署不等于修复完成。"
                             "状态或控制受理回执不等于业务目标完成，消失也不等于完成。"
