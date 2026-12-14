@@ -126,7 +126,10 @@ describe("AgentConversationDirectory", () => {
       />);
       expect(markup).toContain("会话 Agent");
       expect(markup).toContain("0 个 Agent");
-      expect(markup).toContain("新建 Agent");
+      expect(markup).toContain(">0</span>");
+      expect(markup).not.toContain(">0 个 Agent<");
+      expect(markup).not.toContain("点击上方");
+      expect(markup).not.toContain("aria-expanded");
       expect(markup).not.toContain("已归档助手");
     }
   });

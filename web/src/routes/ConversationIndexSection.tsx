@@ -9,7 +9,7 @@ type ConversationIndexSectionProps = {
   className?: string;
   count: number;
   countLabel: string;
-  showZeroCount?: boolean;
+  compactCount?: boolean;
   activity?: ReactNode;
   expanded: boolean;
   label: string;
@@ -23,7 +23,7 @@ export function ConversationIndexSection({
   className = "",
   count,
   countLabel,
-  showZeroCount = false,
+  compactCount = false,
   activity,
   expanded,
   label,
@@ -38,6 +38,24 @@ export function ConversationIndexSection({
     ? `${styles.conversationGroup} ${className}`
     : styles.conversationGroup;
 
+  const identity = (
+    <span id={headerId} className={styles.conversationGroupIdentity}>
+      <span className={styles.conversationGroupLabel}>{label}</span>
+      {compactCount ? (
+        <span className={styles.agentCount} title={countLabel} aria-label={countLabel}>{count}</span>
+      ) : expanded && count > 0 ? (
+        <span className={styles.conversationGroupCount} title={countLabel}>{countLabel}</span>
+      ) : null}
+      {activity}
+    </span>
+  );
+  if (compactCount && count === 0) {
+    return (
+      <section className={sectionClassName} aria-labelledby={headerId}>
+        <div className={styles.emptyAgentHeader}>{identity}</div>
+      </section>
+    );
+  }
   return (
     <section className={sectionClassName}>
       <VNativeButton
@@ -51,13 +69,7 @@ export function ConversationIndexSection({
         aria-controls={listId}
       >
         <ChevronRight size={14} aria-hidden="true" />
-        <span id={headerId} className={styles.conversationGroupIdentity}>
-          <span className={styles.conversationGroupLabel}>{label}</span>
-          {(expanded && count > 0) || (showZeroCount && count === 0) ? (
-            <span className={styles.conversationGroupCount} title={countLabel}>{countLabel}</span>
-          ) : null}
-          {activity}
-        </span>
+        {identity}
       </VNativeButton>
       {expanded ? (
         <div

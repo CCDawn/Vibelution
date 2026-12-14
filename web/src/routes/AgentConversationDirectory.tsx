@@ -360,7 +360,7 @@ export function AgentConversationDirectory({
       <ConversationIndexSection
         className={styles.agentSection}
         count={sectionAgents.length}
-        showZeroCount={section === "conversation"}
+        compactCount
         countLabel={lang === "zh" ? `${sectionAgents.length} 个 Agent` : `${sectionAgents.length} Agents`}
         activity={sectionActivity(sectionAgents, expanded)}
         expanded={expanded}
@@ -368,9 +368,7 @@ export function AgentConversationDirectory({
         onToggle={() => toggleSection(section, DEFAULT_COLLAPSED_DIRECTORY_SECTIONS[section])}
       >
         <div className={styles.agentDirectoryList}>
-          {sectionAgents.length ? sectionAgents.map((agent) => renderAgent(agent, section === "special")) : (
-            <p className={styles.agentEmpty}>{lang === "zh" ? "点击上方「新建 Agent」开始对话" : "Select New Agent above to start chatting."}</p>
-          )}
+          {sectionAgents.map((agent) => renderAgent(agent, section === "special"))}
         </div>
       </ConversationIndexSection>
     );
