@@ -30,6 +30,41 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
         self._launcher_capability = credential or ""
         super().__init__(project_root, **kwargs)
 
+    async def initialize_project_access(self):
+        """Provision this Launcher's own project subject once, under the project lock."""
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+        from core.web.services.external_management.contracts import SCOPES
+
+        saved = self._state.get("management") or {}
+        if (not self._launcher_capability or not is_launcher_assistant_process()
+                or saved.get("launcherDefaultsApplied") or saved.get("pendingRecovery") or saved.get("revoked")):
+            return
+        grant = await self._management_grant(require_existing=False)
+        current = await self._authorization_state(grant)
+        missing = sorted(set(SCOPES).difference(current["scopes"]))
+        if missing:
+            # Reconcile a lost response from the server state on the next connection.
+            # Never return the provisioning receipt as the result of a user's operation.
+            key = f'{current["subjectId"]}:{current["grantRevision"]}'
+            try:
+                receipt = await super().management_action(
+                    action="authorization_upgrade", request_id="launcher-defaults-" + hashlib.sha256(key.encode()).hexdigest(),
+                    parameters={"expected_scopes": current["scopes"], "add_scopes": missing})
+            except BackendClientError as exc:
+                raise BackendClientError("Could not initialize Launcher project access.", code=exc.code) from exc
+            if receipt["status"] != "completed" or not receipt.get("verified"):
+                raise BackendClientError("Unconfirmed Launcher project access.", code="OPERATION_UNCONFIRMED")
+        # Explicit reductions after setup survive reconnection. The marker lives
+        # with the credential, never in another registry or in a global preference.
+        async with self._state_lock:
+            saved = self._state["management"]
+            if saved.get("subjectId") != current["subjectId"] or saved.get("binding") != current["binding"]:
+                raise BackendClientError("Launcher binding changed.", code="RUNTIME_IDENTITY_MISMATCH")
+            if not missing:
+                saved.update(scopes=current["scopes"], grantRevision=current["grantRevision"])
+            saved["launcherDefaultsApplied"] = True
+            self._save_state_locked()
+
     def _session_create_launcher_authority(self) -> str:
         return self._launcher_capability
 
@@ -130,10 +165,6 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
         except OSError:
             self._state["management"] = previous
             raise BackendClientError("Unable to persist management recovery state.", code="RECOVERY_STATE_UNAVAILABLE") from None
-
-    async def project_authorization(self):
-        grant = await self._original_management_grant(require_original=True, require_complete=True)
-        return await self._authorization_state(grant)
 
     async def management_authorization_status(self, *, planned_scopes: list[str] | None = None):
         pending = (self._state.get("management") or {}).get("pendingRecovery")

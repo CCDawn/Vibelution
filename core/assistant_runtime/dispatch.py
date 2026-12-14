@@ -2196,6 +2196,11 @@ class DispatchService:
                         self._active_project_clients.pop(project_id, None)
                     if check_pending_recovery and not has_pending_recovery:
                         has_pending_recovery = _has_pending_management_recovery(client, state_path)
+                # Only the verified native connector provisions the project. Drift
+                # reads return above, before any credential mutation.
+                from .local_project_client import LocalAssistantBackendClient
+                if isinstance(client, LocalAssistantBackendClient):
+                    await client.initialize_project_access()
                 slot = _ActiveProjectClient(client) if isinstance(client, ManagedAgentBackendClient) else None
                 if slot is not None:
                     self._active_project_clients[project_id] = slot

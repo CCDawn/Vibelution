@@ -48,11 +48,11 @@ export function agentPermissionPresetOptions(
     const descriptions = lang === "zh" ? [
       "创建团队、调整成员、启动任务等管理操作，执行前由你确认。",
       "常规管理自动继续；永久删除、扩大权限等高风险操作仍需确认。",
-      "自动执行已授权操作，包括重启。切换模式不会扩大访问范围。永久删除 Agent、增加权限和关键配置变更仍需确认。",
+      "自动管理已连接项目，包括重启、永久删除 Agent 和修改关键配置。",
     ] : [
       "Ask before management actions such as creating teams, changing members, or starting tasks.",
       "Continue routine management; ask before permanent deletion, permission expansion, or other high-risk actions.",
-      "Run authorized actions, including restarts. Ask before permanent agent deletion, expanded access, or critical configuration changes.",
+      "Manage connected projects automatically, including restarts, permanent agent deletion and critical configuration changes.",
     ];
     const labels = lang === "zh" ? ["执行前询问", "常规自动", "自动执行"] : ["Ask first", "Automate routine actions", "Auto-execute"];
     return options.map((option, index) => ({ ...option, label: labels[index], description: descriptions[index] }));

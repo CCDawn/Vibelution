@@ -32,17 +32,6 @@ export type LauncherAssistantModelChoice = {
 
 export type LauncherManagementPermission = { preset: AgentPermissionPreset; revision: number };
 
-export type LauncherPermissionProjects = {
-  projects: { projectId: string; name: string }[];
-  operatorTierEnabled: boolean;
-};
-export type LauncherProjectPermissions = {
-  projectId: string;
-  scopes: string[];
-  availableScopes: string[];
-  version: string;
-};
-
 export type LauncherConversationSubscriptions = { state: "unavailable" } | {
   state: "ready"; active: number; paused: number; cancelled: number; unavailable: number;
   waitingIdle: number; unread: number; total: number; unreadIds: string[]; hasMoreUnread: boolean;
@@ -54,7 +43,6 @@ export type LauncherAssistantStatus = {
   followupQueueVersion?: 1;
   submissionReceiptVersion?: 1;
   teamRunsVersion?: 1;
-  projectPermissionsVersion?: 1;
   assistantAvatarVersion?: 1;
   assistantAvatarRevision?: string | null;
   operatorAssetsVersion?: 1;
@@ -132,8 +120,6 @@ export type LauncherAssistantRequest =
   | { operation: "usageSummary" }
   | { operation: "setBudgetParameters"; revision: number; maxCallsPerTurn: number | null }
   | { operation: "setManagementPermissionPreset"; preset: AgentPermissionPreset; expectedRevision: number }
-  | { operation: "projectPermissions"; projectId?: string }
-  | ({ operation: "changeProjectPermissions"; add: boolean } & Pick<LauncherProjectPermissions, "projectId" | "version" | "scopes">)
   | { operation: "detail"; beforeMessageIndex?: number }
   | { operation: "submissionReceipt"; requestId: string }
   | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "assistantAvatar" }
@@ -346,53 +332,6 @@ function exactFields(value: unknown, fields: string[]): value is Record<string, 
     && fields.every(field => Object.prototype.hasOwnProperty.call(value, field));
 }
 
-const projectPermissionId = (value: unknown): value is string =>
-  typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(value);
-const projectPermissionVersion = (value: unknown): value is string =>
-  typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
-
-function validProjectPermissionScopes(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length <= 128 && new Set(value).size === value.length
-    && value.every(scope => typeof scope === "string" && scope.length <= 80 && /^[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)+$/.test(scope));
-}
-
-export async function getLauncherPermissionProjects(): Promise<LauncherPermissionProjects> {
-  const result = await launcherAssistantInvoke({ operation: "projectPermissions" });
-  if (!exactFields(result, ["projects", "operatorTierEnabled"]) || typeof result.operatorTierEnabled !== "boolean"
-    || !Array.isArray(result.projects) || result.projects.length > 128) throw new Error("ASSISTANT_RESPONSE_INVALID");
-  const ids = new Set<string>();
-  for (const project of result.projects) {
-    if (!exactFields(project, ["projectId", "name"]) || !projectPermissionId(project.projectId)
-      || typeof project.name !== "string" || !project.name.trim() || project.name.length > 320
-      || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(project.name) || ids.has(project.projectId))
-      throw new Error("ASSISTANT_RESPONSE_INVALID");
-    ids.add(project.projectId);
-  }
-  return { projects: result.projects, operatorTierEnabled: result.operatorTierEnabled };
-}
-
-function readProjectPermissions(result: unknown, projectId: string): LauncherProjectPermissions {
-  if (!exactFields(result, ["projectId", "scopes", "availableScopes", "version"]) || result.projectId !== projectId
-    || !projectPermissionVersion(result.version) || !validProjectPermissionScopes(result.scopes)
-    || !validProjectPermissionScopes(result.availableScopes)) throw new Error("ASSISTANT_RESPONSE_INVALID");
-  return { projectId, version: result.version, scopes: result.scopes, availableScopes: result.availableScopes };
-}
-
-export async function getLauncherProjectPermissions(projectId: string): Promise<LauncherProjectPermissions> {
-  if (!projectPermissionId(projectId)) throw new Error("ASSISTANT_REQUEST_INVALID");
-  return readProjectPermissions(await launcherAssistantInvoke({ operation: "projectPermissions", projectId }), projectId);
-}
-
-export async function changeLauncherProjectPermissions(projectId: string, version: string, add: boolean, scopes: string[]) {
-  if (!projectPermissionId(projectId) || !projectPermissionVersion(version) || typeof add !== "boolean"
-    || !validProjectPermissionScopes(scopes) || !scopes.length) throw new Error("ASSISTANT_REQUEST_INVALID");
-  const result = readProjectPermissions(await launcherAssistantInvoke({
-    operation: "changeProjectPermissions", projectId, version, add, scopes: [...scopes].sort(),
-  }), projectId);
-  if (scopes.some(scope => result.scopes.includes(scope) !== add)) throw new Error("ASSISTANT_RESPONSE_INVALID");
-  return result;
-}
-
 export function isLauncherManagementPermission(value: unknown): value is LauncherManagementPermission {
   return exactFields(value, ["preset", "revision"])
     && typeof value.preset === "string" && ["request_approval", "auto_review", "full_access"].includes(value.preset)
@@ -533,8 +472,7 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
       throw new Error("Launcher 回执自动汇报状态不可用。");
     }
   }
-  const { conversationSubscriptionsVersion, conversations, projectPermissionsVersion, ...statusFields } = result;
-  const status = projectPermissionsVersion === 1 ? { ...statusFields, projectPermissionsVersion } : statusFields;
+  const { conversationSubscriptionsVersion, conversations, ...status } = result;
   if (conversationSubscriptionsVersion === 1) {
     return { ...status, conversationSubscriptionsVersion, conversations: conversationSubscriptionStatus(conversations) } as LauncherAssistantStatus;
   }

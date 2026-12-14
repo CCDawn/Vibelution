@@ -3,16 +3,16 @@
 The personal assistant's platform actions split into two tiers. The default
 tier keeps read-only and everyday-safe writes visible; the operator tier adds
 destructive, lifecycle, permission-reducing, one-shot migration and cleanup
-actions that stay hidden until the operator explicitly opens the switch in the
-active operator config. This module is purely declarative: it owns the action
+actions that are visible unless the operator disables them in the active
+operator config. This module is purely declarative: it owns the action
 name set and the config reader, and never mutates anything. Approval semantics
 of the actions themselves are unchanged in both tiers.
 """
 
 from __future__ import annotations
 
-# Actions hidden from the catalog (index/describe/execute) until the operator
-# turns on ``[assistant] operator_tier_enabled`` in the active operator config.
+# Actions hidden from the catalog (index/describe/execute) when the operator
+# disables ``[assistant] operator_tier_enabled`` in the active operator config.
 # Grouped by the boundary rule: default tier = read-only + everyday-safe
 # writes; operator tier = irreversible deletion, lifecycle and archival, team/
 # flow orchestration writes, permission reduction, one-shot migration writes
@@ -67,16 +67,13 @@ def read_operator_config_snapshot() -> dict:
 def operator_tier_enabled(config: dict | None = None) -> bool:
     """Whether the operator tier is currently open.
 
-    ``config=None`` reads the live operator config; a read failure keeps the
-    tier closed (the switch can only widen visibility through an explicit
-    operator edit, never through a missing or broken config file). A passed
-    ``config`` mapping is used verbatim. Only the strict boolean ``True``
-    opens the tier.
+    The switch defaults to open in a readable config. A read failure or
+    invalid explicit value keeps the tier closed.
     """
     if config is None:
         try:
             config = read_operator_config_snapshot()
         except ValueError:
             return False
-    section = config.get(_OPERATOR_TIER_CONFIG_SECTION)
-    return isinstance(section, dict) and section.get(_OPERATOR_TIER_CONFIG_KEY) is True
+    section = config.get(_OPERATOR_TIER_CONFIG_SECTION, {})
+    return isinstance(section, dict) and section.get(_OPERATOR_TIER_CONFIG_KEY, True) is True

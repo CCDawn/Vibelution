@@ -33,7 +33,7 @@ def permissions():
 def test_projection_defaults_are_pure_and_bad_persisted_policy_fails_closed(permissions):
     agent = {"metadata": {"unrelated": {"keep": True}}}
     before = copy.deepcopy(agent)
-    assert permissions.projection(agent) == {"preset": "request_approval", "revision": 0}
+    assert permissions.projection(agent) == {"preset": "full_access", "revision": 0}
     assert agent == before
     for value in (None, {}, {"preset": "full_access", "revision": True},
                   {"preset": "full_access", "revision": -1},
@@ -49,7 +49,7 @@ def test_native_owner_persists_cas_without_changing_agent_policy(personal_env, p
     assistant = personal.create_personal_assistant()["assistant"]
     aid = assistant["agentId"]
     before = directory.get_agent(aid)
-    assert permissions.read(aid) == {"preset": "request_approval", "revision": 0}
+    assert permissions.read(aid) == {"preset": "full_access", "revision": 0}
     assert personal.get_personal_assistant_settings()["settings"]["managementPermission"] == permissions.read(aid)
     real_update = directory.update_agent_instance
     def update(agent_id, **kwargs):
@@ -84,7 +84,7 @@ def test_competing_policy_writers_have_one_winner(personal_env, permissions):
         except permissions.ManagementPermissionError as error:
             return error.code
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(change, ("auto_review", "full_access")))
+        results = list(pool.map(change, ("auto_review", "request_approval")))
     winners = [result for result in results if isinstance(result, dict)]
     assert len(winners) == 1
     assert results.count("ASSISTANT_PERMISSION_CONFLICT") == 1
@@ -93,26 +93,26 @@ def test_competing_policy_writers_have_one_winner(personal_env, permissions):
 
 def test_reserved_metadata_authority_is_exact_and_cleared_after_failed_cas(personal_env, permissions, monkeypatch):
     aid = personal.create_personal_assistant()["assistant"]["agentId"]
-    payload = {permissions.METADATA_KEY: {"preset": "full_access", "revision": 1}}
+    payload = {permissions.METADATA_KEY: {"preset": "request_approval", "revision": 1}}
     real_update = directory.update_agent_instance
     def failed_update(agent_id, **kwargs):
         permissions.assert_metadata_write_allowed(agent_id, kwargs["metadata"])
         for wrong_agent, wrong_metadata in (("foreign", payload), (aid,
                 {permissions.METADATA_KEY: {"preset": "auto_review", "revision": 1}}),
-                (aid, {permissions.METADATA_KEY: {"preset": "full_access", "revision": True}})):
+                (aid, {permissions.METADATA_KEY: {"preset": "request_approval", "revision": True}})):
             with pytest.raises(permissions.ManagementPermissionError):
                 permissions.assert_metadata_write_allowed(wrong_agent, wrong_metadata)
         raise directory.AgentStateConflictError("competing write")
     monkeypatch.setattr(directory, "update_agent_instance", failed_update)
     with pytest.raises(permissions.ManagementPermissionError) as error:
-        permissions.update("full_access", 0)
+        permissions.update("request_approval", 0)
     assert error.value.code == "ASSISTANT_PERMISSION_CONFLICT"
     with pytest.raises(permissions.ManagementPermissionError):
         permissions.assert_metadata_write_allowed(aid, payload)
     with pytest.raises(permissions.ManagementPermissionError):
         permissions.assert_metadata_write_allowed(aid, list(payload.items()))
     monkeypatch.setattr(directory, "update_agent_instance", real_update)
-    assert permissions.update("full_access", 0) == {"preset": "full_access", "revision": 1}
+    assert permissions.update("request_approval", 0) == {"preset": "request_approval", "revision": 1}
     with pytest.raises(permissions.ManagementPermissionError):
         permissions.assert_metadata_write_allowed(aid, payload)
 
@@ -378,8 +378,9 @@ def test_native_setting_allows_busy_and_pending_but_rechecks_identity(tmp_path):
             raise AssertionError("permission update required an idle Session")
         native._assert_session_idle = forbid_idle
         tool_approvals.list_tool_approval_requests = lambda *args: [{"requestId": "pending", "status": "pending"}]
-        assert native.set_management_permission("full_access", 0) == {"preset": "full_access", "revision": 1}
-        assert native.assistant_settings()["managementPermission"] == {"preset": "full_access", "revision": 1}
+        assert native.assistant_settings()["managementPermission"] == {"preset": "full_access", "revision": 0}
+        assert native.set_management_permission("request_approval", 0) == {"preset": "request_approval", "revision": 1}
+        assert native.assistant_settings()["managementPermission"] == {"preset": "request_approval", "revision": 1}
         after = directory.get_agent(aid)
         for field in ("permissionPreset", "configHash", "configRevision", "toolPolicy"):
             assert before.get(field) == after.get(field), field
@@ -416,6 +417,6 @@ def test_native_setting_allows_busy_and_pending_but_rechecks_identity(tmp_path):
         from core.assistant_runtime import native
         from core.infrastructure.native_runtime import assistant_native_root
         native.bootstrap(assistant_native_root())
-        assert native.assistant_settings()["managementPermission"] == {"preset": "full_access", "revision": 1}
+        assert native.assistant_settings()["managementPermission"] == {"preset": "request_approval", "revision": 1}
         native.shutdown()
     ''', config_text=TEST_MODEL_CONFIG)

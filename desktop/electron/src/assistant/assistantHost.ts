@@ -70,13 +70,9 @@ export type AssistantQueuedTurnRequest =
   | { operation: "removeQueuedTurn"; sessionId: string; queuedTurnId: string }
   | { operation: "sendNowQueuedTurn"; sessionId: string; queuedTurnId: string; expectedTurnId?: string };
 export type AssistantHostBinding = { agentId: string; sessionId: string };
-type AssistantProjectPermissionsRequest =
-  | { operation: "projectPermissions"; projectId?: string }
-  | { operation: "changeProjectPermissions"; projectId: string; version: string; add: boolean; scopes: string[] };
 
 export type AssistantHostRequest =
   | AssistantQueuedTurnRequest
-  | AssistantProjectPermissionsRequest
   | { operation: "previewTaskCleanup" | "executeTaskCleanup"; agentId: string; directSessionId: string; targets: unknown[]; fingerprint?: string }
   | { operation: "teamRuns"; cursor?: string }
   | { operation: "setModel"; modelId: string }
@@ -115,7 +111,7 @@ export type AssistantHostRequest =
 /** Read-only requests still drain with migration, but cannot submit new work. */
 const LIFECYCLE_READ_OPERATIONS: ReadonlySet<AssistantHostRequest["operation"]> = new Set([
   "status", "detail", "dispatches", "teamRuns", "config", "approvals", "curation",
-  "operatorAsset", "assistantAvatar", "computerState", "readAttachment", "budgetParameters", "usageSummary", "projectPermissions"
+  "operatorAsset", "assistantAvatar", "computerState", "readAttachment", "budgetParameters", "usageSummary"
 ]);
 
 /** Private to Electron main; attemptToken must never cross the renderer bridge. */
@@ -205,33 +201,6 @@ function object(value: unknown): value is Record<string, unknown> {
 function ownKeys(value: Record<string, unknown>, allowed: string[]): boolean {
   return Object.keys(value).every(key => allowed.includes(key));
 }
-
-function isPermissionProjectId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}(?![\s\S])/.test(value);
-}
-
-function isProjectPermissionsVersion(value: unknown): value is string {
-  return typeof value === "string" && /^[a-f0-9]{64}(?![\s\S])/.test(value);
-}
-
-function isProjectPermissionScope(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 128 && /^[a-z0-9-]+(?::[a-z0-9-]+)+(?![\s\S])/.test(value);
-}
-
-export function isAssistantProjectPermissionsRequest(value: unknown): value is AssistantProjectPermissionsRequest {
-  if (!object(value)) return false;
-  if (value.operation === "projectPermissions") {
-    return ownKeys(value, ["operation", "projectId"]) && (!("projectId" in value) || isPermissionProjectId(value.projectId));
-  }
-  if (value.operation !== "changeProjectPermissions"
-    || !ownKeys(value, ["operation", "projectId", "version", "add", "scopes"])
-    || !isPermissionProjectId(value.projectId) || !isProjectPermissionsVersion(value.version)
-    || typeof value.add !== "boolean" || !Array.isArray(value.scopes)
-    || value.scopes.length < 1 || value.scopes.length > 128) return false;
-  return Array.from(value.scopes).every((scope, index, scopes) => isProjectPermissionScope(scope)
-    && (index === 0 || scopes[index - 1] < scope));
-}
-
 type ReadConversationReportsRequest = Extract<AssistantHostRequest, { operation: "readConversationReports" }>;
 
 export function isReadConversationReportsRequest(value: unknown): value is ReadConversationReportsRequest {
@@ -1164,7 +1133,7 @@ export class AssistantHost {
       // acknowledgePatrolDelivery is a patrol-ledger-only write: it never
       // reaches the native Session, so the banner exit stays live while a
       // migration fence holds ordinary writers.
-      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "projectPermissions", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
+      const safeWhileWaiting = ["status", "detail", "dispatches", "teamRuns", "config", "approvals", "curation", "operatorAsset", "assistantAvatar", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "acknowledgePatrolDelivery", "stop", "computerState"]
         .includes(captured.operation);
       // Confirmation only settles an existing native waiter; it remains a
       // counted writer in the host barrier even after admission is sealed.
@@ -1255,28 +1224,6 @@ export class AssistantHost {
           throw new HostError("ASSISTANT_RESPONSE_INVALID");
         return result;
       }
-      case "projectPermissions":
-      case "changeProjectPermissions": {
-        if (!isAssistantProjectPermissionsRequest(payload)) throw new HostError("ASSISTANT_PERMISSION_INVALID");
-        const { projectId } = payload;
-        const result = payload.operation === "changeProjectPermissions"
-          ? await this.rpc(generation, "/api/assistant/project-permissions/change", "POST",
-            { projectId, version: payload.version, add: payload.add, scopes: payload.scopes })
-          : await this.rpc(generation, "/api/assistant/project-permissions", "POST", projectId === undefined ? {} : { projectId }, READ_MS);
-        if (!object(result)) throw new HostError("ASSISTANT_RESPONSE_INVALID");
-        if (projectId === undefined) {
-          if (!ownKeys(result, ["projects", "operatorTierEnabled"]) || typeof result.operatorTierEnabled !== "boolean"
-            || !Array.isArray(result.projects) || !result.projects.every(project => object(project)
-              && ownKeys(project, ["projectId", "name"]) && isPermissionProjectId(project.projectId)
-              && typeof project.name === "string")) throw new HostError("ASSISTANT_RESPONSE_INVALID");
-        } else if (!ownKeys(result, ["projectId", "scopes", "availableScopes", "version"])
-          || result.projectId !== projectId || !isProjectPermissionsVersion(result.version)
-          || !Array.isArray(result.scopes) || !result.scopes.every(isProjectPermissionScope)
-          || !Array.isArray(result.availableScopes) || !result.availableScopes.every(isProjectPermissionScope)) {
-          throw new HostError("ASSISTANT_RESPONSE_INVALID");
-        }
-        return result;
-      }
       case "setModel": {
         if (Object.keys(payload).length !== 2 || !ownKeys(payload, ["operation", "modelId"])
           || typeof payload.modelId !== "string" || !/^[^\s\x00-\x1f\x7f]{1,200}(?![\s\S])/.test(payload.modelId))
@@ -1337,10 +1284,6 @@ export class AssistantHost {
         const result = await this.rpc(generation, paths[payload.operation], "GET",
           undefined, payload.operation === "status" ? STATUS_READ_MS : READ_MS);
         if (payload.operation === "status" && (identity(result) !== generation.sessionId || (result as { assistant: { agentId: string } }).assistant.agentId !== generation.agentId)) throw new HostError("ASSISTANT_IDENTITY_INVALID");
-        if (payload.operation === "status" && object(result)
-          && "projectPermissionsVersion" in result && result.projectPermissionsVersion !== 1) {
-          throw new HostError("ASSISTANT_RESPONSE_INVALID");
-        }
         if (payload.operation === "status" && object(result) && object(result.settings)
           && Object.prototype.hasOwnProperty.call(result.settings, "managementPermission")) {
           const permission = result.settings.managementPermission;
@@ -2295,8 +2238,7 @@ export class AssistantHost {
           if (response.status === 422) throw new HostError("ASSISTANT_USAGE_INVALID");
           throw new HostError("ASSISTANT_USAGE_UNAVAILABLE");
         }
-        if (path === "/api/assistant/management-permission" || path === "/api/assistant/project-permissions"
-          || path === "/api/assistant/project-permissions/change") {
+        if (path === "/api/assistant/management-permission") {
           if (response.status === 409) throw new HostError("ASSISTANT_PERMISSION_CONFLICT");
           if (response.status === 422) throw new HostError("ASSISTANT_PERMISSION_INVALID");
           if (response.status === 503 || response.status === 404) throw new HostError("ASSISTANT_PERMISSION_UNAVAILABLE");

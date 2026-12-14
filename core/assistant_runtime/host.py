@@ -23,7 +23,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .budget_parameters import AssistantBudgetParameters
 from .cache_usage import AssistantUsageSummary
-from .project_permissions import ChangeProjectPermissions, ProjectPermissionsQuery, project_permissions
 
 # The renderer polls /api/assistant at a multi-second cadence while native
 # commands can hold native._LOCK. Serving the lock-bound
@@ -1159,8 +1158,7 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
         if request.url.path == "/api/assistant/budget-parameters":
             return JSONResponse({"detail": {"code": "ASSISTANT_BUDGET_INVALID",
                 "message": "The assistant budget request is invalid"}}, status_code=422)
-        if request.url.path in {"/api/assistant/management-permission", "/api/assistant/project-permissions",
-                                "/api/assistant/project-permissions/change"}:
+        if request.url.path == "/api/assistant/management-permission":
             return JSONResponse({"detail": {"code": "ASSISTANT_PERMISSION_INVALID",
                 "message": "The management permission request is invalid"}}, status_code=422)
         return await request_validation_exception_handler(request, error)
@@ -1775,9 +1773,7 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             queue_supported = all(callable(getattr(native, operation, None)) for operation in (
                 "update_queued_turn", "remove_queued_turn", "send_now_queued_turn"))
             receipt_supported = callable(getattr(native, "get_submission_receipt", None))
-            permissions_supported = callable(getattr(getattr(dispatch, "management", None), "project_authorization", None))
             return {**result, **({"teamRunsVersion": 1} if supported else {}),
-                    **({"projectPermissionsVersion": 1} if permissions_supported else {}),
                     **({"followupQueueVersion": 1} if queue_supported else {}),
                     **({"nativeSubmissionReceiptVersion": 1} if receipt_supported else {}),
                     **({"patrol": patrol_status} if patrol_status is not None else {}),
@@ -1800,29 +1796,6 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             raise AssistantSessionError("ASSISTANT_PERMISSION_UNAVAILABLE")
         response.headers["Cache-Control"] = "no-store"
         return setter(payload.preset, payload.expectedRevision)
-
-    async def permission_response(payload, request):
-        from .dispatch import DispatchError
-
-        if request.query_params:
-            raise AssistantSessionError("ASSISTANT_PERMISSION_INVALID")
-        if dispatch is None:
-            raise AssistantSessionError("ASSISTANT_PERMISSION_UNAVAILABLE")
-        try:
-            data = await project_permissions(dispatch, payload)
-        except DispatchError as error:
-            if error.code in {"AUTHORIZATION_CONFLICT", "PROJECT_BINDING_CHANGED", "TARGET_BINDING_CHANGED"}:
-                raise AssistantSessionError("ASSISTANT_PERMISSION_CONFLICT") from None
-            raise AssistantSessionError("ASSISTANT_PERMISSION_UNAVAILABLE") from None
-        return JSONResponse(data, headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/assistant/project-permissions")
-    async def read_project_permissions(payload: ProjectPermissionsQuery, request: Request):
-        return await permission_response(payload, request)
-
-    @app.post("/api/assistant/project-permissions/change")
-    async def change_project_permissions(payload: ChangeProjectPermissions, request: Request):
-        return await permission_response(payload, request)
 
     @app.get("/api/assistant/usage-summary", response_model=AssistantUsageSummary)
     async def usage_summary(request: Request, response: Response):

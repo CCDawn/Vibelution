@@ -864,6 +864,7 @@ class RuntimeWatchObserver:
         projects = self._authorized()
         self._runtime_denied.clear()
         self._subject_denied.clear()
+        previous_guards = self._pass_guards
         self._pass_guards = {}
         for project in list(projects):
             try:
@@ -908,7 +909,10 @@ class RuntimeWatchObserver:
                     if kind != "commands" and project not in checked:
                         checked.add(project)
                         probe = getattr(self.dispatch, "_authorize_receipt_observation", None)
-                        if source.get("lastErrorCode") == "SCOPE_DENIED" and callable(probe):
+                        # Give a new connection one real read even when the last
+                        # host persisted a missing-scope result before onboarding.
+                        if (source.get("lastErrorCode") == "SCOPE_DENIED" and callable(probe)
+                                and previous_guards.get(project) == self._pass_guards[project]):
                             # Only a proven missing scope can suppress a normal HTTP read.
                             try:
                                 await anyio.to_thread.run_sync(probe, project, "operations:read")

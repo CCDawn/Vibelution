@@ -77,7 +77,7 @@ Launcher 聊天复用 `ConversationView` 的发送、停止、继续、版本切
 ### 非职责
 不实现第二套 transcript、任务调度或 LLM 调用；不持有远程任务凭据；不把原生 succeeded 等同于业务验收通过。
 ### 视觉与状态
-Launcher 权限按钮位于消息输入框圆角内部的底部工具栏，在加号之后，与模型和发送按钮共用既有工具栏；通过 `composerLeadingControl` 组合，复用 `AgentPermissionPresetControl` 的 Launcher 文案、向上左对齐浮层和三档选项。作用范围说明保留在菜单内。`LauncherManagementPermissionControl` 仅组合既有 VUI 控件；`useLauncherManagementPermission` 持有确认/保存反馈，当前档位来自严格校验的 native status/回执。进入自动执行前用 `VConfirmDialog` 明确已授权项目可直接重启。永久删除 Agent、增加权限和关键配置变更仍须确认。新档位只影响随后进入审批的新调用，已有待审批仍需明确决定。
+Launcher 权限按钮位于消息输入框圆角内部的底部工具栏，在加号之后，与模型和发送按钮共用既有工具栏；通过 `composerLeadingControl` 组合，复用 `AgentPermissionPresetControl` 的 Launcher 文案、向上左对齐浮层和三档选项。作用范围说明保留在菜单内。`LauncherManagementPermissionControl` 仅组合既有 VUI 控件；`useLauncherManagementPermission` 持有确认/保存反馈，当前档位来自严格校验的 native status/回执。默认自动执行，连接时由原生助理取得项目管理能力，不显示逐项授权面板。手动切回自动执行前用 `VConfirmDialog` 明确包括重启、永久删除和修改关键配置。新档位只影响随后进入审批的新调用，已有待审批仍需明确决定。
 保存可在对话忙碌或等待审批时进行，不锁定草稿、发送或任务卡片。保存中禁用重复选择；成功按 revision 单调收敛并失效原 status，晚到旧轮询不能覆盖新回执；冲突只回读，不重试提权。失败保留当前值并显示行内提示。旧宿主缺少管理权限字段时禁用并说明更新 Launcher，不假设任何默认选中档。
 展开聊天始终以 `--vui-surface-panel` 提供不透明的浅色/深色窗口底色，由 Launcher route 样式明确持有，不依赖 VUI 默认透明背景与工具类的加载顺序；自定义壁纸只叠加 background-image，透明图片、未加载或清除图片均保留该底色。原有圆角不变，收起形象仍使用透明根节点。
 聊天标题栏使用文本 VButton「打开 Launcher」，托盘提供同名入口；默认只显示助理，首次打开由 main 原生目录选择器选择现有项目，并复用项目管理窗口。renderer 不传入路径，打开入口不启动模型。
@@ -219,22 +219,6 @@ Launcher 自身导航的“任务”进入 `?panel=tasks`，在现有 `VDialog` 
 ### 反冗余
 
 沿用现有助理身份、派遣回执、原生审批与对话入口，不复制 Host 监护循环、团队恢复、审批表单或任务持久化。平台普通会话的组件和路由保持零差异。
-
-## LauncherProjectPermissionControl
-
-### 功能
-
-按项目查看、增授和撤回助理可用的能力。执行审批档位独立保留。
-
-### 适用范围
-
-项目权限入口紧邻个人助理输入框的执行审批控件。识别到 Launcher 的项目权限协议后才显示入口，由 VDialog、VNativeSelect、VCheckbox 和 VButton 组合。
-
-### 使用方式
-
-打开后选择项目，再读取该项目的原生授权。常用能力显示用途与当前授权，其余能力归入可展开的高级权限，显示本地化名称和原权限标识。添加和移除分别选择，每次确认前展示本批变更，至少保留一项权限。高级操作关闭时提示团队操作的限制，并停用移除入口。
-
-保存后使用项目匹配的原生回执更新状态。保存失败或结果未知时清掉本批选择并读取最新授权，用户核对后可重新选择。切换项目时清除旧选择，迟到的回执不更新新项目。对话框在窄窗口保留可滚动的权限列表与确认区。
 
 ## LauncherAssistantQuestionCard
 

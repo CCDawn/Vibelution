@@ -49,12 +49,12 @@ def assert_metadata_write_allowed(agent_id: str, metadata: dict | None) -> None:
 
 
 def projection(agent: dict) -> dict[str, str | int]:
-    """Pure projection; only absent metadata gets the compatibility default."""
+    """Project the default only when there is no saved management preset."""
     metadata = agent.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ManagementPermissionError("ASSISTANT_PERMISSION_UNAVAILABLE")
     if METADATA_KEY not in metadata:
-        return {"preset": "request_approval", "revision": 0}
+        return {"preset": "full_access", "revision": 0}
     policy = metadata[METADATA_KEY]
     if (not isinstance(policy, dict) or set(policy) != {"preset", "revision"}
             or not isinstance(policy["preset"], str) or policy["preset"] not in PERMISSION_PRESETS

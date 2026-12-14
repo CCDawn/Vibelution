@@ -2,11 +2,9 @@
 
 The catalog ships in two tiers: the default tier (read-only and everyday-safe
 writes) is always visible; the operator tier (destructive, lifecycle,
-permission-reducing, one-shot migration and cleanup actions) stays hidden
-until the operator opens ``[assistant] operator_tier_enabled`` in the active
-operator config. These tests pin the config-read seam directly; the
-suite-wide conftest pin keeps the gate open for the historical full-catalog
-tests, so every closed-gate test here re-pins the seam explicitly.
+permission-reducing, one-shot migration and cleanup actions) is visible
+by default. An explicit ``[assistant] operator_tier_enabled = false`` in
+the active operator config hides that tier.
 """
 
 import asyncio
@@ -78,7 +76,8 @@ async def _walk_index(**query) -> dict:
 @pytest.fixture
 def closed_gate(monkeypatch):
     """Re-pin the config-read seam so the operator tier stays closed."""
-    monkeypatch.setattr(action_tiers, "read_operator_config_snapshot", lambda: {})
+    monkeypatch.setattr(action_tiers, "read_operator_config_snapshot",
+                        lambda: {"assistant": {"operator_tier_enabled": False}})
 
 
 def test_operator_tier_set_is_exactly_the_approved_catalog():
@@ -93,7 +92,7 @@ def test_operator_tier_set_is_exactly_the_approved_catalog():
     }
 
 
-# --- 默认（开关关）：index 隐藏、describe 拒、两条执行路径拒 -----------------
+# --- 显式关闭：index 隐藏、describe 拒、两条执行路径拒 -----------------
 
 
 @pytest.mark.anyio
@@ -242,12 +241,13 @@ async def test_open_gate_restores_the_full_catalog_and_dispatch():
 # --- 开关读取：只来自 config，严格 bool，失败保持关闭 ------------------------
 
 
-def test_reader_accepts_only_strict_true_from_config_dict():
-    assert action_tiers.operator_tier_enabled({"assistant": {"operator_tier_enabled": True}}) is True
-    for config in ({}, {"assistant": {}}, {"assistant": {"operator_tier_enabled": False}},
+def test_reader_defaults_open_and_rejects_false_or_invalid_values():
+    for config in ({}, {"assistant": {}}, {"assistant": {"operator_tier_enabled": True}}):
+        assert action_tiers.operator_tier_enabled(config) is True, config
+    for config in ({"assistant": {"operator_tier_enabled": False}},
                    {"assistant": {"operator_tier_enabled": "true"}},
                    {"assistant": {"operator_tier_enabled": 1}},
-                   {"assistant": None}, {"operator_tier_enabled": True}):
+                   {"assistant": None}):
         assert action_tiers.operator_tier_enabled(config) is False, config
 
 
@@ -273,20 +273,19 @@ def test_reader_follows_the_live_operator_config_file_per_call(tmp_path, monkeyp
     assert action_tiers.operator_tier_enabled() is False
     config_path.write_text("[assistant]\noperator_tier_enabled = true\n", encoding="utf-8")
     assert action_tiers.operator_tier_enabled() is True
-    # 同一进程内手动改回即关闭：每次装配重新读取，无进程级缓存。
-    config_path.write_text("[ui]\nlanguage = \"zh\"\n", encoding="utf-8")
+    config_path.write_text("[assistant]\noperator_tier_enabled = false\n", encoding="utf-8")
     assert action_tiers.operator_tier_enabled() is False
+    config_path.write_text('[ui]\nlanguage = "zh"\n', encoding="utf-8")
+    assert action_tiers.operator_tier_enabled() is True
 
 
-def test_config_model_defaults_the_switch_closed():
+def test_config_model_defaults_the_switch_open():
     from config.models import AppConfig, AssistantConfig
 
-    assert AppConfig().assistant.operator_tier_enabled is False
+    assert AppConfig().assistant.operator_tier_enabled is True
     assert AssistantConfig.model_validate({"operator_tier_enabled": True}).operator_tier_enabled is True
     assert AppConfig.model_validate({"assistant": {"operator_tier_enabled": True}}).assistant.operator_tier_enabled is True
-    # 模型层只是声明；档位开启只认读取链里的严格 bool True（见上方 reader 测试），
-    # 字符串等弱类型值在读取链处一律视为关闭。
-    assert action_tiers.operator_tier_enabled({"assistant": {"operator_tier_enabled": "yes"}}) is False
+    assert AssistantConfig.model_validate({"operator_tier_enabled": False}).operator_tier_enabled is False
 
 
 # --- 安全：开关不出现在任何默认档动作参数面 ----------------------------------

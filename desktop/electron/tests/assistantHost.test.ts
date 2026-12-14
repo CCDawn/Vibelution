@@ -354,55 +354,6 @@ describe("AssistantHost", () => {
     await host.stop();
   });
 
-  it("posts only fixed project permission operations and validates their replies", async () => {
-    const { host, fetchImpl } = fixture({ graceful: true });
-    await host.start();
-    const list = { operation: "projectPermissions" } as const;
-    const projectId = "test-project:one";
-    const inspect = { ...list, projectId };
-    const version = "a".repeat(64);
-    const change = { operation: "changeProjectPermissions" as const, projectId, version, add: false, scopes: ["agents:read"] };
-    const before = fetchImpl.mock.calls.length;
-    for (const invalid of [{ ...list, path: "test" }, { ...inspect, projectId: "a/b" }, { ...change, version: "a".repeat(63) },
-      { ...change, scopes: ["agents:read", "agents:read"] }, { ...change, scopes: ["teams:read", "agents:read"] }]) {
-      await expect(host.request(invalid)).rejects.toThrow("ASSISTANT_PERMISSION_INVALID");
-    }
-    expect(fetchImpl.mock.calls.length).toBe(before);
-
-    const projects = { projects: [{ projectId, name: "验收项目" }], operatorTierEnabled: true };
-    const snapshot = { projectId, scopes: ["agents:read"], availableScopes: ["agents:read", "teams:read"], version };
-    const updated = { ...snapshot, scopes: [], version: "b".repeat(64) };
-    for (const [request, path, body, reply] of [
-      [list, "/api/assistant/project-permissions", {}, projects],
-      [inspect, "/api/assistant/project-permissions", { projectId }, snapshot],
-      [change, "/api/assistant/project-permissions/change", { projectId, version, add: false, scopes: ["agents:read"] }, updated],
-    ] as const) {
-      fetchImpl.mockResolvedValueOnce(Response.json(reply));
-      await expect(host.request(request)).resolves.toEqual(reply);
-      const [url, init] = fetchImpl.mock.calls.at(-1)!;
-      expect(String(url)).toBe(`http://127.0.0.1:12345${path}`);
-      expect(init?.method).toBe("POST");
-      expect(JSON.parse(String(init?.body))).toEqual(body);
-    }
-
-    for (const [request, reply] of [
-      [list, { ...projects, operatorTierEnabled: 1 }],
-      [list, { ...projects, projects: [{ ...projects.projects[0], path: "private" }] }],
-      [inspect, { ...snapshot, scopes: [false] }],
-      [inspect, { ...snapshot, version: "A".repeat(64) }],
-      [change, { ...updated, projectId: "other-project" }],
-      [change, { ...updated, extra: true }],
-    ] as const) {
-      fetchImpl.mockResolvedValueOnce(Response.json(reply));
-      await expect(host.request(request)).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
-    }
-    const calls = fetchImpl.mock.calls.length;
-    fetchImpl.mockResolvedValueOnce(Response.json({ detail: "private" }, { status: 409 }));
-    await expect(host.request(change)).rejects.toThrow("ASSISTANT_PERMISSION_CONFLICT");
-    expect(fetchImpl.mock.calls.length).toBe(calls + 1);
-    await host.stop();
-  });
-
   it("permits a management change before migration sealing but preserves sealed and closing admission", async () => {
     const { host, fetchImpl } = fixture({ graceful: true });
     await host.start();
@@ -437,17 +388,6 @@ describe("AssistantHost", () => {
     }
     fetchImpl.mockResolvedValueOnce(Response.json({ assistant }));
     await expect(host.request({ operation: "status" })).resolves.toEqual({ assistant });
-    await host.stop();
-  });
-
-  it("preserves the valid project permissions capability in status", async () => {
-    const { host, fetchImpl } = fixture({ graceful: true });
-    await host.start();
-    const assistant = { agentId: "a", directSessionId: "s" };
-    fetchImpl.mockResolvedValueOnce(Response.json({ assistant, projectPermissionsVersion: 1 }));
-    await expect(host.request({ operation: "status" })).resolves.toEqual({ assistant, projectPermissionsVersion: 1 });
-    fetchImpl.mockResolvedValueOnce(Response.json({ assistant, projectPermissionsVersion: "1" }));
-    await expect(host.request({ operation: "status" })).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
     await host.stop();
   });
 

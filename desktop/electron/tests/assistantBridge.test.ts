@@ -10,7 +10,6 @@ import type { AssistantHostRequest } from "../src/assistant/assistantHost.js";
  */
 const HOST_REQUEST_OPERATIONS: readonly AssistantHostRequest["operation"][] = [
   "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary",
-  "projectPermissions", "changeProjectPermissions",
   "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar", "readConversationReports",
   "resolveApproval", "previewDispatchApproval", "declineDispatchApproval", "decideDispatchApproval",
   "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance",
@@ -269,7 +268,7 @@ describe("Launcher assistant private bridge", () => {
     await expect(invokeAssistant(event, { operation: "readAttachment", artifactId: "file-1" }, owner))
       .rejects.toThrow("ATTACHMENT_NOT_FOUND");
   });
-  it.each(["status", "budgetParameters", "usageSummary", "projectPermissions"])("bounds %s read wait on host start", async operation => {
+  it.each(["status", "budgetParameters", "usageSummary"])("bounds %s read wait on host start", async operation => {
     vi.useFakeTimers();
     const { owner, event } = setup();
     let releaseStart!: (value: unknown) => void;
@@ -426,40 +425,4 @@ it("marks scoped report receipts only from a trusted Launcher frame", async () =
   await invokeAssistant(event, request, owner);
   await invokeAssistant({ sender: launcher, senderFrame: launcherFrame }, request, { ...owner, ...gates });
   expect(owner.host.request.mock.calls).toEqual([[request], [request]]);
-});
-
-it("validates project permissions before host start and restricts them to trusted assistant frames", async () => {
-  const { owner, event } = setup();
-  const launcher = { mainFrame: { url: "vibelution-launcher://launcher/launcher/assistant" } };
-  const workbench = { mainFrame: { url: "http://localhost/chat" } };
-  const gated = { ...owner, isWorkbenchSender: (sender: unknown) => sender === workbench,
-    isLauncherControlSender: (sender: unknown) => sender === launcher };
-  const list = { operation: "projectPermissions" };
-  const inspection = { ...list, projectId: "project:one" };
-  const change = { operation: "changeProjectPermissions", projectId: "project:one", version: "a".repeat(64),
-    add: true, scopes: ["agents:read", "teams:read"] };
-
-  for (const request of [list, inspection, change]) {
-    await expect(invokeAssistant({ sender: workbench, senderFrame: workbench.mainFrame }, request, gated))
-      .rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
-    await expect(invokeAssistant({ sender: launcher, senderFrame: { ...launcher.mainFrame } }, request, gated))
-      .rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
-  }
-  for (const invalid of [{ ...list, projectId: undefined }, { ...list, path: "private" },
-    { ...inspection, projectId: "../project" }, { ...inspection, projectId: "project\n" },
-    { ...change, url: "http://outside" }, { ...change, version: "A".repeat(64) },
-    { ...change, add: 1 }, { ...change, scopes: [] }, { ...change, scopes: Array(129).fill("agents:read") },
-    { ...change, scopes: ["teams:read", "agents:read"] }, { ...change, scopes: ["agents:read", "agents:read"] },
-    { ...change, scopes: ["../anything"] }, { ...change, scopes: Array(1) }]) {
-    await expect(invokeAssistant(event, invalid, owner)).rejects.toThrow("ASSISTANT_PERMISSION_INVALID");
-  }
-  expect(owner.host.start).not.toHaveBeenCalled();
-  expect(owner.host.request).not.toHaveBeenCalled();
-
-  await invokeAssistant(event, list, owner);
-  await invokeAssistant({ sender: launcher, senderFrame: launcher.mainFrame }, inspection, gated);
-  owner.host.request.mockRejectedValueOnce(new Error("ASSISTANT_PERMISSION_CONFLICT"));
-  await expect(invokeAssistant({ sender: launcher, senderFrame: launcher.mainFrame }, change, gated))
-    .rejects.toThrow("ASSISTANT_PERMISSION_CONFLICT");
-  expect(owner.host.request.mock.calls).toEqual([[list], [inspection], [change]]);
 });

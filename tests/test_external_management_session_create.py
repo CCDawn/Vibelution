@@ -384,3 +384,52 @@ async def test_sdk_launcher_authority_is_sent_only_on_creation_and_receipt_is_ag
     with pytest.raises(BackendClientError) as invalid:
         await client.management_action(action="session_create", request_id="new-1", parameters=parameters)
     assert invalid.value.code == "BACKEND_PROTOCOL_ERROR"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("existing", [True, False])
+async def test_native_project_connection_grants_all_once_and_can_create_session(native_env, monkeypatch, existing):
+    import httpx
+    from fastapi import FastAPI
+    from core.assistant_runtime.local_project_client import LocalAssistantBackendClient
+    from core.infrastructure import native_runtime
+    from core.web.control import get_control_token
+    from core.web.routes.launcher_assistant_management import router
+    from core.web.services.external_management.contracts import SCOPES
+
+    e = native_env
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    path = e.root / "native-connection.json"
+
+    def connect():
+        client = LocalAssistantBackendClient(e.root, capability=TOKEN, state_path=path,
+            transport=httpx.ASGITransport(app=app))
+
+        async def connected():
+            client._base_url = "http://127.0.0.1"
+            client._control_token = get_control_token()
+        monkeypatch.setattr(client, "_ensure_connected", connected)
+        return client
+
+    sdk = connect()
+    if existing:
+        grant = await sdk._management_grant(require_existing=False)
+        assert "operations:read" not in grant["scopes"]
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: False)
+    await sdk.initialize_project_access()
+    assert not sdk._state["management"].get("launcherDefaultsApplied")
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
+    await sdk.initialize_project_access()
+    full = await sdk.management_authorization_status()
+    if existing:
+        assert full["subjectId"] == grant["subjectId"]
+    assert full["scopes"] == sorted(SCOPES)
+    assert full["grantRevision"] == 1
+    fresh = connect()
+    await fresh.initialize_project_access()
+    assert await fresh.management_authorization_status() == full
+    created = await fresh.management_action(action="session_create", request_id="native-connected-session",
+        parameters={"agent_id": e.agent_id, "title": "New workspace"})
+    assert created["verified"] and created["session"]["agentId"] == e.agent_id
+    assert e.store.repository.get_session(created["session"]["id"])["sessionRole"] == "workspace"

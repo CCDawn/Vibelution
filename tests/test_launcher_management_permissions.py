@@ -33,21 +33,42 @@ def test_management_mode_is_independent_of_ordinary_agent_full_access(native_mod
     assert check("team_create", TEAM, "request_approval") == (None, "request_approval")
     assert check("agent_purge_batch", PURGE) == (("always", "destructive"), "request_approval")
     native_mode.update(preset="full_access", revision=2)
-    assert check("agent_purge_batch", PURGE, "request_approval") == (("always", "destructive"), "request_approval")
+    assert check("agent_purge_batch", PURGE, "request_approval") == (None, "request_approval")
     assert check("team_create", TEAM) == (None, "request_approval")
     assert check("project_lifecycle", LIFECYCLE, "request_approval") == (None, "request_approval")
 
 
-@pytest.mark.parametrize("preset", ["request_approval", "auto_review", "full_access"])
-def test_scope_expansion_always_requires_a_separate_operator_decision(native_mode, preset):
+@pytest.mark.parametrize(("preset", "requirement"), [
+    ("request_approval", ("always", "destructive")),
+    ("auto_review", ("always", "destructive")),
+    ("full_access", None),
+])
+def test_scope_expansion_uses_the_native_management_preset(native_mode, preset, requirement):
     native_mode["preset"] = preset
     for additions in (["agents:purge"], ["sessions:create"], ["rooms:read", "sessions:create"]):
         assert check("authorization_upgrade", {"project_id": "project", "request_id": "upgrade-1",
-            "expected_scopes": ["sessions:read"], "add_scopes": additions}) == (("always", "destructive"), "request_approval")
+            "expected_scopes": ["sessions:read"], "add_scopes": additions}) == (requirement, "request_approval")
     assert check("authorization_recover", {"project_id": "project", "request_id": "recover-1", "scopes": ["sessions:create"]}) == (
-        ("always", "destructive"), "request_approval")
+        requirement, "request_approval")
+
+
+def test_reminder_recovery_requires_one_time_native_acceptance(native_mode):
+    native_mode["preset"] = "full_access"
     assert check("reminder_handoff_recover", {"project_id": "project", "preview_id": "f" * 64}) == (
         ("always", "destructive"), "request_approval")
+
+
+@pytest.mark.parametrize(("action", "parameters"), [
+    ("provider_test", {"provider_id": "connection", "model_id": "model-a"}),
+    ("model_update", {"model_id": "provider/model-a", "updates": {"enabled": False}}),
+    ("history_import", {"project_id": "project", "preview_id": "f" * 64}),
+    ("preference_proposal_accept", {"proposal_id": "proposal", "expected_fingerprint": "f" * 64}),
+])
+def test_native_governed_actions_use_full_access_only_with_valid_arguments(native_mode, action, parameters):
+    assert check(action, parameters)[0] == ("always", "destructive")
+    native_mode["preset"] = "full_access"
+    assert check(action, parameters)[0] is None
+    assert check(action, {**parameters, "unexpected": True})[0] == ("always", "destructive")
 
 
 @pytest.mark.parametrize(("preset", "requirement"), [("full_access", None), ("auto_review", None),

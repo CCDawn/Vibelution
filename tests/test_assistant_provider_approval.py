@@ -116,11 +116,15 @@ def test_unknown_outer_fields_cannot_silently_disappear_from_approval():
     assert summary == {"assistantAction": ACTION, "assistantArgumentsInvalid": True}
 
 
-@pytest.mark.parametrize("mode", ["request_approval", "auto_review", "full_access"])
-def test_provider_write_requires_each_approval_in_every_mode(monkeypatch, mode):
+@pytest.mark.parametrize(("mode", "requirement"), [
+    ("request_approval", ("always", "write")),
+    ("auto_review", ("always", "write")),
+    ("full_access", None),
+])
+def test_provider_write_uses_the_native_management_preset(monkeypatch, mode, requirement):
     from core.web.services.local_assistant import management_permissions
     monkeypatch.setattr(management_permissions, "read", lambda _agent: {"preset": mode})
-    assert management_approval.approval_requirement({"agentId": "agent-a"}, tool_args()) == ("always", "write")
+    assert management_approval.approval_requirement({"agentId": "agent-a"}, tool_args()) == requirement
     assert management_approval.approval_requirement({"agentId": "agent-a"}, {
         "action": "unknown_future_action", "arguments_json": "{}",
     }) == ("always", "destructive")
@@ -152,7 +156,7 @@ def native_provider_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(personal_assistant_tools, "_identity", lambda: runtime)
     monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
     monkeypatch.setattr(consent, "_native_launcher", lambda _runtime: True)
-    monkeypatch.setattr(management_permissions, "read", lambda _agent: {"preset": "full_access"})
+    monkeypatch.setattr(management_permissions, "read", lambda _agent: {"preset": "request_approval"})
     monkeypatch.setattr(tool_approvals, "_record_approval_event", lambda *a, **kw: None)
     monkeypatch.setattr(actions, "_binding", None)
     service = object()
@@ -191,14 +195,14 @@ def native_provider_gate(tmp_path, monkeypatch):
                 tool_approvals.resolve_tool_approval_request("session-a", request["requestId"], decision="cancel")
             pool.shutdown(wait=True)
 
-    yield path, pending
+    yield path, pending, execute
     actions.unbind_actions(service)
     tool_approvals.reset_tool_approval_state(clear_durable=False)
     authorization.clear_execution_authorization()
 
 
 def test_native_construction_accept_and_real_model_pin(native_provider_gate):
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     original = path.read_bytes()
     parameters = {"provider_id": "pixel_relay", "model_query": "Opus5.5",
                   "upstream_id": "approval-model", "verify": False, "offset": 2, "limit": 3}
@@ -226,8 +230,22 @@ def test_native_construction_accept_and_real_model_pin(native_provider_gate):
     assert saved["llm"]["profiles"]["primary"]["model_ref"] == "pixel_relay/gpt-5.6-luna"
 
 
+def test_native_full_access_pins_model_without_a_pending_approval(native_provider_gate, monkeypatch):
+    from core.web.services.local_assistant import management_permissions
+
+    path, _, execute = native_provider_gate
+    monkeypatch.setattr(management_permissions, "read", lambda _agent: {"preset": "full_access"})
+    monkeypatch.setattr(tool_approvals, "authorize_or_wait",
+                        lambda **_kwargs: pytest.fail("full access requested a provider approval"))
+    output, _ = execute(tool_args({"provider_id": "pixel_relay", "upstream_id": "full-access-model", "verify": False}))
+    result = json.loads(output)
+    assert result["ok"] is True and result["configured"] is True
+    saved = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert saved["llm"]["providers"]["pixel_relay"]["models"]["full-access-model"]["upstream_id"] == "full-access-model"
+
+
 def test_native_decline_keeps_operator_configuration_unchanged(native_provider_gate):
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     original = path.read_bytes()
     with pending(tool_args({"provider_id": "pixel_relay", "upstream_id": "never-save", "verify": False})) as (request, future):
         tool_approvals.resolve_tool_approval_request("session-a", request["requestId"], decision="decline")
@@ -240,7 +258,7 @@ def test_native_batch_uses_one_approval_for_mixed_results(native_provider_gate, 
     from core.assistant_runtime import local_actions
     from core.web.services import config_service
 
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     original = path.read_bytes()
     runtime = {"agentId": "agent-a", "sessionId": "session-a", "turnId": "turn-a"}
     calls = []
@@ -283,7 +301,7 @@ def test_native_batch_refuses_changed_config_before_sending(native_provider_gate
     from core.assistant_runtime import local_actions
     from core.web.services import config_service
 
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     runtime = {"agentId": "agent-a", "sessionId": "session-a", "turnId": "turn-a"}
     monkeypatch.setattr(config_service, "_run_bounded_llm_runtime_probe", lambda *a, **kw: pytest.fail("sent after config drift"))
     plan = local_actions.execute("provider_test_batch_plan", {"query": "Lab"}, runtime)
@@ -300,7 +318,7 @@ def test_batch_probe_does_not_fall_back_to_another_providers_key(native_provider
     from core.assistant_runtime import provider_probe_actions
     from core.web.services import config_service
 
-    path, _ = native_provider_gate
+    path, _, _ = native_provider_gate
     monkeypatch.setenv("OPENAI_API_KEY", "unrelated-key")
     monkeypatch.setenv("VIBELUTION_LLM_PROVIDER_PIXEL_RELAY_API_KEY", "")
     monkeypatch.setattr(config_service, "_read_env_var", lambda *_: pytest.fail("looked up a fallback credential"))
@@ -313,7 +331,7 @@ def test_batch_probe_rejects_alias_shadowing_an_approved_model(native_provider_g
     from core.assistant_runtime import provider_probe_actions
     from core.web.services import config_service
 
-    path, _ = native_provider_gate
+    path, _, _ = native_provider_gate
     config = tomllib.loads(path.read_text(encoding="utf-8"))
     model_id = "pixel_relay/gpt-5.6-luna"
     config["llm"]["model_aliases"] = {model_id: "lab_llamacpp_a/qwen3.6-35b-a3b"}
@@ -329,7 +347,7 @@ def test_batch_probe_rejects_alias_shadowing_an_approved_model(native_provider_g
     '{"provider_id":"pixel_relay","model_query":"spoof\\u202e"}',
 ])
 def test_invalid_native_preview_cannot_be_accepted_by_direct_api(native_provider_gate, raw):
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     original = path.read_bytes()
     with pending(tool_args(raw=raw)) as (request, future):
         assert request["argumentSummary"] == {"argumentKeys": ["action", "arguments_json"],
@@ -345,7 +363,7 @@ def test_invalid_native_preview_cannot_be_accepted_by_direct_api(native_provider
 
 
 def test_native_arguments_hash_rejects_mutated_call_before_execution(native_provider_gate):
-    path, pending = native_provider_gate
+    path, pending, _ = native_provider_gate
     parameters = {"provider_id": "pixel_relay", "upstream_id": "approved-model", "verify": False}
     with pending(tool_args(parameters)) as (request, future):
         with pytest.raises(tool_approvals.ToolApprovalConflictError, match="different approval facts"):

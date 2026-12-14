@@ -1116,9 +1116,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         main_contracts.update({key: {"action": key, "description": _BROWSER_HELP[key],
             "parameters": model.model_json_schema(), "governed": key == "browser_interact"}
             for key, model in _BROWSER_SCHEMAS.items()})
-    # Operator-tier gate, re-read on every assembly (live operator config, no
-    # process cache). Closed by default: it can only be opened by an operator
-    # config edit, and no action surface can write that key.
+    # An explicit operator opt-out takes effect on the next catalog read.
     operator_open = action_tiers.operator_tier_enabled()
     if action == "index":
         if not operator_open:

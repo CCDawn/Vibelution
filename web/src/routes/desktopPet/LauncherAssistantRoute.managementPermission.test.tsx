@@ -81,10 +81,10 @@ async function choose(preset: string) {
 const calls = (operation: string) => invoke.mock.calls.filter(([request]) => request.operation === operation);
 
 describe("Launcher permission composer toolbar integration", () => {
-  it.each([undefined, 1, 2])("gates the project permissions entry on host version %s", async version => {
+  it.each([undefined, 1, 2])("does not require a project permissions panel on host version %s", async version => {
     await renderRoute({ projectPermissionsVersion: version });
     const entry = [...container.querySelectorAll("button")].find(item => item.getAttribute("aria-label") === "项目权限");
-    expect(Boolean(entry)).toBe(version === 1);
+    expect(entry).toBeUndefined();
     expect(calls("projectPermissions")).toHaveLength(0);
   });
 

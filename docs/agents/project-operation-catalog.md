@@ -58,7 +58,7 @@ Launcher 个人助理平台动作目录（`personal_assistant_action_tool` / `pe
 - **默认档（默认可见可执行）**：只读与日常安全写，含只读对账/预览类（`*_receipt`、`*_preview`、`branch_cleanup_plan`、`affairs_conflict_*`、`episodic_conflict_review`、`legacy_*`）。
 - **operator 档（默认关闭）**：不可逆删除、生命周期与归档、团队/流程编排写、权限收缩与 ACL、一次性迁移写、清理执行。精确清单以 `core/assistant_runtime/action_tiers.py` 的 `OPERATOR_TIER_ACTIONS` 为准（本节是派生投影）。
 
-开关位置：活跃 operator config（`%USERPROFILE%\Documents\Vibelution\config\config.toml`）的 `[assistant] operator_tier_enabled`（bool，默认 `false`）。只能由操作者手动编辑开启；任何助理动作面（`settings_update`、`config_update` 等）均不可写该键。开关关闭时，operator 档动作从 `index` 隐藏，`describe` 与两条执行路径统一返回 `operator_tier_disabled`（与「动作不存在」可区分）；开启后目录恢复完整现状。动作契约与原生审批语义在两档下完全一致，本门只做可见性/可达性过滤。
+开关位置：活跃 operator config（`%USERPROFILE%\Documents\Vibelution\config\config.toml`）的 `[assistant] operator_tier_enabled`（bool，默认 `true`）。操作者可以手动关闭；任何助理动作面（`settings_update`、`config_update` 等）均不可写该键。开关关闭时，operator 档动作从 `index` 隐藏，`describe` 与两条执行路径统一返回 `operator_tier_disabled`（与「动作不存在」可区分）；开启后目录恢复完整现状。动作契约与原生审批语义在两档下完全一致，本门只做可见性/可达性过滤。
 
 ## 3. 检索知识卡片 Schema（Retrieval-Oriented）
 

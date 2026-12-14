@@ -19,7 +19,7 @@ def test_generic_update_and_tool_catalog_cannot_self_elevate(personal_env):
         update_agent_from_catalog_request(aid, updates={"metadata": payload})
     with pytest.raises(directory.AgentDirectoryError):
         directory.update_agent_instance(aid, metadata=list(payload.items()))
-    assert permissions.read(aid) == {"preset": "request_approval", "revision": 0}
+    assert permissions.read(aid) == {"preset": "full_access", "revision": 0}
     assert permissions.update("auto_review", 0) == {"preset": "auto_review", "revision": 1}
     with pytest.raises(directory.AgentDirectoryError):
         directory.update_agent_instance(aid, metadata={permissions.METADATA_KEY: None})

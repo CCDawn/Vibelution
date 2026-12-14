@@ -2525,10 +2525,10 @@ class AssistantConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     operator_tier_enabled: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "operator 档平台动作总开关。false（默认）时个人助理动作目录只暴露"
-            "默认档（只读与日常安全写）；true 时完整目录（含破坏性、生命周期、"
+            "operator 档平台动作总开关。false 时个人助理动作目录只暴露"
+            "默认档（只读与日常安全写）；true（默认）时完整目录（含破坏性、生命周期、"
             "权限收缩、一次性迁移与清理执行动作）可见可执行。仅操作者手动编辑"
             "config.toml 可改，助理动作不可写。"
         ),
