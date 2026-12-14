@@ -40,7 +40,13 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
                 or saved.get("launcherDefaultsApplied") or saved.get("pendingRecovery") or saved.get("revoked")):
             return
         grant = await self._management_grant(require_existing=False)
-        current = await self._authorization_state(grant)
+        try:
+            current = await self._authorization_state(grant)
+        except BackendClientError as exc:
+            # Only the original recovery flow may replace a lost server subject.
+            if exc.code == "SUBJECT_DENIED":
+                return
+            raise
         missing = sorted(set(SCOPES).difference(current["scopes"]))
         if missing:
             # Reconcile a lost response from the server state on the next connection.

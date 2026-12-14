@@ -195,6 +195,11 @@ class RuntimeWatchObserver:
                 raise RuntimeError("runtime_watch_state_invalid")
             self._state = json.loads(self._path.read_text(encoding="utf-8"))
             self._validate()
+            # A cached denial must not suppress the first authenticated connection
+            # after an update. Keep the source unavailable until the real read.
+            for source in self._state["sources"].values():
+                if source.get("lastErrorCode") == "SCOPE_DENIED":
+                    source.pop("lastErrorCode")
         else:
             self._state = {"schemaVersion": 1, "cursor": 0, "sources": {}, "rows": {}}
         self._persisted = None
@@ -864,7 +869,6 @@ class RuntimeWatchObserver:
         projects = self._authorized()
         self._runtime_denied.clear()
         self._subject_denied.clear()
-        previous_guards = self._pass_guards
         self._pass_guards = {}
         for project in list(projects):
             try:
@@ -909,10 +913,7 @@ class RuntimeWatchObserver:
                     if kind != "commands" and project not in checked:
                         checked.add(project)
                         probe = getattr(self.dispatch, "_authorize_receipt_observation", None)
-                        # Give a new connection one real read even when the last
-                        # host persisted a missing-scope result before onboarding.
-                        if (source.get("lastErrorCode") == "SCOPE_DENIED" and callable(probe)
-                                and previous_guards.get(project) == self._pass_guards[project]):
+                        if source.get("lastErrorCode") == "SCOPE_DENIED" and callable(probe):
                             # Only a proven missing scope can suppress a normal HTTP read.
                             try:
                                 await anyio.to_thread.run_sync(probe, project, "operations:read")
