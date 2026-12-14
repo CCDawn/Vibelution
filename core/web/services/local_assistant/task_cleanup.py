@@ -618,6 +618,6 @@ def _cleanup_task(service, *, owner_id, task_id, revision, fingerprint, session_
             failures.append({"kind": "accounting", "reason": "cleanup_accounting_unavailable"})
         if session_deleted and not failures and record.get("turnId"):
             result_identity.update(cleanedSessionId=record["sessionId"], cleanedTurnId=record["turnId"])
-        changed = bool(released or session_deleted)
+        changed = bool(released or session_only and session_deleted)
         return {"schemaVersion": 1, "taskId": task_id, **result_identity, "status": "partial" if failures and changed else "blocked" if failures else "deleted",
                 "releasedBytes": max(0, storage_delta), "storageDeltaBytes": storage_delta, "retained": retained, "failures": failures}
