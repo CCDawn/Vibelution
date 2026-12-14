@@ -5,6 +5,7 @@ import { LauncherNotificationTopbar } from "../../../app/LauncherNotificationTop
 import { LauncherNotificationProvider, usePublishLauncherNotices } from "../../../app/LauncherNotifications";
 import { LauncherAssistantWelcome } from "../../../routes/desktopPet/LauncherAssistantWelcome";
 import { LauncherAssistantModelControl } from "../../../routes/desktopPet/LauncherAssistantModelControl";
+import { LauncherProjectPermissionControl } from "../../../routes/desktopPet/LauncherProjectPermissionControl";
 import { LauncherAssistantQuestionCard } from "../../../routes/desktopPet/LauncherAssistantQuestionCard";
 import { VuiPreviewCard } from "../VuiPreviewCard";
 import { VuiPreviewSection } from "../VuiPreviewSection";
@@ -34,6 +35,9 @@ export function LauncherCatalog() {
 
   return (
     <VuiPreviewSection title="Launcher">
+      <VuiPreviewCard name="LauncherProjectPermissionControl" className={styles.card}>
+        <LauncherProjectPermissionControl lang="zh" />
+      </VuiPreviewCard>
       <VuiPreviewCard name="LauncherAssistantQuestionCard" className={styles.card}>
         <LauncherAssistantQuestionCard lang="zh" questionId="preview-question" questionText="这次先处理哪一项？"
           value={answer} onChange={value => { setAnswer(value); setAnswerSubmitted(false); }}
