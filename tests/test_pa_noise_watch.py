@@ -110,3 +110,16 @@ def test_session_cleanup_only_retires_exact_deleted_turn(platform, monkeypatch, 
     assert result["status"] == status
     assert observer.current(event) is not retired
     assert "cleanedSessionId" not in result and "cleanedTurnId" not in result
+
+
+def test_history_separates_detached_bindings_without_erasing_ledger(platform, monkeypatch):
+    import hashlib
+    root, dispatch, runtime = platform
+    monkeypatch.setattr(dispatch, "_admitted_projects", lambda: {"project-a": root})
+    binding = hashlib.sha256(str(root).encode()).hexdigest()
+    entries = [{"event": {"projectId": project}, "projectBinding": digest} for project, digest in [
+        ("project-a", binding), ("old", binding), ("project-a", "b" * 64), ("old", None)]]
+    runtime._state["entries"] = entries
+    assert runtime.platform_observation["deliveryHistory"] == {"current": 1, "archived": 2, "unverified": 1}
+    assert len(entries) == 4
+    runtime._state["entries"] = []

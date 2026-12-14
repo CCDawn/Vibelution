@@ -710,7 +710,24 @@ class LauncherPatrol:
 
     @property
     def platform_observation(self):
-        return self._runtime.status
+        # Delivery history is an audit trail, not the live incident count.
+        with self._lock:
+            with self.dispatch._dispatch_state:
+                try:
+                    self.dispatch._check_dispatch_unfenced()
+                    roots = self.dispatch._admitted_projects()
+                except RuntimeError:
+                    return {**self._runtime.status, "deliveryHistory": {"state": "unavailable"}}
+                bindings = {key: hashlib.sha256(str(root).encode()).hexdigest() for key, root in roots.items()}
+            counts = {"current": 0, "archived": 0, "unverified": 0}
+            for entry in self._state["entries"]:
+                event = entry["event"]
+                if event.get("kind") == CONVERSATION_SUBSCRIPTION:
+                    continue
+                binding = entry.get("projectBinding")
+                key = "current" if binding == bindings.get(event.get("projectId")) else "archived"
+                counts[key if binding else "unverified"] += 1
+            return {**self._runtime.status, "deliveryHistory": counts}
 
     def _project_binding(self, project):
         with self.dispatch._dispatch_state:

@@ -1084,6 +1084,9 @@ class RuntimeWatchObserver:
                 "authorizedProjects": len(current),
                 "sourcesObserved": len(sources),
                 "sourcesExpected": len(current) * len(KINDS),
+                "unavailableProjects": len({item["projectId"] for item in sources
+                                            if item.get("lastErrorCode") == "BACKEND_UNAVAILABLE"
+                                            and item.get("coverage") != "available"}),
                 "groupedSessionFailures": sum(1 for item in self._state["rows"].values()
                                               if item.get("groupedFailure") and item["projectId"] not in self._runtime_denied),
                 "backendCodeLagging": bool(revision_drift),
