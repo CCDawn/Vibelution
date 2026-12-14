@@ -1253,11 +1253,49 @@ class DispatchService:
             ]}
         return {**payload, "projectId": project_id, "scope": scope, "dispatchContext": context, "catalogComplete": False}
 
+    def _journal_outcomes(self, project_id):
+        """Reuse this assistant's existing receipts after task cleanup; never recreate a record."""
+        from . import native
+        from core.chat.turn_journal import fold_active_events
+        from core.web.services.session.journal_bridge import load_session_conversation_events_cached
+
+        agent, session = native._AGENT_ID, native._SESSION_ID
+        if not agent or not session:
+            return
+        try:
+            entries = fold_active_events(load_session_conversation_events_cached(
+                session, project_root=self._root.parent))
+        except (OSError, RuntimeError, ValueError):
+            return
+        turns = set()
+        for entry in entries[-1500:]:
+            if entry.event_type == "turn_started" and entry.payload.get("agentId") == agent:
+                turns.add(entry.turn_id)
+            if entry.event_type != "tool_result" or entry.turn_id not in turns:
+                continue
+            call = entry.payload.get("toolCall")
+            if not isinstance(call, dict) or call.get("name") not in {
+                "personal_assistant_action_tool", "personal_assistant_manage_tool"
+            }:
+                continue
+            raw = call.get("result")
+            if not isinstance(raw, str) or '"nativeTaskId"' not in raw:
+                continue
+            try:
+                row = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if (isinstance(row, dict) and row.get("source") == "launcher-assistant"
+                    and row.get("projectId") == project_id and isinstance(row.get("agentId"), str)
+                    and isinstance(row.get("receipt"), dict) and row.get("nativeTaskId")
+                    and row["nativeTaskId"] == row["receipt"].get("taskId")):
+                yield row
+
     def _recent_agent_outcomes(self, project_id: str) -> dict:
         """Only current project receipts, no prompt, session or provider payload."""
         latest = {}
         now = time.time()
-        for record in self.list_dispatches(project_id):
+        for record in (*self.list_dispatches(project_id), *self._journal_outcomes(project_id)):
             agent = record.get("agentId")
             receipt = record.get("receipt") or {}
             if not agent or receipt.get("status") not in {"failed", "succeeded"}:
@@ -1277,7 +1315,7 @@ class DispatchService:
             latest[agent] = (finished, outcome)
         return {agent: result for agent, (_, result) in latest.items()}
 
-    async def available_projects(self, *, offset: int = 0, limit: int = 8,
+    async def available_projects(self, *, offset: int = 0, limit: int = 8, include_agents: bool = False,
                                  expected_revision: int | None = None) -> dict[str, Any]:
         """List callable projects without starting offline worktrees or tasks."""
         revision = self._registry_revision
@@ -1391,7 +1429,16 @@ class DispatchService:
                 skipped[key] = {"projectId": key, "code": "PROJECT_BINDING_CHANGED",
                                 "message": "检查期间项目授权发生变化，本轮已跳过。"}
         reasons = list(dict.fromkeys(row["message"] for row in skipped.values()))
-        return {"projects": [{"projectId": key} for key in project_ids if key in available],
+        projects = [{"projectId": key} for key in project_ids if key in available]
+        if include_agents and len(registered) == 1 and projects:
+            key = projects[0]["projectId"]
+            try:
+                projects[0]["dispatchCandidates"] = await self.discover(key)
+            except DispatchError as exc:
+                projects[0]["discoveryError"] = exc.code
+            if self._registry_revision != revision or self._admitted_projects().get(key) != bindings[key]:
+                raise DispatchError("项目授权已变化，请重新查询。", code="PROJECT_REGISTRY_CHANGED")
+        return {"projects": projects,
                 "skippedProjects": list(skipped.values()), "total": len(registered), "offset": offset,
                 "registryRevision": revision,
                 "nextOffset": offset + limit if offset + limit < len(registered) else None,

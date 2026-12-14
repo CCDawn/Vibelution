@@ -378,3 +378,18 @@ def test_native_arguments_hash_rejects_mutated_call_before_execution(native_prov
     assert json.loads(result)["modelRef"] == "pixel_relay/approved-model"
     models = tomllib.loads(path.read_text(encoding="utf-8"))["llm"]["providers"]["pixel_relay"]["models"]
     assert "approved-model" in models and "unapproved-model" not in models
+
+
+def test_probe_specific_models_on_same_connection_without_substitution(native_provider_gate):
+    from copy import deepcopy
+    from core.assistant_runtime import provider_probe_actions as probes
+    config, digest = probes._snapshot()
+    models = config["llm"]["providers"]["pixel_relay"]["models"]
+    first = next(iter(models))
+    models["second"] = {**deepcopy(models[first]), "upstream_id": "second"}
+    refs = ["pixel_relay/" + first, "pixel_relay/second"]
+    identity = ("agent-a", "session-a", "turn-a")
+    plan = probes._prepare(probes.ProbePlanArguments(model_ids=refs + refs), identity, config, digest)
+    assert plan["maxCalls"] == 2 and {r["modelId"] for r in plan["targets"]} == set(refs)
+    missing = probes._prepare(probes.ProbePlanArguments(model_ids=["pixel_relay/absent"]), identity, config, digest)
+    assert not missing["ok"] and "approvalArguments" not in missing

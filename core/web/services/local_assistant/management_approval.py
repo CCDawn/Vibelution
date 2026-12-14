@@ -10,7 +10,7 @@ from pydantic import ValidationError
 _ROUTINE = frozenset({
     "agent_create", "agent_update", "agent_avatar", "session_pin", "team_create",
     "team_member_add", "team_member_remove", "team_update", "team_run", "flow_save",
-    "flow_start", "knowledge_ingest", "knowledge_acl_revoke", "dispatch_write",
+    "flow_start", "personal_knowledge_ensure", "knowledge_ingest", "knowledge_acl_revoke", "dispatch_write",
     "dispatch_cancel", "dispatch_derived", "delegation_goal_create", "delegation_goal_revoke",
     "authorization_reduce", "authorization_revoke",
     "agent_parameters_update", "agent_prompt_update", "session_create",

@@ -834,3 +834,21 @@ def test_user_dispatch_report_requires_same_turn_receipt_and_visible_result(setu
     if variant == "visible":
         assert runtime.inspect([row], now=10120)["wake"] == "none"
         assert not runtime._state["entries"]
+
+
+def test_terminal_delivery_survives_new_observation_episode(setup, monkeypatch):
+    from core.assistant_runtime.patrol import LauncherPatrol
+    event = dict(kind="platform_runtime", runtimeKind="session_turn", issue="terminal", status="failed",
+                 sessionId="s", resourceId="t", projectId="p", episode="before")
+    patrol = object.__new__(LauncherPatrol)
+    item = {"state": "completed", "visibleReport": True, "event": event, "projectBinding": "same"}
+    patrol._state = {"entries": [item]}
+    monkeypatch.setattr(patrol, "_event_binding", lambda _: "same")
+    observed = {**event, "episode": "after"}
+    other = [{**observed, **delta} for delta in ({"resourceId": "new"}, {"sessionId": "elsewhere"},
+              {"projectId": "second"}, {"issue": "stalled"}, {"status": "interrupted"})]
+    assert patrol._unreported_turn_failures([observed, *other], {}) == other
+    item["visibleReport"] = False
+    assert patrol._unreported_turn_failures([observed], {}) == [observed]
+    item.update(visibleReport=True, projectBinding="old")
+    assert patrol._unreported_turn_failures([observed], {}) == [observed]

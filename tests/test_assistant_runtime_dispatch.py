@@ -1593,3 +1593,36 @@ async def test_discover_reports_only_recent_bound_agent_outcomes(tmp_path, monke
     assert result["agents"][0]["recentDispatch"] == {"status": "failed", "completedAt": now,
                                                     "code": "PROVIDER_QUOTA_EXHAUSTED"}
     assert "private" not in str(result) and "recentDispatch" not in result["agents"][1]
+
+
+@pytest.mark.anyio
+async def test_single_project_discovery_reuses_own_recent_receipt_without_recreating_task(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from core.assistant_runtime import native
+    from core.web.services.session import journal_bridge
+    from core.chat import turn_journal
+    class Client:
+        async def diagnostics(self):
+            return {}
+        async def list_agents(self, **kwargs):
+            return {"dispatchContext": "launcher_local", "agents": [{"agentId": "a"}, {"agentId": "b"}]}
+    service = DispatchService(tmp_path / "profile", {"p": tmp_path}, client_factory=lambda *a, **kw: Client())
+    monkeypatch.setattr(native, "_AGENT_ID", "pa")
+    monkeypatch.setattr(native, "_SESSION_ID", "s")
+    row = {"projectId": "p", "agentId": "a", "nativeTaskId": "t", "source": "launcher-assistant",
+           "receipt": {"taskId": "t", "status": "succeeded", "completedAt": datetime.now(timezone.utc).isoformat(),
+                       "resultSummary": "private"}}
+    events = [SimpleNamespace(turn_id="u", event_type="turn_started", payload={"agentId": "pa"})]
+    for data in (row, {**row, "projectId": "another", "agentId": "b"}):
+        events.append(SimpleNamespace(turn_id="u", event_type="tool_result", payload={"toolCall": {
+            "name": "personal_assistant_action_tool", "result": json.dumps(data)}}))
+    monkeypatch.setattr(journal_bridge, "load_session_conversation_events_cached", lambda *a, **k: events)
+    monkeypatch.setattr(turn_journal, "fold_active_events", lambda rows: rows)
+    assert (await service.available_projects())["projects"] == [{"projectId": "p"}]
+    result = await service.available_projects(include_agents=True)
+    agents = result["projects"][0]["dispatchCandidates"]["agents"]
+    assert agents[0]["recentDispatch"]["status"] == "succeeded"
+    assert "recentDispatch" not in agents[1] and "private" not in str(result)
+    assert not service.list_dispatches("p")

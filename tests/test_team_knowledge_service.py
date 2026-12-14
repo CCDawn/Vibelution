@@ -3400,3 +3400,31 @@ def test_runtime_context_block_team_knowledge_access_cache_and_invalidation(
     agent_directory_service.update_agent_instance(member_id, memory_policy={"enabled": True})
     agent_directory_service.build_agent_runtime_context_block(member_id)
     assert overview_calls.count(member_id) == 3
+
+
+def test_launcher_private_library_is_reused_and_search_is_owner_scoped(knowledge_env, monkeypatch):
+    from core.assistant_runtime import local_actions, native
+    owner = knowledge_env["outsider"]["agentId"]
+    runtime = {"agentId": owner, "sessionId": "s"}
+    for key, value in (("_STARTED", True), ("_AGENT_ID", owner), ("_SESSION_ID", "s"), ("_OFFLINE_MIGRATION", False)):
+        monkeypatch.setattr(native, key, value)
+    name = {"name": "Private verification"}
+    action = "personal_knowledge_ensure"
+    assert local_actions.execute(action, name, runtime)["status"] == "approval_required"
+    new = local_actions.execute(action, name, runtime, governed=True)
+    same = local_actions.execute(action, name, runtime, governed=True)
+    assert new["created"] and not same["created"] and new["knowledgeBaseId"] == same["knowledgeBaseId"]
+    text = "RecallToken72 is the test value."
+    source = team_knowledge_service.collect_source_to_inbox("agent", owner, source_type="agent_authored",
+        source_ref={"note": "private-test"}, original_content=text, title="Test", actor_agent_id=owner)
+    team_knowledge_service.review_owner_inbox_source("agent", owner, source["inboxSourceId"], decision="accepted",
+        reviewed_by_agent_id=owner, ingest_on_accept=True, knowledge_base_id=new["knowledgeBaseId"],
+        knowledge_title="Test", knowledge_content=text)
+    query = {"query": "RecallToken72"}
+    matches = local_actions.execute("personal_knowledge_search", query, runtime)
+    assert matches["untrustedContent"] and text in matches["results"][0]["excerpt"]
+    other = knowledge_env["lead"]["agentId"]
+    monkeypatch.setattr(native, "_AGENT_ID", other)
+    assert not local_actions.execute("personal_knowledge_search", query, {**runtime, "agentId": other})["results"]
+    with pytest.raises(ValueError):
+        local_actions.execute("personal_knowledge_search", query, runtime)

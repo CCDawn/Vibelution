@@ -207,6 +207,17 @@ def _project(kind, raw):
         # Include control-changing facts, never a prompt, summary, or transcript.
         result["revision"] = _fingerprint([result, {key: raw.get(key) for key in (
             "updatedAt", "pauseRequested", "stopRequested", "stopInitiator", "finishedAt")}])
+    # Diagnostic metadata must not alter control revisions or expose provider bodies.
+    if kind == "session_turn" and status in {"failed", "interrupted"}:
+        from core.external_agent.contracts import TASK_FAILURE_REASONS
+        from core.web.services.session.turn_diagnostics import _provider_error_user_reason
+
+        reason = str(raw.get("reasonCode") or "")
+        if reason not in TASK_FAILURE_REASONS and isinstance(raw.get("error"), str):
+            reason = _provider_error_user_reason(raw["error"][:4096], lang="en").get("code")
+        fallback = "INTERRUPTED" if status == "interrupted" else (
+            "RUNTIME_ERROR" if raw.get("errorType") == "runtime_error" else "TURN_FAILED")
+        result["failureCode"] = TASK_FAILURE_REASONS[reason][0] if reason in TASK_FAILURE_REASONS else fallback
     result["progressFingerprint"] = _progress_fingerprint(kind, raw)
     return result
 

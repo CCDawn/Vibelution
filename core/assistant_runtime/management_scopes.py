@@ -55,6 +55,7 @@ def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | No
         if scopes is None:
             # Launcher-local writes use their native approval, not a remote project grant.
             if name in PA_MANAGED_WRITE_MODELS or name in ORIGINAL_REFERENCE_ACTIONS or name in {
+                "personal_knowledge_search", "personal_knowledge_ensure",
                 "agents", "dispatch", "dispatch_preflight", "dispatch_list", "receipt",
                 "dispatch_write", "contact_requests", "contact_reply",
             }:

@@ -28,6 +28,8 @@ _LOCK = threading.Lock()
 
 
 class ProbePlanArguments(Arguments):
+    model_ids: list[str] = Field(default_factory=list, max_length=_MAX_TARGETS,
+        description="要实测的完整模型标识，如 provider/model。按型号去重，每批最多16个；不填则每个连接选一个。")
     query: str = Field(default="", max_length=120, description="已有厂商名或连接 ID。空字符串覆盖全部已启用连接。")
     failed_only: bool = Field(default=False, description="只重测本会话最近一批失败或暂未确认的连接。")
 
@@ -56,8 +58,8 @@ class ProbeReport:
 _PLANS: dict[str, ProbePlan] = {}
 _REPORTS: dict[tuple[str, str], ProbeReport] = {}
 _CONTRACTS = {
-    "provider_test_batch_plan": (ProbePlanArguments, False, "准备本机已配置连接的文本实测清单。空参数测全部启用连接；指定厂商传query；只重测失败传failed_only。零网络请求，approvalArguments原样交给provider_test_batch。"),
-    "provider_test_batch": (ProbeBatchArguments, True, "一次原生审批实测整批已保存连接，每条最多一次文本调用。只接受本轮清单，完成后用同一条回复逐项说明通过的模型、失败原因和未测项。"),
+    "provider_test_batch_plan": (ProbePlanArguments, False, "准备已配置模型的文本实测清单。指定型号传model_ids；空参数每个启用连接选一个；指定厂商传query；只重测失败传failed_only。零网络请求，approvalArguments原样交给provider_test_batch。"),
+    "provider_test_batch": (ProbeBatchArguments, True, "一次原生审批实测整批已保存型号，每个型号最多一次文本调用。只接受本轮清单，完成后用同一条回复逐项说明通过的模型、失败原因和未测项。"),
     "provider_test_batch_status": (Arguments, False, "读取本会话最近一批连接实测结果与是否过期，零网络请求。"),
 }
 
@@ -88,7 +90,8 @@ def _safe_text(value: str, max_chars: int) -> bool:
     )
 
 
-def _select_targets(config: dict, agent_id: str, query: str, provider_ids: set[str] | None) -> tuple[list[dict], list[dict]]:
+def _select_targets(config: dict, agent_id: str, query: str, provider_ids: set[str] | None,
+                    model_ids: set[str] | None = None) -> tuple[list[dict], list[dict]]:
     from core.web.services.agent_directory_service import get_agent
     from core.web.services.agent_model_candidate_service import project_slot_compatibility
 
@@ -114,18 +117,24 @@ def _select_targets(config: dict, agent_id: str, query: str, provider_ids: set[s
                 str(model.get("upstream_id") or key), model, {},
             )["dialogue"]["allowed"]
         }
-        model_id = next((ref for ref in preferred if ref in models), next(iter(models), ""))
-        if not model_id:
+        if model_ids:
+            selected = [ref for ref in models if ref in model_ids]
+            if not selected:
+                continue
+        else:
+            selected = [next((ref for ref in preferred if ref in models), next(iter(models), ""))]
+        if not selected[0]:
             skipped.append({"providerId": provider_id, "status": "not_tested", "reason": "no_text_model", "message": "没有已启用的文本模型。"})
             continue
         endpoint = urlsplit(normalize_provider_endpoint(provider["base_url"]))
         origin = f"{endpoint.scheme}://{endpoint.netloc}"
-        protocol = str(models[model_id].get("wire_protocol") or provider["protocols"]["default"])
-        target = {"providerId": provider_id, "modelId": model_id, "origin": origin, "protocol": protocol}
-        if not _safe_text(origin, 180) or not _safe_text(model_id, 161) or not _safe_text(protocol, 64):
-            skipped.append({"providerId": provider_id, "status": "not_tested", "reason": "invalid_config", "message": _REASONS["invalid_config"]})
-            continue
-        targets.append(target)
+        for model_id in selected:
+            protocol = str(models[model_id].get("wire_protocol") or provider["protocols"]["default"])
+            target = {"providerId": provider_id, "modelId": model_id, "origin": origin, "protocol": protocol}
+            if not _safe_text(origin, 180) or not _safe_text(model_id, 161) or not _safe_text(protocol, 64):
+                skipped.append({"providerId": provider_id, "status": "not_tested", "reason": "invalid_config", "message": _REASONS["invalid_config"]})
+                continue
+            targets.append(target)
     return targets, skipped
 
 
@@ -135,13 +144,21 @@ def _failure(reason: str, message: str) -> dict:
 
 def _prepare(args: ProbePlanArguments, identity: tuple[str, str, str], config: dict, digest: str) -> dict:
     failed_ids = None
+    exact = set(args.model_ids)
+    if exact and (args.failed_only or args.query.strip() or any(not _safe_text(ref, 161) for ref in exact)):
+        return _failure("invalid_selection", "model_ids 仅接受完整型号，不与 query 或 failed_only 混用。")
     if args.failed_only:
         with _LOCK:
             report = _REPORTS.get(identity[:2])
         if report is None:
             return _failure("no_previous_batch", "当前会话没有上次的检测结果。")
-        failed_ids = {row["providerId"] for row in report.rows if row["status"] != "verified"}
-    targets, skipped = _select_targets(config, identity[0], args.query.strip().casefold(), failed_ids)
+        failed = [row for row in report.rows if row["status"] != "verified"]
+        failed_ids = {row["providerId"] for row in failed}
+        exact = {row["modelId"] for row in failed if row.get("modelId")}
+    targets, skipped = _select_targets(config, identity[0], args.query.strip().casefold(), failed_ids, exact)
+    unmatched = exact - {row["modelId"] for row in targets}
+    if unmatched:
+        return _failure("model_unavailable", "指定的型号不存在、未启用或不支持文本，请核对模型目录。")
     if len(targets) > _MAX_TARGETS or len(skipped) > _MAX_TARGETS:
         return _failure("too_many_targets", f"一次最多检查 {_MAX_TARGETS} 条连接，请缩小厂商范围。")
     if not targets:

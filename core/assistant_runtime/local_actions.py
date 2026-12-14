@@ -99,7 +99,8 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     if action in {"branch_cleanup_plan", "branch_cleanup_execute"}:
         from core.web.services.local_assistant import branch_cleanup_actions
         return branch_cleanup_actions.execute(action, parameters, runtime, governed=governed)
-    if action in {"preference_proposals", "preference_proposal_accept", "preference_proposal_reject", "dispatch_list", "management_requests"}:
+    if action in {"preference_proposals", "preference_proposal_accept", "preference_proposal_reject", "dispatch_list", "management_requests",
+                  "personal_knowledge_search", "personal_knowledge_ensure"}:
         from .discovery_actions import execute as execute_discovery
         return execute_discovery(action, parameters, runtime, governed=governed)
     if action in {"attachment_list", "attachment_read"}:

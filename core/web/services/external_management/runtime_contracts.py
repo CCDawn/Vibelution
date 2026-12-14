@@ -70,6 +70,9 @@ class RuntimeOperation(RuntimeClosed):
     teamId: str = Field(default="", pattern=_OPTIONAL_ID)
     flowId: str = Field(default="", pattern=_OPTIONAL_ID)
     commands: list[RuntimeCommandName] = Field(max_length=5)
+    failureCode: Literal["PROVIDER_MODEL_UNAVAILABLE", "PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_AUTH_FAILED",
+                         "PROVIDER_RATE_LIMITED", "PROVIDER_TIMEOUT", "PROVIDER_UNAVAILABLE",
+                         "CONTEXT_LIMIT", "TURN_FAILED", "RUNTIME_ERROR", "INTERRUPTED"] | None = None
     progressFingerprint: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     queue: RuntimeQueueMetadata | None = None
 

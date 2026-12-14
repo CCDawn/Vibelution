@@ -15,7 +15,7 @@ def _fields(model, exclude=()):
 
 
 LegacyRuntimeOperation = create_model("LegacyRuntimeOperation", __base__=RuntimeClosed,
-    **{**_fields(RuntimeOperation, {"progressFingerprint", "queue", "kind"}), "kind": (LegacyRuntimeKind, ...)})
+    **{**_fields(RuntimeOperation, {"progressFingerprint", "failureCode", "queue", "kind"}), "kind": (LegacyRuntimeKind, ...)})
 LegacyRuntimeOperationsQuery = create_model("LegacyRuntimeOperationsQuery", __base__=RuntimeClosed,
     **{**_fields(RuntimeOperationsQuery, {"expected_snapshot", "kind"}), "kind": (LegacyRuntimeKind | None, None)})
 LegacyRuntimeOperationQuery = create_model("LegacyRuntimeOperationQuery", __base__=RuntimeOperationQuery,
@@ -35,6 +35,7 @@ def legacy_runtime_result(raw, operation):
     result.pop("snapshot", None)
     for item in result.get("operations", []) if operation == "list" else [result["operation"]]:
         item.pop("progressFingerprint", None)
+        item.pop("failureCode", None)
         item.pop("queue", None)
     for coverage in result.get("coverage", []):
         coverage.pop("details", None)

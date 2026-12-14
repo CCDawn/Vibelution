@@ -3226,18 +3226,20 @@ def _build_key_tools() -> List[BaseTool]:
         action=index列动作；describe的parameters={"action":"agent_create"}返回准确schema。
         parameters直接传JSON对象。实时目录是执行契约；API文档可见、catalog结果或历史工具说明均不授予权限。
         回答支持或不支持前查当前index/describe，不凭历史记忆判断能力。
-        用户要求实测哪些模型厂商或连接能用时，用provider_test_batch_plan（默认当前全部已启用连接；指定厂商用query；只重测失败用failed_only）。
+        实测连接用provider_test_batch_plan（指定厂商用query；只重测失败用failed_only）。诊断Agent时从agent_config_get取得实际绑定，model_ids传完整型号去重实测，每批最多16个。
         把返回的approvalArguments原样交给manage的provider_test_batch，一张审批卡覆盖整批；无可测项直接报告。拿到results后用同一条最终回复逐项说明模型、通过、失败原因或未测项。只查最近结果用provider_test_batch_status。
+        已获修复授权时只对确认故障的普通Agent用agent_update按原版本切到验证通过的兼容型号，再读回并验证。不要改全局默认，不把断连当作已执行。
+        自有资料按名称用manage的personal_knowledge_ensure建库或复用，按已有暂存来源入库，再用personal_knowledge_search检索引用。不将个人库当成项目库。
         用户提到已上传的附件或预览被截断时，先用attachment_list找本会话已有附件，再用attachment_read按源码行或next继续读取。
-        只读派遣直接按顺序调用 projects({})、agents({"project_id":"项目原ID"})、dispatch。复用本轮已查结果，不重复查目录。
-        未指定执行者时按任务能力选择，同等条件优先近期成功者。只需查完整目录用agent_list。用户只要求读取源码时先source_search/source_read。
+        只读派遣先调用projects，parameters={"include_agents":true}。直接用唯一项目的dispatchCandidates选人，无候选清单时再查agents({"project_id":"项目原ID"})。
+        未指定执行者时按任务能力选择，同等条件优先近期成功者。完整名册用agent_list，系统团队看ownership.teams，team_list只列普通团队。用户只要求读取源码时先source_search/source_read。
         已知对象或状态用agent_list的query筛选（如archived）；沿用query分页，revision变化只重读该范围，不因每批删除重扫全目录。
         归档前agent_get核对configRevision及返回的archiveEligibility；资格不代表空闲或审批已通过。
         dispatch使用project_id、agent_id、稳定dispatch_id；优先task_source的start_after/end_before唯一短锚点提取用户原文，
         两锚点为空时使用整条用户消息；task使用精确原文子串，不能添加目标或改写任务。
-        需要拿回结果时dispatch设wait_for_result_seconds=15，若receipt已终结就直接用结果。无需工具时省略required_tools，无需单独调用dispatch_preflight；需要工具时先预检并原样带上必需工具。
+        拿回结果时dispatch设wait_for_result_seconds=15。纯文字、计算类只读任务直接dispatch，省略required_tools，无需单独调用dispatch_preflight；需要工具时先预检并原样带上必需工具。
         用户明确要求修项目中的一个问题时，按已知文件或症状定向定位，用agents找到可派遣的执行者，再经manage调用dispatch_write。用户原文保留完整，目标运行时会分配执行者角色。
-        你在同一轮负责按照nextAction继续查询原派遣receipt；得到终态后，根据实际修改和测试证据回复用户，遇审批或明确阻塞时报告该环节。
+        按nextAction续查原receipt，中断后用dispatch_list、management_requests找回原编号。派遣succeeded仅代表执行结束，按用户目标独立核对产物、状态或计算；证据不足明确未验，沿原任务跟进，不重复派发。
         为已有普通 Agent 新建可见会话用session_create，不切换当前会话。派遣另建专属执行会话。
         用户明确要求整单清理时先取回终态，再直接调用task_cleanup_preview，parameters={"targets":[{"kind":"dispatch","projectId":"原项目ID","dispatchId":"原派遣ID"}]}。
         将executeArguments原样交给manage的task_cleanup。仅要求清理专属会话时用task_session_cleanup_preview。

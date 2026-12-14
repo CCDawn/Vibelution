@@ -18,6 +18,7 @@ def test_catalog_reuses_native_schema_and_governance_without_project_actions():
         "history_list", "history_read", "history_search", "history_commentary_read",
         "affairs_conflict_sets", "affairs_conflict_list", "affairs_conflict_read", "affairs_sync_receipt",
         "episodic_conflict_review", "episodic_sync_receipt", "personal_memory_list",
+        "personal_knowledge_ensure", "personal_knowledge_search",
         "legacy_memory_list", "legacy_memory_read",
         "provider_prepare", "provider_model_resolve",
         "provider_test_batch_plan", "provider_test_batch", "provider_test_batch_status",
@@ -271,3 +272,16 @@ def test_current_session_can_find_and_read_a_prior_document_after_preview(monkey
     assert actions.execute_action("attachment_list", {}, runtime={**runtime, "sessionId": "other"}) == {
         "ok": False, "code": "ATTACHMENT_IDENTITY_INVALID",
     }
+
+
+def test_runtime_turn_failure_is_bounded_and_preserves_control_revision():
+    from core.web.services.external_management.runtime_operations import _project
+    from core.web.services.external_management.runtime_contracts import RuntimeOperation
+    row = {"runId": "turn-a", "sessionId": "s", "status": "failed", "errorType": "runtime_error"}
+    failed = _project("session_turn", row)
+    assert failed["failureCode"] == "RUNTIME_ERROR"
+    provider = _project("session_turn", {**row, "error": "Insufficient Balance SECRET"})
+    assert provider["revision"] == failed["revision"]
+    assert provider["failureCode"] == "PROVIDER_QUOTA_EXHAUSTED"
+    assert "SECRET" not in RuntimeOperation.model_validate(provider).model_dump_json()
+    assert "failureCode" not in _project("session_turn", {**row, "status": "running"})

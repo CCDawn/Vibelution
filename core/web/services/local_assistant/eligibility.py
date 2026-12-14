@@ -20,4 +20,4 @@ def local_assistant_eligibility(agent, *, active_team_lookup: ActiveTeamLookup |
                 "virtualHumanLifeSteward", "lifeStewardForAgentId", "selfWakeForAgentId", "companion"))):
             return ExternalAgentEligibility(False, "unsupported_agent_class")
     return external_mcp_eligibility(agent, active_team_lookup=active_team_lookup,
-        operator_enabled=operator_enabled, operator_explicitly_enabled=lambda _agent_id: False)
+        operator_enabled=operator_enabled, launcher_local=True)

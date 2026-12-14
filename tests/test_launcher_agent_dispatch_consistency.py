@@ -163,3 +163,18 @@ async def test_discovery_scope_reports_the_actual_local_transport(tmp_path):
     assert result["scope"] == "launcher_local_dispatchable"
     assert result["dispatchContext"] == "launcher_local"
     assert result["catalogComplete"] is False
+
+
+def test_personal_bootstrap_role_without_team_is_local_only():
+    from core.web.services.external_agent.policy import external_mcp_eligibility
+    from core.web.services.local_assistant.eligibility import local_assistant_eligibility
+
+    row = dict(agentId="standalone", status="active", createdBy="deployment_bootstrap",
+               conversationIndexKind="personal_agent", roleKey="challenge_cup_coordinator")
+    no_team = lambda _: None
+    assert local_assistant_eligibility(row, active_team_lookup=no_team).eligible
+    assert not external_mcp_eligibility(row, active_team_lookup=no_team).eligible
+    assert not local_assistant_eligibility(row, active_team_lookup=lambda _: {"teamId": "live"}).eligible
+    for patch in ({"teamId": "recorded"}, {"conversationIndexKind": "hidden"},
+                  {"createdBy": "challenge_cup_team"}, {"protected": True}):
+        assert not local_assistant_eligibility({**row, **patch}, active_team_lookup=no_team).eligible

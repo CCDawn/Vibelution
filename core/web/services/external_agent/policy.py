@@ -95,7 +95,7 @@ def _agent_metadata(agent: dict[str, Any]) -> dict[str, Any]:
     return agent.get("metadata") if isinstance(agent.get("metadata"), dict) else {}
 
 
-def _team_dedicated(agent: dict[str, Any]) -> bool:
+def _team_dedicated(agent: dict[str, Any], *, launcher_local: bool = False) -> bool:
     metadata = _agent_metadata(agent)
     creation_spec = (
         metadata.get("creationSpec")
@@ -121,7 +121,12 @@ def _team_dedicated(agent: dict[str, Any]) -> bool:
         index_kind == _TEAM_INDEX_KIND
         or has_team_marker
         or created_by in _TEAM_CREATED_BY
-        or any(role_key.startswith(prefix) for prefix in _TEAM_ROLE_PREFIXES)
+        # Legacy bootstrap roles may be personal Agents without a team.
+        # The live roster, explicit owner and creation markers still take priority.
+        or (role_key.startswith(_TEAM_ROLE_PREFIXES) and not (
+            launcher_local and index_kind == _PERSONAL_INDEX_KIND
+            and created_by == "deployment_bootstrap" and role_key.startswith("challenge_cup_")
+        ))
     )
 
 
@@ -131,6 +136,7 @@ def external_mcp_eligibility(
     active_team_lookup: ActiveTeamLookup | None = None,
     operator_enabled: OperatorEnabled | None = None,
     operator_explicitly_enabled: OperatorExplicitlyEnabled | None = None,
+    launcher_local: bool = False,
 ) -> ExternalAgentEligibility:
     if not isinstance(agent, dict):
         return ExternalAgentEligibility(False, "agent_not_found")
@@ -139,7 +145,7 @@ def external_mcp_eligibility(
         return ExternalAgentEligibility(False, "agent_not_found")
     if str(agent.get("status") or "active").strip().lower() != "active":
         return ExternalAgentEligibility(False, "agent_inactive")
-    if _team_dedicated(agent):
+    if _team_dedicated(agent, launcher_local=launcher_local):
         return ExternalAgentEligibility(False, "team_dedicated_agent")
     lookup = active_team_lookup or _default_active_team_lookup
     if lookup(agent_id):

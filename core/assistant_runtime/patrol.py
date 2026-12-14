@@ -858,6 +858,25 @@ class LauncherPatrol:
                 self._save()
         return self._reconcile(snapshot)
 
+    def _unreported_turn_failures(self, events, bindings):
+        # Sampling time can change after a registry refresh. A completed native
+        # turn is still the same terminal event in this project and session.
+        def key(event):
+            return tuple(event.get(k) for k in ("projectId", "sessionId", "resourceId", "status"))
+
+        def terminal_turn(event):
+            return (event.get("kind") == "platform_runtime" and event.get("runtimeKind") == "session_turn"
+                    and event.get("issue") == "terminal")
+
+        wanted = {key(e) for e in events if terminal_turn(e)}
+        if not wanted:
+            return events
+        reported = {key(item["event"]) for item in self._state["entries"]
+                    if item["state"] == "completed" and item.get("visibleReport") is True
+                    and terminal_turn(item["event"]) and key(item["event"]) in wanted
+                    and self._entry_authorized(item, bindings)}
+        return [e for e in events if not terminal_turn(e) or key(e) not in reported]
+
     def _pending_dispatch_reports(self, eligible, rows):
         from core.web.services import session_service as sessions
         from core.web.services.session.journal_bridge import load_session_conversation_events_cached
@@ -920,6 +939,7 @@ class LauncherPatrol:
                              or self._recoverable(known[event["eventId"]]))
                         and (event["eventId"] not in known or self._entry_authorized(known[event["eventId"]], bindings))
                         and self._eligible(event)]
+            eligible = self._unreported_turn_failures(eligible, bindings)
             eligible = self._pending_dispatch_reports(eligible, rows)
             if not eligible:
                 return summary
