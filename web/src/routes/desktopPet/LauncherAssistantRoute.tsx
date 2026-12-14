@@ -1889,7 +1889,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       title={lang === "zh" ? "部分外观图片暂不可用，聊天仍可使用" : "Some appearance images are unavailable; chat is ready"}
       actions={<VButton onClick={() => { if (readingAssets && avatar.isError) void avatar.refetch(); if (readingAssets && background.isError) void background.refetch(); if (readingAssistantAvatar && assistantAvatar.isError) void assistantAvatar.refetch(); }}>{copy.retry}</VButton>} /> : null}
     {!notificationsHosted && coverage
-      ? <VStateSurface tone="unavailable" title={coverage.title} description={coverage.description} /> : null}
+      ? <VStateSurface tone="unavailable" title={coverage.title}>{coverage.description}</VStateSurface> : null}
     {!notificationsHosted && (deliveryUnavailable || deliveryUnreported)
       ? <VStateSurface tone="error" title={deliveryUnavailable
         ? (lang === "zh" ? "任务自动汇报暂不可用" : "Automatic task reporting is unavailable")

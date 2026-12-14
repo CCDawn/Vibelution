@@ -6,7 +6,7 @@ from core.assistant_runtime.migration_knowledge import _digest
 from tests.test_assistant_knowledge_sync_launcher import _record
 
 
-def test_not_started_requires_intact_main_records_and_no_claim_or_plan(tmp_path):
+def test_not_started_requires_intact_main_records_and_no_claim_or_plan(tmp_path, monkeypatch):
     root = tmp_path / 'native'; root.mkdir()
     operation = 'ksync-' + 'a' * 40
     _record(root, operation + '.attempt', 'unknown')
@@ -15,7 +15,10 @@ def test_not_started_requires_intact_main_records_and_no_claim_or_plan(tmp_path)
     if os.name != "nt":
         # Windows sharing locks are mandatory for a positive no-write proof.
         assert not read_verified_not_started(root, operation)
-        return
+        # Still exercise all receipt and artifact checks on non-Windows CI.
+        from contextlib import nullcontext
+        from core.assistant_runtime import knowledge_not_started
+        monkeypatch.setattr(knowledge_not_started, "pinned_target_directory", nullcontext)
     assert read_verified_not_started(root, operation)
     plan = root / 'knowledge_migrations/sync_operations' / (_digest(operation) + '.plan.json')
     plan.parent.mkdir(parents=True)

@@ -1,5 +1,4 @@
 import type { LauncherNotice, LauncherNoticeFeature } from "../../app/LauncherNotifications";
-
 import type { PatrolCoverage } from "../../api/launcherAssistant";
 
 export function patrolNotice(platform: PatrolCoverage | undefined, lang: "zh" | "en"): LauncherNotice | undefined {
@@ -9,7 +8,7 @@ export function patrolNotice(platform: PatrolCoverage | undefined, lang: "zh" | 
   if (!offline && !platform.backendCodeLagging) return;
   const zh = lang === "zh";
   const title = offline
-    ? (zh ? `有 ${offline} 个项目暂时连不上` : `${offline} project(s) unreachable`)
+    ? (zh ? `有 ${offline} 个项目暂时连不上` : `${offline} ${offline === 1 ? "project" : "projects"} unreachable`)
     : (zh ? "项目后台需要更新" : "Project backend update needed");
   const description = [
     offline && (zh ? "这些项目的任务进度暂时无法核实，请检查项目是否已启动。" : "Check that these projects are running to resume progress updates."),
