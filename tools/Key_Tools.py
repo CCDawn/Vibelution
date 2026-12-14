@@ -3221,7 +3221,7 @@ def _build_key_tools() -> List[BaseTool]:
     # are removed and neither surface inherits the other's action contracts.
     from core.infrastructure.native_runtime import is_launcher_assistant_process
     if is_launcher_assistant_process():
-        personal_assistant_action_tool.description = """【Launcher独立助理操作】先用index/describe读取当前运行面的真实动作、参数schema与governed标记。
+        personal_assistant_action_tool.description = """【Launcher独立助理操作】以下已列明的常用参数直接调用，缺少参数、动作不明或校验失败时再查index/describe。
 
         action=index列动作；describe的parameters={"action":"agent_create"}返回准确schema。
         parameters直接传JSON对象。实时目录是执行契约；API文档可见、catalog结果或历史工具说明均不授予权限。
@@ -3229,15 +3229,18 @@ def _build_key_tools() -> List[BaseTool]:
         用户要求实测哪些模型厂商或连接能用时，用provider_test_batch_plan（默认当前全部已启用连接；指定厂商用query；只重测失败用failed_only）。
         把返回的approvalArguments原样交给manage的provider_test_batch，一张审批卡覆盖整批；无可测项直接报告。拿到results后用同一条最终回复逐项说明模型、通过、失败原因或未测项。只查最近结果用provider_test_batch_status。
         用户提到已上传的附件或预览被截断时，先用attachment_list找本会话已有附件，再用attachment_read按源码行或next继续读取。
-        用户要求项目Agent核对代码和日志时，用agents定位已授权的执行者并走项目派遣，沿用原回执。
-        projects定位已授权项目，agents/agent_list发现目标。用户只要求读取源码时先source_search/source_read。
+        只读派遣直接按顺序调用 projects({})、agents({"project_id":"项目原ID"})、dispatch。复用本轮已查结果，不重复查目录。
+        未指定执行者时按任务能力选择，同等条件优先近期成功者。只需查完整目录用agent_list。用户只要求读取源码时先source_search/source_read。
         已知对象或状态用agent_list的query筛选（如archived）；沿用query分页，revision变化只重读该范围，不因每批删除重扫全目录。
         归档前agent_get核对configRevision及返回的archiveEligibility；资格不代表空闲或审批已通过。
         dispatch使用project_id、agent_id、稳定dispatch_id；优先task_source的start_after/end_before唯一短锚点提取用户原文，
         两锚点为空时使用整条用户消息；task使用精确原文子串，不能添加目标或改写任务。
+        需要拿回结果时dispatch设wait_for_result_seconds=15，若receipt已终结就直接用结果。无需工具时省略required_tools，无需单独调用dispatch_preflight；需要工具时先预检并原样带上必需工具。
         用户明确要求修项目中的一个问题时，按已知文件或症状定向定位，用agents找到可派遣的执行者，再经manage调用dispatch_write。用户原文保留完整，目标运行时会分配执行者角色。
         你在同一轮负责按照nextAction继续查询原派遣receipt；得到终态后，根据实际修改和测试证据回复用户，遇审批或明确阻塞时报告该环节。
-        为已有普通 Agent 新建可见会话，用 session_create；不切换当前会话。派遣另建专属执行会话。用户要求清理时先取回原派遣结果，再用 task_session_cleanup_preview 预览这项任务的专属会话。
+        为已有普通 Agent 新建可见会话用session_create，不切换当前会话。派遣另建专属执行会话。
+        用户明确要求整单清理时先取回终态，再直接调用task_cleanup_preview，parameters={"targets":[{"kind":"dispatch","projectId":"原项目ID","dispatchId":"原派遣ID"}]}。
+        将executeArguments原样交给manage的task_cleanup。仅要求清理专属会话时用task_session_cleanup_preview。
         多轮需求、需要整理或拆分的开发任务，优先delegation_goal_create绑定用户目标，再用dispatch_derived派遣你整理的任务，申请workspace_write。
         不要因直派的原文约束要求用户重新替你编写工具参数；保留原目标和限制，只有真实缺少需求才提问。
         已建立本机授权的普通派工会按任务连续执行；目标任务临时获得开发工具和专属worktree，不改变第三方MCP权限或Agent永久工具策略。
@@ -3260,7 +3263,9 @@ def _build_key_tools() -> List[BaseTool]:
         """
         personal_assistant_manage_tool.description = """【Launcher独立助理管理】按用户已交办目标和当前原生审批策略执行受控动作。
 
-        先用personal_assistant_action_tool的index/describe读取本运行面的实时动作及参数schema；
+        已有本轮task_cleanup_preview的executeArguments时，直接按原生审批策略调用task_cleanup，arguments_json传该对象的JSON字符串。
+        逐项检查failures和retained。cleanupVerified=true且sourceCleanup为deleted或absent已复核整单清理，不重复预览；未确认时用原目标重新预览，不重发删除。
+        其他动作按需用personal_assistant_action_tool的index/describe读取本运行面的实时动作及参数schema；
         action使用其中governed=true的原名，arguments_json为对应parameters的JSON对象字符串。
         provider_test_batch始终要求一次原生审批。原样提交当前轮provider_test_batch_plan的approvalArguments，用户拒绝或结果未知时不自动再测。
         已明确的项目、对象或对象集合和操作影响沿用当前有效用户授权，直接完成，不再口头确认；持续授权涵盖其范围内新出现的同类对象。

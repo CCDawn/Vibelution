@@ -821,6 +821,12 @@ class TaskCleanup:
                             atomic_write_json(marker, marker_data, strict_replace=True)
                             _size(plan["path"])
                             plan["path"].unlink()
+                            if self._model_only:
+                                # Verify the exact marker and absent record before releasing the dispatch lock.
+                                completed, _ = self._completed_plan(target, payload, plan["path"])
+                                if completed["markerData"] != marker_data:
+                                    raise ValueError("cleanup_completion_unconfirmed")
+                                item["cleanupVerified"] = True
                             item["retained"].append({"kind": "deduplication_marker", "reason": "仅保留防止重复执行的最小摘要，不保存任务内容。"})
                 else:
                     adapter = self.dispatch.management

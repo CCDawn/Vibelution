@@ -39,6 +39,13 @@ async def test_launcher_actual_tool_descriptions_agree_with_native_describe(tool
         assert "需要提供project_id、request_id、display_name、model_id" in action.description
         assert "需要提供project_id、request_id、display_name、model_id" in manage.description
         assert create["governed"] is True
+        for name in ("projects", "agents", "dispatch", "task_cleanup_preview"):
+            assert name in action.description
+            assert not execute_action("describe", {"action": name}).get("governed", False)
+        assert "wait_for_result_seconds=15" in action.description
+        assert "无需单独调用dispatch_preflight" in action.description
+        assert "executeArguments" in manage.description and "cleanupVerified" in manage.description
+        assert execute_action("describe", {"action": "task_cleanup"})["governed"]
         assert execute_action("describe", {"action": "knowledge_acl_grant"})["governed"] is True
         # knowledge_ingest/config_update are launcher-canonical PA managed
         # writes: discoverable per call, still absent from the static tool

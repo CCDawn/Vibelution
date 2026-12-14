@@ -40,6 +40,9 @@ async def test_governed_batch_deletes_proved_dispatch_and_rechecks_marker(scene,
     assert (await call("task_cleanup", binding))["status"] == "approval_required"
     cleaned = await call("task_cleanup", binding, governed=True)
     assert [item["status"] for item in cleaned["items"]] == ["deleted", "blocked"]
+    assert cleaned["items"][0]["cleanupVerified"] is True
+    assert cleaned["items"][0]["sourceCleanup"] == "deleted"
+    assert "cleanupVerified" not in cleaned["items"][1]
     assert scene.client.calls == 1 and not scene.path.exists()
     confirmed = await call("task_cleanup_preview", {"targets": targets})
     assert confirmed["items"][0]["alreadyDeleted"] is True
@@ -82,3 +85,19 @@ async def test_model_does_not_hide_unconfirmed_or_other_session_dispatch(scene, 
     assert preview["items"][0]["status"] == "blocked"
     assert "executeArguments" not in preview
     assert scene.client.calls == 0 and scene.path.exists()
+
+
+@pytest.mark.anyio
+async def test_unreadable_completion_marker_never_confirms_cleanup(scene, monkeypatch):
+    dispatch, runtime = bind_model_cleanup(scene, monkeypatch)
+    targets = scene.payload.model_dump()["targets"]
+    preview = await noise_cleanup(dispatch, {"targets": targets}, runtime, execute=False)
+
+    def unavailable(*args, **kwargs):
+        raise ValueError("cleanup_completion_unconfirmed")
+
+    monkeypatch.setattr(dispatch.model_task_cleanup, "_completed_plan", unavailable)
+    result = await noise_cleanup(dispatch, preview["executeArguments"], runtime, execute=True)
+    item, = result["items"]
+    assert item["status"] != "deleted" and not item.get("cleanupVerified")
+    assert item["failures"] and scene.client.calls == 1 and not scene.path.exists()
