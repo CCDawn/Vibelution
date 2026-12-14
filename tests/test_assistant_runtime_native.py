@@ -2048,3 +2048,20 @@ def test_fixed_session_head_switch_refuses_identity_rebinding(assistant_command_
         native.switch_head("any-node")
     assert error.value.code == "ASSISTANT_IDENTITY_INVALID"
     assert not scheduled
+
+
+def test_patrol_can_only_rehydrate_its_own_failed_dispatch(native_source, monkeypatch):
+    from types import SimpleNamespace
+    from core.assistant_runtime import patrol
+
+    env = native_source
+    reference = {**env.runtime, "eventId": "event-2"}
+    env.runtime["turnId"] = "patrol-turn"
+    monkeypatch.setattr(patrol, "owner", lambda: SimpleNamespace(
+        current_failed_dispatch=lambda runtime, key: key == "failed-one"))
+    with pytest.raises(env.native.AssistantSessionError):
+        env.native.read_task_source(env.runtime, source_ref=reference, failed_dispatch="different")
+    with pytest.raises(env.native.AssistantSessionError):
+        env.native.read_task_source(env.runtime, source_ref=reference)
+    assert env.native.read_task_source(env.runtime, source_ref=reference,
+        failed_dispatch="failed-one")["eventId"] == "event-2"

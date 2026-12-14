@@ -314,12 +314,13 @@ _MAIN_HELP = {
 
 class Dispatch(Project, RequiredTools):
     model_config = ConfigDict(extra="forbid", strict=True, json_schema_extra={"oneOf": [
-        {"required": ["task"], "not": {"required": ["task_source"]}},
-        {"required": ["task_source"], "not": {"required": ["task"]}},
+        {"required": [key]} for key in ("task", "task_source", "retry_of")
     ]})
     agent_id: str = Field(min_length=1, max_length=160)
     task: str | None = Field(default=None, min_length=1, max_length=64000)
     task_source: TaskSelector | None = None
+    retry_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+        description="仅使用原失败回执 modelRecovery.retryParameters，复用已确认的原文，不另传 task 或 task_source。")
     dispatch_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$")
     title: str = Field(default="", max_length=120)
     wait_for_result_seconds: int = Field(default=0, ge=0, le=15,
@@ -327,10 +328,9 @@ class Dispatch(Project, RequiredTools):
 
     @model_validator(mode="after")
     def one_source(self):
-        if (self.task is None) == (self.task_source is None) or any(
-            getattr(self, key) is None for key in self.model_fields_set & {"task", "task_source"}
-        ):
-            raise ValueError("Choose exactly one task or task_source")
+        sources = self.model_fields_set & {"task", "task_source", "retry_of"}
+        if len(sources) != 1 or getattr(self, next(iter(sources))) is None:
+            raise ValueError("Choose exactly one task, task_source or retry_of")
         return self
 
 
@@ -625,7 +625,7 @@ _HELP = {
     "agents": "查询直接派遣候选，未指定人选时按任务能力和近期回执选人。recentDispatch 仅表示近24小时派遣回执或本助理当前会话中可核对的最近一次成功或失败，不代表实时模型可用性。同等条件下优先近期成功者，避开近期额度或认证失败者，不替换用户指定的执行者。完整目录用agent_list。Launcher本地scope=launcher_local_dispatchable、dispatchContext=launcher_local；第三方为externally_dispatchable、dispatchContext=external。catalogComplete=false；返回1项不能推断项目只有1个Agent，不会创建项目内个人助理。团队成员使用所属团队的team_get与flow_list/flow_start调度，虚拟人使用专属会话，不能当普通worker派遣。",
     "agent_list": "分页只读完整Agent目录（Agent catalog），含活跃、归档、系统、团队及hidden Agent，仅公开名称、状态、归属等目录元数据。ownership.teams仅含当前roster实证成员关系；recordedTeams是Agent元数据保留但未确认当前成员的团队引用，不证明当前归属，也不改变派遣。createdBy是公开创建来源，templateId是登记模板，未知为空；ownerAgentId/ownerAgentName仅展示显式宿主Agent引用及同一目录公开名称，不读取对方Session或配置；kind=unknown不表示丢失Agent。dispatchContext标明资格口径；Launcher本地为launcher_local，dispatchable/counts.dispatchable与本地agents及任务提交共用判定，不使用第三方gateway开关/allowlist。external仅表示第三方调用资格。dispatchable=false不等于不可管理：当前团队成员使用ownership.teams对应团队的team_get、flow_list/flow_start，只有recordedTeams时先核对当前团队归属，虚拟人使用专属会话；已归档或明确禁用按dispatchReason说明。不扩大执行权限。total是本次query匹配总量，registryTotal是登记总量，当前页行数不能称总量。默认及最多6项，单行query最多64字符且无控制字符。保持query，用offset=nextOffset、expected_revision=revision续页，直到nextOffset为空才查全；revision变化则从首页重查。需独立agents:directory:read，缺scope先查authorization_status，再用authorization_upgrade只显式增加所需scope。旧目标不支持时明确不可用，不能把不可用说成空目录。",
     "dispatch_preflight": "派单前只读核对已有Agent在所选任务权限档的当前工具；required_tools列出必需工具。read_only仅检索和读文件，不含命令执行；运行命令须经原生管理审批使用dispatch_write/workspace_write。ready只是当前工具快照，不能证明模型额度或上游服务正常，仍需参数级原生审批，不授予权限或创建任务。缺项时报告阻塞，不自动扩权。此查询不需要新增operations:read。",
-    "dispatch": "以稳定 dispatch_id 派遣只读任务。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。优先用 task_source 的 start_after/end_before 唯一短锚点提取当前用户原文（都为空表示整条消息）；不得改写任务、ID或引号文字。task 仅允许用户消息的精确原文子串。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。",
+    "dispatch": "以稳定 dispatch_id 派遣只读任务。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。优先用 task_source 的 start_after/end_before 唯一短锚点提取当前用户原文（都为空表示整条消息）；不得改写任务、ID或引号文字。task 仅允许用户消息的精确原文子串。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。模型失败仅按 modelRecovery.retryParameters 恢复一次，retry_of 与 task、task_source 三选一。",
     "receipt": "查询派遣回执和最终结果（dispatch receipt），沿用原 dispatch_id。需要最终结果时设 wait_for_result_seconds=15；未完成时按 nextAction 继续核对原任务。非终态任务在进度可用时会附带 receipt.progress（包含当前阶段 phase、正在执行的工具名 activeToolName、已完成工具步数 completedToolCalls、最近活动时间 lastActivityAt 和是否等待审批 awaitingApproval），仅反映执行进展，不代表完成。succeeded 表示执行回合结束，以 receipt.resultSummary 的实际产出和验证证据判断用户目标是否达成。离线、超时和等待审批都不代表目标完成。",
     "agent_get": "读取目标项目普通 Agent 当前 configRevision、updatedAt、模型与头像，用于配置 CAS。可选 archiveEligibility 只读身份资格，不代表审批或空闲；eligible 对象用本次 configRevision 执行归档，blocked 说明阻止原因。",
     "agent_purge_preview": "只读预览永久删除已归档Agent，返回身份、名称、configRevision和固定删除影响，不执行删除。永久删除用agent_purge，必须沿用预览的agentId和configRevision；活跃或受保护对象拒绝。需agents:read。",
@@ -1195,6 +1195,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update", "dispatch_derived"} or action in _BROWSER_SCHEMAS)
     except ValidationError as exc:
         raise ValueError("Action parameters do not match describe schema") from exc
+    if action in {"dispatch", "dispatch_write"} and args.get("retry_of") is None:
+        args.pop("retry_of", None)
     if action in {"dispatch", "dispatch_write"} and not args.get("required_tools"):
         args.pop("required_tools", None)  # Preserve the legacy no-requirements call shape.
     if action == "agent_create" and args.get("capability_preset") is None:

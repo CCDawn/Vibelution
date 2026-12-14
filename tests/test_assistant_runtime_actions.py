@@ -742,7 +742,8 @@ def test_dispatch_model_schema_has_exactly_one_closed_source(source):
     with pytest.raises(ValidationError):
         Schema.model_validate({"project_id": "project", "agent_id": "agent", "dispatch_id": "request", **source})
     schema = Schema.model_json_schema()
-    assert len(schema["oneOf"]) == 2 and schema["additionalProperties"] is False
+    assert {tuple(item["required"]) for item in schema["oneOf"]} == {("task",), ("task_source",), ("retry_of",)}
+    assert schema["additionalProperties"] is False
     assert schema["$defs"]["TaskSelector"]["additionalProperties"] is False
 
 

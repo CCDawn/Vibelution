@@ -1494,6 +1494,7 @@ class DispatchService:
         source_ref: dict | None = None,
         derived_ref: dict | None = None,
         required_tools: list[str] | None = None,
+        retry_record: dict | None = None,
     ) -> dict[str, Any]:
         """Persist the idempotency ref before sending, without storing the prompt.
 
@@ -1533,6 +1534,8 @@ class DispatchService:
             "title": title, "permissionProfile": permission_profile,
             **({"requiredTools": required} if required else {}),
         }, sort_keys=True, ensure_ascii=False))
+        if retry_record and request_digest != retry_record.get("requestDigest"):
+            raise DispatchError("恢复请求与原任务不一致。", code="DISPATCH_CONFLICT")
         async with self._dispatch_lock(dispatch_id):
             self._project(project_id)
             # Permanent cleanup leaves only a content-free request fence. Its
@@ -1544,6 +1547,8 @@ class DispatchService:
             path = self._path(dispatch_id)
             if path.exists():
                 record = self._read(dispatch_id)
+                if record.get("retryOf") != (retry_record or {}).get("dispatchId"):
+                    raise DispatchError("Dispatch recovery identity changed.", code="DISPATCH_CONFLICT")
                 if record.get("requestDigest") != request_digest:
                     raise DispatchError("Dispatch ID already belongs to another request.", code="DISPATCH_CONFLICT")
                 if source_ref is not None and record.get("sourceRef") != source_ref:
@@ -1571,6 +1576,9 @@ class DispatchService:
                 }
                 if source_ref is not None:
                     record["sourceRef"] = deepcopy(source_ref)
+                    record["requestedPermissionProfile"] = permission_profile
+                if retry_record:
+                    record["retryOf"] = retry_record["dispatchId"]
                 if derived_ref is not None:
                     record["derivedSourceRef"] = deepcopy(derived_ref)
                 if required:
@@ -1619,16 +1627,16 @@ class DispatchService:
 
     async def dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
                                    task: str | None = None, task_source: dict | None = None, title: str = "",
-                                   required_tools: list[str] | None = None) -> dict:
+                                   required_tools: list[str] | None = None, retry_of: str | None = None) -> dict:
         """Model-only admission; source resolution precedes every record/client effect."""
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch_from_source(project_id, agent_id=agent_id, dispatch_id=dispatch_id,
-                runtime=runtime, task=task, task_source=task_source, title=title, required_tools=required_tools)
+                runtime=runtime, task=task, task_source=task_source, title=title, required_tools=required_tools, retry_of=retry_of)
 
     async def dispatch_write_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str,
                                          runtime: dict, task: str, title: str = "",
-                                         required_tools: list[str] | None = None) -> dict:
+                                         required_tools: list[str] | None = None, retry_of: str | None = None) -> dict:
         """Request workspace write for an exact source span after the caller's native policy gate.
 
         This internal entry point does not grant or decide approval. The caller
@@ -1640,14 +1648,31 @@ class DispatchService:
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch_from_source(project_id, agent_id=agent_id, dispatch_id=dispatch_id,
-                runtime=runtime, task=task, title=title, permission_profile="workspace_write", required_tools=required_tools)
+                runtime=runtime, task=task, title=title, permission_profile="workspace_write", required_tools=required_tools, retry_of=retry_of)
 
     async def _dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
                                     task: str | None = None, task_source: dict | None = None, title: str = "",
-                                    permission_profile: str = "read_only", required_tools: list[str] | None = None) -> dict:
+                                    permission_profile: str = "read_only", required_tools: list[str] | None = None,
+                                    retry_of: str | None = None) -> dict:
         from .task_source import resolve_task
 
         self._project(project_id)
+        if retry_of:
+            if dispatch_id == retry_of:
+                raise DispatchError("原派遣编号不可重用。", code="DISPATCH_CONFLICT")
+            async with self._dispatch_lock(retry_of):
+                original = self._read(retry_of)
+                recovery = self._model_recovery(original)
+                if (not recovery or original["projectId"] != project_id or original["agentId"] != agent_id
+                        or original["requestedPermissionProfile"] != permission_profile
+                        or recovery["retryParameters"]["dispatch_id"] != dispatch_id):
+                    raise DispatchError("请核对原派遣的模型失败回执。", code="DISPATCH_CONFLICT")
+                resolved, reference = await asyncio.to_thread(resolve_task, runtime, task=task, task_source=task_source,
+                    source_ref=original["sourceRef"], failed_dispatch=retry_of,
+                    require_full_message=permission_profile == "workspace_write")
+                return await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
+                    title=title, permission_profile=permission_profile, source_ref=reference,
+                    required_tools=required_tools, retry_record=original)
         async with self._dispatch_lock(dispatch_id):
             self._project(project_id)
             record = self._read(dispatch_id) if self._path(dispatch_id).exists() else None
@@ -2576,9 +2601,40 @@ class DispatchService:
             raise DispatchError("Native start has not been acknowledged.", code="DISPATCH_NOT_CONFIRMED")
 
     @staticmethod
+    def _model_recovery(record):
+        receipt = record.get("receipt") or {}
+        if not isinstance(receipt, dict):
+            return None
+        error = receipt.get("error")
+        profile = record.get("requestedPermissionProfile")
+        if (record.get("retryOf") or not record.get("sourceRef") or record.get("lastError")
+                or profile not in ("read_only", "workspace_write") or not record.get("nativeTaskId")
+                or receipt.get("taskId") != record["nativeTaskId"] or receipt.get("status") != "failed"
+                or not isinstance(error, dict) or not isinstance(error.get("code"), str)
+                or error["code"] not in TASK_FAILURE_CODES or error["code"] == "CONTEXT_LIMIT"):
+            return None
+        # A native idempotency key for one successor, including across restarts.
+        successor = "model-retry-" + _digest(record["dispatchId"] + ":" + record["nativeTaskId"])[:24]
+        params = {"project_id": record["projectId"], "agent_id": record["agentId"],
+                  "retry_of": record["dispatchId"], "dispatch_id": successor}
+        if record.get("title"):
+            params["title"] = record["title"]
+        if record.get("requiredTools"):
+            params["required_tools"] = deepcopy(record["requiredTools"])
+        if profile == "read_only":
+            params["wait_for_result_seconds"] = 15
+        return {"action": "dispatch" if profile == "read_only" else "dispatch_write",
+                "retryParameters": params,
+                "instructions": "先查恢复编号的回执，已有则沿用。按换模指引实测、改绑并读回后再恢复。写任务仅本轮确认无副作用时补入完整原文 task。"}
+
+    @staticmethod
     def _public(record: dict[str, Any]) -> dict[str, Any]:
         result = {key: deepcopy(value) for key, value in record.items() if key not in {"requestDigest", "projectBinding", "schemaVersion", "sourceRef", "derivedSourceRef"}}
+        result.pop("requestedPermissionProfile", None)
         result.setdefault("title", "")
+        recovery = DispatchService._model_recovery(record)
+        if recovery:
+            result["modelRecovery"] = recovery
         receipt = record.get("receipt") or {}
         result["completionEvidence"] = {
             "source": "native_external_agent_task",

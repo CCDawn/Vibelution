@@ -627,7 +627,7 @@ def journal_source(monkeypatch):
     runtime = {"agentId": "assistant-a", "sessionId": "own-session", "turnId": "turn-a"}
     original = {**runtime, "eventId": "user-a", "content": "只回复 E3_RECEIPT_3E159D2DFC294ED1"}
     current = dict(original)
-    def read(caller, *, source_ref=None):
+    def read(caller, *, source_ref=None, failed_dispatch=""):
         return deepcopy(original if source_ref is not None else current)
     monkeypatch.setattr(native, "read_task_source", read)
     return runtime, original, current
@@ -1626,3 +1626,57 @@ async def test_single_project_discovery_reuses_own_recent_receipt_without_recrea
     assert agents[0]["recentDispatch"]["status"] == "succeeded"
     assert "recentDispatch" not in agents[1] and "private" not in str(result)
     assert not service.list_dispatches("p")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("write", [False, True])
+async def test_model_recovery_uses_original_span_one_successor_and_same_permissions(tmp_path, journal_source, write):
+    runtime, original, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    call = "dispatch_write_from_source" if write else "dispatch_from_source"
+    source = {"task": original["content"]} if write else {"task_source": {"start_after": "只回复 "}}
+    first = await getattr(service, call)("project-a", agent_id="coder", dispatch_id="original",
+        runtime=runtime, title="original title", **source)
+    assert "modelRecovery" not in first
+    row = service._read("original")
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    assert retry["action"] == ("dispatch_write" if write else "dispatch")
+    args = dict(retry["retryParameters"], runtime=runtime)
+    args.pop("wait_for_result_seconds", None)
+    if write:
+        args.update(source)
+    for change in ({"agent_id": "other"}, {"dispatch_id": "another"}, {"title": "modified"},
+                   {"task": "substituted"}, {"project_id": "other"}):
+        with pytest.raises(DispatchError):
+            await getattr(service, call)(**{**args, **change})
+    for _ in range(2):
+        restarted = adapter(tmp_path, probe)
+        result = await getattr(restarted, call)(**args)
+        assert result["retryOf"] == "original"
+    starts = [body for name, body in probe.calls if name == "start"]
+    assert len(starts) == 2
+    assert starts[0]["task"] == starts[1]["task"]
+    assert starts[0]["permission_profile"] == starts[1]["permission_profile"]
+    assert starts[0]["client_request_id"] != starts[1]["client_request_id"]
+    child = restarted._read(result["dispatchId"])
+    child["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    assert "modelRecovery" not in restarted._public(child)
+    assert original["content"] not in json.dumps(child, ensure_ascii=False)
+    original["content"] += " changed"
+    with pytest.raises(DispatchError):
+        await getattr(restarted, call)(**args)
+
+
+def test_model_recovery_only_for_bound_native_provider_failure():
+    row = dict(dispatchId="a", projectId="p", agentId="a", requestedPermissionProfile="read_only",
+               nativeTaskId="n", sourceRef={"eventId": "e"})
+    failure = dict(status="failed", taskId="n", error={"code": "PROVIDER_AUTH_FAILED"})
+    assert DispatchService._model_recovery(dict(row, receipt=failure))
+    for change in ({"status": "running"}, {"status": "succeeded"}, {"taskId": "other"},
+                   {"error": {"code": "TURN_FAILED"}}, {"error": {"code": "CONTEXT_LIMIT"}}):
+        assert not DispatchService._model_recovery(dict(row, receipt={**failure, **change}))
+    for change in ({"lastError": {"code": "OFFLINE"}}, {"sourceRef": None}, {"retryOf": "other"}):
+        assert not DispatchService._model_recovery({**row, **change, "receipt": failure})

@@ -46,9 +46,13 @@ def _unique(content: str, anchor: str) -> int:
 
 
 def resolve_task(runtime: dict, *, task: str | None = None, task_source: dict | None = None,
-                 source_ref: dict | None = None, require_full_message: bool = False) -> tuple[str, dict]:
+                 source_ref: dict | None = None, require_full_message: bool = False,
+                 failed_dispatch: str = "") -> tuple[str, dict]:
     """Resolve a fresh span or verify a frozen span without persisting its text."""
-    if (task is None) == (task_source is None):
+    if failed_dispatch:
+        if not source_ref or task_source is not None or (task is not None and not require_full_message):
+            _invalid()
+    elif (task is None) == (task_source is None):
         _invalid()
     if task is not None and (not isinstance(task, str) or not task.strip() or len(task) > 64000):
         _invalid()
@@ -59,11 +63,12 @@ def resolve_task(runtime: dict, *, task: str | None = None, task_source: dict | 
         _invalid()
     selector_hash = _hash(json.dumps({"task_source": selector} if selector is not None else {"task": task},
         sort_keys=True, ensure_ascii=False, separators=(",", ":")))
-    if frozen is not None and frozen["selectorHash"] != selector_hash:
+    if frozen is not None and not failed_dispatch and frozen["selectorHash"] != selector_hash:
         _invalid("DISPATCH_CONFLICT")
     from . import native
     try:
-        source = native.read_task_source(runtime, source_ref=frozen)
+        source = native.read_task_source(runtime, source_ref=frozen,
+            **({"failed_dispatch": failed_dispatch} if failed_dispatch else {}))
     except (native.AssistantSessionError, OSError, ValueError, RuntimeError):
         _invalid("TASK_SOURCE_UNAVAILABLE")
     content = source.get("content")
@@ -83,6 +88,8 @@ def resolve_task(runtime: dict, *, task: str | None = None, task_source: dict | 
             or frozen["contentHash"] != _hash(content) or not 0 <= frozen["start"] < frozen["end"] <= len(content)):
             _invalid("DISPATCH_CONFLICT")
         span = content[frozen["start"]:frozen["end"]]
+        if require_full_message and task != span:
+            _invalid("TASK_SOURCE_MISMATCH")
         if _hash(span) != frozen["spanHash"] or not span or len(span) > 64000 or span != span.strip():
             _invalid("DISPATCH_CONFLICT")
         return span, frozen

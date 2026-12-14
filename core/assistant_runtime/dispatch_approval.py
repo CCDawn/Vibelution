@@ -18,6 +18,8 @@ class DispatchWrite(RequiredTools):
     project_id: str = Field(min_length=1, max_length=160)
     agent_id: str = Field(min_length=1, max_length=160)
     dispatch_id: str = Field(min_length=1, max_length=120)
+    retry_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+        description="原派遣模型恢复编号。仍需提交本轮完整用户原文，并核对原任务未产生写入。")
     task: str = Field(min_length=1, max_length=MAX_WRITE_TASK_CHARS)
     title: str = Field(default="", max_length=160,
         description="简短可识别的任务名称，单行且不超过160字符；新任务应明确填写。")
@@ -59,7 +61,7 @@ def dispatch_write_approval_summary(parameters: dict) -> dict:
     return {
         "assistantAction": "dispatch_write",
         "assistantTargets": {"project_id": values.project_id, "agent_id": values.agent_id,
-                             "dispatch_id": values.dispatch_id},
+                             "dispatch_id": values.dispatch_id, **({"retry_of": values.retry_of} if values.retry_of else {})},
         "assistantRequestedPermission": "workspace_write",
         "assistantTask": values.task,
         **({"assistantTitle": values.title} if values.title else {}),

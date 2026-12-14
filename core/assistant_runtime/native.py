@@ -1049,7 +1049,7 @@ def _source_command():
                             "source_command", round(held_seconds * 1000))
 
 
-def read_task_source(runtime: dict, *, source_ref: dict | None = None) -> dict:
+def read_task_source(runtime: dict, *, source_ref: dict | None = None, failed_dispatch: str = "") -> dict:
     """Private tool-only read of one admitted operator event in the fixed Journal."""
     from core.chat.turn_journal import EVENT_TURN_STARTED, EVENT_USER_MESSAGE, TERMINAL_EVENTS, load_turn_events
 
@@ -1098,8 +1098,15 @@ def read_task_source(runtime: dict, *, source_ref: dict | None = None) -> dict:
                 raise AssistantSessionError("TASK_SOURCE_NOT_OPERATOR")
             return user
 
-        current = operator_event(runtime["turnId"])
-        user = operator_event(source_ref["turnId"]) if source_ref is not None else current
+        if failed_dispatch and source_ref and source_ref["turnId"] != runtime["turnId"]:
+            from . import patrol
+            watcher = patrol.owner()
+            if not watcher or not watcher.current_failed_dispatch(runtime, failed_dispatch):
+                raise AssistantSessionError("TASK_SOURCE_NOT_OPERATOR")
+            user = operator_event(source_ref["turnId"])
+        else:
+            current = operator_event(runtime["turnId"])
+            user = operator_event(source_ref["turnId"]) if source_ref is not None else current
         if source_ref is not None and user.event_id != source_ref.get("eventId"):
             raise AssistantSessionError("TASK_SOURCE_UNAVAILABLE")
         content = user.payload.get("content")
