@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.assistant_runtime.actions import bind_actions, execute_action, unbind_actions
+from core.assistant_runtime.actions import authorization_upgrade_approval_summary, bind_actions, execute_action, unbind_actions
 from core.assistant_runtime.dispatch import DispatchError
 
 
@@ -55,8 +55,6 @@ async def test_authorization_status_plans_all_missing_scopes_in_one_read():
         })
         assert calls == [("test-project", ["agents:directory:read", "source:read", "teams:directory:read"])]
         assert result["missingScopes"] == ["agents:directory:read", "source:read"]
-        from core.assistant_runtime.actions import authorization_upgrade_approval_summary
-
         upgrade = result["upgradeArguments"]
         assert upgrade["expected_scopes"] == ["teams:directory:read"]
         assert authorization_upgrade_approval_summary(upgrade)["assistantAddedScopes"] == result["missingScopes"]
@@ -126,6 +124,45 @@ async def test_scope_denial_points_to_one_batch_plan_without_replaying(monkeypat
         assert calls == ["read"]
     finally:
         unbind_actions(service)
+
+
+@pytest.mark.asyncio
+async def test_denied_active_list_reuses_only_the_authorized_overview():
+    calls = []
+
+    async def runtime(*args, **kwargs):
+        raise DispatchError("missing", code="SCOPE_DENIED")
+
+    async def overview(project_id, **kwargs):
+        calls.append((project_id, kwargs))
+        return {"inventory": {"activeOperations": {"partial": True, "total": 0}}}
+
+    service = Dispatch()
+    service.management = SimpleNamespace(runtime=runtime, platform_overview=overview)
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        result = await asyncio.to_thread(execute_action, "runtime_list", {"project_id": "test-project"})
+        assert result["code"] == "SCOPE_DENIED" and result["complete"] is False
+        assert result["overview"]["inventory"]["activeOperations"]["partial"] is True
+        for extra in ({"kind": "team_run"}, {"offset": 3}, {"state": "terminal"}):
+            denied = await asyncio.to_thread(execute_action, "runtime_list", {"project_id": "test-project", **extra})
+            assert denied["code"] == "SCOPE_DENIED" and "overview" not in denied
+        assert calls == [("test-project", {"sections": ["inventory", "dispatches"]})]
+    finally:
+        unbind_actions(service)
+
+
+def test_combined_file_agent_and_custom_team_plan_uses_all_scope_variants():
+    from core.assistant_runtime.actions import AuthorizationStatus
+    from core.assistant_runtime.management_scopes import plan_project_scopes
+
+    plan = AuthorizationStatus(project_id="test-project", actions=["agent_create", "team_run"],
+                               action_variants={"agent_create": "project_files_v1", "team_run": "blueprint"})
+    assert plan_project_scopes(plan.actions, plan.action_variants) == {
+        "agent_create": ["agents:create", "agents:create:files"],
+        "team_run": ["teams:run", "teams:run:blueprint"]}
+    with pytest.raises(ValueError):
+        AuthorizationStatus(project_id="test-project", actions=["team_run"], action_variants={"team_run": "project_files_v1"})
 
 
 @pytest.mark.asyncio

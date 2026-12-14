@@ -77,6 +77,7 @@ import { loadLauncherComposer, restoreLauncherComposerAttachments, saveLauncherC
 import { readLauncherAssistantTaskSource } from "./launcherAssistantTaskReads";
 import { readLauncherManagementStatus, useLauncherManagementPermission } from "./useLauncherManagementPermission";
 import { LauncherManagementPermissionControl } from "./LauncherManagementPermissionControl";
+import { LauncherProjectPermissionControl } from "./LauncherProjectPermissionControl";
 import { useLauncherAssistantBudget } from "./useLauncherAssistantBudget";
 import { composerCacheUsageQueryKey, useComposerCacheUsage } from "../chat/useComposerCacheUsage";
 import { agentPurgeBatchPreviewIsValid, launcherAgentPurgeBatchActionPreview } from "./launcherAgentPurgeBatchPreview";
@@ -1846,7 +1847,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         onAttachSecret={input => addSecretAttachment(input)}
         secretRequest={secretRequest} onSecretRequestDismiss={dismissSecretRequest}
         attachmentDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending} />
-        <LauncherManagementPermissionControl state={managementPermission} lang={lang} /></>}
+        <LauncherManagementPermissionControl state={managementPermission} lang={lang} />
+        {status.data?.projectPermissionsVersion === 1 && <LauncherProjectPermissionControl lang={lang} />}</>}
       composerModelControl={status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
         modelId={status.data.settings?.modelId || ""} modelDisplay={modelDisplay}
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}

@@ -403,7 +403,12 @@ class ManagementAdapter:
         self._recovery_plans.pop(plan_key, None)
         return {**result, "projectId": project_id}
 
-    async def invoke(self, project_id: str, *, action: str, request_id: str, parameters: dict, cancelled=None):
+    async def project_authorization(self, project_id):
+        """Inspect an existing grant without binding or resuming recovery."""
+        return await self._bound_read(project_id, lambda client: client.project_authorization())
+
+    async def invoke(self, project_id: str, *, action: str, request_id: str, parameters: dict,
+                     cancelled=None, expected_authorization=None):
         from core.web.services.external_management.platform_actions import PLATFORM_ACTIONS
         never_replay = action in PLATFORM_ACTIONS or action in {"agent_archive", "agent_purge", "agent_purge_batch", "session_create", "session_message"}
         key = self._key(project_id, action, request_id)
@@ -454,6 +459,10 @@ class ManagementAdapter:
             # not run. Only this attempt's authenticated, pre-admission scope
             # denial permits the same key after its scope upgrade.
             async def execute(client):
+                if expected_authorization is not None:
+                    # Recheck on the actual writer after acquiring the project lock.
+                    if {**await client.project_authorization(), "projectId": project_id} != expected_authorization:
+                        raise DispatchError("Project permissions changed.", code="AUTHORIZATION_CONFLICT")
                 if retrying:
                     self._check_epoch(client, record)
                 else:

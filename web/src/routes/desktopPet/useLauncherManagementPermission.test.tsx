@@ -89,14 +89,14 @@ describe("Launcher management-permission state", () => {
     await renderPermission();
     await act(async () => state.choose("full_access"));
     expect(state.confirmationOpen).toBe(true);
-    expect(document.body.textContent).toContain("直接执行重启、永久删除等管理操作");
-    expect(document.body.textContent).toContain("不会增加项目或私人资料的访问权限");
+    expect(document.body.textContent).toContain("自动执行已授权操作，包括重启项目");
+    expect(document.body.textContent).toContain("永久删除 Agent、扩大权限、修改关键配置及已有待确认操作仍需你确认");
     expect(document.body.textContent).not.toContain("toolPolicy");
     expect(invoke).not.toHaveBeenCalled();
     await act(async () => state.closeConfirmation());
     expect(invoke).not.toHaveBeenCalled();
     await act(async () => state.choose("full_access"));
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用完全访问")!;
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用自动执行")!;
     await act(async () => confirm.click()); await settle();
     expect(state.value).toBe("full_access");
     expect(invoke.mock.calls.filter(([request]) => request.operation === "setManagementPermissionPreset")).toHaveLength(1);

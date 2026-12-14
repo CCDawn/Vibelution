@@ -35,6 +35,14 @@ def read_scopes(action: str) -> list[str] | None:
     }.get(action)
 
 
+def action_variants(action: str, parameters: dict) -> dict[str, str]:
+    if action == "team_run" and parameters.get("blueprint") is not None:
+        return {action: "blueprint"}
+    if action == "agent_create" and parameters.get("capability_preset") == "project_files_v1":
+        return {action: "project_files_v1"}
+    return {}
+
+
 def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | None = None) -> dict[str, list[str]]:
     from core.web.services.external_management.contracts import ACTION_SCOPES
 
@@ -54,5 +62,7 @@ def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | No
                 raise ValueError(f"无法核对动作 {name[:64]}。请使用实时动作目录的原名，派只读任务用 dispatch，取回结果用 receipt。")
         if name == "team_run" and (action_variants or {}).get(name) == "blueprint":
             scopes.append("teams:run:blueprint")
+        if name == "agent_create" and (action_variants or {}).get(name) == "project_files_v1":
+            scopes.append("agents:create:files")
         required[name] = scopes
     return required

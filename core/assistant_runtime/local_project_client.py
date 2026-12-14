@@ -131,6 +131,10 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
             self._state["management"] = previous
             raise BackendClientError("Unable to persist management recovery state.", code="RECOVERY_STATE_UNAVAILABLE") from None
 
+    async def project_authorization(self):
+        grant = await self._original_management_grant(require_original=True, require_complete=True)
+        return await self._authorization_state(grant)
+
     async def management_authorization_status(self, *, planned_scopes: list[str] | None = None):
         pending = (self._state.get("management") or {}).get("pendingRecovery")
         if pending:

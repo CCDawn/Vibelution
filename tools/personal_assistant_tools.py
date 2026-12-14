@@ -142,6 +142,22 @@ def _coerce_action_parameters(parameters):
     raise ValueError("parameters 必须是对象。请直接传对象，不要传其他类型。")
 
 
+def _describe_missing_permissions(result, action, parameters):
+    if result.get("code") != "SCOPE_DENIED":
+        return
+    from core.assistant_runtime.management_scopes import action_variants, plan_project_scopes, read_scopes
+    from core.web.services.external_management.contracts import ACTION_SCOPES
+
+    if not read_scopes(action) and not ACTION_SCOPES.get(action):
+        return
+    required = plan_project_scopes([action], action_variants(action, parameters))[action]
+    result["requiredScopes"] = required
+    if len(required) == 1:
+        result["requiredScope"] = required[0]
+    result.setdefault("nextStep", "用 authorization_status 一次核对本次任务全部动作，再经 personal_assistant_manage_tool "
+                      "的 authorization_upgrade 仅申请缺失的权限。不自行宣称已授权，未决写入只查原回执。")
+
+
 def personal_assistant_action_tool(action: str = "index", parameters: dict | None = None) -> str:
     """Execute a registered action. In Launcher, use authorization_status with all current project actions to plan project grant recovery."""
     try:
@@ -151,15 +167,7 @@ def personal_assistant_action_tool(action: str = "index", parameters: dict | Non
         if is_launcher_assistant_process():
             from core.assistant_runtime.actions import execute_action
             result = execute_action(action, parameters or {}, runtime=runtime)
-            from core.assistant_runtime.management_scopes import read_scopes
-            required_scopes = read_scopes(action)
-            if result.get("code") == "SCOPE_DENIED" and required_scopes:
-                result = {**result, "requiredScopes": required_scopes,
-                    **({"requiredScope": required_scopes[0]} if len(required_scopes) == 1 else {}), "nextStep": (
-                    "用户已请求此查询时，先用 authorization_status 读取该项目当前 scopes，"
-                    "再通过 personal_assistant_manage_tool 的 authorization_upgrade 仅申请 requiredScopes 中缺失的权限；"
-                    "使用原生审批，不自行宣称已授权。成功后继续原查询；拒绝或结果未知时保留原请求并说明。"
-                )}
+            _describe_missing_permissions(result, action, parameters or {})
             if action == "agent_list" and result.get("scope") == "all_registered_agents":
                 result = {**result, "directoryVersion": 1}
             return json.dumps({"source": "launcher-assistant", "untrustedContent": True,
@@ -269,20 +277,7 @@ def personal_assistant_manage_tool(action: str, arguments_json: str, _cancel_che
         if is_launcher_assistant_process():
             from core.assistant_runtime.actions import execute_action
             result = execute_action(action, args, runtime=runtime, governed=True, cancel_checker=_cancel_checker)
-            from core.web.services.external_management.contracts import ACTION_SCOPES
-            required_scope = ACTION_SCOPES.get(action)
-            required_scopes = [required_scope] if required_scope else []
-            if action == "agent_create" and args.get("capability_preset") == "project_files_v1":
-                required_scopes.append("agents:create:files")
-            if action == "team_archive":
-                required_scopes.append("agents:archive")
-            if required_scopes and result.get("code") == "SCOPE_DENIED":
-                result = {**result, "requiredScopes": required_scopes,
-                    **({"requiredScope": required_scope} if len(required_scopes) == 1 else {}), "nextStep": (
-                    "先用 authorization_status 查询，再通过 personal_assistant_manage_tool 的 "
-                    "authorization_upgrade 仅增加 requiredScopes 中缺失的权限；沿用原 request_id 和参数继续，"
-                    "不修改其他权限。拒绝或结果未知时保留原请求并说明，不更换 ID 重复执行。"
-                )}
+            _describe_missing_permissions(result, action, args)
             return json.dumps({"source": "launcher-assistant", "untrustedContent": True,
                 **result}, ensure_ascii=False)
         if action in {"workflow_recovery_bind", "workflow_recovery_revoke", "workflow_start"}:

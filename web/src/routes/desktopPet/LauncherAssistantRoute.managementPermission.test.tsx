@@ -38,7 +38,7 @@ afterEach(async () => {
   conversation = undefined; finishWrite = undefined; vi.unstubAllGlobals();
 });
 async function settle() { await act(async () => { await new Promise(done => setTimeout(done, 20)); }); }
-async function renderRoute(options: { busy?: boolean; approval?: boolean; summary?: Record<string, unknown>; oldHost?: boolean; holdWrite?: boolean } = {}) {
+async function renderRoute(options: { busy?: boolean; approval?: boolean; summary?: Record<string, unknown>; oldHost?: boolean; holdWrite?: boolean; projectPermissionsVersion?: number } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("HTTP forbidden in native assistant"); }));
   const sessionId = `permission-route-${++counter}`;
@@ -48,7 +48,7 @@ async function renderRoute(options: { busy?: boolean; approval?: boolean; summar
     availableDecisions: ["accept", "decline"] } : undefined;
   invoke = vi.fn(async request => {
     switch (request.operation) {
-      case "status": return { assistant: { agentId: "a", directSessionId: sessionId, displayName: "Assistant" },
+      case "status": return { projectPermissionsVersion: options.projectPermissionsVersion, assistant: { agentId: "a", directSessionId: sessionId, displayName: "Assistant" },
         settings: { ok: true, modelId: "model", displayName: "Assistant",
           preferences: { characterId: "dafeiyu", showStatus: true, showTitles: true, showCompletion: true, idleMessage: "" },
           ...(!options.oldHost ? { managementPermission: { preset: currentPreset, revision } } : {}) } };
@@ -81,6 +81,13 @@ async function choose(preset: string) {
 const calls = (operation: string) => invoke.mock.calls.filter(([request]) => request.operation === operation);
 
 describe("Launcher permission composer toolbar integration", () => {
+  it.each([undefined, 1, 2])("gates the project permissions entry on host version %s", async version => {
+    await renderRoute({ projectPermissionsVersion: version });
+    const entry = [...container.querySelectorAll("button")].find(item => item.getAttribute("aria-label") === "项目权限");
+    expect(Boolean(entry)).toBe(version === 1);
+    expect(calls("projectPermissions")).toHaveLength(0);
+  });
+
   it.each([true, false])("shows complete criteria and gates subscription consent when valid=%s", async valid => {
     const visible = "🧭".repeat(399) + "终";
     const summary = {
@@ -177,7 +184,7 @@ describe("Launcher permission composer toolbar integration", () => {
     expect(container.querySelector('[data-testid="existing-toolbar"]')?.textContent).toContain("model");
     await choose("full_access");
     expect(calls("setManagementPermissionPreset")).toHaveLength(0);
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用完全访问")!;
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用自动执行")!;
     await act(async () => confirm.click()); await settle();
     expect(calls("setManagementPermissionPreset")).toHaveLength(1);
     expect(container.querySelector<HTMLButtonElement>('[data-launcher-management-permission] button')?.disabled).toBe(true);
@@ -202,7 +209,7 @@ describe("Launcher permission composer toolbar integration", () => {
   it("blocks an incomplete batch purge manifest even after the full-access level is selected", async () => {
     await renderRoute({ approval: true, summary: { ...purgeSummary(), assistantPurgeItems: [{ agent_id: "agent-a", expected_config_revision: "4" }] } });
     await choose("full_access");
-    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用完全访问")!;
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === "启用自动执行")!;
     await act(async () => confirm.click()); await settle();
     const approval = container.querySelector<HTMLElement>('[data-chat-tool-approval-variant="composer"]')!;
     expect(approval.textContent).toContain("参数无法核对");

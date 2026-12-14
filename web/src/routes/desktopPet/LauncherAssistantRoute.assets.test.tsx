@@ -130,6 +130,7 @@ async function finishTurn(turnId: string) {
 describe("Launcher operator image consumption", () => {
   it("includes the permission toolbar styles in the Launcher Tailwind bundle", () => {
     expect(launcherCss).toContain('@source "../../routes/desktopPet/LauncherManagementPermissionControl.styles.ts";');
+    expect(launcherCss).toContain('@source "../../routes/desktopPet/LauncherProjectPermissionControl.styles.ts";');
   });
 
   it("shows the fixed assistant image, refreshes revisions without retaining old content, and stops reading when hidden", async () => {

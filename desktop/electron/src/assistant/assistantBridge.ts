@@ -1,4 +1,4 @@
-import { isAssistantQueuedTurnRequest, isReadConversationReportsRequest, type AssistantHostRequest } from "./assistantHost.js";
+import { isAssistantProjectPermissionsRequest, isAssistantQueuedTurnRequest, isReadConversationReportsRequest, type AssistantHostRequest } from "./assistantHost.js";
 
 export const LAUNCHER_ASSISTANT_URL = "vibelution-launcher://launcher/launcher-assistant";
 
@@ -33,7 +33,7 @@ export type AssistantBridgeOwner = {
  * host's ASSISTANT_NOT_READY fast path; writes still await the full recovery. */
 const START_GRACE_READ_MS = 2_000;
 /** Renderer read views that keep polling while a generation is starting. */
-const READ_OPERATIONS = new Set(["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "config", "approvals", "curation", "assistantAvatar", "budgetParameters", "usageSummary"]);
+const READ_OPERATIONS = new Set(["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "config", "approvals", "curation", "assistantAvatar", "budgetParameters", "usageSummary", "projectPermissions"]);
 /**
  * Closed verb list a renderer may dispatch through this bridge; must cover
  * every operation of AssistantHostRequest (assistantHost.ts) and is locked to
@@ -42,7 +42,7 @@ const READ_OPERATIONS = new Set(["status", "detail", "submissionReceipt", "dispa
  * Every member is dispatched after a full host.start() recovery except the
  * READ_OPERATIONS subset, which gets a bounded grace instead.
  */
-export const ASSISTANT_BRIDGE_OPERATIONS = ["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary", "previewTaskCleanup", "executeTaskCleanup", "config", "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance", "curation", "curate", "approvals", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "operatorAsset", "assistantAvatar", "readConversationReports", "computerState", "computerWindows", "computerGrant", "computerControl", "computerConfirm"];
+export const ASSISTANT_BRIDGE_OPERATIONS = ["status", "detail", "submissionReceipt", "dispatches", "teamRuns", "setModel", "setManagementPermissionPreset", "projectPermissions", "changeProjectPermissions", "budgetParameters", "setBudgetParameters", "usageSummary", "previewTaskCleanup", "executeTaskCleanup", "config", "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance", "curation", "curate", "approvals", "resolveApproval", "previewDispatchApproval", "decideDispatchApproval", "declineDispatchApproval", "operatorAsset", "assistantAvatar", "readConversationReports", "computerState", "computerWindows", "computerGrant", "computerControl", "computerConfirm"];
 
 function delay(ms: number): Promise<void> {
   return new Promise(done => {
@@ -154,6 +154,10 @@ export async function invokeAssistant(event: Sender, payload: unknown, owner: As
   if (request.operation === "readConversationReports") {
     assertAssistantSender(event, owner.contents, undefined, owner.isLauncherControlSender);
     if (!isReadConversationReportsRequest(request)) throw new Error("ASSISTANT_REQUEST_INVALID");
+  }
+  if (request.operation === "projectPermissions" || request.operation === "changeProjectPermissions") {
+    assertAssistantSender(event, owner.contents, undefined, owner.isLauncherControlSender);
+    if (!isAssistantProjectPermissionsRequest(request)) throw new Error("ASSISTANT_PERMISSION_INVALID");
   }
   if (!ASSISTANT_BRIDGE_OPERATIONS.includes(String(request.operation))) {
     throw new Error("ASSISTANT_REQUEST_INVALID");

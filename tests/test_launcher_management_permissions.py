@@ -33,7 +33,8 @@ def test_management_mode_is_independent_of_ordinary_agent_full_access(native_mod
     assert check("team_create", TEAM, "request_approval") == (None, "request_approval")
     assert check("agent_purge_batch", PURGE) == (("always", "destructive"), "request_approval")
     native_mode.update(preset="full_access", revision=2)
-    assert check("agent_purge_batch", PURGE, "request_approval") == (None, "request_approval")
+    assert check("agent_purge_batch", PURGE, "request_approval") == (("always", "destructive"), "request_approval")
+    assert check("team_create", TEAM) == (None, "request_approval")
     assert check("project_lifecycle", LIFECYCLE, "request_approval") == (None, "request_approval")
 
 

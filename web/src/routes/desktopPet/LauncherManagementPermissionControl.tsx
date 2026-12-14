@@ -16,11 +16,11 @@ export function LauncherManagementPermissionControl({ state, lang }: {
       {state.error || unavailable}
     </p> : null}
     <VConfirmDialog open={state.confirmationOpen} onOpenChange={open => { if (!open) state.closeConfirmation(); }}
-      title={lang === "zh" ? "启用完全访问权限？" : "Enable full access?"} size="sm" tone="danger"
+      title={lang === "zh" ? "启用自动执行？" : "Enable automatic execution?"} size="sm" tone="danger"
       description={lang === "zh"
-        ? "开启后，助理可在已授权项目内直接执行重启、永久删除等管理操作。不会增加项目或私人资料的访问权限。已有待确认操作仍需单独处理。"
-        : "The assistant may directly execute management actions in authorized projects, including restarts and permanent deletion. Access to projects and private data will not expand. Existing approvals still need a separate decision."}
-      confirmLabel={lang === "zh" ? "启用完全访问" : "Enable full access"} cancelLabel={lang === "zh" ? "取消" : "Cancel"}
+        ? "助理可自动执行已授权操作，包括重启项目。永久删除 Agent、扩大权限、修改关键配置及已有待确认操作仍需你确认。"
+        : "Authorized actions can run automatically, including project restarts. Permanent agent deletion, expanded permissions, critical configuration changes and pending approvals still require confirmation."}
+      confirmLabel={lang === "zh" ? "启用自动执行" : "Enable automatic execution"} cancelLabel={lang === "zh" ? "取消" : "Cancel"}
       confirmPending={state.pending} onConfirm={state.confirmFullAccess} onCancel={state.closeConfirmation} />
   </div>;
 }

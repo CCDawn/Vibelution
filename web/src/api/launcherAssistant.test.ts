@@ -12,6 +12,7 @@ import {
   subscribeLauncherAssistantSessionEvent,
   uploadLauncherUserSecret,
   setLauncherManagementPermissionPreset,
+  changeLauncherProjectPermissions, getLauncherPermissionProjects, getLauncherProjectPermissions,
   getLauncherAssistantBudget, setLauncherAssistantBudget,
   getLauncherAssistantUsageSummary,
   updateLauncherAssistantQueuedTurn, removeLauncherAssistantQueuedTurn, sendNowLauncherAssistantQueuedTurn,
@@ -20,6 +21,43 @@ import {
 import type { SessionToolApprovalRequest } from "./types";
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe("Launcher project permission bridge", () => {
+  it("rejects invalid project lists and snapshots before displaying permissions", async () => {
+    const invoke = vi.fn();
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    const project = { projectId: "project-a", name: "A" };
+    invoke.mockResolvedValueOnce({ projects: [project, project], operatorTierEnabled: true });
+    await expect(getLauncherPermissionProjects()).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+
+    const snapshot = { projectId: "project-a", version: "a".repeat(64),
+      scopes: ["source:read"], availableScopes: ["source:read"] };
+    for (const invalid of [
+      { ...snapshot, projectId: "project-b" },
+      { ...snapshot, version: "A".repeat(64) },
+      { ...snapshot, scopes: ["source:read", "source:read"] },
+    ]) {
+      invoke.mockResolvedValueOnce(invalid);
+      await expect(getLauncherProjectPermissions("project-a")).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    }
+    invoke.mockResolvedValueOnce(snapshot);
+    await expect(getLauncherProjectPermissions("project-a")).resolves.toEqual(snapshot);
+  });
+
+  it("treats a save response that does not reflect the change as unconfirmed", async () => {
+    const version = "a".repeat(64);
+    const invoke = vi.fn().mockResolvedValue({ projectId: "project-a", version, scopes: [],
+      availableScopes: ["source:read"] });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(changeLauncherProjectPermissions("project-a", version, true, ["source:read", "source:read"]))
+      .rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(changeLauncherProjectPermissions("project-a", version, true, ["source:read"]))
+      .rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "changeProjectPermissions",
+      projectId: "project-a", version, add: true, scopes: ["source:read"] });
+  });
+});
 
 it("normalizes only a native receipt bound to the same request and session", async () => {
   const invoke = vi.fn();
