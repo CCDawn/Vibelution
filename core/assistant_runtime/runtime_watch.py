@@ -31,7 +31,8 @@ _ERROR_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _SAFE_CODE_CHARS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*\Z")
 _SHORT_REVISION = re.compile(r"[A-Za-z0-9._:/-]{1,12}\Z")
 _FAILURES = {"failed", "error", "timed_out", "timeout", "incomplete", "budget_exhausted"}
-_TERMINAL = _FAILURES | {"done", "completed", "succeeded", "success", "stopped", "cancelled", "canceled",
+_SUCCESS = {"done", "completed", "succeeded", "success"}
+_TERMINAL = _FAILURES | _SUCCESS | {"stopped", "cancelled", "canceled",
                        "closed", "dropped", "exited", "stale", "superseded", "archived", "settled"}
 _ACTIVE = {"created", "queued", "sent", "running", "waiting_external", "stopping", "cancelling",
            "pausing", "pause_requested", "stop_unconfirmed"}
@@ -489,6 +490,10 @@ class RuntimeWatchObserver:
             elif not changed and "groupedFailure" in previous:
                 item["groupedFailure"] = previous["groupedFailure"]
         self._state["rows"][key] = item
+        # A successful session turn is a sample, not a second completion
+        # notice. Dispatch receipts and conversation subscriptions own delivery.
+        if ref["runtimeKind"] == "session_turn" and status in _SUCCESS:
+            return []
         if item.get("groupedFailure"):
             return []
         issue = None

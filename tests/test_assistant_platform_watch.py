@@ -495,3 +495,31 @@ def test_host_registry_generation_change_does_not_create_new_durable_episode(pla
     restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
     third = next(e for e in refresh(restarted, 12000) if e["resourceId"] == "external-1")
     assert third["eventId"] == first["eventId"]
+
+
+@pytest.mark.parametrize("status", ["completed", "succeeded", "success", "done"])
+def test_session_success_is_observed_without_a_second_wake_even_after_restart(platform, status):
+    root, dispatch, runtime = platform
+    rows = dispatch.management.rows
+    rows["session_turn"] = [operation("session_turn", "turn-1", "running")]
+    assert refresh(runtime, 10000) == []
+    rows["session_turn"] = [operation("session_turn", "turn-1", status)]
+    assert refresh(runtime, 10061) == []
+    sample, = runtime._runtime._state["rows"].values()
+    assert sample["wasActive"] and sample["status"] == status
+    runtime.close()
+    restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert refresh(restarted, 10122) == []
+    rows["session_turn"] = [operation("session_turn", "turn-1", "failed")]
+    event, = refresh(restarted, 10183)
+    assert event["status"] == "failed" and event["issue"] == "terminal"
+
+
+def test_non_session_completion_keeps_its_own_notification(platform):
+    _, dispatch, runtime = platform
+    rows = dispatch.management.rows
+    rows["external_task"] = [operation("external_task", "task-1", "running")]
+    assert refresh(runtime, 10000) == []
+    rows["external_task"] = [operation("external_task", "task-1", "completed")]
+    event, = refresh(runtime, 10061)
+    assert event["runtimeKind"] == "external_task" and event["status"] == "completed"
