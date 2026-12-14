@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   resolveCanonicalRuntimeHome,
@@ -123,9 +123,22 @@ describe("slot hash cross-language vectors", () => {
     ["C:\\Users\\dev\\项目\\维博路申", "7caa26ae"],
   ];
 
-  it("pins FNV-1a32 slot hashes shared with the Python implementation", () => {
-    for (const [projectRoot, expected] of crossLanguageSlotHashVectors) {
-      expect(instanceIdForProject(projectRoot)).toBe(expected);
+  it("pins FNV-1a32 slot hashes shared with the Python implementation", async () => {
+    // These vectors specify Windows path semantics, including on POSIX CI.
+    if (process.platform === "win32") {
+      for (const [root, expected] of crossLanguageSlotHashVectors) expect(instanceIdForProject(root)).toBe(expected);
+      return;
+    }
+    vi.resetModules();
+    vi.doMock("node:path", async () => (await vi.importActual<typeof import("node:path")>("node:path")).win32);
+    try {
+      const windows = await import("../src/lifecycle/projectStoragePaths.js");
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      for (const [root, expected] of crossLanguageSlotHashVectors) expect(windows.instanceIdForProject(root)).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock("node:path");
+      vi.resetModules();
     }
   });
 
