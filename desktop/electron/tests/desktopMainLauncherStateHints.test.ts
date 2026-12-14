@@ -64,7 +64,7 @@ describe("canonical Launcher state file hints", () => {
     expect([...callbacks.keys()].sort()).toEqual([gitDir, localRoot, runtimeDir].sort());
     expect(gates).toHaveLength(3);
     expect(gates[0].observedPaths).toEqual([resolve(runtimeDir, "state.json"), resolve(runtimeDir, "ports.json")]);
-    expect(gates[1].observedPaths).toEqual([resolve(gitDir, "HEAD"), resolve(gitDir, "packed-refs")]);
+    expect(gates[1].observedPaths).toEqual([resolve(gitDir, "HEAD"), resolve(gitDir, "packed-refs"), resolve(gitDir, "worktrees")]);
     expect(gates[2].observedPaths).toEqual([resolve(localRoot, "instances.json")]);
     expect(sandbox.launcherStateFileHintGates).toEqual(gates);
 

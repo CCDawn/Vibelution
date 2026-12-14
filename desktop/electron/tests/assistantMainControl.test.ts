@@ -26,7 +26,7 @@ async function setup() {
   writeFileSync(configPath, `[storage]\ndata_home = ${JSON.stringify(join(root, "target-data"))}\n`);
   const registry = new AssistantProjectRegistryConnection(join(root, "registry.json"));
   await registry.reconcile({ schemaVersion: 1, integrationRoot: project, items: [
-    { id: "main", path: project, checkedOut: true }, { id: "branch", path: branch, checkedOut: true },
+    { id: "main", path: project, checkedOut: true }, { id: "branch", path: branch, checkedOut: true, alive: true },
   ] });
   const mainId = Object.entries(registry.snapshot().projects).find(([, path]) => path === project)![0];
   const branchId = Object.entries(registry.snapshot().projects).find(([, path]) => path === branch)![0];

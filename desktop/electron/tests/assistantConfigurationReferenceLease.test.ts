@@ -25,7 +25,7 @@ async function setup() {
   for (const path of [active, inactive, profile]) mkdirSync(path);
   const file = join(canonical, "registry.json"), connection = new AssistantProjectRegistryConnection(file);
   const inventory = { schemaVersion: 1, integrationRoot: active, items: [
-    { id: "main", path: active, checkedOut: true }, { id: "worktree:inactive", path: inactive, checkedOut: true }] };
+    { id: "main", path: active, checkedOut: true }, { id: "worktree:inactive", path: inactive, checkedOut: true, alive: true }] };
   await connection.reconcile(inventory);
   await connection.reconcile({ ...inventory, items: inventory.items.slice(0, 1) });
   const abort = new AbortController(), drain = deferred();

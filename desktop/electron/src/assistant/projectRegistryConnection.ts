@@ -16,7 +16,7 @@ type ProjectHost = {
   suspendProjects?(): Promise<void>;
   retireForMigration?(): Promise<boolean>;
 };
-type Inventory = { integrationRoot: string; items: Array<{ id: string; path: string; checkedOut: boolean }> };
+type Inventory = { integrationRoot: string; items: Array<{ id: string; path: string }> };
 type DirectoryIdentity = { dev: bigint; ino: bigint; birthtimeNs: bigint };
 type RecoveryMarker = { schemaVersion: 1; projectId: string; operationId: string; revision: number;
   registration: AssistantProjectRegistration; identity: { dev: string; ino: string; birthtimeNs: string } };
@@ -49,13 +49,18 @@ function inventory(value: unknown): Inventory {
     throw new Error("ASSISTANT_INVENTORY_INVALID");
   }
   const ids = new Set<string>();
-  const items = value.items.map(row => {
+  const items: Inventory["items"] = [];
+  for (const row of value.items) {
     if (!record(row) || typeof row.id !== "string" || !row.id.trim() || row.id !== row.id.trim()
       || row.id.length > 512 || row.id.includes("\0") || ids.has(row.id) || typeof row.checkedOut !== "boolean"
+      || (row.checkedOut && row.id !== "main" && typeof row.alive !== "boolean")
       || typeof row.path !== "string" || (row.checkedOut && !path(row.path))) throw new Error("ASSISTANT_INVENTORY_INVALID");
     ids.add(row.id);
-    return { id: row.id, path: row.path, checkedOut: row.checkedOut };
-  });
+    // Keep main available for startup. A checkout alone is not a running project.
+    if (row.checkedOut && (row.id === "main" || row.alive === true)) {
+      items.push({ id: row.id, path: row.path });
+    }
+  }
   return { integrationRoot: value.integrationRoot, items };
 }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 24);
@@ -336,7 +341,6 @@ export class AssistantProjectRegistryConnection {
       const desired: string[] = [];
       const roots = new Set<string>(), bases = new Set<string>();
       for (const row of input.items) {
-        if (!row.checkedOut) continue;
         if (!statSync(row.path).isDirectory()) return false;
         const root = physical(row.path);
         const base = `${readable(readProjectId(row.path) || "project")}:${readable(row.id)}:${hash(row.id).slice(0, 12)}:${realm}`;
@@ -446,7 +450,7 @@ export class AssistantProjectRegistryConnection {
       try {
         const integrationRoot = physical(input.integrationRoot);
         const realm = hash(integrationRoot);
-        const candidates = input.items.filter(row => row.checkedOut).map(row => ({
+        const candidates = input.items.map(row => ({
           projectId: `${readable(readProjectId(row.path) || "project")}:${readable(row.id)}:${hash(row.id).slice(0, 12)}:${realm}`,
           root: row.path, checkedOut: true,
         }));

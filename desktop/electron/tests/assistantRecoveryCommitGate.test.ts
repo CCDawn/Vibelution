@@ -11,7 +11,7 @@ it.skipIf(process.platform !== "win32" || !python).each(["inventory", "admission
   const project = join(root, "project"), integration = join(root, "integration"), registry = join(root, "registry", "projects.json");
   for (const path of [project, integration]) { mkdirSync(join(path, ".vibelution"), { recursive: true });
     writeFileSync(join(path, ".vibelution", "project.json"), JSON.stringify({ projectId: "project" })); }
-  const payload = { schemaVersion: 1, integrationRoot: integration, items: [{ id: "source", path: project, checkedOut: true }] };
+  const payload = { schemaVersion: 1, integrationRoot: integration, items: [{ id: "source", path: project, checkedOut: true, alive: true }] };
   const original = new AssistantProjectRegistryConnection(registry);
   const native = loadWorkbenchJobNative();
   let job: object | undefined, ready = false, drained = false;

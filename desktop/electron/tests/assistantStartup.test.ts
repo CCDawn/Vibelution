@@ -1597,7 +1597,7 @@ describe("native Launcher inventory wiring", () => {
     const filePath = join(root, "assistant", "projects.json");
     const connection = new AssistantProjectRegistryConnection(filePath);
     context.launcherAssistantProjects.reconcile.mockImplementation(value => connection.reconcile(value));
-    const inventory = { schemaVersion: 1, integrationRoot: root, items: [{ id: "worktree:task", path: project, checkedOut: true }] };
+    const inventory = { schemaVersion: 1, integrationRoot: root, items: [{ id: "worktree:task", path: project, checkedOut: true, alive: true }] };
     state.branchInstances = { ok: true, value: inventory };
     await context.refresh();
     await vi.waitFor(() => expect(existsSync(filePath)).toBe(true));

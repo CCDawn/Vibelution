@@ -7637,7 +7637,9 @@ function startLauncherStateFileHints(paths: DesktopPaths): void {
       target: gitDir,
       allowedNames: new Set(["HEAD", "ORIG_HEAD", "packed-refs"]),
       gate: createLauncherStateFileHintGate({
-        observedPaths: [resolve(gitDir, "HEAD"), resolve(gitDir, "packed-refs")],
+        // Git changes this directory when a linked checkout is added or removed,
+        // even when HEAD stays put and no project backend writes instances.json.
+        observedPaths: [resolve(gitDir, "HEAD"), resolve(gitDir, "packed-refs"), resolve(gitDir, "worktrees")],
         statSignature: launcherStateStatSignature
       })
     },

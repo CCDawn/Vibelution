@@ -24,7 +24,7 @@ function fixture() {
     return path;
   };
   const integrationRoot = directory("integration");
-  const row = (path: string, id = "worktree:task", checkedOut = true) => ({ id, path, checkedOut, alive: false });
+  const row = (path: string, id = "worktree:task", checkedOut = true) => ({ id, path, checkedOut, alive: checkedOut });
   const payload = (items: unknown[], group = integrationRoot) => ({ schemaVersion: 1, integrationRoot: group, items });
   const connection = new AssistantProjectRegistryConnection(filePath);
   const host = { start: vi.fn(async () => undefined), stop: vi.fn(async () => undefined), updateProjects: vi.fn(async (_snapshot: AssistantProjectRegistrySnapshot) => undefined) };
@@ -648,7 +648,39 @@ describe("main-owned assistant registry connection", () => {
     expect(f.host.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("grants checked-out inventory, revokes an authoritative empty group, and re-adds with a new UUID", async () => {
+  it("keeps a stopped main and follows only running checkouts without rotating the main identity", async () => {
+    const f = fixture(), branch = f.directory("branch");
+    const main = { ...f.row(f.integrationRoot, "main"), alive: false };
+    const stopped = { ...f.row(branch), alive: false };
+    const inactive = { ...f.row("", "branch:local", false), alive: true };
+    await f.connection.start(() => f.host);
+    await f.connection.reconcile(f.payload([main, stopped, inactive]));
+    const first = f.connection.snapshot();
+    expect(Object.keys(first.projects)).toHaveLength(1);
+    expect(Object.keys(first.projects)[0]).toContain(":main:");
+    await f.connection.reconcile(f.payload([main, f.row(branch)]));
+    expect(Object.keys(f.connection.snapshot().projects)).toHaveLength(2);
+    await f.connection.reconcile(f.payload([main, stopped]));
+    expect(f.connection.snapshot().projects).toEqual(first.projects);
+    await f.connection.reconcile(f.payload([main, stopped]));
+    expect(f.host.updateProjects).toHaveBeenCalledTimes(3);
+    expect(f.host.updateProjects).toHaveBeenLastCalledWith(f.connection.snapshot());
+  });
+
+  it("retires missing and stopped registrations together on the next native observation", async () => {
+    const f = fixture(), old = f.directory("deleted"), idle = f.directory("idle");
+    const main = f.row(f.integrationRoot, "main");
+    await f.connection.reconcile(f.payload([main, f.row(old), f.row(idle, "worktree:idle")]));
+    rmSync(old, { recursive: true });
+    const restarted = new AssistantProjectRegistryConnection(f.filePath);
+    await restarted.start(() => f.host);
+    await restarted.reconcile(f.payload([main, { ...f.row(idle, "worktree:idle"), alive: false }]));
+    expect(Object.keys(restarted.snapshot().projects)).toHaveLength(1);
+    expect(f.host.updateProjects).toHaveBeenCalledWith(restarted.snapshot());
+    expect(JSON.parse(readFileSync(f.filePath, "utf8")).registrations).toHaveLength(2);
+  });
+
+  it("grants running inventory, revokes an authoritative empty group, and re-adds with a new UUID", async () => {
     const f = fixture(), project = f.directory("task");
     await f.connection.start(() => f.host);
     await f.connection.reconcile(f.payload([f.row(project), f.row("", "branch:inactive", false)]));
@@ -702,7 +734,7 @@ describe("main-owned assistant registry connection", () => {
     null,
     { schemaVersion: 1, integrationRoot: "relative", items: [] },
     { schemaVersion: 1, items: [] },
-    "missing-row", "missing-id", "missing-checkedOut", "relative-path", "unchecked-malformed", "duplicate-id",
+    "missing-row", "missing-id", "missing-checkedOut", "missing-alive", "invalid-alive", "relative-path", "unchecked-malformed", "duplicate-id",
   ])("rejects malformed inventory without grants, revocation or a host call: %s", async invalid => {
     const f = fixture(), project = f.directory("task");
     await f.connection.start(() => f.host);
@@ -710,6 +742,8 @@ describe("main-owned assistant registry connection", () => {
     const before = readFileSync(f.filePath, "utf8");
     const badRows: Record<string, unknown[]> = {
       "missing-row": [f.row(project), null], "missing-id": [{ checkedOut: true, path: project }],
+      "missing-alive": [{ id: "worktree:task", path: project, checkedOut: true }],
+      "invalid-alive": [{ ...f.row(project), alive: "false" }],
       "missing-checkedOut": [{ id: "task", path: project }], "relative-path": [f.row("relative")],
       "unchecked-malformed": [{ id: "branch", checkedOut: "false", path: "" }],
       "duplicate-id": [f.row(project), f.row(project)],

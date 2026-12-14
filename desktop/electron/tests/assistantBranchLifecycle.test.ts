@@ -32,7 +32,10 @@ async function setup() {
     [otherMain, { schemaVersion: 1, integrationRoot: otherMain, items: [{ id: "main", path: otherMain, checkedOut: true, alive: false },
       { id: "worktree:two", path: otherBranch, checkedOut: true, alive: false }] }],
   ]);
-  for (const [integrationRoot, inventory] of inventories) await registry.reconcile(inventory);
+  // The backend can stop between its registration and the native command's fresh observation.
+  for (const inventory of inventories) await registry.reconcile({
+    ...inventory, items: inventory.items.map(row => ({ ...row, alive: row.id !== "main" })),
+  });
   const idFor = (path: string) => Object.entries(registry.snapshot().projects).find(([, registered]) => registered === path)![0];
   const branchId = idFor(branch), otherBranchId = idFor(otherBranch);
   const instancesPath = join(root, "instances.json");
