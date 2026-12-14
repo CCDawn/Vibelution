@@ -1249,6 +1249,7 @@ export class AssistantHost {
         if (!ownKeys(payload, ["operation", "cursor"])
           || Object.prototype.hasOwnProperty.call(payload, "cursor") && (typeof payload.cursor !== "string"
             || !/^[A-Za-z0-9_-]{1,256}(?![\s\S])/.test(payload.cursor))) throw new HostError("ASSISTANT_REQUEST_INVALID");
+        if (this.projectsSuspended) throw new HostError("ASSISTANT_PROJECTS_SUSPENDED");
         const path = "/api/assistant/team-runs" + (payload.cursor === undefined ? "" : `?cursor=${encodeURIComponent(payload.cursor)}`);
         const result = await this.rpc(generation, path, "GET", undefined, READ_MS);
         if (identity(result) !== generation.sessionId

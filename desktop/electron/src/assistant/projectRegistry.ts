@@ -152,16 +152,18 @@ export class AssistantProjectRegistry {
     return row ? { ...row } : null;
   }
 
-  async reconcile(integrationRoot: string, candidates: readonly AssistantProjectCandidate[]): Promise<AssistantProjectRegistrySnapshot> {
+  async reconcile(integrationRoot: string, candidates: readonly AssistantProjectCandidate[],
+    mainIdForRoot?: (root: string) => string): Promise<AssistantProjectRegistrySnapshot> {
     if (!Array.isArray(candidates)) return fail("PROJECT_REGISTRY_INVALID");
     // Capture caller-owned arrays before waiting behind another persistence.
     const input = candidates.map(candidate => ({ ...candidate }));
-    const operation = this.serial.then(() => this.reconcileNow(integrationRoot, input));
+    const operation = this.serial.then(() => this.reconcileNow(integrationRoot, input, mainIdForRoot));
     this.serial = operation.then(() => undefined, () => undefined);
     return operation;
   }
 
-  private async reconcileNow(integrationRoot: string, candidates: AssistantProjectCandidate[]): Promise<AssistantProjectRegistrySnapshot> {
+  private async reconcileNow(integrationRoot: string, candidates: AssistantProjectCandidate[],
+    mainIdForRoot?: (root: string) => string): Promise<AssistantProjectRegistrySnapshot> {
     this.assertDiskUnchanged();
     const group = absolutePath(integrationRoot, this.platform);
     const desired = new Map<string, { baseProjectId: string; root: string }>();
@@ -180,7 +182,18 @@ export class AssistantProjectRegistry {
       desired.set(JSON.stringify([candidate.projectId, root]), { baseProjectId: candidate.projectId, root });
     }
 
+    // Only retire a single, fully missing checkout of this exact native main.
+    // No path substitution: the new group gets fresh UUIDs in the same write.
+    const active = this.stored.registrations.filter(row => row.active);
+    let retiredGroup: string | undefined;
+    if (mainIdForRoot && desired.has(JSON.stringify([mainIdForRoot(group), group]))) {
+      const previous = active.filter(row => row.integrationRoot !== group && row.root === row.integrationRoot
+        && row.baseProjectId === mainIdForRoot(row.root));
+      if (previous.length === 1 && active.filter(row => row.integrationRoot === previous[0].root)
+        .every(row => !this.directory(row.root))) retiredGroup = previous[0].root;
+    }
     const registrations = this.stored.registrations.map(row => {
+      if (row.integrationRoot === retiredGroup) return { ...row, active: false };
       if (!row.active || row.integrationRoot !== group) return { ...row };
       const identity = JSON.stringify([row.baseProjectId, row.root]);
       const active = desired.delete(identity);

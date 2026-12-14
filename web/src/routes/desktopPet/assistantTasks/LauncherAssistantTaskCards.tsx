@@ -319,6 +319,7 @@ recordReadFailure("dispatches", dispatches);
 if (teamSupported) recordReadFailure("team-task-cards", teamRuns);
 }, [status.isError, status.failureCount, dispatches.isError, dispatches.failureCount, teamRuns.isError, teamRuns.failureCount, identityConfirmed, teamSupported]);
 usePublishLauncherTaskNotices({...context,
+  projectsSuspended:teamSupported && /\bASSISTANT_PROJECTS_SUSPENDED\b/.test(teamRuns.error?.message ?? ""),
   unavailable:launcherNoticeReadFailed(status)||launcherNoticeReadFailed(dispatches),
   teamUnavailable:teamSupported&&launcherNoticeReadFailed(teamRuns),
  },lang);

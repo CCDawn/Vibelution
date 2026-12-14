@@ -52,7 +52,7 @@ describe("task sidebar notifications",()=>{
   expect(refresh).toHaveBeenCalledOnce();
   await render(model({teamUnavailable:true,refreshing:true,refresh}));
   expect(notices).toHaveLength(1);
-  expect(notices[0]).toMatchObject({kind:"connection",title:"暂时查不到任务进度"});
+  expect(notices[0]).toMatchObject({kind:"task-progress",title:"团队任务进度未更新"});
   expect(notices[0].actions![0].pending).toBe(true);
   await render(model());
   expect(notices).toEqual([]);

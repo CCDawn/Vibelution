@@ -33,6 +33,29 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("main-owned assistant registry connection", () => {
+  it("reconnects a relocated main with fresh identities and no inherited worktrees", async () => {
+    const f = fixture(), old = f.directory("old"), task = f.directory("old-task");
+    await f.connection.reconcile(f.payload([f.row(old, "main"), f.row(task)], old));
+    const prior = f.connection.snapshot();
+    rmSync(old, { recursive: true });
+    rmSync(task, { recursive: true });
+    const moved = new AssistantProjectRegistryConnection(f.filePath);
+    await moved.reconcile(f.payload([f.row(f.integrationRoot, "main")]));
+    const snapshot = moved.snapshot();
+    expect(Object.values(snapshot.projects)).toEqual([process.platform === "win32" ? f.integrationRoot.toLowerCase() : f.integrationRoot]);
+    expect(Object.keys(prior.projects)).not.toContain(Object.keys(snapshot.projects)[0]);
+    expect(new AssistantProjectRegistryConnection(f.filePath).snapshot()).toEqual(snapshot);
+  });
+
+  it("never retires a missing main that still has a live checkout", async () => {
+    const f = fixture(), old = f.directory("old"), task = f.directory("live");
+    await f.connection.reconcile(f.payload([f.row(old, "main"), f.row(task)], old));
+    const raw = readFileSync(f.filePath, "utf8");
+    rmSync(old, { recursive: true });
+    await expect(f.connection.reconcile(f.payload([f.row(f.integrationRoot, "main")]))).rejects.toThrow();
+    expect(readFileSync(f.filePath, "utf8")).toEqual(raw);
+  });
+
   it("restarts the retained host with suspended projects across an unknown pre-host result", async () => {
     const f = fixture(), project = f.directory("unknown-restart");
     await f.connection.reconcile(f.payload([f.row(project)]));

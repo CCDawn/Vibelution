@@ -433,6 +433,22 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     expectReadOnly();
   });
 
+  it("rechecks the native registry on suspension and clears only after team progress recovers", async () => {
+    const refreshLauncherState = vi.fn(async () => ({}));
+    vi.stubGlobal("vibelutionLauncher", { launcherInvoke: vi.fn(), refreshLauncherState });
+    teamReply = async () => { throw new Error("Error invoking remote method: ASSISTANT_PROJECTS_SUSPENDED"); };
+    await render(true);
+    expect(notices[0]).toMatchObject({ kind: "project-connection", title: "项目连接异常" });
+    expect(notices[0].actions![0].label).toBe("重新连接");
+    await act(async () => { await notices[0].actions![0].run(); }); await settle();
+    expect(refreshLauncherState).toHaveBeenCalledOnce();
+    expect(notices[0].kind).toBe("project-connection");
+    teamReply = async () => currentPage;
+    await act(async () => { await notices[0].actions![0].run(); }); await settle();
+    expect(notices).toEqual([]);
+    expectReadOnly();
+  });
+
   it.each(["transport", "contract"])("withdraws a real %s warning on the first successful probe", async failure => {
     teamReply = async () => {
       if (failure === "transport") throw new Error("team transport unavailable");
@@ -441,8 +457,8 @@ expect(vi.mocked(postBrowserTelemetry).mock.calls
     await render(true);
     expect(teamReads()).toBe(1);
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ kind: "connection" });
-    expect(host.querySelector('button[aria-label*="查看详情"]')?.textContent?.trim()).toBe("刷新没成功");
+    expect(notices[0]).toMatchObject({ kind: "task-progress" });
+    expect(host.querySelector('button[aria-label*="查看详情"]')?.textContent?.trim()).toBe("团队任务进度未更新");
     expect(model!.teamUnavailable).toBe(true);
     teamReply = async () => currentPage;
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); }); await settle();

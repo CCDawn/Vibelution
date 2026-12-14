@@ -69,10 +69,11 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
   const connection = notices.some(notice => notice.kind === "connection" && notice.tone === "warning");
   const taskProgress = notices.find(notice => notice.kind === "task-progress" && notice.tone === "warning");
   const heading = zh ? "运行提醒" : "Runtime notices";
-  const label = connection ? (zh ? "刷新没成功" : "Refresh failed")
+  const project = notices.find(notice => notice.kind === "project-connection");
+  const label = project?.title ?? (connection ? (zh ? "刷新没成功" : "Refresh failed")
     : taskProgress ? taskProgress.title
     : warning ? (zh ? "有异常" : "Attention needed")
-      : notices.length ? heading : (zh ? "暂无异常" : "No issues reported");
+      : notices.length ? heading : (zh ? "暂无异常" : "No issues reported"));
   const countLabel = zh ? `${groups.length} 项提醒` : `${groups.length} ${groups.length === 1 ? "notice" : "notices"}`;
   const actionKey = ({ notice, action }: NoticeAction) => JSON.stringify([notice.id, action.id]);
 
@@ -114,14 +115,17 @@ export function LauncherNotificationTopbar({ lang }: { lang: "zh" | "en" }) {
           const actionSets = reading ? [actions] : actions.map(action => [action]);
           return <li key={group.id} className={styles.item} data-tone={source.tone}>
             <div className={styles.row}>
-              <VButton variant="ghost" density="compact" contentLayout="plain" className={styles.summary}
+              {source.kind === "project-connection" ? <div className={styles.project} role="status">
+                <p className={styles.title}>{title}</p>
+                <p className={styles.projectHint}>{source.description}</p>
+              </div> : <VButton variant="ghost" density="compact" contentLayout="plain" className={styles.summary}
                 aria-expanded={shown} aria-controls={contentId} icon={noticeIcon(source)}
                 trailingIcon={<ChevronDown size={12} className={shown ? "rotate-180" : undefined} aria-hidden="true" />}
                 onPress={() => setExpanded(previous => {
                   const next = new Set(previous); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next;
                 })}>
                 <span className={styles.title} role="status" aria-live="polite">{title}</span>
-              </VButton>
+              </VButton>}
               <div className={styles.actions}>
                 {actions.length ? actionSets.map(items => <VButton key={actionKey(items[0])} variant="secondary" density="compact"
                   className={styles.action} isDisabled={items.some(item => item.action.disabled)}

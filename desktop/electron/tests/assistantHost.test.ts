@@ -1199,6 +1199,7 @@ describe("AssistantHost", () => {
     release(Response.json(identity));
     await expect(pending).rejects.toThrow("ASSISTANT_NOT_READY");
     await suspended;
+    await expect(host.request({ operation: "teamRuns" })).rejects.toThrow("ASSISTANT_PROJECTS_SUSPENDED");
     await host.stop();
   });
 

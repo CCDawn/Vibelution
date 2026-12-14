@@ -450,7 +450,11 @@ export class AssistantProjectRegistryConnection {
           projectId: `${readable(readProjectId(row.path) || "project")}:${readable(row.id)}:${hash(row.id).slice(0, 12)}:${realm}`,
           root: row.path, checkedOut: true,
         }));
-        snapshot = await this.registry.reconcile(integrationRoot, candidates);
+        // Truncated labels and the fallback "project" cannot prove a relocation.
+        const id = readProjectId(integrationRoot);
+        const mainIdForRoot = id && id !== "project" && readable(id) === id
+          ? (root: string) => `${id}:main:${hash("main").slice(0, 12)}:${hash(root)}` : undefined;
+        snapshot = await this.registry.reconcile(integrationRoot, candidates, mainIdForRoot);
       } catch (error) {
         await this.suspendOrRetire();
         throw error;

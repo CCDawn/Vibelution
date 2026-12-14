@@ -18,6 +18,8 @@ const styles = {
   content: "grid min-w-0 gap-2 border-t border-vui-border-subtle px-3 pb-3 pt-2",
   features: "m-0 grid gap-2 text-vui-xs",
   feature: "flex min-w-0 flex-wrap justify-between gap-x-3 gap-y-1 [&>dd]:m-0 [&>dd]:text-vui-fg-secondary",
+  project: "min-w-0 flex-1",
+  projectHint: "mt-1 break-words text-vui-xs text-vui-fg-secondary",
   description: "grid min-w-0 gap-1 text-vui-xs text-vui-fg-secondary [&>p]:m-0",
   diagnostic: "!rounded-none !border-0 !bg-transparent !p-0 !shadow-none",
   details: "break-words font-mono text-vui-xs",
