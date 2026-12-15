@@ -1082,7 +1082,7 @@ def test_config_workspace_exposes_editor_schema_without_launcher_owned_startup_s
     assert "runtime" not in sections_by_id
     assert "workbench" not in sections_by_id
     assert "profiles" not in sections_by_id
-    assert sections_by_id["models"]["title"] == "模型库"
+    assert sections_by_id["models"]["title"] == "模型服务"
     assert "模型资产" in sections_by_id["models"]["summary"]
     assert sections_by_id["draft"]["title"] == "高级配置检查"
     assert "JSON" not in sections_by_id["draft"]["title"]

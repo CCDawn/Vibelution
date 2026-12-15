@@ -338,7 +338,7 @@ def _config_sections(lang: str, editor_sections: list[dict[str, Any]] | None = N
             "title": text_for(lang, zh="工作台默认项", en="Workbench Defaults"),
             "summary": text_for(
                 lang,
-                zh="语言、intake mode 和当前工作台默认项可以先在这里快速修改。",
+                zh="设置语言、任务接收方式和工作台默认选项。",
                 en="Language, intake mode, and current workbench defaults can be changed here.",
             ),
         },
@@ -353,7 +353,7 @@ def _config_sections(lang: str, editor_sections: list[dict[str, Any]] | None = N
         },
         {
             "id": "models",
-            "title": text_for(lang, zh="模型库", en="Model Library"),
+            "title": text_for(lang, zh="模型服务", en="Model services"),
             "summary": text_for(
                 lang,
                 zh="集中管理模型资产、服务商账号、密钥、能力检测和模型发现。",
@@ -1974,6 +1974,8 @@ def summarize_model_catalog(
 ) -> dict[str, Any]:
     llm = public_config.get("llm", {}) if isinstance(public_config, dict) else {}
     configured_providers = llm.get("providers", {}) if isinstance(llm, dict) else {}
+    from .agent_model_candidate_service import model_channel_evidence
+
     catalog_providers = state.get("providers", {}) if isinstance(state, dict) else {}
     now = datetime.now(timezone.utc).isoformat()
     providers: dict[str, Any] = {}
@@ -2020,6 +2022,11 @@ def summarize_model_catalog(
         catalog_models = catalog_models if isinstance(catalog_models, dict) else {}
         models: dict[str, Any] = {}
         provider_protocol_status = ""
+        has_verified_pin = False
+        try:
+            current_provider_fingerprint = provider_discovery_fingerprint(configured) if configured else ""
+        except ValueError:
+            current_provider_fingerprint = ""
         for model_key in sorted(set(pinned) | set(catalog_models))[:500]:
             try:
                 model_ref = make_model_ref(str(provider_id), str(model_key))
@@ -2029,12 +2036,10 @@ def summarize_model_catalog(
             pinned_model = pinned_model if isinstance(pinned_model, dict) else {}
             catalog_model = catalog_models.get(model_key, {})
             catalog_model = catalog_model if isinstance(catalog_model, dict) else {}
-            try:
-                current_provider_fingerprint = (
-                    provider_discovery_fingerprint(configured) if configured else ""
-                )
-            except ValueError:
-                current_provider_fingerprint = ""
+            if not has_verified_pin and catalog_model.get("verification"):
+                has_verified_pin = model_channel_evidence(
+                    pinned_model, catalog_model, catalog, current_provider_fingerprint,
+                )["verifiedPinned"]
             protocol_status = (
                 _catalog_protocol_diagnostic(configured, pinned_model)
                 if pinned_model
@@ -2108,6 +2113,7 @@ def summarize_model_catalog(
             "providerId": str(provider_id),
             "status": status,
             "catalogStale": bool(catalog.get("catalogStale")),
+            "hasVerifiedPinnedModel": has_verified_pin,
             "refreshDue": provider_catalog_refresh_due(
                 state,
                 str(provider_id),

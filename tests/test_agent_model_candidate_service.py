@@ -402,6 +402,14 @@ def test_verified_pinned_model_can_be_selected_before_discovery(
     assert by_ref[model_ref]["providerHealthy"] is healthy
     assert by_ref["deepseek_official/unverified"]["providerHealthy"] is False
 
+    # This field describes evidence only. Provider status, enablement and credentials
+    # remain independent in both consumers.
+    from core.web.services.config_service import summarize_model_catalog
+
+    summary = summarize_model_catalog(catalog, public_config=public_config)
+    evidence = summary["providers"]["deepseek_official"]["hasVerifiedPinnedModel"]
+    assert evidence is not bool(model_changes or catalog_changes.get("catalogStale") or evidence_changes)
+
 
 @pytest.mark.parametrize("connected", [True, False])
 def test_chatgpt_subscription_picker_uses_login_state_without_a_token(monkeypatch, connected):

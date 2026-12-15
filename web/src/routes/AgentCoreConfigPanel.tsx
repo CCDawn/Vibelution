@@ -1,4 +1,5 @@
 import { ExternalLink, SquarePen } from "lucide-react";
+import { useId } from "react";
 
 import {
   type AgentLlmBindings,
@@ -6,7 +7,7 @@ import {
   type AgentModelChoice,
   type AgentPermissionPreset,
 } from "../api/types";
-import { VButton, VFieldRow, VNativeInput, VSettingsFormPage, VStringSelect } from "../components/vui";
+import { VButton, VEmptyState, VFieldRow, VNativeInput, VSettingsFormPage, VStringSelect } from "../components/vui";
 import { AgentPermissionPresetControl } from "../components/vui/product/agent-management";
 import {
   AgentContextCompressionPanel,
@@ -31,7 +32,6 @@ export type AgentConfigDraft = {
 export type AgentCoreConfigSelectOption = {
   value: string;
   label: string;
-  title?: string;
 };
 
 export type AgentCoreConfigLlmSlotView = {
@@ -87,6 +87,8 @@ type AgentCoreConfigPanelProps = {
   copy: AgentCoreConfigPanelCopy;
   lang: "zh" | "en";
   agentName: string;
+  loadState: "loading" | "error" | "ready";
+  onRetry: () => void;
   draft: AgentConfigDraft;
   dirty: boolean;
   configDraftDirty: boolean;
@@ -100,8 +102,8 @@ type AgentCoreConfigPanelProps = {
   promptTemplateOptions: AgentCoreConfigSelectOption[];
   toolPolicyOptions: AgentCoreConfigSelectOption[];
   toolPolicyTooltip: string;
-  memoryPolicyOptions: AgentCoreConfigSelectOption[];
   memoryPolicyTooltip: string;
+  memoryPolicyOptions: AgentCoreConfigSelectOption[];
   contextCompressionTitle: string;
   onDraftChange: (patch: Partial<AgentConfigDraft>) => void;
   onLlmSlotModelChange: (slot: AgentLlmSlotDefinition, modelId: string) => void;
@@ -125,9 +127,9 @@ function fallbackReasoningEffortLabel(copy: AgentCoreConfigPanelCopy, value: str
 
 export function AgentCoreConfigPanel({
   section = "all", groupDirty, groupCanSave, onSaveGroup, onResetGroup,
-  copy, lang, agentName, draft, dirty, configDraftDirty, canSave, pending, notice,
+  copy, lang, agentName, loadState, onRetry, draft, dirty, configDraftDirty, canSave, pending, notice,
   title, health, llmSlots, pendingModelRef, promptTemplateOptions,
-  toolPolicyOptions, toolPolicyTooltip, memoryPolicyOptions, memoryPolicyTooltip,
+  toolPolicyOptions, memoryPolicyOptions, toolPolicyTooltip, memoryPolicyTooltip,
   contextCompressionTitle, onDraftChange, onLlmSlotModelChange, onPromoteModel,
   onReasoningEffortChange, onContextCompressionChange, onOpenModelConfig,
   onOpenPromptConfig, onOpenContextConfig, onReset, onSave,
@@ -140,7 +142,15 @@ export function AgentCoreConfigPanel({
   const groupIsDirty = section === "all" ? dirty : groupDirty?.[group] ?? dirty;
   const groupMaySave = section === "all" ? canSave : groupCanSave?.[group] ?? canSave;
   const text = (zh: string, en: string) => lang === "zh" ? zh : en;
-  void toolPolicyTooltip; void memoryPolicyTooltip;
+  const fieldId = useId();
+  const displayNameId = `${fieldId}-display-name`;
+  const promptId = `${fieldId}-prompt`;
+  if (loadState !== "ready") {
+    const failed = loadState === "error";
+    return <VEmptyState className={styles.loadState} role={failed ? "alert" : "status"}
+      title={failed ? text("无法加载 Agent 配置", "Agent configuration could not be loaded") : text("正在加载 Agent 配置…", "Loading Agent configuration…")}
+      actions={failed ? <VButton variant="secondary" onPress={onRetry}>{text("重试", "Retry")}</VButton> : undefined}/>;
+  }
   const reasoning = (view: AgentCoreConfigLlmSlotView) => view.supportsReasoningEffort && view.reasoningEffortOptions.length > 0 ? (
     <VFieldRow label={copy.reasoningEffort} className={styles.fieldRow}>
       <VStringSelect className={styles.selectControl} isDisabled={pending}
@@ -162,10 +172,11 @@ export function AgentCoreConfigPanel({
       </div>
     </VFieldRow>;
   };
-  const select = (label: string, value: string, options: AgentCoreConfigSelectOption[], onChange: (value: string) => void) => (
-    <VFieldRow label={label} className={styles.fieldRow}>
-      <VStringSelect className={styles.selectControl} isDisabled={pending} ariaLabel={label}
-        value={value} options={options} onValueChange={onChange}/>
+  const select = (id: string, label: string, value: string, options: AgentCoreConfigSelectOption[], onChange: (value: string) => void, tooltip?: string) => (
+    <VFieldRow label={label} tooltip={tooltip} htmlFor={id} className={styles.fieldRow}>
+      <VStringSelect className={styles.selectControl} id={id} isDisabled={pending || options.length === 0}
+        ariaLabel={label} value={value} options={options} onValueChange={onChange}
+        placeholder={value ? text("当前配置不可用", "Current selection unavailable") : text("尚未配置", "Not configured")}/>
     </VFieldRow>
   );
   return <VSettingsFormPage title={text("Agent 配置", "Agent configuration")} ariaLabel={title}
@@ -191,17 +202,47 @@ export function AgentCoreConfigPanel({
         <div className={styles.llmSlotGrid}>{advancedLlmSlots.map(view => <div key={view.slot.slot} className={styles.llmSlotField}>{model(view, view.slot.label)}{reasoning(view)}</div>)}</div>
       </details> : null}
       {showBasic ? <>
-        <section className={styles.configGroup}><h3 className={styles.groupTitle}>{text("基本信息", "Basic information")}</h3><div className={styles.groupFields}>
-          <VFieldRow label={text("显示名称", "Display name")} className={styles.fieldRow}><VNativeInput className={styles.control} aria-label={text("显示名称", "Display name")} disabled={pending} value={draft.displayName} onChange={event => onDraftChange({ displayName: event.target.value })}/></VFieldRow>
-          <VFieldRow label={text("提示词模板", "Prompt template")} className={styles.fieldRow}><div className={styles.promptConfigRow}><VStringSelect className={styles.selectControl} isDisabled={pending} ariaLabel={copy.prompt} value={draft.promptTemplateId} options={[{value:"",label:"-"},...promptTemplateOptions]} onValueChange={promptTemplateId => onDraftChange({promptTemplateId})}/><VButton className={styles.quietButton} variant="ghost" aria-label={text("配置提示词", "Configure prompt")} icon={<SquarePen size={14}/>} onPress={onOpenPromptConfig}/></div></VFieldRow>
-          {select(copy.status, draft.status, [{value:"active",label:text("活跃", "Active")}], status => onDraftChange({status}))}
-        </div></section>
-        <section className={styles.configGroup}><h3 className={styles.groupTitle}>{text("权限与策略", "Permissions and policies")}</h3><div className={styles.groupFields}>
-          <VFieldRow label={text("工具调用批准", "Tool approval")} className={styles.fieldRow}><div className={styles.permissionControl}><AgentPermissionPresetControl value={draft.permissionPreset} lang={lang} surface="settings" disabled={pending} pending={pending} agentName={agentName} onChange={permissionPreset => onDraftChange({permissionPreset})}/></div></VFieldRow>
-          {select(copy.tools, draft.toolPolicyId, toolPolicyOptions, toolPolicyId => onDraftChange({toolPolicyId}))}
-          {select(copy.memory, draft.memoryPolicyId, memoryPolicyOptions, memoryPolicyId => onDraftChange({memoryPolicyId}))}
-        </div></section>
-        <details className={styles.advancedConfig}><summary>{text("上下文压缩", "Context compression")}</summary><div className={styles.advancedConfigBody}><AgentContextCompressionPanel copy={copy} lang={lang} policy={draft.contextCompressionPolicy} title={contextCompressionTitle} onPolicyChange={onContextCompressionChange} onOpenContextConfig={onOpenContextConfig}/></div></details>
+        <section className={styles.configGroup}><h3 className={styles.groupTitle}>{text("角色", "Role")}</h3>
+          <div className={styles.groupFields}>
+            <VFieldRow label={text("显示名称", "Display name")} htmlFor={displayNameId} className={styles.fieldRow}>
+              <VNativeInput id={displayNameId} name="displayName" className={styles.control} disabled={pending}
+                value={draft.displayName} onChange={event => onDraftChange({ displayName: event.target.value })}/>
+            </VFieldRow>
+            <VFieldRow label={text("提示词模板", "Prompt template")} htmlFor={promptId} className={styles.fieldRow}>
+              <div className={styles.promptConfigRow}>
+                <VStringSelect id={promptId} className={styles.selectControl} isDisabled={pending}
+                  ariaLabel={text("提示词模板", "Prompt template")} value={draft.promptTemplateId}
+                  placeholder={text("当前模板不可用", "Current template unavailable")}
+                  options={[{ value: "", label: text("使用角色默认模板", "Use role default") }, ...promptTemplateOptions]}
+                  onValueChange={promptTemplateId => onDraftChange({ promptTemplateId })}/>
+                <VButton className={styles.quietButton} variant="ghost" aria-label={text("配置提示词", "Configure prompt")}
+                  icon={<SquarePen size={14}/>} onPress={onOpenPromptConfig}/>
+              </div>
+            </VFieldRow>
+          </div>
+        </section>
+        <section className={styles.configGroup}><h3 className={styles.groupTitle}>{text("工具", "Tools")}</h3>
+          <div className={styles.groupFields}>
+            {select(`${fieldId}-tools`, text("工具能力", "Tool access"), draft.toolPolicyId, toolPolicyOptions, toolPolicyId => onDraftChange({ toolPolicyId }), toolPolicyTooltip)}
+            <VFieldRow label={text("工具调用批准", "Tool approval")} className={styles.fieldRow}><div className={styles.permissionControl}><AgentPermissionPresetControl value={draft.permissionPreset} lang={lang} surface="settings" disabled={pending} pending={pending} agentName={agentName} onChange={permissionPreset => onDraftChange({permissionPreset})}/></div></VFieldRow>
+          </div>
+        </section>
+        <section className={styles.configGroup}><h3 className={styles.groupTitle}>{text("记忆", "Memory")}</h3>
+          <div className={styles.groupFields}>
+            {select(`${fieldId}-memory`, text("记忆范围", "Memory access"), draft.memoryPolicyId, memoryPolicyOptions, memoryPolicyId => onDraftChange({ memoryPolicyId }), memoryPolicyTooltip)}
+          </div>
+        </section>
+        <details className={styles.advancedConfig}>
+          <summary>{text("高级设置", "Advanced settings")}</summary>
+          <div className={styles.advancedConfigBody}>
+            {select(`${fieldId}-status`, copy.status, draft.status, [
+              { value: "active", label: text("活跃", "Active") },
+              ...(draft.status === "archived" ? [{ value: "archived", label: text("已归档", "Archived") }] : []),
+            ], status => onDraftChange({ status }))}
+            <AgentContextCompressionPanel copy={copy} lang={lang} policy={draft.contextCompressionPolicy} title={contextCompressionTitle}
+              onPolicyChange={onContextCompressionChange} onOpenContextConfig={onOpenContextConfig}/>
+          </div>
+        </details>
       </> : null}
     </div>
   </VSettingsFormPage>;

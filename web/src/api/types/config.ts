@@ -187,6 +187,7 @@ export type ConfigCatalogWarning = {
 };
 
 export type ConfigCatalogProvider = {
+  hasVerifiedPinnedModel?: boolean;
   catalogStale: boolean;
   lastAttemptAt: string;
   lastErrorType: string;

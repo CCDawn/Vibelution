@@ -793,7 +793,7 @@ describe("AgentsRoute layout contract", () => {
   it("localizes the workspace health badge and names the avatar editor trigger", () => {
     expect(routeSource).not.toContain("workspaceHealthStatusLabel(healthStatus, lang)");
     expect(routeSource).not.toContain("workspaceHealthStatusDescription(healthStatus, summary, lang)");
-    expect(routeSource).toContain("healthTitle: issueSummary(selectedAgent.health, lang)");
+    expect(routeSource).toContain("healthTitle: pendingHealthLabel ?? issueSummary(selectedAgent.health, lang)");
     expect(detailHeaderPanelSource).toContain("content={healthTitle}");
     expect(detailHeaderPanelSource).toContain("styles.detailHealthStatus");
     expect(avatarEditorPanelSource).toContain("aria-label={copy.editAvatar}");
@@ -865,6 +865,16 @@ describe("AgentsRoute layout contract", () => {
     expect(contextCompressionStyles.compressionPolicyGrid).toBeTruthy();
     expect(contextCompressionStyles.compressionPolicySubgrid).toBeTruthy();
     expect(contextCompressionStyles.compressionPolicyFooter).toBeTruthy();
+  });
+
+  it("keeps basic settings readable and waits for the full configuration", () => {
+    expect(coreConfigPanelSource).toContain('if (loadState !== "ready")');
+    expect(coreConfigPanelSource).toContain('htmlFor={displayNameId}');
+    expect(coreConfigPanelSource).toContain('id={displayNameId} name="displayName"');
+    expect(coreConfigPanelSource).toContain('使用角色默认模板');
+    expect(coreConfigPanelSource).toContain('当前配置不可用');
+    expect(routeSource).toContain('loadState: agentConfigLoadState');
+    expect(routeSource).toContain('issueLabel: pendingHealthLabel ?? issueLabel(agent.health, lang)');
   });
 
   it("shows LLM names in model selectors instead of role-prefixed profile labels", () => {
@@ -1205,7 +1215,7 @@ describe("AgentsRoute layout contract", () => {
     expect(managementHeaderPanelSource).not.toContain("copy.subtitle");
     expect(managementHeaderPanelSource).not.toContain("AgentPageHeader");
     expect(routeSource).not.toContain("<p className={styles.subtitle}>{copy.subtitle}</p>");
-    expect(routeSource).toContain("issueSummary: issueSummary(agent.health, lang)");
+    expect(routeSource).toContain("issueSummary: pendingHealthLabel ?? issueSummary(agent.health, lang)");
     expect(denseListSource).toContain("VTooltip");
     expect(denseListSource).toContain("const rowTooltip");
     expect(denseListSource).toContain("content={rowTooltip}");
@@ -1219,7 +1229,7 @@ describe("AgentsRoute layout contract", () => {
     expect(createPanelSource).not.toContain("content={toolBundleSummary.meta || copy.createAgentToolBundleEmpty}");
     expect(routeSource).not.toContain("<small>{createToolBundleSummaryValue.meta || copy.createAgentToolBundleEmpty}</small>");
     expect(routeSource).not.toContain("<small>{toolBundleMeta(bundle, lang)}</small>");
-    expect(routeSource).toContain("healthTitle: issueSummary(selectedAgent.health, lang)");
+    expect(routeSource).toContain("healthTitle: pendingHealthLabel ?? issueSummary(selectedAgent.health, lang)");
     expect(detailHeaderPanelSource).toContain("className={styles.detailHealthStatus}");
     expect(detailHeaderPanelSource).toContain("VTooltip");
     expect(detailHeaderPanelSource).toContain('<VTooltip content={healthTitle} width="wide">');
@@ -1228,9 +1238,7 @@ describe("AgentsRoute layout contract", () => {
     expect(routeSource).not.toContain("<small>{issueSummary(selectedAgent.health, lang)}</small>");
     expect(coreConfigPanelSource).not.toContain("title={`${slot.required ? copy.requiredSlot : copy.optionalSlot} · ${slot.description}`}");
     expect(routeSource).not.toContain("<small>{slot.required ? copy.requiredSlot : copy.optionalSlot}</small>");
-    expect(routeSource).toContain("const coreConfigToolPolicyTooltip = [");
-    expect(coreConfigPanelSource).not.toContain("description={toolPolicyTooltip}");
-    expect(routeSource).not.toContain("<small>{toolPolicySourceLine}</small>");
+    expect(routeSource).toContain("buildAgentPolicyOptions(workspaceQuery.data, selectedAgent?.agentId, lang)");
     expect(agentCreateDialogSource).toContain('"3 步完成；当前对话会保留在背景中。"');
     expect(createPanelSource).toContain("content={copy.createAgentToolBundlesHint}");
     expect(createPanelSource).not.toContain("title={copy.createAgentHint}");
@@ -1283,7 +1291,7 @@ describe("AgentsRoute layout contract", () => {
     expect(agentStatusPresentationSource).toContain("function issueDisplayTitle");
     expect(agentStatusPresentationSource).toContain("Inbox 有待处理消息");
     expect(agentStatusPresentationSource).toContain("这是 Inbox 待办提醒，不代表配置坏了");
-    expect(routeSource).toContain("issueTone: issueTone(agent.health)");
+    expect(routeSource).toContain('issueTone: pendingHealthLabel ? "info" : issueTone(agent.health)');
     expect(detailHeaderPanelSource).toContain("styles.detailHealthStatus");
     expect(routeSource).toContain("copy.healthNextStep");
     expect(routeSource).toContain("copy.statusReminders");
@@ -1453,8 +1461,7 @@ describe("AgentsRoute layout contract", () => {
     expect(routeSource).toContain('returnLabel: "agents"');
     expect(routeSource).toContain("returnTo: selectedAgentReturnRoute");
     expect(toolSummaryPanelSource).toContain("copy.toolPolicyTitle");
-    expect(routeSource).toContain("toolPolicySourceLine");
-    expect(routeSource).toContain("toolPolicySource?.description");
+    expect(routeSource).toContain("toolPolicySource: selectedAgent.toolPolicySource");
     expect(selectedDetailContentPanelSource).toContain("<AgentConfigPolicyPanePanel");
     expect(configPolicyPanePanelSource).toContain("<AgentToolSummaryPanel");
     expect(routeSource).toContain("onConfigure: () => navigate(selectedAgentToolConfigRoute)");

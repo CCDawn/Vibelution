@@ -603,7 +603,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     return !showingSettingsIndex && (!requestedFocusSectionId || requestedFocusSectionId === sectionId)
       && Boolean(activePage?.memberSectionIds.includes(sectionId));
   }
-  const providerSetupVisible = isSectionVisible("models") && providerConnecting;
+  const providerSetupVisible = isSectionVisible("models") && modelSettingsView === "services" && providerConnecting;
 
   const healthDiagnosticsQuery = useConfigHealthDiagnosticsQuery(isSectionVisible("health-diagnostics"));
 
@@ -1801,7 +1801,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
             ) : null}
             {isSectionVisible("models") && workspace.schemaVersion === 2 && !providerConnecting ? (
               <VButton variant="primary" icon={<Plus size={14} />} isDisabled={structuredActionsDisabled || Boolean(busyAction)}
-                onPress={() => { if (modelConnectionOnly) setModelSettingsView("services"); setProviderConnecting(true); }}>{MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].addService}</VButton>
+                onPress={() => { setModelSettingsView("services"); setProviderConnecting(true); }}>{MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].addService}</VButton>
             ) : null}
             {isSectionVisible("overview") ? <VButton variant="ghost" icon={<RotateCcw size={14} />} isDisabled={Boolean(busyAction)}
               onPress={() => { if (hasLocalConfigChanges) setDiscardDraftOpen(true); else void reloadWorkspace(); }}>{copy.refresh}</VButton> : null}
@@ -1811,7 +1811,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           </div>
         }
         footerClassName={`${styles.saveFooter} ${isSectionVisible("models") ? styles.modelFooter : ""}`}
-        footer={hasLocalConfigChanges || isSectionVisible("models") ? <>
+        footer={!providerSetupVisible && (hasLocalConfigChanges || isSectionVisible("models")) ? <>
           <span className={hasInvalidConfigDraft ? styles.inlineError : styles.helperText} role="status">
             {hasPendingDecisionInput ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].pendingDecision : hasInvalidConfigDraft ? copy.saveBlockedInvalid : hasLocalConfigChanges ? copy.unsavedChanges : copy.statusSaved}
           </span>
@@ -1822,7 +1822,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
             {hasLocalConfigChanges ? <VButton variant="ghost" isDisabled={Boolean(busyAction)} onPress={() => setDiscardDraftOpen(true)}>
               {copy.discardChanges}
             </VButton> : null}
-            <VButton variant="primary" isDisabled={!canApplyConfigWorkspace || providerSetupVisible} isPending={Boolean(busyAction)}
+            <VButton variant="primary" isDisabled={!canApplyConfigWorkspace} isPending={Boolean(busyAction)}
               title={hasInvalidConfigDraft ? copy.saveBlockedInvalid : undefined} onPress={() => { void handleApply(); }} icon={<Save size={14} />}>
               {isSectionVisible("models") && !busyAction ? MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].save : saveButtonLabel}
             </VButton>

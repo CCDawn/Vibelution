@@ -348,6 +348,44 @@ def _safe_int(value: Any) -> int:
         return 0
 
 
+def model_channel_evidence(
+    pinned: dict[str, Any],
+    observed: dict[str, Any],
+    provider_catalog: dict[str, Any],
+    current_provider_fingerprint: str,
+) -> dict[str, Any]:
+    """Use the same per-model call evidence for the settings and Agent pickers."""
+    has_pinned = bool(pinned)
+    verification = observed.get("verification") if isinstance(observed.get("verification"), dict) else {}
+    fingerprint_stale = bool(
+        verification
+        and str(verification.get("providerFingerprint") or "") != current_provider_fingerprint
+    )
+    catalog_fingerprint = str(provider_catalog.get("providerFingerprint") or "")
+    catalog_stale = bool(
+        provider_catalog.get("catalogStale")
+        or (catalog_fingerprint and catalog_fingerprint != current_provider_fingerprint)
+    )
+    runtime_selectable = has_pinned and pinned.get("enabled", True) is not False
+    availability = str(observed.get("availability") or ("pinned" if has_pinned else "unknown"))
+    verification_status = (
+        "stale" if fingerprint_stale else str(verification.get("status") or "unverified")
+    )
+    return {
+        "runtimeSelectable": runtime_selectable,
+        "availability": availability,
+        "catalogStale": catalog_stale,
+        "verificationStatus": verification_status,
+        "verifiedPinned": bool(
+            current_provider_fingerprint
+            and runtime_selectable
+            and availability in {"pinned", "observed"}
+            and verification_status == "verified"
+            and not catalog_stale
+        ),
+    }
+
+
 def _candidate(
     *,
     provider_id: str,
@@ -372,35 +410,16 @@ def _candidate(
         driver_default={},
     )
     image_input = capabilities.get("image_input") if isinstance(capabilities.get("image_input"), dict) else {}
-    verification = observed.get("verification") if isinstance(observed.get("verification"), dict) else {}
-    fingerprint_stale = bool(
-        verification
-        and str(verification.get("providerFingerprint") or "") != current_provider_fingerprint
-    )
-    catalog_fingerprint = str(provider_catalog.get("providerFingerprint") or "")
-    catalog_stale = bool(
-        provider_catalog.get("catalogStale")
-        or (catalog_fingerprint and catalog_fingerprint != current_provider_fingerprint)
-    )
     defaults = pinned.get("defaults") if isinstance(pinned.get("defaults"), dict) else {}
     limits = observed.get("limits") if isinstance(observed.get("limits"), dict) else {}
     protocols = provider.get("protocols") if isinstance(provider.get("protocols"), dict) else {}
     provider_enabled = provider.get("enabled") is True
-    runtime_selectable = has_pinned and pinned.get("enabled", True) is not False
-    availability = str(observed.get("availability") or ("pinned" if has_pinned else "unknown"))
-    verification_status = (
-        "stale" if fingerprint_stale else str(verification.get("status") or "unverified")
-    )
+    channel = model_channel_evidence(pinned, observed, provider_catalog, current_provider_fingerprint)
     provider_channel_health = _provider_channel_health(
         provider_catalog,
         credential_compatibility,
         provider_enabled=provider_enabled,
-        verified_pinned_model=(
-            runtime_selectable
-            and availability in {"pinned", "observed"}
-            and verification_status == "verified"
-            and not catalog_stale
-        ),
+        verified_pinned_model=channel["verifiedPinned"],
     )
     # Protocol-default reasoning for OpenAI Responses pins (same contract as pin/list projection).
     from config.llm_projection import _default_v2_reasoning_effort_defaults
@@ -435,13 +454,13 @@ def _candidate(
         "providerBaseUrl": str(provider.get("base_url") or "").strip(),
         "transport": str(pinned.get("wire_protocol") or protocols.get("default") or "").strip(),
         "source": "both" if has_pinned and has_observed else "pinned" if has_pinned else "discovered",
-        "runtimeSelectable": runtime_selectable,
-        "availability": availability,
-        "catalogStale": catalog_stale,
+        "runtimeSelectable": channel["runtimeSelectable"],
+        "availability": channel["availability"],
+        "catalogStale": channel["catalogStale"],
         "providerStatus": provider_channel_health["providerStatus"],
         "providerHealthy": provider_channel_health["providerHealthy"],
         "providerEnabled": provider_enabled,
-        "verificationStatus": verification_status,
+        "verificationStatus": channel["verificationStatus"],
         "capabilities": capabilities,
         "supportsImageInput": (
             True

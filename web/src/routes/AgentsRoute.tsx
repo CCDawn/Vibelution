@@ -286,6 +286,7 @@ import {
   type ToolPermissionGroup,
   type ToolPolicyMode,
 } from "./agents/agentRoutePolicyDraftModel";
+import { buildAgentPolicyOptions, distinguishAgentConfigOptions } from "./agents/agentConfigOptionPresentation";
 import {
   mergeAgentConfigDraftGroup,
   mergeCleanAgentConfigDraftGroups,
@@ -535,6 +536,14 @@ export function AgentsRoute() {
     fullError: workspaceQuery.isError,
   });
   const hasAgentWorkspace = workspaceQueryState.hasWorkspace;
+  const agentConfigLoadState = workspaceQuery.data ? "ready" : workspaceQuery.isError ? "error" : "loading";
+  const hasFullHealth = Boolean(workspace && workspace === workspaceQuery.data);
+  const pendingHealthLabel = hasFullHealth ? null
+    : agentConfigLoadState === "error"
+      ? (lang === "zh" ? "状态暂不可用" : "Health unavailable")
+      : fullWorkspaceNeeded
+        ? (lang === "zh" ? "检查中…" : "Checking…")
+        : (lang === "zh" ? "待检查" : "Not checked");
   const agentWorkspaceInitialLoading = !hasAgentWorkspace && (
     agentSummaryQuery.isPending
     || (fullWorkspaceNeeded && workspaceQuery.isPending)
@@ -955,10 +964,6 @@ export function AgentsRoute() {
   const contextCompressionPolicyLine = `${contextCompressionPolicySource} · ${copy.contextCompressionEffective}: ${numberFormatter.format(
     Math.max(0, Number(contextCompressionEffectiveLimit) || 0),
   )} · ${copy.contextCompressionWindow}: ${numberFormatter.format(Math.max(0, Number(contextCompressionWindowLimit) || 0))}`;
-  const toolPolicySource = selectedAgent?.toolPolicySource;
-  const toolPolicySourceLine = toolPolicySource
-    ? `${toolPolicySource.label} · ${toolPolicySource.allowedToolCount} ${copy.tools}${toolPolicySource.mutatingToolCount ? ` · ${toolPolicySource.mutatingToolCount} ${lang === "zh" ? "个可写/命令工具" : "mutating tools"}` : ""}`
-    : copy.toolPolicyPickerHint;
   const coreConfigLlmSlots = useMemo<AgentCoreConfigLlmSlotView[]>(
     () => llmSlots.map((slot) => {
       const selectedModelId = agentLlmSlotModelId(configDraft.llmBindings, slot);
@@ -985,24 +990,14 @@ export function AgentsRoute() {
     }),
     [configDraft.llmBindings, configDraft.reasoningEffortBySlot, lang, llmSlots, workspace?.agentModelChoices],
   );
-  const coreConfigToolPolicyOptions = useMemo(
-    () => (workspace?.toolPolicies ?? []).map((policy) => ({
-      value: policy.policyId,
-      label: `${policy.policyId} · ${policy.allowedToolCount}/${policy.blockedToolCount}`,
-    })),
-    [workspace?.toolPolicies],
+  const coreConfigPolicyOptions = useMemo(
+    () => buildAgentPolicyOptions(workspaceQuery.data, selectedAgent?.agentId, lang),
+    [lang, selectedAgent?.agentId, workspaceQuery.data],
   );
-  const coreConfigMemoryPolicyOptions = useMemo(
-    () => (workspace?.memoryPolicies ?? []).map((policy) => ({
-      value: policy.policyId,
-      label: `${policy.policyId} · ${policy.privateMemoryRoot || "-"}`,
-    })),
-    [workspace?.memoryPolicies],
+  const coreConfigPromptOptions = useMemo(
+    () => distinguishAgentConfigOptions(bulkPromptTemplateOptions.filter(({ value }) => value.trim()), lang),
+    [bulkPromptTemplateOptions, lang],
   );
-  const coreConfigToolPolicyTooltip = [
-    toolPolicySourceLine,
-    toolPolicySource?.description || copy.toolPolicyPickerHint,
-  ].filter(Boolean).join("\n");
 
   function setCreateWizardOpen(open: boolean) {
     setSearchParams((current) => {
@@ -1943,9 +1938,9 @@ export function AgentsRoute() {
           runtimeLabel: runtimeStatusLabel(agent, lang),
           runtimeTone: runtimeStatusTone(agent),
           modes: uniqueModes(agent).slice(0, 3).map((mode) => modeLabel(mode, lang)),
-          issueLabel: issueLabel(agent.health, lang),
-          issueTone: issueTone(agent.health),
-          issueSummary: issueSummary(agent.health, lang),
+          issueLabel: pendingHealthLabel ?? issueLabel(agent.health, lang),
+          issueTone: pendingHealthLabel ? "info" : issueTone(agent.health),
+          issueSummary: pendingHealthLabel ?? issueSummary(agent.health, lang),
           active: selectedAgent?.agentId === agent.agentId,
           bulkSelected: selectedBulkAgentIds.has(agent.agentId),
           selectLabel: `${copy.bulkSelected}: ${display.name}`,
@@ -1953,7 +1948,7 @@ export function AgentsRoute() {
       }),
     }));
     return { denseColumns: columns, agentRowLookup: lookup };
-  }, [copy, lang, selectedAgent?.agentId, selectedBulkAgentIds, visibleAgentColumns]);
+  }, [copy, lang, pendingHealthLabel, selectedAgent?.agentId, selectedBulkAgentIds, visibleAgentColumns]);
 
   const selectedAgentOverviewPanel = useMemo<{
     facts: AgentOverviewFact[];
@@ -2238,7 +2233,7 @@ export function AgentsRoute() {
     }, null);
     const modelFact = selectedAgentOverviewPanel?.facts.find((fact) => fact.id === "model");
     const healthTone = issueTone(selectedAgent.health);
-    const statusTone = healthTone === "blocking"
+    const statusTone = pendingHealthLabel ? "neutral" as const : healthTone === "blocking"
       ? "danger" as const
       : healthTone === "warning"
         ? "warning" as const
@@ -2283,7 +2278,7 @@ export function AgentsRoute() {
       summary: {
         statusLabel: runtimeStatusLabel(selectedAgent, lang),
         statusTone,
-        statusDetail: `${issueLabel(selectedAgent.health, lang)} · ${issueSummary(selectedAgent.health, lang)}`,
+        statusDetail: pendingHealthLabel ?? `${issueLabel(selectedAgent.health, lang)} · ${issueSummary(selectedAgent.health, lang)}`,
         modelLabel: modelFact?.value || "-",
         modelDetail: modelFact?.title || "-",
         revisionLabel: Number.isFinite(selectedAgent.configRevision)
@@ -2333,6 +2328,7 @@ export function AgentsRoute() {
     lang,
     managementBrief,
     overviewOperations,
+    pendingHealthLabel,
     selectedAgent,
     selectedAgentOverviewPanel,
     selectedTeamRelations,
@@ -2351,9 +2347,9 @@ export function AgentsRoute() {
       agentName: agentLabel(selectedAgent),
       roleLabel: agentFunctionalLabel(selectedAgent, lang),
       roleTone: agentFunctionTone(selectedAgent, lang),
-      healthTitle: issueSummary(selectedAgent.health, lang),
-      healthTone: issueTone(selectedAgent.health),
-      healthLabel: issueLabel(selectedAgent.health, lang),
+      healthTitle: pendingHealthLabel ?? issueSummary(selectedAgent.health, lang),
+      healthTone: pendingHealthLabel ? "info" : issueTone(selectedAgent.health),
+      healthLabel: pendingHealthLabel ?? issueLabel(selectedAgent.health, lang),
       inspectorLabel: lang === "zh" ? "检查器" : "Inspector",
       inspectorOpen,
       runLabel: copy.run,
@@ -2381,7 +2377,7 @@ export function AgentsRoute() {
         managementBriefHint: copy.managementBriefHint,
         managementBriefTitle: copy.managementBriefTitle,
         nextActionsTitle: copy.nextActionsTitle,
-        nextAllReady: copy.nextAllReady,
+        nextAllReady: pendingHealthLabel ?? copy.nextAllReady,
       },
       onOpenRoute: (route: string) => {
         void navigate(route);
@@ -2405,6 +2401,8 @@ export function AgentsRoute() {
         copy,
         lang,
         agentName: agentLabel(selectedAgent),
+        loadState: agentConfigLoadState,
+        onRetry: () => { void workspaceQuery.refetch(); },
         draft: configDraft,
         dirty: configDirty,
         configDraftDirty: configDraftPresenceDirty,
@@ -2428,11 +2426,11 @@ export function AgentsRoute() {
         pendingModelRef: promoteAgentModelMutation.isPending
           ? promoteAgentModelMutation.variables?.candidate.modelRef ?? ""
           : "",
-        promptTemplateOptions: bulkPromptTemplateOptions,
-        toolPolicyOptions: coreConfigToolPolicyOptions,
-        toolPolicyTooltip: coreConfigToolPolicyTooltip,
-        memoryPolicyOptions: coreConfigMemoryPolicyOptions,
+        promptTemplateOptions: coreConfigPromptOptions,
+        toolPolicyOptions: coreConfigPolicyOptions.tools,
+        toolPolicyTooltip: copy.toolPolicyPickerHint,
         memoryPolicyTooltip: copy.memoryPolicyPickerHint,
+        memoryPolicyOptions: coreConfigPolicyOptions.memory,
         contextCompressionTitle: contextCompressionPolicyLine,
         onDraftChange: updateDraft,
         onLlmSlotModelChange: (slot, modelId) => {
@@ -2516,6 +2514,7 @@ export function AgentsRoute() {
         onSave: saveTaskProfile,
       } : null,
       healthMaintenance: {
+        pendingLabel: pendingHealthLabel,
         copy: {
           handleInboxNow: copy.handleInboxNow,
           maintenanceHint: copy.maintenanceHint,
@@ -2759,7 +2758,7 @@ export function AgentsRoute() {
     avatarEditorOpen,
     avatarOptionsQuery.data,
     avatarOptionsQuery.isPending,
-    bulkPromptTemplateOptions,
+    agentConfigLoadState,
     canArchiveAgent,
     canPurgeAgent,
     canResetAgent,
@@ -2781,9 +2780,8 @@ export function AgentsRoute() {
     contextCompressionPolicyLine,
     copy,
     coreConfigLlmSlots,
-    coreConfigMemoryPolicyOptions,
-    coreConfigToolPolicyOptions,
-    coreConfigToolPolicyTooltip,
+    coreConfigPolicyOptions,
+    coreConfigPromptOptions,
     delegationPolicyDraft,
     focusedMessageId,
     focusedOverview,
@@ -2800,6 +2798,8 @@ export function AgentsRoute() {
     overviewOperations,
     overviewResources,
     panes,
+    pendingHealthLabel,
+    workspaceQuery.refetch,
     promoteAgentModelMutation.isPending,
     promoteAgentModelMutation.variables,
     resetOptions,

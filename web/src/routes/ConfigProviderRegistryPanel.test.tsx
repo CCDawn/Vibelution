@@ -1166,8 +1166,39 @@ describe("ConfigProviderRegistryPanel", () => {
     const untested = { ...provider([model("manual", "pinned")]), status: "not_discovered" as const, lastSuccessAt: "", lastAttemptAt: "" };
     const markup = renderToStaticMarkup(<ConfigProviderRegistryPanel {...panelProps([], { rows: [untested] })} />);
     expect(markup).toContain('data-provider-freshness="unchecked"');
+    expect(markup).toContain('data-provider-dot="warn"');
+    expect(markup).toContain(`title="${CONFIG_COPY.zh.providerStatusNotDiscovered}"`);
     expect(markup).not.toContain("模型目录已同步");
     expect(markup).toContain("manual");
+  });
+
+  it("shows a verified channel with an unchecked catalog while keeping model results distinct", async () => {
+    const row: ProviderRegistryRow = {
+      ...provider([
+        { ...model("verified", "pinned"), verificationStatus: "verified" },
+        model("untested", "pinned"),
+      ]),
+      status: "not_discovered",
+      hasVerifiedPinnedModel: true,
+      lastSuccessAt: "",
+      lastAttemptAt: "",
+      refreshDue: true,
+    };
+    const { container } = await mountWorkspace(panelProps([], { rows: [row] }));
+
+    const dot = container.querySelector('[data-provider-enabled] [data-provider-dot="ok"]');
+    expect(dot?.getAttribute("title")).toBe(CONFIG_COPY.zh.providerStatusCallVerifiedCatalogUnchecked);
+    expect(container.querySelector('[data-provider-freshness="unchecked"]')).not.toBeNull();
+    expect(container.querySelector('[data-vui-region="config-provider-connection"]')?.textContent)
+      .toContain(CONFIG_COPY.zh.providerStatusCallVerifiedCatalogUnchecked);
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-model-row="relay_a/verified"] button')!.click());
+    expect(container.querySelector('[data-model-detail="relay_a/verified"] [data-model-section="verification"]')?.textContent)
+      .toContain(CONFIG_COPY.zh.verifyPassed);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-model-row="relay_a/untested"] button')!.click());
+    const untested = container.querySelector('[data-model-detail="relay_a/untested"] [data-model-section="verification"]');
+    expect(untested?.textContent).toContain(CONFIG_COPY.zh.verifyUntested);
+    expect(untested?.textContent).not.toContain(CONFIG_COPY.zh.verifyPassed);
   });
 
   it("pins in-use providers to the top with a badge and no extra words", () => {

@@ -622,6 +622,29 @@ describe("configProviderLogic", () => {
     expect(ABNORMAL_PROVIDER_STATUSES.has("auth_failed")).toBe(true);
   });
 
+  it("uses current pinned-model evidence only to clear an unchecked catalog's warning", () => {
+    const [row] = deriveProviderRegistryRows(providers, {
+      ...catalog,
+      providers: {
+        ...catalog.providers,
+        relay_a: {
+          ...catalog.providers.relay_a,
+          status: "not_discovered",
+          hasVerifiedPinnedModel: true,
+        },
+      },
+    });
+
+    expect(row.status).toBe("not_discovered");
+    expect(deriveProviderDotClass(row)).toBe("ok");
+    expect(deriveProviderDotClass({ ...row, hasVerifiedPinnedModel: false })).toBe("warn");
+    expect(deriveProviderDotClass({ ...row, credentialState: "missing" })).toBe("warn");
+    expect(deriveProviderDotClass({ ...row, enabled: false })).toBe("off");
+    for (const status of ["auth_failed", "discovery_failed", "protocol_mismatch", "blocked"]) {
+      expect(deriveProviderDotClass({ ...row, status })).toBe("warn");
+    }
+  });
+
   it("derives the off dot from the Wave 2 enable switch, winning over health", () => {
     // Disabled-but-healthy still reads off: gray means "stopped", never "broken".
     expect(deriveProviderDotClass({ credentialState: "configured", status: "reachable", enabled: false })).toBe("off");

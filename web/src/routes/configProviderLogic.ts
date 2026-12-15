@@ -21,6 +21,7 @@ export type ProviderRegistryRow = {
   defaultProtocol: string;
   pinnedCount: number;
   status: ConfigProviderStatus | "configured";
+  hasVerifiedPinnedModel?: boolean;
   lastAttemptAt: string;
   lastErrorType?: string;
   lastSuccessAt: string;
@@ -53,18 +54,22 @@ export const ABNORMAL_PROVIDER_STATUSES = new Set([
   "not_discovered",
 ]);
 
+type ProviderHealthRow = Pick<ProviderRegistryRow, "credentialState" | "status" | "hasVerifiedPinnedModel">;
+
 /**
  * Healthy asset: has key AND connection is usable (or only mildly stale).
  * Abnormal: key exists but auth/discovery/protocol is broken — collapse by default.
  */
 export function isHealthyProviderAsset(
-  row: Pick<ProviderRegistryRow, "credentialState" | "status">,
+  row: ProviderHealthRow,
 ): boolean {
   if (!isReadyProviderAsset(row)) return false;
-  return !ABNORMAL_PROVIDER_STATUSES.has(String(row.status || "").trim());
+  const status = String(row.status || "").trim();
+  return !ABNORMAL_PROVIDER_STATUSES.has(status)
+    || (status === "not_discovered" && row.hasVerifiedPinnedModel === true);
 }
 
-export function partitionReadyProviderAssets<T extends Pick<ProviderRegistryRow, "credentialState" | "status">>(
+export function partitionReadyProviderAssets<T extends ProviderHealthRow>(
   rows: readonly T[],
 ): { healthy: T[]; abnormal: T[] } {
   const ready = filterReadyProviderAssets(rows);
@@ -237,7 +242,7 @@ export type ProviderListRow = {
 
 /** Single source of the availability-only dot rule for the provider list. */
 export function deriveProviderDotClass(
-  row: Pick<ProviderRegistryRow, "credentialState" | "status" | "enabled">,
+  row: ProviderHealthRow & Pick<ProviderRegistryRow, "enabled">,
 ): ProviderDotClass {
   // Wave 2: operator disable wins over connection health — gray reads "stopped",
   // never "broken", so an enabled=false provider never shows the warn dot.
@@ -408,6 +413,7 @@ export function deriveProviderRegistryRows(
         defaultProtocol: provider.default_protocol,
         pinnedCount: Math.max(provider.pinned_count, pinnedFromModels),
         status: observed?.status ?? "configured",
+        hasVerifiedPinnedModel: observed?.hasVerifiedPinnedModel,
         lastAttemptAt: observed?.lastAttemptAt ?? "",
         lastErrorType: observed?.lastErrorType ?? "",
         lastSuccessAt: observed?.lastSuccessAt ?? "",

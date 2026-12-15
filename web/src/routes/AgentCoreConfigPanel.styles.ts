@@ -6,6 +6,7 @@ import {
 
 const styles = {
   configEditor: "!flex !p-0 !gap-0 !bg-vui-surface-panel min-w-0",
+  loadState: "m-4",
   editorBody: agentConfigEditorClass,
   footer: agentConfigFooterClass,
   editorGrid: agentConfigContentClass,

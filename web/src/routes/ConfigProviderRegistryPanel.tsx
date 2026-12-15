@@ -44,6 +44,7 @@ import {
   canTestProviderModel,
   defaultProviderModelFilter,
   deriveModelDotClass,
+  deriveProviderDotClass,
   deriveProviderListRows,
   deriveProviderMergeCandidate,
   deriveProviderModelActionState,
@@ -206,7 +207,9 @@ function providerStatusLabel(status: string, labels: ProviderStatusLabels): stri
  * ok → 可用；off → 已停用；warn 且无具体异常 → 异常或未检测；其余 → 具体异常短语（如「认证失败」）。
  */
 function providerDotTitle(dotClass: ProviderDotClass, status: string, copy: ConfigCopy): string {
-  if (dotClass === "ok") return copy.providerDotOk;
+  if (dotClass === "ok") {
+    return status === "not_discovered" ? copy.providerStatusCallVerifiedCatalogUnchecked : copy.providerDotOk;
+  }
   if (dotClass === "off") return copy.providerDotOff;
   const healthyStatuses = new Set(["reachable", "configured", "stale", ""]);
   if (healthyStatuses.has(status)) return copy.providerDotWarn;
@@ -1108,6 +1111,8 @@ function DiagnosticsTab({
   onDiscover: (providerId: string) => void;
 }) {
   const isCritical = ["auth_failed", "protocol_mismatch", "blocked", "discovery_failed"].includes(provider.status);
+  const catalogUnchecked = provider.status === "not_discovered";
+  const refreshDue = !catalogUnchecked && provider.refreshDue;
   return (
     <div className={styles.tabSurface}>
       {isCritical ? (
@@ -1116,8 +1121,8 @@ function DiagnosticsTab({
         </p>
       ) : null}
       <VStateSurface
-        tone={isCritical ? "error" : provider.refreshDue ? "unavailable" : "info"}
-        title={provider.refreshDue ? copy.refreshDueTitle : copy.registryDiagnosticsTitle}
+        tone={isCritical ? "error" : refreshDue ? "unavailable" : "info"}
+        title={catalogUnchecked ? copy.providerStatusNotDiscovered : refreshDue ? copy.refreshDueTitle : copy.registryDiagnosticsTitle}
         facts={[
           { key: "attempt", label: copy.factLastAttempt, value: provider.lastAttemptAt || copy.valueNever },
           { key: "success", label: copy.factLastSuccess, value: provider.lastSuccessAt || copy.valueNever },
@@ -1527,6 +1532,9 @@ export function ConfigProviderRegistryPanel({
                       onPress={() => openInspector(provider.providerId)}>{copy.advancedManage}</VButton>
                   </VActionGroup>
                 )} />
+              {provider.status === "not_discovered" && deriveProviderDotClass(provider) === "ok" ? (
+                <div><VStatusChip tone="success">{copy.providerStatusCallVerifiedCatalogUnchecked}</VStatusChip></div>
+              ) : null}
               <VSettingsGroupCard>
                 <VSettingsRow label={copy.baseUrlRowLabel} description={provider.baseUrl || copy.notConfigured}
                   control={<VButton data-provider-action="route" variant="secondary" isDisabled={disabled}

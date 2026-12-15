@@ -440,7 +440,10 @@ describe("ConfigRoute layout contract", () => {
     expect(quickSetupStyles.twoFields).toContain("max-[640px]:grid-cols-[minmax(0,1fr)]");
     expect(quickSetupStyles.control).toContain("!h-10");
     expect(quickSetupStyles.control).toContain("max-[640px]:!h-11");
-    expect(quickSetupStyles.modelInput).toContain("max-[640px]:flex-wrap");
+    expect(quickSetupStyles.modelInput).toContain("grid-cols-[minmax(0,1fr)_auto]");
+    expect(quickSetupStyles.modelInput).toContain("max-[640px]:grid-cols-[minmax(0,1fr)]");
+    expect(quickSetupStyles.modelInput).not.toContain("!w-0");
+    expect(routeSourceRaw).toContain("footer={!providerSetupVisible &&");
     expect(quickSetupStyles.primaryAction).toContain("min-h-10");
     expect(styles.providerModeButton).not.toMatch(/min-h-|font-size/);
     // The page header owns creation; the service rail contains search and rows.
