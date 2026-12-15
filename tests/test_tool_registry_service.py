@@ -338,7 +338,7 @@ def test_tool_registry_exposes_tool_bundle_membership_without_duplicating_genera
     generated = next(item for item in payload["tools"] if item["name"] == created["name"])
 
     assert read_file["source"] == "built_in"
-    assert read_file["bundleIds"] == []
+    assert read_file["bundleIds"] == ["core", "coding"]
     assert generated["bundleIds"] == []
 
 

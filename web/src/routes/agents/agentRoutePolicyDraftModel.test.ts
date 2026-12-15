@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { AgentConfigWorkspace, AgentConfigWorkspaceAgent } from "../../api/types";
 import {
+  applyBundleToPolicyDraft,
   defaultMemoryPolicy,
   defaultToolPolicy,
   delegationPolicyDraftFromAgent,
@@ -120,5 +121,33 @@ describe("agentRoutePolicyDraftModel", () => {
     expect(defaultToolPolicy("x").policyId).toBe("x");
     expect(defaultMemoryPolicy("m").policyId).toBe("m");
     expect(defaultMemoryPolicy("m").enabled).toBe(true);
+  });
+});
+
+describe("coding tool bundle", () => {
+  const coding = {
+    bundleId: "coding", toolNames: ["read_file_tool", "apply_patch_tool"],
+    preferredToolNames: ["apply_patch_tool"],
+  } as Parameters<typeof applyBundleToPolicyDraft>[1];
+  const draft = {
+    ...toolPolicyDraftFromAgent(null), readScopes: [], writeScopes: [],
+    allowedTools: ["glob_tool"], blockedTools: ["apply_patch_tool"],
+  };
+
+  it("preserves blocked edits without granting write access during merge", () => {
+    const merged = applyBundleToPolicyDraft(draft, coding, "merge");
+    expect(merged.allowedTools).toEqual(["glob_tool", "read_file_tool"]);
+    expect(merged.preferredTools).not.toContain("apply_patch_tool");
+    expect(merged.writeScopes).toEqual([]);
+  });
+
+  it("adds private access for enabled edits and keeps existing scopes", () => {
+    const merged = applyBundleToPolicyDraft({ ...draft, blockedTools: [], readScopes: ["shared"] }, coding, "merge");
+    expect(merged.readScopes).toEqual(["private", "shared"]);
+    expect(merged.writeScopes).toEqual(["private"]);
+    const replaced = applyBundleToPolicyDraft(draft, coding, "replace");
+    expect(replaced.allowedTools).toEqual(["apply_patch_tool", "read_file_tool"]);
+    expect(replaced.blockedTools).toEqual([]);
+    expect(replaced.writeScopes).toEqual(["private"]);
   });
 });

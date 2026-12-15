@@ -495,6 +495,8 @@ def _build_key_tools() -> List[BaseTool]:
         带可杀超时与取消检查；rg 不可用时回退纯 Python 扫描。超时/取消时
         返回已收集的部分结果与显式截断提示。普通 Chat/Coding Agent 默认用
         cli_tool + rg；需要结构化搜索结果（路径/行号/匹配片段）时用本工具。
+        定位文件后用 read_file_tool 读取，勿用多轮搜索拼接文件。重复检索无需逐次播报。
+        修改任务先核对本轮可调用的读写和执行工具。缺少必要能力时直接报告缺项，停止无效检索。
 
         Args:
             regex_pattern: 正则表达式模式
@@ -1606,6 +1608,7 @@ def _build_key_tools() -> List[BaseTool]:
         支持编码自动检测、行号显示、分页读取。
         读取文件内容用这个工具；git、测试和编译交给 `cli_tool`。
         修改已有文件前，用 offset=0 且 max_lines=0 把文件从头到尾读完。
+        私有工作区的文件可按写入时的相对路径读取。运行该文件时 cli_tool 的 cwd 使用文件所在目录。
 
         Args:
             file_path: 文件路径（相对或绝对）
@@ -1629,7 +1632,7 @@ def _build_key_tools() -> List[BaseTool]:
         并且文件在那次读取之后没有变化；否则返回错误，请重新完整读取后再写。
 
         Args:
-            file_path: 文件路径（相对路径自动前缀 workspace/）
+            file_path: 文件路径（相对路径写入当前工作区，返回实际位置）
             content: 文件内容
 
         Returns:

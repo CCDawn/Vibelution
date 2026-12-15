@@ -1,3 +1,4 @@
+import { applyBundleToPolicyDraft } from "./agents/agentRoutePolicyDraftModel";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -786,7 +787,9 @@ function buildAgentCapabilityPreview(draft: AgentToolPolicyDraft, tools: ToolReg
     explicitAllowed,
     writeBoundaryLabel: draft.writeScopes.includes("shared")
       ? lang === "zh" ? "私人与共享" : "Private and shared"
-      : lang === "zh" ? "仅私人" : "Private only",
+      : draft.writeScopes.includes("private")
+        ? lang === "zh" ? "仅私人" : "Private only"
+        : lang === "zh" ? "未开放文件写入" : "File writes disabled",
   };
 }
 
@@ -1743,37 +1746,7 @@ export function ToolsRoute() {
   }
 
   function applyToolBundle(bundle: ToolBundle, mode: "merge" | "replace") {
-    setToolPolicyDraft((current) => {
-      const bundleTools = sortedIds(bundle.toolNames ?? []);
-      const bundlePreferred = sortedIds((bundle.preferredToolNames ?? []).filter((tool) => bundleTools.includes(tool)));
-      if (mode === "replace") {
-        return normalizeToolPolicyDraftForAgent({
-          ...current,
-          allowedTools: bundleTools,
-          preferredTools: bundlePreferred,
-          blockedTools: [],
-        }, activePolicyAgent);
-      }
-      const allowed = new Set(current.allowedTools);
-      const preferred = new Set(current.preferredTools);
-      const blocked = new Set(current.blockedTools);
-      for (const tool of bundleTools) {
-        if (!blocked.has(tool)) {
-          allowed.add(tool);
-        }
-      }
-      for (const tool of bundlePreferred) {
-        if (!blocked.has(tool)) {
-          preferred.add(tool);
-        }
-      }
-      return normalizeToolPolicyDraftForAgent({
-        ...current,
-        allowedTools: sortedIds(Array.from(allowed)),
-        preferredTools: sortedIds(Array.from(preferred).filter((tool) => allowed.has(tool))),
-        blockedTools: sortedIds(Array.from(blocked)),
-      }, activePolicyAgent);
-    });
+    setToolPolicyDraft(current => applyBundleToPolicyDraft(current, bundle, mode));
   }
 
   function saveToolPolicy() {
@@ -2250,6 +2223,11 @@ export function ToolsRoute() {
                 {lang === "zh"
                   ? `可见 ${toolPolicyPreview.preview.visibleTools.length}，可执行 ${toolPolicyPreview.preview.executableTools.length}，不可用 ${toolPolicyPreview.preview.unavailableTools.length}，需审批 ${toolPolicyPreview.preview.approvalRequiredTools.length}；影响 ${toolPolicyPreview.impact.affectedAgentCount} 个 Agent。`
                   : `${toolPolicyPreview.preview.visibleTools.length} visible, ${toolPolicyPreview.preview.executableTools.length} executable, ${toolPolicyPreview.preview.unavailableTools.length} unavailable, ${toolPolicyPreview.preview.approvalRequiredTools.length} approval-required; affects ${toolPolicyPreview.impact.affectedAgentCount} Agents.`}
+                {toolPolicyPreview.preview.visibleTools.length > toolPolicyPreview.preview.executableTools.length && (
+                  <div>{lang === "zh" ? "当前不可执行的工具 " : "Not executable "}
+                    {toolPolicyPreview.preview.visibleTools.filter(name => !toolPolicyPreview.preview.executableTools.includes(name)).join(", ")}
+                  </div>
+                )}
               </VStateSurface>
             ) : null}
               <section className={styles.policyDraftPanel}>
@@ -2397,7 +2375,8 @@ export function ToolsRoute() {
               <div className={styles.workspaceScopePanel}>
                 <span>{lang === "zh" ? "工作空间写入" : "Workspace write"}</span>
                 <label>
-                  <VNativeInput type="checkbox" checked disabled />
+                  <VNativeInput type="checkbox" checked={toolPolicyDraft.writeScopes.includes("private")}
+                    onChange={event => toggleToolPolicyScope("writeScopes", "private", event.target.checked)} />
                   {lang === "zh" ? "私人工作区" : "Private workspace"}
                 </label>
                 <label>

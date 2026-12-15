@@ -257,3 +257,22 @@ def test_validate_and_update_reject_invalid_enum_values_before_service(configure
         },
     )
     assert aliased.status_code == 200, aliased.text
+
+
+def test_preview_warns_about_visible_but_unusable_writes(configured_agent):
+    preview = tool_policy_configuration_service.validate_tool_policy_configuration(
+        configured_agent["agentId"],
+        {"allowedTools": ["dangerous_tool"], "preferredTools": [], "writeScopes": []},
+    )
+    assert "dangerous_tool" in preview["preview"]["visibleTools"]
+    assert "dangerous_tool" not in preview["preview"]["executableTools"]
+    assert any("dangerous_tool" in warning for warning in preview["validation"]["warnings"])
+
+
+def test_coding_bundle_includes_a_complete_edit_cycle():
+    from core.web.services.tool_catalog import list_tool_bundles
+
+    bundles = {bundle["bundleId"]: bundle for bundle in list_tool_bundles()}
+    assert {"read_file_tool", "write_file_tool", "apply_patch_tool", "cli_tool"} <= set(bundles["coding"]["toolNames"])
+    assert "read_file_tool" in bundles["core"]["toolNames"]
+    assert "cli_tool" not in bundles["core"]["toolNames"]

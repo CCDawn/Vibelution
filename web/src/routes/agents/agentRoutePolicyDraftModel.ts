@@ -89,10 +89,33 @@ export function draftSyncSourceFromAgent(
   };
 }
 
+export function applyBundleToPolicyDraft(
+  current: AgentToolPolicyDraft,
+  bundle: ToolBundle,
+  mode: ToolBundleApplyMode,
+): AgentToolPolicyDraft {
+  const replace = mode === "replace";
+  const blockedTools = replace ? [] : current.blockedTools;
+  const names = sortedIds(bundle.toolNames ?? []);
+  const allowedTools = sortedIds([...(replace ? [] : current.allowedTools), ...names])
+    .filter(name => !blockedTools.includes(name));
+  const preferredTools = sortedIds([
+    ...(replace ? [] : current.preferredTools),
+    ...(bundle.preferredToolNames ?? []).filter(name => names.includes(name)),
+  ]).filter(name => allowedTools.includes(name));
+  const coding = bundle.bundleId === "coding" && names.some(name =>
+    ["apply_patch_tool", "apply_diff_edit_tool", "write_file_tool"].includes(name) && allowedTools.includes(name));
+  return {
+    allowedTools, preferredTools, blockedTools,
+    readScopes: coding ? sortedIds([...current.readScopes, "private"]) : current.readScopes,
+    writeScopes: coding ? sortedIds([...current.writeScopes, "private"]) : current.writeScopes,
+  };
+}
+
 export function buildAgentCapabilityPreview(
   draft: AgentToolPolicyDraft,
   tools: ToolRegistryItem[],
-  copy: { sharedWriteScope: string; privateWriteScope: string },
+  copy: { sharedWriteScope: string; privateWriteScope: string; noWriteScope: string },
 ): AgentCapabilityPreview {
   const allowed = new Set(draft.allowedTools);
   const blocked = new Set(draft.blockedTools);
@@ -105,7 +128,7 @@ export function buildAgentCapabilityPreview(
     inherited: Math.max(0, tools.length - allowed.size - blocked.size),
     highRiskAllowed,
     explicitAllowed,
-    writeBoundaryLabel: draft.writeScopes.includes("shared") ? copy.sharedWriteScope : copy.privateWriteScope,
+    writeBoundaryLabel: draft.writeScopes.includes("shared") ? copy.sharedWriteScope : draft.writeScopes.includes("private") ? copy.privateWriteScope : copy.noWriteScope,
   };
 }
 

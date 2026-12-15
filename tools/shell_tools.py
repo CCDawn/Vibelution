@@ -1960,7 +1960,14 @@ def read_file(
         return "[文件读取] 错误: 路径不能为空"
 
     try:
+        # A bound worktree is authoritative. Private chat files use the
+        # same relative path as create_file, with repo reads still available.
+        workspace = get_workspace_root_override()
         abs_path = _resolve_project_path(file_path)
+        if workspace is not None and not Path(file_path).is_absolute():
+            candidate = _resolve_tool_path(file_path, base_dir=workspace)
+            if (workspace / ".git").exists() or candidate.is_file():
+                abs_path = candidate
     except Exception as e:
         return f"[文件读取] 错误: 无效的路径格式 - {file_path}"
 

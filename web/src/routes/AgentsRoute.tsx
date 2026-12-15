@@ -281,6 +281,7 @@ import {
   type AgentDraftSyncSource,
   type AgentSupervisionPolicyDraft,
   type AgentToolGovernanceDraft,
+  applyBundleToPolicyDraft,
   type ToolBundleApplyMode,
   type ToolPermissionGroup,
   type ToolPolicyMode,
@@ -1168,37 +1169,7 @@ export function AgentsRoute() {
   };
 
   const applyToolBundle = (bundle: ToolBundle, mode: ToolBundleApplyMode) => {
-    setToolPolicyDraft((current) => {
-      const bundleTools = sortedIds(bundle.toolNames ?? []);
-      const bundlePreferred = sortedIds((bundle.preferredToolNames ?? []).filter((tool) => bundleTools.includes(tool)));
-      if (mode === "replace") {
-        return normalizeToolPolicyDraftForAgent({
-          ...current,
-          allowedTools: bundleTools,
-          preferredTools: bundlePreferred,
-          blockedTools: [],
-        }, selectedAgent);
-      }
-      const allowed = new Set(current.allowedTools);
-      const preferred = new Set(current.preferredTools);
-      const blocked = new Set(current.blockedTools);
-      for (const tool of bundleTools) {
-        if (!blocked.has(tool)) {
-          allowed.add(tool);
-        }
-      }
-      for (const tool of bundlePreferred) {
-        if (!blocked.has(tool)) {
-          preferred.add(tool);
-        }
-      }
-      return normalizeToolPolicyDraftForAgent({
-        ...current,
-        allowedTools: sortedIds(Array.from(allowed)),
-        preferredTools: sortedIds(Array.from(preferred).filter((tool) => allowed.has(tool))),
-        blockedTools: sortedIds(Array.from(blocked)),
-      }, selectedAgent);
-    });
+    setToolPolicyDraft(current => applyBundleToPolicyDraft(current, bundle, mode));
   };
 
   const updateToolGovernanceDraft = (patch: Partial<AgentToolGovernanceDraft>) => {
@@ -2075,7 +2046,7 @@ export function AgentsRoute() {
         sharedLabel: copy.sharedTerritory,
         sharedValue: selectedAgent.workspaceTerritory?.sharedRoot || "workspace/shared",
         writeBoundaryLabel: copy.writeBoundary,
-        writeBoundaryValue: (selectedAgent.workspaceTerritory?.writeScopes ?? ["private"]).join(" / "),
+        writeBoundaryValue: selectedAgent.toolPolicy?.writeScopes?.join(" / ") || copy.noWriteScope,
       },
       modeMembership: {
         eyebrow: copy.modeMembership,

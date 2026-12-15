@@ -158,6 +158,32 @@ function firstFailedToolIdentity(
   return conversationToolPresentationLabel(identity, language, codexTranscriptToolArguments(failed));
 }
 
+// Narration stays in the transcript. Only coalesce successful searches,
+// keeping the first summary in place while the next searches arrive.
+function collapsedToolGroups(segments: ConversationProcessDisclosureProps["segments"]) {
+  const groups = new Map<string, CodexTranscriptCell[]>();
+  let previous: { name: string; tools: CodexTranscriptCell[] } | undefined;
+  for (const segment of segments ?? []) {
+    if (segment.kind === "narration") continue;
+    const tools = segment.tools;
+    if (segment.kind !== "work" || !tools?.length) {
+      previous = undefined;
+      continue;
+    }
+    const name = codexTranscriptToolRawName(tools[0]) || tools[0].title;
+    const search = (name === "grep_search_tool" || name === "glob_tool") && tools.every(
+      cell => cell.status === "completed" && (codexTranscriptToolRawName(cell) || cell.title) === name,
+    );
+    if (search && previous?.name === name) {
+      previous.tools.push(...tools);
+      continue;
+    }
+    previous = search ? { name, tools: [...tools] } : undefined;
+    groups.set(segment.key, previous?.tools ?? tools);
+  }
+  return groups;
+}
+
 function toolSummary(tools: CodexTranscriptCell[], language: "zh" | "en") {
   const active = tools.find(cell => cell.status === "running" || cell.status === "pending");
   const current = active ?? tools.find(cell => cell.status === "failed") ?? tools[tools.length - 1];
@@ -378,6 +404,7 @@ export function ConversationProcessDisclosure({
   }
 
   if (presentation === "flow") {
+    const toolGroups = workExpanded ? undefined : collapsedToolGroups(segments);
     const StatusIcon = showThinking ? Brain : state === "failed" ? CircleAlert : CheckCircle2;
     return (
       <div
@@ -442,9 +469,9 @@ export function ConversationProcessDisclosure({
               </div>
             ) : (
               <React.Fragment key={segment.key}>
-                {!workExpanded && Boolean(segment.tools?.length) && (
+                {toolGroups?.has(segment.key) && (
                   <div className={styles.toolSummary} data-codex-tool-summary="true">
-                    {toolSummary(segment.tools!, language)}
+                    {toolSummary(toolGroups.get(segment.key)!, language)}
                   </div>
                 )}
                 {shouldRenderFlowWork && (

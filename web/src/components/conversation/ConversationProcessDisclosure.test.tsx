@@ -360,3 +360,25 @@ describe("ConversationProcessDisclosure", () => {
     );
   });
 });
+
+it("counts completed searches across narration, preserving failures, answers and expanded order", () => {
+  const search = { ...processCell("completed"), title: "grep_search_tool", toolLifecycleModel: undefined };
+  const work = (key: string, cell: CodexTranscriptCell = search) =>
+    ({ key, kind: "work" as const, tools: [cell], node: <span>{key}</span> });
+  const segments = [
+    work("first"), { key: "note", kind: "narration" as const, node: "progress" },
+    work("second"), work("error", { ...search, status: "failed" }), work("third"),
+    { key: "answer", kind: "answer" as const, node: "answer" }, work("fourth"),
+    work("live", { ...search, status: "running" }),
+  ];
+  const render = (expanded: boolean) => renderToStaticMarkup(
+    <ConversationProcessDisclosure cells={[search]} language="zh" presentation="flow"
+      segments={segments} workExpanded={expanded}>{null}</ConversationProcessDisclosure>,
+  );
+  const collapsed = render(false);
+  expect(collapsed.match(/data-codex-tool-summary=/g)).toHaveLength(5);
+  expect(collapsed).toMatch(/共 2 项.*progress.*失败.*已完成.*answer.*已完成.*进行中/);
+  const expanded = render(true);
+  expect(expanded).not.toContain("data-codex-tool-summary");
+  expect(expanded).toMatch(/first.*progress.*second.*error.*third.*answer.*fourth.*live/);
+});

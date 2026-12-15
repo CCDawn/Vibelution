@@ -240,6 +240,9 @@ def _configuration_payload(
     if str(proposed_policy.get("networkAccess") or "") == "unrestricted" and str(current_policy.get("networkAccess") or "") != "unrestricted":
         confirmation_reasons.append("unrestricted_network")
     warnings = ["Configured tools are currently unavailable: " + ", ".join(unavailable[:12])] if unavailable else []
+    inactive = sorted(set(preview_decision.visible_tools) - set(preview_decision.executable_tools))
+    if inactive:
+        warnings.append("Visible but not executable: " + ", ".join(inactive))
     return {
         "schemaVersion": 1,
         "agent": _agent_identity(agent) | {"updatedAt": str(agent.get("updatedAt") or "")},

@@ -1248,11 +1248,12 @@ TOOL_BUNDLE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "bundleId": "core",
         "label": "会话 Agent 基础包",
-        "description": "适合会话 Agent 默认启用：检索代码、查看任务和当前工作状态。世代交接脑留给自进化角色。",
+        "description": "适合会话 Agent 默认启用：检索和读取文件、查看任务和当前工作状态。世代交接脑留给自进化角色。",
         "category": "core",
         "toolNames": [
             "grep_search_tool",
             "glob_tool",
+            "read_file_tool",
             "task_list_tool",
             "enter_plan_mode_tool",
             "exit_plan_mode_tool",
@@ -1400,12 +1401,15 @@ TOOL_BUNDLE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "bundleId": "coding",
         "label": "代码修改包",
-        "description": "适合项目开发工作：代码定位、文件修改、静态检查、测试运行和 Git 状态检查。",
+        "description": "适合项目开发工作：代码定位、文件读写、命令执行、静态检查、测试和 Git 状态检查。",
         "category": "coding",
         "toolNames": [
             "grep_search_tool",
             "glob_tool",
             "code_symbol_tool",
+            "read_file_tool",
+            "write_file_tool",
+            "cli_tool",
             "apply_diff_edit_tool",
             "apply_patch_tool",
             "python_lint_tool",
@@ -1420,6 +1424,7 @@ TOOL_BUNDLE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         ],
         "preferredToolNames": [
             "grep_search_tool",
+            "read_file_tool",
             "apply_patch_tool",
             "run_test_for_tool",
             "github_project_library_search_tool",

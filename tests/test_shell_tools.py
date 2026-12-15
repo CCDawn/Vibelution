@@ -1486,3 +1486,22 @@ def test_glob_partial_cancel_receipt_is_authoritative(monkeypatch, tmp_path):
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+def test_read_follows_active_workspace_writes_without_losing_repo_access(tmp_path, monkeypatch):
+    from core.infrastructure.tool_result import infer_tool_execution_success
+    from tools import shell_tools
+
+    repo = tmp_path / "repo"
+    private = tmp_path / "private"
+    repo.mkdir()
+    private.mkdir()
+    monkeypatch.setattr(shell_tools, "PROJECT_ROOT", repo)
+    (repo / "source.py").write_text("repo_only", encoding="utf8")
+    with shell_tools.workspace_root_override(private):
+        shell_tools.create_file("probe.py", "private_copy")
+        assert "private_copy" in shell_tools.read_file("probe.py")
+        assert "repo_only" in shell_tools.read_file("source.py")
+        assert not infer_tool_execution_success(shell_tools.read_file("missing.py"))
+        assert not infer_tool_execution_success("[patch] 错误: invalid")
+        assert infer_tool_execution_success("[文件] probe.py: [文件读取] 错误: just text")

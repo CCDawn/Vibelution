@@ -428,6 +428,13 @@ def infer_tool_business_success(result: Any) -> bool:
             "[执行失败",
             "[跨平台警告]",
             "[运行测试] 未找到对应测试文件",
+            "[文件读取] 错误:",
+            "[创建文件] [禁用]",
+            "[创建文件] [ERROR]",
+            "[创建文件] [FAIL]",
+            "[创建文件] 错误:",
+            "[patch] 错误:",
+            "[编辑] 格式验证失败:",
         )):
             return False
         if stripped.startswith("{"):

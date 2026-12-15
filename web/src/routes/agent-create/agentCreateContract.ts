@@ -70,6 +70,7 @@ export type AgentCreatePreset = {
 };
 
 const DEFAULT_SESSION_AGENT_ALLOWED_TOOLS = [
+  "read_file_tool",
   "grep_search_tool",
   "glob_tool",
   "get_core_context_tool",

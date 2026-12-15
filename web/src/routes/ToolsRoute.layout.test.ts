@@ -214,7 +214,7 @@ describe("ToolsRoute layout contract", () => {
     expect(routeSource).toContain("blockedTools: sortedIds(payload.draft.blockedTools)");
     expect(routeSource).toContain("writeScopes: sortedIds(payload.draft.writeScopes)");
     expect(routeSource).toContain("const effectiveAllowed = allowed.size");
-    expect(routeSource).toContain("if (!blocked.has(tool))");
+    expect(routeSource).toContain("applyBundleToPolicyDraft(");
     expect(routeSource).toContain("groupPolicyToolsByBundle");
     expect(routeSource).toContain("editablePolicyGroups");
     expect(routeSource).toContain("styles.toolBundleApplyBar");
