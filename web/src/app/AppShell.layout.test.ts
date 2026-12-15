@@ -67,6 +67,13 @@ describe("AppShell layout contract", () => {
     expect(styles.settingsTrigger).toContain("!rounded-md");
   });
 
+  it("provides a direct route switcher on narrow screens", () => {
+    const trigger = shellSource.slice(shellSource.indexOf('data-shell-group="mobile-navigation"'), shellSource.indexOf('data-shell-group="window-drag-region"'));
+    expect(trigger).toContain('aria-controls="shell-mobile-route-menu"');
+    expect(trigger).toContain("setUtilityOpen(true)");
+    expect(trigger).toContain("setMobileNavigationOpen(true)");
+  });
+
   it("keeps desktop primary navigation labels at their intrinsic readable width", () => {
     const navStyles = shellStyles.slice(
       shellStyles.indexOf(":where(.vui-app-appshell).nav {"),

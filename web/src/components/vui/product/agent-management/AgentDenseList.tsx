@@ -53,7 +53,7 @@ const PILL_BASE =
   "inline-flex items-center justify-center min-h-[22px] px-2 border rounded-full [font-size:var(--vui-font-xs)] font-bold not-italic whitespace-nowrap";
 
 const ROLE_TAG_BASE =
-  "inline-flex min-h-[18px] max-w-full items-center justify-self-start overflow-hidden text-ellipsis whitespace-nowrap px-0.5 [font-size:var(--vui-font-xs)] font-[600] not-italic leading-none text-[var(--fg-secondary)]";
+  "inline-flex min-h-[18px] max-w-full items-center justify-self-start overflow-hidden text-ellipsis whitespace-nowrap px-0.5 [font-size:var(--vui-font-xs)] font-normal not-italic leading-tight text-[var(--fg-secondary)]";
 
 const AVATAR =
   "grid place-items-center shrink-0 w-[30px] h-[30px] rounded-full overflow-hidden text-[var(--fg-primary)] bg-[var(--vui-control-muted)] [font-family:var(--font-display)] font-extrabold text-vui-micro-11";
@@ -108,13 +108,14 @@ function AgentRow({
     </span>
   );
   const rowClass = [
-    "w-full min-h-[46px] p-1.5 border border-[var(--vui-border-hairline)] rounded-[var(--radius-control)] bg-[var(--vui-surface-row)] text-[var(--fg-primary)] min-w-0 grid items-center gap-1.5",
+    "w-full min-h-[46px] px-2 py-1.5 border rounded-lg text-[var(--fg-primary)] min-w-0 grid items-center gap-1.5",
     bulkSelectionVisible ? "grid-cols-[28px_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]",
-    "transition-[border-color,background] duration-150 hover:bg-[var(--vui-surface-row-hover)]",
+    "transition-colors duration-150 focus-within:shadow-[var(--vui-shadow-focus)]",
     row.active
-      ? "border-[color-mix(in_srgb,var(--accent-warm)_48%,var(--vui-border-hairline))] bg-[color-mix(in_srgb,var(--accent-warm)_9%,var(--vui-surface-row))]"
-      : "",
-    row.bulkSelected ? "border-[color-mix(in_srgb,var(--fg-primary)_22%,var(--vui-border-hairline))] bg-[var(--vui-control-muted)]" : "",
+      ? "border-[color-mix(in_srgb,var(--accent-warm)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-warm)_12%,var(--vui-surface-panel))]"
+      : row.bulkSelected
+        ? "border-vui-border-subtle bg-vui-control-muted"
+        : "border-transparent bg-transparent hover:bg-vui-surface-row-hover",
   ]
     .filter(Boolean)
     .join(" ");
@@ -146,6 +147,7 @@ function AgentRow({
     <VNativeButton
       type="button"
       data-vui="agent-row"
+      aria-pressed={row.active}
       className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)] items-center border-0 bg-transparent p-0 text-left text-[var(--fg-primary)]"
       onClick={(event) => onSelectRow(row.id, event)}
     >
@@ -159,7 +161,7 @@ function AgentRow({
         </span>
         <span className="grid min-w-0 gap-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <strong className="min-w-0 overflow-hidden text-[var(--fg-primary)] [font-size:var(--vui-font-sm)] text-ellipsis whitespace-nowrap">
+            <strong className="min-w-0 truncate text-sm font-semibold text-vui-fg-primary">
               {row.name}
             </strong>
             {showIssue ? (

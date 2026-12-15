@@ -1,7 +1,7 @@
 import "../design/route-css/workbench-secondary.tailwind.css";
 
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { ListChecks, RefreshCw } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -198,6 +198,8 @@ export function KernelTaskCenterRoute() {
     ],
     [copy.allStatus, lang],
   );
+  // A direct task link can still have a timeline when the list is filtered out.
+  const emptyList = taskQuery.isSuccess && tasks.length === 0 && !selectedTaskId;
   const taskPaneContent = taskQuery.isError ? (
     <VStateSurface fill className={styles.emptyStateClass} title={copy.loadFailed} tone="error">
       {describeError(taskQuery.error, copy.loadFailed)}
@@ -319,7 +321,7 @@ export function KernelTaskCenterRoute() {
       columnsClassName=""
       layoutId={WORKBENCH_LAYOUT_IDS.kernelTaskCenter}
       data-vui-domain-recipe="kernel-task-center-workbench"
-      title="Kernel"
+      title={lang === "zh" ? "任务中心" : "Task center"}
       actions={initialTaskLoad ? undefined : (
         <VActionGroup ariaLabel={copy.status} className={styles.headerActionsClass}>
           <div className={styles.statusFilterClass}>
@@ -345,7 +347,7 @@ export function KernelTaskCenterRoute() {
           />
         </VActionGroup>
       )}
-      list={(
+      list={emptyList ? null : (
         <VSurface as="section" ariaLabel={copy.taskList} className={styles.taskPaneClass} elevation="panel" padding="none" tone="rail">
           <div className={styles.panelHeaderClass}>
             <div>
@@ -358,7 +360,15 @@ export function KernelTaskCenterRoute() {
           </div>
         </VSurface>
       )}
-      detail={(
+      detail={emptyList ? (
+        <div className={styles.emptyWorkspaceClass}>
+          <ListChecks size={32} strokeWidth={1.5} aria-hidden="true" />
+          <h3>{status ? copy.noMatchingTasks : copy.noTasks}</h3>
+          {status ? (
+            <VButton variant="secondary" onPress={() => setStatus("")}>{copy.allStatus}</VButton>
+          ) : null}
+        </div>
+      ) : (
         <VSurface as="section" ariaLabel={copy.detail} className={styles.detailPaneClass} elevation="panel" padding="compact" tone="panel">
           {timelinePaneContent}
         </VSurface>

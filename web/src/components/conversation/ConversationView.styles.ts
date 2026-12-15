@@ -541,22 +541,22 @@ backToBottomButton:
   conversationCellTimeline:
     "vui-components-conversationview conversationCellTimeline min-w-0 grid min-h-0 content-start gap-1.5 overflow-auto",
   emptyStateHost:
-    "vui-components-conversationview emptyStateHost grid min-h-full w-full min-w-0 flex-1 place-content-center place-items-center px-4 py-10 sm:py-14",
+    "vui-components-conversationview emptyStateHost @container/starters flex min-h-full w-full min-w-0 flex-1 flex-col items-center justify-center px-4 py-10 sm:py-14",
   emptyState:
     "vui-components-conversationview emptyState w-full max-w-[min(100%,28rem)] min-w-0 justify-items-center !border-0 !bg-transparent !p-0 text-center !shadow-none " +
     "[&_strong]:[font-size:var(--vui-type-emphasis-size)] [&_strong]:font-[var(--vui-weight-semibold)] [&_strong]:leading-[var(--vui-type-emphasis-line)] [&_strong]:text-[var(--fg-primary)]",
   emptyStateStarters:
-    "vui-components-conversationview emptyStateStarters mt-5 grid w-full max-w-[min(100%,40rem)] min-w-0 justify-items-center gap-2.5",
+    "vui-components-conversationview emptyStateStarters mt-2 grid w-full max-w-[min(100%,44rem)] min-w-0 justify-items-center gap-6",
   emptyStateStartersHeading:
-    "vui-components-conversationview emptyStateStartersHeading m-0 inline-flex items-center gap-1.5 text-vui-xs leading-none text-[var(--fg-tertiary)]",
+    "vui-components-conversationview emptyStateStartersHeading m-0 inline-flex items-center gap-1.5 text-sm leading-snug text-vui-fg-secondary [&>svg]:text-[var(--accent-cool)]",
   emptyStateStarterGrid:
-    "vui-components-conversationview emptyStateStarterGrid grid w-full min-w-0 grid-cols-1 gap-2 sm:grid-cols-3",
+    "vui-components-conversationview emptyStateStarterGrid grid w-full min-w-0 grid-cols-1 gap-2.5 @min-[32rem]/starters:grid-cols-3",
   emptyStateStarterCard:
-    "vui-components-conversationview emptyStateStarterCard !h-auto min-h-[4.5rem] w-full !max-w-full cursor-pointer !flex !flex-col !items-stretch !justify-start gap-1 rounded-[var(--radius-control)] border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] px-3 py-2.5 text-left shadow-none hover:border-[color-mix(in_srgb,var(--accent-cool)_45%,var(--vui-border-subtle))] hover:bg-[var(--vui-control-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-cool)]",
+    "vui-components-conversationview emptyStateStarterCard !h-auto !min-h-[4.5rem] w-full !max-w-full cursor-pointer !flex !flex-col !items-stretch !justify-start !gap-1.5 !rounded-xl !border !border-vui-border-subtle !bg-vui-surface-panel !px-4 !py-3 text-left !shadow-none hover:!border-[var(--accent-cool)] hover:!bg-[color-mix(in_srgb,var(--accent-cool)_5%,var(--vui-surface-panel))] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-cool)]",
   emptyStateStarterCardHeading:
     "vui-components-conversationview emptyStateStarterCardHeading min-w-0 w-full truncate text-vui-xs font-[var(--vui-weight-semibold)] leading-tight text-[var(--fg-primary)]",
   emptyStateStarterCardCommand:
-    "vui-components-conversationview emptyStateStarterCardCommand min-w-0 w-full text-vui-xs leading-[var(--vui-line-readable)] text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
+    "vui-components-conversationview emptyStateStarterCardCommand min-w-0 w-full whitespace-normal line-clamp-3 text-sm leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
   executionRequestSummary: `vui-components-conversationview executionRequestSummary min-w-0 ${vuiGlassPanelClass} p-2`,
   executionTraceGroup:
     "vui-components-conversationview executionTraceGroup min-w-0 border-0 bg-transparent",

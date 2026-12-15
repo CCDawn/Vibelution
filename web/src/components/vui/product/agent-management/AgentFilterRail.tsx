@@ -41,10 +41,10 @@ const GROUP_BUTTON_ACTIVE =
   "border-l-2 border-l-[var(--accent-warm)] bg-[color-mix(in_srgb,var(--accent-warm)_9%,transparent)] text-[var(--fg-primary)]";
 
 const STATUS_BUTTON_BASE =
-  "inline-flex min-w-0 flex-1 items-center justify-between gap-2 min-h-[var(--vui-control-height-sm)] px-2.5 rounded-[var(--radius-control)] border border-[var(--border-soft)] bg-transparent text-[var(--fg-secondary)] text-vui-2xs font-bold transition-[background,color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--vui-surface-row-hover)] hover:text-[var(--fg-primary)]";
+  "inline-flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 min-h-12 px-1 py-1 rounded-lg border border-transparent bg-transparent text-[var(--fg-secondary)] text-vui-2xs font-medium transition-[background,color,border-color] duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--vui-surface-row-hover)] hover:text-[var(--fg-primary)]";
 
 const STATUS_BUTTON_ACTIVE =
-  "border-[color-mix(in_srgb,var(--fg-primary)_18%,var(--border-soft))] bg-[var(--vui-control-muted)] text-[var(--fg-primary)]";
+  "!border-[var(--vui-border-hairline)] !bg-vui-surface-panel !text-vui-fg-primary";
 
 const GROUP_LABEL =
   "inline-flex items-center gap-2 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap";
@@ -156,7 +156,7 @@ export function AgentFilterRail({
       </label>
 
       <nav aria-label={ariaLabel} className="grid content-start gap-1.5 min-h-0">
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="mt-1 flex min-w-0 items-stretch gap-1">
           {primarySections.flatMap((section) =>
             section.groups.map((group) => {
               const active = activeGroupId === group.id;
@@ -172,10 +172,10 @@ export function AgentFilterRail({
                   ].filter(Boolean).join(" ")}
                   onClick={() => onSelectGroup(group.id)}
                 >
-                  <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                  <strong className="text-base font-semibold leading-tight tabular-nums">{group.count}</strong>
+                  <span className="max-w-full whitespace-normal text-center leading-tight [overflow-wrap:anywhere]">
                     {group.label}
                   </span>
-                  <strong className={COUNT_BADGE}>{group.count}</strong>
                 </VNativeButton>
               );
             }),

@@ -9,6 +9,7 @@ import { lazy, Suspense, type CSSProperties, type MouseEvent as ReactMouseEvent,
 import { Link, Outlet, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import {
   ArrowLeft,
+  ArrowUpCircle,
   Bell,
   GitBranch,
   ChevronDown,
@@ -3287,8 +3288,23 @@ export function AppShell() {
         <div className={styles.topBarActions} data-shell-group="top-bar-actions">
           <MobilePairingTopBarEntry lang={lang} />
         </div>
-        <div className={styles.mobileNav} data-shell-group="mobile-navigation" aria-label={activePrimaryRouteLabel}>
-          <span className={styles.mobileNavLabel}>{activePrimaryRouteLabel}</span>
+        <div className={styles.mobileNav} data-shell-group="mobile-navigation">
+          <VButton
+            contentLayout="plain"
+            variant="ghost"
+            aria-label={(lang === "en" ? "Navigate · " : "切换页面 · ") + activePrimaryRouteLabel}
+            aria-expanded={utilityOpen && mobileNavigationOpen}
+            aria-controls="shell-mobile-route-menu"
+            onPress={() => {
+              clearPopoverSwitchTimer();
+              setActiveWorkOpen(false);
+              setUtilityOpen(true);
+              setMobileNavigationOpen(true);
+            }}
+          >
+            <Menu size={16} aria-hidden="true" />
+            <span className={styles.mobileNavLabel}>{activePrimaryRouteLabel}</span>
+          </VButton>
         </div>
 
         <div className={styles.windowDragRegion} data-shell-group="window-drag-region" aria-hidden="true" />
@@ -3306,12 +3322,13 @@ export function AppShell() {
                 aria-label={lang === "en" ? "Update notification" : "更新通知"}
                 title={updateBannerText.title}>
                 <span className={styles.activeWorkTriggerContent}>
-                  <span>
+                  <ArrowUpCircle size={16} className="sm:hidden" aria-hidden="true" />
+                  <span className="max-sm:sr-only">
                     {updatePreparationActive
                       ? (lang === "en" ? "Preparing update" : "正在准备更新")
                       : updateBannerTriggerLabel(lang, reloadActionActive)}
                   </span>
-                  <ChevronDown size={12} aria-hidden="true" />
+                  <ChevronDown size={12} className="max-sm:hidden" aria-hidden="true" />
                 </span>
               </VButton>
             )}
@@ -3396,7 +3413,7 @@ export function AppShell() {
               >
                 <span className={styles.activeWorkTriggerContent}>
                   <span className={`${styles.activeWorkTriggerDot} ${systemToneToDotClass(effectivePrimaryStatusCard.tone)}`} aria-hidden="true" />
-                  <span>{lang === "en" ? "Tasks" : "任务"}</span>
+                  <span className="max-[480px]:sr-only">{lang === "en" ? "Tasks" : "任务"}</span>
                   <strong>{activeWorkCountDisplay}</strong>
                   <ChevronDown size={13} aria-hidden="true" />
                 </span>

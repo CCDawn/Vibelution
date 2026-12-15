@@ -200,6 +200,8 @@
   --accent-danger: var(--state-error);
   --accent-cool-contrast: #ffffff;
   --border-subtle: var(--vui-border-subtle);
+  --vui-border-hairline: var(--border-hairline);
+  --vui-border-soft: var(--border-soft);
 
   --border-soft: rgba(226, 232, 240, 0.1);
   --border-strong: rgba(226, 232, 240, 0.16);
@@ -531,6 +533,8 @@
   --accent-danger: var(--state-error);
   --accent-cool-contrast: #ffffff;
   --border-subtle: var(--vui-border-subtle);
+  --vui-border-hairline: var(--border-hairline);
+  --vui-border-soft: var(--border-soft);
 
   --border-soft: rgba(15, 23, 42, 0.1);
   --border-strong: rgba(15, 23, 42, 0.16);

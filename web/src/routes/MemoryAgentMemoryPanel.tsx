@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, BookOpen, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { VButton, VDialog, VNativeInput, VSkeleton, VSplitWorkspace, VStateSurface, VStringSelect, VTabs } from "../components/vui";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import { MemoryReadableBlocks } from "./MemoryContentBrowsePanel";
@@ -197,6 +197,15 @@ function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetchin
   const [mobileReading, setMobileReading] = useState(false);
   const text = readerCopy[lang];
   const records = useMemo(() => buildAgentMemoryReaderItems(items, lang), [items, lang]);
+  if (!records.length && !pending && !error) {
+    return (
+      <div className={styles.emptyLibrary}>
+        <BookOpen size={32} strokeWidth={1.5} aria-hidden="true" />
+        <h3>{selectedAgent ? copy.agentMemoryNoPrivateMemory : copy.agentMemorySelectPrompt}</h3>
+        {selectedAgent ? <p>{text.emptyHint}</p> : null}
+      </div>
+    );
+  }
   const visible = records.filter((item) => (category === "all" || item.category === category)
     && [item.readerTitle, item.title, item.content, item.excerpt].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const item = visible.find((entry) => entry.active) ?? visible[0];
@@ -217,13 +226,15 @@ function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetchin
           <span className={styles.rowMeta}><span>{entry.category === "initialization" ? text.initialization : text.content}</span><time>{entry.updatedAtText}</time></span>
           <strong className={styles.rowTitle}>{entry.readerTitle}</strong><span className={styles.rowExcerpt}>{entry.excerpt || copy.noContent}</span>
         </VButton>)}
-      {!pending && !error && !visible.length ? <VStateSurface tone="empty" title={query.trim() || category !== "all" ? text.noMatches : copy.agentMemoryNoPrivateMemory} /> : null}
+      {!pending && !error && !visible.length ? <p className={styles.emptyState}>{text.noMatches}</p> : null}
     </div>
   </section>;
   const detail = <section className={styles.reader} aria-label={text.read} aria-busy={pending || fetching}>
     <VButton contentLayout="plain" variant="ghost" className={styles.mobileBack} onClick={() => setMobileReading(false)}><ArrowLeft size={15} />{copy.browseBack}</VButton>
     {!pending && !error && item ? <MemoryRecord key={item.id} item={item} copy={copy} lang={lang} ownerName={selectedAgent?.name} />
-      : <div className={styles.emptyReader}><VStateSurface tone={error ? "error" : "empty"} title={pending ? copy.loading : error ? copy.loadFailed : selectedAgent ? (query.trim() || category !== "all" ? text.noMatches : copy.agentMemoryNoPrivateMemory) : copy.agentMemorySelectPrompt}>{error || undefined}</VStateSurface></div>}
+      : <div className={styles.emptyReader}>
+          {pending ? <VSkeleton shape="line" /> : <p>{error ? copy.loadFailed : text.filterHint}</p>}
+        </div>}
   </section>;
   return <VSplitWorkspace className={`${styles.libraryWorkspace} ${mobileReading ? styles.mobileReading : styles.mobileListing}`}
     resize={{layoutId: WORKBENCH_LAYOUT_IDS.memory, sidebar: {id: "private-memory-list", defaultWidth: 300, minWidth: 240, maxWidth: 440}}}
@@ -260,12 +271,16 @@ function MemoryRecord({ item, copy, lang, ownerName }: {
 
 const readerCopy = {
   zh: {
+    emptyHint: "切换 Agent，或等当前 Agent 保存记忆后再查看。",
+    filterHint: "试试其他关键词，或将记录类型切换为「全部」。",
     list: "记忆列表", search: "搜索记忆正文", category: "记录类型", all: "全部", content: "记忆文件", initialization: "初始化",
     read: "正文", sources: "来源与变化", usage: "对话使用记录", view: "记忆查看方式", noMatches: "没有匹配的记忆", format: "文件格式",
     initializationHint: "这是初始化记录，尚未积累有效记忆。", noHistory: "当前接口只提供文件快照，未提供来源会话或修改历史。文件更新时间不代表记忆形成时间。",
     hideRaw: "收起原始记录", noUsage: "暂未提供使用证据", noUsageHint: "当前接口不提供检索或上下文引用记录，无法据此判断使用情况。保存过不等于在对话中使用过。",
   },
   en: {
+    emptyHint: "Choose another agent or come back after this agent saves a memory.",
+    filterHint: "Try another keyword or select All record types.",
     list: "Memory list", search: "Search memory content", category: "Record type", all: "All", content: "Memory file", initialization: "Initial state",
     read: "Content", sources: "Sources & changes", usage: "Conversation usage", view: "Memory view", noMatches: "No matching memories", format: "File format",
     initializationHint: "This is an initialization record, not accumulated memory.", noHistory: "The API provides a file snapshot, not source conversations or revision history. File modification time is not memory formation time.",

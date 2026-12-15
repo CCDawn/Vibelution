@@ -164,6 +164,13 @@ describe("MemoryAgentMemoryPanel interaction", () => {
     document.body.querySelectorAll('[role="dialog"]').forEach((dialog) => dialog.remove());
   });
 
+  it("shows one empty library without unusable file filters", async () => {
+    const host = await mount(<MemoryAgentMemoryPanel {...baseProps} items={[]} />, container!, root!);
+    expect(host.textContent?.split(copy.agentMemoryNoPrivateMemory)).toHaveLength(2);
+    expect(host.querySelector('input[aria-label="搜索记忆正文"]')).toBeNull();
+    expect(buttonContaining(host, copy.groupNoMemory)).not.toBeNull();
+  });
+
   it("keeps Agents without memory collapsed until their group is expanded", async () => {
     const host = await mount(<MemoryAgentMemoryPanel {...baseProps} />, container!, root!);
 

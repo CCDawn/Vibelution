@@ -1045,6 +1045,7 @@ export const ConversationView = React.memo(function ConversationView({
     useState<ConversationComposerIslandOutputs | null>(null);
   // One frame without these is harmless: they drive clicks and labels, not paint.
   const composerStarters = composerOutputs?.starters ?? [];
+  const showStarterCards = messages.length === 0 && !composerDisabled && composerStarters.length > 0;
   const handleStarterCardActivate = composerOutputs?.activateStarter ?? NOOP_STARTER;
   const handleSendAndFollowLatest =
     composerOutputs?.handleSendAndFollowLatest ?? NOOP_HANDLER;
@@ -1649,9 +1650,9 @@ export const ConversationView = React.memo(function ConversationView({
                 className={styles.emptyState}
                 tone="empty"
                 skeletonLines={false}
-                title={t("sessionNoMessages")}
+                title={showStarterCards ? t("sessionStarterHeading") : t("sessionNoMessages")}
               />
-              {messages.length === 0 && !composerDisabled && composerStarters.length > 0 ? (
+              {showStarterCards ? (
                 <div
                   className={styles.emptyStateStarters}
                   role="group"
@@ -1660,7 +1661,7 @@ export const ConversationView = React.memo(function ConversationView({
                 >
                   <p className={styles.emptyStateStartersHeading}>
                     <Sparkles size={13} aria-hidden="true" />
-                    <span>{t("sessionStarterHeading")}</span>
+                    <span>{t("sessionStarterHint")}</span>
                   </p>
                   <div className={styles.emptyStateStarterGrid}>
                     {composerStarters.map((starter) => (

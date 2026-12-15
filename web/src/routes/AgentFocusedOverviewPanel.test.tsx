@@ -290,7 +290,7 @@ describe("AgentFocusedOverviewPanel", () => {
       </VuiProvider>,
     );
 
-    expect(markup).toContain("暂无有效配置投影");
+    expect(markup).toContain("暂时无法显示生效配置");
     expect(markup).toContain("network unavailable");
     expect(markup).toContain("研究执行");
     expect(markup).toContain("当前没有阻塞、警告或待处理配置项");

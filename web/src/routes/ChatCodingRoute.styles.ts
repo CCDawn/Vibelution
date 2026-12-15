@@ -106,7 +106,7 @@ const styles: Record<string, string> = {
   // ml-auto only when this block is the last flex child (narrow overlay toggles).
   // Never put ml-auto on the first tabStrip child — it pushes session tabs to the right.
   overlayPaneControls:
-    "vui-routes-chatcodingroute overlayPaneControls flex min-w-0 shrink-0 items-center gap-0.5",
+    "vui-routes-chatcodingroute overlayPaneControls flex min-w-0 max-w-[calc(100%-6px)] shrink-0 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:thin] [&>button]:shrink-0 max-[380px]:[&>button]:!px-1",
   overlayPaneLeft:
     "vui-routes-chatcodingroute overlayPaneLeft left-0",
   overlayPaneRight:
