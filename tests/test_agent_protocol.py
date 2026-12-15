@@ -7601,8 +7601,9 @@ class TestDelegationExposure:
         assert "read_file_tool" in tool_catalog.explicit_allow_tool_names()
         assert tool_catalog.permission_tier_for_tool("read_file_tool") == tool_catalog.MEDIUM_PERMISSION_TIER
         for bundle in tool_catalog.list_tool_bundles():
-            assert "read_file_tool" not in bundle["toolNames"]
-            assert "read_file_tool" not in bundle["preferredToolNames"]
+            coding = bundle["bundleId"] == "coding"
+            assert ("read_file_tool" in bundle["toolNames"]) == coding
+            assert ("read_file_tool" in bundle["preferredToolNames"]) == coding
 
     def test_child_session_tool_description_guides_autostart_handoff(self):
         tools_by_name = {tool.name: tool for tool in create_llm_facing_tools()}

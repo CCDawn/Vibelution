@@ -274,5 +274,5 @@ def test_coding_bundle_includes_a_complete_edit_cycle():
 
     bundles = {bundle["bundleId"]: bundle for bundle in list_tool_bundles()}
     assert {"read_file_tool", "write_file_tool", "apply_patch_tool", "cli_tool"} <= set(bundles["coding"]["toolNames"])
-    assert "read_file_tool" in bundles["core"]["toolNames"]
+    assert "read_file_tool" not in bundles["core"]["toolNames"]
     assert "cli_tool" not in bundles["core"]["toolNames"]

@@ -1093,7 +1093,7 @@ describe("AgentsRoute layout contract", () => {
     expect(agentCreateContractSource).toContain("DEFAULT_SESSION_AGENT_ALLOWED_TOOLS");
     expect(agentCreateContractSource).toContain("preferredTools");
     expect(agentCreateContractSource).toContain("\"conversation_log_inspect_tool\"");
-    expect(agentCreateContractSource).toContain("\"read_file_tool\",");
+    expect(agentCreateContractSource).not.toContain("\"read_file_tool\",");
     expect(agentCreateContractSource).not.toContain("\"cli_tool\",");
     expect(agentCreateContractSource).not.toContain("\"write_file_tool\",");
     expect(agentCreateContractSource).toContain("\"grep_search_tool\"");

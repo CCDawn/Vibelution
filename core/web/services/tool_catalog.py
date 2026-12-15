@@ -1248,12 +1248,11 @@ TOOL_BUNDLE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "bundleId": "core",
         "label": "会话 Agent 基础包",
-        "description": "适合会话 Agent 默认启用：检索和读取文件、查看任务和当前工作状态。世代交接脑留给自进化角色。",
+        "description": "适合会话 Agent 默认启用：检索代码、查看任务和当前工作状态。世代交接脑留给自进化角色。",
         "category": "core",
         "toolNames": [
             "grep_search_tool",
             "glob_tool",
-            "read_file_tool",
             "task_list_tool",
             "enter_plan_mode_tool",
             "exit_plan_mode_tool",
