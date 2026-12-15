@@ -29,6 +29,7 @@ startup critical path or the event loop.
 
 from __future__ import annotations
 
+import gc
 import importlib
 import logging
 import os
@@ -56,9 +57,11 @@ _WARMED_PROVIDER_IDS: set[str] = set()
 # claim LiteLLM's import lock. The Agent graph also imports the web services,
 # so it stays behind bootstrap, separately from these SDKs.
 _ImportSpec = Tuple[str, str, Optional[str]]
-_TRANSPORT_IMPORTS: Tuple[_ImportSpec, ...] = (
+_HTTP_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("httpx", "httpx", None),
     ("openai", "openai", None),
+)
+_LITELLM_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("litellm.completion", "litellm", "completion"),
     ("litellm.responses", "litellm", "responses"),
     ("litellm.HTTPHandler", "litellm", "HTTPHandler"),
@@ -71,7 +74,7 @@ _AGENT_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("core.llm.usage_ledger", "core.llm.usage_ledger", None),
 )
 
-_LLM_CALL_PATH_IMPORTS = _TRANSPORT_IMPORTS + _AGENT_IMPORTS
+_LLM_CALL_PATH_IMPORTS = _HTTP_IMPORTS + _LITELLM_IMPORTS + _AGENT_IMPORTS
 
 _WARMUP_MESSAGES: List[Dict[str, Any]] = [{"role": "user", "content": "hi"}]
 
@@ -316,7 +319,22 @@ def prepare_chat_preload() -> bool:
 
 
 def preload_chat_dependencies() -> Dict[str, Dict[str, Any]]:
-    return prewarm_llm_imports(_TRANSPORT_IMPORTS)
+    results = prewarm_llm_imports(_HTTP_IMPORTS)
+    # LiteLLM creates hundreds of thousands of mostly long-lived objects.
+    # Batch young-generation scans just for that import, after HTTP bootstrap.
+    # The threshold is process-wide. Preserve disabled/custom higher limits
+    # and leave any concurrent change by the host intact.
+    previous = gc.get_threshold()
+    batched = (8000, *previous[1:])
+    adjust = 0 < previous[0] < batched[0]
+    if adjust:
+        gc.set_threshold(*batched)
+    try:
+        results.update(prewarm_llm_imports(_LITELLM_IMPORTS))
+    finally:
+        if adjust and gc.get_threshold() == batched:
+            gc.set_threshold(*previous)
+    return results
 
 
 def preload_agent_dependencies() -> Dict[str, Dict[str, Any]]:

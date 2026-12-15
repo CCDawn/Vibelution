@@ -6,6 +6,7 @@ import asyncio
 import threading
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 
 from core.llm import warmup
@@ -570,3 +571,53 @@ def test_restart_survives_stuck_or_failed_imports_and_respects_shutdown(monkeypa
         assert task.cancelled() and len(calls) == 2
 
     asyncio.run(run())
+
+
+def test_sdk_import_batches_collection_only_during_litellm(monkeypatch):
+    import gc
+
+    original = gc.get_threshold()
+    seen = {}
+
+    def load(targets):
+        for name, module, _ in targets:
+            seen[name] = (module, gc.get_threshold())
+        return dict.fromkeys((name for name, *_ in targets), {"ok": True})
+
+    monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
+    try:
+        gc.set_threshold(700, 12, 14)
+        assert set(warmup.preload_chat_dependencies()) == set(seen)
+        assert seen["httpx"][1] == seen["openai"][1] == (700, 12, 14)
+        assert seen["litellm.completion"][1] == (8000, 12, 14)
+        assert gc.get_threshold() == (700, 12, 14)
+
+        def fail(targets):
+            if targets[0][1] == "litellm":
+                assert gc.get_threshold() == (8000, 12, 14)
+                raise ImportError("unavailable")
+            return {}
+
+        monkeypatch.setattr(warmup, "prewarm_llm_imports", fail)
+        with pytest.raises(ImportError):
+            warmup.preload_chat_dependencies()
+        assert gc.get_threshold() == (700, 12, 14)
+
+        monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
+        for threshold in (0, 12000):
+            gc.set_threshold(threshold, 12, 14)
+            warmup.preload_chat_dependencies()
+            assert seen["litellm.completion"][1] == (threshold, 12, 14)
+            assert gc.get_threshold() == (threshold, 12, 14)
+
+        def host_changed(targets):
+            if targets[0][1] == "litellm":
+                gc.set_threshold(9000, 13, 15)
+            return {}
+
+        gc.set_threshold(700, 12, 14)
+        monkeypatch.setattr(warmup, "prewarm_llm_imports", host_changed)
+        warmup.preload_chat_dependencies()
+        assert gc.get_threshold() == (9000, 13, 15)
+    finally:
+        gc.set_threshold(*original)
