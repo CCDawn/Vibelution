@@ -299,19 +299,23 @@ def configure_litellm_import_environment() -> None:
     os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 
-def preload_chat_dependencies() -> Dict[str, Dict[str, Any]] | None:
-    """Warm SDKs without touching the Agent, tool or session import graph."""
+def prepare_chat_preload() -> bool:
+    """Read both startup switches before launching either local import group."""
     if not llm_startup_warmup_enabled():
-        return None
+        return False
     try:
         from config import get_config
 
         if not llm_startup_warmup_enabled(get_config()):
-            return None
+            return False
     except Exception as exc:
         logger.info("Chat import warmup skipped (%s).", type(exc).__name__)
-        return None
+        return False
     configure_litellm_import_environment()
+    return True
+
+
+def preload_chat_dependencies() -> Dict[str, Dict[str, Any]]:
     return prewarm_llm_imports(_TRANSPORT_IMPORTS)
 
 

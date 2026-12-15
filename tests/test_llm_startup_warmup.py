@@ -83,7 +83,7 @@ def test_llm_warmup_waits_for_routes_ready_and_runs_off_loop(monkeypatch):
         "core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest",
         lambda: False,
     )
-    monkeypatch.setattr(warmup, "preload_chat_dependencies", lambda: None)
+    monkeypatch.setattr(warmup, "prepare_chat_preload", lambda: False)
     calls: list[tuple[int, dict]] = []
 
     def fake_worker(gate_timings=None):
@@ -123,6 +123,7 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
     def preload():
         events.append("transport")
         loaded.set()
+        assert agent_ready.wait(3), "Agent imports waited for the whole SDK"
         return imports
 
     def preload_agent():
@@ -130,6 +131,7 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
         agent_ready.set()
         return {"agent": {"ok": True, "ms": 2}}
 
+    monkeypatch.setattr(warmup, "prepare_chat_preload", lambda: True)
     monkeypatch.setattr(warmup, "preload_chat_dependencies", preload)
     monkeypatch.setattr(warmup, "preload_agent_dependencies", preload_agent)
     monkeypatch.setattr(warmup, "run_llm_startup_warmup", lambda **kwargs: events.append(kwargs))
@@ -157,10 +159,10 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
 def test_early_imports_honor_both_switches(monkeypatch):
     monkeypatch.setattr(warmup, "prewarm_llm_imports", lambda: (_ for _ in ()).throw(AssertionError()))
     monkeypatch.setenv(warmup.LLM_STARTUP_WARMUP_ENV, "0")
-    assert warmup.preload_chat_dependencies() is None
+    assert warmup.prepare_chat_preload() is False
     monkeypatch.delenv(warmup.LLM_STARTUP_WARMUP_ENV)
     monkeypatch.setattr("config.get_config", lambda: _relay_config(**{"llm.startup_warmup": False}))
-    assert warmup.preload_chat_dependencies() is None
+    assert warmup.prepare_chat_preload() is False
 
 
 def test_llm_warmup_never_probes_under_pytest(monkeypatch):

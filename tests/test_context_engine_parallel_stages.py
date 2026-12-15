@@ -59,6 +59,32 @@ def test_stage_submission_overlaps_on_separate_threads(monkeypatch):
     assert second.result()[0] == "ok"
 
 
+def test_static_header_overlaps_live_events_in_caller_context(tmp_path, monkeypatch):
+    from contextvars import ContextVar
+
+    monkeypatch.setenv("VIBELUTION_CONTEXT_PARALLEL_STAGES", "1")
+    agent = _make_agent(tmp_path, monkeypatch)
+    monkeypatch.setattr("core.web.services.agent_perception.access.allows_personal_prefetch", lambda _: False)
+    scope = ContextVar("scope", default=None)
+    scope.set("current-workspace")
+    barrier = threading.Barrier(2)
+
+    def render(*args, **kwargs):
+        barrier.wait(timeout=8)
+        assert scope.get() == "current-workspace"
+        return ["static-sentinel"]
+
+    def read_events(*args, **kwargs):
+        barrier.wait(timeout=8)
+        return []
+
+    monkeypatch.setattr(agent_directory_service, "build_agent_runtime_static_lines", render)
+    monkeypatch.setattr(agent_directory_service, "list_group_context_events_for_agent", read_events)
+    packet = context_engine.build_agent_context(agent["agentId"], agent_snapshot=agent)
+    assert "static-sentinel" in packet.static_context_block
+    assert packet.timings["runtimeStaticWaitMs"] >= 0
+
+
 def test_serial_fallback_creates_no_threads(monkeypatch):
     monkeypatch.setenv("VIBELUTION_CONTEXT_PARALLEL_STAGES", "0")
     before = threading.active_count()

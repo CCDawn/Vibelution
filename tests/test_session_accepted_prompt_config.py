@@ -253,6 +253,14 @@ def test_worker_uses_accepted_body_and_profile_but_live_permissions(prompt_envir
     state["agent"]["personaProfile"] = {"identity": "persona B"}
     state["agent"]["toolPolicy"] = {"allowedTools": []}
     seen = {}
+    reads = []
+    get_agent = session_service.get_agent
+
+    def read_agent(agent_id, **kwargs):
+        reads.append(agent_id)
+        return get_agent(agent_id, **kwargs)
+
+    monkeypatch.setattr(session_service, "get_agent", read_agent)
     monkeypatch.setattr(session_service, "_is_session_turn_current", lambda *_a: True)
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda *_a: SimpleNamespace(turn_id="turn-a"))
     monkeypatch.setattr(session_service, "_ensure_session_workspace", lambda *_a: tmp_path)
@@ -278,6 +286,7 @@ def test_worker_uses_accepted_body_and_profile_but_live_permissions(prompt_envir
     assert seen["agent_snapshot"]["personaProfile"] == {"identity": "persona A"}
     assert seen["agent_snapshot"]["toolPolicy"] == {"allowedTools": []}
     assert seen["include_prompt_template_context"] is False
+    assert reads == ["agent-a"]
 
 
 def test_real_submit_journals_only_private_reference_and_worker_context_keeps_old_evidence(tmp_path, monkeypatch):

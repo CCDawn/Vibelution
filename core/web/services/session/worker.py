@@ -1470,24 +1470,17 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
     supplied_agent = context.get("agent_snapshot") if isinstance(context.get("agent_snapshot"), dict) else None
     if supplied_agent and str(supplied_agent.get("agentId") or "").strip() != agent_id:
         supplied_agent = None
-    agent_instance = supplied_agent or (s.get_agent(agent_id, include_archived=False) if agent_id else None)
-    if accepted_prompt_config is not None:
-        # Only prompt/profile fields are accepted evidence. Authorization and
-        # plugin/lifecycle metadata retain the live Agent as their authority.
-        agent_instance = pin_agent_prompt_profile(
-            s.get_agent(agent_id, include_archived=False), accepted_prompt_config,
-        )
+    # One live projection supplies both authorization and lifecycle. Admission
+    # freezes prompt fields only; a queued snapshot cannot revive an archive.
+    historical_agent = s.get_agent(agent_id, include_archived=True) if agent_id else None
+    agent_instance = historical_agent
+    if not historical_agent or str(historical_agent.get("status") or "").strip().lower() == "archived":
+        agent_instance = None
+    elif accepted_prompt_config is not None:
+        agent_instance = pin_agent_prompt_profile(historical_agent, accepted_prompt_config)
+    elif supplied_agent:
+        agent_instance = supplied_agent
     agent_instance = pin_agent_model_parameters(agent_instance, context.get("model_parameters"))
-    historical_agent = None if agent_instance else (s.get_agent(agent_id, include_archived=True) if agent_id else None)
-    if supplied_agent:
-        # Admission freezes configuration, not lifecycle permission. An Agent
-        # may be archived or removed while this turn waits in the queue.
-        historical_agent = s.get_agent(agent_id, include_archived=True)
-        if not historical_agent or str(historical_agent.get("status") or "").strip().lower() == "archived":
-            agent_instance = None
-    # archived 兼容视图（include_archived=True）在 agent 未归档时返回同一条
-    # 活跃记录，因此状态直接取已取到的 instance/historical，省掉一次每轮
-    # 重复的 agent 目录读取。
     current_agent_status = ""
     if agent_id:
         try:

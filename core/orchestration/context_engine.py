@@ -9,6 +9,7 @@ import threading
 import time
 import copy
 from collections import OrderedDict
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -566,7 +567,7 @@ def build_agent_context(
     timings["memoryPolicyMs"] = _elapsed_ms(stage_started_at)
 
     # ---- Cache-prefix block prefetch ---------------------------------------
-    # The four cache-prefix blocks below read only disk-backed services and
+    # The cache-prefix blocks below read only disk-backed services and
     # are disjoint from the data stages that follow. Their serial cost used to
     # be added on top of episodic memory / runtime rendering (context assembly
     # p90 ~2.2s). Prefetch them on daemon threads now, collect them at their
@@ -660,6 +661,42 @@ def build_agent_context(
         f_project_agent_registry = submit_prefetch(_produce_project_agent_registry_context)
         f_public_structure = submit_prefetch(_produce_public_structure_context)
 
+        # tool_policy 在此一次解析：静态半段的额度行与下方 packet 共用同一结果，
+        # 取代旧路径「整块渲染内部 + packet 尾部」的每回合二次解析。
+        _stop("tool_policy")
+        tool_policy_started_at = _perf_counter()
+        tool_policy = agent_directory_service.resolve_tool_policy_for_agent(normalized_agent_id)
+        timings["toolPolicyMs"] = _elapsed_ms(tool_policy_started_at)
+        _stop("runtime_static")
+
+        def _produce_agent_static_block() -> str:
+            # 静态半段（身份 / 记忆根 / 额度 / 知识授权 / persona / task）整体
+            # 放进冻结闭包：会话内冻结命中时，本渲染连同其中的额度解析一起跳过。
+            return "\n".join(
+                line
+                for line in agent_directory_service.build_agent_runtime_static_lines(
+                    normalized_agent_id,
+                    agent_snapshot=agent,
+                    memory_policy_snapshot=memory_policy,
+                    tool_policy_snapshot=tool_policy,
+                )
+                if line is not None
+            ).strip()
+
+        def _render_static_header() -> tuple[str, bool]:
+            return _session_frozen_context_block(
+                "agent_runtime",
+                agent_id=normalized_agent_id,
+                session_id=session_id,
+                produce=_produce_agent_static_block,
+                version=str(agent.get("_acceptedPromptConfigHash") or ""),
+            )
+
+        # Keep workspace/sandbox bindings while the frozen header overlaps
+        # per-turn memory, group events and inbox reads. The same drain owns it.
+        scope = copy_context()
+        f_static = submit_prefetch(lambda: scope.run(_render_static_header))
+
         _stop("episodic_events")
         stage_started_at = _perf_counter()
         from core.web.services.agent_perception.access import allows_personal_prefetch
@@ -699,38 +736,11 @@ def build_agent_context(
         timings["inboxMessagesMs"] = _elapsed_ms(stage_started_at)
         _stop("runtime_context_block")
         stage_started_at = _perf_counter()
-        # tool_policy 在此一次解析：静态半段的额度行与下方 packet 共用同一结果，
-        # 取代旧路径「整块渲染内部 + packet 尾部」的每回合二次解析。
-        _stop("tool_policy")
-        tool_policy_started_at = _perf_counter()
-        tool_policy = agent_directory_service.resolve_tool_policy_for_agent(normalized_agent_id)
-        timings["toolPolicyMs"] = _elapsed_ms(tool_policy_started_at)
-        _stop("runtime_static")
-        static_started_at = _perf_counter()
-
-        def _produce_agent_static_block() -> str:
-            # 静态半段（身份 / 记忆根 / 额度 / 知识授权 / persona / task）整体
-            # 放进冻结闭包：会话内冻结命中时，本渲染连同其中的额度解析一起跳过。
-            return "\n".join(
-                line
-                for line in agent_directory_service.build_agent_runtime_static_lines(
-                    normalized_agent_id,
-                    agent_snapshot=agent,
-                    memory_policy_snapshot=memory_policy,
-                    tool_policy_snapshot=tool_policy,
-                )
-                if line is not None
-            ).strip()
-
-        agent_static_context_block, agent_static_frozen = _session_frozen_context_block(
-            "agent_runtime",
-            agent_id=normalized_agent_id,
-            session_id=session_id,
-            produce=_produce_agent_static_block,
-            version=str(agent.get("_acceptedPromptConfigHash") or ""),
-        )
+        wait_started_at = _perf_counter()
+        (agent_static_context_block, agent_static_frozen), elapsed_ms = f_static.result()
+        timings["runtimeStaticWaitMs"] = _elapsed_ms(wait_started_at)
         timings["agentRuntimeStaticFrozen"] = bool(agent_static_frozen)
-        timings["runtimeStaticMs"] = _elapsed_ms(static_started_at)
+        timings["runtimeStaticMs"] = elapsed_ms
         _stop("runtime_dynamic")
         dynamic_started_at = _perf_counter()
         # The dynamic half (episodes / group events / inbox / roster) stays

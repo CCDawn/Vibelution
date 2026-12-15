@@ -700,16 +700,24 @@ async def _run_llm_warmup_after_routes_ready(
         return await startup_jobs.run_prewarm(name, load)
 
     async def preload() -> Any:
-        from core.llm.warmup import preload_agent_dependencies, preload_chat_dependencies
+        from core.llm.warmup import preload_agent_dependencies, preload_chat_dependencies, prepare_chat_preload
 
-        imports = await run_local("chat-imports-worker", preload_chat_dependencies)
-        if imports is None:
+        if not await run_local("chat-imports-config", prepare_chat_preload):
             return None
-        # Tool modules depend on the initial session import pass. SDKs don't.
-        bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
-        await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
-        imports.update(await run_local("agent-imports-worker", preload_agent_dependencies))
-        return imports
+
+        async def preload_agent() -> Any:
+            # Agent modules need the initial session imports, not the transport
+            # SDK. Keep both jobs owned and cancellable by the same lifespan.
+            bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
+            await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
+            if startup_jobs is None:
+                return await asyncio.to_thread(preload_agent_dependencies)
+            return await startup_jobs.run_sync("agent-imports-worker", preload_agent_dependencies)
+
+        transport, agent = await asyncio.gather(
+            run_local("chat-imports-worker", preload_chat_dependencies), preload_agent(),
+        )
+        return {**transport, **agent}
 
     gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload())
     timings = {**gate, "imports": imports}
