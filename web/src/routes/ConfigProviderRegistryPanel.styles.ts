@@ -4,6 +4,7 @@ const styles = {
   subscriptionWorkspace: "vui-routes-configproviderregistrypanel subscriptionWorkspace flex h-full min-h-0 min-w-0 flex-col overflow-hidden",
   subscriptionBack: "vui-routes-configproviderregistrypanel subscriptionBack !min-h-10 shrink-0 self-start mx-4 my-2",
   subscriptionScroll: "vui-routes-configproviderregistrypanel subscriptionScroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pb-6 [scrollbar-gutter:stable] max-[720px]:px-4",
+  switchHint: "m-0 shrink-0 px-6 pt-3 text-vui-micro-13 text-vui-fg-secondary",
   providerHeader: "vui-routes-configproviderregistrypanel providerHeader flex min-h-16 shrink-0 items-center gap-3 border-b border-vui-border-subtle px-6 py-2 [&>h2]:min-w-0 [&>h2]:flex-1 [&>h2]:truncate [&>h2]:text-vui-base [&>h2]:font-medium [&>[data-vui=tabs]]:shrink-0 max-[720px]:px-4",
   modelEditorHeader: "vui-routes-configproviderregistrypanel modelEditorHeader flex min-h-16 shrink-0 items-center gap-2 px-6 py-2 [&>h2]:min-w-0 [&>h2]:flex-1 [&>h2]:truncate [&>h2]:text-vui-base [&>h2]:font-medium max-[720px]:px-4",
   modelContext: "vui-routes-configproviderregistrypanel modelContext shrink-0 text-vui-xs font-normal text-vui-fg-tertiary",

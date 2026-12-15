@@ -62,14 +62,14 @@ let root: Root | null = null;
 let client: QueryClient | null = null;
 let clipboardDescriptor: PropertyDescriptor | undefined;
 
-function renderSkills() {
+function renderSkills(items = skills) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData<SkillLibraryPayload>(queryKeys.skills(), {
     schemaVersion: 1,
     mode: "read_only",
     roots: [],
     counts: { total: 4, codex: 2, agents: 2, other: 0 },
-    skills,
+    skills: items,
   });
   // Only the distinct-command rows are pre-seeded; the Shared pair must go
   // through the (mocked) detail transport so the request shape is asserted.
@@ -187,6 +187,26 @@ describe("SkillsRoute bulk selection", () => {
     await click(button(container, "清除选择"));
     expect(container.textContent).not.toContain("批量复制指令");
   });
+});
+
+it("offers sync when there are no skills", () => {
+  const { container } = renderSkills([]);
+  expect(container.textContent).toContain("还没有可用技能");
+  expect(container.textContent).not.toContain("没有匹配的技能");
+  expect(button(container, "同步来源").disabled).toBe(false);
+});
+
+it("clears an unmatched search without syncing the library", async () => {
+  const { container } = renderSkills();
+  const field = container.querySelector<HTMLInputElement>('input[placeholder]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "no-such-skill");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("没有匹配的技能");
+  await act(async () => button(container, "清除筛选").click());
+  expect(field.value).toBe("");
+  expect(container.textContent).toContain("Shared");
 });
 
 describe("SkillsRoute same-command skills under different roots", () => {

@@ -18,6 +18,7 @@ import {
   vuiStateCoolInfoClass,
   vuiStateDangerSoftClass,
   vuiStateSelectedRowClass,
+  vuiStateSelectedOpaqueRowClass,
   vuiStateSuccessSoftClass,
   vuiStateWarningSoftClass,
   vuiWorkspaceFillClass,
@@ -145,9 +146,7 @@ const styles = {
   previewStateHeader:
     "previewStateHeader min-w-0 flex flex-wrap items-center gap-1.5",
   railHeader:
-    "railHeader min-w-0 grid min-h-0 content-start gap-1 overflow-auto",
-  railText:
-    "railText min-w-0 overflow-hidden text-ellipsis [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-secondary)]",
+    "railHeader min-w-0 px-2 pt-2",
   railTitle:
     "railTitle min-w-0 [font-size:var(--vui-font-title)] font-semibold leading-tight text-[var(--fg-primary)]",
   rawFileButton:
@@ -161,15 +160,15 @@ const styles = {
     "rightRail min-w-0 grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-1.5 overflow-hidden max-[760px]:max-h-[34vh]",
   rightRailResizeHandle:
     "rightRailResizeHandle min-w-0 max-[760px]:hidden",
-  rootButton: `rootButton min-w-0 flex min-h-[var(--vui-control-height-sm)] w-full max-w-full flex-col items-stretch justify-start gap-1 ${vuiOpaqueRowClass} px-2 py-1.5 text-left [font-size:var(--vui-font-xs)] font-semibold leading-tight text-[var(--fg-secondary)] hover:border-[color-mix(in_srgb,var(--border-strong)_58%,transparent)] hover:!bg-[var(--vui-surface-row)] hover:text-[var(--fg-primary)] disabled:cursor-default disabled:opacity-55`,
+  rootButton: `rootButton min-w-0 flex min-h-[var(--vui-control-height-sm)] w-full max-w-full flex-col items-stretch justify-start gap-1 ${vuiOpaqueRowClass} px-2 py-1.5 text-left [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-secondary)] hover:border-[color-mix(in_srgb,var(--border-strong)_58%,transparent)] hover:!bg-[var(--vui-surface-row)] hover:text-[var(--fg-primary)] disabled:cursor-default disabled:opacity-55`,
   rootButtonActive:
-    `rootButtonActive min-w-0 ${vuiStateSelectedRowClass}`,
+    `rootButtonActive ${vuiStateSelectedOpaqueRowClass}`,
   rootButtonFooter:
     "rootButtonFooter min-w-0 flex flex-wrap items-center justify-between gap-1.5",
   rootButtonHeader:
     "rootButtonHeader min-w-0 flex flex-wrap items-center gap-1.5",
   rootButtonLabel:
-    "rootButtonLabel min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-tertiary)]",
+    "rootButtonLabel min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-sm)] font-semibold leading-tight text-[var(--fg-primary)]",
   rootButtonLatest:
     "rootButtonLatest min-w-0 truncate [font-size:var(--vui-font-xs)] text-[var(--fg-tertiary)]",
   rootButtonPath:

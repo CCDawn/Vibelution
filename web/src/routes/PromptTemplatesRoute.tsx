@@ -81,7 +81,7 @@ function copyFor(lang: string) {
         bulkResetResult: "批量恢复默认完成",
         bulkDeactivateResult: "批量停用完成",
         bulkSkippedNoDefault: "没有默认内容，跳过",
-        bulkResetConfirm: "确认把已选提示词模板恢复为默认内容？没有默认内容的模板会跳过。",
+        bulkResetConfirm: "将覆盖所选模板的已保存内容和未保存草稿。没有默认内容的模板会跳过。确认恢复？",
         bulkDeactivateConfirm: "确认批量停用已选提示词模板？已绑定的 Agent 可能需要重新分配模板。",
         emptyList: "没有匹配的提示词模板。",
         emptyEditor: "选择一个提示词模板后在这里编辑。",
@@ -133,7 +133,7 @@ function copyFor(lang: string) {
         bulkResetResult: "Bulk reset finished",
         bulkDeactivateResult: "Bulk deactivate finished",
         bulkSkippedNoDefault: "No default content; skipped",
-        bulkResetConfirm: "Restore selected prompt templates to their default content? Templates without defaults will be skipped.",
+        bulkResetConfirm: "Replace saved settings and drafts for selected templates? Templates without defaults will be skipped.",
         bulkDeactivateConfirm: "Deactivate selected prompt templates? Linked Agents may need a replacement template.",
         emptyList: "No matching prompt templates.",
         emptyEditor: "Select a prompt template to edit it here.",
@@ -219,17 +219,13 @@ export function PromptTemplatesRoute() {
   const copy = useMemo(() => copyFor(lang), [lang]);
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialCategory = (searchParams.get("category") || "all") as PromptCategoryFilter;
   const linkedAgentId = String(searchParams.get("agent") || "").trim();
   const linkedTemplateId = String(searchParams.get("template") || "").trim();
   const focusTarget = String(searchParams.get("focus") || "").trim();
   const returnToPath = safeAgentCenterReturnToPath(searchParams.get("returnTo"));
-  const [categoryFilter, setCategoryFilter] = useState<PromptCategoryFilter>(
-    CATEGORY_FILTERS.includes(initialCategory) ? initialCategory : "all",
-  );
   const [searchText, setSearchText] = useState("");
-  const [activeTemplateId, setActiveTemplateId] = useState("");
-  const [editor, setEditor] = useState<PromptEditorState | null>(null);
+  const [drafts, setDrafts] = useState<Map<string, PromptEditorState>>(() => new Map());
+  const [resetTarget, setResetTarget] = useState<PromptEditorState | null>(null);
   const [notice, setNotice] = useState("");
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<Set<string>>(() => new Set());
   const [bulkCategory, setBulkCategory] = useState("general");
@@ -257,6 +253,14 @@ export function PromptTemplatesRoute() {
     }
     return map;
   }, [agents]);
+  const linkedId = linkedTemplateId || (linkedAgentId
+    ? agents.find(agent => agent.agentId === linkedAgentId)?.promptTemplateId : "");
+  const linkedTemplate = templates.find(template => template.promptTemplateId === linkedId);
+  const requestedCategory = (searchParams.get("category") || linkedTemplate?.category || "all") as PromptCategoryFilter;
+  const categoryFilter = CATEGORY_FILTERS.includes(requestedCategory) ? requestedCategory : "all";
+  // Filtering the list must not replace the open document.
+  const activeTemplate = linkedTemplate ?? templates.find(template => categoryFilter === "all" || template.category === categoryFilter);
+  const activeTemplateId = activeTemplate?.promptTemplateId ?? "";
   const filteredTemplates = useMemo(() => {
     const term = searchText.trim().toLowerCase();
     return templates.filter((template) => {
@@ -273,62 +277,6 @@ export function PromptTemplatesRoute() {
   const allVisibleTemplatesSelected = filteredTemplates.length > 0 && selectedTemplates.length === filteredTemplates.length;
 
   useEffect(() => {
-    const nextCategory = (searchParams.get("category") || "all") as PromptCategoryFilter;
-    const normalizedCategory = CATEGORY_FILTERS.includes(nextCategory) ? nextCategory : "all";
-    setCategoryFilter((current) => (current === normalizedCategory ? current : normalizedCategory));
-  }, [searchParams]);
-
-  useEffect(() => {
-    const requestedTemplateId = linkedTemplateId || (
-      linkedAgentId
-        ? String(agents.find((agent) => agent.agentId === linkedAgentId)?.promptTemplateId || "").trim()
-        : ""
-    );
-    if (!requestedTemplateId || searchParams.get("category")) {
-      return;
-    }
-    const requestedTemplate = templates.find((template) => template.promptTemplateId === requestedTemplateId);
-    const requestedCategory = requestedTemplate?.category as PromptCategoryFilter | undefined;
-    if (requestedCategory && CATEGORY_FILTERS.includes(requestedCategory) && requestedCategory !== categoryFilter) {
-      setCategoryFilter(requestedCategory);
-    }
-  }, [agents, categoryFilter, linkedAgentId, linkedTemplateId, searchParams, templates]);
-
-  useEffect(() => {
-    if (categoryFilter === "all" && !searchParams.has("category")) {
-      return;
-    }
-    if (categoryFilter !== "all" && searchParams.get("category") === categoryFilter) {
-      return;
-    }
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      if (categoryFilter === "all") {
-        next.delete("category");
-      } else {
-        next.set("category", categoryFilter);
-      }
-      return next;
-    }, { replace: true });
-  }, [categoryFilter, searchParams, setSearchParams]);
-
-  useEffect(() => {
-    const requestedTemplateId = linkedTemplateId || (
-      linkedAgentId
-        ? String(agents.find((agent) => agent.agentId === linkedAgentId)?.promptTemplateId || "").trim()
-        : ""
-    );
-    if (requestedTemplateId && filteredTemplates.some((template) => template.promptTemplateId === requestedTemplateId)) {
-      setActiveTemplateId((current) => (current === requestedTemplateId ? current : requestedTemplateId));
-      return;
-    }
-    if (activeTemplateId && filteredTemplates.some((template) => template.promptTemplateId === activeTemplateId)) {
-      return;
-    }
-    setActiveTemplateId(filteredTemplates[0]?.promptTemplateId ?? "");
-  }, [activeTemplateId, agents, filteredTemplates, linkedAgentId, linkedTemplateId]);
-
-  useEffect(() => {
     setSelectedTemplateIds((current) => {
       const visibleIds = new Set(filteredTemplates.map((template) => template.promptTemplateId));
       const next = new Set(Array.from(current).filter((templateId) => visibleIds.has(templateId)));
@@ -336,7 +284,6 @@ export function PromptTemplatesRoute() {
     });
   }, [filteredTemplates]);
 
-  const activeTemplate = templates.find((template) => template.promptTemplateId === activeTemplateId) ?? null;
   const activeAgents = activeTemplate ? agentsByTemplate.get(activeTemplate.promptTemplateId) ?? [] : [];
   const detailQuery = useQuery({
     queryKey: ["prompt-templates", activeTemplateId, "detail"] as const,
@@ -344,15 +291,28 @@ export function PromptTemplatesRoute() {
     enabled: Boolean(activeTemplateId),
   });
 
-  useEffect(() => {
-    if (detailQuery.data) {
-      setEditor(editorFromTemplate(detailQuery.data));
-    } else if (activeTemplate) {
-      setEditor(editorFromTemplate(activeTemplate));
-    } else {
-      setEditor(null);
-    }
-  }, [activeTemplate, detailQuery.data]);
+  const editableTemplate = detailQuery.data ?? activeTemplate;
+  const baseline = editableTemplate ? editorFromTemplate(editableTemplate) : null;
+  const editor = drafts.get(activeTemplateId) ?? baseline;
+
+  function setEditor(next: PromptEditorState) {
+    setNotice("");
+    setDrafts(current => {
+      const updated = new Map(current);
+      if (baseline && next.name === baseline.name && next.content === baseline.content) updated.delete(next.templateId);
+      else updated.set(next.templateId, next);
+      return updated;
+    });
+  }
+
+  function clearDraft(templateId: string, submitted?: PromptEditorState) {
+    setDrafts(current => {
+      if (!current.has(templateId) || (submitted && current.get(templateId) !== submitted)) return current;
+      const updated = new Map(current);
+      updated.delete(templateId);
+      return updated;
+    });
+  }
 
   async function invalidatePromptTemplateState(templateId = "") {
     await queryClient.invalidateQueries({ queryKey: queryKeys.promptTemplates() });
@@ -369,11 +329,10 @@ export function PromptTemplatesRoute() {
         name: payload.name,
         content: payload.content,
       }),
-    onSuccess: async (template) => {
-      if (activeTemplateId === template.promptTemplateId) {
-        setEditor(editorFromTemplate(template));
-      }
-      setNotice(copy.saved);
+    onSuccess: async (template, submitted) => {
+      queryClient.setQueryData(["prompt-templates", template.promptTemplateId, "detail"], template);
+      clearDraft(template.promptTemplateId, submitted);
+      if (activeTemplateId === template.promptTemplateId) setNotice(copy.saved);
       await invalidatePromptTemplateState(template.promptTemplateId);
     },
   });
@@ -381,23 +340,26 @@ export function PromptTemplatesRoute() {
     mutationFn: (templateId: string) =>
       resetPromptTemplate(templateId),
     onSuccess: async (template) => {
-      if (activeTemplateId === template.promptTemplateId) {
-        setEditor(editorFromTemplate(template));
-      }
-      setNotice(copy.resetDone);
+      queryClient.setQueryData(["prompt-templates", template.promptTemplateId, "detail"], template);
+      clearDraft(template.promptTemplateId);
+      if (activeTemplateId === template.promptTemplateId) setNotice(copy.resetDone);
       await invalidatePromptTemplateState(template.promptTemplateId);
     },
   });
   const savePending = saveMutation.isPending && saveMutation.variables?.templateId === activeTemplateId;
   const resetPending = resetMutation.isPending && resetMutation.variables === activeTemplateId;
-  const busy = savePending || resetPending || detailQuery.isFetching;
-  const editableTemplate = detailQuery.data ?? activeTemplate;
+  const busy = savePending || resetPending || detailQuery.isFetching || !detailQuery.data || bulkPromptPending;
   const hasDefault = Boolean(editableTemplate?.hasDefault);
   const categoriesInUse = new Set(templates.map((template) => template.category || "general"));
   const visibleFilters = CATEGORY_FILTERS.filter((filter) => filter === "all" || filter === "general" || categoriesInUse.has(filter));
 
-  function selectCategory(filter: PromptCategoryFilter) {
-    setCategoryFilter(filter);
+  function selectCategory(categoryFilter: PromptCategoryFilter) {
+    const next = new URLSearchParams(searchParams);
+    next.delete("template");
+    next.delete("agent");
+    if (categoryFilter === "all") next.delete("category");
+    else next.set("category", categoryFilter);
+    setSearchParams(next, { replace: true });
     setNotice("");
   }
 
@@ -470,7 +432,9 @@ export function PromptTemplatesRoute() {
         continue;
       }
       try {
-        await resetPromptTemplate(template.promptTemplateId);
+        const restored = await resetPromptTemplate(template.promptTemplateId);
+        queryClient.setQueryData(["prompt-templates", template.promptTemplateId, "detail"], restored);
+        clearDraft(template.promptTemplateId);
         success += 1;
       } catch (error) {
         failed += 1;
@@ -660,12 +624,15 @@ export function PromptTemplatesRoute() {
                         linkedTarget ? styles.linkedBorderClass : "",
                       ].filter(Boolean).join(" ")}
                       onPress={() => {
-                        setActiveTemplateId(template.promptTemplateId);
+                        const next = new URLSearchParams(searchParams);
+                        next.set("template", template.promptTemplateId);
+                        if (!next.has("category")) next.set("category", categoryFilter);
+                        setSearchParams(next, { replace: true });
                         setNotice("");
                       }}
                     >
                       <span className={styles.templateMainClass}>
-                        <strong>{template.name || template.promptTemplateId}</strong>
+                        <strong>{template.name || template.promptTemplateId}{drafts.has(template.promptTemplateId) && (lang === "zh" ? " · 未保存" : " · Unsaved")}</strong>
                       </span>
                       <span className={styles.templateMetaClass}>
                         <span className={styles.categoryPillClass}>{categoryLabel(template.category, lang)}</span>
@@ -689,7 +656,9 @@ export function PromptTemplatesRoute() {
                 className={styles.editorHeaderClass}
                 eyebrow={copy.editor}
                 title={editableTemplate.name || editableTemplate.promptTemplateId}
-                actions={<SquarePen size={18} />}
+                actions={drafts.has(activeTemplateId)
+                  ? <VStatusChip tone="warning">{lang === "zh" ? "未保存" : "Unsaved"}</VStatusChip>
+                  : <SquarePen size={18} />}
               />
               <details className={styles.sourceDetailsClass}>
                 <summary>{lang === "zh" ? "来源与状态" : "Source and status"}</summary>
@@ -722,12 +691,12 @@ export function PromptTemplatesRoute() {
 
               <label className={`${styles.fieldClass} ${styles.nameFieldClass}`}>
                 <span className={styles.fieldLabelClass}>{copy.templates}</span>
-                <VNativeInput className={styles.fieldInputClass} value={editor.name} onChange={(event) => setEditor({ ...editor, name: event.target.value })} />
+                <VNativeInput className={styles.fieldInputClass} readOnly={resetPending || bulkPromptPending || !detailQuery.data} value={editor.name} onChange={(event) => setEditor({ ...editor, name: event.target.value })} />
               </label>
 
               <label className={`${styles.fieldClass} ${styles.contentFieldClass}`}>
                 <span className={styles.fieldLabelClass}>{copy.content}</span>
-                <VNativeTextarea className={styles.contentTextareaClass} value={editor.content} onChange={(event) => setEditor({ ...editor, content: event.target.value })} />
+                <VNativeTextarea className={styles.contentTextareaClass} readOnly={resetPending || bulkPromptPending || !detailQuery.data} value={editor.content} onChange={(event) => setEditor({ ...editor, content: event.target.value })} />
               </label>
 
               <div className={styles.bottomGridClass}>
@@ -762,6 +731,7 @@ export function PromptTemplatesRoute() {
               </div>
 
               <div className={styles.actionsClass}>
+                {detailQuery.isError && <p role="alert" className={styles.errorTextClass}>{copy.loadFailed}</p>}
                 {notice ? <p className={styles.noticeClass}>{notice}</p> : null}
                 {saveMutation.error ? <p className={styles.errorTextClass}>{errorMessage(saveMutation.error)}</p> : null}
                 {resetMutation.error ? <p className={styles.errorTextClass}>{errorMessage(resetMutation.error)}</p> : null}
@@ -772,7 +742,7 @@ export function PromptTemplatesRoute() {
                   isDisabled={busy || !hasDefault}
                   disabledReason={busy ? copy.bulkWorking : copy.resetUnavailable}
                   tooltip={copy.snapshotNotice}
-                  onPress={() => resetMutation.mutate(editor.templateId)}
+                  onPress={() => setResetTarget(baseline)}
                 >
                   {copy.reset}
                 </VButton>
@@ -805,6 +775,21 @@ export function PromptTemplatesRoute() {
           )}
         </VSurface>
         )}
+      />
+      <VConfirmDialog
+        open={Boolean(resetTarget)}
+        onOpenChange={open => { if (!open) setResetTarget(null); }}
+        title={lang === "zh" ? "恢复模板默认内容？" : "Restore template defaults?"}
+        description={lang === "zh"
+          ? `将覆盖「${resetTarget?.name || resetTarget?.templateId}」已保存的设置和当前草稿。新会话将使用默认内容，已有会话不受影响。`
+          : `Restoring “${resetTarget?.name || resetTarget?.templateId}” replaces its saved settings and draft. Existing sessions keep their snapshots.`}
+        tone="danger"
+        confirmLabel={lang === "zh" ? "确认恢复" : "Restore defaults"}
+        cancelLabel={lang === "zh" ? "取消" : "Cancel"}
+        onConfirm={() => {
+          if (resetTarget) resetMutation.mutate(resetTarget.templateId);
+          setResetTarget(null);
+        }}
       />
       <VConfirmDialog
         open={Boolean(bulkConfirm)}

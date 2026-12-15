@@ -29,7 +29,7 @@ describe("AgentCreateWizardDialog contract", () => {
   it("previews the backend-projected model logo instead of a role avatar", () => {
     expect(panelSource).toContain("avatarOptions?.modelDefault?.url");
     expect(panelSource).not.toContain('filename.startsWith("01-session")');
-    expect(panelSource).toContain("默认按所选模型使用 Logo");
+    expect(panelSource).toContain('"模型默认" : "Model default"');
   });
 
   it("loads options only while open, preserves the draft, and creates no implicit session", () => {

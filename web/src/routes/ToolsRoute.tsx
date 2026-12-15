@@ -107,6 +107,7 @@ export type ToolRegistryVirtualRow =
 
 type ToolRegistryVirtualListProps = {
   rows: ToolRegistryVirtualRow[];
+  selectedToolId?: string;
   className: string;
   ariaLabel: string;
   renderRow: (row: ToolRegistryVirtualRow) => ReactNode;
@@ -117,6 +118,7 @@ type ToolRegistryVirtualListProps = {
 /** Keeps the registered-tools panel small while retaining measured, grouped rows. */
 export function ToolRegistryVirtualList({
   rows,
+  selectedToolId,
   className,
   ariaLabel,
   renderRow,
@@ -150,6 +152,20 @@ export function ToolRegistryVirtualList({
     useAnimationFrameWithResizeObserver: true,
   });
   const virtualItems = virtualizer.getVirtualItems();
+  const selectedIndex = rows.findIndex(row => row.kind === "tool" && row.tool.id === selectedToolId);
+  const revealed = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (selectedIndex < 0) {
+      revealed.current = undefined;
+      return;
+    }
+    if (revealed.current === selectedToolId) return;
+    revealed.current = selectedToolId;
+    // Keyboard navigation already scrolls its own row. Preserve manual scrolling on refresh.
+    if (pendingFocusKey) return;
+    if (selectedIndex === toolRowIndexes[0]) virtualizer.scrollToOffset(0);
+    else virtualizer.scrollToIndex(selectedIndex, { align: "auto" });
+  }, [pendingFocusKey, selectedIndex, selectedToolId, toolRowIndexes, virtualizer]);
 
   useEffect(() => {
     if (!pendingFocusKey) return;
@@ -1201,6 +1217,7 @@ export function ToolsRoute() {
     () => toolBundleGroups(visibleTools, toolBundles, lang),
     [lang, toolBundles, visibleTools],
   );
+  const firstVisibleTool = visibleToolBundleGroups[0]?.tools[0];
   const toolRegistryRows = useMemo(() => {
     const total = visibleToolBundleGroups.reduce((count, group) => count + group.tools.length, 0);
     const rows: ToolRegistryVirtualRow[] = [];
@@ -1242,7 +1259,7 @@ export function ToolsRoute() {
     () => selectedBundleId === "unbundled" ? null : toolBundles.find((bundle) => bundle.bundleId === selectedBundleId) ?? deepLinkTargetBundle ?? defaultSelectedBundle,
     [deepLinkTargetBundle, defaultSelectedBundle, selectedBundleId, toolBundles],
   );
-  const activeTool = tools.find((tool) => tool.id === activeToolId) ?? deepLinkTargetTool ?? visibleTools[0] ?? null;
+  const activeTool = tools.find((tool) => tool.id === activeToolId) ?? deepLinkTargetTool ?? firstVisibleTool ?? null;
   const activeToolBundleLabels = activeTool ? bundleLabelsForTool(activeTool, toolBundles, lang) : [];
   const activeScopeState = activeTool ? scopeStateForTool(activeTool, activeAgentScope.id) : null;
 
@@ -1312,9 +1329,9 @@ export function ToolsRoute() {
       return;
     }
     if (!activeToolId || !tools.some((tool) => tool.id === activeToolId)) {
-      setActiveToolId(visibleTools[0]?.id ?? null);
+      setActiveToolId(firstVisibleTool?.id ?? null);
     }
-  }, [activeToolId, deepLinkTargetTool, tools, visibleTools]);
+  }, [activeToolId, deepLinkTargetTool, tools, firstVisibleTool]);
 
   useEffect(() => {
     if (requestedScopeId && agentScopes.some((scope) => scope.id === requestedScopeId) && activeAgentScopeId !== requestedScopeId) {
@@ -1350,9 +1367,9 @@ export function ToolsRoute() {
       return;
     }
     if (activeToolId && !visibleTools.some((tool) => tool.id === activeToolId)) {
-      setActiveToolId(visibleTools[0]?.id ?? null);
+      setActiveToolId(firstVisibleTool?.id ?? null);
     }
-  }, [activeToolId, deepLinkTargetTool?.id, requestedToolKey, visibleTools]);
+  }, [activeToolId, deepLinkTargetTool?.id, firstVisibleTool, requestedToolKey, visibleTools]);
 
   useEffect(() => {
     if (deepLinkTargetBundle && selectedBundleId !== deepLinkTargetBundle.bundleId) {
@@ -2009,6 +2026,7 @@ export function ToolsRoute() {
           </div> : null}
           <ToolRegistryVirtualList
             rows={toolRegistryRows}
+            selectedToolId={activeTool?.id}
             className={styles.toolList}
             ariaLabel={lang === "zh" ? "工具注册表" : "Tool registry"}
             onActivateTool={selectActiveTool}
@@ -2061,6 +2079,7 @@ export function ToolsRoute() {
                     contentLayout="plain"
                     className={`${styles.toolButton} ${isActive ? styles.toolButtonActive : ""}`}
                     tooltip={tool.description || t("toolsNoDescription")}
+                    aria-pressed={isActive}
                     aria-posinset={row.position}
                     aria-setsize={row.total}
                     onClick={(event) => handleToolRowClick(tool, event)}
@@ -2434,7 +2453,12 @@ export function ToolsRoute() {
                     {displaySource(activeTool.source, lang)} / {scopeLabel(activeAgentScope, lang, t)}
                   </p>
                   <h2>{activeTool.name}</h2>
-                  <p>{activeTool.description || t("toolsNoDescription")}</p>
+                  {activeTool.description?.length > 180 ? (
+                    <details key={activeTool.id} className={styles.longDescription}>
+                      <summary>{lang === "zh" ? "查看完整工具说明" : "Full tool description"}</summary>
+                      <p>{activeTool.description}</p>
+                    </details>
+                  ) : <p>{activeTool.description || t("toolsNoDescription")}</p>}
                 </div>
                 <VStatusChip tone={statusToneToVui(statusTone(activeTool))}>
                   {activeTool.status}

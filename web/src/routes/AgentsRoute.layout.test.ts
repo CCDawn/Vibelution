@@ -534,6 +534,47 @@ describe("AgentsRoute layout contract", () => {
     retryButton?.props.onPress();
     expect(onRetry).toHaveBeenCalledOnce();
   });
+
+  it("groups the search empty state with its retained Agent hint and clear action", () => {
+    const onClear = vi.fn();
+    const tree = AgentListStatePanel({
+      copy: {
+        loadFailed: "加载失败",
+        loading: "加载中",
+        noAgents: "暂无 Agent",
+        retry: "重试",
+        refreshing: "正在更新",
+        staleError: "更新失败",
+        model: "模型",
+        prompt: "提示词",
+        runtimeStatus: "运行状态",
+        modeMembership: "模式",
+        statusReminders: "提醒",
+      },
+      columns: [],
+      visibleAgentCount: 0,
+      isError: false,
+      error: null,
+      isPending: false,
+      isFetching: false,
+      hasWorkspace: true,
+      search: {
+        noResults: "没有匹配的 Agent",
+        clearLabel: "清除筛选",
+        retainedAgentHint: "当前 Agent 不在筛选结果中。",
+        onClear,
+      },
+      onRetry: vi.fn(),
+      onSelectRow: vi.fn(),
+      onToggleBulk: vi.fn(),
+    });
+    const emptyState = findElement(tree, (element) => element.props.title === "没有匹配的 Agent");
+    expect(emptyState?.props.className).toContain("content-center");
+    expect(emptyState?.props.children).toBe("当前 Agent 不在筛选结果中。");
+    const clear = findElement(emptyState?.props.actions as ReactNode, (element) => element.props.children === "清除筛选");
+    expect(clear?.props.onPress).toBe(onClear);
+    expect(routeSource).toContain('onClear: () => setSearchText("")');
+  });
   it("loads the read-only Agent config workspace endpoint", () => {
     expect(routeSource).toContain("fetchAgentConfigWorkspace<AgentConfigWorkspaceWithTeamIndexes>({ includeRuntime: false, signal })");
     expect(routeSource).toContain("listAgentSummaries<AgentConfigWorkspaceAgent>({ includeArchived: true, signal })");
@@ -644,13 +685,13 @@ describe("AgentsRoute layout contract", () => {
     expect(agentRouteManagementModelSource).toContain('normalized === "overview"');
     expect(routeSource).toContain("safeAgentCenterReturnTo");
     expect(agentRouteBulkModelSource).toContain("return safeReturnToPath(value)");
-    expect(routeSource).toContain("const routeTargetKey = requestedAgentId ? `${requestedAgentId}:${requestedPane}` : \"\"");
+    expect(routeSource).toContain('const hasRequestedPane = searchParams.has("pane")');
+    expect(routeSource).toContain("const routeTargetKey = requestedAgentId || hasRequestedPane");
     expect(routeSource).toContain("workspace.agents.find((agent) => agent.agentId === requestedAgentId)");
     expect(routeSource).not.toContain("if (requestedAgentId && !workspaceQuery.data)");
     expect(routeSource).toContain("fullWorkspaceNeeded && !workspaceQuery.data && !workspaceQuery.isError");
     expect(routeSource).toContain("setSelectedAgentId(targetAgent.agentId)");
     expect(routeSource).toContain("setActivePane(requestedPane)");
-    expect(routeSource).toContain("While `?agent=` is present, the route-apply effect owns pane");
     expect(routeSource).toContain('setActiveFilter(targetAgent.status === "archived" ? "archived" : "active")');
     expect(agentRouteBulkModelSource).toContain('normalized === "supervised_evolution"');
     expect(agentRouteBulkModelSource).toContain("返回监督进化");
@@ -673,8 +714,7 @@ describe("AgentsRoute layout contract", () => {
     expect(returnBannerPanelSource).not.toContain("AgentsRoute.styles");
     expect(returnBannerPanelSource).toContain("className={styles.returnBanner}");
     expect(returnBannerPanelSource).toContain("className={styles.returnBannerButton}");
-    expect(routeSource).toContain("While `?agent=` is present, the route-apply effect owns pane");
-    expect(routeSource).toContain("if (requestedAgentId) {\n      return;\n    }\n    setActivePane(\"overview\")");
+    expect(routeSource).toContain("if (requestedAgentId || hasRequestedPane) {\n      return;\n    }\n    setActivePane(\"overview\")");
     expect(routeSource).not.toContain("if (requestedAgentId && !workspaceQuery.data)");
     expect(routeSource).not.toContain("className={styles.returnButton}");
     expect(returnBannerStyles.returnBanner).toBeTruthy();
@@ -1239,7 +1279,9 @@ describe("AgentsRoute layout contract", () => {
     expect(coreConfigPanelSource).not.toContain("title={`${slot.required ? copy.requiredSlot : copy.optionalSlot} · ${slot.description}`}");
     expect(routeSource).not.toContain("<small>{slot.required ? copy.requiredSlot : copy.optionalSlot}</small>");
     expect(routeSource).toContain("buildAgentPolicyOptions(workspaceQuery.data, selectedAgent?.agentId, lang)");
-    expect(agentCreateDialogSource).toContain('"3 步完成；当前对话会保留在背景中。"');
+    expect(agentCreateDialogSource).toContain("description={description}");
+    expect(agentCreateDialogSource).toContain("const description = createdAgent");
+    expect(createPanelSource).toContain("styles.wizardSteps");
     expect(createPanelSource).toContain("content={copy.createAgentToolBundlesHint}");
     expect(createPanelSource).not.toContain("title={copy.createAgentHint}");
     expect(createPanelSource).not.toContain("title={copy.createAgentToolBundlesHint}");
@@ -1941,7 +1983,8 @@ describe("AgentsRoute layout contract", () => {
     expect(agentRouteWorkspaceModelSource).toContain('if (activeFilter === "archived")');
     expect(agentRouteWorkspaceModelSource).toContain("} else if (archived) {");
     expect(agentRouteWorkspaceModelSource).toContain('fallbackAgents.filter((agent) => agent.status !== "archived")');
-    expect(routeSource).toContain("selectedAgentFromList(visibleAgents, selectedAgentId, workspace?.agents ?? [], activeFilter)");
+    expect(routeSource).toContain('filterAgents(workspace, activeFilter, "", { managementFilterMatches })');
+    expect(routeSource).toContain("selectedAgentFromList(agentsInGroup, selectedAgentId, workspace?.agents ?? [], activeFilter)");
   });
 
   it("separates protected core Agents from the destructive archive zone", () => {

@@ -100,10 +100,11 @@ function copyFor(lang: string) {
         syncSourcesPending: "同步中…",
         syncSourcesFailed: "同步失败",
         search: "搜索技能、别名或路径",
-        listTitle: "可用 Skill",
-        detailTitle: "Skill 详情",
-        emptyList: "没有匹配的 skill。",
-        emptyDetail: "选择一个 skill 查看调用方式和 SKILL.md 预览。",
+        listTitle: "可用技能",
+        detailTitle: "技能详情",
+        emptyList: "没有匹配的技能", clearFilters: "清除筛选",
+        noSkills: "还没有可用技能", syncHint: "同步本机技能来源后，可在这里查看指令和使用说明。",
+        emptyDetail: "选择一个技能查看调用方式和 SKILL.md 预览。",
         rootPaths: "扫描根目录",
         command: "斜杠指令",
         aliases: "别名",
@@ -126,7 +127,7 @@ function copyFor(lang: string) {
         bulkEdit: "批量编辑",
         bulkDelete: "批量删除",
         bulkReadOnlyReason: "技能库当前是只读索引；本页不直接编辑或删除本机 SKILL.md。",
-        bulkNoSelection: "请先选择 skill。",
+        bulkNoSelection: "请先选择技能。",
         readOnly: "只读",
         truncated: "内容已截断",
       }
@@ -141,7 +142,8 @@ function copyFor(lang: string) {
         search: "Search skills, aliases, or paths",
         listTitle: "Available Skills",
         detailTitle: "Skill Detail",
-        emptyList: "No matching skills.",
+        emptyList: "No matching skills.", clearFilters: "Clear filters",
+        noSkills: "No skills available", syncHint: "Sync your local sources to see skill commands and instructions.",
         emptyDetail: "Select a skill to inspect its slash command and SKILL.md preview.",
         rootPaths: "Scan roots",
         command: "Slash command",
@@ -331,7 +333,7 @@ export function SkillsRoute() {
           <VPanelHeader
             className={styles.panelHeaderClass}
             title={`${copy.listTitle} · ${filteredSkills.length} / ${skills.length}`}
-            actions={(
+            actions={skills.length > 0 && (
               <VButton
                 type="button"
                 variant="ghost"
@@ -412,7 +414,10 @@ export function SkillsRoute() {
                 ))}
               </div>
             ) : filteredSkills.length === 0 ? (
-              <VStateSurface className={styles.emptyStateClass} tone="empty" title={copy.emptyList} />
+              skills.length ? <div className={styles.noResults}>
+                <p role="status">{copy.emptyList}</p>
+                <VButton variant="secondary" onPress={() => { setSearchText(""); setSourceFilter("all"); }}>{copy.clearFilters}</VButton>
+              </div> : null
             ) : (
               filteredSkills.map((skill) => {
                 const key = skillKey(skill);
@@ -450,12 +455,21 @@ export function SkillsRoute() {
               })
             )}
           </div>
-          <p className={styles.bulkReadOnlyNoteClass}>{copy.bulkReadOnlyReason}</p>
+          {skills.length > 0 && <p className={styles.bulkReadOnlyNoteClass}>{copy.bulkReadOnlyReason}</p>}
         </VSurface>
       )}
       detail={(
         <VSurface as="section" className={styles.detailPanelClass} ariaLabel={copy.detailTitle} tone="panel" padding="none">
-          {activeSkill ? (
+          {!skills.length && !libraryQuery.isPending && !libraryQuery.isError ? (
+            <div className={styles.firstUse}>
+              <Sparkles size={28} aria-hidden="true" />
+              <h2>{copy.noSkills}</h2>
+              <p>{copy.syncHint}</p>
+              {syncMutation.isError && <p role="alert">{copy.syncSourcesFailed}</p>}
+              <VButton icon={<CloudDownload size={15} />} variant="primary" isPending={syncMutation.isPending}
+                onPress={() => syncMutation.mutate()}>{copy.syncSources}</VButton>
+            </div>
+          ) : activeSkill ? (
             <>
               <div className={styles.detailHeaderClass}>
                 <div>
@@ -547,7 +561,7 @@ export function SkillsRoute() {
                 ))}
               </details>
             </>
-          ) : (
+          ) : libraryQuery.isPending || libraryQuery.isError ? null : (
             <VStateSurface
               fill
               className={styles.emptyDetailClass}

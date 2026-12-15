@@ -1274,10 +1274,8 @@ export function LogsRoute() {
           <div className={styles.railHeader}>
             <div className={styles.collapseRailHeaderRow}>
               <div className={styles.collapseHeaderTitle}>
-                <p className={styles.sidebarEyebrow}>{t("logsRootNavigation")}</p>
-                <h2 className={styles.railTitle}>{t("navLogs")}</h2>
                 <VTooltip content={t("logsSubtitle")} width="wide">
-                  <p className={styles.railText} tabIndex={0}>{logsCompactSubtitle}</p>
+                  <h2 className={styles.railTitle} tabIndex={0}>{t("logsRootNavigation")}</h2>
                 </VTooltip>
               </div>
               <div className={styles.collapseHeaderActions}>

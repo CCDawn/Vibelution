@@ -180,17 +180,27 @@ describe("RuntimeScenesPane layout contract", () => {
     expect(paneSource).toContain("[initialPath, initialSceneId]");
   });
 
-  it("keeps repeated runtime scene panels background-aware instead of stacked glass cards", () => {
+  it("keeps runtime scene surfaces background-aware and inner sections flat", () => {
     [
       styles.diagnosticsPanel,
-      styles.packageDiagnosisPanel,
-      styles.packageWorkRunPanel,
-      styles.panelSearch,
       styles.previewPane,
       styles.sceneCard,
-      styles.sceneDetailSurface,
-      styles.startupTracePanel,
     ].forEach(expectBackgroundAware);
+
+    [
+      styles.packageDiagnosisPanel,
+      styles.packageDiagnosisSummary,
+      styles.packageWorkRunPanel,
+      styles.panelSearch,
+      styles.sceneCardTop,
+      styles.sceneDetailHeaderCompact,
+      styles.sceneDetailSurface,
+      styles.sceneDetailTitle,
+      styles.startupTracePanel,
+    ].forEach((className) => {
+      expect(backgroundTokens(className)).toHaveLength(0);
+      expect(className).not.toContain("rounded-[var(--radius-panel)]");
+    });
   });
 
   it("keeps runtime scene surface and action tokens centralized in route-local constants", () => {
@@ -204,10 +214,8 @@ describe("RuntimeScenesPane layout contract", () => {
   it("keeps nested runtime rows quieter than their parent panels", () => {
     [
       styles.packageClusterItem,
-      styles.packageDiagnosisSummaryRow,
       styles.packageWorkRunItem,
       styles.sceneCardHeaderRow,
-      styles.scenePillRow,
       styles.timelineItem,
     ].forEach((className) => {
       expectBackgroundAware(className);
@@ -223,14 +231,13 @@ describe("RuntimeScenesPane layout contract", () => {
       styles.rawFileButton,
       styles.toolbarButton,
       styles.packageKeyEntryButton,
-      styles.sceneCardButton,
     ].forEach(expectControlOnlyAction);
 
     [
       styles.previewPane,
       styles.packageList,
       styles.timelineList,
-      styles.railText,
+      styles.sidebar,
     ].forEach((className) => {
       expect(className).toContain("min-w-0");
       expect(className).toContain("overflow");
@@ -241,5 +248,18 @@ describe("RuntimeScenesPane layout contract", () => {
     expect(styles.resizableLayout).toContain("overflow-x-hidden");
     expect(styles.resizableLayout).toContain("max-[900px]:grid-cols-[minmax(0,1fr)]");
     expect(styles.resizableLayout).toContain("max-[900px]:grid-rows-[max-content_minmax(0,1fr)]");
+  });
+
+  it("keeps scene rows wrapping in a scrollable list and long identifiers in the technical section", () => {
+    expect(paneSource).toMatch(/contentLayout="plain"\s+className=\{styles\.sceneCardButton\}/);
+    expect(styles.sceneCardButton).toContain("whitespace-normal");
+    expect(styles.sceneCardButton).toContain("w-full");
+    expect(styles.sceneCardTop).toContain("grid-cols-[auto_minmax(0,1fr)]");
+    expect(styles.sidebar).toContain("grid-rows-[auto_auto_minmax(0,1fr)]");
+    expect(styles.sceneQuickFacts).toContain("flex-wrap");
+    const technicalStart = paneSource.indexOf("<details className={styles.sceneTechnicalDetails}>");
+    const technicalEnd = paneSource.indexOf("</details>", technicalStart);
+    expect(paneSource.slice(technicalStart, technicalEnd)).toContain("<code>{runtimeSceneIndexLabel(scene)}</code>");
+    expect(paneSource.match(/<code>\{runtimeSceneIndexLabel\(scene\)\}<\/code>/g)).toHaveLength(1);
   });
 });

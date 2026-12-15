@@ -235,6 +235,7 @@ describe("direct model services workspace", () => {
     const container = await mount(panelProps([], { rows: [disabled, enabledError], selectedProviderId: "relay_broken", onSelectProvider }));
     expect(container.querySelector('[data-provider-status="auth_failed"] [data-provider-dot="warn"]')).not.toBeNull();
     expect(container.querySelectorAll('[data-provider-enabled]')).toHaveLength(2);
+    expect(container.textContent).not.toContain("服务商未启用");
     expect(container.textContent).not.toContain("未启用的服务 (");
     expect(providerButton(container, "relay_off")).toBeDefined();
     expect(providerButton(container, "relay_broken").getAttribute("aria-pressed")).toBe("true");
@@ -269,8 +270,10 @@ describe("direct model services workspace", () => {
     const props = panelProps([], { rows: [disabledA, disabledB], selectedProviderId: "relay_off_a" });
     const { container, rerender } = await mountWorkspace(props);
     expect(container.querySelectorAll('[data-provider-enabled="false"]')).toHaveLength(2);
+    expect(container.textContent).toContain("服务商未启用");
     await rerender({ ...props, rows: [{ ...disabledA, enabled: true }, { ...disabledB, enabled: true }] });
     expect(container.querySelectorAll('[data-provider-enabled="true"]')).toHaveLength(2);
+    expect(container.textContent).not.toContain("服务商未启用");
     expect(container.textContent).not.toContain("未启用的服务 (");
     expect(providerButton(container, "relay_off_a").getAttribute("aria-pressed")).toBe("true");
   });

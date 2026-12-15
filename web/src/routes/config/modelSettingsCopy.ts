@@ -1,5 +1,7 @@
 export const MODEL_SETTINGS_COPY = {
   zh: {
+    providerDisabled: "服务商未启用", inactiveModels: "启用服务商后，已开启的模型才会生效。",
+    instantSwitches: "服务商和模型开关即时保存。",
     title: "模型", addService: "添加服务", modelIdentifier: "模型标识",
     services: "服务商", usage: "用途", searchProviders: "搜索服务商",
     addedModels: "已添加", availableModels: "可添加", discoverModels: "发现模型", save: "保存",
@@ -10,6 +12,8 @@ export const MODEL_SETTINGS_COPY = {
     usageHint: "普通聊天与个人助理继续使用各自会话中的模型选择；以下管理决策与交接用途。",
   },
   en: {
+    providerDisabled: "Provider disabled", inactiveModels: "Enable the provider to use its enabled models. ",
+    instantSwitches: "Provider and model switches save immediately.",
     title: "Models", addService: "Add service", modelIdentifier: "Model reference",
     services: "Providers", usage: "Usage", searchProviders: "Search providers",
     addedModels: "Added", availableModels: "Available", discoverModels: "Discover models", save: "Save",

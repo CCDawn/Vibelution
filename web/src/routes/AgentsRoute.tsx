@@ -435,12 +435,13 @@ export function AgentsRoute() {
     [requestedAgentId, searchParams],
   );
   const requestedPane = useMemo(() => normalizeAgentConfigPane(searchParams.get("pane")), [searchParams]);
+  const hasRequestedPane = searchParams.has("pane");
   const returnToPath = useMemo(() => safeAgentCenterReturnTo(searchParams.get("returnTo")), [searchParams]);
   const returnToLabel = useMemo(() => agentCenterReturnLabel(searchParams.get("returnLabel"), lang), [lang, searchParams]);
   const [activeFilter, setActiveFilter] = useState<FilterId>("active");
   const [searchText, setSearchText] = useState("");
   const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [activePane, setActivePane] = useState<AgentConfigPaneId>("overview");
+  const [activePane, setActivePane] = useState<AgentConfigPaneId>(requestedAgentId ? "overview" : requestedPane);
   const createOpen = requestedCreate;
   const [configDraft, setConfigDraft] = useState<AgentConfigDraft>(() => draftFromAgent(null));
   const [membershipDraft, setMembershipDraft] = useState<AgentModeMembershipDraft>(() => membershipDraftFromWorkspace(undefined, null));
@@ -600,9 +601,14 @@ export function AgentsRoute() {
   const activeTeamIndexGroup = teamIndexGroups.find((group) => group.id === activeFilter);
   const activeManagementGroup = managementFilterGroups.find((group) => group.id === activeFilter);
   const activeGroupLabel = activeManagementGroup?.label ?? activeTeamIndexGroup?.label ?? groupDisplayLabel(activeGroup, copy);
+  const agentsInGroup = useMemo(
+    () => filterAgents(workspace, activeFilter, "", { managementFilterMatches }),
+    [activeFilter, workspace],
+  );
+  const searchActive = Boolean(searchText.trim());
   const visibleAgents = useMemo(
-    () => filterAgents(workspace, activeFilter, searchText, { managementFilterMatches }),
-    [activeFilter, searchText, workspace],
+    () => searchActive ? filterAgents(workspace, activeFilter, searchText, { managementFilterMatches }) : agentsInGroup,
+    [activeFilter, agentsInGroup, searchActive, searchText, workspace],
   );
   const visibleAgentColumns = useMemo(
     () => buildVisibleAgentColumns(visibleAgents, copy, teamIndexGroups),
@@ -668,7 +674,7 @@ export function AgentsRoute() {
     () => groupPolicyToolsByBundle(visiblePolicyTools, toolBundles, toolPolicyDraft, lang),
     [lang, toolBundles, toolPolicyDraft, visiblePolicyTools],
   );
-  const selectedAgent = selectedAgentFromList(visibleAgents, selectedAgentId, workspace?.agents ?? [], activeFilter);
+  const selectedAgent = selectedAgentFromList(agentsInGroup, selectedAgentId, workspace?.agents ?? [], activeFilter);
   const effectiveConfigurationFields = useMemo(
     () => selectedAgent?.effectiveConfiguration?.fields ?? [],
     [selectedAgent?.effectiveConfiguration],
@@ -815,16 +821,26 @@ export function AgentsRoute() {
   };
 
   useEffect(() => {
-    const routeTargetKey = requestedAgentId ? `${requestedAgentId}:${requestedPane}` : "";
+    const routeTargetKey = requestedAgentId || hasRequestedPane ? `${requestedAgentId}:${requestedPane}` : "";
     if (!routeTargetKey) {
       appliedRouteTargetRef.current = "";
       return;
     }
-    // Apply as soon as any workspace source has agents (summary is enough for selection + pane).
-    // Waiting only on full config-workspace delayed deep-links and made "open Agent settings" look broken.
-    if (!workspace || appliedRouteTargetRef.current === routeTargetKey) {
+    if (appliedRouteTargetRef.current === routeTargetKey) {
       return;
     }
+    if (!requestedAgentId) {
+      setSelectedAgentId("");
+      setActivePane(requestedPane);
+      setActiveFilter("active");
+      setSearchText("");
+      setSelectedBulkAgentIds(new Set());
+      setBulkSelectionAnchorAgentId("");
+      appliedRouteTargetRef.current = routeTargetKey;
+      return;
+    }
+    // The summary is enough to select a deep-linked Agent while full configuration loads.
+    if (!workspace) return;
     const targetAgent = workspace.agents.find((agent) => agent.agentId === requestedAgentId);
     if (!targetAgent) {
       // Full workspace may still be loading; keep waiting instead of false "missing Agent".
@@ -847,6 +863,7 @@ export function AgentsRoute() {
     appliedRouteTargetRef.current = routeTargetKey;
   }, [
     fullWorkspaceNeeded,
+    hasRequestedPane,
     lang,
     requestedAgentId,
     requestedPane,
@@ -898,16 +915,14 @@ export function AgentsRoute() {
     draftSyncSourceRef.current = nextSource;
   }, [selectedAgent, workspace]);
 
-  // When the selected agent identity changes without a deep-link target, land on overview.
-  // While `?agent=` is present, the route-apply effect owns pane (config/activity/…) —
-  // never clobber it on the intermediate render before selectedAgent catches up.
+  // The route target applies the initial pane, even when the default Agent loads later.
   useEffect(() => {
     setResetOptions(DEFAULT_AGENT_RESET_OPTIONS);
-    if (requestedAgentId) {
+    if (requestedAgentId || hasRequestedPane) {
       return;
     }
     setActivePane("overview");
-  }, [requestedAgentId, selectedAgent?.agentId]);
+  }, [hasRequestedPane, requestedAgentId, selectedAgent?.agentId]);
 
   useEffect(() => {
     setSelectedBulkAgentIds((current) => {
@@ -2919,6 +2934,14 @@ export function AgentsRoute() {
             isPending: agentWorkspaceInitialLoading,
             isFetching: agentSummaryQuery.isFetching || workspaceQuery.isFetching,
             hasWorkspace: hasAgentWorkspace,
+            search: searchActive ? {
+              noResults: lang === "zh" ? "没有匹配的 Agent" : "No matching Agents",
+              clearLabel: lang === "zh" ? "清除筛选" : "Clear filter",
+              retainedAgentHint: selectedAgent
+                ? (lang === "zh" ? "当前 Agent 不在筛选结果中。" : "The current Agent is outside these search results.")
+                : undefined,
+              onClear: () => setSearchText(""),
+            } : undefined,
             onRetry: refresh,
             onSelectRow: (rowId, event) => {
               const agent = agentRowLookup.get(rowId);

@@ -118,7 +118,7 @@ export function UsageRoute() {
           <div>{tokenRows.map(row => <div key={row.name} className={row.subset ? styles.tokenRow + " " + styles.subset : styles.tokenRow}>
             <div><strong>{row.name}</strong><span>{row.hint}</span></div><span>{value(row.amount)}</span>
           </div>)}</div>
-          {rollup && (rollup.cacheUsageObserved === false || rollup.cacheUsageComplete === false) && <p className={styles.note}>
+          {rollup && rollup.callCount > 0 && (rollup.cacheUsageObserved === false || rollup.cacheUsageComplete === false) && <p className={styles.note}>
             {copy("部分或全部调用未返回缓存明细；已记录的缓存输入不代表完整缓存用量。", "Some calls lack cache details; recorded cached input may be incomplete.")}
           </p>}
         </section>

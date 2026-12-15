@@ -1481,11 +1481,19 @@ export function ConfigProviderRegistryPanel({
             <header className={styles.providerHeader} data-provider-freshness={!provider.lastSuccessAt ? "unchecked" : provider.refreshDue ? "stale" : "fresh"}>
             <VButton className={styles.backProviders} variant="ghost" aria-label={text.backProviders} icon={<ArrowLeft size={16} />} onPress={() => setMobileDetail(false)} />
             <h2 title={provider.providerId}>{provider.label || provider.providerId}</h2>
+            {!provider.enabled && <VStatusChip tone="warning">{text.providerDisabled}</VStatusChip>}
             <VTabs aria-label={provider.label || provider.providerId}
               listClassName={styles.providerTabList}
               triggerClassName={styles.providerTabTrigger}
               value={selectedTab === "models" ? "models" : "connection"} onValueChange={(tab) => onSelectTab(tab as ConfigProviderRegistryTab)} items={[{ id: "models", label: text.models }, { id: "connection", label: text.connection }]} />
             </header>
+            {selectedTab === "models" && (onToggleEnabled || onToggleModelEnabled) && (
+              <p className={styles.switchHint}>
+                {!provider.enabled && text.inactiveModels}
+                {onToggleEnabled && onToggleModelEnabled ? text.instantSwitches
+                  : onToggleEnabled ? copy.providerSwitchHint : copy.modelSwitchHint}
+              </p>
+            )}
             {visibleFeedback ? (
               <p
                 className={
