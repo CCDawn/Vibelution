@@ -15,6 +15,8 @@ describe("teamCanvasNodePresentation", () => {
   it("presents a resolved member name for machine-generated labels, preserving custom node titles", () => {
     const node = { id: "search", label: "challenge_cup_search", agentName: "搜索 Agent" } as TeamCanvasNode;
     expect(canvasNodeTitle(node)).toBe("搜索 Agent");
+    expect(canvasNodeTitle({ ...node, label: "agent-20261215-192835-327074" }, "搜索 Agent")).toBe("搜索 Agent");
+    expect(canvasNodeTitle({ ...node, label: "agent-research" }, "搜索 Agent")).toBe("agent-research");
     expect(canvasNodeTitle({ ...node, label: "资料负责人" }, "搜索 Agent")).toBe("资料负责人");
   });
   it("removes repeated member names and roles but keeps a distinct assignee and purpose", () => {

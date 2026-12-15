@@ -2,6 +2,8 @@ import type { CSSProperties } from "react";
 
 import type { TeamCanvasNode } from "../../api/types";
 
+import { isGeneratedAgentLabel } from "./teamCanvasNodePresentation";
+
 export const NODE_WIDTH = 172;
 export const NODE_HEIGHT = 108;
 export const CANVAS_MIN_ZOOM = 0.05;
@@ -177,6 +179,29 @@ export function autoLayoutResearchCanvasNodes(
   }));
 }
 
+/** Wrap only generated single-row pipelines. Preserve source order for selection and never persist display positions. */
+export function layoutGeneratedChain(nodes: TeamCanvasNode[], edges: Array<{ source: string; target: string }>) {
+  if (nodes.length < 5 || edges.length !== nodes.length - 1
+    // Only the default grid from team/canvas_normalize.py is eligible. Preserve hand-placed nodes.
+    || !nodes.every((node, index) => node.y === 120 && node.x === 120 + index * 220 && isGeneratedAgentLabel(node.label))) return nodes;
+  const next = new Map(edges.map(edge => [edge.source, edge.target]));
+  const targets = new Set(edges.map(edge => edge.target));
+  if (next.size !== edges.length || targets.size !== edges.length) return nodes;
+  const order = new Map<string, number>();
+  let current = nodes.find(node => !targets.has(node.id))?.id;
+  while (current && !order.has(current)) {
+    order.set(current, order.size);
+    current = next.get(current);
+  }
+  if (current || order.size !== nodes.length || nodes.some(node => !order.has(node.id))) return nodes;
+  return nodes.map(node => {
+    const index = order.get(node.id)!;
+    const row = Math.floor(index / 3);
+    const col = row % 2 ? 2 - index % 3 : index % 3;
+    return { ...node, x: col * (NODE_WIDTH + 132), y: row * (NODE_HEIGHT + 96) };
+  });
+}
+
 export function resolveCanvasFrameSize(frameSize?: CanvasFrameSize): CanvasFrameSize {
   const measured = (value: number | undefined, fallback: number) =>
     value !== undefined && Number.isFinite(value) && value > 0 ? value : fallback;
@@ -190,7 +215,7 @@ export function resolveCanvasFrameSize(frameSize?: CanvasFrameSize): CanvasFrame
 export function canvasViewStyle(
   nodes: TeamCanvasNode[],
   frameSize?: CanvasFrameSize,
-  view: { scale?: number; selectedNodeId?: string } = {},
+  view: { scale?: number; selectedNodeId?: string; includeReturnLinks?: boolean } = {},
 ): CanvasViewportStyle {
   if (!nodes.length) {
     return {
@@ -210,7 +235,7 @@ export function canvasViewStyle(
   const { width: frameWidth, height: frameHeight } = resolveCanvasFrameSize(frameSize);
   // Reserve room below the graph for the view controls, even in a narrow pane.
   const availableWidth = Math.max(1, frameWidth - 48);
-  const availableHeight = Math.max(1, frameHeight - 88);
+  const availableHeight = Math.max(1, frameHeight - 88 - (view.includeReturnLinks ? 72 : 0));
   const scale = view.scale && Number.isFinite(view.scale) && view.scale > 0
     ? view.scale
     : Math.min(1, availableWidth / Math.max(boundsWidth, 1), availableHeight / Math.max(boundsHeight, 1));
@@ -308,15 +333,40 @@ export function edgeLine(
       (peerEdge.source === edge.source && peerEdge.target === edge.target)
       || (peerEdge.source === edge.target && peerEdge.target === edge.source),
   );
+  const communication = isCommunicationEdge({ type: edge.type || "" });
+  // Use matching ports on opposite sides. A fork and its join share a level label baseline.
+  if (peerEdges.length <= 1 && !communication) {
+    const vertical = Math.abs(dy) >= NODE_HEIGHT + 30 && Math.abs(dy) >= Math.abs(dx) * 0.6;
+    if (vertical || Math.abs(dx) >= NODE_WIDTH + 30) {
+      const portX = vertical ? Math.max(-42, Math.min(42, dx / 6)) : Math.sign(dx) * (NODE_WIDTH / 2 + 4);
+      const portY = vertical ? Math.sign(dy) * (NODE_HEIGHT / 2 + 4) : Math.max(-24, Math.min(24, dy / 6));
+      const sx = sourceCenter.x + portX, sy = sourceCenter.y + portY;
+      const tx = targetCenter.x - portX, ty = targetCenter.y - portY;
+      const mx = (sx + tx) / 2, my = (sy + ty) / 2;
+      const controls = vertical ? `${sx} ${my} ${tx} ${my}` : `${mx} ${sy} ${mx} ${ty}`;
+      return { x1: sx, y1: sy, x2: tx, y2: ty, path: `M ${sx} ${sy} C ${controls} ${tx} ${ty}`,
+        labelX: mx, labelY: !vertical && Math.abs(dy) < 12 ? my - 14 : my };
+    }
+  }
   const peerIndex = Math.max(0, peerEdges.findIndex((peerEdge) => peerEdge.id === edge.id));
   const pairSpread = peerEdges.length > 1 ? (peerIndex - (peerEdges.length - 1) / 2) * 20 : 0;
   const sourcePeerEdges = visiblePeerEdges.filter((peerEdge) => peerEdge.source === edge.source);
   const sourcePeerIndex = Math.max(0, sourcePeerEdges.findIndex((peerEdge) => peerEdge.id === edge.id));
   const sourceFanSpread = sourcePeerEdges.length > 1 ? (sourcePeerIndex - (sourcePeerEdges.length - 1) / 2) * 8 : 0;
-  const curve = (isCommunicationEdge({ type: edge.type || "" }) ? 42 : 24) + pairSpread + sourceFanSpread;
+  // A return link spanning an intermediate card must clear the row.
+  if (communication && Math.abs(dy) < 1 && Math.abs(dx) > 2 * NODE_WIDTH && peerEdges.length <= 1) {
+    const side = Math.sign(dx);
+    const y = sourceCenter.y + side * (NODE_HEIGHT / 2 + 4);
+    const controlY = y + side * 32;
+    return { x1: sourceCenter.x, y1: y, x2: targetCenter.x, y2: y,
+      path: `M ${sourceCenter.x} ${y} C ${sourceCenter.x} ${controlY} ${targetCenter.x} ${controlY} ${targetCenter.x} ${y}`,
+      labelX: (sourceCenter.x + targetCenter.x) / 2, labelY: y + side * 24 };
+  }
+  const curve = (communication ? 42 : 24) + pairSpread + sourceFanSpread;
   const cx = (x1 + x2) / 2 + normalX * curve;
   const cy = (y1 + y2) / 2 + normalY * curve;
-  return { x1, y1, x2, y2, cx, cy };
+  return { x1, y1, x2, y2, path: `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`,
+    labelX: (x1 + 2 * cx + x2) / 4, labelY: (y1 + 2 * cy + y2) / 4 };
 }
 
 export function nextNodeId(nodes: TeamCanvasNode[]) {

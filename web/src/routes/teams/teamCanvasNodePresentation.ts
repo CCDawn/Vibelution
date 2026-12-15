@@ -75,8 +75,12 @@ export function canvasNodeAgentLine(
 }
 
 /** Only show secondary information when it adds to the node title or role. */
+export function isGeneratedAgentLabel(label: string) {
+  return /^agent-\d{8}-\d{6}-\d+$/.test(label);
+}
+
 export function canvasNodeTitle(node: TeamCanvasNode, displayName?: string) {
-  return (node.label === node.id || /^challenge_cup_/.test(node.label))
+  return (node.label === node.id || isGeneratedAgentLabel(node.label) || /^challenge_cup_/.test(node.label))
     ? displayName || node.agentName || node.label
     : node.label;
 }

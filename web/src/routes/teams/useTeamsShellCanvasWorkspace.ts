@@ -21,6 +21,7 @@ import {
   CANVAS_VIEWPORT_HEIGHT,
   CANVAS_VIEWPORT_WIDTH,
   autoLayoutResearchCanvasNodes,
+  layoutGeneratedChain,
   canvasStyleScale,
   canvasViewStyle,
   isCommunicationEdge,
@@ -373,7 +374,10 @@ export function useTeamsCanvasProjection(input: UseTeamsCanvasProjectionInput) {
     [canvasNodes, organizationEdges],
   );
   const researchCanvasAutoLayoutActive = researchCanvasReadOnly && researchCanvasLayoutMode === "auto";
-  const displayCanvasNodes = researchCanvasAutoLayoutActive ? autoLayoutCanvasNodes : canvasNodes;
+  const displayCanvasNodes = useMemo(() => {
+    if (researchCanvasAutoLayoutActive) return autoLayoutCanvasNodes;
+    return researchCanvasReadOnly ? layoutGeneratedChain(canvasNodes, organizationEdges) : canvasNodes;
+  }, [researchCanvasAutoLayoutActive, autoLayoutCanvasNodes, researchCanvasReadOnly, canvasNodes, organizationEdges]);
   const selectedNode: TeamCanvasNode | null =
     displayCanvasNodes.find((node) => node.id === selectedNodeId) ?? displayCanvasNodes[0] ?? null;
   const visibleCommunicationEdges = useMemo(() => {
@@ -390,8 +394,8 @@ export function useTeamsCanvasProjection(input: UseTeamsCanvasProjectionInput) {
     [organizationEdges, visibleCommunicationEdges],
   );
   const autoCanvasViewportStyle = useMemo(
-    () => canvasViewStyle(displayCanvasNodes, canvasFrameSize),
-    [canvasFrameSize, displayCanvasNodes],
+    () => canvasViewStyle(displayCanvasNodes, canvasFrameSize, { includeReturnLinks: visibleCommunicationEdges.length > 0 }),
+    [canvasFrameSize, displayCanvasNodes, visibleCommunicationEdges.length],
   );
   const canvasViewportStyle = lockedCanvasViewportStyle ?? autoCanvasViewportStyle;
   const canvasScale = canvasStyleScale(canvasViewportStyle);

@@ -9,6 +9,11 @@ import {
 } from "../design/vuiSurfaceRecipes";
 
 const styles = {
+  knowledgeCompletionFlowBoard: "max-h-[45%] shrink-0 !overflow-auto !rounded-none !border-x-0 !border-t-0 !px-4",
+  knowledgeCompletionFlowToggle: "!flex w-full min-w-0 items-center gap-3 py-1 text-left text-vui-xs text-[var(--fg-secondary)] hover:text-[var(--accent-cool)]",
+  knowledgeCompletionFlowTitle: "shrink-0",
+  knowledgeCompletionFlowSummary: "min-w-0 flex-1 truncate",
+  knowledgeCompletionFlowExpanded: "rotate-180",
   knowledgeCompletionFlowActions:
     "knowledgeCompletionFlowActions min-w-0 flex flex-wrap items-center gap-1.5 !flex flex-wrap items-center gap-1.5 min-w-0 mt-auto [&_a]:inline-flex [&_a]:w-fit [&_a]:max-w-full [&_a]:items-center [&_a]:justify-center [&_a]:gap-1.5 [&_a]:min-h-[28px] [&_a]:px-2.5 [&_a]:rounded-[var(--radius-control)] [&_a]:border [&_a]:border-[color:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-line),var(--border-soft))] [&_a]:bg-[color:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-wash-faint),var(--vui-surface-panel))] [&_a]:text-[var(--fg-primary)] [&_a]:font-[780] [&_a]:no-underline [&_a]:whitespace-nowrap [&_[data-vui=native-button]]:inline-flex [&_[data-vui=native-button]]:w-fit [&_[data-vui=native-button]]:max-w-full [&_[data-vui=native-button]]:items-center [&_[data-vui=native-button]]:justify-center [&_[data-vui=native-button]]:gap-1.5 [&_[data-vui=native-button]]:min-h-[28px] [&_[data-vui=native-button]]:px-2.5 [&_[data-vui=native-button]]:rounded-[var(--radius-control)] [&_[data-vui=native-button]]:border [&_[data-vui=native-button]]:border-[color:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-line),var(--border-soft))] [&_[data-vui=native-button]]:bg-[color:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-wash-faint),var(--vui-surface-panel))] [&_[data-vui=native-button]]:text-[var(--fg-primary)] [&_[data-vui=native-button]]:font-[780]",
   knowledgeCompletionFlowError:
@@ -23,7 +28,7 @@ const styles = {
   knowledgeCompletionFlowNodeHeader:
     "knowledgeCompletionFlowNodeHeader min-w-0 flex flex-wrap items-center gap-1.5 [&_strong]:shrink-0 [&_span]:min-w-0 [&_span]:truncate",
   knowledgeCompletionFlowNodes:
-    "knowledgeCompletionFlowNodes min-w-0 !grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] items-stretch gap-2",
+    "knowledgeCompletionFlowNodes min-w-0 grid grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))] [&[hidden]]:!hidden items-stretch gap-2",
   // Compact 2×2 beside next-step CTA on research home (stable utilities only — no arbitrary fr grids).
   knowledgeCompletionFlowNodesRail:
     "knowledgeCompletionFlowNodesRail !grid !grid-cols-2 !items-stretch !gap-1.5",

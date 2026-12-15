@@ -31,8 +31,7 @@ import {
 
 const styles: Record<string, string> = {
   actionRow: `actionRow min-w-0 flex flex-wrap items-center gap-1.5 ${vuiOpaqueRowClass} p-2`,
-  canvas:
-    "canvas min-w-0 min-h-0 relative flex-1 overflow-hidden bg-[var(--vui-surface-base)] [background-image:linear-gradient(to_right,color-mix(in_srgb,var(--vui-border-subtle)_var(--vui-alpha-tint),transparent)_1px,transparent_1px),linear-gradient(to_bottom,color-mix(in_srgb,var(--vui-border-subtle)_18%,transparent)_1px,transparent_1px)] [background-size:40px_40px]",
+  canvas: "canvas min-w-0 min-h-0 relative flex-1 overflow-hidden bg-[var(--vui-surface-raised)] bg-[radial-gradient(var(--vui-border-subtle)_0.8px,transparent_0.8px)] bg-[length:20px_20px]",
   canvasLayoutModeSwitch:
     "canvasLayoutModeSwitch min-w-0 grid min-h-0 gap-2 p-2 grid-cols-[repeat(auto-fit,minmax(86px,max-content))] !gap-1 !p-0 content-start",
   canvasPanel:
@@ -45,21 +44,17 @@ const styles: Record<string, string> = {
     "canvasReadOnlyNodeWide min-w-0 grid min-h-0 gap-2 p-2 col-span-full",
   canvasReadOnlyNotice: `canvasReadOnlyNotice min-w-0 grid min-h-0 gap-2 p-2 ${vuiFlatPanelClass} grid-cols-[auto_minmax(0,1fr)] items-start`,
   canvasReadOnlyPanel: `canvasReadOnlyPanel min-w-0 grid min-h-0 gap-2 p-2 ${vuiFlatPanelClass} content-start`,
-  canvasToolbar:
-    "canvasToolbar min-w-0 !grid min-h-[44px] grid-cols-[minmax(0,1fr)_max-content] items-start gap-2 border-b border-[var(--vui-border-subtle)] px-2 py-1.5 max-[900px]:grid-cols-[minmax(0,1fr)] [&>div:first-child]:grid [&>div:first-child]:min-w-0 [&>div:first-child]:gap-1 [&_small]:min-w-0 [&_strong]:[font-size:var(--vui-font-xs)] [&_strong]:leading-tight [&_span]:min-w-0 [&_span]:truncate [&_span]:[font-size:var(--vui-font-xs)]",
+  canvasToolbar: "canvasToolbar min-w-0 !grid min-h-[40px] grid-cols-[minmax(0,1fr)_max-content] items-center gap-2 border-b border-[var(--vui-border-subtle)] bg-[var(--vui-surface-chat)] px-4 py-1.5 text-vui-xs text-[var(--fg-secondary)]",
   canvasViewport:
     "canvasViewport absolute inset-0 origin-top-left [transform:translate(var(--canvas-offset-x,0px),var(--canvas-offset-y,0px))_scale(var(--canvas-scale,1))]",
   dangerButton:
     `dangerButton min-w-0 ${vuiControlQuietClass} ${vuiStateDangerSoftClass}`,
   deliveryList:
     "deliveryList min-w-0 grid min-h-0 content-start gap-1.5 overflow-auto",
-  edgeCommunication:
-    "edgeCommunication min-w-0 text-[var(--fg-tertiary)] [stroke-dasharray:4_8] [stroke-width:1px] opacity-60",
+  edgeCommunication: "edgeCommunication text-[var(--fg-tertiary)] [stroke-dasharray:5_5] [stroke-width:1.5px]",
   edgeLayerLine: `edgeLayerLine min-w-0 ${vuiOpaqueRowClass} p-2 inline-flex max-w-full flex-wrap items-center gap-1 px-2 py-1 [font-size:var(--vui-font-xs)] font-semibold leading-tight text-[var(--fg-tertiary)]`,
-  edgeOrganization:
-    "edgeOrganization min-w-0 text-[var(--accent-cool)] [stroke-width:1.75px] opacity-90",
-  edges:
-    "edges min-w-0 absolute inset-0 z-0 h-full w-full overflow-visible text-[var(--accent-cool)] pointer-events-none [&>path]:fill-none [&>path]:stroke-current [&>path]:[stroke-linecap:butt] [&>path]:[stroke-linejoin:round] [&>path]:[stroke-width:1.5px] [&>path]:opacity-80",
+  edgeOrganization: "edgeOrganization text-[var(--fg-tertiary)] [stroke-width:1.6px] data-[related=true]:text-[var(--accent-cool)] data-[related=true]:[stroke-width:2px]",
+  edges: "edges min-w-0 absolute inset-0 z-0 h-full w-full overflow-visible pointer-events-none [&>path]:fill-none [&>path]:stroke-current [&>path]:[stroke-linecap:round]",
   empty:
     "empty min-w-0 [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-tertiary)]",
   emptyCanvasContent:
@@ -89,25 +84,21 @@ const styles: Record<string, string> = {
     `messageError min-w-0 ${vuiStateDangerSoftClass} [font-size:var(--vui-font-sm)] leading-[var(--vui-line-readable)] text-[var(--fg-secondary)]`,
   messageResult:
     "messageResult min-w-0 [font-size:var(--vui-font-sm)] leading-[var(--vui-line-readable)] text-[var(--fg-secondary)]",
-  node: `node min-w-0 !absolute left-[var(--node-x,0px)] top-[var(--node-y,0px)] z-[1] !grid h-[108px] w-[172px] cursor-grab select-none grid-cols-[20px_1fr] grid-rows-[auto_auto_auto_auto] items-center gap-x-1.5 gap-y-0.5 ${vuiOpaqueRowClass} p-2 text-left text-[var(--fg-primary)] shadow-none touch-none [&_small]:truncate [&_span]:truncate [&_strong]:truncate`,
-  nodeActive:
-    `nodeActive min-w-0 ${vuiStateSelectedRowClass} outline outline-2 outline-offset-2 outline-[var(--accent-cool)]`,
+  node: "node !absolute left-[var(--node-x,0px)] top-[var(--node-y,0px)] z-[1] !flex h-[108px] w-[172px] cursor-grab select-none flex-col items-center justify-center gap-1 rounded-xl border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-chat)] px-2 text-center text-[var(--fg-primary)] shadow-sm transition-colors hover:border-[var(--accent-cool)] focus-visible:outline-2 focus-visible:outline-[var(--accent-cool)] touch-none",
+  nodeActive: "nodeActive !border-[var(--accent-cool)] ring-2 ring-[var(--vui-status-info-bg)]",
   nodeBindingPlaceholder:
     "nodeBindingPlaceholder min-w-0",
   nodeBindingSection:
     "nodeBindingSection min-w-0 grid content-start gap-2",
-  nodeBound:
-    "nodeBound min-w-0 border-[color-mix(in_srgb,var(--state-success)_var(--vui-alpha-line-strong),var(--vui-border-subtle))]",
-  nodeIcon:
-    "nodeIcon min-w-0 shrink-0 text-[var(--fg-tertiary)] row-span-4 inline-flex h-5 w-5 items-center justify-center text-[var(--fg-tertiary)]",
+  nodeBound: "nodeBound min-w-0",
+  nodeIcon: "nodeIcon inline-flex size-8 shrink-0 items-center justify-center rounded-[10px]",
   nodeOpen:
     `nodeOpen min-w-0 ${vuiStateCoolSoftClass} border-dashed`,
   nodePurpose:
     "nodePurpose min-w-0 truncate [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-tertiary)]",
   nodeReadOnly:
     "nodeReadOnly min-w-0 cursor-pointer touch-manipulation",
-  nodeRoleBadge:
-    `nodeRoleBadge min-w-0 ${vuiControlPillClass} min-h-[18px] max-w-[128px] justify-self-start truncate rounded-full border border-[var(--node-role-border,var(--vui-border-subtle))] bg-[var(--node-role-bg,var(--vui-control-muted))] px-1.5 py-0 text-[var(--node-role-fg,var(--fg-secondary))] [font-size:var(--vui-font-xs)] font-semibold leading-none`,
+  nodeRoleBadge: "nodeRoleBadge inline-flex max-w-full truncate text-vui-xs leading-4 text-[var(--fg-secondary)]",
   nodeRoleBadgeAdvisor:
     "nodeRoleBadgeAdvisor min-w-0 [--node-role-bg:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-wash-strong),var(--vui-surface-row))] [--node-role-border:color-mix(in_srgb,var(--accent-cool)_var(--vui-alpha-line-strong),var(--vui-border-subtle))] [--node-role-fg:var(--accent-cool)]",
   nodeRoleBadgeGeneral:

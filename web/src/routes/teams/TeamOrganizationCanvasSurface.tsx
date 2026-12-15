@@ -1,5 +1,16 @@
 import {
   Archive,
+  BookOpen,
+  ClipboardList,
+  CodeXml,
+  FileSearch,
+  FlaskConical,
+  Focus,
+  ListChecks,
+  Maximize,
+  Play,
+  Search,
+  Unplug,
   Bot,
   Check,
   Link2,
@@ -33,7 +44,23 @@ import {
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM, canvasStyleScale, canvasViewStyle, edgeLine, isCommunicationEdge, panCanvasViewport, resolveCanvasFrameSize, teamCanvasNodeStyle, zoomCanvasViewport, type CanvasFrameSize, type CanvasViewportStyle } from "./canvasGeometry";
 import { canvasNodeAgentLine, canvasNodeSecondaryLines, canvasNodeTitle } from "./teamCanvasNodePresentation";
 import nodeStyles from "./TeamOrganizationCanvasSurface.styles";
-import { teamNodeFunctionLabel } from "./teamRouteShellModel";
+import { canvasNodeStatusLabel, teamNodeFunctionLabel } from "./teamRouteShellModel";
+
+/** Match role metadata, leaving custom titles and status text independent of role artwork. */
+function nodeSymbol(node: TeamCanvasNode) {
+  if (node.status === "stale") return [Unplug, nodeStyles.fallback] as const;
+  if (!node.agentId) return [Users, nodeStyles.fallback] as const;
+  const role = (node.role || "").toLowerCase();
+  if (/规划|planner/.test(role)) return [ClipboardList, nodeStyles.warm] as const;
+  if (/开发|developer|engineer/.test(role)) return [CodeXml, nodeStyles.cool] as const;
+  if (/评审|reviewer|evaluator/.test(role)) return [ListChecks, nodeStyles.success] as const;
+  if (/search|finder/.test(role)) return [Search, nodeStyles.cool] as const;
+  if (/extractor/.test(role)) return [FileSearch, nodeStyles.cool] as const;
+  if (/knowledge/.test(role)) return [BookOpen, nodeStyles.success] as const;
+  if (/experiment/.test(role)) return [FlaskConical, nodeStyles.warm] as const;
+  if (/execution/.test(role)) return [Play, nodeStyles.warm] as const;
+  return [Bot, nodeStyles.fallback] as const;
+}
 
 /** Canvas authoring interactions owned by the shell phase (state + save wiring). */
 export type TeamCanvasAuthoringProps = {
@@ -141,6 +168,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
     researchCanvasReadOnly,
     hideToolbar = false,
     showCommunicationEdges,
+    organizationEdgeCount,
     communicationEdgeCount,
     communicationEdgeHint,
     communicationEdgeButtonLabel,
@@ -198,6 +226,11 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
   const renamingNode = authoring
     ? displayCanvasNodes.find((node) => node.id === authoring.renamingNodeId)
     : undefined;
+  const nodeTitles = new Map(displayCanvasNodes.map(node => {
+    const agent = activeAgents.find(item => item.agentId === node.agentId);
+    const display = agent ? agentDisplay(agent, lang) : null;
+    return [node.id, { title: canvasNodeTitle(node, display?.name), display }];
+  }));
   const localFrameRef = useRef<HTMLDivElement | null>(null);
   const panRef = useRef<{ pointerId: number; x: number; y: number; style: CanvasViewportStyle } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -208,7 +241,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
   }, [canvasFrameRef]);
   // Narrow canvas event boundary: background gestures only; nodes, SVG edges and authoring controls keep their own handlers.
   const isInteractiveTarget = (target: EventTarget | null) => target instanceof Element
-    && Boolean(target.closest('button, a, input, textarea, select, [role="button"], [contenteditable="true"], [data-composer], [data-testid="team-canvas-view-controls"]'));
+    && Boolean(target.closest('button, a, input, textarea, select, [role="button"], [contenteditable="true"], [data-composer], [data-testid^="team-canvas-edge-"], [data-testid="team-canvas-view-controls"]'));
   useEffect(() => {
     const frame = localFrameRef.current;
     if (!frame || !canvas || !onCanvasViewportChange) return;
@@ -250,13 +283,15 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
     >
       {hideToolbar ? (
         <div className={styles.canvasToolbar} data-testid="team-canvas-relationship-toolbar">
-          <span className={styles.saveState}>{lang === "zh" ? "组织关系" : "Organization"}{researchCanvasReadOnly ? (lang === "zh" ? " · 节点只读" : " · Read-only nodes") : ""}</span>
+          <span className={styles.saveState}>
+            {lang === "zh" ? `${displayCanvasNodes.length} 个节点 · ${organizationEdgeCount} 条组织关系`
+              : `Nodes · ${displayCanvasNodes.length}   Links · ${organizationEdgeCount}`}
+          </span>
           <VTooltip content={communicationEdgeHint}>
             <VButton type="button" variant="secondary" aria-pressed={showCommunicationEdges}
               className={showCommunicationEdges ? styles.layerButtonActive : ""}
-              onClick={onToggleCommunicationEdges} isDisabled={!canvas || communicationEdgeCount === 0}
+              icon={<Link2 size={14} />} onClick={onToggleCommunicationEdges} isDisabled={!canvas || communicationEdgeCount === 0}
               disabledReason={communicationEdgeCount === 0 ? (lang === "zh" ? "暂无通信关系" : "No communication relationships") : undefined}>
-              <Link2 size={14} />
               {lang === "zh" ? `通信关系 · ${showCommunicationEdges ? "已显示" : "已隐藏"}` : `Communication · ${showCommunicationEdges ? "Shown" : "Hidden"}`}
             </VButton>
           </VTooltip>
@@ -426,17 +461,12 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
           <div className={styles.canvasViewport} style={canvasViewportStyle} data-testid="team-canvas-world">
             <svg className={styles.edges} width="100%" height="100%" data-testid="team-canvas-edges">
               <defs>
-                <marker
-                  id="team-edge-arrow"
-                  viewBox="0 0 10 10"
-                  refX="10"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" />
-                </marker>
+                {["muted", "active"].map(tone => (
+                  <marker key={tone} id={`team-edge-arrow-${tone}`} viewBox="0 0 10 10"
+                    refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                    <path d="M 0 0 L 10 5 L 0 10 z" fill={tone === "active" ? "var(--accent-cool)" : "var(--fg-tertiary)"} />
+                  </marker>
+                ))}
               </defs>
               {visibleEdges.map((edge) => {
                 const line = edgeLine(edge, displayCanvasNodes, visibleEdges);
@@ -445,23 +475,24 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                   return null;
                 }
                 const edgeSelected = authoring?.selectedEdgeId === edge.id;
-                const sourceLabel = displayCanvasNodes.find((node) => node.id === edge.source)?.label || edge.source;
-                const targetLabel = displayCanvasNodes.find((node) => node.id === edge.target)?.label || edge.target;
-                const pathD = `M ${line.x1} ${line.y1} Q ${line.cx} ${line.cy} ${line.x2} ${line.y2}`;
+                const sourceLabel = nodeTitles.get(edge.source)?.title || edge.source;
+                const targetLabel = nodeTitles.get(edge.target)?.title || edge.target;
+                const related = edge.source === selectedNodeId || edge.target === selectedNodeId;
                 return (
                   <Fragment key={edge.id}>
                     <path
                       className={communication ? styles.edgeCommunication : styles.edgeOrganization}
-                      d={pathD}
-                      markerEnd={communication ? undefined : "url(#team-edge-arrow)"}
+                      d={line.path}
+                      data-related={related || edgeSelected || undefined}
+                      markerEnd={communication ? undefined : `url(#team-edge-arrow-${related || edgeSelected ? "active" : "muted"})`}
                       style={edgeSelected ? { strokeWidth: 3.25, opacity: 1 } : undefined}
                       data-edge-selected={edgeSelected ? "true" : undefined}
                     />
                     <path
-                      d={pathD}
-                      role="button"
+                      d={line.path}
+                      role={authoringEditable ? "button" : undefined}
                       tabIndex={authoringEditable ? 0 : undefined}
-                      aria-pressed={edgeSelected}
+                      aria-pressed={authoringEditable ? edgeSelected : undefined}
                       aria-label={
                         lang === "zh"
                           ? `关系线：${sourceLabel} → ${targetLabel}${edge.label ? `（${edge.label}）` : ""}`
@@ -489,12 +520,13 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                     />
                     {edge.label ? (
                       <text
-                        x={(line.x1 + 2 * line.cx + line.x2) / 4}
-                        y={(line.y1 + 2 * line.cy + line.y2) / 4}
+                        x={line.labelX}
+                        y={line.labelY}
+                        dominantBaseline="central"
                         textAnchor="middle"
-                        fontSize={10}
+                        fontSize={13}
                         fill="currentColor"
-                        className="[paint-order:stroke] [stroke:var(--vui-surface-base)] [stroke-width:3px] opacity-90"
+                        className={nodeStyles.label}
                         style={{ pointerEvents: "none" }}
                       >
                         {edge.label}
@@ -505,12 +537,15 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
               })}
             </svg>
               {displayCanvasNodes.map((node) => {
-                const agent = activeAgents.find((item) => item.agentId === node.agentId);
-                const display = agent ? agentDisplay(agent, lang) : null;
+                const { title, display } = nodeTitles.get(node.id)!;
                 const functionLabel = teamNodeFunctionLabel(node, display?.functionLabel, lang);
                 const agentLine = canvasNodeAgentLine(node, display?.name, lang);
-                const title = canvasNodeTitle(node, display?.name);
                 const secondary = canvasNodeSecondaryLines(node, agentLine, functionLabel, title);
+                const [SymbolIcon, iconTone] = nodeSymbol(node);
+                const status = canvasNodeStatusLabel(node, lang);
+                const subtitle = node.status === "stale" || !node.agentId ? status
+                  : functionLabel === title.replace(/\s+Agent$/i, "") ? "" : functionLabel;
+                const detail = [secondary.agent, secondary.purpose].filter(value => value && value !== subtitle).join(" · ");
                 const nodeSelected = selectedNodeId === node.id;
                 const connectActive = Boolean(authoring?.connectSourceNodeId);
                 const nodeIsConnectSource = authoring?.connectSourceNodeId === node.id;
@@ -526,7 +561,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                       researchCanvasReadOnly ? nodeReadOnlyClassName : "",
                     ].filter(Boolean).join(" ")}
                     style={teamCanvasNodeStyle(node)}
-                    aria-label={`${title}, ${functionLabel}, ${agentLine}`}
+                    aria-label={Array.from(new Set([title, subtitle, detail].filter(Boolean))).join(", ")}
                     aria-pressed={nodeSelected}
                     data-connect-source={nodeIsConnectSource ? "true" : undefined}
                     title={
@@ -556,11 +591,12 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                       onSelectNode(node.id);
                     }}
                   >
-                    <span className={styles.nodeIcon}>{node.agentId ? <Bot size={15} /> : <Users size={15} />}</span>
-                    <strong className={nodeStyles.title}>{title}</strong>
-                    <span className={`${styles.nodeRoleBadge} ${roleBadgeToneClass(node, display?.tone)}`}>{functionLabel}</span>
-                    {secondary.agent ? <small className={nodeStyles.secondary}>{secondary.agent}</small> : null}
-                    {secondary.purpose ? <small className={styles.nodePurpose}>{secondary.purpose}</small> : null}
+                    <span className={`${styles.nodeIcon} ${iconTone} ${roleBadgeToneClass(node, display?.tone)}`} aria-hidden="true">
+                      <SymbolIcon size={18} />
+                    </span>
+                    <strong className={nodeStyles.title} title={title}>{title}</strong>
+                    {subtitle && <span className={styles.nodeRoleBadge} title={subtitle}>{subtitle}</span>}
+                    {detail && <small className={nodeStyles.secondary} title={detail}>{detail}</small>}
                   </VNativeButton>
                 );
               })}
@@ -572,8 +608,8 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                     "left-[var(--overlay-x,0px)] top-[var(--overlay-y,0px)]",
                   ].join(" ")}
                   style={{
-                    "--overlay-x": `${(selectedAuthoringEdgeLine.x1 + 2 * selectedAuthoringEdgeLine.cx + selectedAuthoringEdgeLine.x2) / 4}px`,
-                    "--overlay-y": `${(selectedAuthoringEdgeLine.y1 + 2 * selectedAuthoringEdgeLine.cy + selectedAuthoringEdgeLine.y2) / 4}px`,
+                    "--overlay-x": `${selectedAuthoringEdgeLine.labelX}px`,
+                    "--overlay-y": `${selectedAuthoringEdgeLine.labelY}px`,
                   } as CSSProperties}
                   data-testid="team-canvas-edge-editor"
                   data-composer="teams-canvas-edge-editor"
@@ -655,21 +691,20 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
               <VButton density="compact" variant="secondary" onClick={() => zoomFromCenter(1 / 1.2)} isDisabled={canvasStyleScale(canvasViewportStyle) <= CANVAS_MIN_ZOOM} aria-label={lang === "zh" ? "缩小画布" : "Zoom out"} title={lang === "zh" ? "缩小画布" : "Zoom out"}>
                 <Minus size={14} />
               </VButton>
-              <VButton density="compact" variant="secondary" onClick={() => zoomFromCenter(1.2)} isDisabled={canvasStyleScale(canvasViewportStyle) >= CANVAS_MAX_ZOOM} aria-label={lang === "zh" ? "放大画布" : "Zoom in"} title={lang === "zh" ? "放大画布" : "Zoom in"}>
+              <VButton className={nodeStyles.zoomLabel} aria-label={lang === "zh" ? "重置到 100%" : "Reset to 100%"}
+                title={lang === "zh" ? "重置到 100%" : "Reset to 100%"}
+                onClick={() => onCanvasViewportChange(canvasViewStyle(displayCanvasNodes, canvasFrameSize, { scale: 1 }))} isDisabled={!displayCanvasNodes.length}>
+                {Math.round(canvasStyleScale(canvasViewportStyle) * 100)}%
+              </VButton>
+              <VButton density="compact" onClick={() => zoomFromCenter(1.2)} isDisabled={canvasStyleScale(canvasViewportStyle) >= CANVAS_MAX_ZOOM} aria-label={lang === "zh" ? "放大画布" : "Zoom in"} title={lang === "zh" ? "放大画布" : "Zoom in"}>
                 <Plus size={14} />
               </VButton>
-              <VButton density="compact" variant="secondary" onClick={() => onCanvasViewportChange(null)} isDisabled={!displayCanvasNodes.length}>
+              <VButton icon={<Maximize size={14} />} onClick={() => onCanvasViewportChange(null)} isDisabled={!displayCanvasNodes.length}>
                 {lang === "zh" ? "适应全部" : "Fit all"}
               </VButton>
-              <VButton density="compact" variant="secondary" onClick={() => onCanvasViewportChange(canvasViewStyle(displayCanvasNodes, canvasFrameSize, { scale: 1 }))} isDisabled={!displayCanvasNodes.length}>
-                100%
-              </VButton>
-              <VButton density="compact" variant="secondary" onClick={() => onCanvasViewportChange(canvasViewStyle(displayCanvasNodes, canvasFrameSize, { scale: canvasStyleScale(canvasViewportStyle), selectedNodeId }))} isDisabled={!displayCanvasNodes.some((node) => node.id === selectedNodeId)}>
+              <VButton icon={<Focus size={14} />} onClick={() => onCanvasViewportChange(canvasViewStyle(displayCanvasNodes, canvasFrameSize, { scale: Math.max(1, canvasStyleScale(canvasViewportStyle)), selectedNodeId }))} isDisabled={!displayCanvasNodes.some((node) => node.id === selectedNodeId)}>
                 {lang === "zh" ? "定位选中" : "Focus selected"}
               </VButton>
-              <span className={nodeStyles.zoomLabel} aria-label={lang === "zh" ? "当前缩放" : "Current zoom"}>
-                {Math.round(canvasStyleScale(canvasViewportStyle) * 100)}%
-              </span>
             </VActionGroup>
           ) : null}
         </div>

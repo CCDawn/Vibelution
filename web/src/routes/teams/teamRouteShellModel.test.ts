@@ -23,6 +23,7 @@ describe("teamRouteShellModel", () => {
   it("labels canvas nodes and sorts latest workflow candidates", () => {
     const node = { role: "research_ceo", purpose: "lead", agentId: "a1", status: "bound" } as TeamCanvasNode;
     expect(teamNodeFunctionLabel(node, undefined, "zh")).toBe("科研负责人");
+    expect(teamNodeFunctionLabel({ ...node, role: "challenge_cup_execution_steward", purpose: "" }, undefined, "zh")).toBe("执行");
     expect(canvasNodeStatusLabel(node, "zh")).toBe("已绑定");
     expect(canvasNodeStatusLabel(null, "en")).toBe("not selected");
 

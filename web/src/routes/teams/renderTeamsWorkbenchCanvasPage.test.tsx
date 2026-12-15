@@ -192,6 +192,11 @@ describe("renderTeamsWorkbenchCanvasPage completion-flow slot", () => {
     expect(panel).not.toBeNull();
     expect(panel?.getAttribute("data-presentation")).toBe("board");
     expect(panel?.textContent).toContain("资料搜集");
+    const toggle = panel!.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(panel!.querySelector("article")?.closest("[hidden]")).toBeNull();
     expect(element.querySelector(CANVAS_FRAME)).not.toBeNull();
   });
 

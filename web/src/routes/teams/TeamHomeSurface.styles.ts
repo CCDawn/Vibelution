@@ -1,7 +1,7 @@
 // Placement and typography owned by the team task homepage.
 const styles = {
   canvasDisplay: "flex min-h-0 min-w-0 flex-1 flex-col [&>*:first-child]:min-h-0 [&>*:first-child]:flex-1",
-  canvasDetails: "max-h-[35%] shrink-0 overflow-y-auto border-t border-[var(--vui-border-subtle)] p-4",
+  canvasDetails: "max-h-[30%] shrink-0 overflow-y-auto",
   operationsPane: "flex h-full min-h-0 min-w-0 flex-col gap-4 p-4 [&_button]:min-h-11! [&_h3]:text-vui-xs [&_h3]:font-medium",
   operationsHeading: "flex items-center justify-between gap-2",
   taskOperations: "flex min-h-0 flex-1 flex-col",

@@ -145,8 +145,9 @@ describe("TeamHomeSurface", () => {
     await act(async () => {
       root?.render(<QueryClientProvider client={new QueryClient()}>
         <MemoryRouter initialEntries={["/teams?teamId=team-1&teamConversationTeamId=team-1&teamConversation=group&room=room-1"]}>
-          <TeamHomeSurface {...baseProps} conversationRequested workspace={{
+          <TeamHomeSurface {...baseProps} conversationRequested linkedRoomDeferred workspace={{
             navigation: <div>成员列表</div>, teamSwitcher: <div>产品团队</div>, toolbar: null,
+            canvasDetails: <div data-testid="member-detail">规划师</div>,
             canvas: <div data-testid="organization-canvas">组织画布</div>, inspector: <div>节点详情</div>,
             resize: { sidebar: { id: "rail", defaultWidth: 220, minWidth: 200, maxWidth: 280 }, aside: { id: "inspector", defaultWidth: 312, minWidth: 280, maxWidth: 380 } },
           }} />
@@ -166,6 +167,8 @@ describe("TeamHomeSurface", () => {
     expect(host.querySelector('[role="tabpanel"][data-state="active"]')?.textContent).toContain("完成首页设计");
     await click("画布");
     expect(host.querySelector('[data-testid="organization-canvas"]')).toBeTruthy();
+    expect(host.querySelector('[data-team-panel="inspector"] [data-testid="member-detail"]')).toBeTruthy();
+    expect(host.querySelector('[data-team-panel="inspector"]')?.textContent).not.toContain("本轮目标");
     expect(host.querySelector('[data-testid="native-team-chat"]')?.closest('[role="tabpanel"]')?.getAttribute("data-state")).toBe("inactive");
     expect(host.querySelector("output")?.textContent).toContain("teamView=canvas");
     expect(host.querySelector("output")?.textContent).toContain("room=room-1");

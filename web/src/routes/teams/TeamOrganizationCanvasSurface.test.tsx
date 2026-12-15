@@ -89,6 +89,7 @@ describe("TeamOrganizationCanvasSurface viewport", () => {
     const element = mount(<TeamOrganizationCanvasSurface {...surfaceProps({ communicationEdgeCount: 1, onToggleCommunicationEdges: toggle })} />);
     const toolbar = element.querySelector('[data-testid="team-canvas-relationship-toolbar"]')!;
     const button = toolbar.querySelector<HTMLButtonElement>('button')!;
+    expect(toolbar.textContent).toContain("2 个节点 · 1 条组织关系");
     expect(button.textContent).toContain("通信关系 · 已隐藏");
     expect(button.getAttribute("aria-pressed")).toBe("false");
     act(() => button.click());
@@ -222,7 +223,10 @@ describe("TeamOrganizationCanvasSurface viewport", () => {
     const world = element.querySelector<HTMLElement>('[data-testid="team-canvas-world"]')!;
     expect(element.querySelector('[data-testid="team-canvas-toolbar"]')).toBeNull();
     expect(canvasStyleScale(canvasViewStyle(nodes, frame))).toBeLessThan(0.58);
-    act(() => button("100%").click());
+    act(() => button("定位选中").click());
+    expect(world.style.getPropertyValue("--canvas-scale")).toBe("1");
+    act(() => button("适应全部").click());
+    act(() => element.querySelector<HTMLButtonElement>('button[aria-label="重置到 100%"]')!.click());
     expect(world.style.getPropertyValue("--canvas-scale")).toBe("1");
     act(() => button("定位选中").click());
     const offsetX = parseFloat(world.style.getPropertyValue("--canvas-offset-x"));

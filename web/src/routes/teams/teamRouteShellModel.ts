@@ -85,6 +85,8 @@ const NODE_ROLE_ZH: Record<string, string> = {
 export function teamNodeFunctionLabel(node: TeamCanvasNode, displayLabel: string | undefined, lang: "zh" | "en") {
   const role = String(node.role || "").trim();
   const purpose = String(node.purpose || "").trim();
+  // A known role is more specific than a generic keyword such as "steward".
+  if (lang === "zh" && NODE_ROLE_ZH[role.toLowerCase()]) return NODE_ROLE_ZH[role.toLowerCase()];
   const key = `${role} ${purpose}`.toLowerCase();
   if (key.includes("ceo") || key.includes("lead") || key.includes("负责人")) {
     return lang === "zh" ? "科研负责人" : "Research lead";
@@ -96,7 +98,7 @@ export function teamNodeFunctionLabel(node: TeamCanvasNode, displayLabel: string
     return lang === "zh" ? "能力管家" : "Capability steward";
   }
   if (lang === "zh") {
-    const mapped = NODE_ROLE_ZH[role.toLowerCase()] ?? NODE_ROLE_ZH[purpose.toLowerCase()];
+    const mapped = NODE_ROLE_ZH[purpose.toLowerCase()];
     if (mapped) return mapped;
   }
   if (purpose) {

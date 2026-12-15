@@ -10,6 +10,7 @@ import {
   panCanvasViewport,
   zoomCanvasViewport,
   edgeLine,
+  layoutGeneratedChain,
   isCommunicationEdge,
   nextNodeId,
   NODE_HEIGHT,
@@ -74,6 +75,42 @@ describe("canvasGeometry", () => {
     expect(laidOut).toHaveLength(3);
     expect(new Set(laidOut.map((item) => item.id)).size).toBe(3);
     expect(laidOut.some((item) => item.x !== 10 || item.y !== 10)).toBe(true);
+  });
+
+  it("follows handoffs in generated rows without rearranging saved custom layouts or branches", () => {
+    const row = ["a", "b", "c", "d", "e", "f"].map((id, i) =>
+      node({ id, label: "agent-20261215-192835-32707" + i, x: 120 + 220 * i, y: 120 }));
+    const edges = ["ab", "bc", "ce", "ed", "df"].map(([source, target]) => ({ source, target }));
+    const view = layoutGeneratedChain(row, edges);
+    expect(view.map(item => item.id)).toEqual(row.map(item => item.id));
+    expect(view[4].x).toBe(view[2].x);
+    expect(view[4].y).toBeGreaterThan(view[2].y);
+    expect(view[4].x).toBeGreaterThan(view[3].x);
+    expect(row[4].y).toBe(120);
+    expect(layoutGeneratedChain(row, [...edges, { source: "a", target: "c" }])).toBe(row);
+    const moved = row.map((item, index) => index ? item : { ...item, x: 140 });
+    expect(layoutGeneratedChain(moved, edges)).toBe(moved);
+    const custom = row.map(item => ({ ...item, label: "Custom" }));
+    expect(layoutGeneratedChain(custom, edges)).toBe(custom);
+  });
+
+  it("runs a communication link above the intermediate card, clear of handoff labels", () => {
+    const graph = [0, 304, 608].map((x, i) => node({ id: String(i), x, y: 0 }));
+    const line = edgeLine({ source: "2", target: "0", type: "communication" }, graph)!;
+    expect(line.y1).toBeLessThan(0);
+    expect(line.labelY).toBeLessThan(-16);
+    expect(line.labelX).toBe(304 + NODE_WIDTH / 2);
+  });
+
+  it("routes a fork symmetrically and keeps parallel links separate", () => {
+    const graph = [node({ id: "a", x: 240, y: 0 }), node({ id: "b", x: 0, y: 200 }), node({ id: "c", x: 480, y: 200 })];
+    const links = ["b", "c"].map(target => ({ source: "a", target, id: target }));
+    const [left, right] = links.map(edge => edgeLine(edge, graph, links)!);
+    expect(left.labelY).toBe(right.labelY);
+    expect(left.labelX + right.labelX).toBe(480 + NODE_WIDTH);
+    expect(left.path).toContain(" C ");
+    const peers = [links[0], { ...links[0], id: "another" }];
+    expect(edgeLine(peers[0], graph, peers)?.path).not.toBe(edgeLine(peers[1], graph, peers)?.path);
   });
 
   it("builds viewport CSS variables and edge geometry", () => {

@@ -132,6 +132,7 @@ export function workflowIngestionStatusLabel(value: string, lang: "zh" | "en") {
     needs_plan: "待规划",
     needs_revision: "需修改",
     needs_evidence: "补证据",
+    queued: "排队中",
     needs_review: "待审核",
     in_progress: "推进中",
     pending: "待启动",

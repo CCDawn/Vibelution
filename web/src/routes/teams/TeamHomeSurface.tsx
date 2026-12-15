@@ -43,6 +43,7 @@ export type TeamHomeSurfaceProps = {
   linkedRoomDetail: ChatRoomDetail | null;
   linkedRoomBusy: boolean;
   linkedChatRoomPending: boolean;
+  linkedRoomDeferred?: boolean;
   linkedChatRoomError: Error | null;
   latestTeamRound: ChatRoomRound | null;
   teamTaskTopic: string;
@@ -481,13 +482,15 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
         { id: "tasks", label: <><ListTodo size={15} aria-hidden="true" />{lang === "zh" ? "任务" : "Tasks"}</>, content: <div className={styles.viewScroll}>{display}</div> },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },
         { id: "canvas", label: <><GitBranch size={15} aria-hidden="true" />{lang === "zh" ? "画布" : "Canvas"}</>, content: <div className={styles.canvasDisplay}>{props.workspace?.canvas}
-          {Boolean(props.workspace?.selectionRevision) && props.workspace?.canvasDetails ? <div className={styles.canvasDetails}>{props.workspace.canvasDetails}</div> : null}
         </div> },
       ]} />
   </div>;
   const personOperations = Boolean((selectedMember && homeView === "discussion") || homeView === "canvas");
   const operationsPane = <div className={styles.operationsPane}>
-    {roundActions}
+    {homeView === "canvas" && props.workspace?.canvasDetails ? (
+      <div className={styles.canvasDetails}>{props.workspace.canvasDetails}</div>
+    ) : null}
+    {homeView === "canvas" && props.linkedRoomDeferred ? null : roundActions}
     <div className={homeView === "records" || personOperations ? "hidden" : styles.taskOperations}>{operations}</div>
     {personOperations ? <section className={styles.memberOperations}>{props.workspace?.memberActions}{homeView === "canvas" ? props.workspace?.canvasActions : null}</section> : null}
     {homeView === "records" ? <section className={styles.memberOperations}>{props.workspace?.recordActions}</section> : null}

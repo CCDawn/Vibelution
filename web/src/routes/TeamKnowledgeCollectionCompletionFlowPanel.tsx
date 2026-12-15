@@ -2,7 +2,8 @@
  * Knowledge-collection one-click completion flow graph.
  * Wave 8K: extracted from TeamsRoute.tsx for domain componentization.
  */
-import { Link2, MessageSquare, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ChevronDown, Link2, MessageSquare, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { VNativeButton } from "../components/vui";
@@ -87,15 +88,17 @@ export function TeamKnowledgeCollectionCompletionFlowPanel(props: TeamKnowledgeC
     sourceCollectionCompletionActionReadiness,
   } = props;
 
+  const [expanded, setExpanded] = useState(false);
   if (!researchWorkflowTeamSelected || !researchCanvasReadOnly) {
     return null;
   }
   const workRun = selectedTeamKnowledgeCollectionWorkRun;
   const flow = sourceCollectionCompletionFlow;
-  const flowStatus = String(flow?.status || workRun?.status || "queued");
+  const flowStatus = String(flow?.status || workRun?.status || "pending");
   const flowError = String(flow?.error || workRun?.error || "");
   const currentStageId = String(flow?.currentStageId || "");
   const rail = presentation === "rail";
+  const stageNames = sourceCollectionCompletionFlowNodes.map(node => node.label).filter(Boolean).join("  →  ");
   const unavailableActionMessage = lang === "zh"
     ? "部分操作暂不可用，请刷新页面后重试。"
     : "Some actions are unavailable. Refresh this page and try again.";
@@ -103,26 +106,25 @@ export function TeamKnowledgeCollectionCompletionFlowPanel(props: TeamKnowledgeC
     <section
       className={[
         styles.knowledgeCompletionFlowPanel,
-        rail ? styles.knowledgeCompletionFlowPanelRail : "",
+        rail ? styles.knowledgeCompletionFlowPanelRail : styles.knowledgeCompletionFlowBoard,
       ].filter(Boolean).join(" ")}
       aria-label={lang === "zh" ? "一键流程图" : "One-click flow graph"}
       data-presentation={presentation}
     >
-      <div className={styles.knowledgeCompletionFlowHeader}>
-        <div>
+      {rail ? (
+        <div className={styles.knowledgeCompletionFlowHeader}>
           <strong>{lang === "zh" ? "一键流程图" : "One-click flow graph"}</strong>
-          {rail ? null : (
-            <span>
-              {workRun
-                ? (workRun.summary || workRun.currentTask || workRun.runId)
-                : (lang === "zh" ? "闭环执行后，这里展示阶段 Agent 的运行状态。" : "After loop execution starts, stage Agent progress appears here.")}
-            </span>
-          )}
+          <span className={`${styles.workflowTag} ${workflowIngestionTone(flowStatus)}`}>{workflowIngestionStatusLabel(flowStatus, lang)}</span>
         </div>
-        <span className={`${styles.workflowTag} ${workflowIngestionTone(flowStatus)}`}>
-          {workflowIngestionStatusLabel(flowStatus, lang)}
-        </span>
-      </div>
+      ) : (
+        <VNativeButton type="button" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
+          className={styles.knowledgeCompletionFlowToggle}>
+          <strong className={styles.knowledgeCompletionFlowTitle}>{lang === "zh" ? "一键流程图" : "One-click flow graph"}</strong>
+          <span className={styles.knowledgeCompletionFlowSummary}>{workRun?.summary || workRun?.currentTask || stageNames}</span>
+          <span className={workflowIngestionTone(flowStatus)}>{workflowIngestionStatusLabel(flowStatus, lang)}</span>
+          <ChevronDown size={15} className={expanded ? styles.knowledgeCompletionFlowExpanded : ""} />
+        </VNativeButton>
+      )}
       {flowError ? (
         <div className={styles.workflowError}>
           {flow?.errorType || workRun?.errorType ? `${flow?.errorType || workRun?.errorType}: ` : ""}
@@ -133,6 +135,7 @@ export function TeamKnowledgeCollectionCompletionFlowPanel(props: TeamKnowledgeC
         <p role="status" className={styles.workflowError}>{unavailableActionMessage}</p>
       ) : null}
       <div
+        hidden={!rail && !expanded}
         className={[
           styles.knowledgeCompletionFlowNodes,
           rail ? styles.knowledgeCompletionFlowNodesRail : "",
