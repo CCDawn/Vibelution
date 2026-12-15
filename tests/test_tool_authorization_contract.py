@@ -98,3 +98,28 @@ def test_runtime_entrypoint_fixture_covers_every_run_kind_and_both_gate_layers()
     assert REQUIRED_RUN_KINDS.issubset({kind for entry in dispatches for kind in entry["run_kinds"]})
     assert all(entry["module"] and entry["symbol"] and entry["target_owner"] for entry in all_entries)
     assert len(payload["known_bypass_risks"]) >= 5
+
+
+def test_system_policy_repair_replaces_stale_inline_tools_and_keeps_review_read_only():
+    from core.web.services.self_evolution_local_integration import _require_read_only_reviewer
+
+    directory = agent_directory_service
+    for mode, role in (("self_evolution", "reviewer"), ("self_evolution", "executor"),
+                       ("self_evolution", "observer"), ("supervised_evolution", "judge")):
+        agent = {"agentId": "test", "roleKey": role, "primaryMode": mode, "permissionPreset": "request_approval",
+                 "toolPolicyId": "tool-test", "toolPolicy": directory.default_session_agent_tool_policy("tool-test")}
+        expected = directory._default_tool_policy_for_agent("tool-test", mode, role_key=role)
+        state = {"agents": [agent], "toolPolicies": {"tool-test": directory.normalize_tool_policy(expected)}}
+        directory._ensure_fixed_role_tool_policy(state, agent)
+        policy = directory._tool_policy_for_agent(agent)
+        assert directory._ensure_fixed_role_tool_policy(state, agent) is None
+        assert set(policy["allowedTools"]) == set(expected["allowedTools"])
+        assert "session_delete_tool" not in policy["allowedTools"]
+        if role == "reviewer":
+            _require_read_only_reviewer(agent, policy)
+            assert "read_file_tool" in policy["allowedTools"]
+            assert policy["writeScopes"] == []
+        elif role == "executor":
+            assert {"apply_patch_tool", "run_test_for_tool"} <= set(policy["allowedTools"])
+        else:
+            assert not policy["allowedTools"]

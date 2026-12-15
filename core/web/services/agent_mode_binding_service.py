@@ -616,7 +616,9 @@ def _seed_bindings_from_agents(
                 self_slots[role_key] = agent_id
 
     _seed_binding(bindings_by_mode, "chat", _chat_seed_agent_ids(agents))
-    _seed_binding(bindings_by_mode, "research", by_mode.get("research", []))
+    research_ids = by_mode.get("research", [])
+    coordinators = {a.get("agentId") for a in agents if a.get("roleKey") == "challenge_cup_coordinator"}
+    _seed_binding(bindings_by_mode, "research", sorted(research_ids, key=lambda aid: aid not in coordinators))
     _seed_binding(bindings_by_mode, "supervised_evolution", by_mode.get("supervised_evolution", []), slots=supervised_slots)
     _seed_binding(bindings_by_mode, "self_evolution", by_mode.get("self_evolution", []), slots=self_slots)
     return bindings_by_mode
@@ -770,6 +772,7 @@ def _agent_allowed_in_mode(mode: str, agent: dict[str, Any] | None) -> bool:
     if normalized_mode == "chat":
         return (
             primary_mode == "chat"
+            and metadata.get("conversationIndexVisibility") != "hidden"
             and not role_key.startswith("research_")
             and (
                 created_by == "api_agents"

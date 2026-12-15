@@ -630,3 +630,20 @@ def test_agent_mode_membership_assigns_unique_supervised_and_self_slots(tmp_path
     assert cleared["modes"]["supervised_evolution"]["slots"]["baseline"] == ""
     assert second["agentId"] in cleared["modes"]["supervised_evolution"]["excludedAgentIds"]
     assert "baseline" in cleared["modes"]["supervised_evolution"]["excludedSlots"]
+
+
+def test_hidden_companion_does_not_reseed_chat_and_coordinator_seeds_research():
+    agents = [
+        {"agentId": "life", "primaryMode": "chat", "createdBy": "api_agents",
+         "directSessionId": "hidden-room", "metadata": {"conversationIndexVisibility": "hidden"}},
+        {"agentId": "chat", "primaryMode": "chat", "createdBy": "api_agents", "directSessionId": "room"},
+        {"agentId": "ingest", "primaryMode": "research", "roleKey": "source_ingestor"},
+        {"agentId": "coord", "primaryMode": "research", "roleKey": "challenge_cup_coordinator"},
+    ]
+    modes = agent_mode_binding_service._seed_bindings_from_agents({}, agents=agents)
+    assert modes["chat"]["availableAgentIds"] == ["chat"]
+    assert modes["chat"]["defaultAgentId"] == "chat"
+    assert modes["research"]["defaultAgentId"] == "coord"
+    modes["research"]["defaultAgentId"] = "ingest"
+    agent_mode_binding_service._seed_bindings_from_agents(modes, agents=agents)
+    assert modes["research"]["defaultAgentId"] == "ingest"

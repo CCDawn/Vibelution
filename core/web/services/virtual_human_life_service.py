@@ -168,13 +168,21 @@ def _life_steward_agents_for(
     ]
 
 
+LIFE_STEWARD_TASK_PROFILE = {
+    "mission": "根据虚拟人的日程记录日常活动。",
+    "responsibilities": "核对当前状态与日程，只记录所属虚拟人的活动。",
+    "successCriteria": "活动记录与日程一致且不重复。",
+    "taskTypes": ["virtual_human_life_steward"],
+}
+
+
 def _life_steward_tool_policy() -> dict[str, Any]:
     return {
         "allowedTools": list(LIFE_STEWARD_ALLOWED_TOOLS),
         "preferredTools": ["virtual_human_status_tool"],
         "blockedTools": [],
         "readScopes": [],
-        "writeScopes": [],
+        "writeScopes": ["private"],
         "networkAccess": "none",
         "mutationAccess": "controlled",
         "maxCallsPerTurn": 16,
@@ -306,6 +314,7 @@ def _default_steward_provisioner(
         }
         desired_policy = _life_steward_tool_policy()
         metadata = steward.get("metadata") if isinstance(steward.get("metadata"), dict) else {}
+        profile = steward.get("taskProfile") or {}
         current_policy = steward.get("toolPolicy") if isinstance(steward.get("toolPolicy"), dict) else {}
         needs_update = any(
             (
@@ -320,6 +329,8 @@ def _default_steward_provisioner(
                 set(current_policy.get("allowedTools") or [])
                 != set(desired_policy["allowedTools"]),
                 str(current_policy.get("networkAccess") or "") != "none",
+                not profile.get("mission"),
+                current_policy.get("writeScopes") != desired_policy["writeScopes"],
                 str(current_policy.get("mutationAccess") or "") != "controlled",
             )
         )
@@ -332,6 +343,7 @@ def _default_steward_provisioner(
                     primary_mode="chat",
                     role_key="virtual_human_life_steward",
                     prompt_template_id=LIFE_STEWARD_PROMPT_TEMPLATE_ID,
+                    task_profile=profile if profile.get("mission") else LIFE_STEWARD_TASK_PROFILE,
                     tool_policy=desired_policy,
                     metadata=expected_metadata,
                     status="active",

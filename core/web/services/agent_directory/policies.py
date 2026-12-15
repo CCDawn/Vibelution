@@ -101,6 +101,13 @@ def _count_policy_refs(agents: list[dict[str, Any]], field: str, policy_id: str)
 def _default_tool_policy_for_agent(policy_id: str, primary_mode: str, *, role_key: str = "") -> dict[str, Any]:
     s = _service()
     normalized_mode = s._normalize_primary_mode(primary_mode)
+    if normalized_mode in s.SYSTEM_NO_TOOL_MODES:
+        if normalized_mode == "self_evolution":
+            if role_key == "reviewer":
+                return _self_evolution_review_policy(policy_id)
+            if role_key == "executor":
+                return s.default_self_evolution_executable_tool_policy(policy_id)
+        return s.default_system_no_tool_policy(policy_id)
     if s._is_session_agent_primary_mode(normalized_mode):
         return s.default_session_agent_tool_policy(policy_id)
     if normalized_mode == "research":
@@ -111,7 +118,7 @@ def _default_tool_policy_for_agent(policy_id: str, primary_mode: str, *, role_ke
 def _default_tool_policy_id_for_agent(agent_id: str, primary_mode: str) -> str:
     s = _service()
     normalized_mode = s._normalize_primary_mode(primary_mode)
-    if s._is_session_agent_primary_mode(normalized_mode) or normalized_mode == "research":
+    if s._is_session_agent_primary_mode(normalized_mode) or normalized_mode == "research" or normalized_mode in s.SYSTEM_NO_TOOL_MODES:
         return f"tool-{agent_id}"
     return s.DEFAULT_TOOL_POLICY_ID
 
@@ -194,6 +201,8 @@ def _ensure_fixed_role_tool_policy(
         desired_policy = s.default_research_source_tool_policy(policy_id, role_key=str(agent.get("roleKey") or ""))
     elif desired_kind == "research_role":
         desired_policy = s.default_research_role_tool_policy(policy_id, role_key=str(agent.get("roleKey") or ""))
+    elif desired_kind == "self_evolution_reviewer":
+        desired_policy = _self_evolution_review_policy(policy_id)
     elif desired_kind == "self_evolution_executable":
         desired_policy = s.default_self_evolution_executable_tool_policy(policy_id)
     elif desired_kind == "role_profile":
@@ -221,7 +230,14 @@ def _ensure_fixed_role_tool_policy(
         },
         policy_id,
     )
-    if current_policy_id == policy_id and policies.get(policy_id) == next_policy:
+    # Only replace the inherited chat bundle. A later explicit inline edit is authoritative.
+    inline = agent.get("toolPolicy") or {}
+    inherited_chat = (
+        desired_kind in {"no_tools", "self_evolution_reviewer", "self_evolution_executable"}
+        and inline.get("policyVersion", 1) == 1
+        and set(inline.get("allowedTools") or []) == set(s.DEFAULT_SESSION_AGENT_ALLOWED_TOOLS)
+    )
+    if current_policy_id == policy_id and policies.get(policy_id) == next_policy and not inherited_chat:
         return None
     previous_policy_id = current_policy_id
     policies[policy_id] = next_policy
@@ -234,6 +250,8 @@ def _ensure_fixed_role_tool_policy(
         policies.pop(previous_policy_id, None)
     state["toolPolicies"] = policies
     agent["toolPolicyId"] = policy_id
+    if inherited_chat:
+        agent["toolPolicy"] = dict(next_policy)
     return next_policy
 
 
@@ -269,7 +287,9 @@ def _fixed_role_tool_policy_kind(agent: dict[str, Any]) -> str:
     metadata = agent.get("metadata") if isinstance(agent.get("metadata"), dict) else {}
     if primary_mode in s.SYSTEM_NO_TOOL_MODES:
         system_role = s._normalize_role_key(metadata.get("selfEvolutionRole") or metadata.get("supervisedRole") or role_key)
-        if primary_mode == "self_evolution" and system_role in s.SELF_EVOLUTION_EXECUTABLE_ROLES:
+        if primary_mode == "self_evolution" and system_role == "reviewer":
+            return "self_evolution_reviewer"
+        if primary_mode == "self_evolution" and system_role == "executor":
             return "self_evolution_executable"
         if system_role in s.SYSTEM_NO_TOOL_ROLES.get(primary_mode, set()):
             return "no_tools"
@@ -759,7 +779,11 @@ def _tool_policy_source_for_agent(agent: dict[str, Any], policy: dict[str, Any] 
         kind = "system_no_tools"
         label = "系统固定无工具"
         description = "该系统角色由运行时固定为无工具策略，避免误删或误授权影响核心流程。"
-    elif fixed_kind in {"research_source", "research_role"}:
+    elif fixed_kind in {"self_evolution_reviewer", "self_evolution_executable"}:
+        kind = "fixed_role_policy"
+        label = "自进化只读评审" if fixed_kind == "self_evolution_reviewer" else "自进化执行"
+        description = "评审只读取证据，执行角色负责修改和验证。"
+    elif fixed_kind in {"research_source", "research_role", "role_profile"}:
         kind = "fixed_role_policy"
         label = "角色固定工具"
         description = "该科研角色使用固定工具包，系统会按职责保持只读/受控权限。"
@@ -1137,13 +1161,23 @@ def default_research_source_tool_policy(policy_id: str, *, role_key: str = "") -
     return payload
 
 
+def _self_evolution_review_policy(policy_id: str) -> dict[str, Any]:
+    s = _service()
+    return {
+        **s.default_system_no_tool_policy(policy_id),
+        "allowedTools": list(s.SELF_EVOLUTION_REVIEW_TOOLS),
+        "preferredTools": ["get_recent_changes_tool", "read_file_tool", "grep_search_tool"],
+        "readScopes": ["private", "shared"],
+    }
+
+
 def default_self_evolution_executable_tool_policy(policy_id: str) -> dict[str, Any]:
     s = _service()
     payload = s.default_tool_policy(policy_id)
     payload["allowedTools"] = list(s.SELF_EVOLUTION_EXECUTABLE_AGENT_ALLOWED_TOOLS)
     payload["preferredTools"] = list(s.SELF_EVOLUTION_EXECUTABLE_AGENT_PREFERRED_TOOLS)
-    payload["readScopes"] = ["private", "shared", "repo"]
-    payload["writeScopes"] = ["repo"]
+    payload["readScopes"] = ["private", "shared"]
+    payload["writeScopes"] = ["private"]
     payload["networkAccess"] = "none"
     payload["mutationAccess"] = "restricted"
     payload["maxCallsPerTurn"] = 12

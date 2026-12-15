@@ -58,10 +58,8 @@ _NON_DIALOGUE_MODEL_PATTERN = re.compile(
     r"sora|speech|stable-diffusion|tts|video|whisper)(?:$|[-_/.])",
     re.IGNORECASE,
 )
-# Provider channel statuses that make every model of that provider unusable.
-# Same values as the operator-facing registry rail
-# (web/src/routes/configProviderLogic.ts ABNORMAL_PROVIDER_STATUSES); the raw
-# statuses originate from config/model_catalog.py provider discovery state.
+# Provider channel statuses flagged by the registry rail. Model-level call
+# verification can establish availability when discovery has never run.
 # "stale" stays usable (mild staleness only), and a provider without a catalog
 # entry defaults to healthy, matching the frontend "configured" default.
 _ABNORMAL_PROVIDER_STATUSES = frozenset(
@@ -325,21 +323,21 @@ def _provider_channel_health(
     provider_catalog: dict[str, Any],
     credential_compatibility: dict[str, Any],
     *,
-    provider_enabled: bool = True,
+    provider_enabled: bool,
+    verified_pinned_model: bool,
 ) -> dict[str, Any]:
     """Project the provider channel health signal onto candidates (read-only).
 
-    Reuses the operator-facing registry determination instead of a second one:
-    credential readiness from ``_provider_credential_compatibility`` plus the
-    catalog discovery status, judged against ``_ABNORMAL_PROVIDER_STATUSES``.
-    An operator-disabled provider (``enabled=false``, Wave 2 row switch) projects
-    the same unhealthy channel as a broken one so the model picker hides it;
-    selection-surface semantics only — running calls are never cut off here.
+    Require an enabled provider and usable credentials. A current, successful
+    call check can establish health for its pinned model before discovery runs.
     """
 
     status = str(provider_catalog.get("status") or "").strip()
     credential_ready = not bool(credential_compatibility.get("missingApiKey"))
-    healthy = provider_enabled and credential_ready and status not in _ABNORMAL_PROVIDER_STATUSES
+    usable = status not in _ABNORMAL_PROVIDER_STATUSES or (
+        status == "not_discovered" and verified_pinned_model
+    )
+    healthy = provider_enabled and credential_ready and usable
     return {"providerStatus": status, "providerHealthy": healthy}
 
 
@@ -387,10 +385,22 @@ def _candidate(
     defaults = pinned.get("defaults") if isinstance(pinned.get("defaults"), dict) else {}
     limits = observed.get("limits") if isinstance(observed.get("limits"), dict) else {}
     protocols = provider.get("protocols") if isinstance(provider.get("protocols"), dict) else {}
+    provider_enabled = provider.get("enabled") is True
+    runtime_selectable = has_pinned and pinned.get("enabled", True) is not False
+    availability = str(observed.get("availability") or ("pinned" if has_pinned else "unknown"))
+    verification_status = (
+        "stale" if fingerprint_stale else str(verification.get("status") or "unverified")
+    )
     provider_channel_health = _provider_channel_health(
         provider_catalog,
         credential_compatibility,
-        provider_enabled=provider.get("enabled") is True,
+        provider_enabled=provider_enabled,
+        verified_pinned_model=(
+            runtime_selectable
+            and availability in {"pinned", "observed"}
+            and verification_status == "verified"
+            and not catalog_stale
+        ),
     )
     # Protocol-default reasoning for OpenAI Responses pins (same contract as pin/list projection).
     from config.llm_projection import _default_v2_reasoning_effort_defaults
@@ -425,15 +435,13 @@ def _candidate(
         "providerBaseUrl": str(provider.get("base_url") or "").strip(),
         "transport": str(pinned.get("wire_protocol") or protocols.get("default") or "").strip(),
         "source": "both" if has_pinned and has_observed else "pinned" if has_pinned else "discovered",
-        "runtimeSelectable": has_pinned and pinned.get("enabled", True) is not False,
-        "availability": str(observed.get("availability") or ("pinned" if has_pinned else "unknown")),
+        "runtimeSelectable": runtime_selectable,
+        "availability": availability,
         "catalogStale": catalog_stale,
         "providerStatus": provider_channel_health["providerStatus"],
         "providerHealthy": provider_channel_health["providerHealthy"],
-        "providerEnabled": provider.get("enabled") is True,
-        "verificationStatus": (
-            "stale" if fingerprint_stale else str(verification.get("status") or "unverified")
-        ),
+        "providerEnabled": provider_enabled,
+        "verificationStatus": verification_status,
         "capabilities": capabilities,
         "supportsImageInput": (
             True

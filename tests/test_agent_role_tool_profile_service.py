@@ -319,7 +319,8 @@ def test_ai_search_roles_have_explicit_search_profiles_without_legacy_web_search
             primary_mode="research",
         )
         assert policy["networkAccess"] == "controlled"
-        assert policy["mutationAccess"] == "none"
+        assert policy["mutationAccess"] == "restricted"
+        assert policy["writeScopes"] == []
 
 
 def test_challenge_cup_coordinator_is_bounded_to_coordination_and_context_reads():
@@ -348,7 +349,8 @@ def test_challenge_cup_coordinator_is_bounded_to_coordination_and_context_reads(
         primary_mode="research",
     )
     assert policy["networkAccess"] == "none"
-    assert policy["mutationAccess"] == "none"
+    assert policy["mutationAccess"] == "restricted"
+    assert policy["writeScopes"] == []
 
 
 def test_challenge_cup_experiment_iteration_roles_are_bounded_operation_agents():

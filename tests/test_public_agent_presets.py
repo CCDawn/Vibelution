@@ -241,3 +241,16 @@ def test_catalog_prompt_template_ids_resolve_through_runtime_registry(tmp_path, 
     assert audit["reason"] == ""
     assert audit["promptTemplateId"] == "prompt-code-delivery-audit"
     assert "## 工作流" in audit["contextBlock"]
+
+
+def test_memory_demo_has_private_memory_only_and_no_governance_identity():
+    presets = {item["key"]: item for item in public_presets.load_public_agent_presets()}
+    demo = presets["honglan_memory_demo"]
+    assert demo["roleKey"] != "knowledge_steward"
+    assert demo["promptTemplateId"] == "prompt-chat-default"
+    assert demo["taskProfile"]["mission"]
+    assert demo["toolPolicy"]["writeScopes"] == ["private"]
+    assert set(demo["toolPolicy"]["allowedTools"]) == {
+        "search_agent_private_memory_tool", "append_personal_memory_tool", "supersede_personal_memory_tool",
+    }
+    assert "read_file_tool" in presets["code_delivery_auditor"]["toolPolicy"]["allowedTools"]

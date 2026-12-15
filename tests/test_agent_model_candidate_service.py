@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from config.llm_identity import provider_discovery_fingerprint
+from config.model_catalog import empty_model_catalog_state, record_model_verification
 from core.web.services import agent_model_candidate_service
 
 
@@ -344,6 +345,62 @@ def test_provider_channel_health_requires_configured_credential(monkeypatch):
     candidate_item = by_ref["ai-pixel/gpt-5.6-luna"]
     assert candidate_item["missingApiKey"] is True
     assert candidate_item["providerHealthy"] is False
+
+
+@pytest.mark.parametrize(
+    ("provider_changes", "model_changes", "catalog_changes", "evidence_changes", "healthy"),
+    [
+        pytest.param({}, {}, {}, {}, True, id="verified-without-discovery"),
+        pytest.param({"enabled": False}, {}, {}, {}, False, id="provider-disabled"),
+        pytest.param({"credential_ref": "env:MISSING_DEEPSEEK_KEY"}, {}, {}, {}, False, id="no-key"),
+        pytest.param({}, {"enabled": False}, {}, {}, False, id="pin-disabled"),
+        pytest.param({}, {}, {"status": "auth_failed"}, {}, False, id="auth-failed"),
+        pytest.param({}, {}, {"status": "protocol_mismatch"}, {}, False, id="protocol-mismatch"),
+        pytest.param({}, {}, {"status": "discovery_failed"}, {}, False, id="discovery-failed"),
+        pytest.param({}, {}, {"status": "blocked"}, {}, False, id="provider-blocked"),
+        pytest.param({}, {}, {"catalogStale": True}, {}, False, id="catalog-expired"),
+        pytest.param({}, {}, {}, {"availability": "missing_remote"}, False, id="model-missing"),
+        pytest.param({}, {}, {}, {"verification": {"status": ""}}, False, id="unverified"),
+        pytest.param({}, {}, {}, {"verification": {"status": "failed"}}, False, id="call-failed"),
+        pytest.param({}, {}, {}, {"verification": {"providerFingerprint": "old"}}, False, id="route-changed"),
+    ],
+)
+def test_verified_pinned_model_can_be_selected_before_discovery(
+    monkeypatch, provider_changes, model_changes, catalog_changes, evidence_changes, healthy,
+):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "candidate-health-key")
+    monkeypatch.delenv("MISSING_DEEPSEEK_KEY", raising=False)
+    provider = {
+        "driver": "openai",
+        "base_url": "https://api.deepseek.com",
+        "enabled": True,
+        "credential_ref": "env:DEEPSEEK_API_KEY",
+        "models": {
+            "deepseek-flash": {"upstream_id": "deepseek-flash", **model_changes},
+            "unverified": {"upstream_id": "unverified"},
+        },
+        **provider_changes,
+    }
+    public_config = {"llm": {"providers": {"deepseek_official": provider}}}
+    model_ref = "deepseek_official/deepseek-flash"
+    catalog = record_model_verification(
+        empty_model_catalog_state(),
+        model_ref=model_ref,
+        provider_fingerprint=provider_discovery_fingerprint(provider),
+        checked_at="2026-12-15T01:30:00Z",
+        ok=True,
+    )
+    provider_catalog = catalog["providers"]["deepseek_official"]
+    provider_catalog.update(catalog_changes)
+    model_evidence = provider_catalog["models"]["deepseek-flash"]
+    verification = {**model_evidence["verification"], **evidence_changes.get("verification", {})}
+    model_evidence.update({**evidence_changes, "verification": verification})
+
+    candidates = agent_model_candidate_service.project_agent_model_candidates(public_config, catalog)
+    by_ref = {item["modelRef"]: item for item in candidates}
+    assert by_ref[model_ref]["providerStatus"] == provider_catalog["status"]
+    assert by_ref[model_ref]["providerHealthy"] is healthy
+    assert by_ref["deepseek_official/unverified"]["providerHealthy"] is False
 
 
 @pytest.mark.parametrize("connected", [True, False])

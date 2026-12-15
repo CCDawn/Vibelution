@@ -31,7 +31,6 @@
           "write_stdin",
           "cli_tool",
           "agent_message_tool",
-          "agent_tool_permission_request_tool",
           "get_core_context_tool",
           "get_current_goal_tool",
           "task_list_tool",
@@ -136,6 +135,7 @@
       "toolPolicy": {
         "allowedTools": [
           "agent_message_tool",
+          "read_file_tool",
           "grep_search_tool",
           "glob_tool",
           "code_symbol_tool",
@@ -262,9 +262,9 @@
       "key": "honglan_memory_demo",
       "displayName": "记忆验收 · 虹岚（虚构）",
       "primaryMode": "chat",
-      "roleKey": "knowledge_steward",
+      "roleKey": "memory_demo",
       "matchCreatedBy": "api_agents",
-      "promptTemplateId": "prompt-knowledge-steward",
+      "promptTemplateId": "prompt-chat-default",
       "personaProfile": {
         "gender": "",
         "age": "",
@@ -277,15 +277,17 @@
         "expertise": []
       },
       "taskProfile": {
-        "mission": "",
-        "responsibilities": "",
+        "mission": "验证同一角色跨会话的记忆保存和回忆。",
+        "responsibilities": "按用户要求记录和核对虚构信息。",
         "preferredTasks": "",
         "avoidTasks": "",
-        "successCriteria": "",
+        "successCriteria": "能区分已记录的事实和未知信息。",
         "deliverables": "",
-        "constraints": "",
+        "constraints": "仅处理自己的私有记忆。",
         "handoffNotes": "",
-        "taskTypes": []
+        "taskTypes": [
+          "memory_demo"
+        ]
       },
       "preferredLlmBindings": {
         "dialogue": {
@@ -296,70 +298,24 @@
       "llmModelParameters": {},
       "toolPolicy": {
         "allowedTools": [
-          "grep_search_tool",
-          "glob_tool",
-          "code_symbol_tool",
-          "apply_diff_edit_tool",
-          "apply_patch_tool",
-          "write_file_tool",
-          "python_lint_tool",
-          "run_test_for_tool",
-          "exec_command",
-          "write_stdin",
-          "cli_tool",
-          "agent_message_tool",
-          "agent_tool_permission_request_tool",
-          "task_list_tool",
-          "get_git_status_summary_tool",
-          "get_recent_changes_tool",
-          "explain_current_worktree_tool",
-          "conversation_log_inspect_tool",
-          "user_action_telemetry_query_tool",
-          "append_personal_memory_tool",
-          "supersede_personal_memory_tool",
           "search_agent_private_memory_tool",
-          "knowledge_stage_session_attachment_tool",
-          "agent_create_tool",
-          "agent_update_tool",
-          "agent_archive_tool",
-          "agent_reset_tool",
-          "session_create_tool",
-          "session_update_tool",
-          "session_stop_tool",
-          "session_delete_tool",
-          "agent_inbox_list_tool",
-          "agent_message_consume_tool",
-          "agent_messages_consume_all_tool",
-          "knowledge_base_acl_grant_tool",
-          "github_project_library_search_tool",
-          "github_project_library_clone_tool",
-          "todo_write",
-          "read_file_tool"
+          "append_personal_memory_tool",
+          "supersede_personal_memory_tool"
         ],
         "preferredTools": [
-          "exec_command",
-          "write_stdin",
-          "grep_search_tool",
-          "code_symbol_tool",
-          "read_file_tool",
-          "github_project_library_search_tool",
-          "apply_patch_tool",
-          "run_test_for_tool",
-          "cli_tool",
-          "conversation_log_inspect_tool"
+          "search_agent_private_memory_tool"
         ],
         "blockedTools": [],
         "readScopes": [
-          "private",
-          "shared"
+          "private"
         ],
         "writeScopes": [
           "private"
         ],
         "allowedCommandKinds": [],
         "blockedCommandPatterns": [],
-        "networkAccess": "inherit",
-        "mutationAccess": "inherit",
+        "networkAccess": "none",
+        "mutationAccess": "restricted",
         "maxCallsPerTurn": 32,
         "maxCallsPerTurnByModelFamily": {
           "deepseek": 64,
@@ -659,7 +615,7 @@
         "allowedCommandKinds": [],
         "blockedCommandPatterns": [],
         "networkAccess": "controlled",
-        "mutationAccess": "none",
+        "mutationAccess": "restricted",
         "maxCallsPerTurn": 8,
         "maxCallsPerTurnByModelFamily": {},
         "perToolRules": {}
@@ -743,7 +699,7 @@
         "allowedCommandKinds": [],
         "blockedCommandPatterns": [],
         "networkAccess": "none",
-        "mutationAccess": "none",
+        "mutationAccess": "restricted",
         "maxCallsPerTurn": 8,
         "maxCallsPerTurnByModelFamily": {},
         "perToolRules": {}

@@ -2743,3 +2743,10 @@ def test_repair_agent_directory_keeps_real_user_display_name(tmp_path, monkeypat
 
     assert repaired["displayName"] == "张三"
     assert repaired["metadata"]["displayNameSource"] == "user"
+
+
+def test_prompt_check_respects_negated_tool_lists_until_the_next_instruction():
+    required = agent_config_workspace_service._prompt_mentioned_required_tools
+    assert required("不得调用 batch_web_search_tool、paper_search_tool、project_search_tool 或 news_search_tool。"
+                    "请使用 web_fetch_tool，调用 paper_search_tool。") == ["web_fetch_tool", "paper_search_tool"]
+    assert required("使用 a_tool、b_tool 和 c_tool。禁止使用 d_tool、e_tool。") == ["a_tool", "b_tool", "c_tool"]

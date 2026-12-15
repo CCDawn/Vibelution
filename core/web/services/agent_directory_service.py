@@ -534,18 +534,23 @@ def _rewrite_legacy_personal_memory_tool_names(names: list[str]) -> list[str]:
     return rewritten
 
 
-# The persistent stdin protocol belongs to ordinary conversation Agents.  Keep
-# self-evolution role policy unchanged until its own execution contract opts in.
-SELF_EVOLUTION_EXECUTABLE_AGENT_ALLOWED_TOOLS = tuple(
-    dict.fromkeys(
-        (
-            *_LEGACY_SESSION_AGENT_ALLOWED_TOOLS,
-            *GENERATION_HANDOFF_MEMORY_TOOLS,
-            "read_file_tool",
-        )
-    )
+# Keep independent review within the native read-only integration contract.
+SELF_EVOLUTION_REVIEW_TOOLS = (
+    "grep_search_tool", "glob_tool", "read_file_tool",
+    "get_git_status_summary_tool", "get_recent_changes_tool", "explain_current_worktree_tool",
+    "get_core_context_tool", "get_current_goal_tool",
 )
-SELF_EVOLUTION_EXECUTABLE_AGENT_PREFERRED_TOOLS = tuple(_LEGACY_SESSION_AGENT_PREFERRED_TOOLS)
+SELF_EVOLUTION_EXECUTABLE_AGENT_ALLOWED_TOOLS = (
+    *SELF_EVOLUTION_REVIEW_TOOLS,
+    "code_symbol_tool", "apply_diff_edit_tool", "apply_patch_tool", "write_file_tool",
+    "python_lint_tool", "run_test_for_tool", "cli_tool",
+    "open_evolution_transaction_tool", "close_evolution_transaction_tool",
+    "commit_compressed_memory_tool",
+)
+SELF_EVOLUTION_EXECUTABLE_AGENT_PREFERRED_TOOLS = (
+    "get_core_context_tool", "get_current_goal_tool", "grep_search_tool", "read_file_tool",
+    "apply_patch_tool", "run_test_for_tool",
+)
 SELF_EVOLUTION_EXECUTABLE_ROLES = {"executor", "reviewer"}
 SELF_EVOLUTION_OBSERVER_ROLES = {"observer"}
 SELF_EVOLUTION_ACTIVE_ROLES = SELF_EVOLUTION_EXECUTABLE_ROLES | SELF_EVOLUTION_OBSERVER_ROLES

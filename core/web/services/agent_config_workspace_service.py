@@ -515,10 +515,17 @@ def _prompt_mentioned_required_tools(content: str) -> list[str]:
     mentions: list[str] = []
     seen: set[str] = set()
     text = str(content or "")
+    previous_end = 0
+    negated = False
     for match in TOOL_NAME_PATTERN.finditer(text):
         tool_name = match.group(0)
-        prefix = text[max(0, match.start() - 12): match.start()]
-        if any(item in prefix for item in TOOL_NEGATION_PREFIXES):
+        gap = text[previous_end:match.start()]
+        # A prohibition covers its entire enumeration, but stops at a new instruction.
+        if not re.fullmatch(r"[ \t`]*(?:、|，|,|或|和|及|以及|或者)[ \t`]*", gap):
+            prefix = re.split(r"[。；;，,\n]", gap[-12:])[-1]
+            negated = any(item in prefix for item in TOOL_NEGATION_PREFIXES)
+        previous_end = match.end()
+        if negated:
             continue
         if tool_name not in seen:
             mentions.append(tool_name)

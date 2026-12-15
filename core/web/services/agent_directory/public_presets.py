@@ -119,12 +119,20 @@ def _finish_seed(agent: dict[str, Any], preset: dict[str, Any]) -> None:
     if preset.get("companion"):
         metadata["creationToolBundleIds"] = ["virtual_human_life"]
     agent_id = agent["agentId"]
+    policy = deepcopy(preset.get("toolPolicy") or {})
+    role = str(preset.get("roleKey") or "")
+    if directory.agent_role_tool_profile_service.role_has_explicit_tool_profile(
+        role, primary_mode=preset.get("primaryMode") or "",
+    ):
+        policy = directory.agent_role_tool_profile_service.resolve_role_tool_policy(
+            role_key=role, primary_mode=preset["primaryMode"], policy_id=f"tool-{agent_id}",
+        ) or policy
     directory.update_agent_instance(
         agent_id, permission_preset="request_approval", metadata=metadata,
         prompt_template_id=_prompt_template_id(preset),
         persona_profile=deepcopy(preset.get("personaProfile") or {}),
         task_profile=deepcopy(preset.get("taskProfile") or {}),
-        tool_policy=deepcopy(preset.get("toolPolicy") or {}),
+        tool_policy=policy,
         memory_policy=deepcopy(preset.get("memoryPolicy") or {}),
         reasoning_effort_by_slot=deepcopy(preset.get("reasoningEffortBySlot") or {}),
     )
