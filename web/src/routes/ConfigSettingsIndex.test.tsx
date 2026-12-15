@@ -17,6 +17,23 @@ beforeEach(async () => {
 });
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.unstubAllGlobals();});
 function button(text:string){return [...host.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent?.includes(text) || b.getAttribute("aria-label") === text)!;}
+it("distinguishes related settings and keeps their individual navigation targets", async () => {
+  const appearance: ConfigSettingsGroup[] = [{
+    id: "workbench-interface", title: "工作台", summary: "",
+    pages: [{id: "workbench-interface", title: "外观与交互", summary: "", memberSectionIds: ["shell", "ui"]}],
+  }];
+  const features = [
+    {id: "shell", title: "工作台默认项", summary: "重复说明"},
+    {id: "ui", title: "界面", summary: "重复说明"},
+  ];
+  await act(async () => root.render(<MemoryRouter><ConfigSettingsIndex groups={appearance} sections={features} language="zh" onNavigate={navigate} /></MemoryRouter>));
+  expect(host.textContent).not.toContain("重复说明");
+  expect(button("工作台默认项").textContent).toContain("语言");
+  expect(button("界面").textContent).toContain("主题");
+  await act(async () => button("界面").click());
+  expect(navigate).toHaveBeenCalledWith("workbench-interface", "workbench-interface", "ui");
+});
+
 it("does not duplicate usage inside unrelated settings categories", async()=>{
   await act(async()=>root.render(<MemoryRouter><ConfigSettingsIndex groups={groups} sections={sections} language="zh" onNavigate={navigate} showUsage={false}/></MemoryRouter>));
   expect(host.querySelector('a[href="/usage"]')).toBeNull();

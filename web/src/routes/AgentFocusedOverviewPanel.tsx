@@ -126,9 +126,8 @@ function copyFor(lang: "zh" | "en") {
         summary: "Agent 概览摘要",
         status: "状态",
         model: "模型",
-        revision: "Revision",
+        revision: "版本",
         latestRun: "最近运行",
-        effectiveEyebrow: "运行时真值",
         effective: "有效配置",
         effectiveHint: "展示实际生效的值与来源，不重复完整编辑表单。",
         field: "配置项",
@@ -143,13 +142,11 @@ function copyFor(lang: "zh" | "en") {
         disabled: "未启用",
         items: "项",
         editConfig: "打开配置",
-        activityEyebrow: "运行与变更",
         activity: "最近活动",
         allActivity: "查看全部",
-        noActivity: "还没有可汇总的运行、消息或配置活动。",
+        noActivity: "暂无运行、消息或配置变更记录。",
         activityLoading: "正在加载最近活动…",
         activityError: "最近活动暂时不可用，请到活动页重试。",
-        identityEyebrow: "归属",
         identity: "身份与团队",
         role: "角色",
         mode: "模式",
@@ -163,10 +160,9 @@ function copyFor(lang: "zh" | "en") {
         p95: "P95 时延",
         approvals: "待审批",
         insufficient: "不足以计算",
-        attentionEyebrow: "下一步",
         attention: "需要关注",
         noAttention: "当前没有阻塞、警告或待处理配置项。",
-        noEffective: "暂无有效配置投影。",
+        noEffective: "暂时无法显示生效配置。",
       }
     : {
         summary: "Agent overview summary",
@@ -174,7 +170,6 @@ function copyFor(lang: "zh" | "en") {
         model: "Model",
         revision: "Revision",
         latestRun: "Latest run",
-        effectiveEyebrow: "Runtime truth",
         effective: "Effective configuration",
         effectiveHint: "Shows values actually in effect and their sources without repeating the full editor.",
         field: "Field",
@@ -189,13 +184,11 @@ function copyFor(lang: "zh" | "en") {
         disabled: "Disabled",
         items: "items",
         editConfig: "Open config",
-        activityEyebrow: "Runs and changes",
         activity: "Recent activity",
         allActivity: "View all",
         noActivity: "No run, message, or configuration activity is available yet.",
         activityLoading: "Loading recent activity…",
         activityError: "Recent activity is unavailable. Retry from the Activity tab.",
-        identityEyebrow: "Ownership",
         identity: "Identity and team",
         role: "Role",
         mode: "Mode",
@@ -209,10 +202,9 @@ function copyFor(lang: "zh" | "en") {
         p95: "P95 latency",
         approvals: "Approvals",
         insufficient: "Insufficient data",
-        attentionEyebrow: "Next steps",
         attention: "Needs attention",
         noAttention: "No blockers, warnings, or pending configuration actions.",
-        noEffective: "No effective configuration projection is available.",
+        noEffective: "The current configuration is unavailable.",
       };
 }
 
@@ -245,7 +237,7 @@ function SectionHeader({
   count,
   action,
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   count?: number;
   action?: ReactNode;
@@ -253,7 +245,7 @@ function SectionHeader({
   return (
     <header className={styles.sectionHeader}>
       <div className={styles.sectionTitle}>
-        <p className={styles.eyebrow}>{eyebrow}</p>
+        {eyebrow ? <p className={styles.eyebrow}>{eyebrow}</p> : null}
         <h3 className={styles.heading}>{title}</h3>
       </div>
       {action ?? (typeof count === "number" ? <span className={styles.sectionCount}>{count}</span> : null)}
@@ -309,7 +301,6 @@ export function AgentFocusedOverviewPanel({
         <div className={styles.mainColumn}>
           <VSurface className={styles.surface} tone="panel" padding="normal" ariaLabel={copy.effective}>
             <SectionHeader
-              eyebrow={copy.effectiveEyebrow}
               title={copy.effective}
               action={(
                 <VButton
@@ -370,7 +361,6 @@ export function AgentFocusedOverviewPanel({
 
           <VSurface className={styles.surface} tone="panel" padding="normal" ariaLabel={copy.activity}>
             <SectionHeader
-              eyebrow={copy.activityEyebrow}
               title={copy.activity}
               action={(
                 <VButton
@@ -405,7 +395,7 @@ export function AgentFocusedOverviewPanel({
 
         <aside className={styles.sideColumn} aria-label={`${copy.identity} / ${copy.health} / ${copy.attention}`}>
           <VSurface className={styles.surface} tone="panel" padding="normal" ariaLabel={copy.identity}>
-            <SectionHeader eyebrow={copy.identityEyebrow} title={copy.identity} />
+            <SectionHeader title={copy.identity} />
             <div className={styles.identityGrid}>
               <div className={styles.identityItem}>
                 <span className={styles.identityLabel}>{copy.role}</span>
@@ -449,7 +439,7 @@ export function AgentFocusedOverviewPanel({
           </VSurface>
 
           <VSurface className={styles.surface} tone="panel" padding="normal" ariaLabel={copy.attention}>
-            <SectionHeader eyebrow={copy.attentionEyebrow} title={copy.attention} count={attentionItems.length} />
+            <SectionHeader title={copy.attention} count={attentionItems.length} />
             {visibleAttention.length ? (
               <div className={styles.attentionList}>
                 {visibleAttention.map((item) => (

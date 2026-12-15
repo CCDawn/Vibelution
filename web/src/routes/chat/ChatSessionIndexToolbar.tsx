@@ -41,10 +41,14 @@ export function ChatSessionIndexToolbar({ lang, archived, preferences, onPrefere
           trigger={<VIconButton tooltip="" className={styles.createCaret}
             label={zh ? "更多新建方式" : "More create options"} icon={<ChevronDown size={14} aria-hidden="true" />} />} />
       </div>}
-    <div className={styles.spacer} aria-hidden="true" />
-    <VIconButton className={styles.icon} tooltip="" label={zh ? "搜索会话、Agent 或团队" : "Search chats, Agents or teams"}
+    <VButton className={styles.search} variant="ghost" contentLayout="plain"
+      aria-label={zh ? "搜索会话、Agent 或团队" : "Search chats, Agents or teams"}
       title={zh ? "搜索（Ctrl+K）" : "Search (Ctrl+K)"} data-vui="session-catalog-entry"
-      aria-keyshortcuts="Control+K Meta+K" icon={<Search size={16} aria-hidden="true" />} onClick={onSearch} />
+      aria-keyshortcuts="Control+K Meta+K" onPress={onSearch}>
+      <Search size={15} aria-hidden="true" />
+      <span className={styles.searchLabel}>{zh ? "搜索" : "Search"}</span>
+      <kbd aria-hidden="true" className={styles.shortcut}>Ctrl K</kbd>
+    </VButton>
     <VPopover open={optionsOpen} onOpenChange={onOptionsOpenChange} align="end"
       aria-label={zh ? "更多与显示选项" : "More and display options"} contentClassName={styles.options}
       data-vui="chat-session-display-options" trigger={<VIconButton tooltip="" className={styles.icon}

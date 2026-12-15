@@ -137,6 +137,8 @@ const styles = {
   rootRowClass,
   rootSourceClass,
   rootPathClass,
+  noResults: "grid justify-items-center gap-2 py-6 text-vui-micro-13 text-vui-fg-secondary",
+  firstUse: "grid min-h-[50vh] place-content-center justify-items-center gap-3 text-center text-vui-xs text-vui-fg-secondary [&>h2]:text-vui-md [&>h2]:font-semibold [&>h2]:text-vui-fg-primary [&>svg]:text-[var(--accent-cool)]",
   emptyDetailClass,
   emptyDetailTextClass,
 } as const;

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { clearControlToken, seedControlTokenForTests } from "../../api/client";
 import { queryKeys } from "../../api/queryKeys";
-import { type AgentModelChoice } from "../../api/types";
+import { type AgentAvatarOptionsPayload, type AgentModelChoice } from "../../api/types";
 import { AgentCreateWizardDialog } from "./AgentCreateWizardDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -84,7 +84,7 @@ type DeferredRoute = "workspace" | "tools";
  * control exactly when the async catalog reaches the wizard — the timing the
  * normalize-defaults defect lives in.
  */
-function createRouter() {
+function createRouter(avatarOptions: AgentAvatarOptionsPayload = { directory: "", options: [], count: 0, modelDefault: null }) {
   const payloads: Record<DeferredRoute, unknown> = { workspace: undefined, tools: undefined };
   const resolvers: Record<DeferredRoute, Array<(response: Response) => void>> = { workspace: [], tools: [] };
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -104,7 +104,7 @@ function createRouter() {
     if (url.includes("/api/config/test-llm")) return jsonResponse({ ok: true, message: "" });
     if (url.includes("/api/config/public")) return jsonResponse({ language: "zh" });
     if (url.includes("/api/agents/avatar-options")) {
-      return jsonResponse({ directory: "", options: [], count: 0, modelDefault: null });
+      return jsonResponse(avatarOptions);
     }
     return jsonResponse({});
   });
@@ -256,6 +256,37 @@ describe("AgentCreateWizardDialog async defaults interaction", () => {
     await clickButton("下一步");
     await waitFor(() => Boolean(bundleCheckbox("核心工具包")), "tool bundle grid should render");
   }
+
+  it("shows the basics and default avatar before revealing avatar choices on demand", async () => {
+    const modelDefault = { filename: "model.png", path: "model.png", url: "/avatars/model.png", source: "model", sizeBytes: 20 };
+    const custom = { filename: "custom.png", path: "custom.png", url: "/avatars/custom.png", source: "library", sizeBytes: 20 };
+    const router = createRouter({ directory: "", options: [custom], count: 1, modelDefault });
+    router.setResponse("workspace", workspacePayload(catalogBase));
+    router.setResponse("tools", toolsPayload(["core"]));
+    await mountWizard(router);
+
+    const input = document.querySelector<HTMLInputElement>('input[placeholder="例如：项目开发 Agent"]');
+    expect(input?.labels?.item(0)?.textContent).toBe("Agent 名称");
+    expect(document.querySelector('button[aria-label="使用位置"]')).toBeTruthy();
+    expect(buttonByText("下一步")).toBeTruthy();
+    expect(buttonByText("推荐配置")).toBeTruthy();
+    await waitFor(() => Boolean(document.querySelector('img[src="/avatars/model.png"]')), "model avatar should render");
+    expect(buttonByText("更换头像")?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector('[role="listbox"][aria-label="头像图库"]')).toBeNull();
+
+    await clickButton("更换头像");
+    const choice = document.querySelector<HTMLButtonElement>('[role="option"][aria-label="custom.png"]');
+    expect(choice).toBeTruthy();
+    await act(async () => { choice?.click(); });
+    expect(choice?.getAttribute("aria-selected")).toBe("true");
+    await clickButton("收起图库");
+    expect(document.querySelector('[role="listbox"][aria-label="头像图库"]')).toBeNull();
+    expect(document.querySelector('img[src="/avatars/custom.png"]')).toBeTruthy();
+
+    await clickButton("更换头像");
+    await clickButton("使用模型默认");
+    expect(document.querySelector('img[src="/avatars/model.png"]')).toBeTruthy();
+  });
 
   it("keeps backfilling untouched fields after the user types before the catalog arrives (defect ⑥)", async () => {
     const router = createRouter();

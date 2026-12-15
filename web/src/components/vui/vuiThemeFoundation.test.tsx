@@ -139,7 +139,7 @@ describe("VUI dual-theme foundation", () => {
     expect(tokensSource).toContain("--vui-surface-toolbar: var(--vui-surface-raised);");
     expect(tokensSource).toContain("--vui-surface-row: #303135;");
     // VUI owns literals; legacy --surface-* aliases are deleted (no reverse deps either).
-    expect(lightThemeBlock).toContain("--vui-surface-row: #f5f5f5;");
+    expect(lightThemeBlock).toContain("--vui-surface-row: #f5f7fb;");
     expect(tokensSource).not.toContain("--surface-page:");
     expect(tokensSource).not.toContain("--surface-panel:");
     expect(tokensSource).not.toContain("--surface-card:");

@@ -1,4 +1,4 @@
-import { AlertTriangle, Bot } from "lucide-react";
+import { AlertTriangle, Bot, Search } from "lucide-react";
 import { type ReactNode } from "react";
 
 import { VButton, VEmptyState, VStateSurface } from "../components/vui";
@@ -33,6 +33,12 @@ type AgentListStatePanelProps = {
   isFetching: boolean;
   hasWorkspace: boolean;
   bulkSelectionVisible?: boolean;
+  search?: {
+    noResults: string;
+    clearLabel: string;
+    retainedAgentHint?: string;
+    onClear: () => void;
+  };
   onRetry: () => void;
   onSelectRow: AgentDenseListProps["onSelectRow"];
   onToggleBulk: AgentDenseListProps["onToggleBulk"];
@@ -67,6 +73,7 @@ export function AgentListStatePanel({
   isFetching,
   hasWorkspace,
   bulkSelectionVisible = false,
+  search,
   onRetry,
   onSelectRow,
   onToggleBulk,
@@ -107,7 +114,14 @@ export function AgentListStatePanel({
     return (
       <>
         {backgroundStatus}
-        <VEmptyState icon={<Bot size={22} />} title={copy.noAgents} />
+        <VEmptyState
+          className="content-center"
+          icon={search ? <Search size={22} /> : <Bot size={22} />}
+          title={search?.noResults ?? copy.noAgents}
+          actions={search ? <VButton variant="secondary" onPress={search.onClear}>{search.clearLabel}</VButton> : null}
+        >
+          {search?.retainedAgentHint}
+        </VEmptyState>
       </>
     );
   }

@@ -86,7 +86,7 @@ const styles = {
   agentSessionTabGroupStatusSlot:
     "vui-routes-chatcodingroute agentSessionTabGroupStatusSlot inline-flex h-3.5 shrink-0 items-center gap-1 self-center",
   agentSessionTabGroupStatusBadge:
-    "vui-routes-chatcodingroute agentSessionTabGroupStatusBadge inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tabular-nums text-[var(--vui-surface-chat)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupStatusBadge inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-vui-micro-10 font-semibold leading-none tabular-nums text-[var(--vui-surface-chat)]",
   agentSessionTabGroupStatusBadgeEmpty:
     "vui-routes-chatcodingroute agentSessionTabGroupStatusBadgeEmpty opacity-45",
   agentSessionTabGroupStatusBadgeApproval:
@@ -125,11 +125,11 @@ const styles = {
   // Row owns the hover surface; the member button stays chrome-less so the row
   // reads as one line instead of a stack of bordered boxes.
   agentSessionTabGroupPanelRow:
-    "vui-routes-chatcodingroute agentSessionTabGroupPanelRow group/row relative flex min-w-0 items-center rounded-[7px] hover:bg-[color-mix(in_srgb,var(--fg-primary)_8%,transparent)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupPanelRow group/row relative flex min-w-0 items-center rounded-vui-soft hover:bg-[color-mix(in_srgb,var(--fg-primary)_8%,transparent)]",
   agentSessionTabGroupPanelRemove:
     "vui-routes-chatcodingroute agentSessionTabGroupPanelRemove absolute right-1 top-1/2 -translate-y-1/2 shrink-0 opacity-0 transition-opacity group-hover/row:opacity-100",
   agentSessionTabGroupHeader:
-    "vui-routes-chatcodingroute agentSessionTabGroupHeader group/tabgroup inline-flex h-7 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 px-2 text-[11px] text-[var(--fg-secondary)] transition-colors hover:bg-[color-mix(in_srgb,var(--fg-primary)_6%,transparent)] hover:text-[var(--fg-primary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupHeader group/tabgroup inline-flex h-7 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 px-2 text-vui-micro-11 text-[var(--fg-secondary)] transition-colors hover:bg-[color-mix(in_srgb,var(--fg-primary)_6%,transparent)] hover:text-[var(--fg-primary)]",
   agentSessionTabGroupHeaderActive:
     "vui-routes-chatcodingroute agentSessionTabGroupHeaderActive bg-[color-mix(in_srgb,var(--fg-primary)_7%,transparent)] text-[var(--fg-primary)]",
   agentSessionTabGroupHeaderOpen:
@@ -168,35 +168,35 @@ const styles = {
   agentSessionTabGroupTintRose:
     "vui-routes-chatcodingroute bg-[hsl(340_70%_56%/0.16)] hover:bg-[hsl(340_70%_56%/0.24)]",
   agentSessionTabGroupPanelList:
-    "vui-routes-chatcodingroute agentSessionTabGroupPanelList m-0 flex max-h-[22rem] w-[15rem] list-none flex-col gap-0.5 overflow-y-auto rounded-[10px] p-1",
+    "vui-routes-chatcodingroute agentSessionTabGroupPanelList m-0 flex max-h-[22rem] w-[15rem] list-none flex-col gap-0.5 overflow-y-auto rounded-[var(--vui-radius-tile)] p-1",
   agentSessionTabGroupPanelItem:
-    "vui-routes-chatcodingroute agentSessionTabGroupPanelItem flex w-full min-w-0 items-center gap-1.5 !rounded-[7px] !border-0 !bg-transparent px-2 py-1.5 pr-7 text-left text-[12px] leading-tight text-[var(--fg-primary)] !shadow-none",
+    "vui-routes-chatcodingroute agentSessionTabGroupPanelItem flex w-full min-w-0 items-center gap-1.5 !rounded-vui-soft !border-0 !bg-transparent px-2 py-1.5 pr-7 text-left text-vui-2xs leading-tight text-[var(--fg-primary)] !shadow-none",
   agentSessionTabGroupPanelItemActive:
     "vui-routes-chatcodingroute agentSessionTabGroupPanelItemActive bg-[color-mix(in_srgb,var(--accent-cool)_12%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--accent-cool)_45%,transparent)]",
   agentSessionTabGroupPanelTitle:
     "vui-routes-chatcodingroute agentSessionTabGroupPanelTitle min-w-0 flex-1 truncate",
   agentSessionTabGroupPanelEmpty:
-    "vui-routes-chatcodingroute agentSessionTabGroupPanelEmpty m-0 px-2 py-1.5 text-[11px] text-[var(--fg-tertiary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupPanelEmpty m-0 px-2 py-1.5 text-vui-micro-11 text-[var(--fg-tertiary)]",
   agentSessionTabGroupHeaderDropTarget:
     "vui-routes-chatcodingroute agentSessionTabGroupHeaderDropTarget bg-[color-mix(in_srgb,var(--fg-primary)_10%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--fg-primary)_35%,transparent)]",
   agentSessionTabGroupName:
     "vui-routes-chatcodingroute agentSessionTabGroupName max-w-[9rem] truncate font-medium",
   agentSessionTabGroupNameInput:
-    "vui-routes-chatcodingroute agentSessionTabGroupNameInput h-6 w-[7.5rem] min-w-0 text-[11px]",
+    "vui-routes-chatcodingroute agentSessionTabGroupNameInput h-6 w-[7.5rem] min-w-0 text-vui-micro-11",
   agentSessionTabGroupCount:
-    "vui-routes-chatcodingroute agentSessionTabGroupCount inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--fg-primary)_8%,transparent)] px-1 tabular-nums text-[10px] font-medium leading-none text-[var(--fg-tertiary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupCount inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--fg-primary)_8%,transparent)] px-1 tabular-nums text-vui-micro-10 font-medium leading-none text-[var(--fg-tertiary)]",
   agentSessionTabGroupAction:
     "vui-routes-chatcodingroute agentSessionTabGroupAction h-6 w-5 shrink-0",
   agentSessionTabGroupCreateButton:
     "vui-routes-chatcodingroute agentSessionTabGroupCreateButton h-6 w-6 shrink-0",
   agentSessionTabGroupPeekHeading:
-    "vui-routes-chatcodingroute agentSessionTabGroupPeekHeading m-0 truncate px-1.5 pb-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--fg-tertiary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupPeekHeading m-0 truncate px-1.5 pb-0.5 text-vui-micro-10 font-medium uppercase tracking-wide text-[var(--fg-tertiary)]",
   agentSessionTabGroupMenuItem:
     "vui-routes-chatcodingroute agentSessionTabGroupMenuItem inline-flex min-w-0 flex-1 items-center gap-2",
   agentSessionTabGroupMenu:
     "vui-routes-chatcodingroute agentSessionTabGroupMenu w-[10.5rem] min-w-[10.5rem] p-1",
   agentSessionTabGroupMenuRow:
-    "vui-routes-chatcodingroute agentSessionTabGroupMenuRow gap-1.5 px-1.5 py-1 text-[12px]",
+    "vui-routes-chatcodingroute agentSessionTabGroupMenuRow gap-1.5 px-1.5 py-1 text-vui-2xs",
   agentSessionTabGroupMenuLabel:
     "vui-routes-chatcodingroute agentSessionTabGroupMenuLabel min-w-0 flex-1 truncate",
   agentSessionTabGroupMenuCheck:
@@ -224,11 +224,11 @@ const styles = {
   agentSessionTabGroupPeekList:
     "vui-routes-chatcodingroute agentSessionTabGroupPeekList m-0 flex max-h-[14rem] list-none flex-col gap-0.5 overflow-y-auto p-0",
   agentSessionTabGroupPeekItem:
-    "vui-routes-chatcodingroute agentSessionTabGroupPeekItem flex w-full min-w-0 items-center justify-start rounded-[var(--radius-control)] px-1.5 py-1 text-left text-[12px] text-[var(--fg-secondary)] hover:bg-[var(--vui-control-muted-hover)] hover:text-[var(--fg-primary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupPeekItem flex w-full min-w-0 items-center justify-start rounded-[var(--radius-control)] px-1.5 py-1 text-left text-vui-2xs text-[var(--fg-secondary)] hover:bg-[var(--vui-control-muted-hover)] hover:text-[var(--fg-primary)]",
   agentSessionTabGroupPeekTitle:
     "vui-routes-chatcodingroute agentSessionTabGroupPeekTitle truncate",
   agentSessionTabGroupPeekHint:
-    "vui-routes-chatcodingroute agentSessionTabGroupPeekHint m-0 text-[11px] leading-snug text-[var(--fg-tertiary)]",
+    "vui-routes-chatcodingroute agentSessionTabGroupPeekHint m-0 text-vui-micro-11 leading-snug text-[var(--fg-tertiary)]",
 } as const;
 
 export default styles;

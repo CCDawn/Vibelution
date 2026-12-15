@@ -63,15 +63,15 @@ describe("MemoryContentBrowsePanel collapsible groups", () => {
       copy: { ...copy, browseEmptyCardsHint: "可在「团队」页面打开团队知识库" },
     });
     expect(markup).toContain("暂无卡片");
-    expect(markup).toContain("可在「团队」页面打开团队知识库");
+    expect(markup.match(/可在「团队」页面打开团队知识库/g)).toHaveLength(1);
   });
 
-  it("uses the no-match state in both panes while searching instead of claiming the library is empty", () => {
+  it("uses a single no-match state while searching instead of claiming the library is empty", () => {
     const markup = renderPanel({
       cards: [], searchText: "找不到的团队", onSearchTextChange: () => {},
       copy: { ...copy, browseEmptyEntries: "未找到匹配项", browseEmptyCardsHint: "可在「团队」页面打开团队知识库" },
     });
-    expect(markup.match(/未找到匹配项/g)).toHaveLength(2);
+    expect(markup.match(/未找到匹配项/g)).toHaveLength(1);
     expect(markup).not.toContain("暂无卡片");
     expect(markup).not.toContain("可在「团队」页面打开团队知识库");
     expect(markup).toContain('value="找不到的团队"');
@@ -82,8 +82,8 @@ describe("MemoryContentBrowsePanel collapsible groups", () => {
     const searching = renderPanel({ cards: [], searchText: "无匹配", copy: emptyCopy });
     expect(searching).not.toContain("暂无卡片");
     const cleared = renderPanel({ cards: [], searchText: "  ", copy: emptyCopy });
-    expect(cleared.match(/暂无卡片/g)).toHaveLength(2);
-    expect(cleared.match(/可在「团队」页面打开团队知识库/g)).toHaveLength(2);
+    expect(cleared.match(/暂无卡片/g)).toHaveLength(1);
+    expect(cleared.match(/可在「团队」页面打开团队知识库/g)).toHaveLength(1);
     expect(cleared).not.toContain("未找到匹配项");
   });
 

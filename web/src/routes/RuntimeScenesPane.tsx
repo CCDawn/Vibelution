@@ -298,13 +298,15 @@ function renderPackageDiagnosisPanel(
   return (
     <section className={styles.packageDiagnosisPanel}>
       <div className={styles.packageDiagnosisHeader}>
-        <div>
-          <p className={styles.sidebarEyebrow}>{lang === "zh" ? "日志包诊断" : "Package Diagnosis"}</p>
-          <h3>{lang === "zh" ? "先判断周期，再打开证据" : "Assess cycle, then open evidence"}</h3>
-        </div>
+        <h3 className={styles.sectionTitle}>{lang === "zh" ? "日志包诊断" : "Package Diagnosis"}</h3>
         <span className={severityClassName(diagnosis.severity)}>{severityLabel(diagnosis.severity, lang)}</span>
       </div>
-      <p className={styles.packageDiagnosisSummary}>{diagnosis.userSummary}</p>
+      {primaryCluster ? (
+        <details className={styles.diagnosisNote}>
+          <summary>{lang === "zh" ? "查看完整诊断摘要" : "Full diagnostic summary"}</summary>
+          <p className={styles.packageDiagnosisSummary}>{diagnosis.userSummary}</p>
+        </details>
+      ) : <p className={styles.packageDiagnosisSummary}>{diagnosis.userSummary}</p>}
       {issueState ? (
         <div className={styles.packageIssueStateStrip}>
           <span>
@@ -323,6 +325,54 @@ function renderPackageDiagnosisPanel(
             <strong>{issueState.controlSignalCount}</strong>
             {lang === "zh" ? " 控制信号" : " control"}
           </span>
+        </div>
+      ) : null}
+      {primaryCluster ? (
+        <div className={styles.packagePrimaryCluster}>
+          <span>{primaryClusterLabel}</span>
+          <strong>{runtimeSceneIssueClusterLabel(primaryCluster, lang)}</strong>
+          <p>{runtimeSceneIssueClusterMeta(primaryCluster, lang)}</p>
+          {primaryCluster.rawRefs?.length ? (
+            <div className={styles.packageClusterRefs}>
+              {primaryCluster.rawRefs.slice(0, 2).map((ref, index) => (
+                <VButton
+                  key={`${primaryCluster.eventCode}-${ref.path}-${index}`}
+                  type="button"
+                  variant="ghost"
+                  contentLayout="plain"
+                  className={styles.packagePathButton}
+                  onPress={() => handleOpenRawLog(scene.runtimeSceneId, ref.path)}
+                >
+                  {ref.path}
+                </VButton>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {evidencePaths.length > 0 ? (
+        <div className={styles.packageEvidencePaths}>
+          <span>{lang === "zh" ? "优先排查路径" : "Priority evidence paths"}</span>
+          <div className={styles.packageEvidencePathList}>
+            {evidencePaths.slice(0, 6).map((path, index) => (
+              <VButton
+                key={`${path}-${index}`}
+                type="button"
+                variant="ghost"
+                contentLayout="plain"
+                className={styles.packagePathButton}
+                onPress={() => handleOpenRawLog(scene.runtimeSceneId, path)}
+                title={
+                  lang === "zh"
+                    ? `包内相对路径：${path}`
+                    : `Package-relative path: ${path}`
+                }
+              >
+                <strong>{index + 1}</strong>
+                <code>{path}</code>
+              </VButton>
+            ))}
+          </div>
         </div>
       ) : null}
       {showWorkRunSummary && workRunSummary ? (
@@ -375,56 +425,11 @@ function renderPackageDiagnosisPanel(
           ) : null}
         </div>
       ) : null}
-      {evidencePaths.length > 0 ? (
-        <div className={styles.packageEvidencePaths}>
-          <span>{lang === "zh" ? "优先排查路径" : "Priority evidence paths"}</span>
-          <div>
-            {evidencePaths.slice(0, 6).map((path, index) => (
-              <VButton
-                key={`${path}-${index}`}
-                type="button"
-                variant="ghost"
-                onPress={() => handleOpenRawLog(scene.runtimeSceneId, path)}
-                title={
-                  lang === "zh"
-                    ? `包内相对路径：${path}`
-                    : `Package-relative path: ${path}`
-                }
-              >
-                <strong>{index + 1}</strong>
-                <code>{path}</code>
-              </VButton>
-            ))}
-          </div>
-        </div>
-      ) : null}
-      {primaryCluster ? (
-        <div className={styles.packagePrimaryCluster}>
-          <span>{primaryClusterLabel}</span>
-          <strong>{runtimeSceneIssueClusterLabel(primaryCluster, lang)}</strong>
-          <p>{runtimeSceneIssueClusterMeta(primaryCluster, lang)}</p>
-          {primaryCluster.rawRefs?.length ? (
-            <div className={styles.packageClusterRefs}>
-              {primaryCluster.rawRefs.slice(0, 2).map((ref, index) => (
-                <VButton
-                  key={`${primaryCluster.eventCode}-${ref.path}-${index}`}
-                  type="button"
-                  variant="ghost"
-                  onPress={() => handleOpenRawLog(scene.runtimeSceneId, ref.path)}
-                >
-                  {ref.path}
-                </VButton>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
       {diagnosis.startupTrace ? (
-        <div className={styles.startupTracePanel}>
-          <div className={styles.startupTraceHeader}>
-            <span>{lang === "zh" ? "启动流程" : "Startup flow"}</span>
+        <details className={styles.startupTracePanel}>
+          <summary className={styles.startupTraceHeader}>
             <strong>{diagnosis.startupTrace.summary}</strong>
-          </div>
+          </summary>
           <div className={styles.startupTraceSteps}>
             {startupSteps.map((step) => (
               <VButton
@@ -453,7 +458,7 @@ function renderPackageDiagnosisPanel(
               </VButton>
             ))}
           </div>
-        </div>
+        </details>
       ) : null}
       <div className={styles.packageDiagnosisGrid}>
         <article>
@@ -472,12 +477,9 @@ function renderPackageDiagnosisPanel(
             {lang === "zh" ? "阅读顺序与关键入口" : "Reading order and key entries"}
           </span>
           <span className={styles.packageDiagnosisInlineMetrics}>
-            <strong>{Math.min(recommendedOrder.length, 8)}</strong>
-            {lang === "zh" ? " 项阅读" : " items"}
-            <strong>{keyEntries.length}</strong>
-            {lang === "zh" ? " 个入口" : " entries"}
+            <span><strong>{Math.min(recommendedOrder.length, 8)}</strong>{lang === "zh" ? " 项阅读" : " items"}</span>
+            <span><strong>{keyEntries.length}</strong>{lang === "zh" ? " 个入口" : " entries"}</span>
           </span>
-          <span className={styles.packageDiagnosisExpandLabel}>{lang === "zh" ? "展开" : "Open"}</span>
         </summary>
         <div className={styles.packageDiagnosisFoldout}>
           <div className={styles.packageDiagnosisFoldoutSection}>
@@ -589,6 +591,11 @@ function formatTimestamp(value: string, lang: "zh" | "en") {
 function runtimeSceneDisplayName(scene: RuntimeSceneListItem | RuntimeSceneDetail) {
   const title = "title" in scene ? scene.title : "";
   return scene.packageIndex?.displayName || scene.displayName || title || scene.directoryName || scene.runtimeSceneId;
+}
+
+function runtimeSceneHeading(displayName: string) {
+  // Indexed names contain the start time and status, which have their own fields in the pane.
+  return displayName.match(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} · (.+?) · .+$/)?.[1] ?? displayName;
 }
 
 function runtimeSceneIndexLabel(scene: RuntimeSceneListItem | RuntimeSceneDetail) {
@@ -1232,23 +1239,26 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
       && matchesRuntimeSceneEventFocusFilter(event, eventFocusFilter),
     );
     const packageSections = runtimeScenePackageSections(scene);
+    const displayName = runtimeSceneDisplayName(scene);
     return (
       <div className={styles.sceneDetailSurface}>
         <div className={styles.sceneDetailHeaderCompact}>
           <div className={styles.sceneIdentityBlock}>
-            <p className={styles.eyebrow}>{t("logsRootRuntimeScenes")}</p>
-            <h2 className={styles.sceneDetailTitle}>{runtimeSceneDisplayName(scene)}</h2>
+            <h2 className={styles.sceneDetailTitle} title={displayName}>{runtimeSceneHeading(displayName)}</h2>
             <div className={styles.sceneQuickFacts}>
+              <span className={styles.metaPill}>{statusLabel(scene.status)}</span>
               <span className={severityClassName(signal.severity)}>{signal.label}</span>
-              <span>{runtimeSceneStartedLabel(scene, lang)}</span>
-              <span>{formatDuration(scene.packageIndex?.durationSeconds, lang)}</span>
-              <code>{runtimeSceneIndexLabel(scene)}</code>
+              <span className={styles.sceneFact}>
+                <span>{t("runtimeSceneStartedAt")}</span>
+                <time dateTime={scene.startedAt}>{runtimeSceneStartedLabel(scene, lang)}</time>
+              </span>
+              <span className={styles.sceneFact}>
+                <span>{lang === "zh" ? "耗时" : "Duration"}</span>
+                <span>{formatDuration(scene.packageIndex?.durationSeconds, lang)}</span>
+              </span>
             </div>
           </div>
-          <div className={styles.sceneHeaderControls}>
-            <span className={styles.metaPill}>{statusLabel(scene.status)}</span>
-            {previewActions}
-          </div>
+          {previewActions}
         </div>
 
         {renderPackageDiagnosisPanel(scene, lang, handleOpenRawLog)}
@@ -1265,10 +1275,6 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
           <span>
             <strong>{scene.lifecycle.length}</strong>
             {lang === "zh" ? " 生命周期事件" : " lifecycle events"}
-          </span>
-          <span>
-            <strong>{localizeRuntimeSceneText(scene.trigger || "start", lang)}</strong>
-            {lang === "zh" ? " 触发" : " trigger"}
           </span>
         </div>
 
@@ -1290,6 +1296,18 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
             <span>
               <strong>{lang === "zh" ? "模式" : "Mode"}</strong>
               {localizeRuntimeSceneText(scene.sessionMode || "managed", lang)}
+            </span>
+            <span>
+              <strong>{t("runtimeSceneTrigger")}</strong>
+              {localizeRuntimeSceneText(scene.trigger || "start", lang)}
+            </span>
+            <span>
+              <strong>{lang === "zh" ? "前端" : "Frontend"}</strong>
+              {localizeRuntimeSceneText(String(scene.frontend?.build_status || "pending"), lang)}
+            </span>
+            <span>
+              <strong>{lang === "zh" ? "后端" : "Backend"}</strong>
+              {localizeRuntimeSceneText(String(scene.backend?.health_status || "pending"), lang)}
             </span>
           </div>
         </details>
@@ -1461,9 +1479,8 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
         <div className={styles.sidebarHeader}>
           <div className={styles.collapseHeaderRow}>
             <div className={styles.collapseHeaderTitle}>
-              <p className={styles.sidebarEyebrow}>{t("logsRootRuntimeScenes")}</p>
-              <h2 className={styles.sidebarTitle}>{activeRoot.path}</h2>
-              <p className={styles.railText}>{t("runtimeScenesSubtitle")}</p>
+              <h2 className={styles.sidebarTitle} title={t("runtimeScenesSubtitle")}>{t("logsRootRuntimeScenes")}</h2>
+              <p className={styles.sidebarPath}>{activeRoot.path}</p>
             </div>
             <div className={styles.collapseHeaderActions}>
               <VIconButton
@@ -1554,7 +1571,13 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
               const isActive = activeSceneId === scene.runtimeSceneId;
               const isSelected = selectedSceneIdSet.has(scene.runtimeSceneId);
               const displayName = runtimeSceneDisplayName(scene);
-              const signal = runtimeSceneListSignal(scene, lang);
+              const summary = runtimeSceneListSummary(scene, lang);
+              const logCount = scene.rawLogCount + scene.conversationCount + scene.agentLogCount
+                + scene.artifactCount + scene.eventLogCount;
+              // The list and detail poll independently. Keep the selected row on the same snapshot as its header.
+              const detail = isActive && sceneDetailQuery.data?.runtimeSceneId === scene.runtimeSceneId
+                ? sceneDetailQuery.data : undefined;
+              const signal = detail ? runtimeSceneSignal(detail, lang) : runtimeSceneListSignal(scene, lang);
               return (
                 <div
                   key={scene.runtimeSceneId}
@@ -1576,51 +1599,36 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
                     <VButton
                       type="button"
                       variant="ghost"
+                      contentLayout="plain"
                       className={styles.sceneCardButton}
+                      aria-current={isActive || undefined}
+                      title={displayName}
                       onPress={() => setActiveSceneId(scene.runtimeSceneId)}
                     >
-                      <div className={styles.sceneCardHeader}>
-                        <strong title={scene.runtimeSceneId}>{displayName}</strong>
-                        <span className={styles.sceneCardStatusGroup}>
-                          {signal ? (
-                            <span
-                              className={
-                                signal.severity === "error"
-                                  ? `${styles.sceneIssueBadge} ${styles.sceneIssueBadgeError}`
-                                  : `${styles.sceneIssueBadge} ${styles.sceneIssueBadgeWarning}`
-                              }
-                            >
-                              {signal.label}
-                            </span>
-                          ) : null}
-                          <span className={styles.sceneCardStatus}>{statusLabel(scene.status)}</span>
-                        </span>
-                      </div>
-                      <code className={styles.sceneIndexKey} title={runtimeSceneIndexLabel(scene)}>
-                        {runtimeSceneIndexLabel(scene)}
-                      </code>
-                      <div className={styles.sceneCardMeta}>
-                        <span>{lang === "zh" ? "日期" : "Date"} {scene.packageIndex?.startedDate || "-"}</span>
-                        <span>{lang === "zh" ? "时间" : "Time"} {scene.packageIndex?.startedTime || "-"}</span>
-                        <span>{scene.eventCount} 条事件</span>
-                        <span>
-                          {scene.rawLogCount +
-                            scene.conversationCount +
-                            scene.agentLogCount +
-                            scene.artifactCount +
-                            scene.eventLogCount}{" "}
-                          个子日志
-                        </span>
-                      </div>
-                      <p className={styles.sceneCardSummary}>
-                        {runtimeSceneListSummary(scene, lang)}
-                      </p>
+                      <strong className={styles.sceneCardTitle}>{runtimeSceneHeading(displayName)}</strong>
+                      <span className={styles.sceneCardMeta}>
+                        <time dateTime={scene.startedAt}>{runtimeSceneStartedLabel(scene, lang)}</time>
+                        <span>{scene.eventCount}{lang === "zh" ? " 条事件" : " events"}</span>
+                        <span>{logCount}{lang === "zh" ? " 个子日志" : " child logs"}</span>
+                      </span>
+                      <span className={styles.sceneCardStatusGroup}>
+                        <span className={styles.metaPill}>{statusLabel(detail?.status ?? scene.status)}</span>
+                        {signal && signal.severity !== "info" ? (
+                          <span
+                            className={
+                              signal.severity === "error"
+                                ? `${styles.sceneIssueBadge} ${styles.sceneIssueBadgeError}`
+                                : `${styles.sceneIssueBadge} ${styles.sceneIssueBadgeWarning}`
+                            }
+                          >
+                            {signal.label}
+                          </span>
+                        ) : null}
+                      </span>
+                      {summary && summary !== displayName && summary !== scene.directoryName && (
+                        <span className={styles.sceneCardSummary}>{summary}</span>
+                      )}
                     </VButton>
-                  </div>
-                  <div className={styles.scenePillRow}>
-                    <span className={styles.metaPill}>{localizeRuntimeSceneText(scene.trigger || "start", lang)}</span>
-                    <span className={styles.metaPill}>{localizeRuntimeSceneText(scene.frontendStatus || "pending", lang)}</span>
-                    <span className={styles.metaPill}>{localizeRuntimeSceneText(scene.backendStatus || "pending", lang)}</span>
                   </div>
                 </div>
               );

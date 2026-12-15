@@ -341,14 +341,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 
   const workspace = activeWorkspace ?? workspaceQuery.data;
   const currentLanguage = getDraftLanguage(draftConfig, workspace?.language === "en" ? "en" : "zh");
-  const busyAction = configBusyAction || (subscriptionSetupBusy
-    ? currentLanguage === "en" ? "Adding ChatGPT models…" : "正在添加 ChatGPT 模型…"
-    : "");
   const copy = CONFIG_COPY[currentLanguage];
-  const modelConnectionTitle = currentLanguage === "en" ? "Model connection" : "模型连接";
-  const modelConnectionSavedNotice = currentLanguage === "en"
-    ? "Model settings saved. Restart the personal assistant to apply them."
-    : "已保存模型配置，重启个人助理后生效。";
+  const busyAction = configBusyAction || (subscriptionSetupBusy
+    ? copy.addingChatGPTModels
+    : "");
+  const modelConnectionTitle = copy.connectionTitle;
+  const modelConnectionSavedNotice = copy.connectionSavedNotice;
   const requestedSectionId = String(searchParams.get("section") || "").trim();
   const requestedPageId = String(searchParams.get("page") || "").trim();
   const requestedFocusSectionId = String(searchParams.get("focus") || "").trim();
@@ -1079,11 +1077,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   }
 
   const subscriptionSetupBlockedReason = pendingConfigDraftCount > 0 || hasEditorChanges
-    ? currentLanguage === "en"
-      ? "Save or discard other settings drafts before adding subscription models."
-      : "请先保存或还原其他设置草稿，再添加订阅模型。"
+    ? copy.subscriptionDraftConflict
     : configBusyAction && !subscriptionSetupBusy
-      ? currentLanguage === "en" ? "Wait for the current settings operation to finish." : "请等待当前设置操作结束。"
+      ? copy.waitForOperation
       : "";
   const handleAddSubscriptionModels = useChatGPTSubscriptionModelSetup({
     providerDraftRequestRef, baseConfigRef: editBaselineRef, syncWorkspace,
@@ -1887,7 +1883,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 
         {isSectionVisible("models") ? (
           <div className={styles.providerModelsLayout}>
-            <VTabs aria-label={currentLanguage === "en" ? "Model settings" : "模型设置"}
+            <VTabs aria-label={copy.modelTabsLabel}
               className={styles.modelTopTabs}
               listClassName={styles.modelTabList}
               triggerClassName={styles.modelTabTrigger}
@@ -2185,8 +2181,8 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                 ) : null}
               </>
             ) : modelConnectionOnly ? (
-              <VStateSurface tone="unavailable" title={currentLanguage === "en" ? "Legacy model configuration" : "旧版模型配置"}>
-                {currentLanguage === "en" ? "Update the model configuration in Workbench before editing it here." : "请先在工作台完成模型配置迁移。"}
+              <VStateSurface tone="unavailable" title={copy.legacyModelsTitle}>
+                {copy.legacyModelsHint}
               </VStateSurface>
             ) : (
               <ConfigModelMigrationPanel

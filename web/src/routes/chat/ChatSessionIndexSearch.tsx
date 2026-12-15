@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AgentInstance, SessionSummary, Team } from "../../api/types";
 import { VSessionSearchDialog, VStringSelect, VTabs, type VSessionSearchDialogItem } from "../../components/vui";
+import { formatChatClockTime } from "./chatWorkbenchFormat";
 import { useSessionSearchQuery } from "../useSessionSearchQuery";
 import { agentSessionStatusTone } from "../AgentSessionTabStrip";
 import { sessionActivityLabel } from "../sessionActivityIndicator";
@@ -27,6 +28,9 @@ type SearchScope = "all" | "sessions" | "agents" | "teams";
 export function ChatSessionIndexSearch({ open, onOpenChange, lang, agentsById, teams, knownSessions, activeSessionId,
   approvalSessionIds, runningSessionIds, onOpenSession, onOpenAgent, onOpenTeam }: ChatSessionIndexSearchProps) {
   const zh = lang === "zh";
+  const timeFormat = useMemo(() => new Intl.DateTimeFormat(zh ? "zh-CN" : "en", {
+    dateStyle: "short", timeStyle: "short",
+  }), [zh]);
   const [scope, setScope] = useState<SearchScope>("all");
   const [query, setQuery] = useState("");
   const [agentId, setAgentId] = useState("");
@@ -62,7 +66,7 @@ export function ChatSessionIndexSearch({ open, onOpenChange, lang, agentsById, t
     return { id: `session:${session.id}`, title: session.taskTitle || session.resultCard?.title || session.title || agent?.displayName || session.id,
       detail: session.taskSummary || session.resultCard?.summary || "", highlight: search.debouncedQueryText,
       meta: [zh ? "会话" : "Chat", session.agentDisplayName || agent?.displayName || "", sessionActivityLabel(tone, lang),
-        session.updatedAt || session.lastActive || ""].filter(Boolean).join(" · "),
+        formatChatClockTime(session.updatedAt || session.lastActive || "", timeFormat)].filter(Boolean).join(" · "),
       active: session.id === activeSessionId, onOpen: () => onOpenSession(session.id) };
   }) : [];
   return <VSessionSearchDialog open={open} onOpenChange={onOpenChange} query={query} onQueryChange={setQuery}

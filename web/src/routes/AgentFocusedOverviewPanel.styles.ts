@@ -2,7 +2,7 @@ const styles = {
   overview:
     "@container/agent-overview grid min-h-full min-w-0 content-start gap-3 [grid-template-rows:auto_minmax(0,_1fr)]",
   metricStrip:
-    "w-full [&_[data-vui=metric-strip]]:w-full [&>div]:min-w-[150px] [&>div]:flex-1 [&_strong]:min-w-0 [&_strong]:shrink [&_strong]:[overflow-wrap:anywhere] [&_strong]:leading-snug max-[680px]:[&>div]:min-w-[calc(50%-1px)] max-[440px]:[&>div]:min-w-full",
+    "w-full [&>div:first-child]:shrink-0 [&>div:nth-child(2)]:flex-[1_1_220px] [&_div>span]:shrink-0 [&_strong]:min-w-0 [&_strong]:shrink [&_strong]:[overflow-wrap:anywhere] [&_strong]:leading-snug [&_strong]:text-vui-xs [&_strong]:font-semibold @max-[520px]/agent-overview:[&>div:nth-child(2)]:basis-full",
   workspace:
     "grid min-h-[520px] min-w-0 grid-cols-[minmax(0,_1.6fr)_minmax(280px,_0.85fr)] items-stretch gap-3 max-[1180px]:min-h-0 max-[1180px]:grid-cols-1 @max-[900px]/agent-overview:min-h-0 @max-[900px]/agent-overview:grid-cols-1",
   mainColumn: "grid min-w-0 content-start gap-3",
@@ -10,10 +10,10 @@ const styles = {
     "grid min-w-0 content-start gap-3 [grid-template-rows:auto_auto_minmax(0,_1fr)]",
   surface: "grid min-w-0 content-start gap-2 overflow-hidden",
   sectionHeader:
-    "flex min-w-0 flex-wrap items-start justify-between gap-2 border-b border-[var(--vui-border-hairline)] pb-2",
+    "flex min-w-0 flex-wrap items-center justify-between gap-2 pb-1",
   sectionTitle: "grid min-w-0 gap-0.5",
   eyebrow:
-    "m-0 [font-size:var(--vui-font-xs)] font-semibold uppercase tracking-[0.07em] text-[var(--fg-tertiary)]",
+    "m-0 [font-size:var(--vui-font-xs)] font-medium text-[var(--fg-tertiary)]",
   heading:
     "m-0 min-w-0 [overflow-wrap:anywhere] text-[var(--fg-primary)] [font-size:var(--vui-font-md)] font-bold",
   sectionCount:
@@ -46,7 +46,7 @@ const styles = {
     "col-start-2 row-start-1 min-w-0 max-w-[220px] truncate text-right [font-size:var(--vui-font-xs)] text-[var(--fg-tertiary)] max-[560px]:col-start-1 max-[560px]:row-start-auto max-[560px]:max-w-full max-[560px]:text-left @max-[560px]/agent-overview:col-start-1 @max-[560px]/agent-overview:row-start-auto @max-[560px]/agent-overview:max-w-full @max-[560px]/agent-overview:text-left",
   identityGrid: "grid min-w-0 grid-cols-2 gap-2 max-[480px]:grid-cols-1",
   identityItem:
-    "grid min-w-0 gap-1 rounded-[var(--radius-control)] border border-[var(--vui-border-hairline)] bg-[var(--vui-surface-row)] px-2 py-2",
+    "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",
   identityLabel:
     "[font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-tertiary)]",
   identityValue:
@@ -56,19 +56,19 @@ const styles = {
     "inline-flex min-h-6 max-w-full items-center rounded-full border border-[var(--vui-border-hairline)] bg-[var(--vui-surface-row)] px-2 [font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-secondary)] [&>span]:truncate",
   healthGrid: "grid min-w-0 grid-cols-2 gap-2",
   healthMetric:
-    "grid min-w-0 gap-1 rounded-[var(--radius-control)] border border-[var(--vui-border-hairline)] bg-[var(--vui-surface-row)] px-2 py-2",
+    "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",
   healthValue:
     "min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-lg)] font-bold text-[var(--fg-primary)]",
   healthLabel:
     "[font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-tertiary)]",
   attentionList: "grid min-w-0 content-start gap-1",
   attentionItem:
-    "grid min-w-0 gap-1 rounded-[var(--radius-control)] border border-[var(--vui-border-hairline)] bg-[var(--vui-surface-row)] px-2 py-2",
+    "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",
   attentionTitle: "flex min-w-0 items-center justify-between gap-2",
   attentionCopy:
     "m-0 min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-xs)] leading-5 text-[var(--fg-secondary)]",
   empty:
-    "m-0 rounded-[var(--radius-control)] border border-dashed border-[var(--vui-border-subtle)] px-3 py-5 text-center [font-size:var(--vui-font-sm)] text-[var(--fg-tertiary)]",
+    "m-0 py-3 text-vui-xs leading-relaxed text-vui-fg-secondary",
   loading:
     "m-0 animate-pulse rounded-[var(--radius-control)] bg-[var(--vui-control-muted)] px-3 py-6 text-center [font-size:var(--vui-font-sm)] text-[var(--fg-tertiary)]",
   error:

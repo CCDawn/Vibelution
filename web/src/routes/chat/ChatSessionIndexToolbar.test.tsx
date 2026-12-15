@@ -56,7 +56,10 @@ describe("approved single-row session toolbar", () => {
     // primary + caret + search + more + collapse
     expect(host.querySelectorAll("button")).toHaveLength(5);
 
-    await act(async () => button("搜索会话、Agent 或团队").click());
+    const search = button("搜索会话、Agent 或团队");
+    expect(search.textContent).toContain("搜索");
+    expect(search.getAttribute("aria-keyshortcuts")).toContain("Control+K");
+    await act(async () => search.click());
     expect(onSearch).toHaveBeenCalledOnce();
 
     await act(async () => button("新建 Agent").click());

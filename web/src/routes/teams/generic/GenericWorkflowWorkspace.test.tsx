@@ -16,7 +16,7 @@ vi.mock("../../../components/vui", () => ({
     <button onClick={onClick} disabled={isDisabled}>{children}</button>,
   VCheckbox: () => null, VConfirmDialog: () => null, VDialog: mocks.dialog,
   VInput: ({ value, "aria-label": label }: { value: string; "aria-label": string }) => <input aria-label={label} value={value} readOnly/>,
-  VRouteLinkButton: () => null,
+  VRouteLinkButton: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a>,
   VSelect: ({ selectedKey, options, "aria-label": label }: { selectedKey: string; options: { id: string; label: string }[]; "aria-label": string }) =>
     <select aria-label={label} value={selectedKey} disabled>{options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select>,
   VTextarea: () => null,
@@ -41,6 +41,39 @@ it.each(["team", "flow"])("closes an old launch snapshot when switching %s", asy
     await act(async () => render(scope === "team" ? "team-b" : "team-a"));
     expect(launchDialog().open).toBe(false);
     expect(start).not.toHaveBeenCalled();
+  } finally { act(() => root.unmount()); }
+});
+
+it("opens only the chosen member and closes their profile when switching teams", async () => {
+  const team = { teamId: "a", members: [
+    { agentId: "editor", agentName: "文档编辑", agentStatus: "active", role: "internal_editor", responsibilities: ["核对摘要"] },
+    { agentId: "author", agentName: "撰写成员", agentStatus: "active" },
+  ] } as unknown as Team;
+  mocks.workspace.mockImplementation(() => ({ flows: [], runs: [], dirty: false }));
+  mocks.shell.mockImplementation(() => null);
+  mocks.dialog.mockImplementation(({ open, children, footer }) => open ? <section role="dialog">{children}{footer}</section> : null);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const render = (teamId: string) => root.render(<GenericWorkflowWorkspace team={{ ...team, teamId }}
+    teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()}/>);
+  try {
+    await act(async () => render("a"));
+    await act(async () => mocks.shell.mock.calls.at(-1)![0].onMembers("editor"));
+    expect(host.textContent).toContain("文档编辑");
+    expect(host.textContent).toContain("核对摘要");
+    const link = new URL(host.querySelector("a")!.getAttribute("href")!, "https://example.test");
+    expect(link.searchParams.get("agent")).toBe("editor");
+    expect(link.searchParams.get("returnTo")).toBe("/teams?team=a&teamWorkspace=flows");
+    expect(host.textContent).not.toContain("internal_editor");
+    expect(host.textContent).not.toContain("撰写成员");
+    mocks.workspace.mockImplementation(() => ({ flows: [], runs: [], dirty: true }));
+    await act(async () => render("a"));
+    expect(host.querySelector("a")).toBeNull();
+    expect(host.textContent).toContain("保存流程后");
+    await act(async () => render("b"));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => mocks.shell.mock.calls.at(-1)![0].onMembers());
+    expect(host.textContent).toContain("撰写成员");
   } finally { act(() => root.unmount()); }
 });
 
@@ -71,7 +104,7 @@ it.each(workflowTemplatePreviews)("creates the selected $name template with real
     expect(created.name).toBe(preview.name);
     expect(created.description).toBe(preview.description);
     expect(created.fields.length).toBeGreaterThan(0);
-    expect(created.steps.map(step => step.label)).toEqual(preview.stepLabels);
+    expect(created.steps.map(step => step.label)).toEqual(preview.steps.map(step => step.label));
     expect(created.steps.filter(step => step.kind === "agent" || step.kind === "output").map(step => step.owner)).toEqual(["researcher", "reviewer", "writer"]);
     expect(host.querySelector('[role="dialog"][aria-label="创建你的流程"]')).toBeNull();
   } finally { act(() => root.unmount()); }

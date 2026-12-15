@@ -1300,6 +1300,7 @@ export type LauncherStatus = {
   };
   controlPlaneEvidence?: Record<string, unknown>;
   guardianAdapter?: Record<string, unknown>;
+  restartQueue?: Record<string, unknown>;
   overallState?: string;
   observedState?: string;
   phase?: string;

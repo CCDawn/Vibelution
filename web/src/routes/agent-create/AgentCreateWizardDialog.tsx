@@ -66,8 +66,7 @@ function dialogCopy(lang: "zh" | "en"): AgentCreatePanelCopy {
   return lang === "zh" ? {
     createAgent: "创建 Agent",
     createAgentTitle: "创建会话 Agent",
-    createAgentHint: "默认值来自当前模型库、提示词模板和工具包。创建后仍可继续调整。",
-    createAgentName: "功能名",
+    createAgentName: "Agent 名称",
     createAgentNamePlaceholder: "例如：项目开发 Agent",
     createAgentRole: "角色键",
     createAgentRolePlaceholder: "必填，例如 research_reviewer",
@@ -86,16 +85,14 @@ function dialogCopy(lang: "zh" | "en"): AgentCreatePanelCopy {
     model: "模型",
     prompt: "提示词",
     createAgentAvatar: "头像",
-    createAgentAvatarHint: "默认按所选模型使用 Logo；也可从图库指定。创建后仍可在 Agent 详情中修改。",
     createAgentAvatarDefault: "使用模型默认",
-    createAgentAvatarLibrary: "图库",
+    createAgentAvatarLibrary: "头像图库",
     createAgentAvatarLoading: "正在加载头像库…",
-    createAgentAvatarEmpty: "暂无可用头像文件，将使用模型默认。",
+    createAgentAvatarEmpty: "暂无可用头像文件。",
   } : {
     createAgent: "Create Agent",
     createAgentTitle: "Create chat Agent",
-    createAgentHint: "Defaults come from the current model library, prompt templates, and tool packages. You can fine-tune this Agent after creation.",
-    createAgentName: "Name",
+    createAgentName: "Agent name",
     createAgentNamePlaceholder: "e.g. Project development Agent",
     createAgentRole: "Role key",
     createAgentRolePlaceholder: "Required, e.g. research_reviewer",
@@ -114,11 +111,10 @@ function dialogCopy(lang: "zh" | "en"): AgentCreatePanelCopy {
     model: "Model",
     prompt: "Prompt",
     createAgentAvatar: "Avatar",
-    createAgentAvatarHint: "The selected model logo is used unless you pick from the library. You can still change it later.",
     createAgentAvatarDefault: "Use model default",
-    createAgentAvatarLibrary: "Library",
+    createAgentAvatarLibrary: "Avatar library",
     createAgentAvatarLoading: "Loading avatar library…",
-    createAgentAvatarEmpty: "No avatar files available; the model default will be used.",
+    createAgentAvatarEmpty: "No avatar files available.",
   };
 }
 
@@ -394,9 +390,7 @@ export function AgentCreateWizardDialog({
     ? (lang === "zh"
       ? "现在即可进入与新 Agent 的对话，或继续完善高级配置。"
       : "Start a conversation now or continue with advanced configuration.")
-    : (lang === "zh"
-      ? "3 步完成；当前对话会保留在背景中。"
-      : "Finish in three steps; your current conversation stays in place.");
+    : undefined;
 
   return (
     <VDialog

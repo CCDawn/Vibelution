@@ -48,8 +48,9 @@ describe("KernelTaskCenterRoute layout contract", () => {
     expect(routeSource).toContain("workspaceClassName={styles.workspaceClass}");
     expect(routeSource).toContain('columnsClassName=""');
     expect(routeSource).toContain("headerClassName={styles.headerClass}");
-    expect(routeSource).toContain("list={(");
-    expect(routeSource).toContain("detail={(");
+    expect(routeSource).toContain("list={emptyList ? null : (");
+    expect(routeSource).toContain("detail={emptyList ? (");
+    expect(routeSource).toContain("taskQuery.isSuccess && tasks.length === 0 && !selectedTaskId");
   });
 
   it("maps Kernel task state and facts through shared VUI compositions", () => {
@@ -184,7 +185,10 @@ describe("KernelTaskCenterRoute layout contract", () => {
 
     expect(styles.detailPaneClass).toContain("grid-cols-[minmax(0,1fr)_clamp(280px,26vw,380px)]");
     expect(styles.detailPaneClass).toContain("grid-rows-[minmax(0,1fr)]");
-    expect(styles.workspaceClass).toContain("clamp(280px,28vw,400px)");
+    // Resizable splits use flex and strip grid tracks from the route class.
+    expect(styles.workspaceClass).toContain("max-[720px]:flex-col");
+    expect(styles.workspaceClass).toContain("max-[720px]:[&>[data-vui=split-sidebar]]:!w-full");
+    expect(styles.workspaceClass).toContain("max-[720px]:[&>[role=separator]]:hidden");
     expect(styles.detailPaneClass).toContain("overflow-hidden");
     expect(styles.detailContentClass).toContain("overflow-auto");
     expect(styles.detailContentClass).toContain("overflow-x-hidden");

@@ -1,7 +1,7 @@
 const styles = {
   section: "vui-routes-configdecisionmodelspanel section !gap-0",
   header: "vui-routes-configdecisionmodelspanel header min-h-16 items-center border-b border-vui-border-subtle px-4 py-3 md:px-7",
-  editorHeader: "vui-routes-configdecisionmodelspanel editorHeader !grid-cols-[auto_minmax(0,1fr)] [&>div:first-child]:col-start-2 [&>div:first-child]:row-start-1 [&>div:last-child]:col-start-1 [&>div:last-child]:row-start-1 [&>div:last-child]:justify-self-start",
+  editorHeader: "vui-routes-configdecisionmodelspanel editorHeader grid !grid-cols-[auto_minmax(0,1fr)] [&>div:first-child]:col-start-2 [&>div:first-child]:row-start-1 [&>div:last-child]:col-start-1 [&>div:last-child]:row-start-1 [&>div:last-child]:justify-self-start",
   content: "vui-routes-configdecisionmodelspanel content grid min-w-0 gap-5 px-4 py-5 md:px-7",
   hold:
     "vui-routes-configdecisionmodelspanel hold m-0 text-vui-xs text-vui-fg-secondary",

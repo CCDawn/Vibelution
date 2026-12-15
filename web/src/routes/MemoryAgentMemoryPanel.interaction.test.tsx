@@ -164,6 +164,34 @@ describe("MemoryAgentMemoryPanel interaction", () => {
     document.body.querySelectorAll('[role="dialog"]').forEach((dialog) => dialog.remove());
   });
 
+  it("shows one empty library without unusable file filters", async () => {
+    const host = await mount(<MemoryAgentMemoryPanel {...baseProps} items={[]} />, container!, root!);
+    expect(host.textContent?.split(copy.agentMemoryNoPrivateMemory)).toHaveLength(2);
+    expect(host.querySelector('input[aria-label="搜索记忆正文"]')).toBeNull();
+    expect(buttonContaining(host, copy.groupNoMemory)).not.toBeNull();
+  });
+
+  it("lists every Agent when the whole library is empty and names the current reader", async () => {
+    const empty = agents.map(agent => ({ ...agent, hasPrivateMemory: false, privateFileCount: 0 }));
+    const host = await mount(<MemoryAgentMemoryPanel {...baseProps} agents={empty} items={[]} />, container!, root!);
+    expect(buttonContaining(host, "Empty Agent")).not.toBeNull();
+    expect(buttonContaining(host, copy.groupNoMemory)).toBeNull();
+    expect(host.querySelector("h3")?.textContent).toContain("Alpha Agent");
+  });
+
+  it("clears an unmatched Agent search without changing the current reader", async () => {
+    const onSelectAgent = vi.fn();
+    const host = await mount(<SearchHarness onSelectAgent={onSelectAgent} />, container!, root!);
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索 Agent"]')!;
+    await act(async () => setInputValue(search, "notfound"));
+    expect(host.textContent).toContain("没有匹配的 Agent");
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="清空搜索"]')!.click());
+    expect(search.value).toBe("");
+    expect(buttonContaining(host, "Beta Agent")).not.toBeNull();
+    expect(host.textContent).toContain("Alpha saved memory body");
+    expect(onSelectAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps Agents without memory collapsed until their group is expanded", async () => {
     const host = await mount(<MemoryAgentMemoryPanel {...baseProps} />, container!, root!);
 
@@ -224,6 +252,9 @@ describe("MemoryAgentMemoryPanel interaction", () => {
     await act(async () => setInputValue(search, "absent"));
     expect(host.textContent).toContain("没有匹配的记忆");
     expect(host.querySelector('[role="tabpanel"]')).toBeNull();
+    await act(async () => buttonContaining(host, "清除筛选")!.click());
+    expect(search.value).toBe("");
+    expect(buttonContaining(host, "preferences.md")).not.toBeNull();
   });
 
   it("does not invent source history or usage and escapes raw content", async () => {

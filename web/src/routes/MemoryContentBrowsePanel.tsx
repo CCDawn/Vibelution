@@ -1,4 +1,4 @@
-import { Search } from "lucide-react";
+import { BookOpen, Search } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { VButton, VNativeInput, VSection, VSkeleton, VSplitWorkspace, VStateSurface, VSurface } from "../components/vui";
@@ -170,6 +170,7 @@ export function MemoryContentBrowsePanel({
         <label className={styles.searchBox}>
           <Search size={15} />
           <VNativeInput
+            type="search"
             value={searchText ?? ""}
             placeholder={copy.searchPlaceholder}
             onChange={(event) => onSearchTextChange(event.target.value)}
@@ -185,11 +186,6 @@ export function MemoryContentBrowsePanel({
               <VSection title={copy.loading}>
                 <SkeletonCardGrid count={6} />
               </VSection>
-            ) : null}
-            {!loading && !cards.length && !errorText ? (
-              <VStateSurface tone="empty" title={emptyCardsTitle}>
-                {emptyCardsHint || undefined}
-              </VStateSurface>
             ) : null}
             {cardGroups.map((group) => {
               const collapsible = collapsibleGroupTitles.includes(group.title) && group.items.length > 0;
@@ -241,10 +237,10 @@ export function MemoryContentBrowsePanel({
 
   const reader = (
     <div className={styles.reader}>
-      <div className={styles.readerToolbar}>
-        <strong>{selectedCard?.title || copy.browseSelectCard}</strong>
-        {selectedCard ? <VButton type="button" variant="ghost" density="compact" onClick={onClearCard}>{copy.browseBack}</VButton> : null}
-      </div>
+      {selectedCard && <div className={styles.readerToolbar}>
+        <strong>{selectedCard.title}</strong>
+        <VButton type="button" variant="ghost" density="compact" onClick={onClearCard}>{copy.browseBack}</VButton>
+      </div>}
       <div className={styles.readerScroll}>
         {errorText ? <VStateSurface tone="error" title={copy.loadFailed}>{errorText}</VStateSurface> : null}
         {supplementaryContent}
@@ -302,7 +298,11 @@ export function MemoryContentBrowsePanel({
               </VSection>
             ))}
           </div>
-        ) : loading ? <SkeletonCardGrid count={3} /> : !errorText ? <VStateSurface tone="empty" title={cards.length ? copy.browseSelectCard : emptyCardsTitle}>{!cards.length ? emptyCardsHint : undefined}</VStateSurface> : null}
+        ) : loading ? <SkeletonCardGrid count={3} /> : !errorText ? <div role="status" className={styles.emptyLibrary}>
+          {searchActive && !cards.length ? <Search size={30} aria-hidden="true"/> : <BookOpen size={32} strokeWidth={1.5} aria-hidden="true"/>}
+          <h3>{cards.length ? copy.browseSelectCard : emptyCardsTitle}</h3>
+          {!cards.length && emptyCardsHint && <p>{emptyCardsHint}</p>}
+        </div> : null}
       </div>
     </div>
   );

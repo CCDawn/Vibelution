@@ -456,8 +456,9 @@ const styles = {
     "toolBundleSummary min-w-0 max-w-full text-vui-2xs leading-relaxed text-vui-fg-tertiary",
   toolButton:
     "toolButton !grid !h-auto !min-h-[58px] w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-3 !rounded-[var(--radius-control)] !border-0 !bg-transparent !px-3 !py-2.5 !shadow-none !text-left hover:!bg-vui-surface-row-hover",
+  longDescription: "mt-1 text-vui-micro-13 leading-6 text-vui-fg-secondary [overflow-wrap:anywhere] [&>summary]:cursor-pointer [&>summary]:w-fit",
   toolButtonActive:
-    "toolButtonActive !bg-[var(--vui-selection-bg)]",
+    "toolButtonActive aria-pressed:!bg-[var(--vui-selection-bg)] aria-pressed:!text-[var(--accent-cool)]",
   toolCopy:
     "toolCopy grid min-w-0 gap-1 text-vui-micro-13 text-vui-fg-secondary [&>strong]:break-all [&>strong]:font-medium [&>strong]:leading-5 [&>strong]:text-vui-fg-primary [&>span]:truncate [&>span]:text-vui-2xs",
   toolDetailPanel:

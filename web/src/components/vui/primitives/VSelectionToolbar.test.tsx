@@ -113,8 +113,9 @@ describe("VSelectionToolbar", () => {
       <VSelectionToolbar anchorRect={anchorRect} ariaLabel="Selection actions"><VButton>Quote</VButton></VSelectionToolbar>,
     );
     expect(toolbar.style.left).toBe("221px");
-    expect(toolbar.style.top).toBe("152px");
-    expect(toolbar.style.transform).toBe("translateY(-100%)");
+    // The renderer applies the fallback height directly to the visual top.
+    expect(toolbar.style.top).toBe("112px");
+    expect(toolbar.style.transform).toBe("none");
 
     renderToolbar(
       <VSelectionToolbar anchorRect={{ ...anchorRect, top: 20, bottom: 40 }} ariaLabel="Selection actions"><VButton>Quote</VButton></VSelectionToolbar>,

@@ -50,9 +50,9 @@ const conversationComposerShell = cv(
 );
 const conversationComposerCodexShell = cv(
   "composerCodex",
-  "mx-auto mb-[18px] grid w-full max-w-[760px] min-w-0 flex-none overflow-hidden rounded-[16px] border border-[color-mix(in_srgb,var(--fg-primary)_13%,transparent)] bg-[var(--vui-surface-panel)] shadow-none focus-within:border-[color-mix(in_srgb,var(--fg-primary)_24%,transparent)] focus-within:ring-1 focus-within:ring-[color-mix(in_srgb,var(--fg-primary)_4%,transparent)]",
+  "mx-auto mb-[18px] grid w-full max-w-[760px] min-w-0 flex-none overflow-hidden rounded-[16px] border border-[color-mix(in_srgb,var(--fg-primary)_13%,transparent)] bg-[var(--vui-surface-panel)] shadow-none focus-within:border-[color-mix(in_srgb,var(--accent-cool)_65%,var(--vui-border-strong))] focus-within:ring-1 focus-within:ring-[color-mix(in_srgb,var(--accent-cool)_14%,transparent)]",
   "[[data-theme=dark]_&]:bg-[var(--vui-surface-raised)] [[data-theme=dark]_&]:border-[color-mix(in_srgb,var(--fg-primary)_16%,transparent)] [[data-theme=dark]_&]:shadow-none",
-  "[[data-theme=dark]_&]:focus-within:border-[color-mix(in_srgb,var(--fg-primary)_24%,transparent)]",
+  "[[data-theme=dark]_&]:focus-within:border-[color-mix(in_srgb,var(--accent-cool)_65%,var(--vui-border-strong))]",
   "max-[719px]:mb-[10px] max-[719px]:rounded-[14px]",
 );
 const composerNativeFieldTargets =
@@ -390,9 +390,9 @@ backToBottomButton:
   followupQueueRowMain:
     "vui-components-conversationview followupQueueRowMain flex min-w-0 items-center gap-1.5",
   followupQueueChip:
-    "vui-components-conversationview followupQueueChip inline-flex shrink-0 items-center gap-0.5 rounded-[5px] border border-[color-mix(in_srgb,var(--vui-border-subtle)_var(--vui-alpha-veil),transparent)] px-1 text-vui-2xs leading-tight text-[var(--fg-tertiary)]",
+    "vui-components-conversationview followupQueueChip inline-flex shrink-0 items-center gap-0.5 rounded-[var(--vui-radius-chip)] border border-[color-mix(in_srgb,var(--vui-border-subtle)_var(--vui-alpha-veil),transparent)] px-1 text-vui-2xs leading-tight text-[var(--fg-tertiary)]",
   followupQueueChipBlocked:
-    "vui-components-conversationview followupQueueChipBlocked inline-flex shrink-0 items-center rounded-[5px] border border-[color-mix(in_srgb,var(--state-warning)_45%,transparent)] px-1 text-vui-2xs font-semibold leading-tight text-[var(--state-warning)]",
+    "vui-components-conversationview followupQueueChipBlocked inline-flex shrink-0 items-center rounded-[var(--vui-radius-chip)] border border-[color-mix(in_srgb,var(--state-warning)_45%,transparent)] px-1 text-vui-2xs font-semibold leading-tight text-[var(--state-warning)]",
   followupQueueRowPaused:
     "vui-components-conversationview followupQueueRowPaused opacity-55 transition-opacity duration-150 hover:opacity-90 focus-within:opacity-100",
   followupQueueChipPaused:
@@ -540,23 +540,27 @@ backToBottomButton:
     "vui-components-conversationview codexTurnChangeBadge mt-1 inline-flex w-fit max-w-full items-center rounded-full border border-[color-mix(in_srgb,var(--fg-tertiary)_var(--vui-alpha-tint-strong),var(--vui-border-subtle))] bg-[color-mix(in_srgb,var(--vui-surface-panel)_70%,transparent)] px-2.5 py-1 text-vui-xs font-normal leading-none text-[var(--fg-tertiary)]",
   conversationCellTimeline:
     "vui-components-conversationview conversationCellTimeline min-w-0 grid min-h-0 content-start gap-1.5 overflow-auto",
+  // Only the blank Codex conversation groups examples with the composer.
+  // The timeline can still shrink and scroll for long examples or drafts.
+  starterSurface:
+    "min-[1024px]:justify-center min-[1024px]:[&_.timelineArea]:flex-[0_1_auto] min-[1024px]:[&_.emptyStateHost]:py-3 min-[1024px]:[&_.emptyStateHost]:min-h-0 min-[1024px]:[&_.emptyState_strong]:!text-[length:var(--vui-font-xl)]",
   emptyStateHost:
-    "vui-components-conversationview emptyStateHost grid min-h-full w-full min-w-0 flex-1 place-content-center place-items-center px-4 py-10 sm:py-14",
+    "vui-components-conversationview emptyStateHost @container/starters flex min-h-full w-full min-w-0 flex-1 flex-col items-center justify-center px-4 py-10 sm:py-14",
   emptyState:
     "vui-components-conversationview emptyState w-full max-w-[min(100%,28rem)] min-w-0 justify-items-center !border-0 !bg-transparent !p-0 text-center !shadow-none " +
     "[&_strong]:[font-size:var(--vui-type-emphasis-size)] [&_strong]:font-[var(--vui-weight-semibold)] [&_strong]:leading-[var(--vui-type-emphasis-line)] [&_strong]:text-[var(--fg-primary)]",
   emptyStateStarters:
-    "vui-components-conversationview emptyStateStarters mt-5 grid w-full max-w-[min(100%,40rem)] min-w-0 justify-items-center gap-2.5",
+    "vui-components-conversationview emptyStateStarters mt-2 grid w-full max-w-[min(100%,760px)] min-w-0 justify-items-center gap-6",
   emptyStateStartersHeading:
-    "vui-components-conversationview emptyStateStartersHeading m-0 inline-flex items-center gap-1.5 text-vui-xs leading-none text-[var(--fg-tertiary)]",
+    "vui-components-conversationview emptyStateStartersHeading m-0 inline-flex items-center gap-1.5 text-vui-xs leading-snug text-vui-fg-secondary [&>svg]:text-[var(--accent-cool)]",
   emptyStateStarterGrid:
-    "vui-components-conversationview emptyStateStarterGrid grid w-full min-w-0 grid-cols-1 gap-2 sm:grid-cols-3",
+    "vui-components-conversationview emptyStateStarterGrid grid w-full min-w-0 grid-cols-1 gap-2.5 @min-[32rem]/starters:grid-cols-3",
   emptyStateStarterCard:
-    "vui-components-conversationview emptyStateStarterCard !h-auto min-h-[4.5rem] w-full !max-w-full cursor-pointer !flex !flex-col !items-stretch !justify-start gap-1 rounded-[var(--radius-control)] border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] px-3 py-2.5 text-left shadow-none hover:border-[color-mix(in_srgb,var(--accent-cool)_45%,var(--vui-border-subtle))] hover:bg-[var(--vui-control-muted)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-cool)]",
+    "vui-components-conversationview emptyStateStarterCard group !h-auto !min-h-[4.5rem] w-full !max-w-full cursor-pointer !flex !flex-col !items-stretch !justify-start !gap-1.5 !rounded-xl !border !border-vui-border-subtle !bg-vui-surface-panel !px-4 !py-3 text-left !shadow-none hover:!border-[var(--accent-cool)] hover:!bg-[color-mix(in_srgb,var(--accent-cool)_5%,var(--vui-surface-panel))] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent-cool)]",
   emptyStateStarterCardHeading:
-    "vui-components-conversationview emptyStateStarterCardHeading min-w-0 w-full truncate text-vui-xs font-[var(--vui-weight-semibold)] leading-tight text-[var(--fg-primary)]",
+    "vui-components-conversationview emptyStateStarterCardHeading flex items-center justify-between gap-2 min-w-0 w-full [&>svg]:shrink-0 [&>svg]:text-vui-fg-tertiary group-hover:[&>svg]:text-[var(--accent-cool-2)] text-vui-xs font-[var(--vui-weight-semibold)] leading-tight text-[var(--fg-primary)]",
   emptyStateStarterCardCommand:
-    "vui-components-conversationview emptyStateStarterCardCommand min-w-0 w-full text-vui-xs leading-[var(--vui-line-readable)] text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
+    "vui-components-conversationview emptyStateStarterCardCommand min-w-0 w-full whitespace-normal line-clamp-3 text-vui-xs leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
   executionRequestSummary: `vui-components-conversationview executionRequestSummary min-w-0 ${vuiGlassPanelClass} p-2`,
   executionTraceGroup:
     "vui-components-conversationview executionTraceGroup min-w-0 border-0 bg-transparent",

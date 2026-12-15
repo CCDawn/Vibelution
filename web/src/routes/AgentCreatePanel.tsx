@@ -1,5 +1,5 @@
-import { Check, ChevronLeft, ChevronRight, Plus, Sparkles } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Plus } from "lucide-react";
+import { useId, useMemo, useState } from "react";
 
 import { type AgentAvatarOptionsPayload, type ToolBundle } from "../api/types";
 import { VButton, VContextualHint, VFieldRow, VNativeButton, VNativeInput, VNativeTextarea, VStateSurface, VStringSelect, VTooltip } from "../components/vui";
@@ -25,7 +25,6 @@ export type {
 export type AgentCreatePanelCopy = {
   createAgent: string;
   createAgentTitle: string;
-  createAgentHint: string;
   createAgentName: string;
   createAgentNamePlaceholder: string;
   createAgentRole: string;
@@ -45,7 +44,6 @@ export type AgentCreatePanelCopy = {
   model: string;
   prompt: string;
   createAgentAvatar?: string;
-  createAgentAvatarHint?: string;
   createAgentAvatarDefault?: string;
   createAgentAvatarLibrary?: string;
   createAgentAvatarLoading?: string;
@@ -121,6 +119,10 @@ export function AgentCreatePanel({
   onCreate,
 }: AgentCreatePanelProps) {
   const [activeStep, setActiveStep] = useState(0);
+  const [avatarLibraryOpen, setAvatarLibraryOpen] = useState(false);
+  const avatarLibraryId = useId();
+  const selectedAvatar = avatarOptions?.options.find((item) => item.path === draft.avatarImagePath);
+  const avatarPreviewUrl = draft.avatarImagePath ? selectedAvatar?.url : avatarOptions?.modelDefault?.url;
   const providerChoices = useMemo(() => buildAgentProviderChoices(modelChoices, lang), [lang, modelChoices]);
   const credentialReadyCount = useMemo(
     () => modelChoices.reduce((total, model) => total + (model.available ? 1 : 0), 0),
@@ -152,9 +154,6 @@ export function AgentCreatePanel({
   const nextLabel = lang === "zh" ? "下一步" : "Next";
   const previousLabel = lang === "zh" ? "上一步" : "Back";
   const quickFillTitle = lang === "zh" ? "快速填写" : "Quick fill";
-  const quickFillHint = lang === "zh"
-    ? "配置来自当前模型库。已配密钥的模型需要点「探测」确认真实连通后，才能进入下一步。"
-    : "Defaults come from the model library. Credential-ready models must pass a live probe before you can continue.";
   const summaryTitle = lang === "zh" ? "创建前确认" : "Review before creation";
   const summaryItems = lang === "zh"
     ? [["名称", draft.displayName || "-"], ["服务商", selectedProvider], ["模型", selectedModel?.modelLabel || selectedModelId || "-"], ["探测", selectedModel ? probeStatusLabel(selectedModel.probeStatus, lang) : "-"], ["提示词", selectedPrompt], ["工具", toolBundleSummary.label]]
@@ -188,28 +187,6 @@ export function AgentCreatePanel({
 
   return (
     <section className={styles.createAgentPanel}>
-      <section className={styles.quickFill} aria-label={quickFillTitle}>
-        <div className={styles.quickFillHeader}>
-          <span>
-            <Sparkles size={14} /> {quickFillTitle}
-            <VContextualHint
-              label={lang === "zh" ? "快速填写说明" : "Quick fill details"}
-              content={quickFillHint}
-              width="wide"
-            />
-          </span>
-        </div>
-        <div className={styles.presetGrid}>
-          {presets.map((preset) => (
-            <VTooltip key={preset.id} content={preset.description} width="wide">
-              <VNativeButton type="button" className={styles.presetButton} disabled={pending} onClick={() => applyPreset(preset)}>
-                <strong>{preset.label}</strong>
-              </VNativeButton>
-            </VTooltip>
-          ))}
-        </div>
-      </section>
-
       <ol className={styles.wizardSteps} aria-label={lang === "zh" ? "新建 Agent 步骤" : "New Agent steps"}>
         {stepLabels.map((label, index) => {
           const complete = index < activeStep && stepReady[index];
@@ -234,7 +211,7 @@ export function AgentCreatePanel({
       <div className={styles.stepBody}>
         {activeStep === 0 ? (
           <div className={styles.createAgentGrid}>
-            <VFieldRow label={copy.createAgentName} className="col-span-full">
+            <VFieldRow label={copy.createAgentName}>
               <VNativeInput
                 autoFocus
                 value={draft.displayName}
@@ -242,76 +219,7 @@ export function AgentCreatePanel({
                 onChange={(event) => onDraftChange({ displayName: event.target.value })}
               />
             </VFieldRow>
-            <div className={styles.avatarSection}>
-              <div className={styles.avatarHeader}>
-                <span>{copy.createAgentAvatar || (lang === "zh" ? "头像" : "Avatar")}</span>
-                <small>
-                  {draft.avatarImagePath
-                    ? (lang === "zh" ? "图库指定" : "Library pick")
-                    : (copy.createAgentAvatarDefault || (lang === "zh" ? "模型默认" : "Model default"))}
-                </small>
-              </div>
-              <div className={styles.avatarPreviewRow}>
-                <span className={styles.avatarPreview} aria-hidden="true">
-                  {(() => {
-                    const selected = (avatarOptions?.options ?? []).find((item) => item.path === draft.avatarImagePath);
-                    const previewUrl = selected?.url || (!draft.avatarImagePath ? avatarOptions?.modelDefault?.url : "") || "";
-                    return previewUrl
-                      ? <img src={previewUrl} alt="" />
-                      : (draft.displayName.trim().slice(0, 2) || "AI");
-                  })()}
-                </span>
-                <p className={styles.avatarHint}>
-                  {copy.createAgentAvatarHint
-                    || (lang === "zh"
-                      ? "默认按所选模型使用 Logo；也可从图库指定。创建后仍可在 Agent 详情中修改。"
-                      : "The selected model logo is used unless you pick from the library. You can still change it later.")}
-                </p>
-                <VButton
-                  type="button"
-                  variant="secondary"
-                  isDisabled={pending || !draft.avatarImagePath}
-                  onPress={() => onDraftChange({ avatarImagePath: "" })}
-                >
-                  {copy.createAgentAvatarDefault || (lang === "zh" ? "使用模型默认" : "Use model default")}
-                </VButton>
-              </div>
-              <div className={styles.avatarHeader}>
-                <span>{copy.createAgentAvatarLibrary || (lang === "zh" ? "图库" : "Library")}</span>
-                <small>{avatarOptions?.count ?? 0}</small>
-              </div>
-              {avatarOptionsPending ? (
-                <VStateSurface
-                  tone="loading"
-                  title={copy.createAgentAvatarLoading || (lang === "zh" ? "正在加载头像库" : "Loading avatar library")}
-                  skeletonLines={2}
-                />
-              ) : avatarOptions?.options?.length ? (
-                <div className={styles.avatarOptionGrid} role="listbox" aria-label={copy.createAgentAvatarLibrary || (lang === "zh" ? "头像图库" : "Avatar library")}>
-                  {avatarOptions.options.map((option) => {
-                    const selected = option.path === draft.avatarImagePath;
-                    return (
-                      <VTooltip key={option.path} content={option.filename} width="compact">
-                        <VNativeButton
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          className={selected ? `${styles.avatarOption} ${styles.avatarOptionSelected}` : styles.avatarOption}
-                          disabled={pending}
-                          onClick={() => onDraftChange({ avatarImagePath: option.path })}
-                          aria-label={option.filename}
-                        >
-                          <img src={option.url} alt="" />
-                        </VNativeButton>
-                      </VTooltip>
-                    );
-                  })}
-                </div>
-              ) : (
-                <p className={styles.availabilitySummary}>{copy.createAgentAvatarEmpty || (lang === "zh" ? "暂无可用头像文件，将使用模型默认。" : "No avatar files available; the model default will be used.")}</p>
-              )}
-            </div>
-            <VFieldRow label={copy.modeMembership} className="col-span-full">
+            <VFieldRow label={copy.modeMembership}>
               <VStringSelect
                 ariaLabel={copy.modeMembership}
                 value={draft.primaryMode}
@@ -332,6 +240,74 @@ export function AgentCreatePanel({
                 </VFieldRow>
               </>
             ) : null}
+            <div className={styles.avatarSection}>
+              <div className={styles.avatarPreviewRow}>
+                <span className={styles.avatarPreview} aria-hidden="true">
+                  {avatarPreviewUrl ? <img src={avatarPreviewUrl} alt="" /> : (draft.displayName.trim().slice(0, 2) || "AI")}
+                </span>
+                <div className={styles.avatarLabel}>
+                  <strong>{copy.createAgentAvatar || (lang === "zh" ? "头像" : "Avatar")}</strong>
+                  <small>
+                    {draft.avatarImagePath
+                      ? selectedAvatar?.filename || (lang === "zh" ? "图库头像" : "Library avatar")
+                      : (lang === "zh" ? "模型默认" : "Model default")}
+                  </small>
+                </div>
+                <VButton
+                  type="button"
+                  variant="secondary"
+                  aria-expanded={avatarLibraryOpen}
+                  aria-controls={avatarLibraryId}
+                  isDisabled={pending}
+                  onPress={() => setAvatarLibraryOpen((open) => !open)}
+                >
+                  {avatarLibraryOpen
+                    ? (lang === "zh" ? "收起图库" : "Hide library")
+                    : (lang === "zh" ? "更换头像" : "Change avatar")}
+                </VButton>
+              </div>
+              <div id={avatarLibraryId} className={avatarLibraryOpen ? styles.avatarLibrary : undefined} hidden={!avatarLibraryOpen}>
+                {avatarLibraryOpen ? (
+                  <>
+                    {draft.avatarImagePath ? (
+                      <VButton type="button" variant="secondary" isDisabled={pending} onPress={() => onDraftChange({ avatarImagePath: "" })}>
+                        {copy.createAgentAvatarDefault || (lang === "zh" ? "使用模型默认" : "Use model default")}
+                      </VButton>
+                    ) : null}
+                    {avatarOptionsPending ? (
+                      <VStateSurface
+                        tone="loading"
+                        title={copy.createAgentAvatarLoading || (lang === "zh" ? "正在加载头像库" : "Loading avatar library")}
+                        skeletonLines={2}
+                      />
+                    ) : avatarOptions?.options?.length ? (
+                      <div className={styles.avatarOptionGrid} role="listbox" aria-label={copy.createAgentAvatarLibrary || (lang === "zh" ? "头像图库" : "Avatar library")}>
+                        {avatarOptions.options.map((option) => {
+                          const selected = option.path === draft.avatarImagePath;
+                          return (
+                            <VTooltip key={option.path} content={option.filename} width="compact">
+                              <VNativeButton
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                className={selected ? `${styles.avatarOption} ${styles.avatarOptionSelected}` : styles.avatarOption}
+                                disabled={pending}
+                                onClick={() => onDraftChange({ avatarImagePath: option.path })}
+                                aria-label={option.filename}
+                              >
+                                <img src={option.url} alt="" />
+                              </VNativeButton>
+                            </VTooltip>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className={styles.availabilitySummary}>{copy.createAgentAvatarEmpty || (lang === "zh" ? "暂无可用头像文件。" : "No avatar files available.")}</p>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            </div>
           </div>
         ) : null}
 
@@ -499,6 +475,19 @@ export function AgentCreatePanel({
           </div>
         ) : null}
       </div>
+
+      <section className={styles.quickFill} aria-label={quickFillTitle}>
+        <div className={styles.quickFillHeader}>{quickFillTitle}</div>
+        <div className={styles.presetGrid}>
+          {presets.map((preset) => (
+            <VTooltip key={preset.id} content={preset.description} width="wide">
+              <VNativeButton type="button" className={styles.presetButton} disabled={pending} onClick={() => applyPreset(preset)}>
+                <strong>{preset.label}</strong>
+              </VNativeButton>
+            </VTooltip>
+          ))}
+        </div>
+      </section>
 
       {optionsError ? <p className={styles.errorText}>{optionsError}</p> : null}
       {notice ? <p className={notice.tone === "error" ? styles.errorText : styles.successText}>{notice.text}</p> : null}

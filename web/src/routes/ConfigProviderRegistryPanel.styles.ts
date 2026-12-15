@@ -4,6 +4,7 @@ const styles = {
   subscriptionWorkspace: "vui-routes-configproviderregistrypanel subscriptionWorkspace flex h-full min-h-0 min-w-0 flex-col overflow-hidden",
   subscriptionBack: "vui-routes-configproviderregistrypanel subscriptionBack !min-h-10 shrink-0 self-start mx-4 my-2",
   subscriptionScroll: "vui-routes-configproviderregistrypanel subscriptionScroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pb-6 [scrollbar-gutter:stable] max-[720px]:px-4",
+  switchHint: "m-0 shrink-0 px-6 pt-3 text-vui-micro-13 text-vui-fg-secondary",
   providerHeader: "vui-routes-configproviderregistrypanel providerHeader flex min-h-16 shrink-0 items-center gap-3 border-b border-vui-border-subtle px-6 py-2 [&>h2]:min-w-0 [&>h2]:flex-1 [&>h2]:truncate [&>h2]:text-vui-base [&>h2]:font-medium [&>[data-vui=tabs]]:shrink-0 max-[720px]:px-4",
   modelEditorHeader: "vui-routes-configproviderregistrypanel modelEditorHeader flex min-h-16 shrink-0 items-center gap-2 px-6 py-2 [&>h2]:min-w-0 [&>h2]:flex-1 [&>h2]:truncate [&>h2]:text-vui-base [&>h2]:font-medium max-[720px]:px-4",
   modelContext: "vui-routes-configproviderregistrypanel modelContext shrink-0 text-vui-xs font-normal text-vui-fg-tertiary",
@@ -40,12 +41,12 @@ const styles = {
     "vui-routes-configproviderregistrypanel registryWorkspace h-full min-h-0 min-w-0 !gap-0 overflow-hidden max-[720px]:!flex-col max-[720px]:[&>[data-vui=split-sidebar]]:!w-full max-[720px]:[&>[data-vui=split-sidebar]]:!max-w-none max-[720px]:[&>[data-vui=split-sidebar]]:!basis-auto max-[720px]:[&>[data-vui=split-sidebar]]:!h-full max-[720px]:[&>[role=separator]]:!hidden max-[720px]:[&>[data-vui=split-main]]:!h-full max-[720px]:[&>[data-vui=split-main]]:!overflow-hidden",
   registryWorkspaceMedium:
     "vui-routes-configproviderregistrypanel registryWorkspaceMedium min-[721px]:max-[1120px]:[&>[data-vui=split-sidebar]]:!max-w-48",
-  providerRail: "vui-routes-configproviderregistrypanel providerRail flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-r border-vui-border-subtle bg-vui-surface-panel px-3 pt-4 [&>input]:shrink-0 [&>input]:mb-2 [&>input]:w-full",
+  providerRail: "vui-routes-configproviderregistrypanel providerRail min-[721px]:max-[1120px]:px-1.5 flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-r border-vui-border-subtle bg-vui-surface-panel px-3 pt-4 [&>input]:shrink-0 [&>input]:mb-2 [&>input]:w-full",
   providerList: "vui-routes-configproviderregistrypanel providerList !block w-full min-h-0 min-w-0 overflow-y-scroll !gap-0 !rounded-none !border-0 !bg-transparent !backdrop-blur-none !p-0 [scrollbar-gutter:stable] [scroll-snap-type:y_mandatory] [&>[data-vui=entity-list-item]]:!h-[var(--config-list-row-height)] [&>[data-vui=entity-list-item]]:!min-h-[var(--config-list-row-height)] [&>[data-vui=entity-list-item]]:!border-0 [&>[data-vui=entity-list-item]]:!p-0 [&>[data-vui=entity-list-item]]:[scroll-snap-align:start]",
   providerRow:
-    "vui-routes-configproviderregistrypanel providerRow flex h-full min-h-0 min-w-0 items-center gap-2 pr-2",
+    "vui-routes-configproviderregistrypanel providerRow flex h-full min-h-0 min-w-0 items-center gap-1 pr-1",
   providerButton:
-    "vui-routes-configproviderregistrypanel providerButton !flex !h-full !min-h-0 !w-auto !flex-1 min-w-0 !flex-row !items-center gap-2 !border-0 !bg-transparent !shadow-none !px-2 !py-1 text-left",
+    "vui-routes-configproviderregistrypanel providerButton !flex !h-full !min-h-0 !w-auto !flex-1 min-w-0 !flex-row !items-center !gap-1.5 !border-0 !bg-transparent !shadow-none !px-2 !py-1 text-left",
   providerDot: "vui-routes-configproviderregistrypanel providerDot h-2 w-2 shrink-0 rounded-full",
   providerDotOk: "vui-routes-configproviderregistrypanel providerDotOk bg-[var(--state-success)]",
   providerDotWarn: "vui-routes-configproviderregistrypanel providerDotWarn bg-[var(--state-warning)]",
@@ -62,7 +63,7 @@ const styles = {
     "vui-routes-configproviderregistrypanel providerFreshness m-0 min-w-0 [font-size:var(--vui-font-xs)] leading-snug text-vui-fg-tertiary",
   providerIdentity: "vui-routes-configproviderregistrypanel providerIdentity grid min-w-0 gap-0.5",
   providerLabel:
-    "vui-routes-configproviderregistrypanel providerLabel min-w-0 flex-1 truncate text-vui-xs font-semibold leading-snug text-vui-fg-primary",
+    "vui-routes-configproviderregistrypanel providerLabel min-w-0 line-clamp-2 whitespace-normal [overflow-wrap:anywhere] text-vui-xs font-medium leading-tight text-vui-fg-primary [&:not(:only-child)]:line-clamp-1",
   modelsColumn:
     "vui-routes-configproviderregistrypanel modelsColumn flex h-full min-h-0 min-w-0 flex-col gap-0 overflow-hidden bg-vui-surface-panel [&:has([data-model-editing=true])>_.providerHeader]:hidden [&_[hidden]]:!hidden",
   providerSettings:

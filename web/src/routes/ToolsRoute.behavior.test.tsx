@@ -103,7 +103,7 @@ function stubRegistryViewport() {
   };
 }
 
-function renderLargeRegistry() {
+function renderLargeRegistry(selectedToolId?: string) {
   const rows: ToolRegistryVirtualRow[] = Array.from({ length: 160 }, (_, index) => ({
     key: `tool:tool-${index}:bundle-${Math.floor(index / 20)}`,
     kind: "tool",
@@ -120,6 +120,7 @@ function renderLargeRegistry() {
     root?.render(
       <ToolRegistryVirtualList
         rows={rows}
+        selectedToolId={selectedToolId}
         className="tool-list"
         ariaLabel="Tool registry"
         onActivateTool={onActivateTool}
@@ -206,6 +207,11 @@ describe("Tool permission group disclosure", () => {
 });
 
 describe("Tool registry virtualization", () => {
+  it("reveals an initially selected item outside the rendered window", async () => {
+    stubRegistryViewport();
+    const { container } = renderLargeRegistry("tool-117");
+    await vi.waitFor(() => expect(container.querySelector('[data-tool-row-index="117"]')).not.toBeNull());
+  });
   it("keeps only a measured window mounted and lets End reach the final tool", async () => {
     stubRegistryViewport();
     const { container, onActivateTool } = renderLargeRegistry();

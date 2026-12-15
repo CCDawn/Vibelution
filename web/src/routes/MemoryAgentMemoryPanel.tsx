@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { ArrowLeft, BookOpen, Bot, ChevronDown, ChevronRight, Search, X } from "lucide-react";
 import { VButton, VDialog, VNativeInput, VSkeleton, VSplitWorkspace, VStateSurface, VStringSelect, VTabs } from "../components/vui";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import { MemoryReadableBlocks } from "./MemoryContentBrowsePanel";
@@ -136,38 +136,49 @@ export function MemoryAgentMemoryPanel({
   inventoryPending, inventoryErrorText, detailPending, detailFetching, detailErrorText,
   onSelectAgent, onSelectItem,
 }: MemoryAgentMemoryPanelProps) {
-  const [showEmpty, setShowEmpty] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [showMobileAgents, setShowMobileAgents] = useState(false);
   const hasMemory = agents.filter((agent) => agent.hasPrivateMemory);
   const noMemory = agents.filter((agent) => !agent.hasPrivateMemory);
-  const expanded = showEmpty || Boolean(searchText.trim());
-  const chooseAgent = (id: string) => { onSelectAgent(id); setShowMobileAgents(false); };
-  const avatar = (name: string) => name.trim().slice(0, 2).toUpperCase();
+  const searching = Boolean(searchText.trim());
+  const grouped = !searching && hasMemory.length > 0 && noMemory.length > 0;
+  const text = readerCopy[lang];
+  const chooseAgent = (id: string) => {
+    if (noMemory.some(agent => agent.id === id)) setExpanded(true);
+    onSelectAgent(id);
+    setShowMobileAgents(false);
+  };
   const agentRows = (rows: MemoryAgentMemoryAgentView[]) => rows.map((agent) => (
     <VButton contentLayout="plain" key={agent.id} variant="ghost" className={`${styles.agentRow} ${agent.active ? styles.agentRowActive : ""}`}
       aria-pressed={agent.active} onClick={() => chooseAgent(agent.id)}>
-      <span className={styles.avatar}>{avatar(agent.name)}</span>
-      <span className={styles.agentIdentity}><strong>{agent.name}</strong><small>{agent.privateFileCount} {copy.privateMemoryFileUnit}</small></span>
+      <Bot size={16} aria-hidden="true" className={styles.avatar}/>
+      <span className={styles.agentIdentity}><strong title={agent.name}>{agent.name}</strong>{agent.privateFileCount > 0 && <small>{agent.privateFileCount} {copy.privateMemoryFileUnit}</small>}</span>
       {agent.active ? <span className={styles.selectedDot} /> : null}
     </VButton>
   ));
   const rail = (
     <div className={styles.agentRail}>
-      <p className={styles.railHeading}>{copy.agentMemoryAgents}</p>
-      <label className={styles.searchBox}><Search size={16} aria-hidden="true" />
+      <p className={styles.railHeading}>{copy.agentMemoryAgents}<span>{agents.length}</span></p>
+      <div className={styles.searchBox}><Search size={16} aria-hidden="true" />
         <VNativeInput aria-label={copy.searchAgents} placeholder={copy.searchAgents} value={searchText}
+          onKeyDown={event => { if (event.key === "Escape" && !event.nativeEvent.isComposing) onSearchTextChange(""); }}
           onChange={(event) => onSearchTextChange(event.target.value)} />
-      </label>
+        {searchText && <VButton variant="ghost" aria-label={text.clearSearch} className={styles.clearSearch}
+          onClick={() => onSearchTextChange("")}><X size={14} aria-hidden="true" /></VButton>}
+      </div>
       <div className={styles.railScroll}>
         {inventoryErrorText ? <VStateSurface tone="error" title={copy.loadFailed}>{inventoryErrorText}</VStateSurface> : null}
         {inventoryPending && !agents.length ? <div aria-label={copy.loading}><VSkeleton shape="line" /><VSkeleton shape="line" /></div> : null}
-        <p className={styles.groupHeading}>{lang === "zh" ? "有私有文件" : "With private files"}<span>{hasMemory.length}</span></p>
-        <div className={styles.agentList}>{agentRows(hasMemory)}</div>
-        {!agents.length && !inventoryPending ? <p className={styles.emptyState}>{searchText.trim() ? copy.noMatches : copy.agentMemoryNoAgents}</p> : null}
-        <VButton contentLayout="plain" variant="ghost" className={styles.groupToggle} aria-expanded={expanded} onClick={() => setShowEmpty(!showEmpty)}>
-          {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span>{copy.groupNoMemory}</span><span>{noMemory.length}</span>
-        </VButton>
-        {expanded ? <div className={styles.agentList}>{agentRows(noMemory)}</div> : null}
+        {!agents.length && !inventoryPending && !inventoryErrorText &&
+          <p role="status" className={styles.emptyState}>{searching ? text.noAgents : copy.agentMemoryNoAgents}</p>}
+        {grouped ? <>
+          <p className={styles.groupHeading}>{copy.groupHasMemory}<span>{hasMemory.length}</span></p>
+          <div className={styles.agentList}>{agentRows(hasMemory)}</div>
+          <VButton contentLayout="plain" variant="ghost" className={styles.groupToggle} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span>{copy.groupNoMemory}</span><span>{noMemory.length}</span>
+          </VButton>
+          {expanded && <div className={styles.agentList}>{agentRows(noMemory)}</div>}
+        </> : <div className={styles.agentList}>{agentRows(agents)}</div>}
       </div>
     </div>
   );
@@ -197,6 +208,15 @@ function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetchin
   const [mobileReading, setMobileReading] = useState(false);
   const text = readerCopy[lang];
   const records = useMemo(() => buildAgentMemoryReaderItems(items, lang), [items, lang]);
+  if (!records.length && !pending && !error) {
+    return (
+      <div className={styles.emptyLibrary}>
+        <BookOpen size={32} strokeWidth={1.5} aria-hidden="true" />
+        <h3>{selectedAgent ? text.owner(selectedAgent.name) : copy.agentMemorySelectPrompt}</h3>
+        {selectedAgent && <p>{copy.agentMemoryNoPrivateMemory}</p>}
+      </div>
+    );
+  }
   const visible = records.filter((item) => (category === "all" || item.category === category)
     && [item.readerTitle, item.title, item.content, item.excerpt].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const item = visible.find((entry) => entry.active) ?? visible[0];
@@ -217,13 +237,18 @@ function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetchin
           <span className={styles.rowMeta}><span>{entry.category === "initialization" ? text.initialization : text.content}</span><time>{entry.updatedAtText}</time></span>
           <strong className={styles.rowTitle}>{entry.readerTitle}</strong><span className={styles.rowExcerpt}>{entry.excerpt || copy.noContent}</span>
         </VButton>)}
-      {!pending && !error && !visible.length ? <VStateSurface tone="empty" title={query.trim() || category !== "all" ? text.noMatches : copy.agentMemoryNoPrivateMemory} /> : null}
+      {!pending && !error && !visible.length ? <div className={styles.emptyState}>
+        <p role="status">{text.noMatches}</p>
+        <VButton variant="ghost" density="compact" onClick={() => { setQuery(""); setCategory("all"); }}>{text.resetFilters}</VButton>
+      </div> : null}
     </div>
   </section>;
   const detail = <section className={styles.reader} aria-label={text.read} aria-busy={pending || fetching}>
     <VButton contentLayout="plain" variant="ghost" className={styles.mobileBack} onClick={() => setMobileReading(false)}><ArrowLeft size={15} />{copy.browseBack}</VButton>
     {!pending && !error && item ? <MemoryRecord key={item.id} item={item} copy={copy} lang={lang} ownerName={selectedAgent?.name} />
-      : <div className={styles.emptyReader}><VStateSurface tone={error ? "error" : "empty"} title={pending ? copy.loading : error ? copy.loadFailed : selectedAgent ? (query.trim() || category !== "all" ? text.noMatches : copy.agentMemoryNoPrivateMemory) : copy.agentMemorySelectPrompt}>{error || undefined}</VStateSurface></div>}
+      : <div className={styles.emptyReader}>
+          {pending ? <VSkeleton shape="line" /> : <p>{error ? copy.loadFailed : text.filterHint}</p>}
+        </div>}
   </section>;
   return <VSplitWorkspace className={`${styles.libraryWorkspace} ${mobileReading ? styles.mobileReading : styles.mobileListing}`}
     resize={{layoutId: WORKBENCH_LAYOUT_IDS.memory, sidebar: {id: "private-memory-list", defaultWidth: 300, minWidth: 240, maxWidth: 440}}}
@@ -260,12 +285,18 @@ function MemoryRecord({ item, copy, lang, ownerName }: {
 
 const readerCopy = {
   zh: {
+    owner: (name: string) => `${name} 的私有记忆`,
+    noAgents: "没有匹配的 Agent", clearSearch: "清空搜索", resetFilters: "清除筛选",
+    filterHint: "试试其他关键词，或将记录类型切换为「全部」。",
     list: "记忆列表", search: "搜索记忆正文", category: "记录类型", all: "全部", content: "记忆文件", initialization: "初始化",
     read: "正文", sources: "来源与变化", usage: "对话使用记录", view: "记忆查看方式", noMatches: "没有匹配的记忆", format: "文件格式",
     initializationHint: "这是初始化记录，尚未积累有效记忆。", noHistory: "当前接口只提供文件快照，未提供来源会话或修改历史。文件更新时间不代表记忆形成时间。",
     hideRaw: "收起原始记录", noUsage: "暂未提供使用证据", noUsageHint: "当前接口不提供检索或上下文引用记录，无法据此判断使用情况。保存过不等于在对话中使用过。",
   },
   en: {
+    owner: (name: string) => `Private memory for ${name}`,
+    noAgents: "No matching agents", clearSearch: "Clear search", resetFilters: "Clear filters",
+    filterHint: "Try another keyword or select All record types.",
     list: "Memory list", search: "Search memory content", category: "Record type", all: "All", content: "Memory file", initialization: "Initial state",
     read: "Content", sources: "Sources & changes", usage: "Conversation usage", view: "Memory view", noMatches: "No matching memories", format: "File format",
     initializationHint: "This is an initialization record, not accumulated memory.", noHistory: "The API provides a file snapshot, not source conversations or revision history. File modification time is not memory formation time.",

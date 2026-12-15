@@ -211,6 +211,7 @@
   padding-inline: 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
+  gap: 6px;
   /* Enabled inactive items use primary text so they do not look "disabled gray". */
   color: var(--fg-primary);
   font-size: var(--vui-type-control-size);
@@ -233,9 +234,25 @@
 
 :where(.vui-app-appshell).navLinkActive {
   border-color: transparent;
-  background: var(--bg-active);
-  color: var(--fg-primary);
-  font-weight: 500;
+  background: color-mix(in srgb, var(--accent-cool) 11%, var(--vui-surface-panel));
+  color: var(--accent-cool-2);
+  font-weight: 600;
+}
+
+:where(.vui-app-appshell).navLink:focus-visible {
+  outline: 2px solid var(--accent-cool);
+  outline-offset: -2px;
+}
+
+@media (min-width: 1181px) {
+  :where(.vui-app-appshell).navLink {
+    min-height: 32px;
+    border-radius: var(--vui-radius-panel-soft);
+  }
+
+  :where(.vui-app-appshell).navLink [data-slot="vui-button-content"] {
+    gap: 6px;
+  }
 }
 
 :where(.vui-app-appshell).navLinkDisabled {
@@ -1027,6 +1044,11 @@
 }
 
 @media (max-width: 1180px) {
+  :where(.vui-app-appshell).navLink .primaryNavIcon,
+  :where(.vui-app-appshell).navLink [data-slot="vui-button-icon"]:has(.primaryNavIcon) {
+    display: none;
+  }
+
   :where(.vui-app-appshell).statusBadgeLabel {
     display: none;
   }
@@ -1057,6 +1079,37 @@
 
   :where(.vui-app-appshell).topBar .mobileNav {
     display: flex;
+    flex: 1 1 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+
+  :where(.vui-app-appshell).topBar .mobileNav button {
+    min-width: 0;
+    max-width: 100%;
+    height: 32px;
+    padding-inline: 6px;
+    gap: 5px;
+  }
+
+  :where(.vui-app-appshell).mobileNav svg,
+  :where(.vui-app-appshell).topBar > :not(.mobileNav, .windowDragRegion) {
+    flex-shrink: 0;
+  }
+
+  :where(.vui-app-appshell).topBar .windowDragRegion {
+    flex: 0 0 0;
+    min-width: 0;
+  }
+
+  :where(.vui-app-appshell).topBar [data-shell-group="top-bar-status"] {
+    gap: 2px;
+    margin: 0;
+  }
+
+  :where(.vui-app-appshell).topBar .activeWorkTrigger {
+    padding-inline: 5px !important;
   }
 
   :where(.vui-app-appshell).settingsPopoverBody .mobileRouteToggle {
@@ -1069,6 +1122,13 @@
 
   :where(.vui-app-appshell).settingsPopoverBody .mobileRouteMenuOpen {
     display: grid;
+  }
+}
+
+@media (max-width: 359px) {
+  :where(.vui-app-appshell).topBar .mobileNavLabel,
+  :where(.vui-app-appshell).topBar .activeWorkSlot svg {
+    display: none;
   }
 }
 

@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { VButton, VDropdownMenu } from "../components/vui";
@@ -27,6 +27,7 @@ export function SpecialistAgentMenu({ lang, enabled, className, activeClassName,
     open={open} onOpenChange={setOpen} side="bottom" align="start" aria-label={title}
     trigger={<VButton type="button" variant="ghost" isDisabled={!enabled}
       className={section ? activeClassName : className} aria-current={section ? "page" : undefined}
+      icon={<Sparkles size={16} aria-hidden="true" className="primaryNavIcon" />}
       data-agent-section={section} trailingIcon={<ChevronDown size={13} aria-hidden="true" />}>
       {title}
     </VButton>}
