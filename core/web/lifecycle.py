@@ -694,16 +694,22 @@ async def _run_llm_warmup_after_routes_ready(
     if should_skip_directory_runtime_for_pytest():
         return {"skipped": "pytest"}
 
+    async def run_local(name: str, load: Callable[[], Any]) -> Any:
+        if startup_jobs is None:
+            return await asyncio.to_thread(load)
+        return await startup_jobs.run_prewarm(name, load)
+
     async def preload() -> Any:
-        # The initial route pass owns the circular session/tool imports. Once
-        # it has mounted, chat shouldn't wait for unrelated feature routers.
+        from core.llm.warmup import preload_agent_dependencies, preload_chat_dependencies
+
+        imports = await run_local("chat-imports-worker", preload_chat_dependencies)
+        if imports is None:
+            return None
+        # Tool modules depend on the initial session import pass. SDKs don't.
         bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
         await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
-        from core.llm.warmup import preload_chat_dependencies
-
-        if startup_jobs is None:
-            return await asyncio.to_thread(preload_chat_dependencies)
-        return await startup_jobs.run_prewarm("chat-imports-worker", preload_chat_dependencies)
+        imports.update(await run_local("agent-imports-worker", preload_agent_dependencies))
+        return imports
 
     gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload())
     timings = {**gate, "imports": imports}

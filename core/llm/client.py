@@ -75,16 +75,8 @@ from .wire.registry import build_default_wire_adapter_registry
 from .wire.chat_completions import STREAM_EXHAUSTED_WITHOUT_FINISH_REASON
 from .wire.chat_completions import OUTPUT_LENGTH_TRUNCATED, TOOL_ARGUMENTS_UNPARSABLE
 from .wire.provider_control_content import PROVIDER_CONTROL_LEAK
+from .warmup import configure_litellm_import_environment as _configure_litellm_import_environment
 from .wire.responses import STREAM_EXHAUSTED_WITHOUT_TERMINAL
-
-
-_LITELLM_LOCAL_MODEL_COST_MAP_ENV = "LITELLM_LOCAL_MODEL_COST_MAP"
-
-
-def _configure_litellm_import_environment() -> None:
-    """Keep LiteLLM import off the provider request network path by default."""
-
-    os.environ.setdefault(_LITELLM_LOCAL_MODEL_COST_MAP_ENV, "True")
 
 
 _configure_litellm_import_environment()

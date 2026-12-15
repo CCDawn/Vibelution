@@ -52,22 +52,26 @@ LLM_WARMUP_TIMEOUT_SECONDS = 15.0
 _WARMUP_STATE_LOCK = threading.Lock()
 _WARMED_PROVIDER_IDS: set[str] = set()
 
-#: Function-body lazy imports on the ``LLMClient`` call path that are worth
-#: preloading. Heavy entries first: litellm is the 5s+ cost, httpx/openai
-#: are its transport deps; the rest are light local modules that the first
-#: real invoke would otherwise import inline. Label is used for logging.
-_LLM_CALL_PATH_IMPORTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
-    ("agent", "agent", None),
+# Start transport imports before title generation or the first request can
+# claim LiteLLM's import lock. The Agent graph also imports the web services,
+# so it stays behind bootstrap, separately from these SDKs.
+_ImportSpec = Tuple[str, str, Optional[str]]
+_TRANSPORT_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("httpx", "httpx", None),
     ("openai", "openai", None),
     ("litellm.completion", "litellm", "completion"),
     ("litellm.responses", "litellm", "responses"),
     ("litellm.HTTPHandler", "litellm", "HTTPHandler"),
+)
+_AGENT_IMPORTS: Tuple[_ImportSpec, ...] = (
+    ("agent", "agent", None),
     ("core.chat.conversation_invariant", "core.chat.conversation_invariant", None),
     ("core.chat.model_messages", "core.chat.model_messages", None),
     ("tools.token_manager", "tools.token_manager", None),
     ("core.llm.usage_ledger", "core.llm.usage_ledger", None),
 )
+
+_LLM_CALL_PATH_IMPORTS = _TRANSPORT_IMPORTS + _AGENT_IMPORTS
 
 _WARMUP_MESSAGES: List[Dict[str, Any]] = [{"role": "user", "content": "hi"}]
 
@@ -92,7 +96,7 @@ def reset_warmup_state_for_tests() -> None:
         _WARMED_PROVIDER_IDS.clear()
 
 
-def prewarm_llm_imports() -> Dict[str, Dict[str, Any]]:
+def prewarm_llm_imports(targets: Tuple[_ImportSpec, ...] = _LLM_CALL_PATH_IMPORTS) -> Dict[str, Dict[str, Any]]:
     """Import the heavy call-path modules once, off the startup critical path.
 
     Each target is timed independently; a missing optional dependency (or any
@@ -101,7 +105,7 @@ def prewarm_llm_imports() -> Dict[str, Dict[str, Any]]:
     """
 
     results: Dict[str, Dict[str, Any]] = {}
-    for label, module_name, attr in _LLM_CALL_PATH_IMPORTS:
+    for label, module_name, attr in targets:
         started = time.perf_counter()
         entry: Dict[str, Any] = {"ok": True, "error": ""}
         try:
@@ -290,8 +294,13 @@ def warmup_provider(
     return summary
 
 
+def configure_litellm_import_environment() -> None:
+    """Keep LiteLLM import offline even when warmup precedes the client."""
+    os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+
 def preload_chat_dependencies() -> Dict[str, Dict[str, Any]] | None:
-    """Warm local imports only. Provider probes retain their original delay."""
+    """Warm SDKs without touching the Agent, tool or session import graph."""
     if not llm_startup_warmup_enabled():
         return None
     try:
@@ -302,7 +311,12 @@ def preload_chat_dependencies() -> Dict[str, Dict[str, Any]] | None:
     except Exception as exc:
         logger.info("Chat import warmup skipped (%s).", type(exc).__name__)
         return None
-    return prewarm_llm_imports()
+    configure_litellm_import_environment()
+    return prewarm_llm_imports(_TRANSPORT_IMPORTS)
+
+
+def preload_agent_dependencies() -> Dict[str, Dict[str, Any]]:
+    return prewarm_llm_imports(_AGENT_IMPORTS)
 
 
 def run_llm_startup_warmup(

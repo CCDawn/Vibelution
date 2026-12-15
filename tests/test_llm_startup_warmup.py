@@ -83,7 +83,7 @@ def test_llm_warmup_waits_for_routes_ready_and_runs_off_loop(monkeypatch):
         "core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest",
         lambda: False,
     )
-    monkeypatch.setattr(warmup, "preload_chat_dependencies", lambda: {})
+    monkeypatch.setattr(warmup, "preload_chat_dependencies", lambda: None)
     calls: list[tuple[int, dict]] = []
 
     def fake_worker(gate_timings=None):
@@ -116,15 +116,22 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
     monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
     monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0.06")
     events = []
-    imports = {"agent": {"ok": True, "ms": 1}}
+    imports = {"litellm.completion": {"ok": True, "ms": 1}}
     loaded = threading.Event()
+    agent_ready = threading.Event()
 
     def preload():
-        events.append("local")
+        events.append("transport")
         loaded.set()
         return imports
 
+    def preload_agent():
+        events.append("agent")
+        agent_ready.set()
+        return {"agent": {"ok": True, "ms": 2}}
+
     monkeypatch.setattr(warmup, "preload_chat_dependencies", preload)
+    monkeypatch.setattr(warmup, "preload_agent_dependencies", preload_agent)
     monkeypatch.setattr(warmup, "run_llm_startup_warmup", lambda **kwargs: events.append(kwargs))
 
     async def run():
@@ -132,20 +139,19 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
         app.state.web_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event = asyncio.Event()
         task = asyncio.create_task(lifecycle._run_llm_warmup_after_routes_ready(app, startup_jobs=StartupJobGroup()))
-        await asyncio.sleep(0.01)
-        assert not events
-        app.state.web_bootstrap_routes_ready_event.set()
         assert await asyncio.to_thread(loaded.wait, 2)
-        assert events == ["local"]
+        assert events == ["transport"]
+        app.state.web_bootstrap_routes_ready_event.set()
+        assert await asyncio.to_thread(agent_ready.wait, 2)
+        assert events == ["transport", "agent"]
         start = asyncio.get_running_loop().time()
         app.state.web_routes_ready_event.set()
         await task
         assert asyncio.get_running_loop().time() - start >= 0.055
 
     asyncio.run(run())
-    assert events[0] == "local"
-    assert events[1]["preload"] is imports
-    assert events[1]["gate_timings"]["staggerMs"] == 60
+    assert events[2]["preload"] == {**imports, "agent": {"ok": True, "ms": 2}}
+    assert events[2]["gate_timings"]["staggerMs"] == 60
 
 
 def test_early_imports_honor_both_switches(monkeypatch):
@@ -210,6 +216,7 @@ def test_prewarm_llm_imports_covers_call_path_modules_without_heavy_import(monke
     results = warmup.prewarm_llm_imports()
 
     assert requested == [entry[1] for entry in warmup._LLM_CALL_PATH_IMPORTS]
+    assert requested.index("litellm") < requested.index("agent")
     assert set(results) == {
         "agent",
         "httpx",
