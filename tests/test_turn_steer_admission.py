@@ -61,7 +61,9 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
 
-    submit.submit_session_guidance(session_id, guidance, mode="safe")
+    for _ in range(2):
+        result = submit.submit_session_guidance(session_id, guidance, mode="safe", client_submission_id="retry-1")
+        assert result["guidanceDelivery"] == "guide"
 
     events = load_conversation_events(tmp_path, session_id)
     steer_events = [event for event in events if event.event_type == EVENT_TURN_STEER]
@@ -183,7 +185,7 @@ def test_busy_queue_admission_and_promotion_share_one_steer_id(tmp_path: Path, m
     ]
     assert len(repeated) == 1
 
-def test_guide_message_carries_delivery_metadata_and_model_preamble(tmp_path: Path, monkeypatch) -> None:
+def test_guide_message_carries_delivery_metadata_and_injection_identity(tmp_path: Path, monkeypatch) -> None:
     from core.chat.conversation_ledger import EVENT_TURN_STARTED, append_conversation_event
     from core.web.services.session import turn_steer
 
@@ -229,8 +231,8 @@ def test_guide_message_carries_delivery_metadata_and_model_preamble(tmp_path: Pa
 
     drained = turn_steer.drain_guidance_events(session_id, turn_id, events, set())
     assert len(drained) == 1
-    assert drained[0].startswith("[User steer during the running turn]")
-    assert guidance in drained[0]
+    assert drained[0]["text"] == guidance
+    assert drained[0]["injectedMessageId"] == "guidance-" + user_copies[0].payload["metadata"]["steerId"]
 
 
 def test_settled_turn_falls_back_undrained_guide_to_queue(tmp_path: Path, monkeypatch) -> None:
@@ -280,6 +282,19 @@ def test_settled_turn_falls_back_undrained_guide_to_queue(tmp_path: Path, monkey
         visible_in_model=False,
     )
 
+    # A failed write cannot turn the display into a false delivery receipt.
+    with monkeypatch.context() as patch:
+        def fail_enqueue(*args, **kwargs):
+            raise OSError("queue unavailable")
+
+        patch.setattr(session_service, "enqueue_session_queued_turn", fail_enqueue)
+        assert turn_steer.fallback_pending_guides_to_queue(
+            session_id, turn_id, load_conversation_events(tmp_path, session_id),
+        ) == 0
+    assert not any(
+        event.payload.get("disposition") == "delivery_changed"
+        for event in load_conversation_events(tmp_path, session_id)
+    )
     moved = turn_steer.fallback_pending_guides_to_queue(
         session_id,
         turn_id,
@@ -288,6 +303,10 @@ def test_settled_turn_falls_back_undrained_guide_to_queue(tmp_path: Path, monkey
     assert moved == 1
     rows = session_service.list_session_queued_turns(session_id)
     assert [row.get("content") for row in rows] == [guidance]
+    events = load_conversation_events(tmp_path, session_id)
+    assert not any(row.get("content") == guidance for row in model_visible_messages_from_events(events))
+    display = turn_steer.restore_guidance_display_messages(model_visible_messages_from_events(events), events)
+    assert [row.get("content") for row in display].count(guidance) == 1
     events = load_conversation_events(tmp_path, session_id)
     changed = [
         event

@@ -1,6 +1,7 @@
 /** Route/domain dictionary slice: core (506 keys). */
 export const dictionaryCore = {
   zh: {
+    navPlatformVersion: "平台版本",
     appTitle: "Vibelution 工作台",
     navLogs: "日志",
     navTools: "工具",
@@ -516,6 +517,7 @@ export const dictionaryCore = {
     status_missing: "提案缺失",
   },
   en: {
+    navPlatformVersion: "Platform version",
     appTitle: "Vibelution Workbench",
     navLogs: "Logs",
     navTools: "Tools",

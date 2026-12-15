@@ -17,6 +17,7 @@ import {
   companionUnrepeatedSpeech,
 } from "./companionSpokenDisplay";
 import { chronologicalConversationMessages } from "./conversationMessageOrder";
+import { isSteerGuidanceMessage } from "./conversationMessagePredicates";
 import { projectGuidanceWorkSegments } from "./conversationGuidanceSegments";
 import { projectTimelineProcessMessages } from "./timelineMessageProcessProjection";
 
@@ -209,7 +210,7 @@ function userSubmissionIdentity(message: ConversationMessage): string {
 
 function isOptimisticUserRow(message: ConversationMessage): boolean {
   return message.role === "user"
-    && (message.metadata?.optimisticUserMessage === true || message.id.startsWith("optimistic-user-"));
+    && (message.metadata?.optimisticUserMessage === true || message.metadata?.optimistic === true || message.id.startsWith("optimistic-user-"));
 }
 
 /**
@@ -231,7 +232,8 @@ export function dedupeSettledUserSubmissions(
     const current = winners.get(identity);
     // The committed row always wins; on an optimistic-only tie the first row
     // keeps the painted identity instead of remounting mid-stream.
-    if (!current || (isOptimisticUserRow(current) && !isOptimisticUserRow(message))) {
+    if (!current || (isOptimisticUserRow(current) && !isOptimisticUserRow(message))
+      || (isSteerGuidanceMessage(message) && !isOptimisticUserRow(message) && !isSteerGuidanceMessage(current))) {
       winners.set(identity, message);
     }
   }

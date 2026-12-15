@@ -104,12 +104,12 @@ describe("guidance delivery notice is a one-shot receipt", () => {
 
   it("shows the receipt while the submitting turn still runs", () => {
     const state = noticeComposer({ status: "running", activeTurnId: "t", currentPhase: "ready" }, receipt);
-    expect(state.conversationComposer.guidance).toContain("已插入当前 turn");
+    expect(state.conversationComposer.guidance).toContain("已提交，等待接收");
   });
 
   it("drops the receipt once the turn settled", () => {
     const state = noticeComposer({ status: "ready", currentPhase: "ready" }, receipt);
-    expect(state.conversationComposer.guidance).not.toContain("已插入当前 turn");
+    expect(state.conversationComposer.guidance).not.toContain("已提交，等待接收");
   });
 
   it("does not carry the receipt into another session", () => {
@@ -117,7 +117,7 @@ describe("guidance delivery notice is a one-shot receipt", () => {
       { status: "running", activeTurnId: "t", currentPhase: "ready" },
       { ...receipt, variables: { sessionId: "other", mode: "safe" } },
     );
-    expect(state.conversationComposer.guidance).not.toContain("已插入当前 turn");
+    expect(state.conversationComposer.guidance).not.toContain("已提交，等待接收");
   });
 
   it("expires the receipt after the one-shot window", () => {
@@ -125,6 +125,6 @@ describe("guidance delivery notice is a one-shot receipt", () => {
       { status: "running", activeTurnId: "t", currentPhase: "ready" },
       { ...receipt, dataUpdatedAt: Date.now() - 20_000 },
     );
-    expect(state.conversationComposer.guidance).not.toContain("已插入当前 turn");
+    expect(state.conversationComposer.guidance).not.toContain("已提交，等待接收");
   });
 });

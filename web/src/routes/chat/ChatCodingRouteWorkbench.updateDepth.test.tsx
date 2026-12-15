@@ -22,7 +22,7 @@
  * lockstep with `forceStoreRerender`. `useSessionToolApprovalsRefetchInterval`
  * is the `useCallback` seam: its reference must stay identical across
  * unrelated rerenders, recompute only when polling inputs change, and return
- * exactly 750ms pending / 2000ms busy / 4000ms idle / false when the panel is
+ * exactly 750ms pending / 2000ms busy / 12000ms idle / false when the panel is
  * inactive.
  */
 import React, { act } from "react";
@@ -469,7 +469,7 @@ describe("sessionToolApprovals refetchInterval stability", () => {
     summaryStatus: "idle",
   };
 
-  it("keeps a stable refetchInterval across unrelated rerenders with exact false/750/2000/4000 timing", () => {
+  it("keeps a stable refetchInterval across unrelated rerenders with exact false/750/2000/12000 timing", () => {
     mountInterval(idleInput);
     const first = intervalSnapshots.at(-1)!;
 
@@ -480,8 +480,8 @@ describe("sessionToolApprovals refetchInterval stability", () => {
     rerenderInterval({ ...idleInput });
     expect(intervalSnapshots.at(-1)!.refetchInterval).toBe(first.refetchInterval);
 
-    // Idle (panel active, no pending, not busy) polls every 4s.
-    expect(intervalFor(first, [])).toBe(4_000);
+    // Idle (panel active, no pending, not busy) polls every 12s.
+    expect(intervalFor(first, [])).toBe(12_000);
 
     // A busy input recomputes the callback and returns 2s.
     rerenderInterval({ ...idleInput, runtimeActive: true });
@@ -602,7 +602,7 @@ describe("sessionToolApprovals real QueryClient observer seam", () => {
     expect(approvalSnapshots.length).toBeGreaterThan(1);
   });
 
-  it("polls idle empty data exactly once at 4000ms and not a moment sooner", async () => {
+  it("polls idle empty data exactly once at 12000ms and not a moment sooner", async () => {
     vi.useFakeTimers();
     fetchJsonMock.mockResolvedValue([]);
 
@@ -610,11 +610,11 @@ describe("sessionToolApprovals real QueryClient observer seam", () => {
     await flushApprovals();
     expect(fetchJsonMock).toHaveBeenCalledTimes(1);
 
-    // 3999ms: idle interval (4000ms) must not have fired yet.
-    await advanceApprovals(3999);
+    // 11999ms: idle interval (12000ms) must not have fired yet.
+    await advanceApprovals(11999);
     expect(fetchJsonMock).toHaveBeenCalledTimes(1);
 
-    // 4000ms total: exactly one more poll.
+    // 12000ms total: exactly one more poll.
     await advanceApprovals(1);
     expect(fetchJsonMock).toHaveBeenCalledTimes(2);
   });
@@ -687,7 +687,7 @@ describe("sessionToolApprovals real QueryClient observer seam", () => {
     expect(approvalSnapshots.at(-1)?.data).toEqual([]);
 
     // The old session's observer is gone; every further poll targets s2 only.
-    await advanceApprovals(4000);
+    await advanceApprovals(12000);
     const afterSwitchCalls = fetchJsonMock.mock.calls
       .slice(1)
       .map((call) => String(call[0]));

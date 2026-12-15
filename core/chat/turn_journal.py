@@ -2328,6 +2328,16 @@ def _visible_replay_stream(
     can tell streamed rows from end-flushed ones.
     """
 
+    # A guide handed to the follow-up queue becomes a user message only
+    # when that row starts. Its original event still anchors the UI.
+    original_inputs: set[str] = set()
+    queued_guides = {
+        event.payload.get("steerId") for event in event_list
+        if event.event_type == EVENT_TURN_STEER
+        and event.payload.get("delivery") == "queue"
+        and event.payload.get("disposition") in {"delivery_changed", "promoted"}
+        and event.payload.get("steerId")
+    }
     canonical_final_turn_ids = {
         event.turn_id
         for event in event_list
@@ -2375,6 +2385,17 @@ def _visible_replay_stream(
             references = list(payload.get("references") or [])
             if content or attachments or references:
                 payload_metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+                # A restart re-admits the same prompt to the scheduler. Keep
+                # its journal identity, but never seed a second user request.
+                if (payload_metadata.get("kind") == "hot_restart_resume"
+                        and payload_metadata.get("recoveredTurnId") in original_inputs):
+                    original_inputs.add(turn_id)
+                    continue
+                if payload_metadata.get("kind") not in {"user_guidance", "user_interrupt_guidance"}:
+                    original_inputs.add(turn_id)
+                if (payload_metadata.get("kind") in {"user_guidance", "user_interrupt_guidance"}
+                        and payload_metadata.get("steerId") in queued_guides):
+                    continue
                 message_metadata = {
                     "kind": "journal_user_message",
                     "turnId": turn_id,

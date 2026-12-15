@@ -39,6 +39,30 @@ function order(messages: ConversationMessage[]) {
 }
 
 describe("guidance work segments", () => {
+  it("pins two submissions inside one growing answer and preserves each after promotion", () => {
+    const first = guide("first", 20, 0);
+    const second = guide("second", 25, 0);
+    const stream = (text: string): SessionTurnItem => ({
+      ...item("answer", 10), type: "agent_message", phase: "final_answer", text,
+    });
+    const before = "开头🌟";
+    first.metadata = { ...first.metadata, clientSubmissionId: "steer:first",
+      guidanceAnchor: { itemId: "answer", offset: before.length } };
+    second.metadata = { ...second.metadata, clientSubmissionId: "steer:second",
+      guidanceAnchor: { itemId: "answer", offset: before.length + 2 } };
+    for (const running of [true, false]) {
+      const status = running ? "pending" : "promoted";
+      const guides = [first, second].map(g => ({ ...g, metadata: { ...g.metadata, guidanceState: status } }));
+      const copies: ConversationMessage[] = running ? [] : guides.map(g => ({
+        ...g, id: "copy-" + g.id, metadata: { clientSubmissionId: g.metadata.clientSubmissionId },
+      }));
+      const projected = layout([...guides, assistant([stream(before + "中段结尾")], running), ...copies]);
+      expect(projected.messages.map(m => m.role === "user" ? m.id :
+        m.turnItems.map(t => t.type === "agent_message" ? t.text : "").join("")))
+        .toEqual([before, "first", "中段", "second", "结尾"]);
+    }
+  });
+
   it("anchors guidance at submission, even before the agent receives it", () => {
     const projected = layout([guide(), assistant([item("old-step", 10), item("finishing-tool", 25), item("new-step", 40)])]);
     const pending = layout([guide("guide-1", 20, 0), assistant([item("old-step", 10), item("finishing-tool", 25)])]);

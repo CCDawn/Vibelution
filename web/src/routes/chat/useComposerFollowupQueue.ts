@@ -111,6 +111,7 @@ export type UseComposerFollowupQueueInput = {
       content: string;
       mode: "safe";
       steeredQueuedTurnId: string;
+      clientSubmissionId?: string;
     }) => Promise<Pick<SessionDetail, "guidanceDelivery">>;
   };
   pendingQueueWithdrawalIdsRef: MutableRefObject<Set<string>>;
@@ -283,11 +284,13 @@ export function useComposerFollowupQueue({
       : detailState);
     void (async () => {
       const receipt = await sessionGuidanceMutation
-        .mutateAsync({ sessionId, content: item.text, mode: "safe", steeredQueuedTurnId: id })
+        .mutateAsync({ sessionId, content: item.text, mode: "safe", steeredQueuedTurnId: id, clientSubmissionId: "queue-" + id })
         .catch(() => undefined);
       // The guidance mutation already reports rejection. Recheck the queue
       // even if no visible row changed while the request was in flight.
-      if (!receipt || !guidanceDeliveryAccepted(receipt)) return recheckQueue();
+      // The native endpoint already withdrew the exact row while holding
+      // admission. A second DELETE can race the replacement queue entry.
+      if (runtime === DEFAULT_QUEUE_RUNTIME || !receipt || !guidanceDeliveryAccepted(receipt)) return recheckQueue();
       const revision = cacheRevision();
       try {
         const rows = await runtime.removeSessionQueuedTurn(sessionId, id);

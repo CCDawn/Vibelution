@@ -1,5 +1,5 @@
 import { LoaderCircle } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { AgentInstance, ConversationSummary, SessionSummary, Team } from "../api/types";
@@ -171,6 +171,7 @@ export function AgentConversationDirectory({
 }: AgentConversationDirectoryProps) {
   const management = useTeamDirectoryManagement(teams);
   const readCursors = useReadCursors();
+  const initializedSnapshot = useRef<number | null>(null);
   const unreadReady = readCursors.loaded && readCursors.cursors.length > 0;
   const partition = useMemo(
     () => buildAgentDirectoryPartition({ agents, teams, sessions, filterText, lang, resolveModelLabel }),
@@ -179,23 +180,24 @@ export function AgentConversationDirectory({
   const { conversationAgents, specialAgents, teamBlocks } = partition;
   const visibleTeamBlocks = teamBlocks.filter((block) => !management.hiddenTeamIds.includes(block.team.teamId));
   useEffect(() => {
-    if (!readCursors.loaded || readCursors.cursors.length > 0) return;
-    const entries: MarkReadEntry[] = [];
+    if (!readCursors.loaded || readCursors.cursors.length || initializedSnapshot.current === readCursors.updatedAt) return;
+    const ids = new Set<string>();
     for (const session of sessions) {
-      const scopeId = String(session.id || "").trim();
-      if (scopeId) entries.push({ scopeKind: "conversation", scopeId });
+      const id = String(session.id || "").trim();
+      if (id) ids.add(id);
     }
     teamRoomsByTeamId?.forEach((rooms) => {
       for (const room of rooms) {
-        const scopeId = String(room.roomId || room.conversationId || "").trim();
-        if (scopeId) entries.push({ scopeKind: "conversation", scopeId });
+        const id = String(room.roomId || room.conversationId || "").trim();
+        if (id) ids.add(id);
       }
     });
-    if (!entries.length) return;
-    for (let start = 0; start < entries.length; start += 400) {
-      readCursors.markRead(entries.slice(start, start + 400));
-    }
-  }, [readCursors.loaded, readCursors.cursors.length, readCursors.markRead, sessions, teamRoomsByTeamId]);
+    if (!ids.size) return;
+    // Claim this empty snapshot before dispatch, including StrictMode replays.
+    // A failed write can retry on the next actual read, never on every paint.
+    initializedSnapshot.current = readCursors.updatedAt;
+    readCursors.markRead(Array.from(ids, scopeId => ({ scopeKind: "conversation", scopeId })));
+  }, [readCursors.loaded, readCursors.updatedAt, readCursors.cursors.length, readCursors.markRead, sessions, teamRoomsByTeamId]);
 
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>(() => ({
     ...DEFAULT_COLLAPSED_DIRECTORY_SECTIONS,

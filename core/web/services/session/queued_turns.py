@@ -281,7 +281,7 @@ def enqueue_session_queued_turn(
     model_parameters: dict[str, Any] | None = None,
     lang: str = "",
     steer_id: str = "",
-    record_steer_admission: bool = True,
+    retarget_from_turn_id: str = "",
 ) -> dict[str, Any]:
     """Append one validated user turn to the session queue (idempotent per submission id)."""
 
@@ -367,9 +367,10 @@ def enqueue_session_queued_turn(
         clear_session_queue_hold_in_conversation(conversation, s)
         _write_queued_turn_rows(s, normalized_session_id, conversation, [*rows, row])
         created = True
-    if created and record_steer_admission and _row_kind(row) == KIND_USER:
-        _record_queued_turn_steer_admission(s, normalized_session_id, row)
     if created and _row_kind(row) == KIND_USER:
+        # Queue storage owns delivery. Publish the change only after the row
+        # exists and before scheduling a worker that could promote it.
+        _record_queued_turn_steer_admission(s, normalized_session_id, row, retarget_from_turn_id)
         # waitsForPerson pendingQuestion one-time consumption: an accepted
         # queued person message counts as the person answering. Consumption
         # happens on arrival, not on drain — drained rows journal under the
@@ -390,7 +391,9 @@ def enqueue_session_queued_turn(
     return row
 
 
-def _record_queued_turn_steer_admission(s: Any, session_id: str, row: dict[str, Any]) -> None:
+def _record_queued_turn_steer_admission(
+    s: Any, session_id: str, row: dict[str, Any], retarget_from_turn_id: str = "",
+) -> None:
     """Journal the queue admission. A journal failure leaves the row in place."""
 
     from . import turn_steer
@@ -403,6 +406,12 @@ def _record_queued_turn_steer_admission(s: Any, session_id: str, row: dict[str, 
     except Exception:
         target_turn_id = ""
     try:
+        if retarget_from_turn_id:
+            turn_steer.record_delivery_changed(
+                session_id, steer_id=row["id"], turn_id=retarget_from_turn_id,
+                target_turn_id=retarget_from_turn_id, content=str(row.get("content") or ""),
+            )
+            return
         turn_steer.record_admitted(
             session_id,
             steer_id=str(row.get("id") or "").strip(),
