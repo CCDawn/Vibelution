@@ -925,17 +925,17 @@ describe("config route copy", () => {
   });
 
   it("splits model assets and git tooling into separate areas", () => {
-    expect(CONFIG_COPY.zh.groupModelingTitle).toBe("模型库");
-    expect(CONFIG_COPY.en.groupModelingTitle).toBe("Model Library");
+    expect(CONFIG_COPY.zh.groupModelingTitle).toBe("模型与服务商");
+    expect(CONFIG_COPY.en.groupModelingTitle).toBe("Models and providers");
 
     const visibleCopy = `${Object.values(CONFIG_COPY.zh).join("\n")}\n${Object.values(CONFIG_COPY.en).join("\n")}`;
     expect(visibleCopy).not.toContain("Git 提交模型");
     expect(visibleCopy).not.toContain("Git commit model");
   });
 
-  it("exposes the settings model library as asset-oriented inventory", () => {
-    expect(CONFIG_COPY.zh.modelsTitle).toBe("模型库");
-    expect(CONFIG_COPY.en.modelsTitle).toBe("Model Library");
+  it("groups provider accounts and model uses under model services", () => {
+    expect(CONFIG_COPY.zh.modelsTitle).toBe("模型服务");
+    expect(CONFIG_COPY.en.modelsTitle).toBe("Model services");
     expect(CONFIG_COPY.zh.modelCenterAccounts).toBe("服务商账号");
     expect(CONFIG_COPY.zh.modelScenarioChat).toBe("通用对话模型");
     expect(CONFIG_COPY.zh.modelScenarioImage).toBe("图片工具模型");
