@@ -813,6 +813,23 @@ def test_local_lan_base_url_is_added_to_no_proxy(monkeypatch):
     assert "192.168.20.63" in combined_no_proxy.split(",")
 
 
+def test_streaming_keeps_usage_without_per_chunk_sdk_callbacks(monkeypatch):
+    import litellm
+
+    chunks = [{"delta": "text"}, {"usage": {"completion_tokens": 1}}]
+
+    def complete(**payload):
+        assert litellm.disable_streaming_logging is True
+        assert payload["stream_options"] == {"include_usage": True}
+        assert "disable_streaming_logging" not in payload
+        return iter(chunks)
+
+    monkeypatch.setattr(litellm, "disable_streaming_logging", False, raising=False)
+    monkeypatch.setattr(litellm, "completion", complete)
+    stream = _default_completion_backend({"stream": True, "stream_options": {"include_usage": True}})
+    assert list(stream) == chunks
+
+
 def test_default_completion_backend_passes_service_root_to_litellm(monkeypatch):
     captured = {}
 

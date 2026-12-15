@@ -2628,6 +2628,7 @@ def _llm_new_httpx_client(
 def _default_completion_backend(payload: Dict[str, Any]) -> Any:
     _raise_if_llm_cancelled()
     try:
+        import litellm
         from litellm import completion
     except Exception as exc:  # pragma: no cover
         raise LLMError(
@@ -2639,6 +2640,11 @@ def _default_completion_backend(payload: Dict[str, Any]) -> Any:
     request_payload = dict(payload)
     if request_payload.get("base_url"):
         request_payload["base_url"] = _litellm_chat_completions_api_base(request_payload["base_url"])
+    # LiteLLM dispatches a separate logging job (and sync event loop) for
+    # each streamed token. Vibelution consumes no SDK stream callbacks and
+    # records its own telemetry and usage from the returned chunks. The flag
+    # is process-wide: keep it stable across concurrent streams.
+    litellm.disable_streaming_logging = True
     return completion(**request_payload)
 
 
