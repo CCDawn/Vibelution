@@ -232,6 +232,7 @@ def maybe_schedule_session_title_generation(
     message_source: str = "",
     had_previous_user_message: bool = False,
     title_still_placeholder: bool = False,
+    turn_id: str = "",
 ) -> bool:
     """Schedule one background title generation for a real user message.
 
@@ -263,5 +264,27 @@ def maybe_schedule_session_title_generation(
         name=f"session-title-{conversation_id}",
         daemon=True,
     )
-    thread.start()
+    if turn_id:
+        # Reserve the title on this exact turn before dispatch. It must not
+        # compete with the first response for the SDK import or connection.
+        s = _service()
+        with s._SESSION_TURN_CONTROLS_LOCK:
+            control = s._SESSION_TURN_CONTROLS.get(conversation_id)
+            if control is None or control.turn_id != turn_id or control.pending_title is not None:
+                return False
+            control.pending_title = thread
+    else:
+        thread.start()
     return True
+
+
+def start_pending_title(control: Any) -> None:
+    """First answer and terminal cleanup may race. Claim the thread only once."""
+    s = _service()
+    with s._SESSION_TURN_CONTROLS_LOCK:
+        thread, control.pending_title = control.pending_title, None
+    if thread is not None:
+        try:
+            thread.start()
+        except RuntimeError as exc:
+            s._debug_logger.warning(f"session title scheduling skipped: {exc}", tag="LOGS")

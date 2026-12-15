@@ -2048,3 +2048,22 @@ def test_current_release_still_gcs_frontend_storage(monkeypatch, tmp_path):
     assert result["skipped"] and not result["rebuilt"]
     assert calls == [tmp_path.resolve()]
     assert result["gc"] == {"removed": ["release-stale"], "skipped": []}
+
+
+def test_source_scan_skips_test_subtrees_and_avoids_duplicate_file_stats(tmp_path, monkeypatch):
+    web = _write_project(tmp_path)
+    folder = web / "src" / "__tests__"
+    folder.mkdir(exist_ok=True)
+    ignored = folder / "helper.ts"
+    ignored.write_text("ignored", encoding="utf-8")
+    original = Path.stat
+    calls = []
+
+    def count(path, *args, **kwargs):
+        calls.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", count)
+    paths = frontend_build._production_input_paths(web)
+    assert ignored not in paths and ignored not in calls
+    assert calls.count(web / "src" / "App.tsx") <= 1

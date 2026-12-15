@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 from .agent_runtime_retirement import (
     close_retired_runtime_agent_entries,
     retain_runtime_agent_entry_locked,
@@ -1010,6 +1011,7 @@ def _prepare_reused_agent(runtime_agent: Any, lease: Any) -> None:
         raise
 
 
+@snapshot_formal_workspace_paths()
 def _acquire_chat_agent_for_session(
     session_id: str,
     session_workspace: Path,

@@ -471,17 +471,15 @@ def _vite_config_local_references(web_dir: Path) -> list[Path]:
 
 def _production_input_paths(web_dir: Path) -> list[Path]:
     paths: list[Path] = []
-    web_depth = len(web_dir.parts)
     for name in _BUILD_INPUT_DIRS:
         root = web_dir / name
         if root.is_dir():
-            # rglob supplies lexical descendants of this exact root. Avoid
-            # walking every ancestor merely to classify each test filename;
-            # canonical target confinement remains checked in the scan below.
-            paths.extend(
-                path for path in root.rglob("*")
-                if path.is_file() and not _is_test_path(Path(*path.parts[web_depth:]))
-            )
+            # walk uses directory entries to classify files. Prune test
+            # subtrees before issuing any per-file stats on the startup path.
+            for directory, dirs, files in os.walk(root):
+                dirs[:] = [d for d in dirs if d.lower() not in {"__tests__", "__mocks__"}]
+                parent = Path(directory)
+                paths.extend(parent / file for file in files if not _is_test_path(Path(file)))
     paths.extend(_vite_config_local_references(web_dir))
     resolved_paths: set[Path] = set()
     resolved_parents: dict[Path, Path] = {}
@@ -490,9 +488,12 @@ def _production_input_paths(web_dir: Path) -> list[Path]:
         if stat.S_ISLNK(metadata.st_mode) or (
             getattr(metadata, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
-            resolved_paths.add(path.resolve())
+            if path.is_file():
+                resolved_paths.add(path.resolve())
             continue
-        # rglob yields the on-disk filename. Ordinary sibling files share the
+        if not stat.S_ISREG(metadata.st_mode):
+            continue
+        # walk yields the on-disk filename. Ordinary sibling files share the
         # same canonical parent, so resolve it once in this scan. Links and
         # Windows reparse points still need their complete target resolved.
         parent = resolved_parents.get(path.parent)

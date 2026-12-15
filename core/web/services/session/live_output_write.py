@@ -427,6 +427,11 @@ def _set_session_live_output(
             turn_id=output_turn_id,
             set_stage=False,
         )
+        control = s._get_session_turn_control(session_id)
+        if control is not None and control.turn_id == output_turn_id:
+            from .title_generation import start_pending_title
+
+            start_pending_title(control)
     if publish_full_snapshot:
         s._publish_session_detail_snapshot(session_id)
 

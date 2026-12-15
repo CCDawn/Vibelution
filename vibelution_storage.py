@@ -222,13 +222,22 @@ def resolve_project_storage_paths(
     *,
     projects_home: str | os.PathLike[str] | None = None,
 ) -> ProjectStoragePaths:
+    root = _resolve_project_root(project_root)
+    identity_signature = _file_signature(root / PROJECT_IDENTITY_RELATIVE_PATH)
+    return _storage_paths_for_signature(root, projects_home, identity_signature)
+
+
+def _storage_paths_for_signature(
+    root: Path,
+    projects_home: str | os.PathLike[str] | None,
+    identity_signature: tuple[str, bool, int, int],
+) -> ProjectStoragePaths:
+    """Reuse the caller's identity stat within this single routing lookup."""
     cache_key = (
-        str(project_root),
+        str(root),
         None if projects_home is None else str(projects_home),
         _env_fingerprint(PROJECTS_HOME_ENV, "LOCALAPPDATA"),
     )
-    root = _resolve_project_root(project_root)
-    identity_signature = _file_signature(root / PROJECT_IDENTITY_RELATIVE_PATH)
     with _STORAGE_CACHE_LOCK:
         cached = _STORAGE_PATHS_CACHE.get(cache_key)
         if cached is not None and cached[0] == identity_signature:
@@ -386,7 +395,7 @@ def resolve_active_project_storage_paths(
 
     root = _resolve_project_root(project_root)
     identity_signature = _file_signature(root / PROJECT_IDENTITY_RELATIVE_PATH)
-    target = resolve_project_storage_paths(root, projects_home=projects_home)
+    target = _storage_paths_for_signature(root, projects_home, identity_signature)
     marker_signature = _file_signature(storage_migration_state_path(target))
     if marker_signature[1]:
         # marker 存在即迁移定界：结果只依赖 identity/marker 内容，可安全缓存。
@@ -467,7 +476,7 @@ def _data_home_fingerprint(
     config_signature = _file_signature(resolved_config_path)
     configured_data_home: Path | None = None
     try:
-        target = resolve_project_storage_paths(root, projects_home=projects_home)
+        target = _storage_paths_for_signature(root, projects_home, identity_signature)
     except ProjectIdentityError:
         marker_signature: tuple[str, bool, int, int] | None = None
     else:

@@ -395,3 +395,25 @@ def test_sandbox_process_environment_warns_over_path_budget(monkeypatch, tmp_pat
         environment.sandbox_process_environment(project_root, "abcdef012345", platform="windows")
 
     assert "sandbox temp path" in caplog.text.lower()
+
+
+def test_storage_reuses_identity_stat_only_within_one_lookup(monkeypatch, tmp_path):
+    import vibelution_storage as storage
+
+    root = tmp_path / "repo"
+    identity = _write_identity(root)
+    monkeypatch.setenv(PROJECTS_HOME_ENV, str(tmp_path / "projects"))
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "data"))
+    resolve_project_workspace_home(root)
+    calls = []
+    signature = storage._file_signature
+
+    def record(path):
+        calls.append(path)
+        return signature(path)
+
+    monkeypatch.setattr(storage, "_file_signature", record)
+    resolve_project_workspace_home(root)
+    assert calls.count(identity) == 1
+    identity.write_text('{"schemaVersion": 1, "projectId": "replaced-id"}', encoding="utf-8")
+    assert resolve_active_project_storage_paths(root).project_id == "replaced-id"

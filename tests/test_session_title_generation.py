@@ -286,6 +286,7 @@ def test_submit_first_raw_message_schedules_title_generation(tmp_path, monkeypat
 
         assert first["accepted"] is True
         assert second["accepted"] is True
+        assert [entry.pop("turn_id") for entry in scheduled] == [first["turnId"], second["turnId"]]
         assert scheduled == [
             {
                 "session": session_id,
@@ -438,3 +439,31 @@ def test_run_title_generation_records_failure_event(monkeypatch):
     assert events[0]["level"] == "warning"
     assert events[0]["fields"]["sessionId"] == "session-a"
     assert events[0]["fields"]["errorType"] == "ValueError"
+
+
+def test_title_starts_after_first_answer_or_release_once(monkeypatch):
+    calls = []
+    session = "title-priority-test"
+    monkeypatch.setattr(title_generation.threading.Thread, "start", lambda th: calls.append(th.name))
+    monkeypatch.setattr(session_service, "_set_session_turn_progress_live_output", lambda *a, **kw: None)
+    monkeypatch.setattr(session_service, "_publish_session_assistant_delta", lambda *a, **kw: None)
+    monkeypatch.setattr(session_service, "_write_session_live_output_checkpoint", lambda *a, **kw: None)
+    for idx, answer in enumerate([True, False]):
+        turn = session_service._create_session_turn_control(session, turn_id=f"priority-{idx}")
+        try:
+            assert title_generation.maybe_schedule_session_title_generation(
+                session, message="hello", title_still_placeholder=True, turn_id=turn.turn_id,
+            )
+            assert len(calls) == idx
+            session_service._clear_session_turn_control(session, turn_id="stale")
+            assert len(calls) == idx
+            if answer:
+                for text in ("one", "one two"):
+                    session_service._set_session_live_output(
+                        session, turn_id=turn.turn_id, stage="assistant_response", content=text,
+                    )
+                    assert len(calls) == idx + 1
+        finally:
+            session_service._clear_session_turn_control(session, turn_id=turn.turn_id)
+            session_service._discard_session_live_output_state(session)
+        assert calls == [f"session-title-{session}"] * (idx + 1)

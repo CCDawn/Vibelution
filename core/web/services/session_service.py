@@ -1727,6 +1727,7 @@ class SessionTurnControl:
     stop_requested_at: str = ""
     stop_reason: str = ""
     released_to_user: bool = False
+    pending_title: threading.Thread | None = field(default=None, repr=False, compare=False)
     # Boundary pause (operator restart): a cooperative request the turn only
     # observes at run_loop step boundaries. It never joins the stop event, the
     # model-stream cancel probe or the tool cancel probe, so an in-flight model

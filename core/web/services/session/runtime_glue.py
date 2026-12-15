@@ -563,8 +563,14 @@ def _clear_session_turn_control(session_id: str, *, turn_id: str = "") -> None:
     s = _service()
     with s._SESSION_TURN_CONTROLS_LOCK:
         current = s._SESSION_TURN_CONTROLS.get(session_id)
-        if not turn_id or (current is not None and current.turn_id == turn_id):
-            s._SESSION_TURN_CONTROLS.pop(session_id, None)
+        if current is None or (turn_id and current.turn_id != turn_id):
+            return
+        s._SESSION_TURN_CONTROLS.pop(session_id, None)
+    # Tool-only and non-streaming turns need not publish a first text delta.
+    if getattr(current, "pending_title", None) is not None:
+        from .title_generation import start_pending_title
+
+        start_pending_title(current)
 
 
 def _close_previous_running_status_events(events: Any, current_name: str) -> list[dict[str, Any]]:

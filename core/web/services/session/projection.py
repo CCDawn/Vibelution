@@ -476,6 +476,7 @@ class _SessionJournalProjection:
         )
 
 
+@snapshot_formal_workspace_paths()
 def list_sessions(
     *,
     include_hidden_internal: bool = False,

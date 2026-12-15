@@ -2448,6 +2448,7 @@ def submit_session_message(
 
             title_generation.maybe_schedule_session_title_generation(
                 conversation_id,
+                turn_id=turn_control.turn_id,
                 message=message,
                 message_source=normalized_message_source,
                 had_previous_user_message=s._latest_user_message_index(previous_messages) >= 0,

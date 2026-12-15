@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 from core.infrastructure.atomic_io import atomic_write_json
+from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 from core.llm.agent_model_parameters import resolve_agent_model_context_window
 from core.web.services import agent_directory_service
 
@@ -1297,6 +1298,7 @@ def _agent_direct_session_query_summary(*, agent_id: str) -> dict[str, Any] | No
     return s._build_session_summary(conversation, hydrate_agent=False)
 
 
+@snapshot_formal_workspace_paths()
 def query_sessions(
     *,
     limit: int = 50,
