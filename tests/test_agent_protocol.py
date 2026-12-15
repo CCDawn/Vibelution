@@ -5427,7 +5427,7 @@ class TestLocalProviderBootstrap:
             "core.web.services.agent_directory_service",
             fromlist=["agent_directory_service"],
         )
-        monkeypatch.setattr(directory_module, "get_agent", lambda _agent_id, include_archived=False: agent_record)
+        monkeypatch.setattr(directory_module, "get_agent_parameter_snapshot", lambda _agent_id, include_archived=False: agent_record)
         monkeypatch.setattr(directory_module, "filter_llm_tools_for_current_agent", lambda tools: list(tools or []))
         created_models = []
 
@@ -5481,7 +5481,7 @@ class TestLocalProviderBootstrap:
         records: dict[str, dict] = {}
         monkeypatch.setattr(
             directory_module,
-            "get_agent",
+            "get_agent_parameter_snapshot",
             lambda agent_id, include_archived=False: records[agent_id],
         )
         monkeypatch.setattr(directory_module, "filter_llm_tools_for_current_agent", lambda tools: list(tools or []))
@@ -5604,7 +5604,11 @@ class TestLocalProviderBootstrap:
             "core.web.services.agent_directory_service",
             fromlist=["agent_directory_service"],
         )
-        monkeypatch.setattr(directory_module, "get_agent", lambda _agent_id, include_archived=False: agent_record)
+        def reject_ui_hydration(*args, **kwargs):
+            pytest.fail("model resolution must not hydrate the directory UI")
+
+        monkeypatch.setattr(directory_module, "get_agent", reject_ui_hydration)
+        monkeypatch.setattr(directory_module, "get_agent_parameter_snapshot", lambda _agent_id, include_archived=False: agent_record)
         monkeypatch.setattr(
             directory_module,
             "current_agent_runtime",
@@ -5715,7 +5719,7 @@ class TestLocalProviderBootstrap:
             "core.web.services.agent_directory_service",
             fromlist=["agent_directory_service"],
         )
-        monkeypatch.setattr(directory_module, "get_agent", lambda _agent_id, include_archived=False: agent_record)
+        monkeypatch.setattr(directory_module, "get_agent_parameter_snapshot", lambda _agent_id, include_archived=False: agent_record)
         monkeypatch.setattr(directory_module, "filter_llm_tools_for_current_agent", lambda tools: list(tools or []))
 
         class DummyClient:
@@ -7192,7 +7196,7 @@ class TestLocalProviderBootstrap:
             "core.web.services.agent_directory_service",
             fromlist=["agent_directory_service"],
         )
-        monkeypatch.setattr(directory_module, "get_agent", lambda _agent_id, include_archived=False: agent_record)
+        monkeypatch.setattr(directory_module, "get_agent_parameter_snapshot", lambda _agent_id, include_archived=False: agent_record)
         monkeypatch.setattr(directory_module, "filter_llm_tools_for_current_agent", lambda tools: list(tools or []))
         captured_models = []
 
@@ -7263,7 +7267,7 @@ class TestLocalProviderBootstrap:
             "core.web.services.agent_directory_service",
             fromlist=["agent_directory_service"],
         )
-        monkeypatch.setattr(directory_module, "get_agent", lambda _agent_id, include_archived=False: None)
+        monkeypatch.setattr(directory_module, "get_agent_parameter_snapshot", lambda _agent_id, include_archived=False: None)
         monkeypatch.setattr(directory_module, "filter_llm_tools_for_current_agent", lambda tools: list(tools or []))
 
         class DummyClient:
@@ -7313,7 +7317,7 @@ class TestLocalProviderBootstrap:
         )
         monkeypatch.setattr(
             directory_module,
-            "get_agent",
+            "get_agent_parameter_snapshot",
             lambda _agent_id, include_archived=False: {
                 "agentId": "agent-bad-slot",
                 "llmBindings": {"dialogue": {"modelId": "missing-model-id"}},
@@ -7346,7 +7350,7 @@ class TestLocalProviderBootstrap:
         )
         monkeypatch.setattr(
             directory_module,
-            "get_agent",
+            "get_agent_parameter_snapshot",
             lambda _agent_id, include_archived=False: {
                 "agentId": "agent-missing-subagent-slot",
                 "llmBindings": {"dialogue": {"modelId": "dialogue-model-id"}},

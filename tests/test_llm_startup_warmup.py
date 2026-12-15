@@ -111,6 +111,40 @@ def test_llm_warmup_waits_for_routes_ready_and_runs_off_loop(monkeypatch):
     assert calls[0][1]["staggerMs"] == 0
 
 
+def test_local_imports_use_the_settle_window_without_advancing_probes(monkeypatch):
+    monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
+    monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0.06")
+    events = []
+    imports = {"agent": {"ok": True, "ms": 1}}
+    monkeypatch.setattr(warmup, "preload_chat_dependencies", lambda: events.append("local") or imports)
+    monkeypatch.setattr(warmup, "run_llm_startup_warmup", lambda **kwargs: events.append(kwargs))
+
+    async def run():
+        app = FastAPI()
+        app.state.web_routes_ready_event = asyncio.Event()
+        task = asyncio.create_task(lifecycle._run_llm_warmup_after_routes_ready(app, startup_jobs=StartupJobGroup()))
+        await asyncio.sleep(0)
+        assert not events
+        start = asyncio.get_running_loop().time()
+        app.state.web_routes_ready_event.set()
+        await task
+        assert asyncio.get_running_loop().time() - start >= 0.055
+
+    asyncio.run(run())
+    assert events[0] == "local"
+    assert events[1]["preload"] is imports
+    assert events[1]["gate_timings"]["staggerMs"] == 60
+
+
+def test_early_imports_honor_both_switches(monkeypatch):
+    monkeypatch.setattr(warmup, "prewarm_llm_imports", lambda: (_ for _ in ()).throw(AssertionError()))
+    monkeypatch.setenv(warmup.LLM_STARTUP_WARMUP_ENV, "0")
+    assert warmup.preload_chat_dependencies() is None
+    monkeypatch.delenv(warmup.LLM_STARTUP_WARMUP_ENV)
+    monkeypatch.setattr("config.get_config", lambda: _relay_config(**{"llm.startup_warmup": False}))
+    assert warmup.preload_chat_dependencies() is None
+
+
 def test_llm_warmup_never_probes_under_pytest(monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(lifecycle, "_llm_startup_warmup_worker", lambda *_a, **_k: calls.append("ran"))
@@ -165,6 +199,7 @@ def test_prewarm_llm_imports_covers_call_path_modules_without_heavy_import(monke
 
     assert requested == [entry[1] for entry in warmup._LLM_CALL_PATH_IMPORTS]
     assert set(results) == {
+        "agent",
         "httpx",
         "openai",
         "litellm.completion",

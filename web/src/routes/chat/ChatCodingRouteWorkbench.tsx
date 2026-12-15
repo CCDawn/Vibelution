@@ -1672,7 +1672,13 @@ export function ChatCodingRouteWorkbench() {
   // detail.queuedTurns instead of holding a local follow-up list.
   const sessionFollowupQueues = useMemo<Record<string, ComposerQueueItem[]>>(() => {
     const sessionId = String(detail?.id || "").trim();
-    const rows = detail?.queuedTurns ?? [];
+    const queued = detail?.queuedTurns ?? [];
+    if (!queued.length) return {};
+    // Inline submissions keep their original, status-bearing timeline row.
+    // Only native queue entries without a visible guide need a second surface.
+    const visibleGuides = new Set(detail?.messages?.flatMap(message =>
+      message.role === "user" && message.metadata?.steerId ? [message.metadata.steerId] : []));
+    const rows = queued.filter(row => !visibleGuides.has(row.id) || row.lastError);
     if (!sessionId || !rows.length) {
       return {};
     }
@@ -1693,7 +1699,7 @@ export function ChatCodingRouteWorkbench() {
         };
       }),
     };
-  }, [detail?.id, detail?.queuedTurns]);
+  }, [detail?.id, detail?.queuedTurns, detail?.messages]);
   const sessionToolApprovalRuntimeActive = runtimeHasChatTurnForSession(runtime, activeSessionId);
   const sessionToolApprovalsQuery = useSessionToolApprovalsQuery({
     sessionId: activeSessionId,

@@ -4,7 +4,7 @@ import { sessionTurnItemOrderSequence } from "../../agent-thread/turnItemOrder";
 import { isSteerGuidanceMessage } from "./conversationMessagePredicates";
 
 type Guide = Extract<ConversationMessage, { role: "user" }>;
-type Boundary = { guide: Guide; sequence: number };
+type Boundary = { guide: Guide; sequence: number; itemId?: string; offset?: number };
 
 function positiveSequence(value: unknown): number | undefined {
   const sequence = typeof value === "number" ? value : Number(value);
@@ -19,7 +19,7 @@ export function guidanceDeliveryLabel(
   message: ConversationMessage,
   lang: "zh" | "en",
 ): string {
-  const delivery = message.metadata?.turnSteerDelivery;
+  const delivery = message.metadata?.guidanceDelivery ?? message.metadata?.turnSteerDelivery;
   if (delivery === "guide") return lang === "zh" ? "内联当前轮" : "In this turn";
   if (delivery === "queue") return lang === "zh" ? "排队下一轮" : "Queued next";
   return "";
@@ -85,9 +85,14 @@ function splitTurn(source: AssistantConversationTurn, guides: Guide[]): Conversa
     // Acknowledgement changes the badge, never the position of a submitted message.
     // Until work actually follows a pending guide, keep the preceding row live.
     const sequence = positiveSequence(guide.metadata?.guidanceSequence);
-    if (sequence === undefined || (guidanceDisplayState(guide) !== "drained"
+    const anchor = guide.metadata?.guidanceAnchor as { itemId?: string; offset?: number } | undefined;
+    const offset = positiveSequence(anchor?.offset);
+    const anchored = offset && anchor?.itemId && source.turnItems.some(
+      item => item.type === "agent_message" && item.itemId === anchor.itemId && item.text.length > offset,
+    );
+    if (sequence === undefined || (!anchored && guidanceDisplayState(guide) !== "drained"
       && lastSequence <= sequence)) waiting.push(guide);
-    else boundaries.push({ guide, sequence });
+    else boundaries.push({ guide, sequence, itemId: anchor?.itemId, offset });
   }
   boundaries.sort((left, right) => left.sequence - right.sequence);
   if (!boundaries.length) return [source, ...waiting];
@@ -97,8 +102,23 @@ function splitTurn(source: AssistantConversationTurn, guides: Guide[]): Conversa
     // Revisions update content/status without changing where work began. The
     // server persists creation anchors for provisional as well as native items.
     const sequence = sessionTurnItemOrderSequence(item);
-    const index = boundaries.filter((boundary) => sequence > boundary.sequence).length;
-    buckets[index].push(item);
+    let index = 0;
+    let start = 0;
+    for (const [i, boundary] of boundaries.entries()) {
+      if (item.type === "agent_message" && boundary.itemId === item.itemId && boundary.offset) {
+        // The same streamed item may span several user submissions. Keep
+        // each completed prefix in its original slot across revisions.
+        const end = Math.max(start, Math.min(boundary.offset, item.text.length));
+        if (end > start) {
+          buckets[index].push({ ...item, text: item.text.slice(start, end), status: "completed", terminal: true });
+        }
+        start = end;
+        index = i + 1;
+      } else if (sequence > boundary.sequence) index = i + 1;
+    }
+    if (start && item.type === "agent_message") {
+      if (start < item.text.length) buckets[index].push({ ...item, text: item.text.slice(start) });
+    } else buckets[index].push(item);
   }
   // A stop/failure can settle after the guide was drained but before another
   // item arrived. Keep the canonical actions/status on the last real segment.

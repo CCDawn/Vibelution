@@ -783,6 +783,7 @@ export function submitSessionGuidance(
     attachmentIds?: string[];
     references?: SessionReferenceAttachment[];
     /** 提交身份：服务器把它写进 journal metadata，前端据此认领回显行。 */
+    steeredQueuedTurnId?: string;
     clientSubmissionId?: string;
   },
 ): Promise<SessionDetail> {

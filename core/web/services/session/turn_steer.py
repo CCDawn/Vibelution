@@ -20,7 +20,7 @@ import threading
 from typing import Any
 from uuid import uuid4
 
-from core.chat.turn_journal import EVENT_TURN_STEER, EVENT_USER_MESSAGE, TERMINAL_EVENTS
+from core.chat.turn_journal import EVENT_SESSION_RECOVERY_RESUMED, EVENT_TURN_STEER, EVENT_USER_MESSAGE, TERMINAL_EVENTS
 
 TURN_STEER_SCHEMA = "turn_steer.v1"
 DELIVERY_GUIDE = "guide"
@@ -32,14 +32,6 @@ DISPOSITION_DRAINED = "drained"
 DISPOSITION_DISPLAY_ITEM_STARTED = "display_item_started"
 DISPOSITION_DISPLAY_CONTENT_REBASED = "display_content_rebased"
 _GUIDANCE_KINDS = frozenset({"user_guidance", "user_interrupt_guidance"})
-
-# Model-facing wrapper for a mid-turn steer. UI keeps the raw journal content;
-# only the injected copy carries the "not a new turn" framing.
-_GUIDE_MODEL_PREAMBLE = (
-    "[User steer during the running turn]\n"
-    "The user sent this while you were working. Address it as you continue the "
-    "current turn; it is not a new conversation turn.\n\n"
-)
 
 
 def _service():
@@ -291,8 +283,13 @@ def guidance_metadata_from_events(events: Any) -> dict[str, dict[str, Any]]:
     event_list = list(events or [])
     guides: dict[str, Any] = {}
     terminal_turn_ids: set[str] = set()
+    resumed: dict[str, str] = {}
     for event in event_list:
         event_type = str(getattr(event, "event_type", "") or "")
+        if event_type == EVENT_SESSION_RECOVERY_RESUMED:
+            recovery = (getattr(event, "payload", None) or {}).get("recovery") or {}
+            if recovery.get("recoveredTurnId") and recovery.get("resumedTurnId"):
+                resumed[recovery["recoveredTurnId"]] = recovery["resumedTurnId"]
         if event_type in TERMINAL_EVENTS:
             terminal_turn_ids.add(str(getattr(event, "turn_id", "") or "").strip())
         if event_type != EVENT_USER_MESSAGE:
@@ -384,6 +381,10 @@ def guidance_metadata_from_events(events: Any) -> dict[str, dict[str, Any]]:
                 guidanceState="promoted",
                 guidanceDelivery=str(payload.get("delivery") or DELIVERY_QUEUE),
             )
+    for event_id, guide in guides.items():
+        target = resumed.get(guide.turn_id)
+        if target and result[event_id]["guidanceState"] in {"pending", "unconfirmed"}:
+            result[event_id].update(guidanceState="resumed", guidanceTargetTurnId=target)
     return result
 
 
@@ -409,7 +410,7 @@ def restore_guidance_display_messages(messages: list[dict[str, Any]], events: An
         if (
             event_id and event_id not in displayed_ids
             and str(metadata.get("kind") or "").strip() in _GUIDANCE_KINDS
-            and str(payload.get("content") or "").strip()
+            and (str(payload.get("content") or "").strip() or payload.get("attachments") or payload.get("references"))
             and getattr(event, "visible_in_model", True)
         ):
             missing.add(event_id)
@@ -596,7 +597,6 @@ def fallback_pending_guides_to_queue(
     exists) is moved; ``pending`` turns are still running and their worker
     owns the next drain. Failures are swallowed so settlement never breaks.
     """
-    s = _service()
     event_list = list(events or [])
     state = guidance_metadata_from_events(event_list)
     queued = 0
@@ -616,29 +616,14 @@ def fallback_pending_guides_to_queue(
         if guide_state != "unconfirmed":
             continue
         content = str(payload.get("content") or "").strip()
-        if not content:
+        if not content and not payload.get("attachments") and not payload.get("references"):
             continue
         steer_id = str(metadata.get("steerId") or event_id).strip()
         try:
-            record_delivery_changed(
-                session_id,
-                steer_id=steer_id,
-                turn_id=turn_id,
-                target_turn_id=turn_id,
-                content=content,
-            )
-            s.enqueue_session_queued_turn(
-                session_id,
-                content=content,
-                attachments=[],
-                references=[],
-                mental_model_enabled=None,
-                runtime_status_enabled=None,
-                turn_mode="",
-                write_intent=None,
-                client_submission_id=f"steer:{steer_id}",
-                steer_id=steer_id,
-                record_steer_admission=False,
+            retarget_unjournaled_guide(
+                session_id, steer_id=steer_id, turn_id=turn_id, content=content,
+                attachments=list(payload.get("attachments") or []),
+                references=list(payload.get("references") or []),
                 lang=lang,
             )
             queued += 1
@@ -653,29 +638,24 @@ def retarget_unjournaled_guide(
     steer_id: str,
     turn_id: str,
     content: str,
+    attachments: list[dict[str, Any]] | None = None,
+    references: list[dict[str, Any]] | None = None,
     lang: str = "",
 ) -> dict[str, Any] | None:
-    """Move a guide that never became a user message onto the next-turn queue."""
+    """Move a missed guide to the native queue before reporting delivery."""
 
     s = _service()
-    record_delivery_changed(
-        session_id,
-        steer_id=steer_id,
-        turn_id=turn_id,
-        target_turn_id=turn_id,
-        content=content,
-    )
     return s.enqueue_session_queued_turn(
         session_id,
         content=content,
-        attachments=[],
-        references=[],
+        attachments=attachments or [],
+        references=references or [],
         mental_model_enabled=None,
         runtime_status_enabled=None,
         turn_mode="",
         write_intent=None,
         client_submission_id=f"steer:{steer_id}",
         steer_id=steer_id,
-        record_steer_admission=False,
+        retarget_from_turn_id=turn_id,
         lang=lang,
     )

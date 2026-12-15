@@ -43,12 +43,12 @@ def _payload(cursors: list[dict[str, str]]) -> dict[str, Any]:
 
 
 @router.get("")
-async def read_cursors_snapshot() -> dict[str, Any]:
+def read_cursors_snapshot() -> dict[str, Any]:
     return _payload(list_read_cursors())
 
 
 @router.post("")
-async def read_cursors_mark(payload: MarkReadPayload) -> dict[str, Any]:
+def read_cursors_mark(payload: MarkReadPayload) -> dict[str, Any]:
     entries = [entry.model_dump(by_alias=True) for entry in payload.entries]
     try:
         cursors = mark_read(entries)

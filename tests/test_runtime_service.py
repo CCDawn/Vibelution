@@ -590,6 +590,22 @@ def test_restart_pause_boundary_seconds_env_contract(monkeypatch):
     assert runtime_service.restart_pause_boundary_seconds() == 10.0
 
 
+def test_restart_preserves_time_for_partial_save_and_active_work_readback(monkeypatch):
+    controller = SimpleNamespace(turn_id="turn-pause")
+    calls = _pause_harvest_fixtures(monkeypatch, controller=controller)
+    _install_terminal_gate(monkeypatch, settled_sessions=set())
+    now = runtime_service.time.monotonic()
+    monkeypatch.setattr(runtime_service, "time", SimpleNamespace(
+        monotonic=lambda: now,
+        sleep=lambda *_: pytest.fail("pause used the time reserved for readback"),
+    ))
+    assert not runtime_service._pause_and_wait_chat_turn_for_restart(
+        "chat", stop_reason="electron_user_restart", budget_seconds=10,
+        deadline=now + runtime_service.SHUTDOWN_HARVEST_ITEM_WAIT_SECONDS,
+    )
+    assert calls == [("pause", "chat", "electron_user_restart")]
+
+
 def test_restart_harvest_pause_settles_within_budget_without_hard_stop(monkeypatch):
     """(g) 预算内落定：只发暂停，不触发硬停，条目标记 pauseBoundary。"""
 

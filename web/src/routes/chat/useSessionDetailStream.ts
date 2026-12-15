@@ -504,7 +504,7 @@ export function useSessionDetailStream({
         if (disposed) {
           return;
         }
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
         // The reconnect re-baselines the gate through the stream open handler;
         // once the backoff ladder is exhausted only the authoritative refetch
         // keeps running so a flapping transport cannot loop reconnects.
@@ -854,7 +854,7 @@ export function useSessionDetailStream({
         scheduleAssistantDeltaFrame();
       }
       if (decision.shouldInvalidateSession) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
       }
     }
 
@@ -895,7 +895,7 @@ export function useSessionDetailStream({
       if (expansion.gaps.length) {
         stats.dropped += 1;
         logAppendGaps(expansion.gaps, trace);
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
         forceCloseStream("append_gap");
         return;
       }
@@ -977,7 +977,7 @@ export function useSessionDetailStream({
             sessionStreamTerminalLoggedRef.current[streamSessionId] = true;
             // One canonical readback so the tombstone / eviction paths engage
             // without waiting for the next poll beat.
-            void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
             postBrowserTelemetry({
               phase: "session_stream",
               eventCode: "browser.session_stream.terminal_failure",
@@ -1008,7 +1008,7 @@ export function useSessionDetailStream({
           errorAtMs - lastErrorRefreshAtMs >= SESSION_STREAM_ERROR_REFRESH_MIN_INTERVAL_MS;
         if (shouldRefreshAuthoritativeDetail) {
           sessionStreamErrorRefreshAtRef.current[streamSessionId] = errorAtMs;
-          void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+          void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
         }
         if (!sessionStreamErrorLoggedRef.current[streamSessionId]) {
           sessionStreamErrorLoggedRef.current[streamSessionId] = true;
@@ -1165,7 +1165,7 @@ export function useSessionDetailStream({
         // Journal replay frames are diagnostic only; the session detail query
         // remains authoritative for every replay outcome. Partial replay also
         // uses this refetch to restore the bounded-window gap.
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
       }
       postBrowserTelemetry({
         phase: "session_stream",
@@ -1304,7 +1304,7 @@ export function useSessionDetailStream({
         pageInstanceId: getPageInstanceId(),
       },
     });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId) });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.session(streamSessionId), exact: true });
     forceCloseStreamRef.current("manual_reconnect");
   }, [activeSessionId, queryClient]);
 

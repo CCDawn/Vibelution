@@ -1226,11 +1226,13 @@ def _finish_session_turn_worker(
     try:
         from .turn_steer import fallback_pending_guides_to_queue
 
-        fallback_pending_guides_to_queue(
-            session_id,
-            turn_id,
-            s._load_session_conversation_events_cached(session_id),
-        )
+        reason = s._get_turn_control_stop_reason(turn_control) or s._get_turn_control_pause_reason(turn_control)
+        if reason not in {"electron_user_restart", "electron_user_close", "runtime_shutdown"}:
+            fallback_pending_guides_to_queue(
+                session_id,
+                turn_id,
+                s._load_session_conversation_events_cached(session_id),
+            )
     except Exception:
         pass
     s._record_session_turn_lifecycle_event(

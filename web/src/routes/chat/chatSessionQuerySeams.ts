@@ -104,7 +104,7 @@ export function useSessionToolApprovalsRefetchInterval(
       if (busy) {
         return 2_000;
       }
-      return 4_000;
+      return 12_000;
     },
     [
       directSessionPanelActive,

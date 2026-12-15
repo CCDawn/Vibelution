@@ -655,7 +655,7 @@ class AgentRuntime:
         try:
             from core.web.services import agent_directory_service
 
-            agent = agent_directory_service.get_agent(agent_id, include_archived=False)
+            agent = agent_directory_service.get_agent_parameter_snapshot(agent_id, include_archived=False)
             agent = self._agent_with_runtime_llm_binding_snapshot(agent)
             if not llm_slot:
                 bindings = agent.get("llmBindings") if isinstance(agent, dict) else {}
@@ -1034,7 +1034,7 @@ class AgentRuntime:
         try:
             from core.web.services import agent_directory_service
 
-            agent = agent_directory_service.get_agent(agent_id, include_archived=False)
+            agent = agent_directory_service.get_agent_parameter_snapshot(agent_id, include_archived=False)
             if not isinstance(agent, dict) or not agent:
                 return
             policy = agent_directory_service.effective_agent_context_compression_policy(
@@ -1817,7 +1817,7 @@ class AgentRuntime:
         try:
             from core.web.services import agent_directory_service
 
-            agent = agent_directory_service.get_agent(agent_id, include_archived=False)
+            agent = agent_directory_service.get_agent_parameter_snapshot(agent_id, include_archived=False)
             resolved = resolve_agent_llm(
                 agent,
                 slot,

@@ -615,7 +615,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     await act(async () => { finishSecond({ ...running, guidanceDelivery: "dropped" }); });
   });
 
-  it.each(["dropped", "transport", "delete", "direct guidance dropped", "direct guidance after settlement"] as const)("keeps the same-sequence authoritative queue after %s", async (failure) => {
+  it.each(["dropped", "transport", "accepted", "direct guidance dropped", "direct guidance after settlement"] as const)("keeps the same-sequence authoritative queue after %s", async (failure) => {
     const sessionId = "session-1";
     const key = queryKeys.session(sessionId);
     const queryClient = new QueryClient();
@@ -630,18 +630,13 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     if (steerQueue) vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce([currentRow]);
     let finishGuidance!: (detail: SessionDetail) => void;
     let rejectGuidance!: (error: Error) => void;
-    let rejectDelete!: (error: Error) => void;
     vi.mocked(submitSessionGuidance).mockImplementationOnce(() => new Promise((resolve, reject) => {
       finishGuidance = resolve; rejectGuidance = reject;
-    }));
-    if (failure === "delete") vi.mocked(removeSessionQueuedTurn).mockImplementationOnce(() => new Promise((_resolve, reject) => {
-      rejectDelete = reject;
     }));
     await mountNode(<QueryClientProvider client={queryClient}>
       <MutationsHarness queryClient={queryClient} guidanceVars={{ sessionId, content: "First", mode: "safe" }} steerQueue={steerQueue} />
     </QueryClientProvider>);
     await act(async () => container?.querySelector<HTMLButtonElement>(`[data-testid="${steerQueue ? "steer-queue" : "guide"}"]`)?.click());
-    if (failure === "delete") await act(async () => finishGuidance({ ...running, guidanceDelivery: "guide" }));
     const nextTurn = settled
       ? { activeTurnId: "", currentPhase: "failed", status: "failed", lastTurnTerminalTurnId: "turn-2", terminalReason: "failed_provider" }
       : { activeTurnId: "turn-2", currentPhase: "stopping", stopRequested: true, stopRequestedAt: "2026-12-03T10:00:00Z" };
@@ -651,12 +646,12 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       if (settled) finishGuidance({ ...running, activeTurnId: "", currentPhase: "completed", status: "completed",
         lastTurnTerminalTurnId: "turn-1", terminalReason: "completed", guidanceDelivery: "dropped" });
       if (failure === "transport") rejectGuidance(new Error("guidance response failed"));
-      if (failure === "delete") rejectDelete(new Error("delete response failed"));
+      if (failure === "accepted") finishGuidance({ ...running, guidanceDelivery: "guide" });
       await new Promise(resolve => setTimeout(resolve, 0));
     });
     expect(readCachedQueueIds(queryClient, sessionId)).toEqual(["q-2"]);
     expect(queryClient.getQueryData(key)).toMatchObject(nextTurn);
-    if (failure !== "delete") expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
   });
 
   it("does not apply an older queue GET after a same-content native snapshot", async () => {
@@ -1070,8 +1065,9 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       content: "先不要改测试",
       mode: "safe",
       steeredQueuedTurnId: "q-1",
+      clientSubmissionId: "queue-q-1",
     });
-    expect(removeSessionQueuedTurn).toHaveBeenCalledWith("session-1", "q-1");
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
     expect(mutations.submitTurnMutation.mutate).not.toHaveBeenCalled();
   });
 
@@ -1099,7 +1095,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
   });
 
-  it.each(["guide", "queue", "interrupt"])("steers a queued turn optimistically and rebases after a %s receipt and delete", async (delivery) => {
+  it.each(["guide", "queue", "interrupt"])("steers a queued turn optimistically and rebases after a %s receipt without a second delete", async (delivery) => {
     const guidance = vi.fn();
     let resolveGuidance: (() => void) | undefined;
     const mutations = {
@@ -1148,16 +1144,17 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
       content: "第一条",
       mode: "safe",
       steeredQueuedTurnId: "q-1",
+      clientSubmissionId: "queue-q-1",
     });
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
 
-    // Guidance answers and the DELETE rebases the authoritative rows.
+    // Guidance answers and the queue GET rebases the authoritative rows.
     await act(async () => {
       resolveGuidance?.();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(removeSessionQueuedTurn).toHaveBeenCalledTimes(1);
-    expect(removeSessionQueuedTurn).toHaveBeenCalledWith("session-1", "q-1");
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+    expect(listSessionQueuedTurns).toHaveBeenCalledWith("session-1");
     expect(readCachedQueue()).toEqual([]);
   });
 
@@ -1220,12 +1217,13 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
     expect(readCachedQueue()).toEqual(["q-1", "q-2"]);
 
-    // Settled: guidance answers and the DELETE rebases.
+    // Settled: guidance answers and the queue GET rebases.
     await act(async () => {
       resolveGuidance?.();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(removeSessionQueuedTurn).toHaveBeenCalledTimes(1);
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+    expect(listSessionQueuedTurns).toHaveBeenCalledWith("session-1");
     expect(readCachedQueue()).toEqual([]);
   });
 
@@ -1274,13 +1272,13 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
   });
 
-  it("reconciles with the native queue and reports when DELETE fails", async () => {
+  it("keeps the accepted insertion withdrawn when the native recheck fails", async () => {
     const { mutations, guidance } = createMutations();
     let errors: Record<string, string> = {};
-    let rejectRemove: ((error: Error) => void) | undefined;
-    vi.mocked(removeSessionQueuedTurn).mockImplementationOnce(
+    let rejectRead: ((error: Error) => void) | undefined;
+    vi.mocked(listSessionQueuedTurns).mockImplementationOnce(
       () => new Promise<SessionQueuedTurn[]>((_resolve, reject) => {
-        rejectRemove = reject;
+        rejectRead = reject;
       }),
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1292,7 +1290,6 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
         { id: "q-2", position: 2, status: "queued", content: "第二条" },
       ],
     } as SessionDetail);
-    vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce(queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))!.queuedTurns!);
     await mount({
       busy: true,
       draft: "",
@@ -1316,13 +1313,13 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(readCachedQueue()).toEqual(["q-2"]);
 
     await act(async () => {
-      rejectRemove?.(new Error("网络断了"));
+      rejectRead?.(new Error("网络断了"));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    // The row returns to its pre-intent slot and the failure is surfaced.
-    expect(readCachedQueue()).toEqual(["q-1", "q-2"]);
-    expect(errors["session-1"]).toContain("网络断了");
+    expect(readCachedQueue()).toEqual(["q-2"]);
+    expect(removeSessionQueuedTurn).not.toHaveBeenCalled();
+    expect(errors["session-1"]).toContain("暂时无法核对排队消息");
     expect(guidance).toHaveBeenCalledTimes(1);
   });
 
@@ -1360,7 +1357,7 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     // The late receipt cannot remove or reintroduce a row owned by queue writes.
     const paintedRows = queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))?.queuedTurns ?? [];
     expect(paintedRows.map((row) => row.id)).toEqual(["q-1", "q-2"]);
-    expect(submitSessionGuidance).toHaveBeenCalledWith("session-1", { content: "第一条", mode: "safe" });
+    expect(submitSessionGuidance).toHaveBeenCalledWith("session-1", { content: "第一条", mode: "safe", steeredQueuedTurnId: "q-1" });
   });
 
   it("updates a queued turn's content through the server patch", async () => {

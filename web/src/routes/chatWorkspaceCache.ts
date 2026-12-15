@@ -13,7 +13,7 @@ import { markSessionDeleteTombstone } from "./sessionDeleteTombstone";
 // the detail snapshot and invalidates the timeline key directly.
 
 type QueryClientLike = {
-  invalidateQueries: (options: { queryKey: QueryKey }) => Promise<unknown> | unknown;
+  invalidateQueries: (options: { queryKey: QueryKey; exact?: boolean }) => Promise<unknown> | unknown;
   removeQueries?: (options: { queryKey: QueryKey; exact?: boolean }) => void;
 };
 
@@ -36,9 +36,14 @@ function uniqueQueryKeys(keys: QueryKey[]): QueryKey[] {
   });
 }
 
-function invalidateAll(queryClient: QueryClientLike, keys: QueryKey[]) {
+function invalidateAll(queryClient: QueryClientLike, keys: QueryKey[], directTurn = false) {
   return Promise.all(
-    uniqueQueryKeys(keys).map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+    uniqueQueryKeys(keys).map((queryKey) => queryClient.invalidateQueries({
+      queryKey,
+      // Direct turns change the list and the current detail. A prefix match
+      // here also refetched settings and budgets for every mounted session.
+      ...(directTurn && queryKey[0] === "sessions" && queryKey[1] !== "query" ? { exact: true } : {}),
+    })),
   );
 }
 
@@ -54,24 +59,27 @@ export function createChatWorkspaceCache(queryClient: QueryClientLike) {
       return invalidateAll(queryClient, [
         queryKeys.session(sessionId),
         queryKeys.sessions(),
+        ["sessions", "query"],
         queryKeys.runtimeSummary(),
-      ]);
+      ], true);
     },
     afterDirectTurnAccepted(sessionId: string) {
       return invalidateAll(queryClient, [
         queryKeys.sessions(),
+        ["sessions", "query"],
         queryKeys.conversations(),
         queryKeys.runtimeSummary(),
         queryKeys.session(sessionId),
-      ]);
+      ], true);
     },
     afterDirectTurnFailed(sessionId: string) {
       return invalidateAll(queryClient, [
         queryKeys.session(sessionId),
         queryKeys.sessions(),
+        ["sessions", "query"],
         queryKeys.conversations(),
         queryKeys.runtimeSummary(),
-      ]);
+      ], true);
     },
     afterSessionChanged(options: ChatWorkspaceCacheOptions = {}) {
       return invalidateAll(queryClient, [
