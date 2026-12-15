@@ -606,6 +606,7 @@ export function submitSessionMessage(
   return fetchJson<SessionTurnAcceptedResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/messages`,
     {
+      priority: "high",
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -748,6 +749,7 @@ export function switchSessionHead(
 // replacing the cached message list; the worker publishes the full detail.
 export function stopSessionTurn(sessionId: string, turnId: string): Promise<SessionDetail> {
   return fetchJson<SessionDetail>(`/api/sessions/${encodeURIComponent(sessionId)}/stop`, {
+    priority: "high",
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -790,6 +792,7 @@ export function submitSessionGuidance(
   return fetchJson<SessionDetail>(
     `/api/sessions/${encodeURIComponent(sessionId)}/guidance`,
     {
+      priority: "high",
       method: "POST",
       headers: {
         "Content-Type": "application/json",

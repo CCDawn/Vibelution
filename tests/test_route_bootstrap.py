@@ -781,8 +781,14 @@ def test_chat_operations_work_with_real_router_while_remaining_imports_are_block
 
 def test_startup_operations_match_only_reviewed_methods_and_complete_route_shapes():
     from core.web.route_bootstrap import is_startup_route_path
-    from core.web.routes import sessions
+    from core.web.routes import read_cursors, sessions
 
+    for method in ("GET", "POST"):
+        assert any(route.path == "/read-cursors" and method in route.methods for route in read_cursors.router.routes)
+        assert is_startup_route_path("/api/read-cursors", method=method)
+    assert not is_startup_route_path("/api/read-cursors", method="DELETE")
+    assert not is_startup_route_path("/api/read-cursors/extra", method="GET")
+    assert not is_startup_route_path("/api/sessions/chat-ready/composer-example", method="POST")
     assert is_startup_route_path("/api/agent-plugins/virtual-human-life/companion-activity", method="GET")
     assert is_startup_route_path("/api/agent-plugins/virtual-human-life/companion-bindings", method="GET")
     for path in (
@@ -794,6 +800,7 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         assert not is_startup_route_path(path, method="POST")
     for path, method in (
         ("/sessions", "POST"), ("/sessions/{session_id}", "GET"),
+        ("/sessions/{session_id}/composer-example", "GET"),
         ("/sessions/{session_id}/select", "POST"), ("/sessions/{session_id}/messages", "POST"),
         ("/sessions/{session_id}/events", "GET"), ("/sessions/{session_id}/stop", "POST"),
         ("/sessions/{session_id}/guidance", "POST"), ("/sessions/{session_id}/tool-approvals", "GET"),
@@ -855,6 +862,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
     first = router_registry.import_web_route_modules(startup_only=True)
     later = router_registry.import_web_route_modules(startup_only=False)
     assert set(first) == {
+        "core.web.routes.read_cursors",
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",
         "core.web.routes.agent_plugins", "core.web.routes.agent_assets",

@@ -108,7 +108,7 @@ import { shouldShowNextStateSignalInConversation } from "../../components/conver
 import { VButton, VConfirmDialog, VContextualHint, VInput, VNativeInput, VStateSurface, VTooltip, type VButtonProps } from "../../components/vui";
 import { collectBrowserPageSnapshot, postBrowserTelemetry } from "../../app/browserTelemetry";
 import { getPageInstanceId } from "../../app/pageInstance";
-import { usePageVisibility, useStartupWarmup } from "../../app/pollingPolicy";
+import { useBootStaggeredPollReady, usePageVisibility, useStartupWarmup } from "../../app/pollingPolicy";
 import type { TranslationKey } from "../../i18n/dictionary";
 import { PaneResizeHandle } from "../../components/layout/PaneResizeHandle";
 import { PaneCollapseHandle } from "../../components/layout/PaneCollapseHandle";
@@ -804,7 +804,10 @@ export function ChatCodingRouteWorkbench() {
   const sessionQueryText = sessionFilter.trim();
   const [directSessionBackgroundSyncActive, setDirectSessionBackgroundSyncActive] = useState(false);
   const [groupBackgroundSyncActive, setGroupBackgroundSyncActive] = useState(false);
-  const secondaryChatDataEnabled = chatStartupDataReady && (
+  // Keep the first connection slots available for send and stream. This
+  // latch runs once per workbench, never on subsequent session switches.
+  const secondaryReady = useBootStaggeredPollReady(chatStartupDataReady, 2_000);
+  const secondaryChatDataEnabled = secondaryReady && (
     !activeSessionId || startupDetailSettledSessionId === activeSessionId
   );
   const sessionStreamRouteTargetMatches = resolveSessionStreamRouteTargetMatches({
@@ -1994,7 +1997,7 @@ export function ChatCodingRouteWorkbench() {
   ]);
   const composerCacheUsage = useComposerCacheUsage({
     sessionId: activeSessionId ?? "", agentId: detail?.agentId ?? "", source: "session",
-    enabled: !financeSurface && !verifiedCompanionMode,
+    enabled: secondaryChatDataEnabled && !financeSurface && !verifiedCompanionMode,
     refreshMarker: `${detail?.llmUsage?.recordedAt ?? ""}:${detail?.status ?? ""}`,
     running: detail?.status === "running",
   });

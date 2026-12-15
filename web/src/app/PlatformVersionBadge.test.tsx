@@ -59,6 +59,17 @@ function badge() {
 }
 
 describe("PlatformVersionBadge layered action marker", () => {
+  it("waits for the existing health poll to report feature readiness", async () => {
+    await mount({ health: { ...health, routesReady: false } });
+    expect(platformVersion.fetchJson).not.toHaveBeenCalled();
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <PlatformVersionBadge health={{ ...health, routesReady: true }} />
+      </QueryClientProvider>,
+    ));
+    expect(platformVersion.fetchJson).toHaveBeenCalledOnce();
+  });
+
   it("shows 待重启 only for restart_backend and replace_shell, even though health is stale", async () => {
     await mount({ health, freshnessAction: "restart_backend" });
     expect(badge()?.querySelector("[data-badge-action='restart']")?.textContent).toBe("待重启");

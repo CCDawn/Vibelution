@@ -73,6 +73,9 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"POST"}), "/api/launcher/runtime-scene/events"),
     (frozenset({"GET"}), "/api/agent-plugins/virtual-human-life/companion-activity"),
     (frozenset({"GET"}), "/api/agent-plugins/virtual-human-life/companion-bindings"),
+    # Both are issued by the initial transcript, before optional routers.
+    (frozenset({"GET", "POST"}), "/api/read-cursors"),
+    (frozenset({"GET"}), "/api/sessions/{session_id}/composer-example"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/query"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/active"),

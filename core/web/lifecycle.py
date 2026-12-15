@@ -508,7 +508,9 @@ def _startup_prewarm_stagger_seconds() -> float:
     return max(0.0, value)
 
 
-async def _await_web_routes_ready_for_prewarm(app: FastAPI | None) -> int:
+async def _await_web_routes_ready_for_prewarm(
+    app: FastAPI | None, *, ready_event: asyncio.Event | None = None,
+) -> int:
     """Bounded wait for the background route mount before heavy prewarm work.
 
     Same event and 120s semantics as the routes middleware; a timeout (or a
@@ -516,7 +518,7 @@ async def _await_web_routes_ready_for_prewarm(app: FastAPI | None) -> int:
     bounds how long startup defers it.  Returns the elapsed wait in ms.
     """
 
-    ready_event = getattr(getattr(app, "state", None), "web_routes_ready_event", None)
+    ready_event = ready_event or getattr(getattr(app, "state", None), "web_routes_ready_event", None)
     if ready_event is None:
         return 0
     started = time.perf_counter()
@@ -686,25 +688,25 @@ def _llm_startup_warmup_worker(gate_timings: dict[str, Any] | None = None) -> An
 async def _run_llm_warmup_after_routes_ready(
     app: FastAPI | None, *, startup_jobs: StartupJobGroup | None = None
 ) -> Any:
-    """Use the settle window for local imports without advancing network probes."""
+    """Overlap local imports with optional routes. Keep probes behind the full gate."""
     from .services.session.directory_runtime import should_skip_directory_runtime_for_pytest
 
     if should_skip_directory_runtime_for_pytest():
         return {"skipped": "pytest"}
-    waited = await _await_web_routes_ready_for_prewarm(app)
-    stagger = _startup_prewarm_stagger_seconds()
-    timings: dict[str, Any] = {"waitedForRoutesMs": waited, "staggerMs": round(stagger * 1000)}
-    if stagger > 0:
+
+    async def preload() -> Any:
+        # The initial route pass owns the circular session/tool imports. Once
+        # it has mounted, chat shouldn't wait for unrelated feature routers.
+        bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
+        await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
         from core.llm.warmup import preload_chat_dependencies
 
-        deadline = time.monotonic() + stagger
         if startup_jobs is None:
-            timings["imports"] = await asyncio.to_thread(preload_chat_dependencies)
-        else:
-            timings["imports"] = await startup_jobs.run_prewarm(
-                "chat-imports-worker", preload_chat_dependencies,
-            )
-        await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+            return await asyncio.to_thread(preload_chat_dependencies)
+        return await startup_jobs.run_prewarm("chat-imports-worker", preload_chat_dependencies)
+
+    gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload())
+    timings = {**gate, "imports": imports}
     if startup_jobs is None:
         return await asyncio.to_thread(_llm_startup_warmup_worker, timings)
     return await startup_jobs.run_prewarm("llm-startup-warmup-worker", _llm_startup_warmup_worker, timings)
@@ -812,7 +814,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
     startup_cache_prewarm_task = startup_jobs.start_async(
         "startup-ui-cache-prewarm", prewarm_ui_caches_on_startup(app=app, startup_jobs=startup_jobs)
     )
-    # Local imports use the settle window. Provider probes remain deferred.
+    # Local imports overlap feature startup. Provider probes remain deferred.
     startup_llm_warmup_task = startup_jobs.start_async(
         "startup-llm-warmup", _run_llm_warmup_after_routes_ready(app, startup_jobs=startup_jobs)
     )

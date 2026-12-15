@@ -224,6 +224,7 @@ describe("Workbench initial route priority", () => {
         for (const path of background) expect(paths, path).toContain(path);
       }, { timeout: 3_000 });
     });
+    expect(paths).not.toContain("/api/platform-version");
     expect(paths).not.toContain("/api/launcher/settings/startup");
     await act(async () => router.navigate("/teams"));
     expect(client.getQueryData(["runtime", "summary"])).toBeDefined();
