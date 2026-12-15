@@ -68,6 +68,8 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"GET", "HEAD"}), "/api/config/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/launcher/current-instance"),
     (frozenset({"GET", "HEAD"}), "/api/runtime/summary"),
+    # Chat reads running tasks on submit. Controls still wait for full readiness.
+    (frozenset({"GET"}), "/api/runtime-tasks"),
     # Normal Electron diagnostics need no optional router. Malformed-payload
     # alerts can access the Agent catalog, so retain its readiness prerequisite.
     (frozenset({"POST"}), "/api/launcher/runtime-scene/events"),

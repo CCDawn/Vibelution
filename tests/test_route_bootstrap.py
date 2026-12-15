@@ -60,8 +60,7 @@ def test_feature_import_wait_has_a_headless_fallback_and_honors_existing_switch(
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize("wake_path", ["/api/feature-demand", "/api/runtime/summary"])
-def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatch, wake_path):
+def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatch):
     from core.web import lifecycle, route_bootstrap
     from core.web.routes import agent_plugins
     from core.web.services.agent_directory import bootstrap
@@ -79,6 +78,7 @@ def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatc
     feature = APIRouter()
     startup.get("/sessions/bootstrap")(lambda: {"startup": True})
     startup.get("/runtime/summary")(lambda: {"summary": True})
+    startup.get("/runtime-tasks")(lambda: {"running": []})
     startup.post("/launcher/runtime-scene/events")(lambda: {"recorded": True})
     feature.get("/feature-demand")(lambda: {"feature": True})
 
@@ -144,15 +144,18 @@ def test_startup_reads_do_not_import_features_until_an_actual_request(monkeypatc
                 ), 1)
                 assert bindings.json() == [{"agentId": "companion", "directSessionId": "native"}]
                 assert not imported.is_set()
-                request = asyncio.create_task(client.get(wake_path))
+                assert (await asyncio.wait_for(client.get("/api/runtime/summary"), 1)).json() == {"summary": True}
+                tasks = await asyncio.wait_for(client.get("/api/runtime-tasks?status=active"), 1)
+                assert tasks.json() == {"running": []}
+                assert not app.state.web_feature_routes_requested_event.is_set()
+                assert not imported.is_set()
+                assert not compose_started.is_set()
+                request = asyncio.create_task(client.get("/api/feature-demand"))
                 await asyncio.wait_for(imported.wait(), 1)
                 assert await asyncio.to_thread(compose_started.wait, 1)
                 formal_request = asyncio.create_task(client.post("/api/feature-command"))
                 assert not app.state.web_routes_registered
-                if wake_path == "/api/feature-demand":
-                    assert not request.done()
-                else:
-                    assert (await request).json() == {"summary": True}
+                assert not request.done()
                 release.set()
                 await asyncio.sleep(0)
                 await asyncio.sleep(0)
@@ -786,6 +789,9 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
     for method in ("GET", "POST"):
         assert any(route.path == "/read-cursors" and method in route.methods for route in read_cursors.router.routes)
         assert is_startup_route_path("/api/read-cursors", method=method)
+    assert is_startup_route_path("/api/runtime-tasks?status=active", method="GET")
+    assert not is_startup_route_path("/api/runtime-tasks", method="POST")
+    assert not is_startup_route_path("/api/runtime-tasks/one/stop", method="POST")
     assert not is_startup_route_path("/api/read-cursors", method="DELETE")
     assert not is_startup_route_path("/api/read-cursors/extra", method="GET")
     assert not is_startup_route_path("/api/sessions/chat-ready/composer-example", method="POST")
@@ -862,7 +868,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
     first = router_registry.import_web_route_modules(startup_only=True)
     later = router_registry.import_web_route_modules(startup_only=False)
     assert set(first) == {
-        "core.web.routes.read_cursors",
+        "core.web.routes.read_cursors", "core.web.routes.runtime_tasks",
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",
         "core.web.routes.agent_plugins", "core.web.routes.agent_assets",
