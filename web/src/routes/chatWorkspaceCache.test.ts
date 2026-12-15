@@ -22,12 +22,15 @@ describe("createChatWorkspaceCache", () => {
   });
 
   it("invalidates direct turn state without leaking route-level recipes", async () => {
-    const { cache, queryKeysFromCalls } = makeCache();
+    const { cache, invalidateQueries, queryKeysFromCalls } = makeCache();
 
     await cache.afterDirectTurnAccepted("session-a");
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.sessions(), exact: true });
+    expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: queryKeys.session("session-a"), exact: true });
 
     expect(queryKeysFromCalls()).toEqual([
       queryKeys.sessions(),
+      ["sessions", "query"],
       queryKeys.conversations(),
       queryKeys.runtimeSummary(),
       queryKeys.session("session-a"),
@@ -42,6 +45,7 @@ describe("createChatWorkspaceCache", () => {
     expect(queryKeysFromCalls()).toEqual([
       queryKeys.session("session-a"),
       queryKeys.sessions(),
+      ["sessions", "query"],
       queryKeys.conversations(),
       queryKeys.runtimeSummary(),
     ]);

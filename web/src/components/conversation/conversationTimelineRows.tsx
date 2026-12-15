@@ -571,12 +571,6 @@ export function createConversationTimelineRows({
               if (!sourceMessage) {
                 return null;
               }
-              // A promoted steer already reached the transcript as the
-              // queued-turn message; keeping the old row would show the same
-              // input twice.
-              if (isSteerGuidanceMessage(sourceMessage) && guidanceDisplayState(sourceMessage) === "promoted") {
-                return null;
-              }
               const message = conversationCompressionTurnBody(sourceMessage);
               const rowIdentity = activeTimelineRowIdentities[index];
               const rowKey = rowIdentity?.rowKey ?? message.id;
@@ -752,7 +746,13 @@ export function createConversationTimelineRows({
             const steerGuidanceMessage = isSteerGuidanceMessage(message);
             const guidanceState = guidanceDisplayState(message);
             const guidanceDeliveryText = guidanceDeliveryLabel(message, lang);
-            const guidanceStatusLabel = guidanceState === "drained"
+            const guidanceStatusLabel = message.metadata?.guidanceState === "resumed"
+              ? (lang === "zh" ? "已随任务恢复" : "Resumed with task")
+              : guidanceState === "promoted"
+              ? (lang === "zh" ? "已作为后续消息发送" : "Sent as follow-up")
+              : message.metadata?.guidanceState === "unconfirmed"
+                ? (lang === "zh" ? "未确认接收" : "Delivery unconfirmed")
+              : guidanceState === "drained"
               ? (lang === "zh" ? "已纳入" : "Included")
               : guidanceState === "queued"
                 ? (lang === "zh" ? "已转下一轮" : "Moved to next")
@@ -1093,6 +1093,7 @@ export function createConversationTimelineRows({
                         {turnUsageLabel.label}
                       </span>
                     ) : null}
+                    {steerGuidanceMessage ? <span title={guidanceDeliveryText}>{guidanceStatusLabel}</span> : null}
                     {message.timestamp ? <span>{formatTimestamp(message.timestamp)}</span> : null}
                     <span
                       className={isEditingMessage ? styles.turnHoverActionsVisible : styles.turnHoverActions}

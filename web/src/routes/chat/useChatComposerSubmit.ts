@@ -622,9 +622,7 @@ export function useChatComposerSubmitActions({
         );
         return;
       }
-      // Codex steer: text, images and session references all join the running turn
-      // as safe guidance instead of waiting for the drain. The upload hook resolves
-      // attachment ids first, so the model reads them on its next request.
+      // The server keeps rich inputs intact when they need a follow-up turn.
       void submitTurnWithAttachments(
         activeSessionId,
         content,

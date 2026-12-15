@@ -14,17 +14,17 @@ function guidanceDeliveryNotice(
 ): string {
   if (delivery === "guide") {
     return lang === "zh"
-      ? "已插入当前 turn，模型会在下一次调用时看到"
-      : "Inserted into the running turn; the model sees it on its next request.";
+      ? "已提交，等待接收"
+      : "Submitted. Waiting for the agent.";
   }
   if (delivery === "queue") {
-    return lang === "zh" ? "当前 turn 即将结束，已排队到下一轮" : "Queued for the next turn.";
+    return lang === "zh" ? "已排队，将在下一轮发送" : "Queued for the next turn.";
   }
   if (delivery === "interrupt") {
-    return lang === "zh" ? "已请求停止当前 turn，随后插入" : "Stopping the current turn, then inserting.";
+    return lang === "zh" ? "正在停止本轮，随后发送" : "Stopping the current turn, then inserting.";
   }
   if (delivery === "dropped") {
-    return lang === "zh" ? "当前 turn 已结束，未能插入" : "The turn ended before the insert landed.";
+    return lang === "zh" ? "本轮已结束，消息未插入" : "The turn ended before the insert landed.";
   }
   return "";
 }
@@ -245,8 +245,12 @@ export function useChatComposerBridgeState({
           ? (lang === "zh" ? "所属助手已归档，此会话仅供查看" : "The assistant is archived; this conversation is view-only")
           : (lang === "zh" ? "此会话为只读，无法发送消息" : "This session is read-only"),
         saveAndRerunMessage: t("saveAndRerunMessage"),
-        sessionBusyQueuePlaceholder: t("sessionBusyQueuePlaceholder"),
-        sessionBusyQueuedPlaceholder: t("sessionBusyQueuedPlaceholder"),
+        sessionBusyQueuePlaceholder: lang === "zh"
+          ? "补充要求，未赶上本轮会自动续发"
+          : "Add a follow-up. It sends next if this turn ends.",
+        sessionBusyQueuedPlaceholder: lang === "zh"
+          ? "输入补充要求，空白回车插入队首消息"
+          : "Add a follow-up or press Enter on empty input to insert the first queued message.",
       },
       references: activeReferenceAttachments,
       readOnly: Boolean(detail?.readOnly),

@@ -57,6 +57,8 @@ from typing import Any, Callable, NamedTuple
 
 from core.chat.turn_journal import (
     EVENT_SESSION_RECOVERY_RESUMED,
+    EVENT_TURN_COMPLETED,
+    EVENT_TURN_FAILED,
     EVENT_TURN_INTERRUPTED,
     EVENT_TURN_STARTED,
     EVENT_USER_MESSAGE,
@@ -728,44 +730,27 @@ def _open_turn_work_run_is_interrupted(
     return bool(journal_interrupt_evidence)
 
 
-def _interrupted_turn_prompt(events: list[Any], turn_id: str) -> str:
-    """The interrupted turn's original user prompt from the journal payload."""
+def _original_user_payload(events: list[Any], turn_id: str) -> dict[str, Any]:
+    """A steer is also a user event. It never owns the interrupted submission."""
+    for event in events:
+        if event.event_type != EVENT_USER_MESSAGE or event.turn_id != turn_id:
+            continue
+        payload = event.payload or {}
+        if (payload.get("metadata") or {}).get("kind") not in {"user_guidance", "user_interrupt_guidance"}:
+            return payload
+    return {}
 
-    for event in reversed(list(events or [])):
-        if str(getattr(event, "event_type", "") or "").strip() != EVENT_USER_MESSAGE:
-            continue
-        if str(getattr(event, "turn_id", "") or "").strip() != turn_id:
-            continue
-        payload = getattr(event, "payload", None)
-        content = payload.get("content") if isinstance(payload, dict) else ""
-        return str(content or "").strip()
-    return ""
+
+def _interrupted_turn_prompt(events: list[Any], turn_id: str) -> str:
+    return str(_original_user_payload(events, turn_id).get("content") or "").strip()
 
 
 def _interrupted_turn_attachment_ids(events: list[Any], turn_id: str) -> list[str]:
-    """The interrupted turn's attachment artifact ids from the journal payload.
-
-    The journal stores attachment metadata only (artifactId/url, no bytes), so
-    a faithful resume re-passes the ids and the submit path re-resolves the
-    artifacts exactly like the original submission did.
-    """
-
-    for event in reversed(list(events or [])):
-        if str(getattr(event, "event_type", "") or "").strip() != EVENT_USER_MESSAGE:
-            continue
-        if str(getattr(event, "turn_id", "") or "").strip() != turn_id:
-            continue
-        payload = getattr(event, "payload", None)
-        attachments = payload.get("attachments") if isinstance(payload, dict) else None
-        artifact_ids: list[str] = []
-        for attachment in list(attachments or []):
-            if not isinstance(attachment, dict):
-                continue
-            artifact_id = str(attachment.get("artifactId") or "").strip()
-            if artifact_id and artifact_id not in artifact_ids:
-                artifact_ids.append(artifact_id)
-        return artifact_ids
-    return []
+    attachments = _original_user_payload(events, turn_id).get("attachments") or []
+    return list(dict.fromkeys(
+        str(row.get("artifactId") or "").strip() for row in attachments
+        if isinstance(row, dict) and str(row.get("artifactId") or "").strip()
+    ))
 
 
 def interrupted_turn_resume_intent(events: list[Any], *, turn_id: str) -> dict[str, Any]:
@@ -784,25 +769,18 @@ def interrupted_turn_resume_intent(events: list[Any], *, turn_id: str) -> dict[s
     explicit_write_intent: bool | None = None
     model_selection: dict[str, Any] | None = None
     started_leases: list[str] = []
-    for event in reversed(list(events or [])):
-        if str(getattr(event, "turn_id", "") or "").strip() != normalized_turn_id:
-            continue
-        event_type = str(getattr(event, "event_type", "") or "").strip()
-        if event_type != EVENT_USER_MESSAGE:
-            continue
-        payload = getattr(event, "payload", None)
-        metadata = payload.get("metadata") if isinstance(payload, dict) else None
-        if isinstance(metadata, dict):
-            raw_write_intent = metadata.get("writeIntent")
-            if isinstance(raw_write_intent, bool):
-                explicit_write_intent = raw_write_intent
-            raw_selection = metadata.get("modelSelection")
-            if (
-                isinstance(raw_selection, dict)
-                and str(raw_selection.get("modelId") or raw_selection.get("modelRef") or "").strip()
-            ):
-                model_selection = dict(raw_selection)
-        break
+    metadata = _original_user_payload(events, normalized_turn_id).get("metadata")
+    if isinstance(metadata, dict):
+        raw_write_intent = metadata.get("writeIntent")
+        if isinstance(raw_write_intent, bool):
+            explicit_write_intent = raw_write_intent
+        raw_selection = metadata.get("modelSelection")
+        if (
+            isinstance(raw_selection, dict)
+            and str(raw_selection.get("modelId") or raw_selection.get("modelRef") or "").strip()
+        ):
+            model_selection = dict(raw_selection)
+
     for event in list(events or []):
         if str(getattr(event, "turn_id", "") or "").strip() != normalized_turn_id:
             continue
@@ -1183,7 +1161,21 @@ def _latest_marker_turn_id(events: list[Any], marker_turn_ids: set[str]) -> str:
         if turn_id and turn_id in marker_turn_ids and turn_id not in seen:
             seen.append(turn_id)
     if seen:
-        return seen[-1]
+        candidate = seen[-1]
+        # A shutdown marker can outlive the worker. Never replay a successful
+        # completion or an earlier turn superseded by another submission.
+        for row in reversed(events):
+            if row.turn_id != candidate:
+                if row.event_type == EVENT_TURN_STARTED:
+                    return ""
+                continue
+            if row.event_type in {EVENT_SESSION_RECOVERY_RESUMED, EVENT_TURN_FAILED}:
+                return ""
+            if row.event_type == EVENT_TURN_COMPLETED and row.status not in {"stopped", "interrupted", "paused"}:
+                return ""
+            if row.event_type == EVENT_TURN_STARTED:
+                break
+        return candidate
     ordered = sorted(marker_turn_ids)
     return ordered[-1] if ordered else ""
 
@@ -1217,17 +1209,13 @@ def _screen_session_recovery_target(
     should_stop: Callable[[], bool] | None = None,
     active_turn_session_ids: set[str] | None = None,
     pending_session_turn_ids: dict[str, set[str]] | None = None,
-    schedule_queued_drain: bool = True,
 ) -> _RecoveryScreenTarget:
     """Read-only half of ``_recover_session_on_startup``.
 
     Resolves whether this session owns a turn the sweep may resume (and/or a
     queue that must be drained) using the exact same skips, in the same
     order, incrementing the same counters on ``summary`` as the acting pass
-    always did. It submits nothing: the acting pass calls it with
-    ``schedule_queued_drain=True`` and resumes the returned target, while the
-    phase-one screen calls it with the flag off so screening stays
-    side-effect free.
+    always did. Only the acting pass may submit or release a queue.
     """
 
     if _shutdown_requested(should_stop):
@@ -1259,17 +1247,6 @@ def _screen_session_recovery_target(
             return _RecoveryScreenTarget(
                 queued_needs_drain=True, skip_reason="stopped"
             )
-        if schedule_queued_drain:
-            # The idle gate and stale-"starting" reset are built into the drain;
-            # after a restart nothing else re-triggers it.
-            s._schedule_session_queued_turn_drain(session_id)
-            summary["queuedDrainScheduledCount"] += 1
-            for row in queued_rows:
-                if str(row.get("status") or "") == "starting":
-                    s._schedule_session_queued_turn_stale_retry(
-                        session_id,
-                        updated_at=str(row.get("updatedAt") or ""),
-                    )
     if s._is_session_running(session_id):
         return _RecoveryScreenTarget(
             queued_needs_drain=queued_needs_drain, skip_reason="running"
@@ -1397,8 +1374,21 @@ def _recover_session_on_startup(
         active_turn_session_ids=active_turn_session_ids,
         pending_session_turn_ids=pending_session_turn_ids,
     )
-    if not target.actionable or _shutdown_requested(should_stop):
+    if _shutdown_requested(should_stop):
         return
+    if not target.actionable:
+        if target.queued_needs_drain and target.skip_reason != "running":
+            s._schedule_session_queued_turn_drain(session_id)
+            summary["queuedDrainScheduledCount"] += 1
+            conversation = s.load_session_chat_state(s.PROJECT_ROOT, session_id)
+            for row in s._session_queued_turn_rows(conversation):
+                if row.get("status") == "starting":
+                    s._schedule_session_queued_turn_stale_retry(
+                        session_id, updated_at=str(row.get("updatedAt") or ""),
+                    )
+        return
+    # A resumed worker releases its own queue on settlement. Starting the
+    # queue before submit lets the next message take the interrupted turn's slot.
     _resume_interrupted_turn(
         s,
         session_id,
@@ -1704,8 +1694,8 @@ def _screen_recovery_candidates(
     deadline are remembered in ``screenDeadlineExceeded``.
 
     Abandoned screen threads (past their timeout or the deadline) are safe to
-    leave running: they are strictly read-only — screening runs with
-    ``schedule_queued_drain=False`` and never submits, drains, or journals —
+    leave running: they are strictly read-only. Screening
+    never submits, drains, or journals,
     so they cannot race the acting pass into a double action. They do share
     locks with the acting pass, but never in a way that can deadlock: the
     chat-state read cache lock is a short dictionary access, and the journal
@@ -1724,7 +1714,6 @@ def _screen_recovery_candidates(
                 should_stop=should_stop,
                 active_turn_session_ids=active_turn_session_ids,
                 pending_session_turn_ids=pending_session_turn_ids,
-                schedule_queued_drain=False,
             )
         except Exception as exc:  # noqa: BLE001 - one bad screen never blocks the others
             local["errorCount"] = int(local.get("errorCount") or 0) + 1
@@ -1851,7 +1840,7 @@ def _merge_recovery_summaries(target: dict[str, Any], parts: list[dict[str, Any]
             target["stopped"] = True
 
 
-def resume_restart_pending_sessions_now() -> dict[str, Any]:
+def resume_restart_pending_sessions_now(*, should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Resume the turns a restart marker names, before first-frame prewarm.
 
     The full sweep waits for the prewarm gate so bulk repair stays behind
@@ -1889,13 +1878,14 @@ def resume_restart_pending_sessions_now() -> dict[str, Any]:
         turn_id for turn_ids in restart_pending_map.values() for turn_id in turn_ids
     }
     for session_id in list(restart_pending_map):
-        if _shutdown_requested(None):
+        if _shutdown_requested(should_stop):
             break
         _recover_session_on_startup(
             s,
             session_id,
             companion_session_ids=companion_session_ids,
             summary=summary,
+            should_stop=should_stop,
             active_turn_session_ids=set(restart_pending_map),
             pending_turn_ids=pending_turn_ids,
             pending_session_turn_ids=restart_pending_map,

@@ -327,9 +327,8 @@ export function useSubmitTurnWithAttachments({
         && sessionGuidanceMutation
         && (content || uploadedAttachmentIds.length || references.length)
       ) {
-        // Codex steer with attachment parity: the upload already produced real
-        // attachment ids, so the guidance POST carries them and the running model
-        // reads text, images and references together on its next request.
+        // Submit text and uploaded references together. The receipt tells
+        // us whether the current worker or the native queue owns the input.
         sessionGuidanceMutation.mutate({
           sessionId: submittedSessionId,
           content,

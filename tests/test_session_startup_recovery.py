@@ -1251,3 +1251,40 @@ def test_restart_marker_resume_records_a_scene_event(
     assert summary["resumedCount"] == 1
     assert summary["resumedSessionIds"] == [SESSION_ID]
     assert any("marker_resume" in str(item) for item in events)
+
+
+def test_restart_resumes_original_before_queue_and_ignores_steer_as_prompt(
+    recovery_env, tmp_path, submit_calls, drain_calls,
+) -> None:
+    from core.web.lifecycle import _resume_restart_marker_sessions_on_startup
+
+    _seed_conversation(tmp_path, queued_turns=[{"id": "later", "content": "later", "status": "queued"}])
+    _seed_interrupted_turn(tmp_path, attachments=[_IMAGE_ATTACHMENT])
+    append_turn_event(
+        tmp_path, SESSION_ID, ORIGINAL_TURN_ID, EVENT_USER_MESSAGE,
+        payload={"content": "steer", "metadata": {"kind": "user_guidance"}}, source="steer",
+    )
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    _resume_restart_marker_sessions_on_startup(should_stop=lambda: True)
+    assert not submit_calls
+    summary = _resume_restart_marker_sessions_on_startup(should_stop=lambda: False)
+    assert summary["resumedCount"] == 1
+    assert submit_calls[0]["content"] == ORIGINAL_PROMPT
+    assert submit_calls[0]["attachment_ids"] == ["user-image-1.png"]
+    assert not drain_calls
+
+
+def test_restart_does_not_replay_completed_marker(recovery_env, tmp_path, submit_calls) -> None:
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(tmp_path)
+    append_turn_event(
+        tmp_path, SESSION_ID, ORIGINAL_TURN_ID, EVENT_TURN_COMPLETED,
+        status="completed", payload={}, source="worker",
+    )
+    restart_resume_pending.record_pending_restart_resume(
+        recovery_env, [{"sessionId": SESSION_ID, "turnId": ORIGINAL_TURN_ID}]
+    )
+    assert startup_recovery.resume_restart_pending_sessions_now()["resumedCount"] == 0
+    assert not submit_calls

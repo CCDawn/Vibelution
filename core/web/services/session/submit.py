@@ -1142,13 +1142,30 @@ def submit_session_guidance(
     attachment_ids: list[str] | None = None,
     references: list[dict[str, Any]] | None = None,
     client_submission_id: str = "",
+    steered_queued_turn_id: str = "",
+) -> dict:
+    """Serialize queue claims and insert retries with ordinary turn admission."""
+    with _session_submit_admit_lock(session_id):
+        return _submit_session_guidance_locked(
+            session_id, content, mode=mode, attachment_ids=attachment_ids, references=references,
+            client_submission_id=client_submission_id, steered_queued_turn_id=steered_queued_turn_id,
+        )
+
+
+def _submit_session_guidance_locked(
+    session_id: str,
+    content: str,
+    *,
+    mode: str = "safe",
+    attachment_ids: list[str] | None = None,
+    references: list[dict[str, Any]] | None = None,
+    client_submission_id: str = "",
+    steered_queued_turn_id: str = "",
 ) -> dict:
     """Record operator guidance for a running turn, optionally interrupting it.
 
-    Guidance rides the same EVENT_USER_MESSAGE payload as a normal turn, so
-    attachments and session references are resolved here instead of being
-    dropped. The running model picks them up on its next request, which keeps
-    an insert-with-attachment equivalent to an insert-with-text.
+    Text can join an iteration. Rich input uses the native queue so that
+    model assembly can resolve all attachments and references together.
     """
 
     s = _service()
@@ -1173,8 +1190,27 @@ def submit_session_guidance(
     if normalized_mode not in {"safe", "interrupt"}:
         raise s.SessionValidationError(s.text_for(lang, zh="引导模式无效。", en="Invalid guidance mode."))
 
+    queued_id = str(steered_queued_turn_id or "").strip()
+    submission_id = str(client_submission_id or "").strip()
+    events = s._load_session_conversation_events_cached(conversation_id)
+    if submission_id:
+        for event in reversed(events):
+            if event.event_type != "turn_steer" or event.payload.get("steerId") != submission_id:
+                continue
+            delivery = event.payload.get("delivery")
+            if delivery not in {"guide", "queue"}:
+                continue
+            if event.payload.get("content") and event.payload["content"] != guidance_text:
+                raise s.SessionValidationError(s.text_for(lang, zh="这次提交的内容已改变。", en="Submission content changed."))
+            return {**detail, "guidanceDelivery": delivery}
+
     with s._CHAT_STATE_LOCK:
         s._ensure_session_mutable(conversation_id)
+        if queued_id:
+            original = next((r for r in s.list_session_queued_turns(conversation_id) if r["id"] == queued_id), None)
+            if (not original or original.get("status") != "queued" or original.get("content") != guidance_text
+                    or original.get("attachments") or original.get("references") or original.get("kind", "user") != "user"):
+                return {**detail, "guidanceDelivery": "dropped"}
         controller = s._get_session_turn_control(conversation_id)
         active_turn_id = ""
         if controller is not None:
@@ -1189,7 +1225,7 @@ def submit_session_guidance(
         # 会话级准入序号：drain 与前端按它解释"谁先提交"。journal sequence
         # 仍是写入顺序；这个序号只表达操作人的提交顺序。
         guidance_admission_sequence = 1
-        for _previous in s._load_session_conversation_events_cached(conversation_id):
+        for _previous in events:
             if str(getattr(_previous, "event_type", "") or "").strip() != "turn_steer":
                 continue
             _previous_payload = dict(getattr(_previous, "payload", None) or {})
@@ -1289,7 +1325,22 @@ def submit_session_guidance(
                 keep_quote=True,
             ),
         ]
-    guidance_delivery = "queue"
+    if normalized_mode == "safe" and not queued_id and (
+        guidance_attachments or guidance_references or (not active_turn_id and submission_id)
+    ):
+        # A late submit may arrive just after the last streamed token. Never
+        # acknowledge it without a durable owner. Queue assembly also supports
+        # multimodal payloads that the running text-only drain cannot send.
+        s.enqueue_session_queued_turn(
+            conversation_id, content=guidance_text, attachments=guidance_attachments,
+            references=guidance_references, mental_model_enabled=None,
+            runtime_status_enabled=None, turn_mode="", write_intent=None,
+            client_submission_id=f"steer:{submission_id}" if submission_id else "",
+            steer_id=submission_id, lang=lang,
+        )
+        return {**(s.get_session_detail(conversation_id) or detail), "guidanceDelivery": "queue"}
+
+    guidance_delivery = "dropped"
     if active_turn_id:
         from . import turn_steer
 
@@ -1315,6 +1366,21 @@ def submit_session_guidance(
             "clientSubmissionId": f"steer:{steer_id}",
             "admissionSequence": guidance_admission_sequence,
         }
+        # Persist the exact visible text boundary, even if later chunks revise
+        # this same item. Browser slice offsets count UTF-16 code units.
+        for message in reversed(detail.get("messages") or []):
+            if message.get("role") != "assistant" or message.get("turnId") != active_turn_id:
+                continue
+            for item in reversed(message.get("turnItems") or []):
+                if item.get("type") == "status":
+                    continue
+                if item.get("type") == "agent_message" and item.get("text") and item.get("itemId"):
+                    message_metadata["guidanceAnchor"] = {
+                        "itemId": item["itemId"],
+                        "offset": len(item["text"].encode("utf-16-le")) // 2,
+                    }
+                break
+            break
         try:
             # 准入事实与用户消息同一批写入：半对事实会让引导失去可纳入的
             # 身份，或留下一条没有对应消息的准入记录。
@@ -1347,10 +1413,15 @@ def submit_session_guidance(
                 ],
             )
             guidance_delivery = "guide"
+            if queued_id:
+                s.remove_session_queued_turn(conversation_id, queued_id)
         except TurnJournalPostTerminalWriteError:
             # The turn settled while the guide was being journaled. The text
             # must not disappear: retarget the same steer id onto the next-turn
             # queue. Only a retarget that itself fails keeps the old drop trace.
+            if queued_id:
+                # The original is still durable and will be drained normally.
+                return {**detail, "guidanceDelivery": "queue"}
             retargeted = False
             if steer_id:
                 try:
@@ -1359,6 +1430,8 @@ def submit_session_guidance(
                         steer_id=steer_id,
                         turn_id=active_turn_id,
                         content=guidance_text,
+                        attachments=guidance_attachments,
+                        references=guidance_references,
                         lang=lang,
                     )
                     retargeted = True
@@ -1421,13 +1494,8 @@ def submit_session_guidance(
                     )
                 except Exception:
                     pass
-    else:
-        # 没有可插入的回合：这条引导没有可纳入的身份。写空 turn_id 的事件会
-        # 永远等不到终态；重新入队又会让同一条内容在时间线和排片区各出现一次。
-        # 如实告诉前端没能插入，由用户决定是否重发。
-        guidance_delivery = "dropped"
 
-    if normalized_mode == "interrupt" and running:
+    if normalized_mode == "interrupt" and running and guidance_delivery == "guide":
         stopped = s.request_stop_session_turn(conversation_id, fast_ack=True)
         if isinstance(stopped, dict):
             stopped["guidanceDelivery"] = "interrupt"
@@ -2521,7 +2589,17 @@ def submit_session_message(
 
         acceptance_stage = "prompt_resolve"
         prompt_resolve_started_at = s._perf_counter()
-        if normalized_message_source == "agent_inbox":
+        if normalized_message_source == "hot_restart_resume" and not attachments and any(
+            item.get("role") == "user" and (item.get("metadata") or {}).get("turnId") == persisted_message_metadata.get("recoveredTurnId")
+            and item.get("content") == message for item in previous_messages
+        ):
+            # The journal already supplies the original request and its steers.
+            effective_user_message = s.text_for(
+                lang, zh="请接着上次中断处继续，遵循期间的补充要求，跳过已完成的操作。",
+                en="Resume the interrupted task, including follow-up instructions. Skip completed actions.",
+            )
+            user_message_source = normalized_message_source
+        elif normalized_message_source == "agent_inbox":
             effective_user_message, user_message_source = message, normalized_message_source
         elif attachments:
             effective_user_message = recent_image_reference_prompt or message

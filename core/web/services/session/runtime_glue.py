@@ -2617,8 +2617,12 @@ def _set_session_running(
         still_running = session_id in s._RUNNING_SESSION_IDS
     if still_running:
         return
-    # A settled turn releases the next queued user turn (Codex thread/queue parity).
-    s._schedule_session_queued_turn_drain(session_id)
+    # Retirement leaves the queue for the next process. A worker submitted
+    # here could outlive shutdown and race the interrupted turn on restart.
+    control = _get_session_turn_control(session_id)
+    reason = _get_turn_control_stop_reason(control) or s._get_turn_control_pause_reason(control)
+    if reason not in {"electron_user_restart", "electron_user_close", "runtime_shutdown"}:
+        s._schedule_session_queued_turn_drain(session_id)
     try:
         s.notify_parent_session_of_child_return(session_id, turn_id=turn_id)
     except (OSError, ValueError, TypeError, RuntimeError, s.SessionNotFoundError, s.SessionValidationError):

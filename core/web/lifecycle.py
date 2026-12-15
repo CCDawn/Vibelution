@@ -586,12 +586,12 @@ async def _run_session_recovery_after_first_frame(
     return await startup_jobs.run_sync(worker_name, callback, stop_keyword=stop_keyword)
 
 
-def _resume_restart_marker_sessions_on_startup() -> object:
+def _resume_restart_marker_sessions_on_startup(*, should_stop: Callable[[], bool] | None = None) -> object:
     """Resume restart-marked turns without the first-frame prewarm gate."""
 
     from .services.session.startup_recovery import resume_restart_pending_sessions_now
 
-    return resume_restart_pending_sessions_now()
+    return resume_restart_pending_sessions_now(should_stop=should_stop)
 
 
 async def _run_restart_marker_resume_after_directory(

@@ -148,7 +148,7 @@ describe("useSessionDetailStream lifecycle recovery", () => {
       });
 
       expect(invalidate).toHaveBeenCalledTimes(1);
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session("s1") });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.session("s1"), exact: true });
       // Replayed journal events remain telemetry/cursor information. The
       // authoritative detail query supplies the conversation projection.
       expect(syncSessionDetail).not.toHaveBeenCalled();

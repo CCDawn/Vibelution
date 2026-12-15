@@ -1252,9 +1252,11 @@ export function useChatComposerTurnMutations({
         attachmentIds,
         references,
         clientSubmissionId,
+        steeredQueuedTurnId,
       }: SessionGuidanceVariables,
     ) =>
       submitSessionGuidance(sessionId, {
+        steeredQueuedTurnId,
         content,
         mode,
         attachmentIds,
@@ -1372,7 +1374,9 @@ export function useChatComposerTurnMutations({
           removeOptimisticGuidanceFromCache(queryClient, variables.sessionId, optimisticGuidanceMessageId);
         }
       }
-      void chatWorkspaceCache.afterSessionChanged({ sessionId: variables.sessionId });
+      // The receipt already contains the session detail. Do not refetch
+      // model, budget and child-session queries for a text-only insert.
+      if (!receiptOwnsControl) void queryClient.invalidateQueries({ queryKey: key, exact: true });
     },
     onError: (error, variables, context) => {
       removeOptimisticGuidanceFromCache(queryClient, variables.sessionId, context?.optimisticGuidanceMessageId);

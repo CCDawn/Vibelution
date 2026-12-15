@@ -1518,7 +1518,7 @@ def _session_ledger_visible_messages(
     raw_messages, _active_leaf_id, _active_branch_id = s.visible_messages_with_branch_info(events)
     messages = s._normalize_messages(
         normalized_session_id,
-        restore_guidance_display_messages(raw_messages, events),
+        raw_messages if for_runtime else restore_guidance_display_messages(raw_messages, events),
         **({
             "include_timeline": False,
             "transcript_scope": "none",
