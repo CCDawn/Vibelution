@@ -3054,6 +3054,10 @@ def _is_session_turn_commentary_item(item: Mapping[str, Any] | None) -> bool:
     kind = str(item.get("kind") or item.get("type") or "").strip().lower()
     phase = str(item.get("phase") or "").strip().lower()
     channel = str(item.get("channel") or "").strip().lower()
+    # Tool calls also use the commentary channel. Their output is a receipt,
+    # even when the assistant repeats it verbatim as the final answer.
+    if kind and kind not in {"commentary", "interim", "assistant_message", "agent_message"}:
+        return False
     return kind == "commentary" or phase in {"commentary", "interim"} or channel in {"commentary", "interim"}
 
 

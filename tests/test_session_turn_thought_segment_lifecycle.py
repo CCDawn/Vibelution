@@ -202,3 +202,19 @@ def test_commentary_without_overlap_still_gets_reasoning_row() -> None:
     )
     kinds = [item["kind"] for item in merged]
     assert kinds == ["reasoning", "commentary"]
+
+
+def test_matching_command_output_survives_final_answer_commentary_deduplication():
+    tool = {
+        "kind": "tool_call", "channel": "commentary", "phase": "tool_call",
+        "toolName": "cli_tool", "status": "completed", "summary": "325", "output": "325",
+    }
+    answer = {
+        "kind": "assistant_message", "channel": "answer", "phase": "final_answer",
+        "status": "completed", "text": "325",
+    }
+    rows = projection._merge_live_content_into_turn_items(
+        [tool, _commentary_item("325"), answer],
+        session_id="session-a", turn_id="turn-a", message_id="message-a", content="325", done=True,
+    )
+    assert rows == [tool, answer]
