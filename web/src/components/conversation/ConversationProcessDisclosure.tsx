@@ -161,25 +161,38 @@ function firstFailedToolIdentity(
 // Narration stays in the transcript. Only coalesce successful searches,
 // keeping the first summary in place while the next searches arrive.
 function collapsedToolGroups(segments: ConversationProcessDisclosureProps["segments"]) {
-  const groups = new Map<string, CodexTranscriptCell[]>();
-  let previous: { name: string; tools: CodexTranscriptCell[] } | undefined;
+  const groups = new Map<string, CodexTranscriptCell[][]>();
+  let previousSearch: { name: string; tools: CodexTranscriptCell[] } | undefined;
   for (const segment of segments ?? []) {
     if (segment.kind === "narration") continue;
-    const tools = segment.tools;
-    if (segment.kind !== "work" || !tools?.length) {
-      previous = undefined;
+    if (segment.kind !== "work" || !segment.tools?.length) {
+      previousSearch = undefined;
       continue;
     }
-    const name = codexTranscriptToolRawName(tools[0]) || tools[0].title;
-    const search = (name === "grep_search_tool" || name === "glob_tool") && tools.every(
-      cell => cell.status === "completed" && (codexTranscriptToolRawName(cell) || cell.title) === name,
-    );
-    if (search && previous?.name === name) {
-      previous.tools.push(...tools);
-      continue;
+    const rows: CodexTranscriptCell[][] = [];
+    let completedWork: CodexTranscriptCell[] | undefined;
+    for (const cell of segment.tools) {
+      const name = codexTranscriptToolRawName(cell) || cell.title;
+      const completed = cell.status === "completed";
+      if (completed && (name === "grep_search_tool" || name === "glob_tool")) {
+        completedWork = undefined;
+        if (previousSearch?.name !== name) {
+          previousSearch = { name, tools: [] };
+          rows.push(previousSearch.tools);
+        }
+        previousSearch.tools.push(cell);
+        continue;
+      }
+      previousSearch = undefined;
+      if (completed && completedWork) {
+        completedWork.push(cell);
+      } else {
+        const row = [cell];
+        rows.push(row);
+        completedWork = completed ? row : undefined;
+      }
     }
-    previous = search ? { name, tools: [...tools] } : undefined;
-    groups.set(segment.key, previous?.tools ?? tools);
+    groups.set(segment.key, rows);
   }
   return groups;
 }
@@ -469,11 +482,11 @@ export function ConversationProcessDisclosure({
               </div>
             ) : (
               <React.Fragment key={segment.key}>
-                {toolGroups?.has(segment.key) && (
-                  <div className={styles.toolSummary} data-codex-tool-summary="true">
-                    {toolSummary(toolGroups.get(segment.key)!, language)}
+                {toolGroups?.get(segment.key)?.map(tools => (
+                  <div key={tools[0].id} className={styles.toolSummary} data-codex-tool-summary="true">
+                    {toolSummary(tools, language)}
                   </div>
-                )}
+                ))}
                 {shouldRenderFlowWork && (
                   <div className={styles.flowContent} hidden={!workExpanded} inert={!workExpanded} aria-hidden={!workExpanded}>
                     {segment.node}

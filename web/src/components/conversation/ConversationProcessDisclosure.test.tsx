@@ -367,9 +367,15 @@ it("counts completed searches across narration, preserving failures, answers and
     ({ key, kind: "work" as const, tools: [cell], node: <span>{key}</span> });
   const segments = [
     work("first"), { key: "note", kind: "narration" as const, node: "progress" },
-    work("second"), work("error", { ...search, status: "failed" }), work("third"),
-    { key: "answer", kind: "answer" as const, node: "answer" }, work("fourth"),
-    work("live", { ...search, status: "running" }),
+    { ...work("batch"), node: <span>second error third</span>, tools: [
+      { ...search, id: "second" }, { ...search, id: "error", status: "failed" as const },
+      { ...search, id: "third" },
+    ] },
+    { key: "answer", kind: "answer" as const, node: "answer" }, {
+      ...work("tail"), node: <span>fourth live</span>, tools: [
+        { ...search, id: "fourth" }, { ...search, id: "live", status: "running" as const },
+      ],
+    },
   ];
   const render = (expanded: boolean) => renderToStaticMarkup(
     <ConversationProcessDisclosure cells={[search]} language="zh" presentation="flow"
