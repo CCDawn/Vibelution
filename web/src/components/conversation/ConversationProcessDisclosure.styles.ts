@@ -6,6 +6,7 @@ function cx(key: string, ...classNames: string[]) {
 
 const styles = {
   flow: cx("flow", "grid min-w-0 content-start gap-2"),
+  toolSummary: cx("tool-summary", "min-w-0 truncate py-1 text-vui-xs text-[var(--fg-secondary)]"),
   flowContent: cx("flow-content", "grid min-w-0 content-start gap-1"),
   flowWorkContent: cx("flow-work-content", "min-w-0"),
   // ZCode parity: the work-status line heads the block it summarizes; a bottom

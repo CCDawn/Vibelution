@@ -333,7 +333,7 @@ describe("ConversationView active-turn responding stage (defect 7b)", () => {
       item.type === "agent_message" ? { ...item, phase: "commentary" } : item
     )) } as ConversationMessage;
     const progressHtml = renderConversation([], { activeTurnMessage: commentary });
-    expect(progressHtml.match(/>思考中</g)).toHaveLength(1);
+    expect(progressHtml.match(/>生成回答</g)).toHaveLength(1);
     expect(progressHtml).toContain("流式中的回答");
     expect(progressHtml).toContain('data-codex-process-work-expanded="false"');
   });
@@ -357,9 +357,9 @@ describe("ConversationView stop feedback", () => {
       metadata: { kind: "session_active_turn_layer", processStage: "thinking" },
     } as unknown as ConversationMessage;
     const html = renderConversation([], { activeTurnMessage: message, phase: "stopping", showComposer: false });
-    expect(html.match(/>思考中</g)).toHaveLength(1);
+    expect(html.match(/>正在停止</g)).toHaveLength(1);
     expect(html).not.toContain("1 分 5 秒");
-    expect(html).not.toContain(">正在停止<");
+    expect(html).not.toContain(">思考中<");
     expect(html.includes('data-codex-process-work-status="true"')).toBe(hasWork);
   });
   it("shows a visible stopping label while the stop action is pending", () => {

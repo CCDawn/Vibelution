@@ -8,6 +8,7 @@ import {
   ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS,
   resolveActiveTurnDisconnectSeconds,
   resolveActiveTurnProgressStage,
+  activeTurnStageLabel,
   resolveActiveTurnStallSeconds,
   shouldShowActiveTurnReconnectAction,
   shouldShowNoOutputStall,
@@ -40,7 +41,7 @@ export function ConversationActiveTurnStatusNote({
   const heartbeatText = companionMode
     ? companionStopping ? (langKey === "zh" ? "正在停止" : "Stopping")
       : (langKey === "zh" ? "正在输入…" : "Typing…")
-    : (langKey === "zh" ? "思考中" : "Thinking");
+    : activeTurnStageLabel(stage, langKey);
   const disconnectSeconds = companionMode ? null : resolveActiveTurnDisconnectSeconds({
     streamConnected: streamState.streamConnected,
     streamDisconnectedSinceMs: streamState.streamDisconnectedSinceMs,

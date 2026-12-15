@@ -136,15 +136,11 @@ export function createConversationResponseBlocks({
         onOpenRailFile={onOpenRailFile}
       />
     );
-    // A streaming answer stays fully visible: folding text mid-generation would
-    // clip exactly what the reader is watching arrive. Only the settled answer
-    // gets the bounded viewport, which is also what keeps the virtualized row
-    // height predictable for long answers.
-    if (isStreaming) {
-      return rendered;
-    }
+    // Keep the same parent on settlement so the stable Markdown stays mounted.
     return (
-      <AgentAssistantContentSectionView messageId={messageId}>{rendered}</AgentAssistantContentSectionView>
+      <AgentAssistantContentSectionView messageId={messageId} streaming={isStreaming}>
+        {rendered}
+      </AgentAssistantContentSectionView>
     );
   }
 

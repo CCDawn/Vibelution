@@ -39,9 +39,12 @@ function order(messages: ConversationMessage[]) {
 }
 
 describe("guidance work segments", () => {
-  it("uses the consumption boundary, keeping work between submission and consumption before the guide", () => {
+  it("anchors guidance at submission, even before the agent receives it", () => {
     const projected = layout([guide(), assistant([item("old-step", 10), item("finishing-tool", 25), item("new-step", 40)])]);
-    expect(order(projected.messages)).toEqual(["old-step,finishing-tool", "guide-1", "new-step"]);
+    const pending = layout([guide("guide-1", 20, 0), assistant([item("old-step", 10), item("finishing-tool", 25)])]);
+    expect(order(pending.messages)).toEqual(["old-step", "guide-1", "finishing-tool"]);
+    expect(order(projected.messages)).toEqual(["old-step", "guide-1", "finishing-tool,new-step"]);
+    expect(projected.rowIdentities.map(row => row.rowKey)).toEqual(pending.rowIdentities.map(row => row.rowKey));
     expect(projected.streamingMessages).toHaveLength(1);
     expect(projected.messages[0].role === "assistant" && projected.messages[0].status).toBe("completed");
   });
@@ -57,6 +60,7 @@ describe("guidance work segments", () => {
     expect(refreshed.rowIdentities.map((row) => row.rowKey)).toEqual(live.rowIdentities.map((row) => row.rowKey));
     expect(settled.rowIdentities.map((row) => row.rowKey)).toEqual(live.rowIdentities.map((row) => row.rowKey));
     expect(settled.streamingMessages).toHaveLength(0);
+    expect(conversationLiveTailStartIndex(settled.messages)).toBe(conversationLiveTailStartIndex(live.messages));
   });
 
   it("preserves repeated identical guidance as separate interventions", () => {
@@ -142,11 +146,11 @@ describe("guidance work segments", () => {
     expect(conversationLiveTailStartIndex([guide("orphan", 20, 0)])).toBe(1);
   });
 
-  it("keeps unconfirmed guidance after work when the turn settles without consumption", () => {
+  it("retains the submitted position even if delivery is unconfirmed", () => {
     const historical = guide();
     historical.metadata = { ...historical.metadata, guidanceState: "unconfirmed", guidanceConsumedSequence: undefined };
     const projected = layout([assistant([item("old", 10), item("new", 40)], false), historical]);
-    expect(order(projected.messages)).toEqual(["old,new", "guide-1"]);
+    expect(order(projected.messages)).toEqual(["old", "guide-1", "new"]);
     expect(guidanceDisplayState(historical)).toBe("received");
     const pending = guide("guide-1", 20, 0);
     expect(order(layout([assistant([item("old", 10), item("new", 40)]), pending]).messages))

@@ -476,11 +476,10 @@ export function createConversationCodexSurface({
       : null;
     const hasWorkDisclosure = processCells.length > 0 || Boolean(transcriptWorkSummary);
     const hasVisibleFinalAnswer = finalCells.some((cell) => Boolean(cell.text?.trim()));
-    // Commentary is body text (Codex parity): split it out of the collapsible
-    // work trail so a collapsed record never hides what the agent said mid-turn.
-    const processSegments: Array<{ key: string; kind: "work" | "narration"; cells: CodexTranscriptCell[] }> = [];
-    for (const cell of processCells) {
-      const kind: "work" | "narration" = isCommentaryTranscriptCell(cell) ? "narration" : "work";
+    // Preserve item order, including any work recorded after an answer started.
+    const processSegments: Array<{ key: string; kind: "work" | "narration" | "answer"; cells: CodexTranscriptCell[] }> = [];
+    for (const cell of hasWorkDisclosure && !isCompanionMode ? visibleCells : []) {
+      const kind = isCommentaryTranscriptCell(cell) ? "narration" : isFinalResponseCell(cell) ? "answer" : "work";
       const last = processSegments[processSegments.length - 1];
       if (last && last.kind === kind) {
         last.cells.push(cell);
@@ -514,6 +513,7 @@ export function createConversationCodexSurface({
             segments={processSegments.map((segment) => ({
               key: segment.key,
               kind: segment.kind,
+              tools: segment.cells.filter(cell => cell.kind === "tool_call"),
               node: renderTimelineNodes(segment.cells, {
                 // Approvals stay composer-adjacent only (toolApprovalFallback).
                 attachToolApproval: false,
@@ -524,7 +524,7 @@ export function createConversationCodexSurface({
             {null}
           </ConversationProcessDisclosure>
         ) : null}
-        {finalCells.length > 0 ? (
+        {!hasWorkDisclosure && finalCells.length > 0 ? (
           <div data-codex-final-response="true">
             {renderTimelineNodes(finalCells, { attachToolApproval: false })}
           </div>

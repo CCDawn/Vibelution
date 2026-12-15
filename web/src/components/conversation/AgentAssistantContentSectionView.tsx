@@ -10,6 +10,7 @@ type AgentAssistantContentSectionViewProps = {
   children: ReactNode;
   /** Message identity, so an explicit expand/collapse survives remounts. */
   messageId?: string;
+  streaming?: boolean;
 };
 
 /**
@@ -42,22 +43,21 @@ function readAssistantAnswerExpansion(messageId?: string) {
 export function AgentAssistantContentSectionView({
   children,
   messageId,
+  streaming = false,
 }: AgentAssistantContentSectionViewProps) {
   const { t } = useAppI18n({ domains: ["chat"] });
   const measuredContentRef = useRef<HTMLDivElement | null>(null);
   // Flips only when the natural content height crosses the threshold, so
   // per-frame ResizeObserver reports never re-render the answer.
-  // `null` means "not measured yet", which stays collapsed: a tall answer
-  // should not paint at full height and then snap shut.
   const [overflows, setOverflows] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(() => readAssistantAnswerExpansion(messageId));
   // `overflows === null` is "not measured yet": stay expanded instead of
   // clamping on the first paint and snapping open a frame later.
-  const collapsed = overflows === true && !expanded;
+  const collapsed = !streaming && overflows === true && !expanded;
 
   useLayoutEffect(() => {
     const element = measuredContentRef.current;
-    if (!element) {
+    if (!element || streaming) {
       return;
     }
     const updateHeight = (height: number) => {
@@ -79,7 +79,7 @@ export function AgentAssistantContentSectionView({
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [streaming]);
 
   return (
     <div className={styles.assistantBody} data-assistant-content-collapse="1">
@@ -94,7 +94,7 @@ export function AgentAssistantContentSectionView({
           <div className={styles.assistantCollapseFade} aria-hidden="true" />
         ) : null}
       </div>
-      {overflows ? (
+      {!streaming && overflows ? (
         <VNativeButton
           className={styles.assistantCollapseToggle}
           aria-expanded={expanded}

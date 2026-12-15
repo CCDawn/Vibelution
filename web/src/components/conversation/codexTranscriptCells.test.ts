@@ -45,6 +45,23 @@ describe("codexTranscriptCells", () => {
     expect(cells.some((cell) => cell.id === "cached-answer")).toBe(terminal);
   });
 
+  it("keeps independently identified narration and answer stable as their text overlaps", () => {
+    const progress: CodexTranscriptCell = { id: "p", sourceItemId: "p", kind: "assistant_markdown",
+      messageId: "m", phase: "commentary", status: "completed", tone: "neutral", text: "正在检查工作区状态。" };
+    for (const text of ["正在检查", progress.text, "正在检查工作区状态。已完成。"]) {
+      const answer: CodexTranscriptCell = { ...progress, id: "a", sourceItemId: "a",
+        phase: "final_answer", text, status: "running", terminal: false };
+      expect(dedupeCodexTranscriptCellsForDisplay([progress, answer]).map(cell => cell.id)).toEqual(["p", "a"]);
+    }
+  });
+
+  it("updates a tool in its original slot, ignoring late running copies", () => {
+    const tool: CodexTranscriptCell = { id: "t", kind: "tool_call", messageId: "m", status: "running", tone: "running" };
+    const next: CodexTranscriptCell = { ...tool, id: "next" };
+    const done: CodexTranscriptCell = { ...tool, status: "completed" };
+    expect(dedupeToolTranscriptCells([tool, next, done, tool])).toEqual([done, next]);
+  });
+
   it("keeps a distinct live answer after accumulated commentary", () => {
     const cells: CodexTranscriptCell[] = [
       { id: "progress", kind: "assistant_markdown", messageId: "m1", phase: "commentary", status: "completed", tone: "neutral", text: "先读取日志。" },

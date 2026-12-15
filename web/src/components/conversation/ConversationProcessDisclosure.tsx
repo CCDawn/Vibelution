@@ -69,7 +69,7 @@ type ConversationProcessDisclosureProps = {
    * visible when the work trail collapses, so only reasoning and tool rows
    * belong to the collapsible record.
    */
-  segments?: ReadonlyArray<{ key: string; kind: "work" | "narration"; node: ReactNode }>;
+  segments?: ReadonlyArray<{ key: string; kind: "work" | "narration" | "answer"; node: ReactNode; tools?: CodexTranscriptCell[] }>;
 };
 
 const PROCESS_ROW_STAGGER_MS = 28;
@@ -156,6 +156,18 @@ function firstFailedToolIdentity(
   // summary identifiable without repeating its full error message.
   const identity = codexTranscriptToolRawName(failed) || String(failed.title || "").trim();
   return conversationToolPresentationLabel(identity, language, codexTranscriptToolArguments(failed));
+}
+
+function toolSummary(tools: CodexTranscriptCell[], language: "zh" | "en") {
+  const active = tools.find(cell => cell.status === "running" || cell.status === "pending");
+  const current = active ?? tools.find(cell => cell.status === "failed") ?? tools[tools.length - 1];
+  const name = conversationToolPresentationLabel(codexTranscriptToolRawName(current) || current.title || "",
+    language, codexTranscriptToolArguments(current));
+  const zh = language === "zh";
+  const state = active ? (zh ? "进行中" : "Running")
+    : current.status === "failed" ? (zh ? "失败" : "Failed") : (zh ? "已完成" : "Done");
+  const count = tools.length > 1 ? (zh ? ` · 共 ${tools.length} 项` : ` · ${tools.length} actions`) : "";
+  return [name, state].filter(Boolean).join(" · ") + count;
 }
 
 function isRetryCell(cell: CodexTranscriptCell) {
@@ -340,7 +352,7 @@ export function ConversationProcessDisclosure({
   }, [expanded]);
   const activityLabel = language === "zh" ? "处理记录" : "Activity";
   const label = running
-    ? finalAnswerStarted ? activityLabel : activeTurnStageLabel("thinking", language)
+    ? finalAnswerStarted ? activityLabel : activeTurnStageLabel(presentation === "flow" && activeStage ? activeStage : "thinking", language)
     : state === "running" ? activityLabel
     : processLabel(cells, language, messageOrder, false, workSummary, presentation !== "flow");
   const toggleLabel = language === "zh"
@@ -422,21 +434,26 @@ export function ConversationProcessDisclosure({
         </div>
         <div className={styles.flowWorkContent} ref={workContentRef} id={`${contentId}-work`}>
           {segments ? segments.map((segment) => (
-            segment.kind === "narration" ? (
+            segment.kind === "answer" ? (
+              <div key={segment.key} data-codex-final-response="true">{segment.node}</div>
+            ) : segment.kind === "narration" ? (
               <div key={segment.key} data-codex-narration-row="true" className={styles.flowContent}>
                 {segment.node}
               </div>
-            ) : shouldRenderFlowWork ? (
-              <div
-                key={segment.key}
-                className={styles.flowContent}
-                hidden={!workExpanded}
-                inert={!workExpanded}
-                aria-hidden={!workExpanded}
-              >
-                {segment.node}
-              </div>
-            ) : null
+            ) : (
+              <React.Fragment key={segment.key}>
+                {!workExpanded && Boolean(segment.tools?.length) && (
+                  <div className={styles.toolSummary} data-codex-tool-summary="true">
+                    {toolSummary(segment.tools!, language)}
+                  </div>
+                )}
+                {shouldRenderFlowWork && (
+                  <div className={styles.flowContent} hidden={!workExpanded} inert={!workExpanded} aria-hidden={!workExpanded}>
+                    {segment.node}
+                  </div>
+                )}
+              </React.Fragment>
+            )
           )) : shouldRenderFlowWork ? (
             <div ref={contentRef} id={contentId} className={styles.flowContent} hidden={!workExpanded} inert={!workExpanded} aria-hidden={!workExpanded}>
               {content}

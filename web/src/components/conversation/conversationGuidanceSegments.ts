@@ -47,15 +47,6 @@ export function guidanceDisplayState(message: ConversationMessage): "pending" | 
   return message.metadata?.optimistic === true ? "pending" : "received";
 }
 
-function guideBoundary(guide: Guide): number | undefined {
-  if (guidanceDisplayState(guide) === "drained") {
-    return positiveSequence(guide.metadata?.guidanceConsumedSequence);
-  }
-  // Without a drain receipt this input has no confirmed execution boundary.
-  // Keep it after current work even when a stop/failure settles the turn.
-  return undefined;
-}
-
 function segmentMessage(
   source: AssistantConversationTurn,
   turnItems: SessionTurnItem[],
@@ -89,9 +80,13 @@ function splitTurn(source: AssistantConversationTurn, guides: Guide[]): Conversa
   const running = assistantTurnIsInFlight(source);
   const boundaries: Boundary[] = [];
   const waiting: Guide[] = [];
+  const lastSequence = source.turnItems.reduce((max, item) => Math.max(max, sessionTurnItemOrderSequence(item)), 0);
   for (const guide of guides) {
-    const sequence = guideBoundary(guide);
-    if (sequence === undefined) waiting.push(guide);
+    // Acknowledgement changes the badge, never the position of a submitted message.
+    // Until work actually follows a pending guide, keep the preceding row live.
+    const sequence = positiveSequence(guide.metadata?.guidanceSequence);
+    if (sequence === undefined || (guidanceDisplayState(guide) !== "drained"
+      && lastSequence <= sequence)) waiting.push(guide);
     else boundaries.push({ guide, sequence });
   }
   boundaries.sort((left, right) => left.sequence - right.sequence);
@@ -161,13 +156,13 @@ export function projectGuidanceWorkSegments(messages: ConversationMessage[]): Co
 export function conversationLiveTailStartIndex(messages: ConversationMessage[]): number {
   let index = messages.length;
   let turnId = "";
-  let hasLiveAssistant = false;
+  let hasTailAssistant = false;
   while (index > 0) {
     const message = messages[index - 1];
     if (isSteerGuidanceMessage(message)) {
       // 只有尾部的插入行跟着 tail 一起留下；夹在工作中间、已被消费的插入行
       // 属于它前面那一段工作，tail 必须从它之后开始，否则整轮被拉进 live 区。
-      if (index === messages.length) {
+      if (!hasTailAssistant && (!turnId || turnId === guidanceTurnId(message))) {
         turnId = guidanceTurnId(message) || turnId;
         index -= 1;
         continue;
@@ -176,11 +171,12 @@ export function conversationLiveTailStartIndex(messages: ConversationMessage[]):
     }
     const nextTurn = message.role === "assistant" ? message.turnId : "";
     if (!nextTurn || (turnId && turnId !== nextTurn)) break;
-    const live = assistantTurnIsInFlight(message);
-    if (!live) break;
+    // Keep the latest answer in normal flow on settlement. Moving it into
+    // the measured host here would remount the whole Markdown subtree.
+    if (!assistantTurnIsInFlight(message) && hasTailAssistant) break;
     turnId = nextTurn;
-    hasLiveAssistant = true;
+    hasTailAssistant = true;
     index -= 1;
   }
-  return hasLiveAssistant ? index : messages.length;
+  return hasTailAssistant ? index : messages.length;
 }

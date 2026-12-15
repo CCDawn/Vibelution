@@ -45,14 +45,15 @@ function renderNote(options: {
 }
 
 describe("ConversationActiveTurnStatusNote canonical turn items", () => {
-  it.each(["sending", "queued", "preparing", "model_request", "model_thinking", "tooling", "model_retry", "stopping"])(
-    "uses one quiet thinking label for %s without a timer or phase detail", (stage) => {
+  it.each([["sending", "发送中"], ["queued", "排队中"], ["preparing", "处理中"], ["model_request", "请求模型"],
+    ["model_thinking", "思考中"], ["tooling", "执行工具"], ["model_retry", "请求重试"], ["stopping", "正在停止"]])(
+    "shows the current %s stage without a timer", (stage, expected) => {
       const html = renderToStaticMarkup(<ConversationActiveTurnStatusNote lang="zh"
         phase={stage === "stopping" ? stage : "running"}
         message={{ status: "running", timestamp: new Date(Date.now() - 65_000).toISOString(),
           metadata: { processStage: stage } }} />);
-      expect(html.match(/>思考中</g)).toHaveLength(1);
-      expect(html).not.toMatch(/>正在停止<|>发送中<|>准备上下文<|>排队中<|\d+ 秒/);
+      expect(html).toContain(`>${expected}<`);
+      expect(html).not.toMatch(/\d+ 秒/);
     },
   );
 
@@ -122,7 +123,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="stopping"');
-    expect(html).toContain("思考中");
+    expect(html).toContain("正在停止");
     expect(html).not.toContain("lucide-circle-stop");
     expect(html).toContain("lucide-brain");
     expect(html).not.toContain("3 秒");
@@ -175,9 +176,9 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="model_retry"');
-    // Early retries read as a plain request: no counter, no retry copy.
-    expect(html).toContain("思考中");
-    expect(html).not.toContain("请求重试");
+    // Show the retry stage without exposing internal attempt counters.
+    expect(html).toContain("请求重试");
+    expect(html).not.toContain("思考中");
     expect(html).not.toContain("2/5");
     expect(html).not.toContain("data-active-turn-retry-attempt=");
     expect(html).toContain("vui-shimmer-text");
@@ -209,7 +210,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="model_retry"');
-    expect(html).toContain("思考中");
+    expect(html).toContain("请求重试");
     expect(html).not.toContain("第 3/5 次重试");
     expect(html).not.toContain('data-active-turn-retry-attempt=');
     expect(html).toContain("vui-shimmer-text");
@@ -304,7 +305,7 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
   it("keeps request waits counter-free too", () => {
     const html = renderNote({ message: { timestamp: new Date(Date.now() - 12_000).toISOString(),
       status: "running", metadata: { processStage: "model_request" } } });
-    expect(html).toContain("思考中");
+    expect(html).toContain("请求模型");
     expect(html).not.toContain("秒");
   });
 
@@ -359,7 +360,7 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     });
     expect(complete).not.toContain('data-active-turn-route-fallback="true"');
     expect(complete).not.toContain("已切换备用模型路由");
-    expect(complete).toContain("思考中");
+    expect(complete).toContain("处理中");
 
     const missingTo = renderNote({
       message: {

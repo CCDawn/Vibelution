@@ -132,6 +132,12 @@ export const ConversationMarkdownRenderer = React.memo(function ConversationMark
   // with what the remark-math pass will actually parse.
   const needsMath = !isEmpty && containsDeliberateConversationMath(guardConversationMarkdownMath(normalized));
   const katex = useConversationMathRenderer(needsMath);
+  // Inline overrides are React component types. Preserve existing paragraphs
+  // (and selections) as the next stable block arrives.
+  const components = React.useMemo(
+    () => markdownComponents(classNames, duplicateImageUrls, renderImage, workspaceRoot, language, renderText, onOpenRailFile),
+    [classNames, duplicateImageUrls, renderImage, workspaceRoot, language, renderText, onOpenRailFile],
+  );
   if (isEmpty) {
     return null;
   }
@@ -143,7 +149,7 @@ export const ConversationMarkdownRenderer = React.memo(function ConversationMark
         remarkPlugins={markdownPlugins}
         rehypePlugins={katex ? markdownRehypePluginsWithKatex(katex) : markdownRehypePluginsBase}
         skipHtml
-        components={markdownComponents(classNames, duplicateImageUrls, renderImage, workspaceRoot, language, renderText, onOpenRailFile)}
+        components={components}
       >
         {guarded}
       </ReactMarkdown>

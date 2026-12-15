@@ -927,68 +927,38 @@ function thoughtLikeCellRank(cell: CodexTranscriptCell) {
   return commentaryBoost + liveBoost + thoughtLikeCellText(cell).length;
 }
 
-/**
- * Drop overlapping thought/commentary cells that restate the same stream
- * (completed snapshot + running longer copy, exact duplicates, or nearly
- * identical copies of the same segment).
- *
- * A short commentary line that merely appears inside a long reasoning trace
- * is not a duplicate: treating it as one collapsed the thinking lane to one
- * or two lines while the real reasoning was dropped. Cross-lane overlap now
- * needs a near-identical match (shorter side at least 90% of the longer one);
- * same-lane snapshots keep the original substring collapse.
- */
+/** Stable item ids own revisions. For legacy snapshots without ids only
+ * coalesce adjacent copies, never scan across intervening actions. */
 export function dedupeThoughtLikeTranscriptCells(
   cells: readonly CodexTranscriptCell[],
 ): CodexTranscriptCell[] {
-  if (cells.length < 2) {
-    return [...cells];
-  }
-  const drop = new Set<number>();
-  for (let i = 0; i < cells.length; i += 1) {
-    if (drop.has(i) || !isThoughtLikeTranscriptCell(cells[i])) {
+  const rows: CodexTranscriptCell[] = [];
+  const bySource = new Map<string, number>();
+  for (const cell of cells) {
+    if (!isThoughtLikeTranscriptCell(cell)) {
+      rows.push(cell);
       continue;
     }
-    const leftText = thoughtLikeCellText(cells[i]);
-    if (!leftText) {
-      continue;
+    const slot = cell.sourceItemId ? bySource.get(cell.sourceItemId) : rows.length - 1;
+    const previous = slot === undefined ? undefined : rows[slot];
+    if (previous && slot !== undefined && isThoughtLikeTranscriptCell(previous)) {
+      if (cell.sourceItemId || (!previous.sourceItemId && legacyThoughtCopy(previous, cell))) {
+        if (thoughtLikeCellRank(cell) >= thoughtLikeCellRank(previous)) rows[slot] = cell;
+        continue;
+      }
     }
-    for (let j = i + 1; j < cells.length; j += 1) {
-      if (drop.has(j) || !isThoughtLikeTranscriptCell(cells[j])) {
-        continue;
-      }
-      const rightText = thoughtLikeCellText(cells[j]);
-      if (!rightText) {
-        continue;
-      }
-      const leftIsCommentary = isCommentaryTranscriptCell(cells[i]);
-      const rightIsCommentary = isCommentaryTranscriptCell(cells[j]);
-      const sameLane = leftIsCommentary === rightIsCommentary;
-      const longerLength = Math.max(leftText.length, rightText.length);
-      const shorterLength = Math.min(leftText.length, rightText.length);
-      const nearDuplicate = longerLength > 0 && shorterLength / longerLength >= 0.9;
-      const overlaps = (sameLane || nearDuplicate)
-        && (
-          leftText === rightText
-          || rightText.startsWith(leftText)
-          || leftText.startsWith(rightText)
-          || leftText.includes(rightText)
-          || rightText.includes(leftText)
-        );
-      if (!overlaps) {
-        continue;
-      }
-      if (thoughtLikeCellRank(cells[j]) >= thoughtLikeCellRank(cells[i])) {
-        drop.add(i);
-        break;
-      }
-      drop.add(j);
-    }
+    if (cell.sourceItemId) bySource.set(cell.sourceItemId, rows.length);
+    rows.push(cell);
   }
-  if (drop.size === 0) {
-    return [...cells];
-  }
-  return cells.filter((_, index) => !drop.has(index));
+  return rows;
+}
+
+function legacyThoughtCopy(left: CodexTranscriptCell, right: CodexTranscriptCell) {
+  const a = thoughtLikeCellText(left);
+  const b = thoughtLikeCellText(right);
+  if (!a || !b) return false;
+  if (isCommentaryTranscriptCell(left) !== isCommentaryTranscriptCell(right)) return a === b;
+  return a.startsWith(b) || b.startsWith(a);
 }
 
 function toolCellIdentity(cell: CodexTranscriptCell) {
@@ -1009,46 +979,19 @@ function toolCellIdentity(cell: CodexTranscriptCell) {
 export function dedupeToolTranscriptCells(
   cells: readonly CodexTranscriptCell[],
 ): CodexTranscriptCell[] {
-  if (cells.length < 2) {
-    return [...cells];
+  const rows: CodexTranscriptCell[] = [];
+  const slots = new Map<string, number>();
+  for (const cell of cells) {
+    const identity = cell.kind === "tool_call" ? toolCellIdentity(cell) : "";
+    const index = identity ? slots.get(identity) : undefined;
+    if (index === undefined) {
+      if (identity) slots.set(identity, rows.length);
+      rows.push(cell);
+    } else if (!isTerminalCellStatus(rows[index].status) || isTerminalCellStatus(cell.status)) {
+      rows[index] = cell;
+    }
   }
-  const bestByIdentity = new Map<string, number>();
-  const drop = new Set<number>();
-  cells.forEach((cell, index) => {
-    if (cell.kind !== "tool_call") {
-      return;
-    }
-    const identity = toolCellIdentity(cell);
-    if (!identity) {
-      return;
-    }
-    const existing = bestByIdentity.get(identity);
-    if (existing === undefined) {
-      bestByIdentity.set(identity, index);
-      return;
-    }
-    const previous = cells[existing];
-    const keepCurrent = thoughtLikeCellRank({
-      ...cell,
-      text: cell.summary || cell.text,
-    } as CodexTranscriptCell) >= thoughtLikeCellRank({
-      ...previous,
-      text: previous.summary || previous.text,
-    } as CodexTranscriptCell);
-    // Prefer completed over pending for the same identity when ranks tie on liveBoost.
-    const previousDone = isTerminalCellStatus(previous.status);
-    const currentDone = isTerminalCellStatus(cell.status);
-    if (keepCurrent || (currentDone && !previousDone)) {
-      drop.add(existing);
-      bestByIdentity.set(identity, index);
-    } else {
-      drop.add(index);
-    }
-  });
-  if (drop.size === 0) {
-    return [...cells];
-  }
-  return cells.filter((_, index) => !drop.has(index));
+  return rows;
 }
 
 function isFinalAnswerTranscriptCell(cell: CodexTranscriptCell) {
@@ -1057,58 +1000,30 @@ function isFinalAnswerTranscriptCell(cell: CodexTranscriptCell) {
     && Boolean(thoughtLikeCellText(cell));
 }
 
-function commentaryAnswerMirrors(
-  cells: readonly CodexTranscriptCell[],
-): Set<CodexTranscriptCell> {
-  const commentaryKeys = cells
-    .filter(isCommentaryTranscriptCell)
-    .map((cell) => thoughtLikeCellText(cell).replace(/\s+/g, ""))
-    .filter(Boolean);
-  const coverageKeys = [...commentaryKeys, commentaryKeys.join("")];
-  // Older deltas can leave a temporary answer in the active-turn cache after
-  // the same text is classified as commentary. Prefer that explicit phase;
-  // terminal answers and distinct live answer text retain their own lane.
-  return new Set(cells.filter((cell) => {
-    if (!isFinalAnswerTranscriptCell(cell) || cell.terminal === true) {
-      return false;
-    }
-    if (cell.status !== "running" && cell.status !== "pending" && cell.terminal !== false) {
-      return false;
-    }
-    const textKey = thoughtLikeCellText(cell).replace(/\s+/g, "");
-    return coverageKeys.some((key) => key && (
-      textKey === key || (textKey.length >= 24 && key.includes(textKey))
-    ));
-  }));
-}
-
-/**
- * Codex can emit the same sentence as progress commentary and then again as the
- * final answer (openai/codex#15633). Preserve a terminal answer; temporary
- * commentary mirrors keep only the explicitly classified progress lane.
- */
+/** Only suppress a cached aggregate of multiple progress entries, or an
+ * adjacent settled echo. A single live answer must remain present even
+ * while its growing prefix exactly equals an earlier progress update. */
 export function dedupeProgressAgainstAnswerCells(
   cells: readonly CodexTranscriptCell[],
 ): CodexTranscriptCell[] {
-  const mirrors = commentaryAnswerMirrors(cells);
-  const visibleCells = cells.filter((cell) => !mirrors.has(cell));
-  const answerTexts = visibleCells
-    .filter(isFinalAnswerTranscriptCell)
-    .map(thoughtLikeCellText)
-    .filter(Boolean);
-  if (answerTexts.length === 0) {
-    return visibleCells;
-  }
-  const MIN_DUPLICATE_TEXT_LENGTH = 40;
-  const repeatsAnswer = (text: string) => answerTexts.some((answer) => {
-    if (text === answer) {
-      return true;
+  const rows: CodexTranscriptCell[] = [];
+  const progress: string[] = [];
+  for (const cell of cells) {
+    if (isCommentaryTranscriptCell(cell)) {
+      const text = thoughtLikeCellText(cell);
+      if (text) progress.push(text);
+    } else if (isFinalAnswerTranscriptCell(cell)) {
+      const text = thoughtLikeCellText(cell);
+      const previous = rows.at(-1);
+      if (cell.status === "completed" || cell.terminal === true) {
+        if (previous && isCommentaryTranscriptCell(previous) && thoughtLikeCellText(previous) === text) rows.pop();
+      } else if (progress.length > 1 && text.replace(/\s+/g, "") === progress.join("").replace(/\s+/g, "")) {
+        continue;
+      }
     }
-    const shorter = text.length <= answer.length ? text : answer;
-    const longer = shorter === text ? answer : text;
-    return shorter.length >= MIN_DUPLICATE_TEXT_LENGTH && longer.includes(shorter);
-  });
-  return visibleCells.filter((cell) => !isCommentaryTranscriptCell(cell) || !repeatsAnswer(thoughtLikeCellText(cell)));
+    rows.push(cell);
+  }
+  return rows;
 }
 
 /** Apply thought + tool identity dedupe for a single transcript cell list. */
@@ -1183,10 +1098,11 @@ export function settleCodexTranscriptActiveStatuses(
   // A newer tool, narration segment or answer ends the previous thought even
   // when that newer item has already completed. Generic status rows alone do
   // not establish a segment boundary.
-  const mirrors = commentaryAnswerMirrors(cells);
+  const narration = new Set(cells.filter(isCommentaryTranscriptCell).map(thoughtLikeCellText));
   let latestSegmentIndex = -1;
   for (let index = cells.length - 1; index >= 0; index -= 1) {
-    if (mirrors.has(cells[index])) {
+    const cell = cells[index];
+    if (isFinalAnswerTranscriptCell(cell) && cell.terminal === false && narration.has(thoughtLikeCellText(cell))) {
       continue;
     }
     const kind = cells[index].kind;

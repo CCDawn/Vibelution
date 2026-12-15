@@ -50,6 +50,15 @@ function retryCell(status: CodexTranscriptCell["status"] = "running"): CodexTran
 }
 
 describe("ConversationProcessDisclosure", () => {
+  it("shows the current operation while the work trail is collapsed", () => {
+    const html = renderToStaticMarkup(<ConversationProcessDisclosure cells={[processCell("running")]}
+      language="zh" presentation="flow" turnStreaming activeStage="tool_running">
+      <span>details</span>
+    </ConversationProcessDisclosure>);
+    expect(html).toContain(">执行工具<");
+    expect(html).not.toContain("思考中");
+  });
+
   it("does not let a pending tool keep a native terminal turn thinking", () => {
     const html = renderToStaticMarkup(<ConversationProcessDisclosure cells={[processCell("pending")]}
       language="zh" presentation="flow" turnInProgress={false}>
@@ -127,14 +136,14 @@ describe("ConversationProcessDisclosure", () => {
     expect(processLabel([processCell("running")], "zh", undefined, true))
       .toBe("思考中");
   });
-  it("lets the stop button own feedback without replacing the thinking label", () => {
+  it("reflects a stop request in the work header", () => {
     const html = renderToStaticMarkup(
       <ConversationProcessDisclosure cells={[processCell("running")]} language="zh" presentation="flow"
         activeStage="stopping" turnStreaming>
         <span>运行记录</span>
       </ConversationProcessDisclosure>,
     );
-    expect(html).toContain("思考中");
+    expect(html).toContain("正在停止");
     expect(html).not.toContain("lucide-circle-stop");
     expect(html).not.toContain("1 分 5 秒");
   });

@@ -692,7 +692,7 @@ export const ConversationView = React.memo(function ConversationView({
   const getTimelineScrollElement = useCallback(() => timelineRef.current, []);
   /**
    * Live-tail partition (zai-org/ZCode ConversationTimeline pattern,
-   * Apache-2.0): the trailing run of in-flight turn rows renders OUTSIDE the
+   * Apache-2.0): the latest turn, including its settled answer, renders OUTSIDE the
    * virtualized history window, so per-frame tail growth never reslices the
    * virtual range. A session executes one turn at a time, so this is normally
    * a single row.
@@ -770,7 +770,7 @@ export const ConversationView = React.memo(function ConversationView({
   } = useConversationFind({
     sessionId,
     t,
-    historyMessages: timelineHistoryMessages,
+    historyMessages: streamingTimelineMessages.length ? timelineHistoryMessages : activeTimelineMessages,
     liveTailStartIndex: timelineLiveTailStartIndex,
     timelineRef,
     timelineVirtualizer,
@@ -949,13 +949,15 @@ export const ConversationView = React.memo(function ConversationView({
   }, [activeConversationMessagesById, agentOperationGroupsByMessageId, agentThread, agentTimelineItemsByMessageId]);
   const imageArtifactUrlsBeforeMessage = useMemo(() => {
     const urlsByMessageId = new Map<string, Set<string>>();
-    const seenImageUrls = new Set<string>();
+    let seenImageUrls = new Set<string>();
     for (const message of displayMessages) {
-      urlsByMessageId.set(message.id, new Set(seenImageUrls));
+      if (seenImageUrls.size) urlsByMessageId.set(message.id, seenImageUrls);
       const artifact = imageArtifactForMessage(message);
       if (!artifact) {
         continue;
       }
+      // Copy on write so text-only updates do not invalidate every Markdown row.
+      seenImageUrls = new Set(seenImageUrls);
       addComparableConversationImageUrl(seenImageUrls, artifact.imageUrl);
       addComparableConversationImageUrl(seenImageUrls, artifact.downloadUrl);
     }

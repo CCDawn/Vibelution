@@ -214,6 +214,7 @@ describe("ConversationView text selection quote menu", () => {
     expect(document.activeElement).toBe(textarea);
     expect(textarea?.selectionStart).toBe(textarea?.value.length);
 
+    expect(timeline.contains(targetNode)).toBe(true);
     // Selecting again re-opens the menu after the quote consumed the first one.
     vi.spyOn(window, "getSelection").mockReturnValue(
       fakeSelection(targetNode, fakeRect({ top: 40, left: 10, width: 80, height: 16, bottom: 56, right: 90 })),

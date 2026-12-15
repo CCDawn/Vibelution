@@ -604,7 +604,7 @@ describe("ConversationView native Codex transcript surface", () => {
     }]);
     expect(html).not.toContain('data-codex-final-response="true"');
     expect(html.match(/data-codex-progress-cell="true"/g)).toHaveLength(2);
-    expect(html.match(/>思考中</g)).toHaveLength(1);
+    expect(html.match(/>处理中</g)).toHaveLength(1);
     expect(html).toContain("深度思考");
     expectNativeThoughts(html, ["thought"]);
     expect(html.indexOf(texts[0])).toBeLessThan(html.indexOf('data-conversation-part-key="tool"'));
