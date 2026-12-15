@@ -17,6 +17,7 @@ import json
 import logging
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -3471,6 +3472,20 @@ def _merge_live_reasoning_cells_into_turn_items(
         return merged, False
 
     next_sequence = max((s._coerce_nonnegative_int(item.get("sequence")) for item in merged), default=0)
+    # A frame can replay every previous cell. Index the frame once, counting
+    # equal texts so replacing one revision cannot unmask another duplicate.
+    positions: dict[str, int] = {}
+    texts: Counter[str] = Counter()
+
+    def text_key(item: Mapping[str, Any]) -> str:
+        return s._assistant_projection_text_key(item.get("text") or item.get("summary") or "")
+
+    for position, item in enumerate(merged):
+        identity = str(item.get("itemId") or item.get("id") or "").split(":", 1)[0]
+        positions.setdefault(identity, position)
+        if _is_session_turn_reasoning_item(item):
+            texts[text_key(item)] += 1
+
     for index, cell in reasoning_cells:
         live_item = s._session_turn_item_from_codex_cell(
             session_id=session_id,
@@ -3488,14 +3503,7 @@ def _merge_live_reasoning_cells_into_turn_items(
         live_item["id"] = f"{item_id}:{s._coerce_nonnegative_int(live_item.get('revision'))}"
         live_item["itemId"] = item_id
         live_text = str(live_item.get("text") or live_item.get("summary") or "").strip()
-        existing_index = next(
-            (
-                item_index
-                for item_index, item in enumerate(merged)
-                if str(item.get("itemId") or item.get("id") or "").split(":", 1)[0] == item_id
-            ),
-            -1,
-        )
+        existing_index = positions.get(item_id, -1)
         if existing_index >= 0:
             existing = merged[existing_index]
             existing_text = str(existing.get("text") or existing.get("summary") or "").strip()
@@ -3505,17 +3513,20 @@ def _merge_live_reasoning_cells_into_turn_items(
                 or len(live_text) > len(existing_text)
             ):
                 live_item["sequence"] = existing.get("sequence")
+                if _is_session_turn_reasoning_item(existing):
+                    texts[text_key(existing)] -= 1
+                if _is_session_turn_reasoning_item(live_item):
+                    texts[text_key(live_item)] += 1
                 merged[existing_index] = live_item
             continue
         live_text_key = s._assistant_projection_text_key(live_text)
-        if live_text_key and any(
-            _is_session_turn_reasoning_item(item)
-            and s._assistant_projection_text_key(item.get("text") or item.get("summary") or "") == live_text_key
-            for item in merged
-        ):
+        if live_text_key and texts[live_text_key]:
             continue
         next_sequence += 1
         live_item["sequence"] = next_sequence
+        positions.setdefault(item_id.split(":", 1)[0], len(merged))
+        if _is_session_turn_reasoning_item(live_item):
+            texts[live_text_key] += 1
         merged.append(live_item)
     return merged, True
 

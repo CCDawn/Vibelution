@@ -162,3 +162,23 @@ def test_sanitize_unwraps_json_message_envelopes_and_keeps_literal_json():
     ) == "可见回答"
     assert sanitize_assistant_visible_text('{"ok": true}') == '{"ok": true}'
     assert strip_llm_protocol_artifacts(" 下一步 ", trim=True) == "下一步"
+
+
+def test_plain_stream_skips_protocol_regex_without_skipping_control_lines(monkeypatch):
+    from core.orchestration import output_boundary
+
+    original = output_boundary.re.sub
+    scans = []
+
+    def traced(pattern, *args, **kwargs):
+        scans.append(pattern)
+        return original(pattern, *args, **kwargs)
+
+    monkeypatch.setattr(output_boundary.re, "sub", traced)
+    plain = " 还在计算中。 " * 1024
+    assert strip_llm_protocol_artifacts(plain, trim=False) == plain
+    assert not scans
+    assert strip_llm_protocol_artifacts("a\nstatus=ready\nb") == "a\nb"
+    assert strip_llm_protocol_artifacts("[outcome=done]\nb") == "b"
+    assert strip_llm_protocol_artifacts("a\n\n\nb") == "a\n\nb"
+    assert strip_llm_protocol_artifacts("b<tool_call>private</tool_call>") == "b"

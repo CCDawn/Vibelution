@@ -182,17 +182,13 @@ def _strip_think_blocks(text: str) -> str:
 
 
 def _strip_think_tags_keep_body(text: str) -> str:
+    if "<" not in text:
+        return text
     cleaned = re.sub(r"</?(?:think|thinking)[^>]*>", "", text or "", flags=re.IGNORECASE)
     return _strip_trailing_partial_protocol_tag(cleaned, extra_prefixes=("thi", "think", "thinking"))
 
 
-def strip_llm_protocol_artifacts(value: Any, *, trim: bool = True) -> str:
-    """Remove internal protocol/control markup while preserving normal text."""
-
-    text = _coerce_text(value)
-    if not text:
-        return ""
-
+def _strip_protocol_tags(text: str) -> str:
     for tag in _NAMED_PROTOCOL_TAGS:
         text = re.sub(
             rf"<{tag}\b[^>]*>[\s\S]*?</{tag}\s*>",
@@ -243,12 +239,29 @@ def strip_llm_protocol_artifacts(value: Any, *, trim: bool = True) -> str:
     )
     text = re.sub(r"</?[\w:.-]*tool_call[^>]*>", "", text, flags=re.IGNORECASE)
     text = re.sub(r"</?[^>\n]*DSML[^>]*>", "", text, flags=re.IGNORECASE)
-    text = _EMPTY_CONTENT_SANITISED_RE.sub("", text)
-    text = _BRACKET_CONTROL_MARKER_RE.sub("", text)
-    text = _BARE_CONTROL_MARKER_RE.sub("", text)
+    return text
 
-    text = _strip_trailing_partial_protocol_tag(text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
+
+def strip_llm_protocol_artifacts(value: Any, *, trim: bool = True) -> str:
+    """Remove internal protocol/control markup while preserving normal text."""
+
+    text = _coerce_text(value)
+    if not text:
+        return ""
+
+    # On cumulative streams, avoid rescanning a long plain prefix with every
+    # regex. Each group requires its literal delimiter, including bare status=.
+    if "<" in text:
+        text = _strip_protocol_tags(text)
+    if "[" in text:
+        text = _EMPTY_CONTENT_SANITISED_RE.sub("", text)
+        text = _BRACKET_CONTROL_MARKER_RE.sub("", text)
+    if "=" in text:
+        text = _BARE_CONTROL_MARKER_RE.sub("", text)
+    if "<" in text:
+        text = _strip_trailing_partial_protocol_tag(text)
+    if "\n\n\n" in text:
+        text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip() if _coerce_bool(trim, default=True) else text
 
 

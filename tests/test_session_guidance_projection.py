@@ -598,3 +598,33 @@ def test_same_native_item_retry_rebases_cleared_content_without_moving_creation_
     events = load_conversation_events(tmp_path, "session-a")
     assert sum(event.payload.get("disposition") == "display_item_started" for event in events) == 1
     assert sum(event.payload.get("disposition") == "display_content_rebased" for event in events) == 1
+
+
+def test_live_reasoning_merge_indexes_prior_text_once_and_keeps_revisions(monkeypatch):
+    prefix = session_service._session_turn_item_base_id("s", "t") + "-reasoning-"
+    prior = [
+        {"kind": "reasoning", "itemId": prefix + "1", "sequence": 5, "text": "old", "revision": 1},
+        {"kind": "reasoning", "itemId": prefix + "2", "sequence": 7, "text": "same"},
+        {"kind": "reasoning", "itemId": prefix + "3", "sequence": 9, "text": "s ame"},
+    ]
+    cells = [{"kind": "reasoning_summary", "sequence": i, "text": text}
+             for i, text in [(1, "updated"), (2, "replaced"), (4, "same"), (5, "old"), (6, "up dated")]]
+    cells.extend({"kind": "reasoning_summary", "sequence": i, "text": f"step {i}"} for i in range(7, 87))
+    calls = []
+    key = session_service._assistant_projection_text_key
+
+    def normalize(text):
+        calls.append(text)
+        return key(text)
+
+    monkeypatch.setattr(session_service, "_assistant_projection_text_key", normalize)
+    monkeypatch.setattr(session_service, "_session_turn_item_from_codex_cell",
+                        lambda cell, **kw: {"kind": "reasoning", "revision": 2, "text": cell["text"]})
+    merged, live = projection._merge_live_reasoning_cells_into_turn_items(
+        prior, {"cells": cells}, session_id="s", turn_id="t", message_id="m", source="live",
+    )
+    assert live
+    assert [item["text"] for item in merged[:5]] == ["updated", "replaced", "s ame", "old", "step 7"]
+    assert [item["sequence"] for item in merged[:5]] == [5, 7, 9, 10, 11]
+    assert len(merged) == 84
+    assert len(calls) <= len(prior) + 2 * len(cells)
