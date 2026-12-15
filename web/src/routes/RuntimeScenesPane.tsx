@@ -1574,7 +1574,10 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
               const summary = runtimeSceneListSummary(scene, lang);
               const logCount = scene.rawLogCount + scene.conversationCount + scene.agentLogCount
                 + scene.artifactCount + scene.eventLogCount;
-              const signal = runtimeSceneListSignal(scene, lang);
+              // The list and detail poll independently. Keep the selected row on the same snapshot as its header.
+              const detail = isActive && sceneDetailQuery.data?.runtimeSceneId === scene.runtimeSceneId
+                ? sceneDetailQuery.data : undefined;
+              const signal = detail ? runtimeSceneSignal(detail, lang) : runtimeSceneListSignal(scene, lang);
               return (
                 <div
                   key={scene.runtimeSceneId}
@@ -1609,8 +1612,8 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
                         <span>{logCount}{lang === "zh" ? " 个子日志" : " child logs"}</span>
                       </span>
                       <span className={styles.sceneCardStatusGroup}>
-                        <span className={styles.metaPill}>{statusLabel(scene.status)}</span>
-                        {signal ? (
+                        <span className={styles.metaPill}>{statusLabel(detail?.status ?? scene.status)}</span>
+                        {signal && signal.severity !== "info" ? (
                           <span
                             className={
                               signal.severity === "error"

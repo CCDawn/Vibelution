@@ -148,6 +148,11 @@ describe("RuntimeScenesPane layout contract", () => {
     expect(paneSource).toContain("return null;");
   });
 
+  it("uses the open detail for the selected row without requesting other scene details", () => {
+    expect(paneSource).toContain("isActive && sceneDetailQuery.data?.runtimeSceneId === scene.runtimeSceneId");
+    expect(paneSource).toContain("detail ? runtimeSceneSignal(detail, lang) : runtimeSceneListSignal(scene, lang)");
+  });
+
   it("uses package diagnosis issue state for detail header signals before raw counts", () => {
     expect(paneSource).toContain("function runtimeSceneSignal");
     expect(paneSource).toContain("const issueState = scene.packageDiagnosis?.issueState");
