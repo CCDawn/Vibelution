@@ -25,8 +25,15 @@ export function useReadCursors() {
     queryFn: ({ signal }) => fetchReadCursors(signal),
     staleTime: 60_000,
   });
-  const mutation = useMutation<ReadCursorsPayload, Error, MarkReadEntry[]>({
-    mutationFn: (entries) => markReadCursors(entries),
+  const { mutate, isPending } = useMutation<ReadCursorsPayload, Error, readonly MarkReadEntry[]>({
+    mutationFn: async (entries) => {
+      // Each response replaces the full index. Keep batches in submission order.
+      let snapshot = await markReadCursors(entries.slice(0, 400));
+      for (let offset = 400; offset < entries.length; offset += 400) {
+        snapshot = await markReadCursors(entries.slice(offset, offset + 400));
+      }
+      return snapshot;
+    },
     onSuccess: (payload) => {
       queryClient.setQueryData(READ_CURSORS_QUERY_KEY, payload);
     },
@@ -34,9 +41,9 @@ export function useReadCursors() {
   const markRead = useCallback(
     (entries: readonly MarkReadEntry[]) => {
       if (!entries.length) return;
-      mutation.mutate([...entries]);
+      mutate(entries);
     },
-    [mutation],
+    [mutate],
   );
   const cursors: readonly ReadCursorEntry[] = query.data?.cursors ?? [];
   const index = useMemo(() => buildReadCursorIndex(cursors), [cursors]);
@@ -45,6 +52,7 @@ export function useReadCursors() {
     cursors,
     loaded: query.isSuccess,
     markRead,
-    pending: mutation.isPending,
+    updatedAt: query.dataUpdatedAt,
+    pending: isPending,
   };
 }

@@ -57,6 +57,7 @@ _WARMED_PROVIDER_IDS: set[str] = set()
 #: are its transport deps; the rest are light local modules that the first
 #: real invoke would otherwise import inline. Label is used for logging.
 _LLM_CALL_PATH_IMPORTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
+    ("agent", "agent", None),
     ("httpx", "httpx", None),
     ("openai", "openai", None),
     ("litellm.completion", "litellm", "completion"),
@@ -289,9 +290,25 @@ def warmup_provider(
     return summary
 
 
+def preload_chat_dependencies() -> Dict[str, Dict[str, Any]] | None:
+    """Warm local imports only. Provider probes retain their original delay."""
+    if not llm_startup_warmup_enabled():
+        return None
+    try:
+        from config import get_config
+
+        if not llm_startup_warmup_enabled(get_config()):
+            return None
+    except Exception as exc:
+        logger.info("Chat import warmup skipped (%s).", type(exc).__name__)
+        return None
+    return prewarm_llm_imports()
+
+
 def run_llm_startup_warmup(
     gate_timings: Optional[Dict[str, Any]] = None,
     *,
+    preload: Optional[Dict[str, Dict[str, Any]]] = None,
     config: Any = None,
     timeout_seconds: float = LLM_WARMUP_TIMEOUT_SECONDS,
 ) -> Dict[str, Any]:
@@ -316,7 +333,8 @@ def run_llm_startup_warmup(
     if not llm_startup_warmup_enabled(config):
         return {"enabled": False, "skipped": "disabled", "providers": []}
 
-    preload = prewarm_llm_imports()
+    if preload is None:
+        preload = prewarm_llm_imports()
     preload_failures = sorted(label for label, entry in preload.items() if not entry["ok"])
     provider_summaries = [
         warmup_provider(provider_id, profile_id, config=config, timeout_seconds=timeout_seconds)
