@@ -8665,3 +8665,96 @@ def test_stream_without_ttft_chain_context_records_no_breakdown(monkeypatch):
     assert [event.type for event in events] == ["text_delta", "done"]
 
     assert [item for item in recorded if item[0][1] == "llm.stream.ttft_breakdown"] == []
+
+
+def test_deepseek_default_backend_streams_without_litellm(monkeypatch):
+    import httpx
+    from core.llm import client as llm
+
+    config = make_config(**{
+        "llm.providers.default.kind": "deepseek",
+        "llm.providers.default.api_key": "unit-only",
+        "llm.providers.default.base_url": "https://example.invalid/v1/chat/completions",
+        "llm.profiles.primary.provider_id": "default",
+        "llm.profiles.primary.model": "deepseek-flash",
+    })
+    client = LLMClient(config=config)
+    assert client._backend is not llm._default_completion_backend
+    requests = []
+    clients = []
+
+    def serve(request):
+        assert str(request.url) == "https://example.invalid/v1/chat/completions"
+        assert request.headers["Authorization"] == "Bearer unit-only"
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["model"] == "deepseek-flash"
+        assert not {"api_key", "base_url", "timeout", "client", "ssl_verify", "extra_body", "extra_headers"} & body.keys()
+        usage = dict(prompt_tokens=120, completion_tokens=10, total_tokens=130,
+                     prompt_cache_hit_tokens=80, prompt_cache_miss_tokens=40)
+        base = dict(id="ds-test", created=1, model="deepseek-flash")
+        if body["stream"]:
+            chunks = [
+                dict(base, object="chat.completion.chunk", choices=[dict(index=0, delta={"reasoning_content": "plan"})]),
+                dict(base, object="chat.completion.chunk", usage=usage,
+                     choices=[dict(index=0, delta={"content": "answer"}, finish_reason="stop")]),
+            ]
+            data = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            return httpx.Response(200, text=data, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json=dict(base, object="chat.completion", usage=usage,
+            choices=[dict(index=0, message={"role": "assistant", "content": "title"}, finish_reason="stop")]))
+
+    def factory(**kwargs):
+        clients.append(httpx.Client(transport=httpx.MockTransport(serve)))
+        return clients[-1]
+
+    monkeypatch.setattr(llm, "_llm_new_httpx_client", factory)
+    messages = [{"role": "user", "content": "ping"}]
+    events = list(client.stream_events(messages))
+    assert [e.type for e in events] == ["reasoning_delta", "text_delta", "done"]
+    assert [e.text for e in events[:2]] == ["plan", "answer"]
+    assert events[-1].usage.cached_input_tokens == 80
+    assert requests[0]["stream_options"]["include_usage"] is True
+    assert client.invoke(messages).content == "title"
+    assert len(requests) == 2 and all(c.is_closed for c in clients)
+
+    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+    history = messages + [
+        {"role": "assistant", "content": "", "reasoning_content": "plan", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+    payload = client._build_payload(messages, stream=True)
+    payload.update(messages=history, tools=[{"type": "function", "function": {"name": "lookup"}}],
+                   extra_body={"thinking": {"type": "enabled"}})
+    with llm.llm_cancel_context(lambda: "", enable_chat_provider_abort=True):
+        stream = client._open_provider_stream(payload)
+        assert next(stream).choices[0].delta.reasoning_content == "plan"
+        stream.close()
+        assert not clients[-1].is_closed
+        assert requests[-1]["messages"] == history
+        assert requests[-1]["tools"] == payload["tools"]
+        assert requests[-1]["thinking"] == {"type": "enabled"}
+        assert client._cancellable_completion_http_handler is not None
+    client.close()
+    assert clients[-1].is_closed
+
+
+def test_deepseek_backend_closes_owned_client_after_error(monkeypatch):
+    from core.llm import client as llm
+
+    closed = []
+
+    def reject(**kwargs):
+        raise ValueError("rejected")
+
+    handler = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=reject)),
+                              close=lambda: closed.append(True))
+    monkeypatch.setattr(llm, "_new_cancellable_completion_http_handler", lambda payload: handler)
+    payload = dict(model="deepseek/deepseek-flash", messages=[], api_key="unit-only",
+                   base_url="https://example.invalid/v1", stream=True)
+    with pytest.raises(ValueError, match="rejected"):
+        llm._deepseek_completion_backend(payload)
+    assert closed == [True]
+    with pytest.raises(ValueError, match="rejected"):
+        llm._deepseek_completion_backend(dict(payload, client=handler))
+    assert closed == [True]

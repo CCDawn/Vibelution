@@ -20,7 +20,7 @@ Agent/session turn orchestration is shared. **Outbound model I/O is protocol-rou
 
 | WireProtocol | Adapter | Body shape | Notes |
 | --- | --- | --- | --- |
-| `chat_completions` | `ChatCompletionsWireAdapter` | OpenAI chat | Default path |
+| `chat_completions` | `ChatCompletionsWireAdapter` | OpenAI chat | DeepSeek uses the existing OpenAI client directly. Other chat providers retain LiteLLM compatibility. |
 | `responses` | `ResponsesWireAdapter` | OpenAI Responses | OpenAI / relay |
 | `anthropic_messages` | `AnthropicMessagesNativeWireAdapter` | Anthropic `/v1/messages` | Official `driver=anthropic` + `service_class=official_api` + `compat_mode=native` |
 | `anthropic_messages` | `AnthropicMessagesLiteLLMCompatWireAdapter` | OpenAI-shaped via LiteLLM | Relay/self-hosted/legacy compatibility; distinct adapter identity |

@@ -31,7 +31,7 @@ from config.models import (
 )
 from core.context.volatility import is_volatile_context_text
 
-from .adapters import get_provider_adapter
+from .adapters import DeepSeekAdapter, get_provider_adapter
 from .discovery import discover_model
 from .error_classification import classify_error
 from .message_projector import message_to_openai_dict as project_message_to_openai_dict
@@ -2625,6 +2625,41 @@ def _llm_new_httpx_client(
     )
 
 
+def _deepseek_completion_backend(payload: Dict[str, Any]) -> Any:
+    """Send the existing DeepSeek chat payload without waiting for LiteLLM imports."""
+    _raise_if_llm_cancelled()
+    if not payload.get("base_url") or not payload.get("api_key"):
+        raise LLMError("configuration_error", "DeepSeek requires an endpoint and credential", retryable=False)
+    _ensure_no_proxy_for_local_base_url(payload["base_url"])
+    body = dict(payload)
+    injected = body.pop("client", None)
+    for key in ("base_url", "api_key", "ssl_verify"):
+        body.pop(key, None)
+    model = body.pop("model").removeprefix("deepseek/")
+    messages = body.pop("messages")
+    headers = body.pop("extra_headers", None)
+    timeout = body.pop("timeout", None)
+    stream = body.pop("stream", False)
+    # The wire builder already projected tools, thinking, usage and vendor
+    # extensions. Keep those fields intact, including reasoning history.
+    body.update(body.pop("extra_body", None) or {})
+    client = injected if injected is not None else _new_cancellable_completion_http_handler(payload)
+    try:
+        result = client.chat.completions.create(
+            model=model, messages=messages, stream=stream, timeout=timeout,
+            extra_headers=headers, extra_body=body,
+        )
+        if stream and injected is None:
+            return _CancellableProviderStream(result, client.close)
+    except BaseException:
+        if injected is None:
+            client.close()
+        raise
+    if injected is None:
+        client.close()
+    return result
+
+
 def _default_completion_backend(payload: Dict[str, Any]) -> Any:
     _raise_if_llm_cancelled()
     try:
@@ -3096,7 +3131,10 @@ class LLMClient:
         self.profile = self.config.llm.get_profile(self.profile_id)
         self.provider = self.config.llm.get_provider(self.profile.provider_id)
         self.bound_tools = list(bound_tools or [])
-        self._backend = backend or _default_completion_backend
+        self.adapter = get_provider_adapter(self.provider, self.profile)
+        self._backend = backend or (
+            _deepseek_completion_backend if isinstance(self.adapter, DeepSeekAdapter) else _default_completion_backend
+        )
         self._responses_backend = responses_backend or backend or _default_responses_backend
         from config.chatgpt_subscription import is_subscription_provider
 
@@ -3114,7 +3152,6 @@ class LLMClient:
         self._transport_close_lock = threading.RLock()
         self._cancellable_completion_stream_lock = threading.Lock()
         self._cancellable_completion_request_lock = self._cancellable_completion_stream_lock
-        self.adapter = get_provider_adapter(self.provider, self.profile)
         self._resolved_spec = discover_model(self.config, self.profile_id)
         _model_id, model_entry = self.config.llm.get_model_library_entry_for_profile(self.profile)
         try:
@@ -3493,7 +3530,7 @@ class LLMClient:
         backend_supported = (
             request_backend is _default_anthropic_native_backend
             if native_adapter
-            else request_backend is _default_completion_backend
+            else request_backend is _default_completion_backend or request_backend is _deepseek_completion_backend
         )
         if abort_enabled and not backend_supported:
             self._record_provider_abort_unavailable_once(
@@ -3601,7 +3638,7 @@ class LLMClient:
             backend_supported = (
                 request_backend is _default_anthropic_native_backend
                 if native_adapter
-                else request_backend is _default_completion_backend
+                else request_backend is _default_completion_backend or request_backend is _deepseek_completion_backend
             )
             if abort_enabled and not backend_supported:
                 self._record_provider_abort_unavailable_once(
