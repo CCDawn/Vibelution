@@ -202,7 +202,7 @@ describe("Workbench initial route priority", () => {
     await waitForRouteCommit(() => expect(container!.querySelector('[data-testid="initial-route"]')).not.toBeNull());
     expect(container.querySelector('[data-testid="initial-route"]')?.textContent).toBe("loading");
     const background = [
-      "/api/runtime/summary", "/api/workbench/ui-preferences",
+      "/api/platform-version", "/api/runtime/summary", "/api/workbench/ui-preferences",
       "/api/agent-plugins/virtual-human-life/companion-activity", "/api/runtime/browser-telemetry",
       "/api/personal-assistant/human-attention",
     ];
@@ -224,7 +224,6 @@ describe("Workbench initial route priority", () => {
         for (const path of background) expect(paths, path).toContain(path);
       }, { timeout: 3_000 });
     });
-    expect(paths).not.toContain("/api/platform-version");
     expect(paths).not.toContain("/api/launcher/settings/startup");
     await act(async () => router.navigate("/teams"));
     expect(client.getQueryData(["runtime", "summary"])).toBeDefined();
