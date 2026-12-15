@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 178" role="img" aria-labelledby="title">
+  <title id="title">Vibelution</title>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".35">
+      <stop stop-color="#102C48"/><stop offset=".52" stop-color="#10182F"/><stop offset="1" stop-color="#282452"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".9" y2="1">
+      <stop stop-color="#71F6DD"/><stop offset="1" stop-color="#7C9DFF"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1200" height="178" rx="20"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="178" fill="url(#sky)"/>
+    <g fill="none" stroke-width="1.6">
+      <path stroke="#62E5EC" opacity="0.12" d="M-8 -22 C130 -14 166 245 374 189"/>
+      <path stroke="#62E5EC" opacity="0.14" d="M-8 -9 C130 2 166 237 374 194"/>
+      <path stroke="#62E5EC" opacity="0.15" d="M-8 4 C130 18 166 229 374 199"/>
+      <path stroke="#62E5EC" opacity="0.17" d="M-8 17 C130 34 166 221 374 204"/>
+      <path stroke="#62E5EC" opacity="0.19" d="M-8 30 C130 50 166 213 374 209"/>
+      <path stroke="#62E5EC" opacity="0.21" d="M-8 43 C130 66 166 205 374 214"/>
+      <path stroke="#62E5EC" opacity="0.22" d="M-8 56 C130 82 166 197 374 219"/>
+      <path stroke="#62E5EC" opacity="0.24" d="M-8 69 C130 98 166 189 374 224"/>
+      <path stroke="#62E5EC" opacity="0.26" d="M-8 82 C130 114 166 181 374 229"/>
+      <path stroke="#62E5EC" opacity="0.27" d="M-8 95 C130 130 166 173 374 234"/>
+      <path stroke="#62E5EC" opacity="0.29" d="M-8 108 C130 146 166 165 374 239"/>
+      <path stroke="#62E5EC" opacity="0.31" d="M-8 121 C130 162 166 157 374 244"/>
+      <path stroke="#62E5EC" opacity="0.32" d="M-8 134 C130 178 166 149 374 249"/>
+      <path stroke="#62E5EC" opacity="0.34" d="M-8 147 C130 194 166 141 374 254"/>
+      <path stroke="#62E5EC" opacity="0.36" d="M-8 160 C130 210 166 133 374 259"/>
+      <path stroke="#A9A0FF" opacity="0.36" d="M830 -14 C1006 -54 1088 215 1210 194"/>
+      <path stroke="#A9A0FF" opacity="0.34" d="M830 -19 C1006 -45 1088 200 1210 181"/>
+      <path stroke="#A9A0FF" opacity="0.32" d="M830 -24 C1006 -36 1088 185 1210 168"/>
+      <path stroke="#A9A0FF" opacity="0.31" d="M830 -29 C1006 -27 1088 170 1210 155"/>
+      <path stroke="#A9A0FF" opacity="0.29" d="M830 -34 C1006 -18 1088 155 1210 142"/>
+      <path stroke="#A9A0FF" opacity="0.27" d="M830 -39 C1006 -9 1088 140 1210 129"/>
+      <path stroke="#A9A0FF" opacity="0.25" d="M830 -44 C1006 0 1088 125 1210 116"/>
+      <path stroke="#A9A0FF" opacity="0.23" d="M830 -49 C1006 9 1088 110 1210 103"/>
+      <path stroke="#A9A0FF" opacity="0.22" d="M830 -54 C1006 18 1088 95 1210 90"/>
+      <path stroke="#A9A0FF" opacity="0.20" d="M830 -59 C1006 27 1088 80 1210 77"/>
+      <path stroke="#A9A0FF" opacity="0.18" d="M830 -64 C1006 36 1088 65 1210 64"/>
+      <path stroke="#A9A0FF" opacity="0.16" d="M830 -69 C1006 45 1088 50 1210 51"/>
+      <path stroke="#A9A0FF" opacity="0.14" d="M830 -74 C1006 54 1088 35 1210 38"/>
+      <path stroke="#A9A0FF" opacity="0.13" d="M830 -79 C1006 63 1088 20 1210 25"/>
+      <path stroke="#A9A0FF" opacity="0.11" d="M830 -84 C1006 72 1088 5 1210 12"/>
+    </g>
+    <g transform="translate(377 49) scale(1.65)" fill="url(#ink)">
+      <path fill-rule="evenodd" d="M1.2 2.8h13.44L24 22.48 33.36 2.8H46.8L24 47.8Z M5.04 5.08 24 40.12 42.96 5.08 34.92 5.08 24 27.16 13.08 5.08Z"/>
+      <path d="M9.12 8.32 14.68 8.32 24 27.16 33.32 8.32 38.88 8.32 24 34.12Z"/>
+    </g>
+    <text x="474" y="117" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="82" font-weight="700" letter-spacing="-3.5" fill="#F6FAFF">Vibelution</text>
+  </g>
+</svg>
