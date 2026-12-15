@@ -496,3 +496,77 @@ def test_warmup_invoke_never_reaches_usage_ledger(tmp_path, monkeypatch):
     summary = build_usage_summary(scope="session", session_id="warm-session", project_root=tmp_path)
     assert summary["sessionTokenUsage"]["observedCallCount"] == 1
     assert summary["sessionTokenUsage"]["totalTokens"] == 105
+
+
+def test_restart_reuses_local_imports_without_waiting_for_routes_or_probe(monkeypatch):
+    monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
+    monkeypatch.setattr(warmup, "prepare_chat_preload", lambda: True)
+    monkeypatch.setattr(warmup, "preload_agent_dependencies", lambda: {})
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def preload():
+        calls.append("sdk")
+        entered.set()
+        assert release.wait(5)
+        return {"sdk": {"ok": True}}
+
+    monkeypatch.setattr(warmup, "preload_chat_dependencies", preload)
+    monkeypatch.setattr(lifecycle, "_resume_restart_marker_sessions_on_startup",
+                        lambda **kw: calls.append("resume"))
+    monkeypatch.setattr(lifecycle, "_llm_startup_warmup_worker", lambda timings: calls.append(timings["imports"]))
+    monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0")
+
+    async def run():
+        app = FastAPI()
+        app.state.web_routes_ready_event = asyncio.Event()
+        app.state.web_bootstrap_routes_ready_event = asyncio.Event()
+        app.state.web_bootstrap_routes_ready_event.set()
+        jobs = StartupJobGroup()
+        directory = asyncio.create_task(asyncio.sleep(0))
+        imports = jobs.start_async("local", lifecycle._preload_chat_imports(app, jobs))
+        probe = jobs.start_async("probe", lifecycle._run_llm_warmup_after_routes_ready(
+            app, startup_jobs=jobs, local_imports=imports))
+        marker = jobs.start_async("marker", lifecycle._run_restart_marker_resume_after_directory(
+            directory, jobs, imports))
+        sweep = jobs.start_async("sweep", lifecycle._run_session_recovery_after_first_frame(
+            None, directory, jobs, lambda: calls.append("sweep"),
+            worker_name="test-sweep", marker_resume=marker))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            await asyncio.sleep(.04)
+            assert calls == ["sdk"] and not marker.done()
+        finally:
+            release.set()
+        await asyncio.wait_for(asyncio.gather(marker, sweep), 2)
+        assert calls == ["sdk", "resume", "sweep"] and not probe.done()
+        app.state.web_routes_ready_event.set()
+        await asyncio.wait_for(probe, 2)
+        assert calls == ["sdk", "resume", "sweep", {"sdk": {"ok": True}}]
+
+    asyncio.run(run())
+
+
+def test_restart_survives_stuck_or_failed_imports_and_respects_shutdown(monkeypatch):
+    calls = []
+    monkeypatch.setattr(lifecycle, "_resume_restart_marker_sessions_on_startup",
+                        lambda **kw: calls.append("resumed"))
+    monkeypatch.setattr(lifecycle, "_DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS", .02)
+
+    async def run():
+        jobs = StartupJobGroup()
+        directory = asyncio.create_task(asyncio.sleep(0))
+        imports = asyncio.get_running_loop().create_future()
+        await asyncio.wait_for(lifecycle._run_restart_marker_resume_after_directory(directory, jobs, imports), 1)
+        assert calls == ["resumed"] and not imports.done()
+        imports.set_exception(ImportError("unavailable"))
+        assert isinstance(imports.exception(), ImportError)
+        await lifecycle._run_restart_marker_resume_after_directory(directory, jobs, imports)
+        assert calls == ["resumed", "resumed"]
+        jobs.request_stop()
+        task = asyncio.create_task(lifecycle._run_restart_marker_resume_after_directory(directory, jobs, imports))
+        await asyncio.wait({task}, timeout=1)
+        assert task.cancelled() and len(calls) == 2
+
+    asyncio.run(run())

@@ -575,6 +575,7 @@ async def _run_session_recovery_after_first_frame(
     *,
     worker_name: str,
     stop_keyword: str | None = None,
+    marker_resume: asyncio.Task[Any] | None = None,
 ) -> Any:
     """Reuse the published store and leave first-frame reads ahead of bulk repair."""
 
@@ -583,6 +584,10 @@ async def _run_session_recovery_after_first_frame(
     await asyncio.shield(directory_ready)
     if app is not None and _startup_cache_prewarm_gate_enabled():
         await _await_startup_prewarm_gate(app)
+    if marker_resume is not None:
+        # Give the early pass first access even with the stagger disabled.
+        # A stuck marker worker must not hold up unrelated session repairs.
+        await asyncio.wait({marker_resume}, timeout=_ROUTES_READY_WAIT_TIMEOUT_SECONDS)
     if startup_jobs.should_stop():
         raise asyncio.CancelledError
     return await startup_jobs.run_sync(worker_name, callback, stop_keyword=stop_keyword)
@@ -599,15 +604,14 @@ def _resume_restart_marker_sessions_on_startup(*, should_stop: Callable[[], bool
 async def _run_restart_marker_resume_after_directory(
     directory_ready: asyncio.Task[Any],
     startup_jobs: StartupJobGroup,
+    local_imports: asyncio.Future[Any],
 ) -> Any:
-    """Resume restart-marked turns as soon as the session store is open.
-
-    The full sweep deliberately waits for the prewarm gate; a restart marker
-    does not. The operator restarted mid-turn and should not watch a stopped
-    conversation for the whole gate duration.
-    """
+    """Let the shared local imports finish before replaying interrupted turns."""
 
     await asyncio.shield(directory_ready)
+    # A stalled, failed or disabled preload must not strand the marker. wait()
+    # neither propagates its error nor cancels the shared owner on timeout.
+    await asyncio.wait({local_imports}, timeout=_DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS)
     if startup_jobs.should_stop():
         raise asyncio.CancelledError
     return await startup_jobs.run_sync(
@@ -685,41 +689,54 @@ def _llm_startup_warmup_worker(gate_timings: dict[str, Any] | None = None) -> An
     return run_llm_startup_warmup(gate_timings=timings, preload=imports)
 
 
-async def _run_llm_warmup_after_routes_ready(
-    app: FastAPI | None, *, startup_jobs: StartupJobGroup | None = None
-) -> Any:
-    """Overlap local imports with optional routes. Keep probes behind the full gate."""
+async def _preload_chat_imports(
+    app: FastAPI | None, startup_jobs: StartupJobGroup | None,
+) -> dict[str, Any] | None:
+    """Local SDK and Agent imports only. Never wait for provider probes."""
     from .services.session.directory_runtime import should_skip_directory_runtime_for_pytest
 
     if should_skip_directory_runtime_for_pytest():
-        return {"skipped": "pytest"}
+        return None
 
     async def run_local(name: str, load: Callable[[], Any]) -> Any:
         if startup_jobs is None:
             return await asyncio.to_thread(load)
         return await startup_jobs.run_prewarm(name, load)
 
-    async def preload() -> Any:
-        from core.llm.warmup import preload_agent_dependencies, preload_chat_dependencies, prepare_chat_preload
+    from core.llm.warmup import preload_agent_dependencies, preload_chat_dependencies, prepare_chat_preload
 
-        if not await run_local("chat-imports-config", prepare_chat_preload):
-            return None
+    if not await run_local("chat-imports-config", prepare_chat_preload):
+        return None
 
-        async def preload_agent() -> Any:
-            # Agent modules need the initial session imports, not the transport
-            # SDK. Keep both jobs owned and cancellable by the same lifespan.
-            bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
-            await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
-            if startup_jobs is None:
-                return await asyncio.to_thread(preload_agent_dependencies)
-            return await startup_jobs.run_sync("agent-imports-worker", preload_agent_dependencies)
+    async def preload_agent() -> Any:
+        # Agent modules need the initial session imports, not the transport
+        # SDK. Keep both jobs owned and cancellable by the same lifespan.
+        bootstrap = getattr(getattr(app, "state", None), "web_bootstrap_routes_ready_event", None)
+        await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
+        if startup_jobs is None:
+            return await asyncio.to_thread(preload_agent_dependencies)
+        return await startup_jobs.run_sync("agent-imports-worker", preload_agent_dependencies)
 
-        transport, agent = await asyncio.gather(
-            run_local("chat-imports-worker", preload_chat_dependencies), preload_agent(),
-        )
-        return {**transport, **agent}
+    transport, agent = await asyncio.gather(
+        run_local("chat-imports-worker", preload_chat_dependencies), preload_agent(),
+    )
+    return {**transport, **agent}
 
-    gate, imports = await asyncio.gather(_await_startup_prewarm_gate(app), preload())
+
+async def _run_llm_warmup_after_routes_ready(
+    app: FastAPI | None, *, startup_jobs: StartupJobGroup | None = None,
+    local_imports: asyncio.Task[Any] | None = None,
+) -> Any:
+    """Keep network probes behind the full gate, independent of chat recovery."""
+    from .services.session.directory_runtime import should_skip_directory_runtime_for_pytest
+
+    if should_skip_directory_runtime_for_pytest():
+        return {"skipped": "pytest"}
+
+    gate, imports = await asyncio.gather(
+        _await_startup_prewarm_gate(app),
+        asyncio.shield(local_imports) if local_imports is not None else _preload_chat_imports(app, startup_jobs),
+    )
     timings = {**gate, "imports": imports}
     if startup_jobs is None:
         return await asyncio.to_thread(_llm_startup_warmup_worker, timings)
@@ -792,6 +809,11 @@ async def web_workbench_lifespan(app: FastAPI | None):
     startup_jobs = StartupJobGroup()
     from .route_bootstrap import register_spa_routes, warm_web_routes_in_background
 
+    # Schedule SDK imports before optional workers. Neither readiness nor
+    # interactive requests depend on this task.
+    startup_chat_imports = startup_jobs.start_async(
+        "startup-chat-imports", _preload_chat_imports(app, startup_jobs),
+    )
     startup_routes_task: asyncio.Task[Any] | None = None
     startup_scene_retention_task: asyncio.Task[Any] | None = None
     if app is not None:
@@ -830,7 +852,9 @@ async def web_workbench_lifespan(app: FastAPI | None):
     )
     # Local imports overlap feature startup. Provider probes remain deferred.
     startup_llm_warmup_task = startup_jobs.start_async(
-        "startup-llm-warmup", _run_llm_warmup_after_routes_ready(app, startup_jobs=startup_jobs)
+        "startup-llm-warmup", _run_llm_warmup_after_routes_ready(
+            app, startup_jobs=startup_jobs, local_imports=startup_chat_imports,
+        )
     )
     # CODEBASE_MAP cold-build warmup（任务视图首建的全仓 AST parse，本仓实测
     # ~12s）挂同一延迟门；首个正式轮次的 prompt 组装只付温态读成本。
@@ -926,13 +950,11 @@ async def web_workbench_lifespan(app: FastAPI | None):
             worker_name="startup-command-attempt-recovery-worker",
         ),
     )
-    # Restart-marked resumes run as soon as the store is open: the full sweep
-    # below waits for the prewarm gate, and a turn interrupted by a restart
-    # must not wait minutes for idle-history prewarm to drain.
-    startup_jobs.start_async(
+    # Resume ahead of the bulk sweep, without racing the SDK import lock.
+    marker_resume = startup_jobs.start_async(
         "startup-session-resume-marker",
         _run_restart_marker_resume_after_directory(
-            startup_directory_task, startup_jobs
+            startup_directory_task, startup_jobs, startup_chat_imports,
         ),
     )
     # Session startup recovery sweep (interrupted turns + queue drain). Kept
@@ -944,6 +966,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
             app, startup_directory_task, startup_jobs,
             _recover_interrupted_session_turns_on_startup,
             worker_name="startup-session-recovery-worker",
+            marker_resume=marker_resume,
             stop_keyword="should_stop",
         ),
     )
