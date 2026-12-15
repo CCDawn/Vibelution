@@ -16,7 +16,7 @@ vi.mock("../../../components/vui", () => {
       aria-busy={isPending || undefined} disabled={isDisabled} onClick={onClick}>{children ?? label}</button>;
   return {
     VSkeleton: ({ className }: { className?: string }) => <span data-vui="skeleton" className={className}/>,
-    VButton: Button, VIconButton: Button, VNativeButton: Button,
+    VButton: Button, VIconButton: Button, VNativeButton: Button, VNativeInput: "input",
     VCanvasWorkbenchPage: ({ rail, canvas, inspector }: { rail: ReactNode; canvas: ReactNode; inspector: ReactNode }) =>
       <div>{rail}{canvas}{inspector}</div>,
     VSelect: ({ options, selectedKey, onSelectionChange, "aria-label": label }: {
@@ -71,7 +71,7 @@ it("shows real template previews and creation actions without draft controls bef
     expect(card).toBeDefined();
     expect(card.textContent).toContain(preview.description);
     expect(card.textContent).toContain(`${preview.stepCount} 个步骤`);
-    for (const label of preview.stepLabels) expect(card.textContent).toContain(label);
+    for (const { label } of preview.steps) expect(card.textContent).toContain(label);
     await act(async () => card.querySelector("button")!.click());
     expect(props.onTemplate).toHaveBeenLastCalledWith(preview.id);
   }
@@ -169,3 +169,22 @@ it.each([
     }
   },
 );
+
+it("filters members by responsibility and opens the selected person separately from the roster", async () => {
+  const props = shellProps({ members: [
+    { id: "reader", name: "资料员", initial: "资", detail: "整理", available: true },
+    { id: "editor", name: "编辑", initial: "编", detail: "审稿", responsibilities: ["交叉核验"], available: true },
+  ] });
+  await render(props);
+  await act(async () => button("成员")!.click());
+  const search = host.querySelector<HTMLInputElement>('[aria-label="搜索团队成员"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "核验");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(host.textContent).not.toContain("资料员");
+  await act(async () => [...host.querySelectorAll("button")].find(item => item.textContent?.includes("编辑"))!.click());
+  expect(props.onMembers).toHaveBeenLastCalledWith("editor");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看团队成员"]')!.click());
+  expect(props.onMembers).toHaveBeenLastCalledWith();
+});

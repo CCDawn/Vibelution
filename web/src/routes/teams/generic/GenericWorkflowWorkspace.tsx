@@ -6,6 +6,8 @@ import type { Team } from "../../../api/types";
 import { WorkflowDesignFields, WorkflowDesignFooter, WorkflowInspectorFrame } from "./WorkflowInspector";
 import { WorkflowWorkspaceLoading } from "./WorkflowWorkspaceLoading";
 import { WorkbenchShell } from "./WorkbenchShell";
+import { agentCenterConfigRoute } from "../../agentCenterRoutes";
+import { workflowTeamParams } from "./workspaceRouteModel";
 import { WorkflowArtifactDialog } from "./WorkflowArtifactDialog";
 import { useWorkflowWorkspace } from "./useWorkflowWorkspace";
 import { createWorkflow, workflowTemplateOptions } from "./workflowTemplates";
@@ -41,7 +43,6 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const { flows, flow, runs, run, dirty, editFlow } = workspace;
     const flowId = flow?.id || "";
     const members = workflowMembers(team);
-    const MEMBERS = members;
     const ownerName = (id: string) => memberName(id, members);
     const [mode, setMode] = useState<"design" | "run">("design");
     const [selectedId, setSelectedId] = useState("");
@@ -57,11 +58,12 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const [showAddStep, setShowAddStep] = useState(false);
     const [stepName, setStepName] = useState("");
     const [stepKind, setStepKind] = useState<"agent" | "human">("agent");
-    const [showMembers, setShowMembers] = useState(false);
+    const [directory, setDirectory] = useState<{ memberId?: string } | null>(null);
+    const selectedMember = members.find(member => member.id === directory?.memberId);
     const [showArtifact, setShowArtifact] = useState(false);
     const [deleteStepId, setDeleteStepId] = useState("");
     const [inspectorOpen, setInspectorOpen] = useState(false);
-    useEffect(() => { setLaunchFlow(null); setFormError(""); setNotice(""); }, [team.teamId, flowId]);
+    useEffect(() => { setLaunchFlow(null); setFormError(""); setNotice(""); setDirectory(null); }, [team.teamId, flowId]);
     const displayedFlow = mode === "run" && run ? run.flow : flow;
     const step = displayedFlow?.steps.find(item => item.id === selectedId) ?? displayedFlow?.steps[0];
     const active = run?.status === "running" || run?.status === "waiting";
@@ -142,7 +144,7 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
         {run.error && <div className={styles.grid1}><p role="alert" className={styles.caption8}>{run.error}</p>{currentSessionUrl && <VRouteLinkButton to={currentSessionUrl} variant="ghost">打开原生会话</VRouteLinkButton>}</div>}<p className={[styles.caption4, muted].filter(Boolean).join(" ")}>运行使用启动时保存的流程，后续设计修改留在草稿中。</p>
       </> : <><p className={[styles.text6, muted].filter(Boolean).join(" ")}>开始一次运行，填写这条流程定义的输入。</p><div className={styles.grid5}>{displayedFlow.fields.map(item => <div key={item.id} className={styles.row3}><span>{item.label}</span><span className={[styles.caption5, muted].filter(Boolean).join(" ")}>{item.required ? "必填" : "选填"}</span></div>)}</div></>}
   </WorkflowInspectorFrame>;
-    return <><WorkbenchShell flows={flows} flow={flow} run={run} runs={runs} mode={mode} selectedId={selectedId} dirty={dirty} inspector={inspector} notice={notice} teamId={team.teamId} teams={teams} onTeam={onTeam} members={members} onDiscussion={onDiscussion} onHistory={onHistory} saving={workspace.saving} pending={workspace.pending} loading={workspace.loading} error={workspace.error} onReload={workspace.reload} inspectorOpen={inspectorOpen} onInspectorOpen={setInspectorOpen} onMode={value => { setMode(value); setInspectorOpen(false); }} onFlow={selectFlow} onStep={setSelectedId} onRun={id => { const item = runs.find(entry => entry.id === id); workspace.selectRun(id); setSelectedId(item?.flow.steps[Math.min(item.current, item.flow.steps.length - 1)]?.id || "input"); }} onSave={() => save()} onStart={openRun} onStop={() => void workspace.command("stop")} onCreate={() => { setNewName(""); setCreateTemplate("blank"); setShowCreate(true); }} onTemplate={id => { setNewName(workflowTemplateOptions.find(item => item.id === id)?.label.replace(/模板$/, "") || ""); setCreateTemplate(id); setShowCreate(true); }} onAddStep={() => { setStepName(""); setShowAddStep(true); }} onMembers={() => setShowMembers(true)} onArtifact={() => setShowArtifact(true)} onDismiss={() => setNotice("")}/>
+    return <><WorkbenchShell flows={flows} flow={flow} run={run} runs={runs} mode={mode} selectedId={selectedId} dirty={dirty} inspector={inspector} notice={notice} teamId={team.teamId} teams={teams} onTeam={onTeam} members={members} onDiscussion={onDiscussion} onHistory={onHistory} saving={workspace.saving} pending={workspace.pending} loading={workspace.loading} error={workspace.error} onReload={workspace.reload} inspectorOpen={inspectorOpen} onInspectorOpen={setInspectorOpen} onMode={value => { setMode(value); setInspectorOpen(false); }} onFlow={selectFlow} onStep={setSelectedId} onRun={id => { const item = runs.find(entry => entry.id === id); workspace.selectRun(id); setSelectedId(item?.flow.steps[Math.min(item.current, item.flow.steps.length - 1)]?.id || "input"); }} onSave={() => save()} onStart={openRun} onStop={() => void workspace.command("stop")} onCreate={() => { setNewName(""); setCreateTemplate("blank"); setShowCreate(true); }} onTemplate={id => { setNewName(workflowTemplateOptions.find(item => item.id === id)?.label.replace(/模板$/, "") || ""); setCreateTemplate(id); setShowCreate(true); }} onAddStep={() => { setStepName(""); setShowAddStep(true); }} onMembers={memberId => setDirectory({ memberId })} onArtifact={() => setShowArtifact(true)} onDismiss={() => setNotice("")}/>
     <VDialog className={styles.control4} open={Boolean(launchFlow)} onOpenChange={open => { if (!open)
         setLaunchFlow(null); }} title="开始一次运行" description={launchFlow?.name} size="lg" footer={<><VButton density="normal" onClick={() => setLaunchFlow(null)}>取消</VButton><VButton type="submit" form="launch-form" density="normal" variant="primary" className={primary} isPending={workspace.pending} isDisabled={workspace.pending} icon={<Play size={14}/>}>开始运行</VButton></>}>
       <form id="launch-form" onSubmit={event => { event.preventDefault(); startRun(); }} className={styles.grid6}>
@@ -153,7 +155,30 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     </VDialog>
     <VDialog className={styles.control4} open={showCreate} onOpenChange={setShowCreate} title="创建你的流程" description="定义入口、协作步骤和交付结果。" footer={<><VButton onClick={() => setShowCreate(false)}>取消</VButton><VButton variant="primary" className={primary} isDisabled={!newName.trim()} disabledReason="请先填写流程名称" onClick={createFlow}>创建流程</VButton></>}><div className={styles.grid6}><Field label="流程名称"><VInput aria-label="流程名称" value={newName} onChange={event => setNewName(event.target.value)} placeholder="给流程起一个名字" className={field}/></Field><Field label="起点"><VSelect aria-label="流程起点" selectedKey={createTemplate} onSelectionChange={key => setCreateTemplate(String(key))} options={workflowTemplateOptions}/></Field></div></VDialog>
     <VDialog className={styles.control4} open={showAddStep} onOpenChange={setShowAddStep} title="添加步骤" description="配置后，步骤会加入当前流程。" footer={<><VButton onClick={() => setShowAddStep(false)}>取消</VButton><VButton variant="primary" className={primary} isDisabled={!stepName.trim()} disabledReason="请先填写步骤名称" onClick={addStep}>添加步骤</VButton></>}><div className={styles.grid6}><Field label="步骤名称"><VInput aria-label="新步骤名称" value={stepName} onChange={event => setStepName(event.target.value)} placeholder="例如：核对数据" className={field}/></Field><Field label="步骤类型"><VSelect aria-label="新步骤类型" selectedKey={stepKind} onSelectionChange={key => setStepKind(key as "agent" | "human")} options={[{ id: "agent", label: "Agent 任务" }, { id: "human", label: "人工确认" }]}/></Field></div></VDialog>
-    <VDialog className={styles.control4} open={showMembers} onOpenChange={setShowMembers} title="团队成员" description="这些成员可以被分配到不同步骤。"><div className={styles.grid6}>{MEMBERS.map(member => <div key={member.id} className={styles.row7}><span className={styles.grid7}>{member.initial}</span><div><p className={styles.text7}>{member.name}</p><p className={[styles.caption6, muted].filter(Boolean).join(" ")}>{member.detail}</p></div></div>)}</div></VDialog>
+    <VDialog className={styles.control4} open={Boolean(directory && (!directory.memberId || selectedMember))}
+      onOpenChange={open => { if (!open) setDirectory(null); }} title={selectedMember ? "成员详情" : "团队成员"}
+      footer={selectedMember && (dirty || workspace.saving
+        ? <span className={styles.memberDetail}>保存流程后可打开 Agent 管理</span>
+        : <VRouteLinkButton to={agentCenterConfigRoute({
+            agentId: selectedMember.id, returnLabel: "teams",
+            returnTo: `/teams?${workflowTeamParams(new URLSearchParams(), team.teamId)}`,
+          })}>在 Agent 管理中查看</VRouteLinkButton>)}>
+      <div className={styles.grid6}>
+        {(selectedMember ? [selectedMember] : members).map(member => <div key={member.id} className={styles.row7}>
+          <span className={styles.grid7} aria-hidden="true">{member.initial}</span>
+          <div className={styles.profile}>
+            <p className={styles.text7}>{member.name} · {member.available ? "可用" : "不可用"}</p>
+            {selectedMember && <p className={styles.memberDetail}>{team.name}</p>}
+            {member.detail && <p className={styles.memberDetail}>{member.detail}</p>}
+            {selectedMember && member.responsibilities?.map((item, index) => <p key={index} className={styles.memberDetail}>{item}</p>)}
+            {selectedMember && displayedFlow && <p className={styles.memberDetail}>
+              负责步骤 · {displayedFlow.steps.filter(item => item.owner === member.id).map(item => item.label).join("、") || "未分配"}
+            </p>}
+          </div>
+        </div>)}
+        {!members.length && <p>暂无团队成员</p>}
+      </div>
+    </VDialog>
     <VConfirmDialog open={Boolean(deleteStepId)} onOpenChange={open => { if (!open)
         setDeleteStepId(""); }} title="删除步骤" description="删除后需要重新添加才能恢复。已保存的运行记录不会改变。" confirmLabel="删除步骤" onConfirm={() => { editFlow(current => ({ ...current, steps: current.steps.filter(item => item.id !== deleteStepId) })); setSelectedId("input"); setDeleteStepId(""); }}/>
     <WorkflowArtifactDialog teamId={team.teamId} run={run} open={showArtifact} onOpenChange={setShowArtifact}/>

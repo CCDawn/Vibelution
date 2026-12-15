@@ -28,7 +28,9 @@ const styles = {
   text8: "ml-1 text-[var(--state-error)]",
   text9: "!text-vui-xs ![line-height:var(--tw-leading,var(--vui-line-slot-sm))]",
   surface3: "rounded-lg bg-[var(--vui-status-danger-bg)] p-3 text-vui-xs [line-height:var(--tw-leading,var(--vui-line-slot-sm))] text-[var(--vui-status-danger-fg)]",
-  row7: "flex items-center gap-3",
-  grid7: "grid h-10 w-10 place-items-center rounded-full bg-vui-surface-row text-vui-xs [line-height:var(--tw-leading,var(--vui-line-slot-sm))]",
+  profile: "min-w-0 [overflow-wrap:anywhere]",
+  memberDetail: "mt-1 text-vui-micro-13 leading-6 text-[var(--fg-secondary)]",
+  row7: "flex items-start gap-3",
+  grid7: "grid h-10 w-10 shrink-0 place-items-center rounded-full bg-vui-surface-row text-vui-xs [line-height:var(--tw-leading,var(--vui-line-slot-sm))]",
 } as const;
 export default styles;

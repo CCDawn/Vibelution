@@ -53,5 +53,5 @@ export const workflowTemplateOptions = [{ id: "blank", label: "空白流程" }, 
 
 export const workflowTemplatePreviews = EXAMPLE_FLOWS.map(flow => ({
   id: flow.id, name: flow.name, description: flow.description,
-  stepCount: flow.steps.length, stepLabels: flow.steps.map(step => step.label),
+  stepCount: flow.steps.length, steps: flow.steps.map(({ label, kind }) => ({ label, kind })),
 }));
