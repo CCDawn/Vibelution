@@ -5,7 +5,7 @@ const styles = {
   agentDirectory:
     "vui-routes-agentconversationdirectory grid min-w-0 gap-1 border-0 bg-transparent pb-0",
   agentSection:
-    "agentSection grid min-w-0 gap-0.5 [&>button]:min-h-[34px] [&>button]:font-medium [&>button]:!text-vui-fg-secondary [&>button]:[font-size:var(--vui-font-2xs)] [&>div]:gap-0.5 [&>div]:pl-0",
+    "agentSection grid min-w-0 gap-0.5 [&>button]:min-h-[30px] [&>button]:font-medium [&>button]:!text-vui-fg-secondary [&>button]:[font-size:var(--vui-font-2xs)] [&>div]:gap-0.5 [&>div]:pl-0",
   agentDirectoryList:
     "agentDirectoryList grid min-w-0 gap-0.5",
   hiddenTeamEntry: "w-full justify-start",
@@ -18,19 +18,19 @@ const styles = {
     "agentRoomHistoryTopic grid min-w-0 gap-0.5 [&>button]:min-h-7 [&>button]:font-normal [&>button]:[font-size:var(--vui-font-2xs)] [&>div]:gap-0.5 [&>div]:pl-1",
   // surface-role: hover-fill — the trailing activity stays on the row mid-line.
   agentRow:
-    "agentRow !grid !h-auto !min-h-[62px] !w-full min-w-0 max-w-full " +
+    "agentRow !grid !h-auto !min-h-[52px] !w-full min-w-0 max-w-full " +
     "grid-cols-[36px_minmax(0,1fr)_auto] !items-stretch !justify-items-stretch !justify-start " +
-    "gap-x-[9px] gap-y-1 rounded-[8px] !border-0 [border:0] !bg-transparent px-2 py-[7px] " +
+    "gap-x-[9px] gap-y-1 rounded-[8px] !border-0 [border:0] !bg-transparent px-2 !py-1.5 " +
     "text-left !font-normal shadow-none transition-[background-color] hover:!border-transparent hover:!bg-vui-surface-card " +
     "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color-mix(in_srgb,var(--accent-cool)_38%,transparent)]",
   agentRowActive:
-    `agentRowActive !border-0 [border:0] ${vuiStateSelectedOpaqueRowClass} shadow-[var(--vui-sheen)]`,
+    `agentRowActive [&_.agentTitle]:font-semibold [&_.agentTitle]:!text-[var(--accent-cool-2)] !border-0 [border:0] ${vuiStateSelectedOpaqueRowClass} shadow-[var(--vui-sheen)]`,
   agentAvatar:
     "agentAvatar grid h-9 w-9 shrink-0 place-items-center self-center overflow-hidden rounded-[9px] border border-[var(--vui-border-subtle)] bg-[var(--vui-control-muted)] [font-size:var(--vui-font-xs)] font-medium [color:var(--fg-secondary)]",
   agentAvatarImage:
     "agentAvatarImage h-full w-full object-cover",
   agentCopy:
-    "agentCopy grid min-w-0 gap-1 self-center overflow-hidden text-left [overflow-wrap:anywhere]",
+    "agentCopy grid min-w-0 gap-0.5 self-center overflow-hidden text-left [overflow-wrap:anywhere]",
   agentTitleRow:
     "agentTitleRow flex min-w-0 items-center",
   agentTitle:
@@ -51,9 +51,9 @@ const styles = {
   agentActivityCompleted:
     "agentActivityCompleted h-2.5 w-2.5 rounded-full bg-[var(--accent-cool)]",
   teamUnreadBadge:
-    "teamUnreadBadge inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent-cool)] px-1 text-[10px] font-semibold leading-none text-white",
+    "teamUnreadBadge inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--accent-cool)] px-1 text-vui-micro-10 font-semibold leading-none text-white",
   agentMeta:
-    "agentMeta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words [font-size:var(--vui-font-micro-11)] font-normal leading-[1.35] [color:var(--fg-secondary)] [overflow-wrap:anywhere]",
+    "agentMeta flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 whitespace-normal break-words [font-size:var(--vui-font-2xs)] font-normal leading-[1.35] [color:var(--fg-secondary)] [overflow-wrap:anywhere]",
   agentMetaItem:
     "agentMetaItem min-w-0 whitespace-normal break-words [overflow-wrap:anywhere]",
   agentEmpty:

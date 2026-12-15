@@ -211,6 +211,7 @@
   padding-inline: 10px;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
+  gap: 6px;
   /* Enabled inactive items use primary text so they do not look "disabled gray". */
   color: var(--fg-primary);
   font-size: var(--vui-type-control-size);
@@ -233,9 +234,25 @@
 
 :where(.vui-app-appshell).navLinkActive {
   border-color: transparent;
-  background: color-mix(in srgb, var(--accent-cool) 12%, var(--vui-surface-panel));
-  color: var(--fg-primary);
+  background: color-mix(in srgb, var(--accent-cool) 11%, var(--vui-surface-panel));
+  color: var(--accent-cool-2);
   font-weight: 600;
+}
+
+:where(.vui-app-appshell).navLink:focus-visible {
+  outline: 2px solid var(--accent-cool);
+  outline-offset: -2px;
+}
+
+@media (min-width: 1181px) {
+  :where(.vui-app-appshell).navLink {
+    min-height: 32px;
+    border-radius: var(--vui-radius-panel-soft);
+  }
+
+  :where(.vui-app-appshell).navLink [data-slot="vui-button-content"] {
+    gap: 6px;
+  }
 }
 
 :where(.vui-app-appshell).navLinkDisabled {
@@ -1027,6 +1044,11 @@
 }
 
 @media (max-width: 1180px) {
+  :where(.vui-app-appshell).navLink .primaryNavIcon,
+  :where(.vui-app-appshell).navLink [data-slot="vui-button-icon"]:has(.primaryNavIcon) {
+    display: none;
+  }
+
   :where(.vui-app-appshell).statusBadgeLabel {
     display: none;
   }

@@ -143,7 +143,7 @@ export function AgentFilterRail({
     >
       <label
         data-vui-product="agent-filter-search"
-        className="flex items-center gap-2 min-h-[32px] px-2 rounded-[var(--radius-control)] border border-[var(--border-soft)] bg-[color-mix(in_srgb,var(--vui-surface-workspace)_84%,var(--vui-surface-row))] text-[var(--fg-tertiary)] focus-within:border-[var(--vui-border-strong)] focus-within:shadow-[var(--focus-ring)] focus-within:text-[var(--fg-secondary)]"
+        className="flex items-center gap-2 min-h-[32px] px-2 rounded-[var(--radius-control)] border border-[var(--border-soft)] bg-vui-surface-panel text-[var(--fg-tertiary)] focus-within:border-[var(--vui-border-strong)] focus-within:shadow-[var(--focus-ring)] focus-within:text-[var(--fg-secondary)]"
       >
         <Search size={15} className="shrink-0" />
         <VNativeInput
@@ -172,7 +172,7 @@ export function AgentFilterRail({
                   ].filter(Boolean).join(" ")}
                   onClick={() => onSelectGroup(group.id)}
                 >
-                  <strong className="text-base font-semibold leading-tight tabular-nums">{group.count}</strong>
+                  <strong className="text-vui-md font-semibold leading-tight tabular-nums">{group.count}</strong>
                   <span className="max-w-full whitespace-normal text-center leading-tight [overflow-wrap:anywhere]">
                     {group.label}
                   </span>

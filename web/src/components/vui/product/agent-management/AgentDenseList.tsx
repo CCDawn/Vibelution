@@ -1,5 +1,5 @@
 import { CheckSquare, Square } from "lucide-react";
-import { type ReactNode } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { VNativeButton, VNativeInput, VTooltip } from "../../index";
 
@@ -98,6 +98,13 @@ function AgentRow({
   onSelectRow: AgentDenseListProps["onSelectRow"];
   onToggleBulk: AgentDenseListProps["onToggleBulk"];
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  // Reveal a restored selection or a row regrouped when runtime details arrive.
+  // Background refreshes with the same selection must not reset manual scrolling.
+  useLayoutEffect(() => {
+    if (row.active) rowRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [row.active, row.id]);
+
   const rowTooltip = (
     <span className="grid gap-1">
       <span>{row.modelLabel}</span>
@@ -112,7 +119,7 @@ function AgentRow({
     bulkSelectionVisible ? "grid-cols-[28px_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]",
     "transition-colors duration-150 focus-within:shadow-[var(--vui-shadow-focus)]",
     row.active
-      ? "border-[color-mix(in_srgb,var(--accent-warm)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-warm)_12%,var(--vui-surface-panel))]"
+      ? "border-transparent bg-[var(--vui-selection-bg)]"
       : row.bulkSelected
         ? "border-vui-border-subtle bg-vui-control-muted"
         : "border-transparent bg-transparent hover:bg-vui-surface-row-hover",
@@ -161,7 +168,7 @@ function AgentRow({
         </span>
         <span className="grid min-w-0 gap-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <strong className="min-w-0 truncate text-sm font-semibold text-vui-fg-primary">
+            <strong className="min-w-0 truncate text-vui-xs font-semibold text-vui-fg-primary">
               {row.name}
             </strong>
             {showIssue ? (
@@ -175,7 +182,7 @@ function AgentRow({
   );
 
   return (
-    <div className={rowClass}>
+    <div ref={rowRef} className={rowClass}>
       {bulkSelectionVisible ? <VTooltip content={row.selectLabel}>{selectionControl}</VTooltip> : null}
       <VTooltip content={rowTooltip} width="wide">{agentCard}</VTooltip>
     </div>

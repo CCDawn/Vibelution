@@ -2,7 +2,7 @@ const styles = {
   overview:
     "@container/agent-overview grid min-h-full min-w-0 content-start gap-3 [grid-template-rows:auto_minmax(0,_1fr)]",
   metricStrip:
-    "w-full [&>div:first-child]:shrink-0 [&>div:nth-child(2)]:flex-[1_1_220px] [&_div>span]:shrink-0 [&_strong]:min-w-0 [&_strong]:shrink [&_strong]:[overflow-wrap:anywhere] [&_strong]:leading-snug [&_strong]:text-sm [&_strong]:font-semibold @max-[520px]/agent-overview:[&>div:nth-child(2)]:basis-full",
+    "w-full [&>div:first-child]:shrink-0 [&>div:nth-child(2)]:flex-[1_1_220px] [&_div>span]:shrink-0 [&_strong]:min-w-0 [&_strong]:shrink [&_strong]:[overflow-wrap:anywhere] [&_strong]:leading-snug [&_strong]:text-vui-xs [&_strong]:font-semibold @max-[520px]/agent-overview:[&>div:nth-child(2)]:basis-full",
   workspace:
     "grid min-h-[520px] min-w-0 grid-cols-[minmax(0,_1.6fr)_minmax(280px,_0.85fr)] items-stretch gap-3 max-[1180px]:min-h-0 max-[1180px]:grid-cols-1 @max-[900px]/agent-overview:min-h-0 @max-[900px]/agent-overview:grid-cols-1",
   mainColumn: "grid min-w-0 content-start gap-3",
@@ -68,7 +68,7 @@ const styles = {
   attentionCopy:
     "m-0 min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-xs)] leading-5 text-[var(--fg-secondary)]",
   empty:
-    "m-0 py-3 text-sm leading-relaxed text-vui-fg-secondary",
+    "m-0 py-3 text-vui-xs leading-relaxed text-vui-fg-secondary",
   loading:
     "m-0 animate-pulse rounded-[var(--radius-control)] bg-[var(--vui-control-muted)] px-3 py-6 text-center [font-size:var(--vui-font-sm)] text-[var(--fg-tertiary)]",
   error:

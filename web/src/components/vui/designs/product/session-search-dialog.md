@@ -15,7 +15,7 @@
 
 ### 入口
 
-- 挂载面是左侧会话栏头部的统一搜索图标（`data-vui="session-catalog-entry"`）；
+- 挂载面是左侧会话栏头部的搜索按钮，空间足够时显示名称和快捷键（`data-vui="session-catalog-entry"`）；
   点击与 `Ctrl+K` 打开同一个搜索面，由 `ChatSessionIndexSearch` 组合「全部／会话／Agent／团队」。
 - 会话结果继续使用服务端分页与 Agent/团队过滤；Agent、团队身份复用已有目录与导航。
   已加载会话的任务与工作区关键词保留本地补充命中，不宣称跨全部历史的工作区或正文搜索。

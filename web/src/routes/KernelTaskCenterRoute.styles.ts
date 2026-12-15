@@ -54,7 +54,7 @@ const refListClass = "mt-1 flex min-w-0 max-w-full flex-wrap gap-1";
 const evidenceRefListClass = "mt-1 flex min-w-0 max-w-full flex-wrap gap-1";
 const emptyInlineClass = "[font-size:var(--vui-font-xs)] leading-[1.35] text-vui-fg-secondary";
 const statusPillBaseClass = "!min-h-[22px] max-w-full truncate !px-2 ![font-size:var(--vui-font-xs)]";
-const emptyWorkspaceClass = "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-4 pb-12 text-center [&>svg]:text-[var(--accent-cool)] [&>h3]:m-0 [&>h3]:text-base [&>h3]:font-semibold";
+const emptyWorkspaceClass = "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-4 pb-12 text-center [&>svg]:text-[var(--accent-cool)] [&>h3]:m-0 [&>h3]:text-vui-md [&>h3]:font-semibold";
 const emptyStateClass = "grid min-h-16 content-start gap-1 break-words rounded-[var(--radius-control)] !border-0 bg-vui-surface-row p-2.5 shadow-none";
 const loadingRegionClass = "min-h-0 min-w-0 [&_[aria-hidden=true]>div]:!border-0";
 const taskLoadingStackClass = "grid min-w-0 content-start gap-1";

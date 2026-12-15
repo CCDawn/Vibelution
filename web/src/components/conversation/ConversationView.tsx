@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ArrowUpRight,
   BrainCircuit,
   CheckCircle2,
   CircleDot,
@@ -1560,6 +1561,8 @@ export const ConversationView = React.memo(function ConversationView({
       ref={conversationSurfaceRef}
       className={[
         styles.surface,
+        showStarterCards && showComposer && !composerHidden && !transcriptPending && !activeTurnMessage
+          && composerVariant === "codex" && !companionMode ? styles.starterSurface : "",
         density === "compact" ? styles.surfaceCompact : "",
         className ?? "",
       ].filter(Boolean).join(" ")}
@@ -1674,7 +1677,10 @@ export const ConversationView = React.memo(function ConversationView({
                         onPress={() => handleStarterCardActivate(starter)}
                       >
                         {starter.heading ? (
-                          <span className={styles.emptyStateStarterCardHeading}>{starter.heading}</span>
+                          <span className={styles.emptyStateStarterCardHeading}>
+                            <span className="min-w-0 truncate">{starter.heading}</span>
+                            <ArrowUpRight size={15} aria-hidden="true" />
+                          </span>
                         ) : null}
                         <span className={styles.emptyStateStarterCardCommand}>{starter.command}</span>
                       </VButton>

@@ -172,7 +172,7 @@ export function VSessionSearchDialog({
     <VDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={<span className="sr-only">{labels.searchPlaceholder}</span>}
+      title={labels.searchPlaceholder}
       description={null}
       size="md"
       className={cn("w-[min(640px,92vw)]", className)}
@@ -208,14 +208,14 @@ export function VSessionSearchDialog({
                   data-active={active ? "true" : "false"}
                   aria-pressed={item.active ? "true" : "false"}
                   className={
-                    "mt-0.5 grid w-full gap-0.5 rounded-[var(--vui-radius-control)] border border-transparent px-2 py-1.5 text-left " +
-                    "data-[active=true]:border-[var(--vui-border)] data-[active=true]:bg-[var(--vui-surface-inset)]"
+                    "mt-0.5 grid w-full gap-0.5 rounded-vui-panel border border-transparent px-3 py-2 text-left " +
+                    "data-[active=true]:border-vui-border-subtle data-[active=true]:bg-[var(--vui-selection-bg)]"
                   }
                   onMouseEnter={() => setActiveIndex(index)}
                   onFocus={() => setActiveIndex(index)}
                   onClick={() => openItem(item)}
                 >
-                  <span className="[font-size:var(--vui-font-xs)]">
+                  <span className="break-words text-vui-xs font-medium text-vui-fg-primary [overflow-wrap:anywhere]">
                     <HighlightedText text={item.title} needle={item.highlight ?? ""} />
                   </span>
                   {item.detail ? (

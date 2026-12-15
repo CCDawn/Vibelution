@@ -11,6 +11,11 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Bell,
+  BookOpen,
+  Bot,
+  ChartNoAxesCombined,
+  MessagesSquare,
+  UsersRound,
   GitBranch,
   ChevronDown,
   ChevronRight,
@@ -3206,6 +3211,7 @@ export function AppShell() {
           {chatEnabled ? (
             <VRouteLinkButton
               chrome="shell-nav"
+              icon={<MessagesSquare size={16} aria-hidden="true" className="primaryNavIcon" />}
               to="/chat"
               className={shellPrimaryNavClass(location.pathname, "/chat")}
               aria-current={isShellPrimaryNavActive(location.pathname, "/chat") ? "page" : undefined}
@@ -3217,7 +3223,7 @@ export function AppShell() {
             </VRouteLinkButton>
           ) : (
             <span className={`${styles.navLink} ${styles.navLinkDisabled}`} aria-disabled="true" title={lang === "en" ? "Chat is disabled" : "对话未启用"}>
-              {t("navChat")}
+              <MessagesSquare size={16} aria-hidden="true" className="primaryNavIcon" />{t("navChat")}
             </span>
           )}
           <SpecialistAgentMenu
@@ -3230,6 +3236,7 @@ export function AppShell() {
           />
           <VRouteLinkButton
             chrome="shell-nav"
+            icon={<UsersRound size={16} aria-hidden="true" className="primaryNavIcon" />}
             to="/teams"
             className={shellPrimaryNavClass(location.pathname, "/teams")}
             aria-current={isShellPrimaryNavActive(location.pathname, "/teams") ? "page" : undefined}
@@ -3242,6 +3249,7 @@ export function AppShell() {
           {supervisedEvolutionEnabled || selfEvolutionEnabled ? (
             <VRouteLinkButton
               chrome="shell-nav"
+              icon={<ChartNoAxesCombined size={16} aria-hidden="true" className="primaryNavIcon" />}
               to="/evolution/workspace"
               className={shellPrimaryNavClass(location.pathname, "/evolution/workspace")}
               aria-current={isShellPrimaryNavActive(location.pathname, "/evolution/workspace") ? "page" : undefined}
@@ -3253,11 +3261,12 @@ export function AppShell() {
             </VRouteLinkButton>
           ) : (
             <span className={`${styles.navLink} ${styles.navLinkDisabled}`} aria-disabled="true" title={lang === "en" ? "Evolution is disabled" : "进化未启用"}>
-              {t("navEvolution")}
+              <ChartNoAxesCombined size={16} aria-hidden="true" className="primaryNavIcon" />{t("navEvolution")}
             </span>
           )}
           <VRouteLinkButton
             chrome="shell-nav"
+            icon={<BookOpen size={16} aria-hidden="true" className="primaryNavIcon" />}
             to="/memory"
             className={shellPrimaryNavClass(location.pathname, "/memory")}
             aria-current={isShellPrimaryNavActive(location.pathname, "/memory") ? "page" : undefined}
@@ -3269,6 +3278,7 @@ export function AppShell() {
           </VRouteLinkButton>
           <VRouteLinkButton
             chrome="shell-nav"
+            icon={<Bot size={16} aria-hidden="true" className="primaryNavIcon" />}
             to="/agents"
             className={shellPrimaryNavClass(location.pathname, "/agents")}
             aria-current={isShellPrimaryNavActive(location.pathname, "/agents") ? "page" : undefined}

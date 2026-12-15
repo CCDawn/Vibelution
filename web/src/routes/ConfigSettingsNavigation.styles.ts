@@ -20,12 +20,12 @@ const styles = {
   statusValue: "vui-routes-configsettingsnavigation statusValue text-vui-fg-primary",
   mobileCategory: "vui-routes-configsettingsnavigation mobileCategory hidden min-w-0 gap-1 max-[720px]:grid",
   categoryGroup: "vui-routes-configsettingsnavigation categoryGroup grid min-w-0 gap-1",
-  categoryLabel: "vui-routes-configsettingsnavigation categoryLabel px-3 pb-1 pt-3 text-vui-xs font-medium text-vui-fg-tertiary",
+  categoryLabel: "vui-routes-configsettingsnavigation categoryLabel px-3 pb-1 pt-2 text-vui-micro-13 font-semibold text-vui-fg-tertiary",
   groupNav: "vui-routes-configsettingsnavigation groupNav grid min-h-0 content-start gap-2 overflow-y-auto pr-1 max-[720px]:hidden",
   groupButton:
     "vui-routes-configsettingsnavigation groupButton !flex !min-h-9 !w-full !justify-start gap-2 !border-transparent rounded-vui-control px-3 text-left text-vui-sm font-medium [&_svg]:shrink-0 [&_span]:min-w-0 [&_span]:break-words",
   groupButtonActive:
-    "vui-routes-configsettingsnavigation groupButtonActive !text-vui-fg-primary !bg-vui-surface-row !border-transparent !shadow-none",
+    "vui-routes-configsettingsnavigation groupButtonActive !text-[var(--accent-cool-2)] !bg-[color-mix(in_srgb,var(--accent-cool)_11%,var(--vui-surface-panel))] !border-transparent !shadow-none",
   pageTabs: `vui-routes-configsettingsnavigation pageTabs flex min-w-0 items-center gap-2 overflow-x-auto border-b border-vui-border-subtle ${vuiToolbarFillClass} !bg-transparent px-0 py-0 [scrollbar-width:thin]`,
   pageButton:
     "vui-routes-configsettingsnavigation pageButton shrink-0 text-vui-sm font-medium",

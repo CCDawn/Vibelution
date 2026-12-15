@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { Activity, Bot, Braces, BrainCircuit, FileSliders, Globe, Keyboard, Palette, Plug, ShieldCheck, User } from "lucide-react";
+import { Activity, Bot, Braces, BrainCircuit, FileSliders, Globe, Keyboard, LayoutGrid, Palette, Plug, ShieldCheck, User } from "lucide-react";
 
 import type { ConfigSummary } from "../api/types";
 import { VButton, VNativeInput, VPanelHeader, VStringSelect } from "../components/vui";
@@ -171,7 +171,7 @@ export function resolveConfigSettingsSelection(
   return { group, page };
 }
 
-const CATEGORY_ICONS: Record<string, typeof Palette> = {
+export const CATEGORY_ICONS: Record<string, typeof Palette> = {
   "workbench-interface": Palette,
   "workbench-shortcuts": Keyboard,
   "identity-profile": User,
@@ -349,6 +349,7 @@ export function ConfigSettingsSidebar({
         ))}
         {onShowAll ? <VButton className={!activeGroupId ? `${styles.groupButton} ${styles.groupButtonActive}` : styles.groupButton}
           contentLayout="plain" variant="ghost" aria-current={!activeGroupId ? "page" : undefined} onPress={onShowAll}>
+          <LayoutGrid size={16} aria-hidden="true" />
           <span>{language === "zh" ? "全部设置" : "All settings"}</span>
         </VButton> : null}
       </nav>

@@ -13,10 +13,12 @@ describe("multiline VButton hardening (Path B wave 10)", () => {
   it("uses plain layout for chat plus-menu actions and model picker cards", () => {
     const chatMenu = src("routes/chat/ChatComposerPlusMenu.tsx");
     const picker = src("routes/AgentModelPicker.tsx");
+    const candidates = src("components/conversation/ConversationModelCandidateList.tsx");
     const token = src("routes/chat/TokenCoreStatusPanel.tsx");
     expect(chatMenu).toMatch(/contentLayout="plain"[\s\S]{0,120}styles\.menuItem/);
     expect(chatMenu).toContain('role="menuitemcheckbox"');
-    expect(picker).toMatch(/contentLayout="plain"[\s\S]{0,120}styles\.option/);
+    expect(picker).toContain("<ConversationModelCandidateList");
+    expect(candidates).toMatch(/contentLayout="plain"[\s\S]{0,120}styles\.option/);
     expect(token).toMatch(/contentLayout="plain"[\s\S]{0,160}styles\.tokenStatusMetricButton/);
   });
 

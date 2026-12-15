@@ -217,6 +217,7 @@ describe("AgentConversationDirectory", () => {
     expect(directorySource).toContain('contentLayout="plain"');
     expect(styles.agentRow).toContain("!grid");
     expect(styles.agentRow).toContain("!h-auto");
+    expect(styles.agentRow).toContain("!min-h-[52px]");
     expect(styles.agentRow).toContain("!w-full");
     expect(styles.agentRow).toContain("grid-cols-[36px_minmax(0,1fr)_auto]");
     expect(styles.agentRow).toContain("!items-stretch");
@@ -227,7 +228,7 @@ describe("AgentConversationDirectory", () => {
     expect(directorySource).toContain("data-agent-status-slot");
     expect(styles.agentTitle).toContain("[font-size:var(--vui-type-control-size)]");
     expect(styles.agentTitle).toContain("[color:var(--fg-primary)]");
-    expect(styles.agentMeta).toContain("[font-size:var(--vui-font-micro-11)]");
+    expect(styles.agentMeta).toContain("[font-size:var(--vui-font-2xs)]");
     expect(styles.agentMeta).toContain("font-normal");
     expect(styles.agentMeta).not.toContain("vui-routes-");
     expect(styles.agentMetaItem).not.toContain("vui-routes-");

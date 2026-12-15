@@ -35,6 +35,14 @@ async function search(text: string) {
     input.dispatchEvent(new Event("input",{bubbles:true})); });
 }
 describe("unified chat index search", () => {
+  it("formats search timestamps for the current language instead of exposing raw ISO strings", async () => {
+    const updatedAt = "2026-10-13T13:24:00Z";
+    queryMock.mockReturnValue({...queryMock(), sessions: [{...session, updatedAt}]});
+    await mount();
+    const caption = result("接口梳理").textContent;
+    expect(caption).toContain(new Intl.DateTimeFormat("zh-CN", {dateStyle: "short", timeStyle: "short"}).format(new Date(updatedAt)));
+    expect(caption).not.toContain(updatedAt);
+  });
   it("shows paged session hits alongside eligible Agent and team navigation", async () => {
     const props=await mount();
     expect(document.querySelectorAll('button[data-index]')).toHaveLength(3);

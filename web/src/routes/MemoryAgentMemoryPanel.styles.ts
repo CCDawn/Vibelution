@@ -48,7 +48,7 @@ const styles = {
   notice: `my-4 text-sm leading-6 ${muted}`,
   sourceFields: "grid gap-2 text-sm [&_dt]:text-[var(--fg-tertiary)] [&_dd]:mb-3 [&_dd]:break-all [&_dd]:leading-6",
   raw: "mt-4 overflow-x-auto whitespace-pre-wrap rounded-lg bg-vui-surface-inset p-4 text-xs leading-6 [overflow-wrap:anywhere]",
-  emptyLibrary: "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 pb-12 text-center text-vui-fg-secondary [&>svg]:text-[var(--accent-cool)] [&>h3]:m-0 [&>h3]:text-base [&>h3]:font-semibold [&>h3]:text-vui-fg-primary [&>p]:m-0 [&>p]:max-w-sm [&>p]:text-sm [&>p]:leading-relaxed",
-  emptyReader: "p-6 text-sm text-vui-fg-secondary",
+  emptyLibrary: "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 pb-12 text-center text-vui-fg-secondary [&>svg]:text-[var(--accent-cool)] [&>h3]:m-0 [&>h3]:text-vui-md [&>h3]:font-semibold [&>h3]:text-vui-fg-primary [&>p]:m-0 [&>p]:max-w-sm [&>p]:text-vui-xs [&>p]:leading-relaxed",
+  emptyReader: "p-6 text-vui-xs text-vui-fg-secondary",
 } as const;
 export default styles;
