@@ -551,11 +551,7 @@ def _persist_session_turn_result(
             or ""
         )
     provider_failure = s._is_provider_failed_result(result)
-    committed_final_answer_text = (
-        _session_turn_canonical_final_answer_text(session_id, turn_id)
-        if provider_failure
-        else ""
-    )
+    committed_final_answer_text = _session_turn_canonical_final_answer_text(session_id, turn_id)
     # A provider error raised after the turn already committed its canonical
     # final answer is runtime noise: the user has the answer, so the error must
     # not reopen the turn as failed or surface a stale turn_error card.
@@ -833,7 +829,9 @@ def _persist_session_turn_result(
         result.get("context_composition") if isinstance(result, dict) else None
     )
     cache_composition = s._build_session_cache_composition(turn_id, llm_usage)
-    final_status = s._chat_turn_result_status(result_status, result, stop_requested=stop_requested)
+    final_status = s._chat_turn_result_status(
+        result_status, result, stop_requested=stop_requested, committed_answer=committed_final_answer_text,
+    )
     if provider_failure_after_final_answer:
         # The canonical answer is already committed; keep the turn completed
         # instead of letting the late provider error flip the terminal verdict.
@@ -981,10 +979,10 @@ def _persist_session_turn_result(
     # terminal verdict when it is anchored to THIS turn's real settlement.
     _anchor_turn_terminal_state(conversation, turn_id)
     if not challenge_deadline_cancelled:
+        # final_status already includes this turn's journal evidence. Rechecking
+        # the raw model result here would lose the committed answer.
         conversation["last_turn_terminal_reason"] = s._terminal_reason_for_turn(
-            final_status,
-            result=result if isinstance(result, dict) else None,
-            stop_requested=stop_requested,
+            final_status, stop_requested=stop_requested,
         )
     if final_status == "completed":
         # waitsForPerson writer (batch 5): the single settlement collection
@@ -1158,8 +1156,7 @@ def _persist_session_turn_result(
             done=True,
         )
     _append_missing_canonical_result_items(session_id, turn_id, assistant_entry)
-    has_canonical_final = bool(_session_turn_canonical_final_answer_text(session_id, turn_id))
-    if not has_canonical_final and not runtime_failed:
+    if not committed_final_answer_text and not runtime_failed:
         s._append_session_conversation_event(
             session_id,
             turn_id,

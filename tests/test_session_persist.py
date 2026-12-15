@@ -331,6 +331,36 @@ def test_persist_turn_result_provider_protocol_error_keeps_error_out_of_journal(
     assert stored.get("last_turn_error")
 
 
+@pytest.mark.parametrize(
+    ("phase", "outcome", "expected"),
+    [
+        ("final_answer", "", "completed"),
+        ("commentary", "", "needs_continue"),
+        ("final_answer", "progress", "needs_continue"),
+    ],
+)
+def test_short_tool_reply_respects_committed_answer(tmp_path, monkeypatch, phase, outcome, expected):
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    _seed_running_session(tmp_path, "session-a", "turn-a")
+    text = "运行输出为 324。"
+    session_service._append_session_conversation_event(
+        "session-a", "turn-a", session_service.EVENT_ASSISTANT_ITEM_COMMITTED, status="completed",
+        payload={"kind": "assistant_message", "channel": "answer", "phase": phase, "text": text},
+        source="canonical_turn_outcome",
+    )
+    persist._persist_session_turn_result(
+        "session-a",
+        {"status": "completed", "summary": text, "raw_output": text, "outcome": outcome,
+         "tool_call_count": 3, "tool_trace": [{"name": "cli_tool", "result_preview": "324"}]},
+        turn_id="turn-a",
+    )
+    stored = load_session_chat_state(tmp_path, "session-a")
+    assert stored["last_turn_status"] == ("ready" if expected == "completed" else expected)
+    assert stored["last_turn_terminal_reason"] == ("success" if expected == "completed" else expected)
+    terminal = session_service._load_session_conversation_events_cached("session-a")[-1]
+    assert terminal.status == expected
+
+
 def test_persist_turn_result_provider_failure_after_final_answer_keeps_turn_completed(
     tmp_path,
     monkeypatch,

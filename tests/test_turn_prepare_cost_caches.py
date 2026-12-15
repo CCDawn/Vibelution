@@ -479,3 +479,23 @@ def test_dynamic_section_ttl_registry_only_contains_descriptive_sections():
     allowed_bucket = {"ENV_INFO"}
     assert set(prompt_builder._DYNAMIC_SECTION_TTL_SECONDS) == allowed_fixed
     assert set(prompt_builder._DYNAMIC_SECTION_BUCKET_SECONDS) == allowed_bucket
+
+
+def test_persisted_env_sync_skips_process_only_provider_aliases(monkeypatch):
+    from config import llm_key_env
+    from config.llm_security import validate_llm_api_key_env
+
+    seen = []
+
+    def reader(name):
+        seen.append(validate_llm_api_key_env(name))
+        return ""
+
+    for name in ("MINIMAX_API_KEY", "MINIMAX2_7_API_KEY", "minimax2.7"):
+        monkeypatch.delenv(name, raising=False)
+    llm_key_env.sync_llm_key_env_from_persisted_user_env(
+        context="chat_turn",
+        public_config={"llm": {"providers": {"test": {"kind": "minimax"}}}},
+        persisted_reader=reader,
+    )
+    assert set(seen) == {"MINIMAX_API_KEY", "MINIMAX2_7_API_KEY"}

@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from .llm_security import validate_llm_api_key_env
 from .models import PROVIDER_API_KEY_ENV_ALIASES, get_provider_api_key_env
 from .public_config import load_public_config, read_persisted_user_env_var
 
@@ -98,7 +99,12 @@ def _add_provider_key_env_names(env_names: set[str], provider: dict[str, Any]) -
     if canonical_env:
         env_names.add(canonical_env)
     for alias in PROVIDER_API_KEY_ENV_ALIASES.get(provider_kind, []):
-        alias_env = str(alias or "").strip()
+        # Legacy process-only aliases (e.g. minimax2.7) cannot be read
+        # from the persisted credential store. Keep explicit config strict.
+        try:
+            alias_env = validate_llm_api_key_env(alias)
+        except ValueError:
+            continue
         if alias_env:
             env_names.add(alias_env)
 

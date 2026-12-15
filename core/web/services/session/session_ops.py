@@ -324,7 +324,9 @@ def _terminal_reason_from_conversation(conversation: Mapping[str, Any] | dict[st
     return _terminal_reason_for_turn(status or "ready")
 
 
-def _chat_turn_result_status(result_status: str, result: Any, *, stop_requested: bool) -> str:
+def _chat_turn_result_status(
+    result_status: str, result: Any, *, stop_requested: bool, committed_answer: str = "",
+) -> str:
     s = _service()
     if stop_requested:
         return "stopped_by_user"
@@ -363,14 +365,14 @@ def _chat_turn_result_status(result_status: str, result: Any, *, stop_requested:
             return "needs_continue"
         if normalized == "completed" and not visible and (tool_count > 0 or tool_trace):
             return "needs_continue"
-        # Short tool-turn notes without a conclusion or next step stay open.
-        # A substantive reply is settled even without the marker whitelist, so
-        # a normal coding wrap-up does not force another full continuation.
+        # Short-text heuristics apply only without a matching final answer
+        # committed by this turn. Explicit progress and failed validation win.
         if (
             normalized == "completed"
             and visible
             and (tool_count > 0 or tool_trace)
             and explicit_outcome != "progress"
+            and visible.strip() != committed_answer.strip()
             and _tool_turn_reply_is_short_fragment(visible)
             and not s.has_conclusion_signal(visible)
             and not s.has_next_action_signal(visible)
