@@ -307,6 +307,10 @@ def test_interrupted_turn_is_resubmitted_with_status_line(
     assert call["message_metadata"]["kind"] == "hot_restart_resume"
     assert call["message_metadata"]["recoveredTurnId"] == ORIGINAL_TURN_ID
 
+    history = list(load_turn_events(tmp_path, SESSION_ID))
+    closed = [e for e in history if e.event_type == "turn_interrupted" and e.turn_id == ORIGINAL_TURN_ID]
+    assert len(closed) == 1 and closed[0].payload["reason"] == "process_restarted"
+    assert recovery_env.load_snapshot("chat_turn", ORIGINAL_TURN_ID)["status"] == "stopped"
     events = _recovery_events(tmp_path)
     assert len(events) == 1
     payload = events[0].payload["recovery"]

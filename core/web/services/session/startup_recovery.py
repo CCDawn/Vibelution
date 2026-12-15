@@ -1073,28 +1073,42 @@ def _resume_interrupted_turn(
             _RESUMED_TURN_KEYS.discard(turn_key)
         return
     try:
-        detail = s.submit_session_message(
-            session_id,
-            prompt,
-            turn_mode="hot_restart_resume",
-            write_intent=bool(resume_intent.get("writeIntent")),
-            model_selection=resume_intent.get("modelSelection"),
-            client_submission_id=f"resume:{open_turn_id}",
-            attachment_ids=attachment_ids or None,
-            message_metadata={
-                "kind": "hot_restart_resume",
-                "recoverySource": "startup_sweep",
-                "recoveredTurnId": open_turn_id,
-            },
-            message_source="hot_restart_resume",
-            include_started_turn_id=True,
-            # Accept the turn at the scheduler instead of waiting for its worker
-            # to start. The started-turn-id request made each resume block for
-            # the whole worker handshake, and because a single agent runs its
-            # turns serially five recoveries cost 43s of a restart. The light
-            # response still returns the turn id assigned at admission.
-            lightweight_response=True,
-        )
+        with s._session_submit_admit_lock(session_id):
+            # A crashed worker left an open journal and a running snapshot.
+            # Settle that exact owner before a new turn can replace its
+            # checkpoint. A graceful shutdown already did this work.
+            if latest_open_turn_id(events) == open_turn_id:
+                if s._is_session_running(session_id):
+                    with _RESUMED_TURN_KEYS_LOCK:
+                        _RESUMED_TURN_KEYS.discard(turn_key)
+                    return
+                s._persist_chat_turn_work_run(
+                    session_id=session_id, turn_id=open_turn_id, status="stopped",
+                    finished_at=s._now_timestamp(), error="process_restarted",
+                )
+                s._reconcile_stale_session_ledger(session_id, reason="process_restarted")
+            detail = s.submit_session_message(
+                session_id,
+                prompt,
+                turn_mode="hot_restart_resume",
+                write_intent=bool(resume_intent.get("writeIntent")),
+                model_selection=resume_intent.get("modelSelection"),
+                client_submission_id=f"resume:{open_turn_id}",
+                attachment_ids=attachment_ids or None,
+                message_metadata={
+                    "kind": "hot_restart_resume",
+                    "recoverySource": "startup_sweep",
+                    "recoveredTurnId": open_turn_id,
+                },
+                message_source="hot_restart_resume",
+                include_started_turn_id=True,
+                # Accept the turn at the scheduler instead of waiting for its worker
+                # to start. The started-turn-id request made each resume block for
+                # the whole worker handshake, and because a single agent runs its
+                # turns serially five recoveries cost 43s of a restart. The light
+                # response still returns the turn id assigned at admission.
+                lightweight_response=True,
+            )
     except Exception as exc:  # noqa: BLE001 - one bad resume must not stop the sweep
         summary["errorCount"] += 1
         # The attempt still burns budget so a poison turn converges to the

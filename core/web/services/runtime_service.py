@@ -2007,7 +2007,12 @@ def _pause_and_wait_chat_turn_for_restart(
         return False
     if not accepted:
         return False
-    poll_deadline = min(deadline, time.monotonic() + max(0.0, float(budget_seconds)))
+    # Reserve the existing per-item allowance for saving partials and the
+    # mandatory active-work readback, even if other owners already took time.
+    poll_deadline = min(
+        deadline - SHUTDOWN_HARVEST_ITEM_WAIT_SECONDS,
+        time.monotonic() + max(0.0, float(budget_seconds)),
+    )
     while True:
         try:
             if turn_has_terminal_event(session_service.PROJECT_ROOT, session_id, turn_id):
