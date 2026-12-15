@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 5.4.2 - 2026-12-15
 - perf: DeepSeek 对话复用平台已有的 OpenAI 客户端，首条消息不再等待通用模型库加载。
 
 ## 5.4.1 - 2026-12-15
