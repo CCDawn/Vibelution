@@ -36,6 +36,8 @@ type PlatformVersionBadgeProps = {
 export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: PlatformVersionBadgeProps = {}) {
   const { data } = useQuery({
     queryKey: ["platform-version-badge"],
+    // The badge must not wake optional routers before the first transcript.
+    enabled: Boolean(health) && health?.routesReady !== false,
     queryFn: () => fetchJson<PlatformVersionSnapshot>("/api/platform-version"),
     staleTime: 30_000,
     refetchInterval: 60_000,

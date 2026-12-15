@@ -199,6 +199,22 @@ def test_shutdown_deadline_leaves_unstarted_retirement_retryable(tmp_path, monke
     assert created == [agent]
 
 
+def test_agent_pins_the_same_config_snapshot_used_for_its_initial_client(monkeypatch):
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    runtime.config = SimpleNamespace(llm={})
+    runtime.key_tools = []
+    runtime._owned_llm_clients = {}
+    calls = []
+    key = ("primary", "default", "snapshot")
+    client = SimpleNamespace(close=lambda: None, bind_tools=lambda _: None)
+    monkeypatch.setattr(runtime, "_agent_llm_client_identity", lambda **kw: calls.append(kw) or key)
+    monkeypatch.setattr("agent.get_llm_client", lambda **kw: client)
+    runtime._init_llm()
+    assert len(calls) == 1
+    assert runtime._base_llm_client_cache_key == key
+    assert runtime._agent_llm_client_cache[key] is runtime._base_llm is client
+
+
 def test_agent_reuses_repeated_slot_clients_and_closes_unique_clients_once():
     runtime = AgentRuntime.__new__(AgentRuntime)
     runtime._owned_llm_clients = {}

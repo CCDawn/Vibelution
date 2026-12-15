@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import continuationRequestSource from "../../../tests/fixtures/session_continuation_request.json?raw";
-import { submitSessionMessage, type SessionContinuationExpectation } from "./chat";
+import { stopSessionTurn, submitSessionGuidance, submitSessionMessage, type SessionContinuationExpectation } from "./chat";
 import { seedControlTokenForTests } from "./client";
 
 const continuationRequest = JSON.parse(continuationRequestSource) as {
@@ -37,6 +37,7 @@ describe("native continuation submit transport", () => {
     expect(endpoint).toBe("/api/sessions/session%2Fcontinue/messages");
     expect(init.method).toBe("POST");
     expect((init.headers as Headers).get("Content-Type")).toBe("application/json");
+    expect(init.priority).toBe("high");
     expect((init.headers as Headers).get("Prefer")).toBe("respond-async");
     const body = JSON.parse(init.body as string);
     expect(body).toEqual(payload);
@@ -44,6 +45,14 @@ describe("native continuation submit transport", () => {
     expect(body.queueIfBusy).toBe(false);
     expect(body.content).toBe("继续");
     expect(Buffer.from(body.contentUtf8Base64, "base64").toString("utf8")).toBe(body.content);
+  });
+
+  it("keeps guidance and stop at the same browser priority as a new turn", async () => {
+    const { fetchMock } = mockAcceptedTransport();
+    await submitSessionGuidance("session", { content: "update", mode: "safe" });
+    await stopSessionTurn("session", "turn");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchMock.mock.calls) expect(init.priority).toBe("high");
   });
 
   it("keeps an ordinary submission free of optional continuation and queue fields", async () => {

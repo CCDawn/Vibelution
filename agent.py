@@ -1458,17 +1458,11 @@ class AgentRuntime:
 
     def _init_llm(self):
         """初始化统一 LLM client。"""
-        llm = self._get_or_create_agent_llm_client(
-            role="primary",
-            profile_id=None,
-            config=self.config,
-            factory=lambda: get_llm_client(role="primary", config=self.config),
+        key = self._agent_llm_client_identity(role="primary", profile_id=None, config=self.config)
+        llm = self._get_or_create_agent_llm_client_by_key(
+            key, factory=lambda: get_llm_client(role="primary", config=self.config),
         )
-        self._base_llm_client_cache_key = self._agent_llm_client_identity(
-            role="primary",
-            profile_id=None,
-            config=self.config,
-        )
+        self._base_llm_client_cache_key = key
         self._base_llm = llm
         self.llm_with_tools = llm.bind_tools(self.key_tools)
         self._bound_llm_cache = {"default": self.llm_with_tools}
@@ -1521,6 +1515,11 @@ class AgentRuntime:
         factory: Any,
     ) -> Any:
         key = self._agent_llm_client_identity(role=role, profile_id=profile_id, config=config)
+        return self._get_or_create_agent_llm_client_by_key(key, factory=factory)
+
+    def _get_or_create_agent_llm_client_by_key(
+        self, key: tuple[str, str, str], *, factory: Any,
+    ) -> Any:
         lock = getattr(self, "_owned_llm_clients_lock", None)
         if lock is None:
             lock = threading.RLock()
