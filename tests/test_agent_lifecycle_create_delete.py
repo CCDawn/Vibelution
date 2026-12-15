@@ -414,7 +414,18 @@ def test_repair_tightens_ai_search_source_role_tool_policy(tmp_path, monkeypatch
     assert "cli_tool" not in policy["allowedTools"]
     assert "write_file_tool" not in policy["allowedTools"]
     assert policy["networkAccess"] == "controlled"
-    assert policy["mutationAccess"] == "none"
+    assert policy["mutationAccess"] == "restricted"
+    assert policy["writeScopes"] == []
+    from core.authorization.tool_authorization_service import resolve_enforced_authorization
+    from core.web.services.tool_registry_service import get_tool_registry
+
+    decision = resolve_enforced_authorization(
+        runtime={"agentId": agent["agentId"], "turnId": "tool-policy-preview:" + agent["agentId"],
+                 "agent": repaired_agent, "toolPolicy": policy},
+        registry_payload=get_tool_registry(),
+    ).decision
+    assert "agent_message_tool" in decision.executable_tools
+    assert {"write_file_tool", "apply_patch_tool", "cli_tool"}.isdisjoint(decision.executable_tools)
     assert not any(item["code"] == "research_source_tool_policy_too_broad" for item in workspace_agent["health"])
 
 
