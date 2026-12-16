@@ -1314,10 +1314,10 @@ def test_create_app_health_works_before_routes_and_middleware_mounts_on_demand()
         assert health.status_code == 200
         body = health.json()
         assert body["status"] == "ok"
-        # Lifespan background warm or first non-health request should finish mounting.
-        # /api/skills is a real mounted API route after bootstrap.
-        skills = client.get("/api/skills")
-        assert skills.status_code in {200, 401, 403, 404, 500} or skills.status_code < 600
+        # The catalog is a startup read. Opening source management still
+        # demands full feature readiness, even when the router is mounted.
+        assert client.get("/api/skills").status_code == 200
+        assert client.get("/api/skill-library/sources").status_code == 200
         assert bool(getattr(app.state, "web_routes_registered", False)) is True
 
 

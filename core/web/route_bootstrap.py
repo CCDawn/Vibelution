@@ -69,6 +69,8 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"GET"}), "/api/platform-version"),
     (frozenset({"GET"}), "/api/personal-assistant/human-attention"),
     (frozenset({"GET"}), "/api/teams"),
+    (frozenset({"GET"}), "/api/conversations"),
+    (frozenset({"GET"}), "/api/skills"),
     (frozenset({"GET", "HEAD"}), "/api/config/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/launcher/current-instance"),
     (frozenset({"GET", "HEAD"}), "/api/runtime/summary"),
