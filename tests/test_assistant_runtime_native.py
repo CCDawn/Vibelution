@@ -396,8 +396,10 @@ def test_native_bootstrap_recovers_crash_left_turn_and_queue(tmp_path):
             recovered = [event for event in events if event.event_type == EVENT_SESSION_RECOVERY_RESUMED]
             assert len(recovered) == 1
             assert recovered[0].payload['recovery']['recoveredTurnId'] == old['turnId']
-            assert len(scheduled) >= 2  # Native queue drain and native turn resume.
+            # The resumed turn owns the slot until settlement releases its queue.
+            assert len(scheduled) == 1
             state = sessions.load_session_chat_state(root, old['sessionId'])
+            assert [row["content"] for row in state["queued_turns"]] == ["恢复后继续的排队请求"]
             assert state['session_recovery']['attempts'] == 1
             native.bootstrap(root)
             assert len([event for event in load_turn_events(root, old['sessionId']) if event.event_type == EVENT_SESSION_RECOVERY_RESUMED]) == 1
