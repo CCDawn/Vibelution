@@ -53,9 +53,9 @@ LLM_WARMUP_TIMEOUT_SECONDS = 15.0
 _WARMUP_STATE_LOCK = threading.Lock()
 _WARMED_PROVIDER_IDS: set[str] = set()
 
-# Start transport imports before title generation or the first request can
-# claim LiteLLM's import lock. The Agent graph also imports the web services,
-# so it stays behind bootstrap, separately from these SDKs.
+# Direct chat and restart recovery share the early transport and Agent jobs.
+# Leave the general provider library to the staggered worker. Backends that
+# need it sooner still import it on demand in client.py.
 _ImportSpec = Tuple[str, str, Optional[str]]
 _HTTP_IMPORTS: Tuple[_ImportSpec, ...] = (
     ("httpx", "httpx", None),
@@ -319,7 +319,10 @@ def prepare_chat_preload() -> bool:
 
 
 def preload_chat_dependencies() -> Dict[str, Dict[str, Any]]:
-    results = prewarm_llm_imports(_HTTP_IMPORTS)
+    return prewarm_llm_imports(_HTTP_IMPORTS)
+
+
+def _preload_litellm_dependencies() -> Dict[str, Dict[str, Any]]:
     # LiteLLM creates hundreds of thousands of mostly long-lived objects.
     # Batch young-generation scans just for that import, after HTTP bootstrap.
     # The threshold is process-wide. Preserve disabled/custom higher limits
@@ -330,11 +333,10 @@ def preload_chat_dependencies() -> Dict[str, Dict[str, Any]]:
     if adjust:
         gc.set_threshold(*batched)
     try:
-        results.update(prewarm_llm_imports(_LITELLM_IMPORTS))
+        return prewarm_llm_imports(_LITELLM_IMPORTS)
     finally:
         if adjust and gc.get_threshold() == batched:
             gc.set_threshold(*previous)
-    return results
 
 
 def preload_agent_dependencies() -> Dict[str, Dict[str, Any]]:
@@ -371,6 +373,8 @@ def run_llm_startup_warmup(
 
     if preload is None:
         preload = prewarm_llm_imports()
+    else:
+        preload = {**preload, **_preload_litellm_dependencies()}
     preload_failures = sorted(label for label, entry in preload.items() if not entry["ok"])
     provider_summaries = [
         warmup_provider(provider_id, profile_id, config=config, timeout_seconds=timeout_seconds)

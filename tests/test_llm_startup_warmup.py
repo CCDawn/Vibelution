@@ -117,7 +117,7 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
     monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
     monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0.06")
     events = []
-    imports = {"litellm.completion": {"ok": True, "ms": 1}}
+    imports = {"openai": {"ok": True, "ms": 1}}
     loaded = threading.Event()
     agent_ready = threading.Event()
 
@@ -587,7 +587,8 @@ def test_sdk_import_batches_collection_only_during_litellm(monkeypatch):
     monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
     try:
         gc.set_threshold(700, 12, 14)
-        assert set(warmup.preload_chat_dependencies()) == set(seen)
+        warmup.preload_chat_dependencies()
+        warmup._preload_litellm_dependencies()
         assert seen["httpx"][1] == seen["openai"][1] == (700, 12, 14)
         assert seen["litellm.completion"][1] == (8000, 12, 14)
         assert gc.get_threshold() == (700, 12, 14)
@@ -600,13 +601,13 @@ def test_sdk_import_batches_collection_only_during_litellm(monkeypatch):
 
         monkeypatch.setattr(warmup, "prewarm_llm_imports", fail)
         with pytest.raises(ImportError):
-            warmup.preload_chat_dependencies()
+            warmup._preload_litellm_dependencies()
         assert gc.get_threshold() == (700, 12, 14)
 
         monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
         for threshold in (0, 12000):
             gc.set_threshold(threshold, 12, 14)
-            warmup.preload_chat_dependencies()
+            warmup._preload_litellm_dependencies()
             assert seen["litellm.completion"][1] == (threshold, 12, 14)
             assert gc.get_threshold() == (threshold, 12, 14)
 
@@ -617,7 +618,27 @@ def test_sdk_import_batches_collection_only_during_litellm(monkeypatch):
 
         gc.set_threshold(700, 12, 14)
         monkeypatch.setattr(warmup, "prewarm_llm_imports", host_changed)
-        warmup.preload_chat_dependencies()
+        warmup._preload_litellm_dependencies()
         assert gc.get_threshold() == (9000, 13, 15)
     finally:
         gc.set_threshold(*original)
+
+
+def test_early_chat_imports_leave_litellm_to_existing_provider_worker(monkeypatch):
+    calls = []
+
+    def load(targets):
+        calls.extend(label for label, *_ in targets)
+        return {label: {"ok": label != "litellm.responses", "ms": 1} for label, *_ in targets}
+
+    monkeypatch.setattr(warmup, "prewarm_llm_imports", load)
+    monkeypatch.setattr(warmup, "_active_provider_profile_pairs", lambda config: [])
+    early = {**warmup.preload_chat_dependencies(), **warmup.preload_agent_dependencies()}
+    assert {"openai", "httpx", "agent"} <= early.keys()
+    assert not any(label.startswith("litellm.") for label in calls)
+
+    summary = warmup.run_llm_startup_warmup(config=_relay_config(), preload=early)
+    assert len(calls) == len(set(calls)) == len(warmup._LLM_CALL_PATH_IMPORTS)
+    assert summary["preloadTotalMs"] == len(calls)
+    assert summary["preloadFailures"] == ["litellm.responses"]
+    assert "litellm.responses" not in early
