@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
 import threading
 import time
 from pathlib import Path
@@ -521,14 +520,6 @@ async def warm_web_routes_in_background(
     started = time.perf_counter()
     module_imports, on_module_imported = _new_module_timing_sink()
     app.state.web_routes_cancelled = False
-    # During cold imports on Windows, a thread returning from a short file
-    # read can wait a full GIL interval on every stat/open. Give chat I/O a
-    # shorter turn until the route loader settles. The setting is process-wide.
-    previous_interval = sys.getswitchinterval()
-    startup_interval = 0.0005
-    adjust_interval = sys.platform == "win32" and previous_interval > startup_interval
-    if adjust_interval:
-        sys.setswitchinterval(startup_interval)
     try:
         if run_sync is None:
             startup_modules = await asyncio.to_thread(
@@ -635,10 +626,6 @@ async def warm_web_routes_in_background(
             if event is not None:
                 event.set()
         raise
-    finally:
-        # A host that changed its policy while we loaded owns the new value.
-        if adjust_interval and sys.getswitchinterval() == startup_interval:
-            sys.setswitchinterval(previous_interval)
 
 
 async def wait_for_web_routes(

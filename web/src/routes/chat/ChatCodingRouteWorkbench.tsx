@@ -804,12 +804,13 @@ export function ChatCodingRouteWorkbench() {
   const sessionQueryText = sessionFilter.trim();
   const [directSessionBackgroundSyncActive, setDirectSessionBackgroundSyncActive] = useState(false);
   const [groupBackgroundSyncActive, setGroupBackgroundSyncActive] = useState(false);
-  // Keep the first connection slots available for send and stream. This
-  // latch runs once per workbench, never on subsequent session switches.
-  const secondaryReady = useBootStaggeredPollReady(chatStartupDataReady, 2_000);
-  const secondaryChatDataEnabled = secondaryReady && (
+  // Catalog, skill and usage requests wake the full feature loader. Share
+  // the shell's background schedule instead of starting a second boot wave.
+  const secondaryReady = useBootStaggeredPollReady(chatStartupDataReady);
+  const sessionControlsReady = chatStartupDataReady && (
     !activeSessionId || startupDetailSettledSessionId === activeSessionId
   );
+  const secondaryChatDataEnabled = secondaryReady && sessionControlsReady;
   const sessionStreamRouteTargetMatches = resolveSessionStreamRouteTargetMatches({
     activeSessionId,
     groupPanelActive,
@@ -1230,7 +1231,9 @@ export function ChatCodingRouteWorkbench() {
     directSessionActiveSummary,
     chatLiveQueryPolicy,
     chatLiveQueryPolicyInput,
-    secondaryChatDataEnabled,
+    // Current-session controls use startup routes. Keep them independent of
+    // the background catalog once the transcript has settled.
+    secondaryChatDataEnabled: sessionControlsReady,
     directSessionPanelActive,
     standardGroupRoomActive,
     activeGroupRoom: activeGroupRoomQuery.data,
