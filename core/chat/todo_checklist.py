@@ -62,17 +62,13 @@ def restore_todo_context_from_journal(
     project_root: Path | str,
     session_id: str,
     turn_id: str,
-    user_prompt: str | None = None,
 ) -> list:
     """Fill a lost snapshot at turn assembly/compression boundaries only.
 
-    A new substantive user request ends the previous task scope. An explicit
-    continuation can carry the previous scope forward. Failed calls, inactive
-    branches and other sessions cannot supply state. Existing tool history is
-    sufficient; only a missing unfinished snapshot gets one bounded system block.
+    An admitted turn starts a new task scope unless it explicitly resumes it.
+    Failed calls, inactive branches and other sessions cannot supply state.
+    Only a missing unfinished snapshot gets one bounded system block.
     """
-    from core.web.services.session.runtime_glue import _is_continue_request
-
     clean = [message for message in messages if not _is_recovery(message)]
     if len(clean) == len(messages):
         clean = messages
@@ -85,20 +81,20 @@ def restore_todo_context_from_journal(
     latest = None
     started: dict[tuple[str, str], dict] = {}
     scope_turns: set[str] = set()
-    current_continuation = False
     for event in events:
         if not event.visible_in_model:
             continue
         if event.event_type == EVENT_USER_MESSAGE:
             metadata = _json_object(event.payload.get("metadata"))
             if metadata.get("kind") in {"user_guidance", "user_interrupt_guidance"}:
-                # A steer supplements an already admitted task; it is not a
-                # new task boundary, even when its text is not "continue".
                 continue
-            continuation = _is_continue_request(event.payload.get("content"))
-            if event.turn_id == turn_id:
-                current_continuation = continuation
-            if not continuation:
+            predecessor = metadata.get("continuationOfTurnId")
+            if metadata.get("kind") == "hot_restart_resume":
+                predecessor = metadata.get("recoveredTurnId")
+            resumes_scope = metadata.get("kind") == "managed_continuation" or (
+                isinstance(predecessor, str) and predecessor in scope_turns
+            )
+            if not resumes_scope:
                 latest = None
                 scope_turns.clear()
             scope_turns.add(event.turn_id)
@@ -123,13 +119,12 @@ def restore_todo_context_from_journal(
         args = _json_object(merged.get("arguments", merged.get("args")))
         items, error = _coerce_todo_items(args.get("todos"))
         if not error:
+            scope_turns.add(event.turn_id)
             latest = (event, call_id, items)
     if latest is None:
         return clean
     event, call_id, items = latest
-    if event.turn_id != turn_id and not (
-        _is_continue_request(user_prompt) if user_prompt is not None else current_continuation
-    ):
+    if turn_id not in scope_turns:
         return clean
     if not any(item["status"] != "completed" for item in items) or _has_snapshot(clean, call_id, items):
         return clean

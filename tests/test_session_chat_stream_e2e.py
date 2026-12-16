@@ -345,6 +345,7 @@ def test_provider_failed_turn_is_visible_and_next_submit_recovers(tmp_path, monk
                     "status": "failed",
                     "summary": "litellm.BadGatewayError: Upstream request failed",
                     "raw_output": "litellm.BadGatewayError: Upstream request failed",
+                    "error": "litellm.BadGatewayError: Upstream request failed",
                     "tool_call_count": 0,
                     "tool_trace": [],
                 }

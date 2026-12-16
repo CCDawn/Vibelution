@@ -585,7 +585,7 @@ def _latest_session_stream_preview_message(messages: Any, *, scan_limit: int = 1
         if (
             preview["role"] == "assistant"
             and preview["content"]
-            and s._looks_like_runtime_failure_notice(preview["content"])
+            and s._message_metadata_kind(raw) == "turn_error"
             and not preview["thought"]
             and not preview["feedbackEvents"]
             and not preview["toolCalls"]

@@ -422,7 +422,7 @@ def test_session_core_snapshot_replaces_prompt_manager_core_without_duplicates()
     ]
 
 
-def test_numbered_confirmation_goal_preserves_previous_assistant_context():
+def test_numbered_answer_does_not_turn_assistant_context_into_user_confirmation():
     history = [
         SystemMessage(content=""),
         AIMessage(
@@ -436,10 +436,7 @@ def test_numbered_confirmation_goal_preserves_previous_assistant_context():
 
     goal = agent_module._normalize_goal_from_chat_history(answer, None, history)
 
-    assert "Git 管理 Agent" in goal
-    assert "用户确认" in goal
-    assert answer in goal
-    assert goal != answer
+    assert goal == answer
 
 
 @pytest.mark.parametrize(
@@ -3812,7 +3809,7 @@ class TestToolMessageFlow:
         assert not any(item[0] == "debug_turn_end" for item in events)
         assert any(item[0] == "conv_end" and item[1]["mode"] == "single_turn" for item in events)
 
-    def test_run_single_turn_topic_preserves_numbered_confirmation_context(self, monkeypatch):
+    def test_run_single_turn_topic_keeps_numbered_user_text(self, monkeypatch):
         events = []
         agent = AgentRuntime.__new__(AgentRuntime)
         agent.name = "tester"
@@ -3858,8 +3855,7 @@ class TestToolMessageFlow:
 
         metadata = next(item[1] for item in events if item[0] == "conv_start")
         assert result["status"] == "completed"
-        assert "Git 管理 Agent" in metadata["conversation_topic"]
-        assert "用户确认" in metadata["conversation_topic"]
+        assert metadata["conversation_topic"] == "1,就用这个,2,使用信息工具,3,允许,4,要求,5,这个先不考虑"
 
     def test_run_single_turn_wraps_env_prompt_cache_partition_and_returns_runtime_metadata(self, monkeypatch):
         events = []

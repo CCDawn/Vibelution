@@ -5436,14 +5436,9 @@ def _build_agent_inbox_turn_reply(
     if not source_agent_id or not current_agent_id or source_agent_id == current_agent_id:
         return None
     original_message_id = str(metadata.get("messageId") or "").strip()
-    skip_reason = s._agent_inbox_auto_reply_skip_reason(
-        content,
-        tool_calls=tool_calls or [],
-        source_agent_id=source_agent_id,
-    )
-    if skip_reason:
+    if s._agent_message_tool_sent_to_source(tool_calls or [], source_agent_id=source_agent_id):
         s._record_agent_inbox_reply_skipped(
-            reason=skip_reason,
+            reason="explicit_agent_message_sent",
             source_agent_id=current_agent_id,
             target_agent_id=source_agent_id,
             original_message_id=original_message_id,
@@ -5545,29 +5540,13 @@ def _agent_inbox_reply_kernel_metadata(
     return {key: value for key, value in metadata.items() if value not in ("", None)}
 
 
-def _agent_inbox_auto_reply_skip_reason(
-    assistant_text: str,
-    *,
-    tool_calls: list[dict[str, Any]],
-    source_agent_id: str,
-) -> str:
-    s = _service()
-    if s._agent_message_tool_sent_to_source(tool_calls, source_agent_id=source_agent_id):
-        return "explicit_agent_message_sent"
-    if s._looks_like_agent_message_delivery_confirmation(assistant_text):
-        return "operation_confirmation"
-    return ""
-
-
 def _is_agent_inbox_message_entry(item: Any) -> bool:
     s = _service()
     if not isinstance(item, dict):
         return False
     if str(item.get("role") or "").strip().lower() != "user":
         return False
-    if s._message_metadata_kind(item) == "agent_inbox_message":
-        return True
-    return s._looks_like_agent_inbox_protocol_message(item.get("content"))
+    return s._message_metadata_kind(item) == "agent_inbox_message"
 
 
 def _latest_agent_inbox_user_message(messages: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -5575,20 +5554,9 @@ def _latest_agent_inbox_user_message(messages: list[dict[str, Any]]) -> dict[str
     for item in reversed(list(messages or [])):
         if not isinstance(item, dict):
             continue
-        if str(item.get("role") or "").strip().lower() != "user":
-            continue
-        metadata = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-        if str(metadata.get("kind") or "").strip() == "agent_inbox_message":
+        if s._is_agent_inbox_message_entry(item):
             return item
     return None
-
-
-def _looks_like_agent_inbox_protocol_message(text: Any) -> bool:
-    s = _service()
-    value = str(text or "").lstrip()
-    if not value:
-        return False
-    return value.startswith("[Agent 私信]") or value.startswith("[Agent 私信回复]")
 
 
 def _format_agent_inbox_wake_prompt(message: dict[str, Any]) -> str:

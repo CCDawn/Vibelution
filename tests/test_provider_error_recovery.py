@@ -657,7 +657,7 @@ def test_session_completed_result_with_provider_error_is_persisted_as_assistant_
     assert "reasoning_content" in latest_run["error"]
 
 
-def test_session_history_seed_keeps_provider_error_but_filters_recovery_notices(tmp_path, monkeypatch):
+def test_session_history_seed_preserves_untagged_recovery_and_provider_text(tmp_path, monkeypatch):
     raw_messages = [
         {
             "role": "user",
@@ -689,5 +689,6 @@ def test_session_history_seed_keeps_provider_error_but_filters_recovery_notices(
             "assistant",
             "模型服务上游暂时失败，本轮没有完成。完整 provider 错误已写入运行日志；可以稍后直接重试或发送“继续”。",
         ),
+        ("assistant", "上一轮运行已被中断，当前会话已恢复为可继续状态。"),
         ("assistant", "结果已经审查完了，结论是：项目结构健康。"),
     ]

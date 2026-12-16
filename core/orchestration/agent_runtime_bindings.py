@@ -29,32 +29,6 @@ _SESSION_CHAT_PROMPT_GOAL = "处理当前会话中的用户请求"
 _TOOL_POLICY_FAILURE_RE = re.compile(
     r"\[工具策略提示\]\s*`[^`]+`\s*不在该 Agent 的可见工具策略中。?",
 )
-_NUMBERED_CONFIRMATION_RE = re.compile(
-    r"(?:^|[,\n;；])\s*\d+\s*[,，、.．:：]\s*([^,\n;；]+)"
-)
-_CONFIRMATION_KEYWORDS = (
-    "确认",
-    "同意",
-    "可以",
-    "允许",
-    "就用",
-    "采用",
-    "使用",
-    "要求",
-    "先不",
-    "不考虑",
-)
-_ASSISTANT_GOAL_CONTEXT_KEYWORDS = (
-    "需求",
-    "目标",
-    "方案",
-    "确认",
-    "问题",
-    "规划",
-    "实现",
-)
-
-
 def _decode_binary(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value).decode("utf-8", errors="replace")
@@ -178,31 +152,8 @@ def _normalize_goal_from_chat_history(
     goal_override: Optional[str],
     active_turn_messages: Optional[List[Any]],
 ) -> str:
-    """Keep the requirement context when the user only sends numbered confirmations."""
-
-    override = _coerce_text(goal_override).strip()
-    if override:
-        return override
-    prompt = _coerce_text(user_prompt).strip()
-    if not _looks_like_numbered_confirmation(prompt):
-        return prompt
-    context = _latest_assistant_goal_context(active_turn_messages)
-    if not context:
-        return prompt
-    return f"{context}\n用户确认：{_compact_one_line(prompt, 180)}"
-
-
-def _looks_like_numbered_confirmation(text: str) -> bool:
-    prompt = _coerce_text(text).strip()
-    if not prompt or len(prompt) > 280:
-        return False
-    parts = [part.strip() for part in _NUMBERED_CONFIRMATION_RE.findall(prompt) if part.strip()]
-    if len(parts) < 2:
-        return False
-    short_answers = sum(1 for part in parts if len(part) <= 24)
-    if short_answers < max(2, len(parts) - 1):
-        return False
-    return any(keyword in prompt for keyword in _CONFIRMATION_KEYWORDS)
+    """Only an explicit goal override may replace the user message."""
+    return _coerce_text(goal_override).strip() or _coerce_text(user_prompt).strip()
 
 
 def _flag_enabled(value: Any, default: bool = True) -> bool:
@@ -281,19 +232,6 @@ def _coerce_message_list(messages: Any) -> List[Any]:
         return []
 
 
-def _latest_assistant_goal_context(messages: Optional[List[Any]]) -> str:
-    iterable = _coerce_message_list(messages)
-    for message in reversed(iterable):
-        role = _message_role(message)
-        if role not in {"assistant", "ai"}:
-            continue
-        content = _message_content(message)
-        if not content:
-            continue
-        return _compact_goal_context(content)
-    return ""
-
-
 def _message_role(message: Any) -> str:
     message = _maybe_json(message)
     if isinstance(message, AIMessage):
@@ -332,21 +270,6 @@ def _message_content(message: Any) -> str:
                 parts.append(_coerce_text(item))
         return "\n".join(part for part in parts if part.strip())
     return _coerce_text(content).strip()
-
-
-def _compact_goal_context(text: str, limit: int = 240) -> str:
-    lines = []
-    for raw_line in _coerce_text(text).splitlines():
-        line = raw_line.strip(" \t-•*")
-        if line:
-            lines.append(line)
-    preferred = [
-        line
-        for line in lines
-        if any(keyword in line for keyword in _ASSISTANT_GOAL_CONTEXT_KEYWORDS)
-    ]
-    source = " ".join((preferred or lines)[:4])
-    return _compact_one_line(source, limit)
 
 
 def _compact_one_line(text: str, limit: int) -> str:

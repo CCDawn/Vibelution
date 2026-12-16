@@ -66,10 +66,11 @@ def test_build_chat_coding_result_contract_reads_multiline_pytest_footer_before_
     assert contract["outcome"] == "done"
 
 
-def test_build_chat_coding_result_contract_treats_completed_file_artifact_as_done_without_verify():
+def test_build_chat_coding_result_contract_respects_explicit_done_without_verify():
     contract = build_chat_coding_result_contract(
         {
             "status": "completed",
+            "outcome": "done",
             "summary": "文件已成功创建：workspace/agents/a/outputs/presentation_structure.html\n任务完成：10页HTML演示文稿已生成。",
             "raw_output": "文件已成功创建：workspace/agents/a/outputs/presentation_structure.html\n任务完成：10页HTML演示文稿已生成。",
             "tool_call_count": 1,
@@ -256,3 +257,11 @@ def test_format_chat_reply_can_summarize_structured_result_without_task_snapshot
 
     assert "修改文件：core/ui/cli_ui.py" in reply
     assert "验证：通过。3 passed in 0.40s" in reply
+
+
+def test_completion_words_cannot_complete_an_unverified_write():
+    for summary in ("已完成修复", "还没有完成"):
+        result = {"summary": summary, "status": "completed", "changed_files": ["a.py"]}
+        assert build_chat_coding_result_contract(result)["outcome"] == "progress"
+    failed = {"name": "write_file_tool", "status": "failed", "args": {"file_path": "a.py"}}
+    assert not build_chat_coding_result_contract({"tool_trace": [failed]})["changed_files"]

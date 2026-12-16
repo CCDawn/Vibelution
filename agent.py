@@ -284,10 +284,7 @@ EVOLUTION_TEST_PROMPT = "制定重启任务，然后对重启任务打勾，然�
 
 from core.orchestration.agent_runtime_bindings import (
     SUBAGENT_RESULT_MARKER,
-    _ASSISTANT_GOAL_CONTEXT_KEYWORDS,
-    _CONFIRMATION_KEYWORDS,
     _CORE_CHAT_TOOL_NAMES,
-    _NUMBERED_CONFIRMATION_RE,
     _SAFE_LLM_ERROR_DIAGNOSTIC_DETAIL_KEYS,
     _SESSION_CHAT_PROMPT_GOAL,
     _STALL_SIGNAL_THRESHOLDS,
@@ -295,16 +292,13 @@ from core.orchestration.agent_runtime_bindings import (
     _agent_api_key_diagnostic,
     _can_reuse_initial_prompt,
     _can_reuse_system_prompt,
-    _compact_goal_context,
     _compact_one_line,
     _context_compression_trigger_source,
     _format_missing_api_key_error,
     _format_tool_result_replacement_summary,
-    _latest_assistant_goal_context,
     _llm_effective_route_id,
     _llm_effective_route_identity,
     _llm_route_trace_fields,
-    _looks_like_numbered_confirmation,
     _message_content,
     _message_role,
     _normalize_goal_from_chat_history,
@@ -3440,7 +3434,6 @@ class AgentRuntime:
                 messages = restore_todo_context_from_journal(
                     messages, project_root=journal_root,
                     session_id=journal_session_id, turn_id=journal_turn_id,
-                    user_prompt=user_prompt,
                 )
                 self._record_turn_send_timing_anchor(
                     "todoRestoreMs",

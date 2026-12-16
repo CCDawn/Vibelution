@@ -2059,50 +2059,22 @@ def submit_session_message(
         active_task = s._normalize_session_active_task(conversation.get("active_task") or conversation.get("activeTask"))
         if not s._is_task_tool_backed_active_task(active_task):
             active_task = None
-        explicit_recent_image_reference = (
-            s._has_recent_image_attachment_reference(message)
-            if recent_image_reference_routing_enabled
-            else False
+        recent_image_reference_requested = (
+            recent_image_reference_routing_enabled
+            and not attachments
+            and s._has_recent_image_attachment_reference(message)
         )
-        contextual_recent_image_request = (
-            {}
-            if not recent_image_reference_routing_enabled or attachments or explicit_recent_image_reference
-            else s._image_context_request_for_retry(
-                message,
-                conversation=conversation,
-            )
-        )
-        contextual_recent_image_prompt = str(contextual_recent_image_request.get("prompt") or "").strip()
-        contextual_recent_image_artifact_ids = [
-            str(item or "").strip()
-            for item in list(contextual_recent_image_request.get("artifactIds") or [])
-            if str(item or "").strip()
-        ]
-        recent_image_reference_prompt = message if explicit_recent_image_reference else contextual_recent_image_prompt
-        recent_image_reference_requested = not attachments and bool(recent_image_reference_prompt)
         recent_image_reference_missing = False
         if recent_image_reference_requested:
-            if contextual_recent_image_artifact_ids:
+            recent_attachment = s._find_recent_user_image_attachment(conversation)
+            if recent_attachment:
                 image_attachments = s._resolve_session_image_attachments(
                     conversation_id,
-                    contextual_recent_image_artifact_ids,
+                    [str(recent_attachment.get("artifactId") or "").strip()],
                     conversation=conversation,
                 )
-                recent_image_reference_missing = not bool(image_attachments)
-                attachments = [*image_attachments, *document_attachments_list]
-            elif explicit_recent_image_reference:
-                recent_attachment = s._find_recent_user_image_attachment(conversation)
-                if recent_attachment:
-                    image_attachments = s._resolve_session_image_attachments(
-                        conversation_id,
-                        [str(recent_attachment.get("artifactId") or "").strip()],
-                        conversation=conversation,
-                    )
-                else:
-                    recent_image_reference_missing = True
-                attachments = [*image_attachments, *document_attachments_list]
-            else:
-                recent_image_reference_missing = True
+            recent_image_reference_missing = not bool(image_attachments)
+            attachments = [*image_attachments, *document_attachments_list]
         if not message and not attachments and not secret_attachment_rows and not all_references:
             raise _empty_session_submit_error(s, lang)
 
@@ -2248,9 +2220,13 @@ def submit_session_message(
             else s._active_skill_contract_from_conversation(conversation)
         )
         persisted_message_metadata = dict(message_metadata or {}) if isinstance(message_metadata, dict) else {}
-        if s._is_continue_request(message) and not str(persisted_message_metadata.get("kind") or "").strip():
+        if continuation_expected is not None:
+            persisted_message_metadata["continuationOfTurnId"] = continuation_expected["turnId"]
+        if persisted_message_metadata.get("continuationOfTurnId"):
             inherited_stage_task_metadata = s._source_collection_stage_task_continuation_metadata(previous_messages)
-            if inherited_stage_task_metadata:
+            if inherited_stage_task_metadata and persisted_message_metadata.get("kind") in {
+                None, "", s.SOURCE_COLLECTION_STAGE_SESSION_TASK_KIND,
+            }:
                 persisted_message_metadata = {
                     **inherited_stage_task_metadata,
                     **persisted_message_metadata,
@@ -2305,8 +2281,8 @@ def submit_session_message(
             user_entry.setdefault("metadata", {})
             user_entry["metadata"]["resolvedRecentImageReference"] = {
                 "status": "missing" if recent_image_reference_missing else "resolved",
-                "source": "explicit" if explicit_recent_image_reference else "contextual_retry",
-                "prompt": s.trim_lines(recent_image_reference_prompt, max_lines=3),
+                "source": "explicit",
+                "prompt": s.trim_lines(message, max_lines=3),
                 "artifactIds": [
                     str(item.get("artifactId") or "").strip()
                     for item in s._normalize_message_attachments(attachments)
@@ -2548,7 +2524,7 @@ def submit_session_message(
                 "modelName": image_capability.get("model_name") or "",
                 "recentImageReference": bool(recent_image_reference_requested),
                 "resolvedRecentImageReference": bool(recent_image_reference_requested and not recent_image_reference_missing),
-                "recentImageReferenceSource": "explicit" if explicit_recent_image_reference else "contextual_retry" if recent_image_reference_requested else "",
+                "recentImageReferenceSource": "explicit" if recent_image_reference_requested else "",
             }
             if image_capability["supports_image_input"] is False:
                 visible = s._image_input_unsupported_message(
@@ -2609,7 +2585,7 @@ def submit_session_message(
         elif normalized_message_source == "agent_inbox":
             effective_user_message, user_message_source = message, normalized_message_source
         elif attachments:
-            effective_user_message = recent_image_reference_prompt or message
+            effective_user_message = message
             user_message_source = "raw_with_attachments" if message else "attachments_only"
         elif normalized_message_source == "supervised_evolution":
             effective_user_message, user_message_source = message, normalized_message_source
@@ -2624,8 +2600,9 @@ def submit_session_message(
                 user_message_source = normalized_message_source
         stage_task_continuation_prompt = s._source_collection_stage_task_continuation_prompt(persisted_message_metadata)
         if stage_task_continuation_prompt:
-            effective_user_message = stage_task_continuation_prompt
-            user_message_source = "source_collection_stage_task_continue"
+            effective_user_message = "\n\n".join(
+                part for part in (effective_user_message, stage_task_continuation_prompt) if part
+            )
         reference_prompt_block = s._session_reference_prompt_block(session_references)
         knowledge_prompt_block = conversation_references.knowledge_file_reference_prompt_block(
             knowledge_file_reference_rows,
@@ -2646,16 +2623,8 @@ def submit_session_message(
             effective_user_message = "\n\n".join(part for part in [effective_user_message or message, reference_prompt_block] if part).strip()
             if not user_message_source or user_message_source == "raw":
                 user_message_source = "raw_with_session_references" if message else "session_references_only"
-        if effective_user_message != message:
-            s._record_session_user_message_filtered_event(
-                conversation_id,
-                turn_id=turn_control.turn_id,
-                reason="non_meaningful_user_message",
-                message=message,
-                source=user_message_source,
-            )
         submit_timing_fields["userPromptResolveMs"] = s._elapsed_ms(prompt_resolve_started_at)
-        if s._is_continue_request(message):
+        if continuation_expected is not None:
             s._record_chat_next_state_signal(
                 session_id=conversation_id,
                 turn_id=turn_control.turn_id,
@@ -3369,14 +3338,6 @@ def _resubmit_session_user_message(
             effective_user_message = "\n\n".join(
                 part for part in [effective_user_message or message, edit_document_prompt_block] if part
             ).strip()
-        if effective_user_message != message:
-            s._record_session_user_message_filtered_event(
-                conversation_id,
-                turn_id=turn_control.turn_id,
-                reason="non_meaningful_user_message",
-                message=message,
-                source=user_message_source,
-            )
 
         acceptance_stage = "context_assembly"
         context = {

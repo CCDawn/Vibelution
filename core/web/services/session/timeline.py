@@ -275,19 +275,6 @@ def _normalize_tool_call_status(value: Any, *, default: str = "done") -> str:
     return default
 
 
-def _looks_like_tool_call_failure_summary(value: Any) -> bool:
-    s = _service()
-    text = str(value or "").strip()
-    if not text:
-        return False
-    return bool(
-        re.search(
-            r"(?i)(^\s*\[(?:超时|timeout|failed|error)\]|执行超时|timed\s+out|timeout(?:\s+expired)?|tool\s+failed|工具执行失败|调用失败|traceback|exception\b)",
-            text,
-        )
-    )
-
-
 def _tool_call_name(raw: Any) -> str:
     s = _service()
     if isinstance(raw, dict):
@@ -338,9 +325,8 @@ def _normalize_persisted_tool_calls(value: Any) -> list[dict[str, Any]]:
             )
             if summary:
                 entry["summary"] = summary
-            failure_hint = summary or item.get("error") or ""
-            if s._looks_like_tool_call_failure_summary(failure_hint):
-                entry["status"] = "timeout" if re.search(r"(?i)(超时|timed\s+out|timeout)", str(failure_hint or "")) else "failed"
+            if status == "done" and (item.get("error") or item.get("errorCode") or item.get("error_code")):
+                entry["status"] = "failed"
             arguments = s._safe_tool_argument_details(
                 item.get("arguments") if isinstance(item.get("arguments"), dict) else item.get("args")
             )

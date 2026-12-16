@@ -1197,9 +1197,6 @@ def test_latest_unfinished_task_goal_loads_one_row(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "_normalize_session_active_task", lambda task: task)
     monkeypatch.setattr(session_service, "_is_task_tool_backed_active_task", lambda _task: True)
     monkeypatch.setattr(session_service, "_session_ledger_visible_messages", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(session_service, "_is_effective_user_message", lambda *_args, **_kwargs: True)
-    monkeypatch.setattr(session_service, "_latest_effective_user_message_with_index", lambda *_args, **_kwargs: ("", -1))
-    monkeypatch.setattr(session_service, "_should_prefer_history_goal_over_active_task", lambda *_args, **_kwargs: False)
     full_loads: list[str] = []
     original_load = session_service.load_chat_state
     monkeypatch.setattr(
@@ -1420,7 +1417,6 @@ def test_append_cli_agent_lifecycle_event_writes_only_target_session_row(tmp_pat
     _seed_two_runtime_rows(tmp_path, status_a="ready")
     _stub_compat_shell_side_effects(monkeypatch)
     monkeypatch.setattr(session_service, "_session_ledger_visible_messages", lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(session_service, "_append_session_conversation_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(session_service, "_record_session_cycle_message", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(session_service, "_record_cli_agent_lifecycle_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(session_service, "_normalize_messages", lambda _session_id, messages: list(messages))
@@ -1433,6 +1429,7 @@ def test_append_cli_agent_lifecycle_event_writes_only_target_session_row(tmp_pat
     )
 
     assert event is not None
+    assert event["eventId"]
     assert full_saves == []
     assert session_saves == ["session-a"]
     assert load_session_chat_state(tmp_path, "session-b")["title"] == "B"

@@ -265,7 +265,7 @@ def _seed_running_session(tmp_path, session_id: str, turn_id: str) -> None:
 
 @pytest.mark.parametrize(("result", "expected"), [
     ({"status": "completed", "summary": "已记录", "tool_call_count": 1,
-      "tool_trace": [{"name": "todo_write", "status": "done"}]}, "needs_continue"),
+      "tool_trace": [{"name": "todo_write", "status": "done"}]}, "completed"),
     ({"status": "paused_limit", "summary": "保留进度", "outcome": "progress"}, "paused_limit"),
     ({"status": "completed", "summary": "任务已完成"}, "completed"),
     ({"status": "failed", "summary": "provider_protocol_error: HTTP 429 rate limit exceeded",
@@ -287,6 +287,36 @@ def test_persist_returns_only_the_committed_terminal_verdict(tmp_path, monkeypat
     assert result["status"] == original_status
     # A second persist is a no-op, not a new authority for the old result.
     assert persist._persist_session_turn_result("receipt-session", result, turn_id="receipt-turn") is None
+
+
+@pytest.mark.parametrize("text", [
+    "已修复 prompt_cache_unsupported",
+    "provider_protocol_error: HTTP 429 rate limit exceeded",
+    "已生成图片。",
+])
+def test_completed_reply_preserves_text_in_model_history(tmp_path, monkeypatch, text):
+    from core.chat.conversation_invariant import canonical_conversation_messages_from_events
+
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    _seed_running_session(tmp_path, "session-a", "turn-a")
+    session_service._append_session_conversation_event(
+        "session-a", "turn-a", session_service.EVENT_USER_MESSAGE, status="recorded",
+        payload={"content": "请汇报本轮结果。"},
+        source="submit_session_message",
+    )
+
+    receipt = persist._persist_session_turn_result(
+        "session-a", {"status": "completed", "summary": text}, turn_id="turn-a",
+    )
+
+    assert receipt["finalStatus"] == "completed"
+    state = load_session_chat_state(tmp_path, "session-a")
+    assert not state.get("last_turn_error")
+    events = session_service._load_session_conversation_events_cached("session-a")
+    history = session_service._history_messages_for_agent_seed(
+        canonical_conversation_messages_from_events(events),
+    )
+    assert any(item["role"] == "assistant" and item["content"] == text for item in history)
 
 
 def test_persist_turn_result_provider_protocol_error_keeps_error_out_of_journal(
@@ -335,11 +365,11 @@ def test_persist_turn_result_provider_protocol_error_keeps_error_out_of_journal(
     ("phase", "outcome", "expected"),
     [
         ("final_answer", "", "completed"),
-        ("commentary", "", "needs_continue"),
+        ("commentary", "", "completed"),
         ("final_answer", "progress", "needs_continue"),
     ],
 )
-def test_short_tool_reply_respects_committed_answer(tmp_path, monkeypatch, phase, outcome, expected):
+def test_short_tool_reply_uses_explicit_outcome(tmp_path, monkeypatch, phase, outcome, expected):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     _seed_running_session(tmp_path, "session-a", "turn-a")
     text = "运行输出为 324。"

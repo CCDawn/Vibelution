@@ -16,7 +16,6 @@ import copy
 import hashlib
 import json
 import os
-import re
 import time
 from typing import Any, Mapping
 
@@ -122,81 +121,6 @@ def _turn_items_visible_text(message: dict[str, Any]) -> str:
         if text:
             parts.append(text)
     return "\n".join(parts)
-
-
-def _build_contextual_confirmation_prompt(
-    confirmation: str,
-    goal: str,
-    *,
-    existing_task: dict[str, Any] | None = None,
-) -> str:
-    s = _service()
-    compact_confirmation = s.trim_lines(confirmation or "", max_lines=1)
-    compact_goal = s.trim_lines(goal or "", max_lines=2)
-    if not compact_confirmation or not compact_goal:
-        return compact_goal or compact_confirmation
-    lines = [
-        f"用户确认：{compact_confirmation}",
-        f"请基于已确认的当前目标继续执行：{compact_goal}",
-    ]
-    if isinstance(existing_task, dict):
-        latest_summary = s.trim_lines(existing_task.get("latest_summary") or "", max_lines=2)
-        next_action = s.trim_lines(existing_task.get("next_action") or "", max_lines=2)
-        if latest_summary:
-            lines.append(f"最近进展：{latest_summary}")
-        if next_action:
-            lines.append(f"下一步：{next_action}")
-    lines.append("不要把这个确认短句当成新的任务标题，也不要只重复回答目标本身。")
-    return "\n".join(lines)
-
-
-def _build_resume_goal_from_conversation_context(
-    messages: list[dict[str, Any]],
-    *,
-    active_task: dict[str, Any],
-) -> str:
-    s = _service()
-    effective_goals = s._latest_effective_user_messages(messages, limit=3)
-    context_lines: list[str] = []
-    for item in list(messages or [])[-8:]:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "").strip().lower()
-        if role not in {"user", "assistant"}:
-            continue
-        if role == "user" and s._is_system_authored_user_message_entry(item):
-            continue
-        content = s.trim_lines(s._sanitize_message_content(role, item.get("content") or ""), max_lines=4)
-        if not content:
-            continue
-        if role == "user" and not (s._is_effective_user_message(content) or s._is_contextual_confirmation_message(content)):
-            continue
-        if role == "assistant" and s._looks_like_runtime_failure_notice(content):
-            content = "上一轮被运行保护暂停，未完成真实用户目标。"
-        context_lines.append(f"{'用户' if role == 'user' else 'Agent'}：{content}")
-    read_files = []
-    if isinstance(active_task, dict):
-        read_files = [
-            str(item).strip()
-            for item in list(active_task.get("read_files") or active_task.get("readFiles") or [])[:5]
-            if str(item).strip()
-        ]
-    if not effective_goals and not context_lines and not read_files:
-        return ""
-    lines = [
-        "继续完成当前会话中尚未完成的真实用户目标。",
-        "不要把“继续”“确认”“好的开始修改”这类控制/确认短句当作任务目标。",
-    ]
-    if effective_goals:
-        lines.append("最近有效用户请求：")
-        lines.extend(f"- {goal}" for goal in effective_goals)
-    if context_lines:
-        lines.append("最近对话上下文：")
-        lines.extend(context_lines[-6:])
-    if read_files:
-        lines.append("当前已读文件：" + "、".join(read_files))
-    lines.append("请先恢复真实任务语境，再基于已有证据继续推进并输出可见结果。")
-    return "\n".join(lines)
 
 
 def _build_terminal_error_turn_item(
@@ -325,7 +249,7 @@ def _terminal_reason_from_conversation(conversation: Mapping[str, Any] | dict[st
 
 
 def _chat_turn_result_status(
-    result_status: str, result: Any, *, stop_requested: bool, committed_answer: str = "",
+    result_status: str, result: Any, *, stop_requested: bool,
 ) -> str:
     s = _service()
     if stop_requested:
@@ -364,19 +288,6 @@ def _chat_turn_result_status(
         if normalized == "completed" and s._chat_contract_blocks_unexecuted_validation(contract):
             return "needs_continue"
         if normalized == "completed" and not visible and (tool_count > 0 or tool_trace):
-            return "needs_continue"
-        # Short-text heuristics apply only without a matching final answer
-        # committed by this turn. Explicit progress and failed validation win.
-        if (
-            normalized == "completed"
-            and visible
-            and (tool_count > 0 or tool_trace)
-            and explicit_outcome != "progress"
-            and visible.strip() != committed_answer.strip()
-            and _tool_turn_reply_is_short_fragment(visible)
-            and not s.has_conclusion_signal(visible)
-            and not s.has_next_action_signal(visible)
-        ):
             return "needs_continue"
         if normalized == "completed" and explicit_outcome != "progress" and visible:
             return "completed"
@@ -511,58 +422,6 @@ def _codex_transcript_operation_sources(
     return sources
 
 
-def _is_contextual_confirmation_message(text: Any) -> bool:
-    s = _service()
-    compact = re.sub(r"\s+", "", str(text or "")).strip().lower()
-    if not compact:
-        return False
-    semantic_compact = re.sub(r"[，,。.!！?？、；;：:]+", "", compact)
-    exact_values = {
-        "确认",
-        "同意",
-        "可以",
-        "好的",
-        "好",
-        "是的",
-        "对的",
-        "好的开始修改",
-        "好开始修改",
-        "开始修改",
-        "好的开始修复",
-        "开始修复",
-        "好的开始实现",
-        "开始实现",
-        "好的开始执行",
-        "开始执行",
-        "确认开始",
-        "同意开始",
-        "可以开始",
-        "好的继续",
-        "好继续",
-        "现在好了你再试一下",
-        "现在应该真的可以了你再试试",
-        "好了应该恢复了你再试试",
-        "好的现在修好了你继续",
-        "修好了你继续",
-    }
-    if semantic_compact in exact_values:
-        return True
-    if "再试" in semantic_compact and any(
-        marker in semantic_compact for marker in ("好了", "修好了", "恢复", "可以了", "应该")
-    ):
-        return True
-    if semantic_compact.endswith("你继续") and any(
-        marker in semantic_compact for marker in ("好了", "修好了", "恢复", "可以了")
-    ):
-        return True
-    return bool(
-        re.fullmatch(
-            r"(好的|好|确认|同意|可以|是的|对的)?(按这个|按计划|就这样)?(开始|继续)(修改|修复|实现|执行|处理|推进)",
-            semantic_compact,
-        )
-    )
-
-
 def _is_session_turn_terminal(result: Any) -> bool:
     s = _service()
     if not isinstance(result, dict):
@@ -581,13 +440,6 @@ def _is_session_turn_terminal(result: Any) -> bool:
         return True
     explicit_outcome = s._explicit_chat_result_outcome(result)
 
-    if (
-        status == "completed"
-        and explicit_outcome != "progress"
-        and visible
-        and (s.has_conclusion_signal(visible) or s.has_next_action_signal(visible))
-    ):
-        return True
     if explicit_outcome == "progress":
         return False
     if not visible and s._raw_visible_payload_is_control_marker_only(result) and outcome in {"done", "blocked", "needs_input"}:
@@ -616,35 +468,15 @@ def _latest_unfinished_task_goal_with_source(session_id: str) -> tuple[str, str]
         active_task = s._normalize_session_active_task(
             conversation.get("active_task") or conversation.get("activeTask")
         )
-    messages = s._session_ledger_visible_messages(session_id)
     if not s._is_task_tool_backed_active_task(active_task):
         return "", ""
     status = str(active_task.get("status") or "").strip().lower()
     if status in {"done", "idle"}:
         return "", ""
     goal = s.trim_lines(active_task.get("goal") or active_task.get("title") or "", max_lines=2)
-    if s._is_effective_user_message(goal):
-        history_goal, history_goal_index = s._latest_effective_user_message_with_index(messages)
-        if s._should_prefer_history_goal_over_active_task(
-            active_task,
-            messages,
-            existing_goal=goal,
-            history_goal=history_goal,
-            history_goal_index=history_goal_index,
-        ):
-            context_goal = s._build_resume_goal_from_conversation_context(messages, active_task=active_task)
-            if context_goal:
-                return context_goal, "conversation_context_newer_user_goal"
-            return history_goal, "history_newer_user_goal"
+    if goal:
         return goal, "active_task"
-    if s._is_continue_request(goal) or not s._is_meaningful_task_goal(goal):
-        history_goal = s._latest_meaningful_user_message(messages)
-        if history_goal:
-            return history_goal, "history"
-    context_goal = s._build_resume_goal_from_conversation_context(messages, active_task=active_task)
-    if context_goal:
-        return context_goal, "conversation_context"
-    history_goal = s._latest_meaningful_user_message(messages)
+    history_goal = s._latest_effective_user_message(s._session_ledger_visible_messages(session_id))
     if history_goal:
         return history_goal, "history"
     return "", ""
@@ -1480,7 +1312,7 @@ def _source_collection_stage_task_continuation_metadata(messages: list[dict[str,
                     if key in metadata
                 }
             return {}
-        if s._is_continue_request(message.get("content")):
+        if metadata.get("continuationOfTurnId"):
             continue
         return {}
     return {}
@@ -1868,15 +1700,6 @@ def update_chat_session_title(session_id: str, title: str) -> dict:
                 tag="LOGS",
             )
     return detail
-
-
-# Below this length, a tool-using reply with no conclusion or next-step
-# marker is still an intermediate note. Longer replies are settled answers.
-_TOOL_TURN_SETTLED_REPLY_MIN_CHARS = 80
-
-
-def _tool_turn_reply_is_short_fragment(text: str) -> bool:
-    return len(str(text or "").strip()) < _TOOL_TURN_SETTLED_REPLY_MIN_CHARS
 
 
 SESSION_TITLE_SOURCE_PLACEHOLDER = "placeholder"

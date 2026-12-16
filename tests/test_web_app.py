@@ -574,17 +574,20 @@ def test_history_seed_omits_turn_error_messages():
     ]
 
 
-def test_history_seed_omits_raw_payload_protocol_error_assistant_text():
-    """Raw provider error text must never enter seeded model history, even bare."""
+def test_history_seed_omits_only_explicit_payload_protocol_errors():
+    """Ordinary text and structured errors may have identical content."""
 
     poisoned = "payload_protocol_error: duplicate tool call id"
-    assert session_service._should_omit_message_from_agent_history(
+    assert not session_service._should_omit_message_from_agent_history(
         {"role": "assistant", "content": poisoned}
+    )
+    assert session_service._should_omit_message_from_agent_history(
+        {"role": "assistant", "content": poisoned, "metadata": {"kind": "turn_error"}}
     ) is True
     history = session_service._history_messages_for_agent_seed(
         [
             {"role": "user", "content": "执行资料搜集任务"},
-            {"role": "assistant", "content": poisoned},
+            {"role": "assistant", "content": poisoned, "metadata": {"kind": "turn_error"}},
             {"role": "user", "content": "继续下一步"},
         ]
     )
@@ -689,7 +692,7 @@ def test_normalize_persisted_tool_calls_preserves_timeout_as_timeout():
         [
             {
                 "name": "grep_search_tool",
-                "status": "done",
+                "status": "timeout",
                 "summary": "[超时] grep_search_tool 执行超时 (30秒)",
             },
             {
@@ -729,7 +732,7 @@ def test_normalize_persisted_tool_calls_preserves_safe_details():
     assert tool_calls == [
         {
             "name": "image2_generate_tool",
-            "status": "timeout",
+            "status": "failed",
             "summary": "Read timed out.",
             "arguments": {
                 "prompt": "生成美女图片",
@@ -3734,7 +3737,7 @@ def test_session_recent_image_reference_blocks_when_agent_cannot_read_images(tmp
     assert latest_user["metadata"]["resolvedRecentImageReference"]["artifactIds"] == [artifact_id]
 
 
-def test_session_contextual_retry_restores_recent_image_attachment_for_supported_multimodal_agent(tmp_path, monkeypatch):
+def test_session_followup_preserves_message_without_inferred_image_attachment(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path, task_status="done")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -3819,11 +3822,11 @@ def test_session_contextual_retry_restores_recent_image_attachment_for_supported
 
     assert second.status_code == 202
     assert len(seen_turns) == 2
-    assert seen_turns[-1]["attachments"][0]["artifactId"] == artifact_id
-    assert seen_turns[-1]["initial_prompt"] == "这是你生成的图片,跟原来的图片完全不一样,你需要继续调整提示词,来逼近原来的图片"
+    assert seen_turns[0]["attachments"][0]["artifactId"] == artifact_id
+    assert seen_turns[-1]["attachments"] == []
+    assert seen_turns[-1]["initial_prompt"] == "你再试试,应该可以了"
     latest_user = [message for message in second.json()["messages"] if message["role"] == "user"][-1]
-    assert latest_user["metadata"]["resolvedRecentImageReference"]["status"] == "resolved"
-    assert latest_user["metadata"]["resolvedRecentImageReference"]["source"] == "contextual_retry"
+    assert "resolvedRecentImageReference" not in (latest_user.get("metadata") or {})
 
 
 def test_session_contextual_retry_ignores_active_task_image_clarification(tmp_path, monkeypatch):
@@ -3919,7 +3922,6 @@ def test_session_contextual_retry_ignores_active_task_image_clarification(tmp_pa
     )
 
     response = client.post("/api/sessions/session-live/messages", json={"content": "继续"})
-    print("CTX-RETRY 422 detail:", response.status_code, response.text[:300])
 
     assert response.status_code == 202
     assert len(scheduled_contexts) == 1
@@ -4795,8 +4797,8 @@ def test_submit_session_plain_confirmation_preserves_raw_prompt_without_agent_in
             "task_id": "session-live-coding-task",
             "kind": "coding",
             "status": "reading",
-            "title": "[Agent 私信回复]\n来源 Agent: A013 · 白予安",
-            "goal": "[Agent 私信回复]\n来源 Agent: A013 · 白予安",
+            "title": "我现在需要对项目的记忆系统进行开发",
+            "goal": "我现在需要对项目的记忆系统进行开发",
             "latest_summary": "白予安回复说需要 CEO 确认后继续推进记忆系统开发。",
             "read_files": ["core/web/services/session_service.py"],
             "metadata": {"source": "task_tool", "last_user_message_filtered": True},
@@ -4972,7 +4974,6 @@ def test_submit_session_agent_inbox_turn_preserves_inbox_prompt_without_history_
         phase == "user_message_filtered" and fields.get("fallbackSource") == "history"
         for phase, fields in lifecycle_events
     )
-    assert any(phase == "agent_inbox_prompt_preserved" for phase, _fields in lifecycle_events)
     state = load_chat_state(tmp_path)
     active_task = state["conversations"][0]["active_task"]
     assert active_task["last_user_message"] == "只需要创建记忆库管理员"
@@ -5052,7 +5053,7 @@ def test_submit_session_continue_preserves_raw_prompt_when_active_task_goal_is_c
     assert any(item["content"] == "好的开始修改" for item in captured["seeded"])
 
 
-def test_submit_session_continue_keeps_raw_prompt_while_task_state_prefers_newer_user_goal(tmp_path, monkeypatch):
+def test_submit_session_continue_keeps_existing_task_goal_without_task_tools(tmp_path, monkeypatch):
     _seed_chat_state(
         tmp_path,
         task_status="reading",
@@ -5144,11 +5145,11 @@ def test_submit_session_continue_keeps_raw_prompt_while_task_state_prefers_newer
     assert prompt == "继续"
     state = load_chat_state(tmp_path)
     active_task = state["conversations"][0]["active_task"]
-    assert active_task["goal"] == "这个报告没有解释为什么日志会重复记录,你需要继续分析 runtime scene 的重复事件来源"
-    assert active_task["title"] == "这个报告没有解释为什么日志会重复记录,你需要继续分析 runtime scene 的重复事件来源"
+    assert active_task["goal"] == "你可以继续按刚才的方向整理诊断报告"
+    assert active_task["title"] == "你可以继续按刚才的方向整理诊断报告"
 
 
-def test_submit_session_continue_keeps_raw_prompt_while_task_state_ignores_retry_control_goal(tmp_path, monkeypatch):
+def test_submit_session_continue_passes_raw_prompt_with_legacy_retry_goal(tmp_path, monkeypatch):
     _seed_chat_state(
         tmp_path,
         task_status="reading",
@@ -5226,7 +5227,7 @@ def test_submit_session_continue_keeps_raw_prompt_while_task_state_ignores_retry
     prompt = str(prompts[0])
     assert prompt == "继续"
     active_task = load_chat_state(tmp_path)["conversations"][0]["active_task"]
-    assert active_task["goal"] == "这次报告和原始日志完全对不上,你需要继续调整诊断方向,来逼近真实原因"
+    assert active_task["goal"] == "好了应该恢复了你再试试"
 
 
 def test_edit_resubmit_session_message_recovers_content_from_utf8_base64_fallback(tmp_path, monkeypatch):
@@ -6139,19 +6140,13 @@ def test_prompt_assembly_manifest_is_bound_to_the_building_worker_thread():
     assert manager.get_last_assembly_manifest() == {"modelProtocol": "main-thread"}
 
 
-def test_persist_turn_result_blocks_phantom_image_generation_success(tmp_path, monkeypatch):
+def test_image_generation_wording_keeps_the_completed_reply_without_creating_an_artifact(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path, task_status="done")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     turn_id = "turn-image2"
     session_service._set_session_running("session-live", True, turn_id=turn_id)
-    events: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        session_service,
-        "record_runtime_scene_event",
-        lambda *args, **kwargs: events.append({"args": args, "kwargs": kwargs}) or {"accepted": True},
-    )
 
-    session_service._persist_session_turn_result(
+    receipt = session_service._persist_session_turn_result(
         "session-live",
         {
             "status": "completed",
@@ -6165,19 +6160,12 @@ def test_persist_turn_result_blocks_phantom_image_generation_success(tmp_path, m
     )
     session_service._set_session_running("session-live", False, turn_id=turn_id)
 
-    conversation = load_chat_state(tmp_path)["conversations"][0]
+    assert receipt["finalStatus"] == "completed"
     detail = session_service.get_session_detail("session-live")
-    assert sum(message.get("turnId") == "turn-segments" for message in detail["messages"]) == 0
-    assert detail["currentPhase"] == "failed"
-    assert "没有实际生成新的图片" in detail["lastTurnError"]["reasonDetail"]
-    assert "没有实际生成新的图片" not in detail["lastTurnError"]["message"]
-    assert "messages" not in conversation
-    assert conversation["last_turn_status"] == "failed"
-    assert any(
-        event["args"][:3]
-        == ("conversation", "turn_phantom_image_success_blocked", "conversation.turn.phantom_image_success_blocked")
-        for event in events
-    )
+    messages = [message for message in detail["messages"] if message.get("turnId") == turn_id]
+    assert [_assistant_visible_text(message) for message in messages if message["role"] == "assistant"] == ["已生成图片。"]
+    assert not any((message.get("metadata") or {}).get("kind") == "image2_generation" for message in messages)
+    assert not detail.get("lastTurnError")
 
 
 @pytest.mark.slow
@@ -7258,6 +7246,7 @@ def test_submit_session_message_records_provider_failure_next_state_signal(tmp_p
                 "status": "failed",
                 "summary": "litellm.BadGatewayError: BadGatewayError: OpenAIException - {\"error\":{\"message\":\"Upstream request failed\"}}",
                 "raw_output": "litellm.BadGatewayError: BadGatewayError: OpenAIException - {\"error\":{\"message\":\"Upstream request failed\"}}",
+                "error": "litellm.BadGatewayError: BadGatewayError: OpenAIException - {\"error\":{\"message\":\"Upstream request failed\"}}",
                 "tool_call_count": 0,
                 "tool_trace": [],
             }
@@ -7881,9 +7870,10 @@ def test_source_collection_stage_task_continue_inherits_contract_and_tool_gate(t
     )
     detail = session_service.submit_session_message(
         "session-live",
-        "继续",
+        "先从上次暂停的页码接着处理",
         turn_mode="task",
         write_intent=False,
+        message_metadata={"continuationOfTurnId": captured[0]["turn_control"].turn_id},
     )
 
     assert len(captured) == 2
@@ -7893,6 +7883,7 @@ def test_source_collection_stage_task_continue_inherits_contract_and_tool_gate(t
         "source_collection_context_tool",
         "source_collection_stage_writeback_tool",
     ]
+    assert "先从上次暂停的页码接着处理" in captured[1]["initial_prompt"]
     assert "team_id: research-team" in captured[1]["initial_prompt"]
     assert "run_id: dprun-1" in captured[1]["initial_prompt"]
     assert "stage_id: extraction" in captured[1]["initial_prompt"]
@@ -8771,7 +8762,7 @@ def test_request_stop_session_turn_persists_stop_snapshot_and_releases_session(t
         assert continue_response.status_code == 202
         assert continue_response.json()["currentPhase"] == "running"
         continue_signals = _read_next_state_signals(tmp_path, session_id="session-live")
-        assert any(item["kind"] == "user_continues" for item in continue_signals)
+        assert not any(item["kind"] == "user_continues" for item in continue_signals)
     finally:
         session_service._set_session_running("session-live", False)
         session_service._clear_session_turn_control("session-live")
@@ -11097,8 +11088,8 @@ def test_submit_session_continue_keeps_raw_prompt_when_active_task_is_continue(t
     assert "<state" not in _assistant_visible_text(payload["messages"][-1])
     state = load_chat_state(tmp_path)
     active_task = state["conversations"][0]["active_task"]
-    assert active_task["goal"] == "做一个测试工具吧,能够更快速的进行BDD调试,先规划一下,然后向我汇报"
-    assert active_task["title"] == "做一个测试工具吧,能够更快速的进行BDD调试,先规划一下,然后向我汇报"
+    assert active_task["goal"] == "继续"
+    assert active_task["title"] == "继续"
     assert active_task["latest_summary"] == "已查看：tests/prompt_debugger.py\n下一步：继续读取测试工具结构并形成规划。"
 
 

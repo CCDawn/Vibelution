@@ -804,33 +804,12 @@ def _persist_session_turn_result(
     )
     assistant_text = s._ensure_assistant_visible_text(assistant_text, result=result, lang=lang)
     assistant_text = s._append_answer_channel_leak_notice(assistant_text, result=result, lang=lang)
-    phantom_image_success = s._is_phantom_image_generation_success(
-        assistant_text,
-        result,
-        messages,
-    )
-    if phantom_image_success:
-        assistant_text = s.text_for(
-            lang,
-            zh="这轮没有实际生成新的图片：系统没有捕获到图片生成工具调用产生的图片结果。请重新发送生成请求。",
-            en="No new image was actually generated in this turn: no image-generation artifact was captured. Please send the generation request again.",
-        )
-        if isinstance(result, dict):
-            result = {
-                **result,
-                "status": "failed_runtime",
-                "summary": assistant_text,
-                "raw_output": assistant_text,
-                "error": assistant_text,
-                "outcome": "failed",
-            }
-            result_status = "failed_runtime"
     context_composition = s._normalize_session_context_composition(
         result.get("context_composition") if isinstance(result, dict) else None
     )
     cache_composition = s._build_session_cache_composition(turn_id, llm_usage)
     final_status = s._chat_turn_result_status(
-        result_status, result, stop_requested=stop_requested, committed_answer=committed_final_answer_text,
+        result_status, result, stop_requested=stop_requested,
     )
     if provider_failure_after_final_answer:
         # The canonical answer is already committed; keep the turn completed
@@ -1003,13 +982,22 @@ def _persist_session_turn_result(
                 *s._session_ledger_visible_messages(session_id, events=history_events),
                 assistant_entry,
             ]
-        agent_inbox_reply = s._build_agent_inbox_turn_reply(
-            messages,
-            assistant_text=assistant_text,
-            tool_calls=tool_calls,
-            source_session_id=session_id,
-            source_turn_id=turn_id,
-        )
+        if user_message_source == "agent_inbox":
+            # Tool result journal events retain the full receipt before UI preview truncation.
+            journal_tool_calls = [
+                event.payload.get("toolCall") or event.payload.get("tool_call")
+                for event in history_events
+                if event.turn_id == turn_id and event.event_type == s.EVENT_TOOL_RESULT
+            ]
+            runtime_result = result if isinstance(result, dict) else {}
+            runtime_tool_calls = runtime_result.get("tool_trace") or runtime_result.get("tool_calls") or runtime_result.get("tools")
+            agent_inbox_reply = s._build_agent_inbox_turn_reply(
+                [message for message in messages if s._message_turn_id(message) == turn_id],
+                assistant_text=assistant_text,
+                tool_calls=[*journal_tool_calls, *(runtime_tool_calls or [])],
+                source_session_id=session_id,
+                source_turn_id=turn_id,
+            )
     cycle_active_task = next_active_task
     s._persist_chat_turn_work_run(
         session_id=session_id,
@@ -1075,7 +1063,6 @@ def _persist_session_turn_result(
             "toolCallCount": len(tool_calls),
             "feedbackEventCount": feedback_event_count,
             "hasMentalSnapshot": bool(assistant_entry.get("mental_snapshot")),
-            "phantomImageSuccess": phantom_image_success,
             "source": "runtime_failure" if runtime_failed else "turn_result",
         },
     )
@@ -1099,7 +1086,6 @@ def _persist_session_turn_result(
             "feedbackEventCount": feedback_event_count,
             "hasThought": bool(assistant_entry.get("thought")),
             "hasMentalSnapshot": bool(assistant_entry.get("mental_snapshot")),
-            "phantomImageSuccess": phantom_image_success,
         },
     )
     if runtime_failed and turn_error is not None:
@@ -1109,19 +1095,6 @@ def _persist_session_turn_result(
             raw_error=assistant_text,
             status=final_status,
             active_task=cycle_active_task,
-        )
-    if phantom_image_success:
-        s._record_session_turn_lifecycle_event(
-            session_id,
-            "phantom_image_success_blocked",
-            turn_id=turn_id,
-            level="warning",
-            outcome="failed_runtime",
-            fields={
-                "assistantTextLength": len(assistant_text),
-                "toolCallCount": len(tool_calls),
-                "hasImageArtifactEvidence": False,
-            },
         )
     # Ensure reasoning is durable even when wire only committed final_answer.
     thought_for_journal = str(assistant_entry.get("thought") or "").strip()

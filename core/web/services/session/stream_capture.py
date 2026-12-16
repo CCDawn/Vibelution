@@ -709,8 +709,8 @@ class SessionTurnCapture:
             for key in ("summary", "error", "resultPreview", "failureClass")
             if tool_call.get(key)
         )
-        failure_hint = s._compact_tool_loop_failure_hint(details)
-        if status in {"failed", "timeout"} or failure_hint:
+        if status in {"failed", "timeout"}:
+            failure_hint = s._compact_tool_loop_failure_hint(details)
             self._tool_loop_failure_count += 1
             self._tool_loop_last_failure = failure_hint or trim_lines(details, max_lines=1)
 

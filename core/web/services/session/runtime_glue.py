@@ -275,15 +275,6 @@ def _agent_for_direct_session(
     return None
 
 
-def _agent_message_tool_result_succeeded(payload: dict[str, Any]) -> bool:
-    s = _service()
-    if not isinstance(payload, dict) or not payload:
-        return False
-    if not s.infer_tool_business_success(payload):
-        return False
-    return bool(str(payload.get("targetAgentId") or "").strip())
-
-
 def _agent_message_tool_sent_to_source(
     tool_calls: list[dict[str, Any]],
     *,
@@ -296,12 +287,15 @@ def _agent_message_tool_sent_to_source(
     for tool_call in list(tool_calls or []):
         if not isinstance(tool_call, dict):
             continue
-        if str(tool_call.get("name") or "").strip() != "agent_message_tool":
+        if s._tool_call_name(tool_call) != "agent_message_tool":
             continue
         result_payload = s._parse_agent_message_tool_result(tool_call)
-        if not s._agent_message_tool_result_succeeded(result_payload):
-            continue
-        if str(result_payload.get("targetAgentId") or "").strip() == normalized_source_agent_id:
+        if (
+            result_payload.get("ok") is True
+            and result_payload.get("status") in ("sent", "partial")
+            and str(result_payload.get("messageId") or "").strip()
+            and result_payload.get("targetAgentId") == normalized_source_agent_id
+        ):
             return True
     return False
 
@@ -1257,45 +1251,6 @@ def _invalidate_session_list_cache() -> None:
         s._DIRECT_SESSION_COLLISION_REPAIR_SIGNATURE = None
 
 
-def _is_continue_request(text: Any) -> bool:
-    s = _service()
-    normalized = re.sub(r"\s+", "", str(text or "").strip().lower())
-    return normalized in {
-        "继续",
-        "接着",
-        "继续做",
-        "继续执行",
-        "继续推进",
-        "接着做",
-        "继续上一轮",
-        "继续上一个任务",
-        "continue",
-        "goon",
-    }
-
-
-def _is_effective_user_message(message: Any) -> bool:
-    s = _service()
-    return (
-        s._is_meaningful_task_goal(message)
-        and not s._is_contextual_confirmation_message(message)
-        and not s._looks_like_agent_inbox_protocol_message(message)
-    )
-
-
-def _is_meaningful_task_goal(text: Any) -> bool:
-    s = _service()
-    value = s.trim_lines(text or "", max_lines=4)
-    compact = re.sub(r"\s+", "", value).strip()
-    if not compact:
-        return False
-    if s._is_continue_request(compact):
-        return False
-    if compact in {"1", "2", "3", "ok", "好的", "确认", "是", "否", "停止", "stop"}:
-        return False
-    return len(compact) >= 6
-
-
 def _is_non_diagnostic_runtime_status_source(source: dict[str, Any]) -> bool:
     s = _service()
     if str(source.get("kind") or "").strip().lower() != "status":
@@ -1348,11 +1303,6 @@ def _is_real_user_message_entry(item: Any) -> bool:
         or s._is_system_authored_user_message_entry(item)
         or _is_steer_guidance_message_entry(item)
     )
-
-
-def _is_retriable_image_request_prompt(prompt: Any) -> bool:
-    s = _service()
-    return s._looks_like_image_retry_context(prompt)
 
 
 def _is_session_busy_for_delete(conversation_id: str, conversation: dict[str, Any]) -> bool:
@@ -1430,17 +1380,6 @@ def _latest_assistant_summary(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
-def _latest_meaningful_user_message(messages: list[dict[str, Any]]) -> str:
-    s = _service()
-    for item in reversed(messages):
-        if str(item.get("role") or "").strip().lower() != "user":
-            continue
-        content = s.trim_lines(item.get("content") or "", max_lines=4)
-        if s._is_effective_user_message(content):
-            return content
-    return ""
-
-
 def _latest_message_timestamp(messages: list[dict[str, Any]]) -> str:
     s = _service()
     for item in reversed(messages):
@@ -1482,23 +1421,6 @@ def _latest_user_message_index(messages: list[dict[str, Any]]) -> int:
     s = _service()
     for index in range(len(messages or []) - 1, -1, -1):
         if s._is_real_user_message_entry(messages[index] or {}):
-            return index
-    return -1
-
-
-def _latest_user_message_index_matching_goal(messages: list[dict[str, Any]], goal: Any) -> int:
-    s = _service()
-    target = s._task_goal_dedupe_key(goal)
-    if not target:
-        return -1
-    for index in range(len(messages or []) - 1, -1, -1):
-        item = messages[index]
-        if not isinstance(item, dict):
-            continue
-        if not s._is_real_user_message_entry(item):
-            continue
-        content = s.trim_lines(item.get("content") or "", max_lines=4)
-        if s._task_goal_dedupe_key(content) == target:
             return index
     return -1
 
@@ -1563,21 +1485,6 @@ def _localize_lease_conflict(reason: str, *, lang: str) -> str:
         zh=f"当前资源正在被另一条运行占用，请等待它收束后再继续。{fallback}",
         en=f"Another active run holds a conflicting resource lease. Wait for it to finish before continuing. {fallback}",
     ).strip()
-
-
-def _looks_like_agent_message_delivery_confirmation(text: str) -> bool:
-    s = _service()
-    normalized = str(text or "").strip()
-    if not normalized:
-        return False
-    if len(normalized) > 240:
-        return False
-    return bool(
-        re.search(
-            r"(已(?:将|把).{0,80}(?:发送|发给|转发|投递).{0,80}(?:成功|完成)|消息投递成功|投递成功|发送成功|已发送给)",
-            normalized,
-        )
-    )
 
 
 def _looks_like_encoding_replacement_message(message: str) -> bool:
@@ -1832,18 +1739,16 @@ def _now_timestamp() -> str:
 
 
 def _parse_agent_message_tool_result(tool_call: dict[str, Any]) -> dict[str, Any]:
-    s = _service()
-    for key in ("resultPreview", "result_preview", "summary"):
-        raw = str(tool_call.get(key) or "").strip()
-        if not raw:
-            continue
-        try:
-            payload = json.loads(raw)
-        except Exception:
-            continue
-        if isinstance(payload, dict):
-            return payload
-    return {}
+    raw = tool_call.get("result") or tool_call.get("resultPreview") or tool_call.get("result_preview")
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str):
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
 
 
 def _path_is_reparse_point(path: Path) -> bool:
@@ -2007,15 +1912,8 @@ def _resolve_session_user_prompt(
     *,
     existing_task: dict[str, Any] | None = None,
 ) -> tuple[str, str]:
-    s = _service()
     prompt = str(raw_message or "").strip()
-    if s._is_continue_request(prompt):
-        return prompt, "raw_continue"
-    if s._is_contextual_confirmation_message(prompt):
-        return prompt, "raw_confirmation"
-    if s._is_effective_user_message(prompt):
-        return prompt, "raw_meaningful"
-    return prompt, "raw_dialogue"
+    return prompt, "raw_meaningful" if prompt else "raw_dialogue"
 
 
 def _result_has_image2_tool_call(result: Any) -> bool:
@@ -2841,11 +2739,6 @@ def _supervised_workspace_override_path(context: dict[str, Any]) -> Path | None:
     if not candidate_path.is_dir():
         raise s.SessionValidationError(f"Supervised workspace override is not a directory: {candidate_path}")
     return candidate_path
-
-
-def _task_goal_dedupe_key(value: Any) -> str:
-    s = _service()
-    return re.sub(r"\s+", "", str(value or "")).strip().lower()
 
 
 def _thought_duplicates_reply(thought: str, reply: str) -> bool:

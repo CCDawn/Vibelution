@@ -2726,28 +2726,25 @@ def _build_session_active_task(
         if isinstance(existing_task, dict)
         else ""
     )
-    history_goal = s._latest_effective_user_message(messages)
-    last_is_contextual_confirmation = s._is_contextual_confirmation_message(last_user_message)
-    if s._is_continue_request(last_user_message) or last_is_contextual_confirmation:
-        effective_goal = existing_goal if existing_goal and s._is_effective_user_message(existing_goal) else history_goal
-        history_goal_index = s._latest_effective_user_message_with_index(messages)[1]
-        if s._should_prefer_history_goal_over_active_task(
-            existing_task,
-            messages,
-            existing_goal=existing_goal,
-            history_goal=history_goal,
-            history_goal_index=history_goal_index,
-        ):
-            effective_goal = history_goal
-    else:
-        effective_goal = last_user_message if s._is_effective_user_message(last_user_message) else history_goal
-    if not effective_goal:
-        effective_goal = existing_goal if existing_goal and s._is_effective_user_message(existing_goal) else history_goal
-    effective_title = (
-        effective_goal
-        if (s._is_continue_request(last_user_message) or last_is_contextual_confirmation) and effective_goal
-        else (last_user_message if s._is_effective_user_message(last_user_message) else (effective_goal or latest_summary))
+    latest_turn_user_message = next(
+        (
+            item for item in reversed(messages)
+            if item.get("role") == "user" and not s._is_steer_guidance_message_entry(item)
+        ),
+        {},
     )
+    turn_metadata = latest_turn_user_message.get("metadata")
+    if not isinstance(turn_metadata, dict):
+        turn_metadata = {}
+    continuation = bool(
+        turn_metadata.get("continuationOfTurnId")
+        or turn_metadata.get("kind") in {"hot_restart_resume", "managed_continuation"}
+    )
+    if continuation or not task_tool_called:
+        effective_goal = existing_goal or s._latest_effective_user_message(messages)
+    else:
+        effective_goal = last_user_message or existing_goal or s._latest_effective_user_message(messages)
+    effective_title = effective_goal or latest_summary
     metadata = dict(existing_metadata)
     metadata.update(
         {

@@ -2291,7 +2291,8 @@ def test_agent_inbox_message_api_round_trip(tmp_path, monkeypatch):
     assert consume_response.json()["status"] == "consumed"
 
 
-def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize("explicit_reply", [False, True], ids=["auto-reply", "explicit-tool-reply"])
+def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_path, monkeypatch, explicit_reply):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
@@ -2306,12 +2307,38 @@ def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_p
 
         def run_single_turn(self, initial_prompt=None):
             captured.setdefault("prompts", []).append(str(initial_prompt or ""))
-            return {
+            result = {
                 "status": "completed",
                 "raw_output": "Beta 已收到 Alpha 的私信，并给出回复。",
                 "summary": "Beta replied",
                 "outcome": "done",
             }
+            if explicit_reply and "Beta，请接着审查 Alpha 的方案。" in str(initial_prompt or ""):
+                message = agent_directory_service.write_agent_inbox_message(
+                    alpha["agentId"],
+                    source_agent_id=beta["agentId"],
+                    content="Beta 的工具私信回复。",
+                )
+                captured["explicitMessageId"] = message["messageId"]
+                tool_call = {"name": "agent_message_tool", "status": "done", "callId": "reply-call"}
+                receipt = json.dumps({
+                    "delivery": {"detail": "x" * 1300},
+                    "messageId": message["messageId"],
+                    "ok": True,
+                    "status": "sent",
+                    "targetAgentId": alpha["agentId"],
+                })
+                session_service._append_session_conversation_event(
+                    beta["id"],
+                    session_service._current_session_turn_id(beta["id"]),
+                    session_service.EVENT_TOOL_RESULT,
+                    status="done",
+                    payload={"toolCall": {**tool_call, "result": receipt}},
+                    source="session_ui_capture",
+                    tool_call_id=tool_call["callId"],
+                )
+                result["tool_trace"] = [{**tool_call, "resultPreview": receipt[:1200]}]
+            return result
 
     monkeypatch.setattr(session_service, "create_chat_agent", lambda **kwargs: ReplyingAgent())
     monkeypatch.setattr(
@@ -2335,8 +2362,9 @@ def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_p
     assert payload["delivery"]["targetSessionId"] == beta["id"]
     assert payload["delivery"]["turnId"]
     assert any("Beta，请接着审查 Alpha 的方案。" in prompt for prompt in captured["prompts"])
-    assert any("Beta 已收到 Alpha 的私信，并给出回复。" in prompt for prompt in captured["prompts"])
-    assert any("面向当前用户或当前任务汇总这条回复" in prompt for prompt in captured["prompts"])
+    if not explicit_reply:
+        assert any("Beta 已收到 Alpha 的私信，并给出回复。" in prompt for prompt in captured["prompts"])
+        assert any("面向当前用户或当前任务汇总这条回复" in prompt for prompt in captured["prompts"])
     assert "AgentInboxMessages:" in captured["runtimeContext"]
 
     detail = session_service.get_session_detail(beta["id"])
@@ -2349,6 +2377,10 @@ def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_p
     consumed = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="consumed")
     assert consumed[0]["messageId"] == payload["messageId"]
     assert consumed[0]["consumedByTurnId"] == payload["delivery"]["turnId"]
+    if explicit_reply:
+        replies = agent_directory_service.list_agent_inbox_messages_for_agent(alpha["agentId"], status="")
+        assert [message["messageId"] for message in replies] == [captured["explicitMessageId"]]
+        return
     alpha_detail = session_service.get_session_detail(alpha["id"])
     assert alpha_detail["messages"][-2]["metadata"]["kind"] == "agent_inbox_message"
     assert alpha_detail["messages"][-2]["metadata"]["inboxKind"] == "agent_inbox_reply"
@@ -3197,7 +3229,8 @@ def test_research_org_inbox_wake_carries_communication_metadata_to_conversation(
     assert audit["kernelOutcomeStatus"] == "succeeded"
 
 
-def test_agent_inbox_auto_reply_skips_when_agent_message_tool_already_sent_to_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("receipt_status", ["sent", "partial"])
+def test_agent_inbox_auto_reply_skips_when_agent_message_tool_already_sent_to_source(tmp_path, monkeypatch, receipt_status):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
@@ -3229,7 +3262,7 @@ def test_agent_inbox_auto_reply_skips_when_agent_message_tool_already_sent_to_so
     tool_result = json.dumps(
         {
             "ok": True,
-            "status": "sent",
+            "status": receipt_status,
             "targetAgentId": alpha["agentId"],
             "messageId": "agentmsg-explicit",
         },
@@ -3257,7 +3290,13 @@ def test_agent_inbox_auto_reply_skips_when_agent_message_tool_already_sent_to_so
     assert agent_directory_service.list_agent_inbox_messages_for_agent(alpha["agentId"], status="pending") == []
 
 
-def test_agent_inbox_auto_reply_not_skipped_for_failed_agent_message_tool(tmp_path, monkeypatch):
+@pytest.mark.parametrize("receipt", [
+    {"ok": False, "status": "blocked", "error": "target_not_found"},
+    {"status": "sent", "messageId": "unconfirmed-message"},
+    {"ok": True, "status": "sent"},
+    {"ok": True, "status": "sent", "messageId": "other-message", "targetAgentId": "another-agent"},
+])
+def test_agent_inbox_auto_reply_not_skipped_without_explicit_delivery(tmp_path, monkeypatch, receipt):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
@@ -3268,10 +3307,8 @@ def test_agent_inbox_auto_reply_not_skipped_for_failed_agent_message_tool(tmp_pa
     )
     failed_tool_result = json.dumps(
         {
-            "ok": False,
-            "status": "blocked",
-            "error": "target_not_found",
             "targetAgentId": alpha["agentId"],
+            **receipt,
         },
         ensure_ascii=False,
     )
@@ -3306,16 +3343,10 @@ def test_agent_inbox_auto_reply_not_skipped_for_failed_agent_message_tool(tmp_pa
     assert "目标 Agent 未找到" in reply["content"]
 
 
-def test_agent_inbox_auto_reply_skips_short_delivery_confirmation(tmp_path, monkeypatch):
+def test_agent_inbox_auto_reply_ignores_delivery_claim_without_receipt(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
-    events = []
-    monkeypatch.setattr(
-        session_service,
-        "record_runtime_scene_event",
-        lambda *args, **kwargs: events.append((args, kwargs)) or {"accepted": True},
-    )
     inbox_message = agent_directory_service.write_agent_inbox_message(
         beta["agentId"],
         source_agent_id=alpha["agentId"],
@@ -3340,8 +3371,20 @@ def test_agent_inbox_auto_reply_skips_short_delivery_confirmation(tmp_path, monk
         source_turn_id="turn-beta",
     )
 
-    assert reply is None
-    assert events[-1][1]["fields"]["reason"] == "operation_confirmation"
+    assert reply is not None
+    assert reply["targetAgentId"] == alpha["agentId"]
+    assert "消息投递成功" in reply["content"]
+
+
+@pytest.mark.parametrize("prefix", ["[Agent 私信]", "[Agent 私信回复]"])
+def test_agent_inbox_source_comes_from_metadata(prefix):
+    message = {"role": "user", "content": f"{prefix} 请帮我解释这段文本。"}
+    assert session_service._is_real_user_message_entry(message)
+    assert not session_service._is_real_user_message_entry({
+        **message,
+        "content": "收到来自 Agent 的消息。",
+        "metadata": {"kind": "agent_inbox_message"},
+    })
 
 
 def test_agent_message_tool_routes_research_core_messages_through_org_policy(tmp_path, monkeypatch):

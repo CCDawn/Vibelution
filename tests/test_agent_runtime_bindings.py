@@ -15,7 +15,6 @@ from core.orchestration.agent_runtime_bindings import (
     _can_reuse_system_prompt,
     _context_compression_trigger_source,
     _format_tool_result_replacement_summary,
-    _looks_like_numbered_confirmation,
     _normalize_goal_from_chat_history,
     _record_agent_tool_surface_event,
     _reset_stall_signal_reported,
@@ -131,20 +130,13 @@ def test_runtime_mental_model_override_from_env(monkeypatch):
     assert _runtime_mental_model_override_from_env() is True
 
 
-def test_numbered_confirmation_requires_short_answers_and_keywords():
-    assert _looks_like_numbered_confirmation("1,确认,2,可以") is True
-    assert _looks_like_numbered_confirmation("hello") is False
-    assert _looks_like_numbered_confirmation("1,确认") is False
-    long_prompt = "1,确认,2,可以," + ("x" * 280)
-    assert _looks_like_numbered_confirmation(long_prompt) is False
-
+def test_numbered_answer_preserves_user_text():
     goal = _normalize_goal_from_chat_history(
         "1,确认,2,可以",
         None,
         [AIMessage(content="需求：实现入口")],
     )
-    assert goal.startswith("需求：实现入口")
-    assert "用户确认" in goal
+    assert goal == "1,确认,2,可以"
     assert _normalize_goal_from_chat_history("直接提问", "override-goal", []) == "override-goal"
 
 
@@ -192,20 +184,19 @@ def test_runtime_bindings_coerce_bytes_json_and_invalid_ints():
     assert "chars=12" in summary
     assert _format_tool_result_replacement_summary(["not-a-map"]) == ""
     assert _context_compression_trigger_source(b"context limit exceeded") == "provider_limit"
-    assert _looks_like_numbered_confirmation("1,确认,2,可以".encode("utf-8")) is True
     assert _normalize_goal_from_chat_history("直接提问".encode("utf-8"), b"override-goal", "not-messages") == "override-goal"
     json_goal = _normalize_goal_from_chat_history(
         "1,确认,2,可以",
         None,
         '[{"role":"assistant","content":"需求：实现入口"}]',
     )
-    assert json_goal.startswith("需求：实现入口")
+    assert json_goal == "1,确认,2,可以"
     bytes_goal = _normalize_goal_from_chat_history(
         "1,确认,2,可以",
         None,
         [{"role": "assistant", "content": "需求：实现入口".encode("utf-8")}],
     )
-    assert bytes_goal.startswith("需求：实现入口")
+    assert bytes_goal == "1,确认,2,可以"
     assert _can_reuse_system_prompt(
         has_cached_prompt="false",
         prompt_built_with_runtime_key="k1",
@@ -248,7 +239,7 @@ def test_runtime_bindings_unwrap_envelopes_and_skip_disabled_tools():
             ]
         },
     )
-    assert goal.startswith("需求：实现入口")
+    assert goal == "1,确认,2,可以"
 
     captured = {}
     _record_agent_tool_surface_event(

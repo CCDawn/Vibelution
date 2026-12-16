@@ -2269,12 +2269,6 @@ def test_session_image_support_preserves_unknown_resolved_capability(monkeypatch
     assert session_service._session_agent_supports_image_input(agent) is None
 
 
-def test_contextual_image_retry_still_requires_explicit_image_intent():
-    assert session_service._is_retriable_image_request_prompt("继续") is False
-    assert session_service._is_retriable_image_request_prompt("再看一下刚才那张图") is True
-    assert session_service._is_retriable_image_request_prompt("我刚才点击了测试，还是显示不支持图像为什么") is False
-
-
 def test_session_image_support_uses_shared_model_capability_rules(monkeypatch):
     class DummyLlm:
         model_library = {
@@ -3134,3 +3128,18 @@ def test_prompt_snapshot_reused_event_deduped_by_content_hash(monkeypatch):
         outcome="failed",
     )
     assert len(recorded) == 4, "failed outcomes must never be deduped"
+
+
+def test_session_preserves_short_prompts_without_inferring_user_consent():
+    from core.web.services import session_service as service
+
+    for text in ("可以？", "修复登录", "继续", "ok", "[Agent 私信] 这个标签是什么意思？"):
+        assert service._resolve_session_user_prompt("s", text, []) == (text, "raw_meaningful")
+        assert service._latest_effective_user_message([{"role": "user", "content": text}]) == text
+
+
+def test_tool_status_is_not_inferred_from_the_returned_text():
+    result = {"name": "search", "status": "done", "summary": "fixed timeout exception"}
+    assert session_service._normalize_persisted_tool_calls([result])[0]["status"] == "done"
+    result["status"] = "timeout"
+    assert session_service._normalize_persisted_tool_calls([result])[0]["status"] == "timeout"

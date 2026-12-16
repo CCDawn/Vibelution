@@ -26,10 +26,10 @@ def todo(content="current", status="in_progress"):
     return [{"content": content, "activeForm": f"doing {content}", "status": status}]
 
 
-def restore(root, messages=None, *, session="s", turn="t", prompt=None):
+def restore(root, messages=None, *, session="s", turn="t"):
     return restore_todo_context_from_journal(
         messages or [SystemMessage("stable"), HumanMessage("request")],
-        project_root=root, session_id=session, turn_id=turn, user_prompt=prompt,
+        project_root=root, session_id=session, turn_id=turn,
     )
 
 
@@ -85,10 +85,9 @@ def test_failed_or_malformed_updates_do_not_replace_valid_snapshot(tmp_path, sta
 def test_session_isolation_and_new_question_do_not_revive_old_plan(tmp_path):
     write_todo(tmp_path, todo("old"), turn="old")
     assert not blocks(restore(tmp_path, session="other"))
-    assert not blocks(restore(tmp_path, turn="new", prompt="another question"))
-    assert blocks(restore(tmp_path, turn="new", prompt="继续"))
-    append_conversation_event(tmp_path, "s", "new", EVENT_USER_MESSAGE, payload={"content": "another question"})
-    assert not blocks(restore(tmp_path, turn="new", prompt="继续"))
+    assert not blocks(restore(tmp_path, turn="new"))
+    append_conversation_event(tmp_path, "s", "new", EVENT_USER_MESSAGE, payload={"content": "继续"})
+    assert not blocks(restore(tmp_path, turn="new"))
 
 
 def test_recovery_is_bounded_and_task_text_is_labeled_as_data(tmp_path):
@@ -122,8 +121,11 @@ def test_late_result_from_old_task_cannot_cross_a_new_request(tmp_path):
     append_conversation_event(tmp_path, "s", "old", EVENT_USER_MESSAGE, payload={"content": "old task"})
     append_conversation_event(tmp_path, "s", "new", EVENT_USER_MESSAGE, payload={"content": "new task"})
     write_todo(tmp_path, todo("old task result"), turn="old")
-    append_conversation_event(tmp_path, "s", "continue", EVENT_USER_MESSAGE, payload={"content": "继续"})
-    assert not blocks(restore(tmp_path, turn="continue", prompt="继续"))
+    append_conversation_event(
+        tmp_path, "s", "continue", EVENT_USER_MESSAGE,
+        payload={"content": "继续", "metadata": {"continuationOfTurnId": "new"}},
+    )
+    assert not blocks(restore(tmp_path, turn="continue"))
 
 
 @pytest.mark.parametrize("kind", ["user_guidance", "user_interrupt_guidance", "control_notice"])
@@ -184,7 +186,12 @@ def test_compression_recovers_before_hard_budget_gate(tmp_path, monkeypatch, har
         assert len(blocks(result)) == 1
 
 
-def test_checkpoint_seed_and_continue_restore_original_journal_todo(tmp_path):
+@pytest.mark.parametrize("metadata", [
+    {"continuationOfTurnId": "old"},
+    {"kind": "hot_restart_resume", "recoveredTurnId": "old"},
+    {"kind": "managed_continuation"},
+])
+def test_checkpoint_seed_and_continue_restore_original_journal_todo(tmp_path, metadata):
     from core.chat.context_assembler import assemble_conversation_context
     from core.chat.conversation_ledger import append_context_compression_checkpoint
     from core.orchestration.turn_message_assembly import langchain_messages_from_conversation_layer
@@ -195,13 +202,16 @@ def test_checkpoint_seed_and_continue_restore_original_journal_todo(tmp_path):
         tmp_path, "s", turn_id="checkpoint", current_turn_id="new", summary="summary without checklist",
         level="standard", reason="test", before_tokens=20_000, after_tokens=100,
     )
-    append_conversation_event(tmp_path, "s", "new", EVENT_USER_MESSAGE, payload={"content": "继续"})
+    append_conversation_event(
+        tmp_path, "s", "new", EVENT_USER_MESSAGE,
+        payload={"content": "接着处理，先核对已有结果", "metadata": metadata},
+    )
     seed = assemble_conversation_context(
         [], session_id="s", current_turn_id="new", recent_message_limit=None,
         ledger_events=load_conversation_events(tmp_path, "s"),
     )
     assert not any(m.get("tool_calls") for m in seed.history_messages)
-    messages = langchain_messages_from_conversation_layer(seed.history_messages) + [HumanMessage("继续")]
-    recovered = restore(tmp_path, messages, turn="new", prompt="继续")
+    messages = langchain_messages_from_conversation_layer(seed.history_messages) + [HumanMessage("接着处理，先核对已有结果")]
+    recovered = restore(tmp_path, messages, turn="new")
     assert "unfinished" in blocks(recovered)[0].content
     assert conversation_layer_fingerprint(recovered) == conversation_layer_fingerprint(messages)

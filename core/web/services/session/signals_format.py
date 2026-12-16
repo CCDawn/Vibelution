@@ -1,8 +1,7 @@
-"""Session residual: failure signals, history/reply formatting, image retry, cache metadata.
+"""Session residual: failure signals, history/reply formatting, cache metadata.
 
 Claim scope: provider/tool failure signals, visible reply/history helpers,
-image-retry context cues, and prompt-cache composition metadata left on the
-facade after earlier session packs.
+and prompt-cache composition metadata.
 
 Late-bound facade keeps monkeypatches stable.
 """
@@ -111,8 +110,6 @@ def _build_followup_prompt(
 ) -> str:
     s = _service()
     goal = s._unwrap_continuation_goal(effective_prompt or original_prompt)
-    if s._is_continue_request(goal):
-        goal = s._unwrap_continuation_goal(s._latest_effective_user_message(history_messages) or original_prompt)
     lines = [goal or str(original_prompt or "").strip() or "继续"]
     guidance_lines = [item for item in list(guidance_summaries or []) if str(item or "").strip()]
     if guidance_lines:
@@ -225,8 +222,6 @@ def _compact_tool_loop_failure_hint(value: Any) -> str:
         return "重定向被拦截"
     if "内容为空" in text or "empty" in lowered:
         return "内容为空"
-    if s._looks_like_tool_call_failure_summary(text):
-        return s.trim_lines(text, max_lines=1)
     return ""
 
 
@@ -308,16 +303,12 @@ def _dedupe_turn_error_messages(messages: list[dict[str, Any]]) -> list[dict[str
 def _ensure_assistant_visible_text(content: Any, *, result: Any = None, lang: str | None = None) -> str:
     s = _service()
     cleaned = s._sanitize_message_content("assistant", content)
-    if cleaned and s._looks_like_provider_error_text(cleaned):
-        return s._user_visible_failure_summary(cleaned, lang=lang or s.get_web_language())
     if cleaned:
         return cleaned
     if isinstance(result, dict):
         for key in ("error", "message", "blocked_reason", "required_user_input", "recommended_next_action", "next_action"):
             fallback = s._sanitize_message_content("assistant", result.get(key) or "")
             if fallback:
-                if s._looks_like_provider_error_text(fallback):
-                    return s._user_visible_failure_summary(fallback, lang=lang or s.get_web_language())
                 return fallback
         tool_trace = result.get("tool_trace") or result.get("tool_calls") or []
         if tool_trace:
@@ -336,9 +327,7 @@ def _ensure_assistant_visible_text(content: Any, *, result: Any = None, lang: st
 def _append_answer_channel_leak_notice(assistant_text: Any, *, result: Any = None, lang: str | None = None) -> str:
     """Append the user-visible leak notice after a same-turn degraded retry.
 
-    Mirrors the ``_looks_like_provider_error_text``/``_user_visible_failure_summary``
-    precedent: the notice rides on the persisted assistant text instead of a
-    second UI channel. Shown only when the answer-channel leak guard actually
+    Shown only when the answer-channel leak guard actually
     spent its one-shot retry for this turn (``answer_channel_leak.leakRetried``);
     pure stage-1 recovery stays telemetry-only.
     """
@@ -494,8 +483,6 @@ def _format_visible_reply(result: Any) -> str:
         "assistant",
         result.get("raw_output") or result.get("summary") or result.get("error") or result.get("message") or "",
     )
-    if visible and s._looks_like_provider_error_text(visible):
-        return s._user_visible_failure_summary(visible, lang=s.get_web_language())
     if visible and not s._looks_like_structured_payload(visible):
         return visible
 
@@ -513,44 +500,6 @@ def _format_visible_reply(result: Any) -> str:
         zh="本轮没有产生可见回复。",
         en="This turn did not produce a visible reply.",
     )
-
-
-def _is_explicit_non_image_attachment_dict(item: dict[str, Any]) -> bool:
-    kind = str(item.get("kind") or "").strip().lower()
-    if kind in {"document", "user_document"}:
-        return True
-    content_type = str(item.get("contentType") or item.get("content_type") or "").split(";", 1)[0].strip().lower()
-    if content_type:
-        return not content_type.startswith("image/")
-    return False
-
-
-def _has_image_generation_artifact_evidence(result: Any) -> bool:
-    s = _service()
-    if not isinstance(result, dict):
-        return False
-    stack: list[Any] = [result]
-    seen: set[int] = set()
-    while stack:
-        current = stack.pop()
-        if isinstance(current, dict):
-            marker = id(current)
-            if marker in seen:
-                continue
-            seen.add(marker)
-            image_url = str(current.get("imageUrl") or current.get("image_url") or "").strip()
-            if image_url and not s._is_explicit_non_image_attachment_dict(current):
-                return True
-            if str(current.get("artifactId") or current.get("artifact_id") or "").strip():
-                kind = str(current.get("kind") or current.get("toolName") or current.get("tool_name") or "").strip()
-                if not kind or "image" in kind.lower() or kind == "image2_generate_tool":
-                    return True
-            for value in current.values():
-                if isinstance(value, (dict, list, tuple)):
-                    stack.append(value)
-        elif isinstance(current, (list, tuple)):
-            stack.extend(current)
-    return False
 
 
 def _history_message_turn_id(item: Any) -> str:
@@ -613,67 +562,6 @@ def _host_from_provider_url(value: Any) -> str:
         return ""
 
 
-def _image_context_prompt_for_retry(
-    message: str,
-    *,
-    conversation: dict[str, Any] | None,
-    active_task: dict[str, Any] | None = None,
-) -> str:
-    s = _service()
-    request = s._image_context_request_for_retry(message, conversation=conversation)
-    return str(request.get("prompt") or "")
-
-
-def _image_context_request_for_retry(
-    message: str,
-    *,
-    conversation: dict[str, Any] | None,
-) -> dict[str, Any]:
-    s = _service()
-    if not (s._is_continue_request(message) or s._is_contextual_confirmation_message(message)):
-        return {}
-    if not isinstance(conversation, dict):
-        return {}
-    conversation_id = str(conversation.get("conversation_id") or conversation.get("id") or "").strip()
-    for item in reversed(s._session_ledger_visible_messages(conversation_id, for_runtime=True)[-8:]):
-        if not isinstance(item, dict) or str(item.get("role") or "").strip().lower() != "user":
-            continue
-        request = s._image_context_request_from_user_message(item)
-        if request:
-            return request
-    return {}
-
-
-def _image_context_request_from_user_message(message: dict[str, Any]) -> dict[str, Any]:
-    s = _service()
-    attachments = s._normalize_message_attachments(message.get("attachments") or message.get("imageAttachments") or [])
-    artifact_ids = [
-        str(item.get("artifactId") or "").strip()
-        for item in attachments
-        if s._is_ready_user_image_attachment(item) and str(item.get("artifactId") or "").strip()
-    ]
-    metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
-    resolved_reference = (
-        metadata.get("resolvedRecentImageReference")
-        if isinstance(metadata.get("resolvedRecentImageReference"), dict)
-        else {}
-    )
-    resolved_artifact_ids = [
-        str(item or "").strip()
-        for item in list(resolved_reference.get("artifactIds") or [])
-        if str(item or "").strip()
-    ]
-    if resolved_artifact_ids:
-        artifact_ids = resolved_artifact_ids
-    if not artifact_ids:
-        return {}
-
-    prompt = s.trim_lines(message.get("content") or "", max_lines=4)
-    if prompt and s._is_retriable_image_request_prompt(prompt):
-        return {"prompt": prompt, "artifactIds": artifact_ids}
-    return {}
-
-
 def _infer_provider_http_status(raw_error: Any) -> int:
     s = _service()
     value = str(raw_error or "").strip()
@@ -698,45 +586,19 @@ def _infer_provider_http_status(raw_error: Any) -> int:
     return 0
 
 
-def _is_phantom_image_generation_success(
-    assistant_text: str,
-    result: Any,
-    messages: list[dict[str, Any]],
-) -> bool:
-    s = _service()
-    if not s._looks_like_image_generation_success_text(assistant_text):
-        return False
-    if s._has_image_generation_artifact_evidence(result):
-        return False
-    if s._result_has_image2_tool_call(result):
-        return False
-    return not s._latest_message_is_image_generation_artifact(messages)
-
-
 def _is_provider_failed_result(result: Any) -> bool:
     s = _service()
     if not isinstance(result, dict):
         return False
-    if any(
-        s._looks_like_local_runtime_os_error(result.get(key))
-        for key in ("error", "raw_error", "rawError")
-    ):
+    if str(result.get("status") or "").strip().lower() == "failed_provider":
         return True
-    if any(
-        "prompt_cache_unsupported" in str(result.get(key) or "").lower()
-        or "不支持显式 prompt cache" in str(result.get(key) or "")
-        for key in ("error", "raw_error", "rawError", "summary", "raw_output")
-    ):
-        return True
-    if any(
-        s._looks_like_provider_error_text(result.get(key))
-        for key in ("error", "raw_error", "rawError")
-    ):
-        return True
-    status = str(result.get("status") or "").strip().lower()
-    if status not in {"failed", "timeout", "error"}:
-        return False
-    return s._looks_like_provider_error_text(s._provider_failure_raw_error(result))
+    return any(
+        s._looks_like_local_runtime_os_error(error)
+        or s._looks_like_provider_error_text(error)
+        or "prompt_cache_unsupported" in error.lower()
+        or "不支持显式 prompt cache" in error
+        for error in _result_error_candidates(result)
+    )
 
 
 def _message_content_as_text(value: Any) -> str:
@@ -757,55 +619,12 @@ def _message_content_as_text(value: Any) -> str:
 
 def _latest_effective_user_message(messages: list[dict[str, Any]]) -> str:
     s = _service()
-    content, _index = s._latest_effective_user_message_with_index(messages)
-    return content
-
-
-def _latest_effective_user_message_with_index(messages: list[dict[str, Any]]) -> tuple[str, int]:
-    s = _service()
-    for index in range(len(messages or []) - 1, -1, -1):
-        item = messages[index]
-        if not isinstance(item, dict):
-            continue
-        if not s._is_real_user_message_entry(item):
-            continue
-        content = s.trim_lines(s._message_content_as_text(item.get("content")), max_lines=4)
-        if s._is_effective_user_message(content):
-            return content, index
-    return "", -1
-
-
-def _latest_effective_user_messages(messages: list[dict[str, Any]], *, limit: int = 3) -> list[str]:
-    s = _service()
-    values: list[str] = []
-    seen: set[str] = set()
-    for item in reversed(messages):
-        if not s._is_real_user_message_entry(item):
-            continue
-        content = s.trim_lines(s._message_content_as_text(item.get("content")), max_lines=4)
-        if not s._is_effective_user_message(content):
-            continue
-        dedupe_key = re.sub(r"\s+", "", content)
-        if dedupe_key in seen:
-            continue
-        seen.add(dedupe_key)
-        values.append(content)
-        if len(values) >= max(1, limit):
-            break
-    return list(reversed(values))
-
-
-def _latest_message_is_image_generation_artifact(messages: list[dict[str, Any]]) -> bool:
-    s = _service()
-    for message in reversed(list(messages or [])[-3:]):
-        if not isinstance(message, dict):
-            continue
-        metadata = message.get("metadata")
-        if not isinstance(metadata, dict):
-            continue
-        if str(metadata.get("kind") or "").strip() == "image2_generation" and str(metadata.get("imageUrl") or "").strip():
-            return True
-    return False
+    for item in reversed(messages or []):
+        if s._is_real_user_message_entry(item):
+            content = s.trim_lines(s._message_content_as_text(item.get("content")), max_lines=4)
+            if content:
+                return content
+    return ""
 
 
 def _lightweight_chat_payload_decision(
@@ -834,113 +653,6 @@ def _lightweight_chat_payload_decision(
     if not message:
         return False, "empty_message"
     return False, "unified_conversation_chain"
-
-
-def _looks_like_image_generation_success_text(value: Any) -> bool:
-    s = _service()
-    text = re.sub(r"\s+", "", str(value or "")).strip().lower()
-    if not text:
-        return False
-    exact_success = {
-        "已生成图片。",
-        "已生成图片",
-        "图片已生成。",
-        "图片已生成",
-        "图片生成完成。",
-        "图片生成完成",
-        "图片已成功生成！",
-        "图片已成功生成!",
-        "图片已成功生成",
-        "已成功生成图片。",
-        "已成功生成图片",
-    }
-    if text in {item.lower() for item in exact_success}:
-        return True
-    if len(text) > 60:
-        return False
-    success_terms = ("已生成", "生成完成", "成功生成", "已成功生成")
-    return "图片" in text and any(term in text for term in success_terms)
-
-
-def _looks_like_image_retry_context(text: Any) -> bool:
-    s = _service()
-    value = str(text or "").strip().lower()
-    compact = re.sub(r"\s+", "", value)
-    if not compact:
-        return False
-    image_terms = ("原图", "原来的图片", "原来的图", "图片", "图像", "画面", "图", "image", "picture")
-    retry_terms = (
-        "再看",
-        "重新看",
-        "逼近",
-        "调整提示词",
-        "继续调整",
-        "重绘",
-        "生成的图片",
-        "完全不一样",
-        "参考",
-        "match",
-        "reference",
-        "retry",
-    )
-    return any(term in compact for term in image_terms) and any(term in compact for term in retry_terms)
-
-
-def _looks_like_provider_failure_summary_notice(text: Any) -> bool:
-    s = _service()
-    value = str(text or "").strip().lower()
-    if not value:
-        return False
-    return any(
-        marker in value
-        for marker in (
-            "模型服务上游暂时失败，本轮没有完成",
-            "the model provider failed upstream, so this turn did not complete",
-        )
-    )
-
-
-def _looks_like_runtime_failure_notice(text: Any) -> bool:
-    s = _service()
-    value = str(text or "").strip().lower()
-    if not value:
-        return False
-    notices = (
-        "上一轮运行已被中断，当前会话已恢复为可继续状态",
-        "当前 agent 正在处理上一项任务，本轮已进入队列",
-        "the previous turn was interrupted. this session is ready to continue",
-        "the agent is handling another task. this turn is queued",
-    )
-    return any(notice in value for notice in notices) or s._looks_like_tool_unavailable_claim(value)
-
-
-def _looks_like_tool_unavailable_claim(text: Any) -> bool:
-    s = _service()
-    value = re.sub(r"\s+", " ", str(text or "").strip().lower())
-    if not value:
-        return False
-    compact = re.sub(r"\s+", "", value)
-    zh_markers = (
-        "无法执行任何工具操作",
-        "所有工具当前都显示为不可用",
-        "所有工具不可用",
-        "无法生成图片",
-    )
-    en_markers = (
-        "all tools are unavailable",
-        "tools are unavailable",
-        "cannot use any tools",
-        "unable to use any tools",
-    )
-    has_tool_marker = (
-        "工具" in value
-        or "tool" in value
-        or "image2_generate_tool" in value
-    )
-    return has_tool_marker and (
-        any(marker in compact for marker in zh_markers)
-        or any(marker in value for marker in en_markers)
-    )
 
 
 def _make_provider_failure_chat_message(
@@ -1057,7 +769,7 @@ def _normalize_latest_preview_messages(conversation_id: str, items: Any, *, scan
         if role not in {"user", "assistant"}:
             continue
         content = s._sanitize_message_content(role, raw.get("content") or "")
-        if not content or (role == "assistant" and s._looks_like_runtime_failure_notice(content)):
+        if not content or (role == "assistant" and s._message_metadata_kind(raw) == "turn_error"):
             continue
         index = total_count - reverse_index + 1
         return [
@@ -1144,44 +856,36 @@ def _provider_failure_partial_visible_reply(result: Any, failure_message: str) -
     s = _service()
     if not isinstance(result, dict):
         return ""
-    failure_text = str(failure_message or "").strip()
+    failure_texts = {
+        s._sanitize_message_content("assistant", error)
+        for error in [failure_message, *_result_error_candidates(result)]
+    }
     for key in ("raw_output", "summary", "message"):
         visible = s._sanitize_message_content("assistant", result.get(key) or "")
-        if not visible:
-            continue
-        if visible == failure_text:
-            continue
-        if s._looks_like_provider_error_text(visible) or s._looks_like_provider_failure_summary_notice(visible):
-            continue
-        if s._looks_like_structured_payload(visible):
+        if not visible or visible in failure_texts or s._looks_like_structured_payload(visible):
             continue
         return visible
     return ""
 
 
+def _result_error_candidates(result: dict[str, Any]) -> list[str]:
+    llm_failure = result.get("llm_failure")
+    errors = [result.get("raw_error"), result.get("rawError"), result.get("error")]
+    if isinstance(llm_failure, dict):
+        errors = [llm_failure.get("message"), llm_failure.get("raw_error"), llm_failure.get("error"), *errors]
+    return [str(error).strip() for error in errors if error and str(error).strip()]
+
+
 def _provider_failure_raw_error(result: dict[str, Any]) -> str:
     s = _service()
-    llm_failure = result.get("llm_failure") if isinstance(result.get("llm_failure"), dict) else {}
-    candidates = [
-        llm_failure.get("message") if isinstance(llm_failure, dict) else "",
-        llm_failure.get("raw_error") if isinstance(llm_failure, dict) else "",
-        llm_failure.get("error") if isinstance(llm_failure, dict) else "",
-        result.get("raw_error"),
-        result.get("rawError"),
-        result.get("summary"),
-        result.get("raw_output"),
-        result.get("error"),
-        result.get("message"),
-        result.get("blocked_reason"),
+    candidates = _result_error_candidates(result)
+    matched = [
+        error for error in candidates
+        if s._looks_like_provider_error_text(error) or s._looks_like_local_runtime_os_error(error)
     ]
-    matched: list[str] = []
-    for candidate in candidates:
-        text = str(candidate or "").strip()
-        if s._looks_like_provider_error_text(text) or s._looks_like_local_runtime_os_error(text):
-            matched.append(text)
     if matched:
         return max(matched, key=lambda item: (len(s._provider_error_reason_detail(item)), len(item)))
-    return str(result.get("error") or result.get("summary") or result.get("raw_output") or "").strip()
+    return candidates[0] if candidates else ""
 
 
 def _raw_visible_payload_is_control_marker_only(result: dict[str, Any]) -> bool:
@@ -1588,40 +1292,8 @@ def _should_omit_message_from_agent_history(message: dict[str, Any]) -> bool:
         return role == "assistant" and (
             not content
             or s._is_protocol_only_assistant_message(content)
-            or s._looks_like_provider_error_text(content)
-            or s._looks_like_runtime_failure_notice(content)
         )
     return not content and not attachments
-
-
-def _should_prefer_history_goal_over_active_task(
-    active_task: dict[str, Any] | None,
-    messages: list[dict[str, Any]],
-    *,
-    existing_goal: str,
-    history_goal: str,
-    history_goal_index: int,
-) -> bool:
-    s = _service()
-    if not isinstance(active_task, dict):
-        return False
-    if not existing_goal or not history_goal:
-        return False
-    if s._task_goal_dedupe_key(existing_goal) == s._task_goal_dedupe_key(history_goal):
-        return False
-    existing_goal_index = s._latest_user_message_index_matching_goal(messages, existing_goal)
-    if existing_goal_index >= 0 and history_goal_index > existing_goal_index:
-        return True
-    metadata = active_task.get("metadata") if isinstance(active_task.get("metadata"), dict) else {}
-    last_user_message = s.trim_lines(active_task.get("last_user_message") or "", max_lines=4)
-    if (
-        bool(metadata.get("last_user_message_filtered"))
-        and last_user_message
-        and not s._is_effective_user_message(last_user_message)
-        and s._looks_like_tool_unavailable_claim(active_task.get("latest_summary") or "")
-    ):
-        return True
-    return False
 
 
 def _source_collection_stage_task_required_tool_names(context: dict[str, Any]) -> list[str]:
@@ -1726,8 +1398,6 @@ def _visible_reply_summary_candidate(result: dict[str, Any]) -> str:
     if s._raw_visible_payload_is_control_marker_only(result):
         return ""
     visible = s._visible_reply_candidate(result)
-    if visible and s._looks_like_provider_error_text(visible):
-        return s._user_visible_failure_summary(visible, lang=s.get_web_language())
     if visible and not s._looks_like_structured_payload(visible):
         return visible
     reply = s._format_visible_reply(result)

@@ -47,20 +47,34 @@ def _continue(sid, expected, submission_id="continue-1", **kwargs):
                                                      _continuation_expected=expected, **kwargs)
 
 
-def test_continuation_is_one_new_native_message_with_original_history(stopped_session, tmp_path):
+def test_continuation_is_one_new_native_message_with_original_history(stopped_session, tmp_path, monkeypatch):
     sid, expected, scheduled = stopped_session
+    signals = []
+    monkeypatch.setattr(session_service, "_record_chat_next_state_signal", lambda **fields: signals.append(fields))
     before = load_conversation_events(tmp_path, sid)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: _continue(sid, expected), range(2)))
     assert results[0]["turnId"] == results[1]["turnId"] != expected["turnId"]
     assert len(scheduled) == 1
-    assert scheduled[0]["raw_user_message"] == "继续"
+    assert scheduled[0]["raw_user_message"] == scheduled[0]["user_message"] == "继续"
+    assert scheduled[0]["message_metadata"]["continuationOfTurnId"] == expected["turnId"]
     events = load_conversation_events(tmp_path, sid)
     assert events[:len(before)] == before
     assert not [event for event in events if event.event_type == "branch_rebase"]
     users = [event for event in events if event.event_type == "user_message"]
     assert [event.payload["content"] for event in users][-2:] == ["original request", "继续"]
     assert users[-1].correlation_id == "continue-1"
+    assert users[-1].payload["metadata"]["continuationOfTurnId"] == expected["turnId"]
+    assert [signal["turn_id"] for signal in signals if signal["kind"] == "user_continues"] == [results[0]["turnId"]]
+
+
+@pytest.mark.parametrize("message", ["继续", "确认", "好"])
+def test_ordinary_submit_preserves_short_input_without_continuation_metadata(stopped_session, message):
+    sid, _, scheduled = stopped_session
+    receipt = submit.submit_session_message_lightweight(sid, message, client_submission_id="ordinary-1")
+    assert receipt["accepted"] is True
+    assert scheduled[0]["raw_user_message"] == scheduled[0]["user_message"] == message
+    assert "continuationOfTurnId" not in scheduled[0]["message_metadata"]
 
 
 @pytest.mark.parametrize("field,value", [("turnId", "stale"), ("headId", "stale"),

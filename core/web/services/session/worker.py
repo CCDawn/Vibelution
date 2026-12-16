@@ -160,7 +160,6 @@ def _continuation_tool_observations(result: Any) -> list[tuple[str, bool]]:
             status in _CONTINUATION_TOOL_FAILURE_STATUSES
             or error_code
             or error
-            or s._looks_like_tool_call_failure_summary(result_value)
         )
         signature_payload = {
             "name": name,
@@ -3050,7 +3049,6 @@ def _run_session_continuation_loop(
 ) -> Any:
     s = _service()
     prompt = str(initial_prompt or "").strip()
-    has_initial_attachments = bool(list(attachments or []))
     normalized_user_message_source = str(user_message_source or "").strip()
     auto_continue_turn_limit = max(1, s._coerce_nonnegative_int(max_internal_auto_continue_turns) or s.INTERNAL_AUTO_CONTINUE_MAX_TURNS)
     # Real-time token fuse state: session-scoped counters for this turn's
@@ -3071,49 +3069,6 @@ def _run_session_continuation_loop(
         for item in list(required_tool_names or [])
         if str(item or "").strip()
     ]
-    if (
-        normalized_user_message_source == "agent_inbox"
-        and not has_initial_attachments
-        and not s._is_continue_request(prompt)
-        and not s._is_effective_user_message(prompt)
-    ):
-        s._record_session_turn_lifecycle_event(
-            session_id,
-            "agent_inbox_prompt_preserved",
-            turn_id=getattr(turn_control, "turn_id", ""),
-            outcome="running",
-            fields={
-                "reason": "agent_inbox_protocol_message",
-                "messageLength": len(prompt),
-                "fallbackSkipped": True,
-            },
-        )
-    elif not has_initial_attachments and not s._is_effective_user_message(prompt):
-        s._record_session_turn_lifecycle_event(
-            session_id,
-            "raw_dialogue_prompt_preserved",
-            turn_id=getattr(turn_control, "turn_id", ""),
-            outcome="running",
-            fields={
-                "messageLength": len(prompt),
-                "questionMarkCount": prompt.count("?"),
-                "userMessageSource": normalized_user_message_source,
-                "semanticRewriteSkipped": True,
-            },
-        )
-    if s._is_continue_request(prompt):
-        s._record_session_turn_lifecycle_event(
-            session_id,
-            "continue_prompt_preserved",
-            turn_id=getattr(turn_control, "turn_id", ""),
-            outcome="running",
-            fields={
-                "messageLength": len(prompt),
-                "historyMessageCount": len(history_messages),
-                "semanticRewriteSkipped": True,
-            },
-        )
-
     result: Any = None
     last_visible_result: dict[str, Any] | None = None
     observed_required_tool_names: set[str] = set()
