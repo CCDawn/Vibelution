@@ -65,6 +65,10 @@ def is_bootstrap_route_path(path: str, *, method: str = "GET") -> bool:
 # Keep methods and complete route shapes explicit: an entire /sessions prefix
 # would also admit feature routers (archive/export) that have not mounted yet.
 _STARTUP_ROUTE_OPERATIONS = (
+    # A retained window can still poll with the previous process's ready state.
+    (frozenset({"GET"}), "/api/platform-version"),
+    (frozenset({"GET"}), "/api/personal-assistant/human-attention"),
+    (frozenset({"GET"}), "/api/teams"),
     (frozenset({"GET", "HEAD"}), "/api/config/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/launcher/current-instance"),
     (frozenset({"GET", "HEAD"}), "/api/runtime/summary"),

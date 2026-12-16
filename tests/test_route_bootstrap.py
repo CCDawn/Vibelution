@@ -827,6 +827,10 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         ("GET", "/api/agent-plugins/catalog"),
         ("PUT", "/api/agents/companion/plugins/virtual-human-life/binding"),
         ("POST", "/api/sessions/chat-ready/child-sessions"),
+        ("POST", "/api/teams"),
+        ("GET", "/api/teams/example"),
+        ("GET", "/api/platform-version/stream"),
+        ("POST", "/api/personal-assistant/human-attention"),
         ("POST", "/api/v1/external-agent/info"),
         ("GET", "/api/v1/external-agent/info/extra"),
         ("POST", "/api/v1/external-agent/tasks"),
@@ -872,13 +876,18 @@ def test_partial_registration_can_be_retried_without_duplicate_routes(monkeypatc
 
 def test_desktop_startup_probes_do_not_wake_feature_imports():
     from core.web import route_bootstrap
-    from core.web.routes import external_agent, launcher_assistant_management, runtime
+    from core.web.routes import (
+        external_agent, launcher_assistant_management, personal_assistant, platform_version, runtime, teams,
+    )
 
     async def exercise():
         app = FastAPI()
         app.state.web_startup_routes_registered = True
         demand = app.state.web_feature_routes_requested_event = asyncio.Event()
         for owner, method, path in (
+            (teams, "GET", "/teams"),
+            (personal_assistant, "GET", "/personal-assistant/human-attention"),
+            (platform_version, "GET", "/platform-version"),
             (external_agent, "GET", "/v1/external-agent/info"),
             (launcher_assistant_management, "GET", "/v1/launcher-assistant-management/binding"),
             (launcher_assistant_management, "GET", "/v1/launcher-assistant-management/runtime/inventory"),
@@ -901,6 +910,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
     first = router_registry.import_web_route_modules(startup_only=True)
     later = router_registry.import_web_route_modules(startup_only=False)
     assert set(first) == {
+        "core.web.routes.platform_version", "core.web.routes.personal_assistant", "core.web.routes.teams",
         "core.web.routes.read_cursors", "core.web.routes.runtime_tasks",
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",

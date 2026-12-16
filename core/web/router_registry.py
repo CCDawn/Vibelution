@@ -82,6 +82,9 @@ _ROUTE_MODULE_NAMES: tuple[str, ...] = (
 # These owners can serve the first Workbench frame after the built-in Agent
 # catalog is initialized. Other feature routers remain behind full readiness.
 _STARTUP_ROUTE_MODULE_NAMES = frozenset({
+    "core.web.routes.platform_version",
+    "core.web.routes.personal_assistant",
+    "core.web.routes.teams",
     "core.web.routes.runtime_tasks",
     "core.web.routes.external_agent",
     "core.web.routes.launcher_assistant_management",
