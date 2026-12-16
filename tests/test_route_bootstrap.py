@@ -807,6 +807,9 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
     for path, method in (
         ("/sessions", "POST"), ("/sessions/{session_id}", "GET"),
         ("/sessions/{session_id}/composer-example", "GET"),
+        ("/sessions/{session_id}/child-sessions", "GET"),
+        ("/sessions/{session_id}/curation", "GET"),
+        ("/sessions/{session_id}/prompt-suggestion", "POST"),
         ("/sessions/{session_id}/select", "POST"), ("/sessions/{session_id}/messages", "POST"),
         ("/sessions/{session_id}/events", "GET"), ("/sessions/{session_id}/stop", "POST"),
         ("/sessions/{session_id}/guidance", "POST"), ("/sessions/{session_id}/tool-approvals", "GET"),
@@ -823,6 +826,10 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         ("GET", "/api/agent-plugins/virtual-human-life/companions"),
         ("GET", "/api/agent-plugins/catalog"),
         ("PUT", "/api/agents/companion/plugins/virtual-human-life/binding"),
+        ("POST", "/api/sessions/chat-ready/child-sessions"),
+        ("POST", "/api/v1/external-agent/info"),
+        ("GET", "/api/v1/external-agent/info/extra"),
+        ("POST", "/api/v1/external-agent/tasks"),
         ("GET", "/api/sessions/chat-ready/export-html"),
         ("POST", "/api/sessions/chat-ready/archive"),
         ("GET", "/api/sessions/chat-ready/unknown"),
@@ -860,6 +867,27 @@ def test_partial_registration_can_be_retried_without_duplicate_routes(monkeypatc
     assert TestClient(app).get("/api/config/bootstrap").json() == {"ok": True}
 
 
+def test_desktop_startup_probes_do_not_wake_feature_imports():
+    from core.web import route_bootstrap
+    from core.web.routes import external_agent, runtime
+
+    async def exercise():
+        app = FastAPI()
+        app.state.web_startup_routes_registered = True
+        demand = app.state.web_feature_routes_requested_event = asyncio.Event()
+        for owner, method, path in (
+            (external_agent, "GET", "/v1/external-agent/info"),
+            (runtime, "POST", "/runtime/browser-telemetry"),
+            (runtime, "GET", "/runtime/code-freshness"),
+        ):
+            assert any(r.path == path and method in r.methods for r in owner.router.routes)
+            startup = route_bootstrap.is_startup_route_path("/api" + path, method=method)
+            assert await route_bootstrap.wait_for_web_routes(app, startup_only=startup, timeout_seconds=0)
+            assert not demand.is_set()
+
+    asyncio.run(exercise())
+
+
 def test_startup_import_partition_loads_each_router_once(monkeypatch):
     from core.web import router_registry
 
@@ -872,6 +900,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",
         "core.web.routes.agent_plugins", "core.web.routes.agent_assets",
+        "core.web.routes.external_agent",
     }
     assert set(first).isdisjoint(later)
     assert len(names) == len(set(names)) == len(router_registry._ROUTE_MODULE_NAMES)

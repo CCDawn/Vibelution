@@ -549,23 +549,24 @@ def test_companion_candidate_is_never_acted_even_for_drain(
     assert submit_events == []
 
 
-def test_running_session_with_queued_rows_still_schedules_drain(
-    recovery_env, tmp_path, submit_events, drain_calls, monkeypatch
+@pytest.mark.parametrize("running", [True, False])
+def test_only_idle_session_with_queued_rows_schedules_drain(
+    recovery_env, tmp_path, submit_events, drain_calls, monkeypatch, running
 ):
-    """The drain trigger lives before the running check; two-phase keeps that."""
+    """A live worker releases its queue on settlement. Only idle queues need a kick."""
 
     monkeypatch.setattr(
         session_service, "list_session_runtime_ids", lambda _root: ["running-session"]
     )
     _seed_conversations(tmp_path, ["running-session"], queued_turns=[_seed_queued_turn("running-session")])
     monkeypatch.setattr(
-        session_service, "_is_session_running", lambda session_id: True
+        session_service, "_is_session_running", lambda session_id: running
     )
 
     summary = startup_recovery.recover_interrupted_session_turns_on_startup()
 
     assert summary["screenNeedsDrainCount"] == 1
     assert summary["screenSkipReasons"] == {}
-    assert summary["queuedDrainScheduledCount"] == 1
-    assert drain_calls == ["running-session"]
+    assert summary["queuedDrainScheduledCount"] == (0 if running else 1)
+    assert drain_calls == ([] if running else ["running-session"])
     assert submit_events == []

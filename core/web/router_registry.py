@@ -83,6 +83,7 @@ _ROUTE_MODULE_NAMES: tuple[str, ...] = (
 # catalog is initialized. Other feature routers remain behind full readiness.
 _STARTUP_ROUTE_MODULE_NAMES = frozenset({
     "core.web.routes.runtime_tasks",
+    "core.web.routes.external_agent",
     "core.web.routes.read_cursors",
     "core.web.routes.agent_assets",
     "core.web.routes.runtime",

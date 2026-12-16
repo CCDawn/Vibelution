@@ -68,6 +68,11 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"GET", "HEAD"}), "/api/config/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/launcher/current-instance"),
     (frozenset({"GET", "HEAD"}), "/api/runtime/summary"),
+    # Desktop identity checks and telemetry run as soon as the shell opens.
+    # They must not start unrelated feature imports alongside the first turn.
+    (frozenset({"GET"}), "/api/v1/external-agent/info"),
+    (frozenset({"GET"}), "/api/runtime/code-freshness"),
+    (frozenset({"POST"}), "/api/runtime/browser-telemetry"),
     # Chat reads running tasks on submit. Controls still wait for full readiness.
     (frozenset({"GET"}), "/api/runtime-tasks"),
     # Normal Electron diagnostics need no optional router. Malformed-payload
@@ -75,9 +80,12 @@ _STARTUP_ROUTE_OPERATIONS = (
     (frozenset({"POST"}), "/api/launcher/runtime-scene/events"),
     (frozenset({"GET"}), "/api/agent-plugins/virtual-human-life/companion-activity"),
     (frozenset({"GET"}), "/api/agent-plugins/virtual-human-life/companion-bindings"),
-    # Both are issued by the initial transcript, before optional routers.
+    # Restoring a transcript also requests child sessions and composer state.
     (frozenset({"GET", "POST"}), "/api/read-cursors"),
     (frozenset({"GET"}), "/api/sessions/{session_id}/composer-example"),
+    (frozenset({"GET"}), "/api/sessions/{session_id}/child-sessions"),
+    (frozenset({"GET"}), "/api/sessions/{session_id}/curation"),
+    (frozenset({"POST"}), "/api/sessions/{session_id}/prompt-suggestion"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/bootstrap"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/query"),
     (frozenset({"GET", "HEAD"}), "/api/sessions/active"),
