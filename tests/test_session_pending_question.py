@@ -7,13 +7,6 @@ message (``consumedAt`` stamp, idempotent), or dropped by the explicit clear
 action. While a slot is pending, ``session_waits_for_person`` reports the
 session as waiting for its person regardless of the resting phase.
 
-Batch-5 writer: the settlement layer (``persist._persist_session_turn_result``)
-now freezes a completed turn whose final visible reply ends on a question into
-the slot — the tests below pin the writer contract (question-ending completed
-turns write, statement endings / failed / aborted / pure-tool turns do not,
-fresh questions overwrite, person submissions consume) plus the pure helpers
-behind it.
-
 Detail projection: the session detail response always carries
 ``pendingQuestion`` as the public four-field shape (``{id, questionText,
 askedAt, turnId}``) or null; the tests at the bottom pin that contract
@@ -171,7 +164,7 @@ def test_rail_off_disables_predicate_contribution_and_consume_hooks(
 
 
 # ---------------------------------------------------------------------------
-# Batch-5 writer: the settlement layer freezes question-ending turns
+# Turn settlement must never infer a question from prose
 # ---------------------------------------------------------------------------
 
 
@@ -201,19 +194,16 @@ def _stored_slot(session_id: str) -> dict[str, Any] | None:
     return pending_question.session_pending_question(session_id)
 
 
-def test_question_ending_completed_turn_writes_pending_slot(seeded_session):
-    receipt = _persist_turn(
-        seeded_session,
-        "turn-ask-1",
-        _completed_result("前三份摘要已经完成。\n\n要把剩余两份并入今晚的批处理吗？"),
-    )
-    assert receipt is not None and receipt.get("finalStatus") == "completed"
-    slot = _stored_slot(seeded_session)
-    _assert_pending(slot)
-    assert slot["questionText"] == "要把剩余两份并入今晚的批处理吗？"
-    assert str(slot["id"]).startswith("pq-")
-    # The writer arms the waitsForPerson predicate on its own.
-    assert managed_continuation.session_waits_for_person(session_service, seeded_session) is True
+@pytest.mark.parametrize("reply", [
+    "你好呀！🐳 大肥鲸在呢，今天有什么需要我帮忙的？",
+    "Analysis is done.\n\nDo you want me to merge the reports?",
+    "要继续吗？",
+])
+def test_normal_reply_does_not_request_an_answer(seeded_session, reply):
+    _persist_turn(seeded_session, "turn-normal", _completed_result(reply))
+    assert _stored_slot(seeded_session) is None
+    assert session_service.get_session_detail(seeded_session)["pendingQuestion"] is None
+    assert not managed_continuation.session_waits_for_person(session_service, seeded_session)
 
 
 def test_statement_ending_completed_turn_writes_no_slot(seeded_session):
@@ -223,17 +213,6 @@ def test_statement_ending_completed_turn_writes_no_slot(seeded_session):
         _completed_result("三份摘要全部完成，已写入简报。"),
     )
     assert _stored_slot(seeded_session) is None
-
-
-def test_english_question_ending_also_writes(seeded_session):
-    _persist_turn(
-        seeded_session,
-        "turn-ask-en",
-        _completed_result("Analysis is done.\n\nDo you want me to merge the reports?"),
-    )
-    slot = _stored_slot(seeded_session)
-    _assert_pending(slot)
-    assert slot["questionText"] == "Do you want me to merge the reports?"
 
 
 def test_failed_turn_never_writes_pending_slot(seeded_session):
@@ -281,22 +260,15 @@ def test_pure_tool_turn_writes_no_slot(seeded_session):
     assert _stored_slot(seeded_session) is None
 
 
-def test_fresh_question_overwrites_previous_slot(seeded_session):
-    _persist_turn(seeded_session, "turn-ask-1", _completed_result("结论如下。\n\n要写成简报吗？"))
-    first = _stored_slot(seeded_session)
-    _assert_pending(first)
-
-    _persist_turn(seeded_session, "turn-ask-2", _completed_result("更新后的结论如下。\n\n要把简报发给全员吗？"))
-    second = _stored_slot(seeded_session)
-    _assert_pending(second)
-    assert second["questionText"] == "要把简报发给全员吗？"
-    assert second["id"] != first["id"]
-    assert str(second["askedAt"]) >= str(first["askedAt"])
+def test_normal_reply_preserves_an_explicit_request(seeded_session):
+    slot = pending_question.set_session_pending_question(seeded_session, question_text="请选择日期")
+    _persist_turn(seeded_session, "turn-normal", _completed_result("还有什么需要帮忙的？"))
+    assert _stored_slot(seeded_session) == slot
 
 
 def test_written_slot_is_consumed_by_accepted_person_submit(seeded_session, monkeypatch):
     monkeypatch.setattr(session_service, "_schedule_session_turn", lambda context: None)
-    _persist_turn(seeded_session, "turn-ask-1", _completed_result("已完成。\n\n要写成简报吗？"))
+    pending_question.set_session_pending_question(seeded_session, question_text="要写成简报吗？")
     _assert_pending(_stored_slot(seeded_session))
 
     session_service.submit_session_message_lightweight(
@@ -308,66 +280,6 @@ def test_written_slot_is_consumed_by_accepted_person_submit(seeded_session, monk
 
 
 # ---------------------------------------------------------------------------
-# Writer helpers: pure text/id/stamp contract
-# ---------------------------------------------------------------------------
-
-
-def test_trailing_question_text_contract():
-    assert pending_question.trailing_question_text("第一段。\n\n要继续吗？") == "要继续吗？"
-    assert pending_question.trailing_question_text("结尾提问?") == "结尾提问?"
-    assert pending_question.trailing_question_text("结尾提问？  \n") == "结尾提问？"
-    assert pending_question.trailing_question_text("已完成。") == ""
-    assert pending_question.trailing_question_text("要继续吗？\n\n（说明段。）") == ""
-    # An empty/pure-tool reply has no question to freeze.
-    assert pending_question.trailing_question_text("") == ""
-    assert pending_question.trailing_question_text("  \n  ") == ""
-    assert pending_question.trailing_question_text(None) == ""
-
-
-def test_pending_question_id_for_turn_is_stable_and_scoped():
-    first = pending_question.pending_question_id_for_turn("session-a", "turn-1")
-    assert first == pending_question.pending_question_id_for_turn("session-a", "turn-1")
-    assert first != pending_question.pending_question_id_for_turn("session-b", "turn-1")
-    assert first != pending_question.pending_question_id_for_turn("session-a", "turn-2")
-    assert first.startswith("pq-")
-    # Turnless settlements never share one identity.
-    assert (
-        pending_question.pending_question_id_for_turn("session-a", "")
-        != pending_question.pending_question_id_for_turn("session-a", "")
-    )
-
-
-def test_stamp_caps_question_text_and_never_raises():
-    conversation: dict[str, Any] = {}
-    long_question = "长" * 260 + "？"
-    slot = pending_question.stamp_turn_pending_question(
-        conversation,
-        session_id="session-a",
-        turn_id="turn-1",
-        visible_text=f"分析完成。\n\n{long_question}",
-    )
-    assert slot is not None
-    assert len(slot["questionText"]) == 200
-    # Tail truncation keeps the actual question ending.
-    assert slot["questionText"].endswith("？")
-    assert conversation["pendingQuestion"]["id"] == slot["id"]
-
-    # Non-question text and hostile inputs are no-ops, never exceptions.
-    assert pending_question.stamp_turn_pending_question(
-        {}, session_id="s", turn_id="t", visible_text="已完成。"
-    ) is None
-    assert pending_question.stamp_turn_pending_question(
-        None, session_id="s", turn_id="t", visible_text="要继续吗？"
-    ) is None
-    assert pending_question.stamp_turn_pending_question(
-        {}, session_id="s", turn_id="t", visible_text=None
-    ) is None
-
-
-# ---------------------------------------------------------------------------
-# Detail projection: the slot surfaces as the public four-field shape
-# ---------------------------------------------------------------------------
-
 
 def _raw_conversation(session_id: str) -> dict[str, Any]:
     return session_service.load_session_chat_state(
@@ -376,10 +288,8 @@ def _raw_conversation(session_id: str) -> dict[str, Any]:
 
 
 def test_written_slot_projects_public_four_field_shape(seeded_session):
-    _persist_turn(
-        seeded_session,
-        "turn-ask-projection",
-        _completed_result("已完成。\n\n要把简报发给全员吗？"),
+    pending_question.set_session_pending_question(
+        seeded_session, turn_id="turn-ask-projection", question_text="要把简报发给全员吗？",
     )
     projected = pending_question.detail_pending_question(_raw_conversation(seeded_session))
     assert projected is not None
@@ -394,10 +304,8 @@ def test_written_slot_projects_public_four_field_shape(seeded_session):
 
 
 def test_detail_keeps_null_pending_question_after_consumption(seeded_session):
-    _persist_turn(
-        seeded_session,
-        "turn-ask-consumed",
-        _completed_result("已完成。\n\n要继续吗？"),
+    pending_question.set_session_pending_question(
+        seeded_session, turn_id="turn-ask-consumed", question_text="要继续吗？",
     )
     assert pending_question.consume_session_pending_question(seeded_session) is not None
     detail = session_service.get_session_detail(seeded_session)
@@ -417,10 +325,8 @@ def test_detail_carries_null_pending_question_without_slot(seeded_session):
 def test_lightweight_detail_poll_still_carries_pending_question(seeded_session):
     # The floating widget and SSE light polls run include_secondary=False;
     # the key must ride along on that path too.
-    _persist_turn(
-        seeded_session,
-        "turn-ask-light",
-        _completed_result("已完成。\n\n要写入文档吗？"),
+    pending_question.set_session_pending_question(
+        seeded_session, turn_id="turn-ask-light", question_text="要写入文档吗？",
     )
     detail = session_service.get_session_detail(seeded_session, include_secondary=False)
     projected = detail.get("pendingQuestion")
@@ -430,10 +336,8 @@ def test_lightweight_detail_poll_still_carries_pending_question(seeded_session):
 
 
 def test_rail_off_detail_projection_returns_null(seeded_session, monkeypatch):
-    _persist_turn(
-        seeded_session,
-        "turn-ask-rail-off",
-        _completed_result("已完成。\n\n要继续吗？"),
+    pending_question.set_session_pending_question(
+        seeded_session, turn_id="turn-ask-rail-off", question_text="要继续吗？",
     )
     monkeypatch.setenv(managed_continuation.WAITS_FOR_PERSON_RAIL_ENV, "0")
     assert pending_question.detail_pending_question(_raw_conversation(seeded_session)) is None
