@@ -786,7 +786,6 @@ DEFAULT_CONTEXT_COMPRESSION_SUMMARY_CHARS = {
     "emergency": 3000,
 }
 AGENT_WORKSPACE_SUBDIRS = (
-    "conversation",
     "memory",
     "events",
     "tmp",
