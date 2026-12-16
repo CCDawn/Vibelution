@@ -1964,10 +1964,10 @@ def _resolve_active_agent_for_turn(
 ) -> dict[str, Any]:
     s = _service()
     normalized_agent_id = str(agent_id or "").strip()
-    active_agent = s.get_agent(normalized_agent_id, include_archived=False) if normalized_agent_id else None
+    active_agent = s.get_agent(normalized_agent_id, include_archived=False, include_activity=False) if normalized_agent_id else None
     if active_agent:
         return active_agent
-    historical_agent = s.get_agent(normalized_agent_id, include_archived=True) if normalized_agent_id else None
+    historical_agent = s.get_agent(normalized_agent_id, include_archived=True, include_activity=False) if normalized_agent_id else None
     status = str((historical_agent or {}).get("status") or "").strip().lower()
     reason = "archived_agent" if status == "archived" else "missing_agent"
     s._record_session_agent_unavailable_event(

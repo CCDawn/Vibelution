@@ -80,7 +80,7 @@ def capture_accepted_prompt_config(
     # Match the Agent management lock order; never call the directory while
     # holding the prompt registry lock in the opposite order.
     with directory_lock if directory_lock is not None else nullcontext():
-        current = service.get_agent(agent_id, include_archived=False)
+        current = service.get_agent(agent_id, include_archived=False, include_activity=False)
         if not isinstance(current, dict) or str(current.get("agentId") or "") != agent_id:
             raise service.SessionValidationError("Accepted prompt configuration Agent is unavailable.")
         profile = {key: copy.deepcopy(current.get(key)) for key in _PROFILE_FIELDS}

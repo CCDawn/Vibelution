@@ -48,6 +48,26 @@ def _load(reference, *, session_id="session-a", agent_id="agent-a", submission_i
                                                agent_id=agent_id, submission_id=submission_id)
 
 
+def test_capture_reads_current_agent_without_activity(prompt_environment, monkeypatch):
+    from core.web.services import agent_directory_service as directory
+
+    agent = prompt_environment["agent"]
+    monkeypatch.setattr(directory, "_load_repaired_state_for_read", lambda: ({}, False))
+    monkeypatch.setattr(directory, "_find_agent", lambda state, key: agent)
+    monkeypatch.setattr(session_service, "get_agent", directory.get_agent)
+    modes = []
+
+    def project(record, *, include_activity=True):
+        modes.append(include_activity)
+        return copy.deepcopy(record)
+
+    monkeypatch.setattr(directory, "_agent_to_api", project)
+    _capture(prompt_environment)
+    assert modes == [False]
+    directory.get_agent("agent-a")
+    assert modes == [False, True]
+
+
 def test_new_admission_reads_edited_body_and_profiles_even_when_template_id_is_unchanged(prompt_environment):
     state = prompt_environment
     reference_a = _capture(state)

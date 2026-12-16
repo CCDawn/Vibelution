@@ -1429,16 +1429,17 @@ def get_agent(
     agent_id: str,
     *,
     include_archived: bool = True,
+    include_activity: bool = True,
     project_root: Path | None = None,
 ) -> dict[str, Any] | None:
     """Return one Agent API projection under the explicit (or default) root."""
 
     s = _service()
     with s.scoped_project_root(project_root):
-        return _get_agent(agent_id, include_archived=include_archived)
+        return _get_agent(agent_id, include_archived=include_archived, include_activity=include_activity)
 
 
-def _get_agent(agent_id: str, *, include_archived: bool) -> dict[str, Any] | None:
+def _get_agent(agent_id: str, *, include_archived: bool, include_activity: bool = True) -> dict[str, Any] | None:
     s = _service()
     normalized = str(agent_id or "").strip()
     if not normalized:
@@ -1450,7 +1451,7 @@ def _get_agent(agent_id: str, *, include_archived: bool) -> dict[str, Any] | Non
         return None
     if not include_archived and str(agent.get("status") or "") == "archived":
         return None
-    return s._agent_to_api(agent)
+    return s._agent_to_api(agent, include_activity=include_activity)
 
 
 def _agent_api_hydration_cache_matches_mode(mode: str) -> bool:

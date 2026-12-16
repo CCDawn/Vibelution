@@ -36,6 +36,23 @@ def _use_tmp_project_root(tmp_path, monkeypatch):
     (tmp_path / "AGENTS.md").write_text("# Test AGENTS\n\nTEST_AGENTS_CORE", encoding="utf-8")
 
 
+def test_cold_chat_lookup_does_not_route_unrelated_builtin_sources(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    service = prompt_template_service
+    service.repair_prompt_templates()
+    monkeypatch.setattr(service, "_DEFAULT_TEMPLATE_MAP_CACHE", None)
+    resolve = service._resolve_project_path
+    paths = []
+
+    def track(value, **kwargs):
+        paths.append(value)
+        return resolve(value, **kwargs)
+
+    monkeypatch.setattr(service, "_resolve_project_path", track)
+    assert service.get_prompt_template("prompt-chat-default")
+    assert "workspace/prompts/chat/operation_default.md" not in paths
+
+
 def test_knowledge_steward_workflow_reaches_role_snapshot_without_leaking(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     snapshot = prompt_template_service.build_agent_prompt_snapshot(

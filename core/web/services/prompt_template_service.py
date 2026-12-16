@@ -1801,11 +1801,19 @@ def _normalize_template_id(value: Any) -> str:
     return normalized
 
 
+# Package literals need workspace routing only when their contents are accessed.
+_BUILTIN_WORKSPACE_SOURCES = frozenset(
+    item["sourcePath"] for item in DEFAULT_PROMPT_TEMPLATES
+    if item.get("sourcePath", "").startswith("workspace/prompts/")
+)
+
+
 def _normalize_source_path(value: Any, *, project_root: Path | None = None) -> str:
     raw = str(value or "").strip().replace("\\", "/")
     if not raw:
         return ""
-    _resolve_project_path(raw, project_root=project_root)
+    if raw not in _BUILTIN_WORKSPACE_SOURCES:
+        _resolve_project_path(raw, project_root=project_root)
     return raw
 
 
