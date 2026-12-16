@@ -8,6 +8,25 @@ from core.web.services import runtime_scene_service
 from tools import Key_Tools, web_search_tool
 
 
+def test_plain_text_submit_skips_privacy_store_import(monkeypatch):
+    import builtins
+
+    from core.web.services.session import submit
+
+    original = builtins.__import__
+
+    def track(name, globals_=None, locals_=None, fromlist=(), level=0):
+        if name == "core.assistant_runtime" and "secret_attachments" in (fromlist or ()):
+            raise AssertionError("plain text must not load the privacy store")
+        return original(name, globals_, locals_, fromlist, level)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", track)
+        assert submit._partition_secret_attachment_ids(None) == ([], [])
+        assert submit._partition_secret_attachment_ids([]) == ([], [])
+        assert submit._peek_secret_attachment_rows([]) == []
+
+
 def test_key_tool_factory_reuses_static_definitions_but_returns_isolated_lists():
     first = Key_Tools.create_key_tools()
     second = Key_Tools.create_key_tools()

@@ -1615,11 +1615,14 @@ def _partition_secret_attachment_ids(attachment_ids: Any) -> tuple[list[str], li
     them as missing files.
     """
 
+    if not attachment_ids:
+        return [], []
+
     from core.assistant_runtime import secret_attachments
 
     artifact_ids: list[str] = []
     secret_ids: list[str] = []
-    for raw_id in list(attachment_ids or []):
+    for raw_id in attachment_ids:
         artifact_id = str(raw_id or "").strip()
         if not artifact_id:
             continue
@@ -1637,6 +1640,9 @@ def _agent_has_personal_assistant_profile(agent: Any) -> bool:
 
 def _peek_secret_attachment_rows(secret_ids: list[str]) -> list[dict[str, str]]:
     """Value-free metadata rows for live privacy tokens (no pop, no values)."""
+
+    if not secret_ids:
+        return []
 
     from core.assistant_runtime import secret_attachments
 

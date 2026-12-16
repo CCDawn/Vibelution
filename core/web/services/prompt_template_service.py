@@ -1810,12 +1810,12 @@ def _normalize_source_path(value: Any, *, project_root: Path | None = None) -> s
 
 
 def _resolve_project_path(value: str, *, project_root: Path | None = None) -> Path:
-    root = Path(project_root).resolve() if project_root is not None else Path(PROJECT_ROOT).resolve()
     raw = str(value or "").strip().replace("\\", "/")
     parts = PurePosixPath(raw).parts if raw else ()
     if parts and parts[0] == "workspace":
         candidate = _workspace_path(*parts[1:], project_root=project_root)
         return candidate.resolve()
+    root = Path(project_root).resolve() if project_root is not None else Path(PROJECT_ROOT).resolve()
     candidate = (root / raw).resolve()
     if candidate != root and root not in candidate.parents:
         raise PromptTemplateError("Prompt template source path must stay inside the project.")

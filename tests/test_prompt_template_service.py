@@ -8,6 +8,24 @@ from core.research.agent_templates import research_default_prompt
 from core.web.services import prompt_template_service
 
 
+def test_workspace_template_only_resolves_routed_source(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    source = tmp_path / "workspace" / "prompts" / "sample.md"
+    resolved = []
+    resolve = Path.resolve
+
+    def track(path, *args, **kwargs):
+        resolved.append(path)
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(prompt_template_service, "_workspace_path", lambda *parts, **kw: source)
+    monkeypatch.setattr(Path, "resolve", track)
+    assert prompt_template_service._resolve_project_path("workspace/prompts/sample.md", project_root=project) == source
+    assert source in resolved and project not in resolved
+    with pytest.raises(prompt_template_service.PromptTemplateError):
+        prompt_template_service._resolve_project_path("../outside.md", project_root=project)
+
+
 def _use_tmp_project_root(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path))
     monkeypatch.setattr(prompt_template_service, "PROJECT_ROOT", tmp_path)
