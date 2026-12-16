@@ -1182,7 +1182,7 @@ live 尾部段落（流式未落定的最后一段文本）经 `renderConversati
 ### 功能
 
 - Launcher 对话继续完整复用 `ConversationView` 的消息渲染、Codex 输入框、附件预览及发送／停止／继续按钮；嵌入页面沿用标准对话密度，外壳和左栏不重画。
-- 模型入口位于输入框内部右下角、上下文用量环左侧，复用 `ConversationTurnModelControl.styles` 的紧凑模型按钮及上方悬浮面板。按钮显示可读模型名，长名截断，悬浮面板保留完整名称；不再使用框外通栏选择框。
+- 模型入口位于输入框内部右下角、上下文用量环左侧，复用 `ConversationTurnModelControl.styles` 的紧凑模型按钮及上方悬浮面板。按钮显示可读模型名，长名截断，悬浮面板保留完整名称；不再使用框外通栏选择框。模型暴露思考强度档位时，按钮在模型名后显示当前档位短标签。
 - 面板内切换模型仍走 Launcher 原生 `setModel`，模型设置仍走原有 Launcher 设置入口。忙碌时锁定模型选择，但保留设置查看入口；配置请求中锁定整个入口。不可用模型禁选，当前模型不在目录中仍保留当前值。
 - 左下角直接复用 `ChatComposerPlusMenu`。Launcher 只接原生附件回调，显式关闭无原生接口的 references 和 capabilities；不传假保存回调、不调用平台普通 Session API。普通会话默认菜单内容与能力回调保持不变。
 - 待回答、原生审批、附件失败重试和草稿继续使用原有 Launcher 接线；不因视觉对齐改变发送或授权语义。`composerHidden` 默认为 false，只在 Launcher 的独立回答区占据底部时隐藏普通编辑器壳；`composerPrecedingContent` 保持可见，编辑器、草稿和附件保持挂载，不改变普通会话的提交行为。
@@ -1209,6 +1209,7 @@ Launcher route 将此适配器传入 `ConversationView.composerModelControl`，�
 - **适用**：普通会话 composer 工具栏；读取 llm-options 的当前 `model` 和 Agent 参数快照，不消费完整 `choices`。
 - **不适用**：Companion 和金融专用 composer；沿用它们已有的独立入口和契约。
 - 思考强度只提供当前模型支持的档位，和上下文窗口一起写回 Agent 配置。
+- 模型按钮本身显示当前思考强度的短标签，跟随滑块的即时档位；模型没有档位、加载中或错误时不显示。
 
 ### 使用方式
 ```tsx
@@ -1324,13 +1325,13 @@ React Virtual 限制挂载数量；当前位置变化和容器恢复时滚动到
 ## ConversationModelControlTrigger
 
 ### 功能
-共用一个无图标、文字与下拉箭头组成的安静模型触发器。长模型名截断并保留完整 title，窄屏可收缩，键盘焦点及 aria-expanded 保留。
+共用一个无图标、文字与下拉箭头组成的安静模型触发器。长模型名截断并保留完整 title，窄屏可收缩，键盘焦点及 aria-expanded 保留。当前模型暴露思考强度档位时，文字与箭头之间显示当前档位的短标签：provider 选项标签优先，其次 低／中／高 这类单字/短词映射，未知档位保留原始名称而不编造等级；无档位、加载中与错误状态不显示。
 
 ### 适用范围
 普通 Chat 与 Launcher 的真实模型入口。
 
 ### 使用方式
-组合 VButton；两个 host 只提供真实模型名称、打开状态和动作。普通 Agent 保留绑定模型参数弹层，Launcher 展开共享模型候选列表；不存在的推理参数不补造。不得新增 host 专属 trigger 样式。
+组合 VButton；两个 host 只提供真实模型名称、打开状态和动作，以及可选的 `effort` 档位短标签。普通 Agent 保留绑定模型参数弹层，Launcher 展开共享模型候选列表；不存在的推理参数不补造。不得新增 host 专属 trigger 样式。
 
 Launcher 的模型设置通过页内导航进入 `/launcher/model-connection`，不等待工作台启动或网页加载回执。切换模型收到原生保存回执后即显示已确认的模型并解除操作锁，状态回读在后台继续；较早的轮询不得覆盖这份回执，回读失败仍保留真实错误提示。
 

@@ -73,6 +73,38 @@ export function selectionsEqual(
     && (left.reasoningEffort || "") === (right.reasoningEffort || "");
 }
 
+const COMPOSER_EFFORT_SHORT_LABELS: Record<string, { zh: string; en: string }> = {
+  none: { zh: "无", en: "None" },
+  minimal: { zh: "极简", en: "Min" },
+  low: { zh: "低", en: "Low" },
+  medium: { zh: "中", en: "Med" },
+  high: { zh: "高", en: "High" },
+  xhigh: { zh: "较高", en: "XHigh" },
+  max: { zh: "最大", en: "Max" },
+  ultra: { zh: "极高", en: "Ultra" },
+};
+
+/**
+ * Compact effort badge for the composer model trigger. The provider's own
+ * option label wins when it differs from the raw protocol value; known effort
+ * names fall back to one-glyph labels so the trigger stays narrow; any other
+ * provider value keeps its raw name instead of inventing a level.
+ */
+export function composerEffortShortLabel(
+  value: string,
+  model: SessionLlmModelOption | null | undefined,
+  lang: "zh" | "en",
+): string {
+  const raw = value.trim();
+  if (!raw) return "";
+  const provided = (model?.reasoningEffortOptions ?? []).find((option) => option.value === raw);
+  const providedLabel = provided?.label?.trim() || "";
+  if (providedLabel && providedLabel !== raw) return providedLabel;
+  const known = COMPOSER_EFFORT_SHORT_LABELS[raw.toLowerCase()];
+  if (known) return lang === "zh" ? known.zh : known.en;
+  return raw;
+}
+
 /**
  * Model menu result. Following the session default clears the pin.
  * A different model carries a level that model actually supports.

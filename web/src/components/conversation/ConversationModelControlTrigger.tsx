@@ -10,6 +10,8 @@ type ConversationModelControlTriggerProps = Omit<
 > & {
   label: string;
   fullName?: string;
+  /** Compact current reasoning-effort label; omitted when the model exposes no levels. */
+  effort?: string;
   open: boolean;
 };
 
@@ -17,7 +19,7 @@ type ConversationModelControlTriggerProps = Omit<
 export const ConversationModelControlTrigger = forwardRef<
   HTMLButtonElement,
   ConversationModelControlTriggerProps
->(function ConversationModelControlTrigger({ label, fullName = label, open, ...props }, ref) {
+>(function ConversationModelControlTrigger({ label, fullName = label, effort, open, ...props }, ref) {
   return (
     <VButton
       {...props}
@@ -33,6 +35,7 @@ export const ConversationModelControlTrigger = forwardRef<
       title={fullName}
     >
       <span className={styles.label}>{label}</span>
+      {effort ? <span className={styles.effort} data-vui="conversation-model-control-effort">{effort}</span> : null}
       <ChevronDown className={styles.chevron} size={12} aria-hidden="true" />
     </VButton>
   );

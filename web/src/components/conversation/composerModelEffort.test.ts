@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionLlmModelOption } from "../../api/types";
 import {
+  composerEffortShortLabel,
   displayedComposerEffort,
   groupComposerModelChoices,
   normalizeStoredComposerModelSelection,
@@ -55,6 +56,19 @@ const terra: SessionLlmModelOption = {
 const choices = [luna, sol, terra];
 
 describe("composerModelEffort", () => {
+
+  it("keeps the trigger effort badge short without inventing unknown levels", () => {
+    expect(composerEffortShortLabel("medium", sol, "zh")).toBe("中");
+    expect(composerEffortShortLabel("medium", sol, "en")).toBe("Med");
+    expect(composerEffortShortLabel("high", luna, "en")).toBe("High");
+    expect(composerEffortShortLabel("xhigh", luna, "zh")).toBe("较高");
+    // A provider option label wins over the generic mapping.
+    expect(composerEffortShortLabel("max", { ...luna, reasoningEffortOptions: [{ value: "max", label: "最大" }] }, "en")).toBe("最大");
+    // Unknown provider levels stay raw, and an empty level renders nothing.
+    expect(composerEffortShortLabel("turbo", luna, "zh")).toBe("turbo");
+    expect(composerEffortShortLabel("", luna, "zh")).toBe("");
+  });
+
   it("keeps a level the next model supports and otherwise uses that model's default", () => {
     expect(resolveComposerEffortForModel("high", sol)).toBe("high");
     expect(resolveComposerEffortForModel("xhigh", sol)).toBe("medium");

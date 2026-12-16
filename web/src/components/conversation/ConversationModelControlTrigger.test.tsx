@@ -54,8 +54,10 @@ describe("shared host model trigger", () => {
     const { triggers, onSave, onModelChange } = await renderBoth();
     expect(triggers).toHaveLength(2);
     const [agent, native] = triggers;
-    expect(agent.textContent).toBe("GPT-6");
-    expect(native.textContent).toBe(agent.textContent);
+    // The Agent trigger adds its real reasoning-effort badge; the Launcher host
+    // has no effort surface, so it keeps the bare model name on the same entry.
+    expect(agent.textContent?.trim()).toBe("GPT-6高");
+    expect(native.textContent?.trim()).toBe("GPT-6");
     expect(native.className).toBe(agent.className);
     expect(agent.querySelector("svg")?.getAttribute("class")).toContain("lucide-chevron-down");
     expect(native.querySelector("svg")?.getAttribute("class")).toBe(agent.querySelector("svg")?.getAttribute("class"));
