@@ -574,6 +574,11 @@ describe("MemoryRoute layout contract", () => {
     expect(managePanelStyles.manageDetailStack).toContain("overflow-auto");
     expect(managePanelStyles.manageDetailStack).toContain("min-h-0");
     expect(managePanelStyles.manageDetailStack).toContain("[&>.detailPanel]:!h-auto");
+    expect(managePanelStyles.manageSourceFilters).toContain("flex-nowrap");
+    expect(managePanelStyles.manageSourceFilters).toContain("overflow-x-auto");
+    expect(managePanelStyles.manageSourceFilters).not.toContain("max-h-[74px]");
+    expect(managePanelStyles.filterTabsList).toContain("flex-nowrap");
+    expect(managePanelStyles.filterTabsList).toContain("overflow-x-auto");
   });
 
   it("lets routed Memory subviews fill the route slot before their own panels scroll", () => {
@@ -604,7 +609,7 @@ describe("MemoryRoute layout contract", () => {
     const restoredGridExpectations: Array<[string, string]> = [
       [matrixPanelStyles.matrixCard, "grid-cols-[minmax(0,1fr)_auto]"],
       [projectMemoryQueuePanelStyles.projectMemoryProposalTitleLine, "grid-cols-[minmax(0,1fr)_auto]"],
-      [managePanelStyles.manageSourceFilters, "grid-cols-[repeat(auto-fit,minmax(82px,1fr))]"],
+
       [sourceAndItemPanelStyles.sourceButton, "grid-cols-[24px_minmax(0,1fr)_auto]"],
       [knowledgeUsageContractPanelStyles.contractDomainRow, "grid-cols-[minmax(116px,1fr)_minmax(96px,0.8fr)_auto]"],
       [knowledgeSourceGovernancePanelStyles.sourceRecordHeader, "grid-cols-[minmax(0,1fr)_auto]"],

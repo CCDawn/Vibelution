@@ -197,7 +197,6 @@ export function MemoryManagePanel({
         <VSurface className={styles.manageFormPanel} elevation="flat" tone="panel" padding="none">
           {!editMode ? <div className={styles.managementHeader}>
             <div>
-              <p className={styles.panelEyebrow}>{copy.management}</p>
               <h2>{editMode ? (editMode === "create" ? copy.addMemory : copy.editMemory) : copy.manageConfigPanel}</h2>
             </div>
             <VButton type="button" className={styles.primaryActionButton} onClick={onStartCreate} isDisabled={mutationBusy}
@@ -210,12 +209,12 @@ export function MemoryManagePanel({
           {selectedConfig}
           {showEmptySelection ? (
             <VStateSurface className={styles.emptyDetail} icon={<Brain size={18} />} title={copy.selectedMemory} tone="empty">
-              {copy.noMatches}
+              {copy.manageListHint}
             </VStateSurface>
           ) : null}
         </VSurface>
 
-        {detailPanel}
+        {showEmptySelection ? null : detailPanel}
       </div>} />
     </>
   );
