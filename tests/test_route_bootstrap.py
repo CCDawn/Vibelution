@@ -911,6 +911,37 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
     assert len(names) == len(set(names)) == len(router_registry._ROUTE_MODULE_NAMES)
 
 
+@pytest.mark.parametrize("platform,initial,during,override", [
+    ("win32", 0.005, 0.0005, None),
+    ("win32", 0.005, 0.0005, 0.002),
+    ("win32", 0.0001, 0.0001, None),
+    ("linux", 0.005, 0.005, None),
+])
+def test_route_bootstrap_yields_to_windows_io_and_restores_on_cancel(
+    monkeypatch, platform, initial, during, override,
+):
+    from types import SimpleNamespace
+    from core.web import route_bootstrap
+
+    changes = [initial]
+    runtime = SimpleNamespace(
+        platform=platform, getswitchinterval=lambda: changes[-1], setswitchinterval=changes.append,
+    )
+    monkeypatch.setattr(route_bootstrap, "sys", runtime, raising=False)
+
+    async def cancel(*args, **kwargs):
+        assert changes[-1] == during
+        if override is not None:
+            runtime.setswitchinterval(override)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(route_bootstrap.warm_web_routes_in_background(FastAPI(), run_sync=cancel))
+    assert changes[-1] == (override if override is not None else initial)
+    if initial == during:
+        assert changes == [initial]
+
+
 @pytest.mark.parametrize("fail_startup", [False, True])
 def test_import_failure_wakes_waiters_and_retains_only_completed_startup(monkeypatch, fail_startup):
     from core.web import route_bootstrap
