@@ -512,7 +512,7 @@ def assistant_settings() -> dict[str, Any]:
             if not isinstance(settings, dict):
                 raise AssistantSessionError("ASSISTANT_MODEL_UNAVAILABLE")
             model = settings.get("model") or {}
-            fields = ("modelId", "label", "providerLabel", "isDefault", "providerHealthy",
+            fields = ("modelId", "label", "providerLabel", "isDefault", "providerEnabled", "providerHealthy",
                       "missingApiKey", "availability")
             return {"ok": True, "verified": True, "status": "completed",
                     "displayName": settings.get("displayName", ""),

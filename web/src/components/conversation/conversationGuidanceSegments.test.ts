@@ -39,6 +39,33 @@ function order(messages: ConversationMessage[]) {
 }
 
 describe("guidance work segments", () => {
+  it.each([true, false])("keeps an unsequenced insertion after streamed work and splits at its acknowledged anchor (optimistic: %s)", (optimistic) => {
+    const submissionId = "steer:insert";
+    const pending: ConversationMessage = {
+      ...guide("pending-insert"),
+      metadata: { kind: "user_guidance", turnId, clientSubmissionId: submissionId, guidanceState: "pending", optimistic },
+    };
+    const committed = guide("acknowledged-insert", 20, 0);
+    const before = "已经输出🌟";
+    committed.metadata = {
+      ...committed.metadata, clientSubmissionId: submissionId,
+      guidanceAnchor: { itemId: "answer", offset: before.length },
+    };
+    const activeTurn = (text: string) => assistant([{
+      ...item("answer", 10), type: "agent_message", phase: "final_answer", text, status: "running", terminal: false,
+    }]);
+    const projectedText = (messages: ConversationMessage[], text: string) =>
+      projectAgentMessageTimelineMessages({ timelineMessages: messages, activeTurnMessage: activeTurn(text) })
+        .messages.map(message => message.role === "user"
+          ? message.id
+          : message.turnItems.map(entry => entry.type === "agent_message" ? entry.text : "").join(""));
+
+    expect(projectedText([pending], before)).toEqual([before, pending.id]);
+    expect(projectedText([committed], before)).toEqual([before, committed.id]);
+    expect(projectedText([committed], before + "后续")).toEqual([before, committed.id, "后续"]);
+    expect(projectedText([committed], before + "后续接着写")).toEqual([before, committed.id, "后续接着写"]);
+  });
+
   it("pins two submissions inside one growing answer and preserves each after promotion", () => {
     const first = guide("first", 20, 0);
     const second = guide("second", 25, 0);

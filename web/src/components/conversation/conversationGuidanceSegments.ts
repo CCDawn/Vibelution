@@ -94,7 +94,6 @@ function splitTurn(source: AssistantConversationTurn, guides: Guide[]): Conversa
       && lastSequence <= sequence)) waiting.push(guide);
     else boundaries.push({ guide, sequence, itemId: anchor?.itemId, offset });
   }
-  boundaries.sort((left, right) => left.sequence - right.sequence);
   if (!boundaries.length) return [source, ...waiting];
 
   const buckets: SessionTurnItem[][] = Array.from({ length: boundaries.length + 1 }, () => []);
@@ -144,8 +143,7 @@ function splitTurn(source: AssistantConversationTurn, guides: Guide[]): Conversa
 export function projectGuidanceWorkSegments(messages: ConversationMessage[]): ConversationMessage[] {
   const guidesByTurn = new Map<string, Guide[]>();
   for (const message of messages) {
-    if (message.role !== "user" || !isSteerGuidanceMessage(message)
-      || !positiveSequence(message.metadata?.guidanceSequence)) continue;
+    if (message.role !== "user" || !isSteerGuidanceMessage(message)) continue;
     const turnId = guidanceTurnId(message);
     if (!turnId) continue;
     const guides = guidesByTurn.get(turnId) ?? [];
@@ -160,7 +158,11 @@ export function projectGuidanceWorkSegments(messages: ConversationMessage[]): Co
     if (source.role !== "assistant") continue;
     const guides = guidesByTurn.get(source.turnId);
     if (!guides?.length) continue;
-    guides.sort((left, right) => Number(left.metadata?.guidanceSequence) - Number(right.metadata?.guidanceSequence));
+    // Unsequenced guides wait after the current work and any earlier submissions,
+    // until the Journal supplies their split boundary.
+    guides.sort((left, right) =>
+      (positiveSequence(left.metadata?.guidanceSequence) ?? Number.POSITIVE_INFINITY)
+      - (positiveSequence(right.metadata?.guidanceSequence) ?? Number.POSITIVE_INFINITY));
     // Anchor on the assistant turn itself: the guide row may sit anywhere
     // in the array, and splitting from that slot would lift the guide above
     // work that happened earlier in the same turn.

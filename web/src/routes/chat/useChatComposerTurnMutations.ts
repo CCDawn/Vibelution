@@ -1264,6 +1264,8 @@ export function useChatComposerTurnMutations({
         clientSubmissionId,
       }),
     onMutate: (variables) => {
+      const key = queryKeys.session(variables.sessionId);
+      const submittedTurnId = queryClient.getQueryData<SessionDetail>(key)?.activeTurnId;
       const optimisticGuidanceMessageId = `optimistic-guidance-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       // 同一个提交身份会随请求下发并写进 journal metadata；乐观行带同一份
       // 身份，回显行一落地就能按 id 认领，不再靠正文猜。
@@ -1279,12 +1281,11 @@ export function useChatComposerTurnMutations({
           kind: variables.mode === "interrupt" ? "user_interrupt_guidance" : "user_guidance",
           source: "steer",
           guidanceMode: variables.mode,
+          turnId: submittedTurnId,
           ...(submissionIdentity ? { clientSubmissionId: submissionIdentity } : {}),
           optimistic: true,
         },
       };
-      const key = queryKeys.session(variables.sessionId);
-      const submittedTurnId = queryClient.getQueryData<SessionDetail>(key)?.activeTurnId;
       queryClient.setQueryData<SessionDetail>(key, (detailState) =>
         detailState
           ? { ...detailState, messages: [...(detailState.messages ?? []), optimisticMessage] }

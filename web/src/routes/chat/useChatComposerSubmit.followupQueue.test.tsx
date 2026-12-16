@@ -566,7 +566,8 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(submitSessionGuidance).toHaveBeenCalledWith(sessionId, expect.objectContaining({
       content: "Guide with files", attachmentIds: ["artifact-1"], references: [{ kind: "session", sessionId: "session-ref-1" }],
     }));
-    expect(resolveStickySessionDetailPaint({ activeSessionId: sessionId, detail: queryClient.getQueryData(key) })?.messages).toHaveLength(1);
+    expect(resolveStickySessionDetailPaint({ activeSessionId: sessionId, detail: queryClient.getQueryData(key) })?.messages)
+      .toMatchObject([{ role: "user", metadata: { kind: "user_guidance", turnId: running.activeTurnId, optimistic: true } }]);
     expect(container?.querySelector('[data-testid="draft"]')?.textContent).toBe("");
     if (newerDraft) await act(async () => click("type-newer-draft"));
     await act(async () => {
