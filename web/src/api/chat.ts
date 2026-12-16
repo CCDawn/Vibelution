@@ -277,6 +277,20 @@ export type SessionDetailQueryOptions = {
   signal?: AbortSignal;
 };
 
+export type SessionSecondaryLists = Pick<
+  SessionDetail,
+  "id" | "secondaryHydrated" | "nextStateSignals" | "groupContextEvents" |
+  "agentInboxMessages" | "pendingToolGovernanceRequests"
+>;
+
+export function fetchSessionSecondaryLists(sessionId: string, signal: AbortSignal) {
+  // Older servers ignore the selector. Bound their fallback window as well.
+  return fetchJson<SessionSecondaryLists>(
+    `/api/sessions/${encodeURIComponent(sessionId)}?messageLimit=1&transcriptScope=none&secondaryOnly=true`,
+    { signal },
+  );
+}
+
 export function fetchSessionDetail(
   sessionId: string,
   options: SessionDetailQueryOptions = {},

@@ -770,11 +770,13 @@ def get_session_detail(
     before_message_index: Any = None,
     transcript_scope: Any = "all",
     include_secondary: Any = True,
+    secondary_only: bool = False,
     requester: Any = None,
     read_only: bool = False,
 ) -> dict | None:
     """Return a session detail payload by persisted conversation id.
 
+    secondary_only=True returns the identity and side lists without a message window.
     include_secondary=False skips expensive side lists (inbox / governance /
     group context / next-state signals) for high-frequency poll while SSE owns
     the live transcript path.
@@ -794,7 +796,7 @@ def get_session_detail(
     if not normalized_session_id:
         return None
     include_secondary_lists = not read_only and _coerce_include_secondary(include_secondary)
-    window_requested = s._session_detail_window_requested(
+    window_requested = secondary_only or s._session_detail_window_requested(
         message_limit=message_limit,
         before_message_index=before_message_index,
         transcript_scope=transcript_scope,
@@ -836,6 +838,8 @@ def get_session_detail(
         fallback = s._agent_directory_session_stub_for_id(normalized_session_id, agent_by_id=agent_by_id)
         if fallback is None:
             return None
+        if secondary_only:
+            return _secondary_session_detail(fallback, include_secondary_lists)
         return s._build_session_detail(
             fallback,
             message_limit=message_limit,
@@ -890,14 +894,17 @@ def get_session_detail(
             directory_bridge.sync_conversation_record(repaired or conversation, touch_recency=False)
             _accumulate_session_detail_stage_ms(timings, "directorySyncMs", directory_sync_started_at)
         projection_started_at = time.perf_counter()
-        detail = s._build_session_detail(
-            target,
-            message_limit=message_limit,
-            before_message_index=before_message_index,
-            transcript_scope=transcript_scope,
-            include_secondary=include_secondary_lists,
-            reconcile_work_runs=not read_only,
-        )
+        if secondary_only:
+            detail = _secondary_session_detail(target, include_secondary_lists)
+        else:
+            detail = s._build_session_detail(
+                target,
+                message_limit=message_limit,
+                before_message_index=before_message_index,
+                transcript_scope=transcript_scope,
+                include_secondary=include_secondary_lists,
+                reconcile_work_runs=not read_only,
+            )
         _accumulate_session_detail_stage_ms(timings, "projectionMs", projection_started_at)
         _record_session_detail_timing(
             s,
@@ -1139,6 +1146,38 @@ def _session_workspace_root_value(workspace_path: Any) -> str:
         return ""
 
 
+def _secondary_session_detail(target: dict[str, Any], enabled: bool) -> dict[str, Any]:
+    # Resolve the same agent identity as full detail, without replaying messages.
+    s = _service()
+    summary = s._build_session_summary(target, reconcile_work_runs=False)
+    agent_id = summary["agentId"] if s._session_agent_is_available(summary) else ""
+    return {"id": target["id"], **_secondary_lists(target["id"], agent_id, enabled)}
+
+
+def _secondary_lists(session_id: str, available_agent_id: str, enabled: bool) -> dict[str, Any]:
+    s = _service()
+    agent_inbox_messages = (
+        s.list_agent_inbox_messages_for_agent(available_agent_id, limit=8, status="pending")
+        if available_agent_id and enabled
+        else []
+    )
+    return {
+        "secondaryHydrated": enabled,
+        "nextStateSignals": (
+            s._recent_chat_next_state_signal_summaries(session_id, limit=5)
+            if enabled
+            else []
+        ),
+        "groupContextEvents": s.list_group_context_events_for_agent(available_agent_id, limit=8)
+        if available_agent_id and enabled
+        else [],
+        "agentInboxMessages": agent_inbox_messages,
+        "pendingToolGovernanceRequests": s._pending_tool_governance_requests_for_session(available_agent_id)
+        if available_agent_id and enabled
+        else [],
+    }
+
+
 def _build_session_detail(
     conversation: dict[str, Any],
     *,
@@ -1326,12 +1365,8 @@ def _build_session_detail_from_summary(
     # Pending dispatch receipts are visible in the transcript tail while the
     # patrol has not woken to digest them: read-time projection only, so the
     # journal, the model context and the consumed state all stay untouched.
-    agent_inbox_messages = (
-        s.list_agent_inbox_messages_for_agent(available_agent_id, limit=8, status="pending")
-        if available_agent_id and hydrate_agent and include_secondary
-        else []
-    )
-    pending_receipt_messages = s._pending_receipt_projection_messages(agent_inbox_messages)
+    secondary = _secondary_lists(conversation["id"], available_agent_id, include_secondary and hydrate_agent)
+    pending_receipt_messages = s._pending_receipt_projection_messages(secondary["agentInboxMessages"])
     detail = {
         **summary,
         # Keep terminal outcome fields explicit on every detail projection.
@@ -1391,21 +1426,7 @@ def _build_session_detail_from_summary(
         "lastCacheComposition": last_cache_composition,
         "handoffContext": s._normalize_child_handoff_context(conversation.get("handoffContext") or conversation.get("handoff_context")),
         "lastTurnError": s._session_turn_error_to_api(conversation.get("lastTurnError")),
-        # Secondary lists are expensive (disk/agent-directory). Poll paths that
-        # already own live transcript via SSE should set include_secondary=False.
-        "secondaryHydrated": bool(include_secondary and hydrate_agent),
-        "nextStateSignals": (
-            s._recent_chat_next_state_signal_summaries(conversation["id"], limit=5)
-            if hydrate_agent and include_secondary
-            else []
-        ),
-        "groupContextEvents": s.list_group_context_events_for_agent(available_agent_id, limit=8)
-        if available_agent_id and hydrate_agent and include_secondary
-        else [],
-        "agentInboxMessages": agent_inbox_messages,
-        "pendingToolGovernanceRequests": s._pending_tool_governance_requests_for_session(available_agent_id)
-        if available_agent_id and hydrate_agent and include_secondary
-        else [],
+        **secondary,
         "toolPolicy": (available_agent or {}).get("toolPolicy") if available_agent_id else None,
         "memoryPolicy": (available_agent or {}).get("memoryPolicy") if available_agent_id else None,
         "activeTurnId": detail_turn_id,

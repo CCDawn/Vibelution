@@ -657,6 +657,7 @@ def session_detail(
     beforeMessageIndex: int = Query(default=0, ge=0),
     transcriptScope: str = Query(default="all"),
     includeSecondary: bool = Query(default=True),
+    secondaryOnly: bool = False,
 ) -> dict:
     detail = get_session_detail(
         session_id,
@@ -664,6 +665,7 @@ def session_detail(
         before_message_index=beforeMessageIndex,
         transcript_scope=transcriptScope,
         include_secondary=includeSecondary,
+        secondary_only=secondaryOnly,
     )
     if detail is None:
         raise HTTPException(status_code=404, detail="Session not found")

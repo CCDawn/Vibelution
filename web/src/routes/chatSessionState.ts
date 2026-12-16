@@ -1,3 +1,4 @@
+import type { SessionSecondaryLists } from "../api/chat";
 import { ConversationAttachment, ConversationMessage, SessionDetail, SessionMessageWindow, SessionReferenceAttachment, SessionStreamEvent, SessionSummary } from "../api/types";
 import { postBrowserTelemetry } from "../app/browserTelemetry";
 import { sessionActivityPolicy } from "./sessionActivityState";
@@ -743,7 +744,7 @@ function withPreservedSecondaryLists(
  */
 export function mergeSessionDetailSecondaryLists(
   previous: SessionDetail | undefined,
-  hydrated: SessionDetail,
+  hydrated: SessionSecondaryLists,
 ): SessionDetail | undefined {
   if (!previous || previous.id !== hydrated.id) return previous;
   return {

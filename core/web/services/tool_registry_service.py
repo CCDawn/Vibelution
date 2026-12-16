@@ -33,7 +33,6 @@ from core.web.services.tool_catalog import (
     ToolDescriptor,
     ToolDescriptorError,
     build_tool_descriptor,
-    bundle_ids_for_tool,
     explicit_allow_tool_names,
     list_tool_bundles,
     metadata_for_tool,
@@ -1557,6 +1556,11 @@ def _builtin_tool_items(*, existing_only=False) -> list[dict[str, Any]]:
     facing = create_llm_facing_tools() if not existing_only else create_llm_facing_tools(probe_dependencies=False)
     llm_visible_names = {str(tool.name) for tool in facing if getattr(tool, "name", "")}
     available_tool_names = {str(getattr(tool, "name", "") or "").strip() for tool in built_tools if getattr(tool, "name", "")}
+    # Bundle metadata is shared by all built-ins in this registry snapshot.
+    memberships: dict[str, list[str]] = {}
+    for bundle in list_tool_bundles(available_tool_names=available_tool_names):
+        for member in bundle["toolNames"]:
+            memberships.setdefault(member, []).append(str(bundle["bundleId"]))
     if existing_only:
         from tools import web_search_tool as search
         with search._TOKEN_HEALTH_CACHE_LOCK:
@@ -1593,7 +1597,7 @@ def _builtin_tool_items(*, existing_only=False) -> list[dict[str, Any]]:
                 "description": _description_for_tool(tool),
                 "source": "built_in",
                 **metadata_for_tool(name, source="built_in"),
-                "bundleIds": bundle_ids_for_tool(name, available_tool_names=available_tool_names),
+                "bundleIds": memberships.get(name, []),
                 "status": "active",
                 "enabled": True,
                 "validated": True,

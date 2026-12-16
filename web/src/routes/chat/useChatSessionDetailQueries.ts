@@ -6,7 +6,9 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import { fetchSessionBudgetParameters, fetchSessionLlmOptions, listSessionChildSessions } from "../../api/chat";
+import {
+  fetchSessionBudgetParameters, fetchSessionLlmOptions, fetchSessionSecondaryLists, listSessionChildSessions,
+} from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import type { ChatRoomDetail, SessionDetail, SessionSummary } from "../../api/types";
 import { postBrowserTelemetry } from "../../app/browserTelemetry";
@@ -129,20 +131,13 @@ export function useChatSessionDetailQueries({
   });
   // Trailing secondary hydration: first paint stays light, side lists land one
   // round trip later instead of blocking the switch.
-  const sessionSecondaryQuery = useQuery<SessionDetail>({
+  const sessionSecondaryQuery = useQuery({
     queryKey: queryKeys.sessionSecondary(activeSessionId ?? "none"),
     enabled: Boolean(activeSessionId)
       && !isTempSessionId(activeSessionId)
       && secondaryChatDataEnabled
       && !activeSessionDeleted,
-    queryFn: ({ signal }) => fetchSessionDetailWindow(activeSessionId, {
-      signal,
-      // Only the side lists are consumed here, so keep the transcript
-      // projection and payload as small as the detail route allows.
-      transcriptScope: "none",
-      messageLimit: 1,
-      includeSecondary: true,
-    }),
+    queryFn: ({ signal }) => fetchSessionSecondaryLists(activeSessionId ?? "", signal),
     staleTime: 30_000,
     refetchInterval: false,
   });

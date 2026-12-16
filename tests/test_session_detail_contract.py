@@ -155,6 +155,26 @@ def test_session_detail_does_not_project_another_agent_as_missing_identity(tmp_p
         session_service._load_conversations(repair=True)
 
 
+def test_secondary_only_returns_the_same_lists_without_projecting_messages(tmp_path, monkeypatch):
+    _seed_chat_state(tmp_path)
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    url = "/api/sessions/session-live"
+    full = client.get(url).json()
+    assert full["messages"] and full["secondaryHydrated"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("secondary lists must not build transcript or ledger metrics")
+
+    monkeypatch.setattr(session_service, "_build_session_detail", unexpected)
+    monkeypatch.setattr(session_service, "_session_detail_messages_with_window", unexpected)
+    result = client.get(url + "?messageLimit=1&transcriptScope=none&secondaryOnly=true")
+    assert result.status_code == 200
+    keys = ("id", "secondaryHydrated", "nextStateSignals", "groupContextEvents",
+            "agentInboxMessages", "pendingToolGovernanceRequests")
+    assert result.json() == {key: full[key] for key in keys}
+    assert client.get("/api/sessions/not-found?secondaryOnly=true").status_code == 404
+
+
 def test_session_detail_context_usage_comes_from_ledger_after_restart(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path)
     append_conversation_event(

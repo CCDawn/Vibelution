@@ -322,6 +322,23 @@ def test_tool_registry_lists_builtins_as_protected(tmp_path, monkeypatch):
     }.issubset(set(bundles["challenge_cup_iteration"]["toolNames"]))
 
 
+def test_builtin_memberships_use_one_catalog_pass(monkeypatch):
+    calls = []
+
+    def catalog(**kwargs):
+        calls.append(tool_catalog.list_tool_bundles(**kwargs))
+        return calls[-1]
+
+    monkeypatch.setattr(registry, "list_tool_bundles", catalog)
+    tools = registry._builtin_tool_items()
+    assert len(calls) == 1
+    assert len(tools) > 1
+    for tool in tools:
+        assert tool["bundleIds"] == [
+            bundle["bundleId"] for bundle in calls[0] if tool["name"] in bundle["toolNames"]
+        ]
+
+
 def test_tool_registry_exposes_tool_bundle_membership_without_duplicating_generated_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "GENERATED_TOOLS_PATH", tmp_path / "generated_tools.json")
 
