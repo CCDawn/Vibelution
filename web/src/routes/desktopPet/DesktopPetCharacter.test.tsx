@@ -58,10 +58,24 @@ describe("Live2D desktop pet", () => {
     expect(host.querySelector("img")).toBeNull();
   });
 
+  it("defaults to the plush whale and updates motion without reloading the image", async () => {
+    const renderWhale = (state: PetAnimationState) => act(async () => root.render(
+      <DesktopPetCharacter characterId="dafeiyu" name="绒绒鲸" tone="idle" animationState={state} />,
+    ));
+    await renderWhale("idle");
+    const image = host.querySelector("img");
+    expect(image?.getAttribute("data-character")).toBe("plush-whale");
+    expect(host.querySelector("iframe")).toBeNull();
+    await renderWhale("celebrating");
+    expect(host.querySelector("img")).toBe(image);
+    expect(image?.getAttribute("data-animation-state")).toBe("celebrating");
+    expect(mock.load).not.toHaveBeenCalled();
+  });
   it("switches to the approved Dafeiyu layered rig without booting Cubism", async () => {
     await act(async () => root.render(
       <DesktopPetCharacter
         characterId="dafeiyu"
+        classicWhale
         name="大肥鲸"
         tone="idle"
         animationState="idle"

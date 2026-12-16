@@ -136,26 +136,31 @@ body[data-vibelution-desktop-pet="true"] #root {
   height: min(320px, 100%);
 }
 
-/* Keep the character unobstructed until a mouse or keyboard enters its stage.
-   Touch-only devices retain visible controls because they cannot hover. */
-@media (hover: hover) and (pointer: fine) {
-  [data-vui-domain-recipe="launcher-assistant"][data-expanded="false"] .desktop-pet-stage:not(:hover):not(:focus-within) :is(.desktop-pet-toolbar, .desktop-assistant-chat-cue) {
-    opacity: 0;
-  }
+/* Routine status stays available to assistive technology without a floating pill. */
+.desktop-pet-stage .desktop-pet-status[data-notice="false"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
 
-  [data-vui-domain-recipe="launcher-assistant"][data-expanded="false"] .desktop-pet-stage:not(:hover):not(:focus-within) :is(.desktop-pet-status, .desktop-pet-close, .desktop-assistant-chat-cue) {
-    pointer-events: none;
-  }
+.desktop-pet-stage .desktop-pet-close {
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
 
-  /* A float waiting for the workbench backend keeps its status pill visible
-     without hover: this is exactly the moment the window must explain itself. */
-  [data-vui-domain-recipe="launcher-assistant"][data-expanded="false"][data-waiting="backend"] .desktop-pet-stage:not(:hover):not(:focus-within) .desktop-pet-toolbar {
-    opacity: 1;
-  }
-
-  [data-vui-domain-recipe="launcher-assistant"][data-expanded="false"][data-waiting="backend"] .desktop-pet-stage:not(:hover):not(:focus-within) .desktop-pet-status {
-    pointer-events: auto;
-  }
+.desktop-pet-stage:hover .desktop-pet-close,
+.desktop-pet-stage .desktop-pet-close:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .desktop-pet-toolbar {
@@ -340,26 +345,76 @@ body[data-vibelution-desktop-pet="true"] #root {
   }
 }
 
-.desktop-assistant-chat-cue {
-  position: absolute;
-  z-index: 3;
-  right: 8px;
-  bottom: 10px;
-  display: inline-flex !important;
-  width: auto !important;
-  align-items: center;
-  gap: 4px;
+.desktop-pet-menu {
+  margin: auto;
+  padding: 5px;
   border: 1px solid var(--vui-pet-cue-border);
-  border-radius: 999px;
-  background: var(--vui-pet-panel-cue);
-  padding: 5px 10px;
-  color: var(--vui-pet-fg-cue) !important;
-  font-size: 11px;
-  line-height: 1;
-  backdrop-filter: blur(10px);
+  border-radius: 14px;
+  background: var(--vui-pet-panel);
+  color: var(--vui-pet-fg);
+  box-shadow: var(--vui-pet-shadow-status);
+  backdrop-filter: blur(16px);
   -webkit-app-region: no-drag;
 }
 
-.desktop-assistant-chat-cue:hover {
-  color: var(--pet-accent) !important;
+.desktop-pet-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 14px;
+  border-radius: 9px;
+  text-align: left;
+  font-size: 13px;
+}
+
+.desktop-pet-menu button:is(:hover, :focus-visible) {
+  background: rgb(var(--pet-accent-rgb) / 18%);
+}
+
+.desktop-pet-stage:has([data-character="plush-whale"]) {
+  height: min(250px, 100%);
+}
+
+.desktop-pet-character-button:has([data-character="plush-whale"]) {
+  height: 80%;
+  width: min(242px, 100%) !important;
+  bottom: 3%;
+}
+
+[data-character="plush-whale"] {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  filter: drop-shadow(0 5px 6px rgb(20 56 100 / 14%));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-character="plush-whale"] {
+    animation: plush-float 5s ease-in-out infinite;
+  }
+  [data-character="plush-whale"]:is([data-animation-state="thinking"], [data-animation-state="reading"], [data-animation-state="verifying"]) {
+    animation: plush-ponder 3s ease-in-out infinite;
+  }
+  [data-character="plush-whale"]:is([data-animation-state="tooling"], [data-animation-state="answering"]) {
+    animation-duration: 2.2s;
+  }
+  [data-character="plush-whale"][data-animation-state="celebrating"] {
+    animation: plush-hop 760ms ease-in-out;
+  }
+  [data-character="plush-whale"]:is([data-animation-state="alert"], [data-animation-state="waiting"]) {
+    animation: plush-ponder 1.8s ease-in-out 2;
+  }
+}
+
+@keyframes plush-float {
+  50% { transform: translateY(-5px) rotate(-1deg); }
+}
+
+@keyframes plush-ponder {
+  50% { transform: translateY(-3px) rotate(4deg); }
+}
+
+@keyframes plush-hop {
+  40% { transform: translateY(-16px) rotate(-6deg); }
+  75% { transform: translateY(-2px) rotate(2deg); }
 }

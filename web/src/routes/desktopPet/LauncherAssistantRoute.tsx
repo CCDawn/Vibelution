@@ -1,6 +1,6 @@
 import "../../design/route-css/desktop-pet.tailwind.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { MessageCircle, RefreshCw, X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantSubmissionReceipt, setLauncherAssistantModel,
@@ -87,7 +87,7 @@ import { resolveLauncherApprovalTarget, useLauncherApprovalTarget } from "./laun
 
 const COPY = {
   zh: {
-    title: "个人助理", expand: "展开个人助理聊天", chat: "聊一聊", hide: "隐藏个人助理",
+    title: "个人助理", expand: "展开个人助理聊天", hide: "隐藏个人助理",
     collapse: "收起聊天", loading: "正在打开对话…", unavailable: "个人助理暂不可用", conversationUnavailable: "暂时无法加载对话",
     retry: "重试", refresh: "刷新", placeholder: "和个人助理聊一聊…", send: "发送", sending: "正在发送…",
     unknownSend: "尚未确认消息是否收到。输入已保留，重试会核对同一条消息。",
@@ -105,7 +105,7 @@ const COPY = {
     interruptGuidance: "打断并引导", interruptGuidancePending: "正在打断引导",
   },
   en: {
-    title: "Personal assistant", expand: "Open assistant chat", chat: "Chat", hide: "Hide assistant",
+    title: "Personal assistant", expand: "Open assistant chat", hide: "Hide assistant",
     collapse: "Collapse chat", loading: "Opening conversation…", unavailable: "Assistant unavailable", conversationUnavailable: "Conversation could not be loaded",
     retry: "Retry", refresh: "Refresh", placeholder: "Chat with your assistant…", send: "Send", sending: "Sending…",
     unknownSend: "Delivery is unconfirmed. Your input is retained; retry checks the same message.",
@@ -1464,6 +1464,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const backgroundStyle = backgroundImage
     ? { "--workbench-theme-background-image": `url(${JSON.stringify(backgroundImage.url)})` } as CSSProperties
     : undefined;
+  const petMenu = useRef<HTMLDivElement>(null);
+  const [classicWhale, setClassicWhale] = useState(() => {
+    try { return localStorage.getItem("vibelution.pet.classicWhale") === "true"; }
+    catch { return false; }
+  });
   const preferences = status.data?.settings?.preferences || DEFAULT_PET_PREFERENCES;
   const displayName = status.data?.settings?.displayName || identity?.displayName || copy.title;
   const celebrating = usePetCompletion(sessionId, detail.data, preferences.showCompletion);
@@ -1649,27 +1654,42 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     void client.invalidateQueries({ queryKey: composerCacheUsageQueryKey("assistant", status.data?.assistant.agentId || "", sessionId), exact: true });
   };
 
+  const petNotice = feedback || attentionStatusText || lifecycleClosing || (!waitingForBackend && statusHardDown);
   if (!expanded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
     data-expanded="false" data-tone={tone} aria-label={displayName}
     data-waiting={waitingForBackend ? lifecycleClosing ? "lifecycle-closing" : "backend" : undefined}>
     <div className={petStyles.stage}>
       <div className={petStyles.toolbar}>
-        <span className={petStyles.status} role="status" aria-live="polite" hidden={!preferences.showStatus && !feedback && !(waitingForBackend || statusHardDown)}>
+        <span className={petStyles.status} role="status" aria-live="polite" data-notice={Boolean(petNotice)} hidden={!preferences.showStatus && !petNotice}>
           <span className={petStyles.statusDot} aria-hidden="true" />{statusText}
         </span>
         <VNativeButton className={petStyles.close} aria-label={copy.hide} onClick={() => void hide()}><X size={14} /></VNativeButton>
       </div>
       <VNativeButton className={petStyles.characterButton} aria-label={lang === "zh" ? "打开 Launcher" : "Open Launcher"}
         disabled={launcherPending} onClick={characterClicked}
+        onContextMenu={event => {
+          event.preventDefault();
+          petMenu.current?.showPopover();
+        }}
         onPointerDown={beginCharacterDrag}
         onPointerMove={moveCharacterDrag}
         onPointerUp={endCharacterDrag}
         onPointerCancel={cancelCharacterDrag}>
-        <DesktopPetCharacter characterId={preferences.characterId} name={displayName} tone={tone} animationState={animationState} />
+        <DesktopPetCharacter characterId={preferences.characterId} classicWhale={classicWhale} name={displayName} tone={tone} animationState={animationState} />
       </VNativeButton>
-      <VNativeButton className={petStyles.chatCue} disabled={launcherPending} onClick={() => void openLauncher()}>
-        <MessageCircle size={13} aria-hidden="true" />{copy.chat}
-      </VNativeButton>
+      <div ref={petMenu} popover="auto" className={petStyles.petMenu} onClick={() => petMenu.current?.hidePopover()}>
+        <VNativeButton disabled={launcherPending} onClick={() => void openLauncher()}>
+          {lang === "zh" ? "打开 Launcher" : "Open Launcher"}
+        </VNativeButton>
+        {preferences.characterId === "dafeiyu" && <VNativeButton onClick={() => {
+          setClassicWhale(!classicWhale);
+          try { localStorage.setItem("vibelution.pet.classicWhale", String(!classicWhale)); }
+          catch { /* The selection still applies to the current window. */ }
+        }}>
+          {classicWhale ? (lang === "zh" ? "换成绒绒鲸" : "Use plush whale") : (lang === "zh" ? "换回原形象" : "Use original character")}
+        </VNativeButton>}
+        <VNativeButton onClick={() => void hide()}>{copy.hide}</VNativeButton>
+      </div>
     </div>
   </main>;
 

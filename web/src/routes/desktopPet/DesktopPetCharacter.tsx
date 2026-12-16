@@ -5,11 +5,13 @@ import type { DesktopPetCharacterId } from "./desktopPetCharacterModel";
 import { loadLive2d } from "./loadLive2d";
 import type { Live2dController, Live2dStatus } from "./live2dContract";
 import { WhaleRigCharacter } from "./WhaleRigCharacter";
+import plushWhale from "./plush-whale.png";
 import styles from "./DesktopPetCharacter.styles";
 
 type DesktopPetCharacterProps = {
   animationState: PetAnimationState;
   characterId: DesktopPetCharacterId;
+  classicWhale?: boolean;
   name: string;
   tone: PetActivityTone;
 };
@@ -57,10 +59,15 @@ function XiaoLuoCharacter({ animationState, name, tone }: XiaoLuoCharacterProps)
 export function DesktopPetCharacter({
   animationState,
   characterId,
+  classicWhale,
   name,
   tone,
 }: DesktopPetCharacterProps) {
   if (characterId === "dafeiyu") {
+    if (!classicWhale) {
+      return <img src={plushWhale} alt={name} draggable={false} data-character="plush-whale"
+        data-animation-state={animationState} data-tone={tone} />;
+    }
     return <WhaleRigCharacter animationState={animationState} name={name} tone={tone} />;
   }
   return <XiaoLuoCharacter animationState={animationState} name={name} tone={tone} />;

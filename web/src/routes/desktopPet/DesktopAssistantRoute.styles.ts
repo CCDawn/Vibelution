@@ -14,7 +14,7 @@ const styles = {
   settingsLabel: "text-[var(--vui-pet-fg-bright)]",
   characterButton: "desktop-pet-character-button",
   unreadBadge: "pointer-events-none absolute right-5 top-4 z-[2] grid h-5 min-w-5 place-items-center rounded-full border border-[var(--vui-pet-cue-border)] bg-[var(--vui-pet-tone-approval)] px-1 text-vui-micro-10 font-semibold leading-none text-[var(--vui-pet-panel)] shadow-sm",
-  chatCue: "desktop-assistant-chat-cue",
+  petMenu: "desktop-pet-menu",
   chatWindow: "flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] text-[var(--fg-primary)] shadow-xl",
   launcherChatWindow: "launcher-assistant-chat-window flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--vui-border-subtle)] text-[var(--fg-primary)] shadow-xl",
   // Embedded Launcher control-surface host: fills the launcher main pane

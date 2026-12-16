@@ -98,11 +98,12 @@ describe("Launcher assistant backend wait", () => {
     expect(conversation?.composerPlaceholder).toBe("和个人助理聊一聊…");
   });
 
-  it("keeps the collapsed float's waiting pill visible and recovers without a refresh", async () => {
+  it("keeps the collapsed float's waiting status accessible without a visible pill and recovers without a refresh", async () => {
     let statusFails = true;
     await renderRoute({ embedded: false, status: async () => { if (statusFails) throw new Error("backend unreachable"); return STATUS; } });
     const petRoot = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
     expect(petRoot?.getAttribute("data-waiting")).toBe("backend");
+    expect(petRoot?.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("false");
     expect(petRoot?.textContent).toContain("正在等待工作台后端启动");
     expect(container.querySelector('[data-testid="pet-character"]')).toBeTruthy();
     // The backend starts: the same float returns to its normal status line.
