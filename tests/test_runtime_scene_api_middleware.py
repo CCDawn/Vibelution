@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 
 import pytest
 from fastapi import FastAPI
@@ -115,6 +116,34 @@ def test_desktop_sync_diagnostic_cutoff_requires_a_matched_route():
     request.scope["route"] = SimpleNamespace(path=template)
     assert not is_signal_api_response(request, 200, duration_ms=799.0)
     assert is_signal_api_response(request, 200, duration_ms=800.0)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_pre_response_diagnostic_runs_off_event_loop_with_trace(monkeypatch, fail):
+    events = []
+
+    def record(request, *, status_code, **kwargs):
+        events.append((threading.get_ident(), get_current_trace_context().request_id, status_code))
+
+    monkeypatch.setattr("core.web.middleware.runtime_scene_api.record_api_runtime_event", record)
+    app = FastAPI()
+    app.add_middleware(RuntimeSceneApiEventMiddleware)
+    loop_threads = []
+
+    @app.post("/api/probe")
+    async def probe():
+        loop_threads.append(threading.get_ident())
+        if fail:
+            raise RuntimeError("probe")
+        return {"ok": True}
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/api/probe", headers={"X-Request-ID": "worker-trace"},
+    )
+    assert response.status_code == (500 if fail else 200)
+    [(worker, request_id, status)] = events
+    assert worker != loop_threads[0]
+    assert (request_id, status) == ("worker-trace", response.status_code)
 
 
 def test_record_api_runtime_event_warns_when_scene_writer_fails(monkeypatch) -> None:
