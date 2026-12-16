@@ -6,6 +6,7 @@ import { useAppI18n } from "../../i18n/useAppI18n";
 import { VButton, VIconButton, VInput, VNativeInput, VPopover } from "../vui";
 import { ConversationModelControlTrigger } from "./ConversationModelControlTrigger";
 import styles from "./ConversationTurnModelControl.styles";
+import { composerEffortShortLabel, resolveComposerEffortForModel } from "./composerModelEffort";
 
 export type ConversationModelParameters = {
   contextWindow: number;
@@ -122,6 +123,13 @@ export function ConversationTurnModelControl({
   const contextIndex = Math.max(0, visibleContextStops.indexOf(sliderContextWindow));
   const effortIndex = Math.max(0, supportedEfforts.indexOf(reasoningEffortDraft || model?.defaultReasoningEffort || ""));
   const effortLabel = reasoningEffortDraft ? (effortOptions[effortIndex]?.label || reasoningEffortDraft) : (zh ? "默认" : "Default");
+  const triggerEffort = statusLabel || supportedEfforts.length === 0
+    ? ""
+    : composerEffortShortLabel(
+      resolveComposerEffortForModel(reasoningEffortDraft || effectiveEffort, model),
+      model,
+      zh ? "zh" : "en",
+    );
   const displayContext = sliderContextWindow % 1_000 === 0
     ? `${sliderContextWindow / 1_000}K`
     : sliderContextWindow.toLocaleString(zh ? "zh-CN" : "en-US");
@@ -242,6 +250,7 @@ export function ConversationTurnModelControl({
           <ConversationModelControlTrigger
             label={shortName}
             fullName={fullName}
+            effort={triggerEffort}
             open={open}
             isDisabled={!canConfigure || error}
             isPending={loading || pending}

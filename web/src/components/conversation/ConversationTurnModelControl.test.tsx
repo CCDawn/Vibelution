@@ -116,6 +116,22 @@ describe("ConversationTurnModelControl", () => {
     });
   });
 
+  it("shows the current reasoning effort as a short badge on the trigger", () => {
+    expect(renderControl({ currentReasoningEffort: "high" })).toContain(
+      'data-vui="conversation-model-control-effort">高<',
+    );
+    expect(renderControl({ currentReasoningEffort: "low" })).toContain(
+      'data-vui="conversation-model-control-effort">低<',
+    );
+    // Models without effort levels and loading/error states never show a badge.
+    expect(renderControl({
+      model: { ...luna, reasoningEffortValues: [], reasoningEffortOptions: [] },
+      currentReasoningEffort: "",
+    })).not.toContain('data-vui="conversation-model-control-effort"');
+    expect(renderControl({ loading: true })).not.toContain('data-vui="conversation-model-control-effort"');
+    expect(renderControl({ error: true })).not.toContain('data-vui="conversation-model-control-effort"');
+  });
+
   it("commits the released capsule effort without a second save click", async () => {
     await withInteractiveControl(async (render, onSave) => {
       await render({ currentReasoningEffort: "low" });
