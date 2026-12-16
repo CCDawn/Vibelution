@@ -485,6 +485,9 @@ def _normalize_persisted_feedback_events(value: Any) -> list[dict[str, Any]]:
             content = s._sanitize_message_content("assistant", item.get("text") or item.get("content") or summary)
             if content:
                 entry["content"] = content
+            phase = str(item.get("phase") or "").strip().lower()
+            if phase in {"commentary", "final_answer", "interim"}:
+                entry["phase"] = phase
         arguments = s._safe_tool_argument_details(
             item.get("arguments") if isinstance(item.get("arguments"), dict) else item.get("args")
         )
@@ -674,6 +677,7 @@ def _assistant_timeline_events_by_turn(
                 {
                     "sequence": sequence,
                     "kind": "assistant_text" if item_kind == "commentary" else "thought",
+                    "phase": "commentary" if item_kind == "commentary" else "",
                     "status": s._normalize_tool_call_status(getattr(event, "status", ""), default="done"),
                     "content": content,
                     "source": "assistant_item_committed",
@@ -693,6 +697,7 @@ def _assistant_timeline_events_by_turn(
                 {
                     "sequence": sequence,
                     "kind": "assistant_text",
+                    "phase": "final_answer",
                     "status": s._normalize_tool_call_status(getattr(event, "status", ""), default="done"),
                     "content": content,
                 }

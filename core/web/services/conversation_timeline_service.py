@@ -46,6 +46,7 @@ def build_conversation_timeline_items(
                     {
                         "id": f"{operation_id}-timeline-response",
                         "kind": "assistant_text",
+                        "phase": str(event.get("phase") or "").strip().lower() or "final_answer",
                         "status": _timeline_status(event.get("status")),
                         "text": text,
                     }
@@ -89,6 +90,7 @@ def build_conversation_timeline_items(
                 {
                     "id": f"{message_id}-timeline-response",
                     "kind": "assistant_text",
+                    "phase": "final_answer",
                     "status": "running" if streaming else "completed",
                     "text": text,
                 }

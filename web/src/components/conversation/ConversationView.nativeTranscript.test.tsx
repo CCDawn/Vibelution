@@ -1590,4 +1590,35 @@ describe("ConversationView native Codex transcript surface", () => {
     expect(html).toContain("修复错误卡常驻");
     expect(html).not.toContain('data-codex-tool-activity-item="true"');
   });
+
+  it("keeps the final answer out of the process flow when the turn also has work and narration", () => {
+    const base = {
+      version: 3 as const,
+      sessionId: "session-1",
+      turnId: "turn-final-answer-block",
+      revision: 1,
+    };
+    const html = renderConversation([{
+      id: "assistant-final-answer-block",
+      role: "assistant",
+      timestamp: "2026-10-15T01:00:00Z",
+      turnId: base.turnId,
+      status: "completed",
+      turnItems: [
+        { ...base, id: "thought", itemId: "thought", sequence: 1, type: "reasoning", status: "completed", terminal: true, text: "先确认配置。" },
+        { ...base, id: "commentary", itemId: "commentary", sequence: 2, type: "agent_message", phase: "commentary", status: "completed", terminal: true, text: "配置正在核对。" },
+        { ...base, id: "tool", itemId: "tool", sequence: 3, type: "tool_call", status: "completed", terminal: true, callId: "call-1", toolName: "read_file_tool", output: "读取完成。" },
+        { ...base, id: "answer", itemId: "answer", sequence: 4, type: "agent_message", phase: "final_answer", status: "completed", terminal: true, text: "配置已经核对完成。" },
+      ],
+    }], "trace");
+
+    const disclosureAt = html.indexOf('data-codex-process-disclosure="true"');
+    const finalAt = html.indexOf('data-codex-final-response="true"');
+    expect(disclosureAt).toBeGreaterThanOrEqual(0);
+    expect(finalAt).toBeGreaterThan(disclosureAt);
+    const finalBlock = html.slice(finalAt);
+    expect(finalBlock).toContain("配置已经核对完成。");
+    expect(finalBlock).not.toContain("配置正在核对。");
+    expect(html).toContain('data-codex-progress-cell="true"');
+  });
 });

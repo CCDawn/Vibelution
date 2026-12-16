@@ -173,3 +173,48 @@ def test_running_thought_keeps_the_expanded_default_while_it_streams():
     thought = next(item for item in items if item["kind"] == "thought")
     assert thought["status"] == "running"
     assert thought["defaultExpanded"] is True
+
+
+def test_assistant_text_timeline_items_keep_the_author_phase():
+    items = build_conversation_timeline_items(
+        message_id="message-commentary-phase",
+        feedback_events=[
+            {
+                "kind": "assistant_text",
+                "status": "done",
+                "sequence": 1,
+                "content": "先看配置，再动手。",
+                "phase": "commentary",
+            },
+            {
+                "kind": "assistant_text",
+                "status": "done",
+                "sequence": 2,
+                "content": "已经核对完成。",
+                "phase": "final_answer",
+            },
+        ],
+        include_assistant_text=True,
+        content="",
+        lang="zh",
+    )
+
+    commentary = next(item for item in items if item["text"] == "先看配置，再动手。")
+    final_answer = next(item for item in items if item["text"] == "已经核对完成。")
+    assert commentary["kind"] == "assistant_text"
+    assert commentary["phase"] == "commentary"
+    assert final_answer["phase"] == "final_answer"
+
+
+def test_trailing_assistant_content_is_marked_as_final_answer():
+    items = build_conversation_timeline_items(
+        message_id="message-final-content",
+        feedback_events=[],
+        include_assistant_text=True,
+        content="结论在此。",
+        lang="zh",
+    )
+
+    assert items[-1]["kind"] == "assistant_text"
+    assert items[-1]["phase"] == "final_answer"
+    assert items[-1]["text"] == "结论在此。"

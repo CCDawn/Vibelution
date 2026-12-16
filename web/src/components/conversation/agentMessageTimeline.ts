@@ -30,6 +30,8 @@ export type AgentMessageAssistantTextTimelineItem = {
   kind: "assistant_text";
   status: AgentMessageTimelineItemStatus;
   text: string;
+  /** Author-declared phase from the turn journal (commentary vs final answer). */
+  phase?: string;
 };
 
 export type AgentMessageOperationTimelineItem = {
@@ -68,6 +70,7 @@ export type AgentMessageTimelineServerItem = {
   sequence?: number;
   kind: "thought" | "assistant_text" | "operation" | "command_group" | string;
   status?: "pending" | "running" | "completed" | "failed" | string;
+  phase?: string;
   title?: string;
   summary?: string;
   text?: string;
@@ -250,6 +253,7 @@ function timelineItemsFromServer(
           kind: "assistant_text",
           status,
           text,
+          phase: String(item.phase || "").trim() || undefined,
         });
       }
       continue;

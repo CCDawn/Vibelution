@@ -476,10 +476,10 @@ export function createConversationCodexSurface({
       : null;
     const hasWorkDisclosure = processCells.length > 0 || Boolean(transcriptWorkSummary);
     const hasVisibleFinalAnswer = finalCells.some((cell) => Boolean(cell.text?.trim()));
-    // Preserve item order, including any work recorded after an answer started.
-    const processSegments: Array<{ key: string; kind: "work" | "narration" | "answer"; cells: CodexTranscriptCell[] }> = [];
-    for (const cell of hasWorkDisclosure && !isCompanionMode ? visibleCells : []) {
-      const kind = isCommentaryTranscriptCell(cell) ? "narration" : isFinalResponseCell(cell) ? "answer" : "work";
+    // Process rows keep item order; the final answer owns its own block below.
+    const processSegments: Array<{ key: string; kind: "work" | "narration"; cells: CodexTranscriptCell[] }> = [];
+    for (const cell of hasWorkDisclosure && !isCompanionMode ? processCells : []) {
+      const kind = isCommentaryTranscriptCell(cell) ? "narration" : "work";
       const last = processSegments[processSegments.length - 1];
       if (last && last.kind === kind) {
         last.cells.push(cell);
@@ -524,10 +524,8 @@ export function createConversationCodexSurface({
             {null}
           </ConversationProcessDisclosure>
         ) : null}
-        {!hasWorkDisclosure && finalCells.length > 0 ? (
-          <div data-codex-final-response="true">
-            {renderTimelineNodes(finalCells, { attachToolApproval: false })}
-          </div>
+        {finalCells.length > 0 ? (
+          <div data-codex-final-response="true">{renderTimelineNodes(finalCells, { attachToolApproval: false })}</div>
         ) : null}
         {!isCompanionMode ? (
           <ConversationFileDeliveries
