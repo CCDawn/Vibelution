@@ -1798,30 +1798,31 @@ def _prewarm_web_search_availability() -> Any:
 async def prewarm_ui_caches_on_startup(
     *, app: FastAPI | None = None, startup_jobs: StartupJobGroup | None = None
 ) -> None:
-    # Creating an async owner does not move its imports off the event loop.
-    # Defer optional caches, including their imports, until serving is ready.
+    async def run(name: str, load: Callable[[], Any]) -> Any:
+        if startup_jobs is None:
+            return await asyncio.to_thread(load)
+        return await startup_jobs.run_prewarm(name, load)
+
+    # Agent construction needs static schemas on the first turn. Building
+    # definitions does not probe tool availability or execute tools.
+    defer_scans = app is not None and _startup_cache_prewarm_gate_enabled()
+    if defer_scans:
+        bootstrap = getattr(app.state, "web_bootstrap_routes_ready_event", None)
+        await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
+    try:
+        await run("startup-key-tools-prewarm", _prewarm_key_tool_definitions)
+    except Exception:
+        logger.exception("Static tool prewarm failed; first use will retry.")
+
     gate_timings = {"waitedForRoutesMs": 0, "staggerMs": 0}
-    if app is not None and _startup_cache_prewarm_gate_enabled():
+    if defer_scans:
         gate_timings = await _await_startup_prewarm_gate(app)
 
     started = time.perf_counter()
-    if startup_jobs is None:
-        jobs = (
-            asyncio.to_thread(_prewarm_key_tool_definitions),
-            asyncio.to_thread(_prewarm_web_search_availability),
-            asyncio.to_thread(_prewarm_git_memory_on_startup),
-        )
-    else:
-        jobs = (
-            startup_jobs.run_prewarm("startup-key-tools-prewarm", _prewarm_key_tool_definitions),
-            startup_jobs.run_prewarm(
-                "startup-web-search-prewarm",
-                _prewarm_web_search_availability,
-            ),
-            startup_jobs.run_prewarm("startup-git-memory-prewarm", _prewarm_git_memory_on_startup),
-        )
-    results = await asyncio.gather(*jobs)
-    git_state, git_duration_ms = results[2]
+    _, (git_state, git_duration_ms) = await asyncio.gather(
+        run("startup-web-search-prewarm", _prewarm_web_search_availability),
+        run("startup-git-memory-prewarm", _prewarm_git_memory_on_startup),
+    )
     from .services.runtime_scene_service import record_runtime_scene_event
 
     record_runtime_scene_event(

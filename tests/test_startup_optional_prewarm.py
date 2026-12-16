@@ -388,10 +388,22 @@ def test_optional_caches_wait_for_routes_and_run_outside_event_loop(monkeypatch)
 
     async def exercise():
         app.state.web_routes_ready_event = asyncio.Event()
+        app.state.web_bootstrap_routes_ready_event = asyncio.Event()
+        tools_ready = threading.Event()
+
+        def warm_tools():
+            calls.append(("tools", threading.get_ident()))
+            tools_ready.set()
+
+        monkeypatch.setattr(lifecycle, "_prewarm_key_tool_definitions", warm_tools)
         jobs = StartupJobGroup()
         worker = jobs.start_async("optional-cache-test", lifecycle.prewarm_ui_caches_on_startup(app=app, startup_jobs=jobs))
         await asyncio.sleep(0.02)
         assert calls == []
+        app.state.web_bootstrap_routes_ready_event.set()
+        assert await asyncio.to_thread(tools_ready.wait, 3)
+        assert [name for name, _ in calls] == ["tools"]
+        assert not worker.done()
         app.state.web_routes_ready_event.set()
         await asyncio.wait_for(worker, timeout=5)
 
