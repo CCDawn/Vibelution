@@ -84,6 +84,7 @@ _ROUTE_MODULE_NAMES: tuple[str, ...] = (
 _STARTUP_ROUTE_MODULE_NAMES = frozenset({
     "core.web.routes.runtime_tasks",
     "core.web.routes.external_agent",
+    "core.web.routes.launcher_assistant_management",
     "core.web.routes.read_cursors",
     "core.web.routes.agent_assets",
     "core.web.routes.runtime",

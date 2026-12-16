@@ -830,6 +830,9 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
         ("POST", "/api/v1/external-agent/info"),
         ("GET", "/api/v1/external-agent/info/extra"),
         ("POST", "/api/v1/external-agent/tasks"),
+        ("POST", "/api/v1/launcher-assistant-management/subjects/bind"),
+        ("POST", "/api/v1/launcher-assistant-management/runtime/inventory"),
+        ("GET", "/api/v1/launcher-assistant-management/runtime/item"),
         ("GET", "/api/sessions/chat-ready/export-html"),
         ("POST", "/api/sessions/chat-ready/archive"),
         ("GET", "/api/sessions/chat-ready/unknown"),
@@ -869,7 +872,7 @@ def test_partial_registration_can_be_retried_without_duplicate_routes(monkeypatc
 
 def test_desktop_startup_probes_do_not_wake_feature_imports():
     from core.web import route_bootstrap
-    from core.web.routes import external_agent, runtime
+    from core.web.routes import external_agent, launcher_assistant_management, runtime
 
     async def exercise():
         app = FastAPI()
@@ -877,6 +880,8 @@ def test_desktop_startup_probes_do_not_wake_feature_imports():
         demand = app.state.web_feature_routes_requested_event = asyncio.Event()
         for owner, method, path in (
             (external_agent, "GET", "/v1/external-agent/info"),
+            (launcher_assistant_management, "GET", "/v1/launcher-assistant-management/binding"),
+            (launcher_assistant_management, "GET", "/v1/launcher-assistant-management/runtime/inventory"),
             (runtime, "POST", "/runtime/browser-telemetry"),
             (runtime, "GET", "/runtime/code-freshness"),
         ):
@@ -900,7 +905,7 @@ def test_startup_import_partition_loads_each_router_once(monkeypatch):
         "core.web.routes.config", "core.web.routes.launcher",
         "core.web.routes.runtime", "core.web.routes.sessions",
         "core.web.routes.agent_plugins", "core.web.routes.agent_assets",
-        "core.web.routes.external_agent",
+        "core.web.routes.external_agent", "core.web.routes.launcher_assistant_management",
     }
     assert set(first).isdisjoint(later)
     assert len(names) == len(set(names)) == len(router_registry._ROUTE_MODULE_NAMES)

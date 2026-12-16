@@ -71,6 +71,10 @@ _STARTUP_ROUTE_OPERATIONS = (
     # Desktop identity checks and telemetry run as soon as the shell opens.
     # They must not start unrelated feature imports alongside the first turn.
     (frozenset({"GET"}), "/api/v1/external-agent/info"),
+    # The assistant follows the identity probe with these authenticated reads.
+    # Binding changes, task commands and all other management calls stay gated.
+    (frozenset({"GET"}), "/api/v1/launcher-assistant-management/binding"),
+    (frozenset({"GET"}), "/api/v1/launcher-assistant-management/runtime/inventory"),
     (frozenset({"GET"}), "/api/runtime/code-freshness"),
     (frozenset({"POST"}), "/api/runtime/browser-telemetry"),
     # Chat reads running tasks on submit. Controls still wait for full readiness.
