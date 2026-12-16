@@ -19,9 +19,16 @@ import { isTurnErrorMessage } from "../../components/conversation/conversationMe
 import { isTempSessionId } from "../sessionOptimisticIds";
 import { sessionDetailStopSnapshotFields } from "../chatSessionState";
 
-export const SESSION_DETAIL_INITIAL_MESSAGE_LIMIT = 40;
+/**
+ * First-paint window for a session switch. One assistant turn carries its whole
+ * turnItems payload (reasoning + tool_call); a 40-message window measured
+ * ~1.5 MB / 0.5-0.8 s on a long session, so the first paint stays small (dify
+ * pages chat history at 10) and older history arrives through the history page.
+ */
+export const SESSION_DETAIL_INITIAL_MESSAGE_LIMIT = 10;
 export const SESSION_DETAIL_HISTORY_PAGE_SIZE = 40;
-/** Cursor/ChatGPT-style idle warm of a few nearby chats without thrashing the network. */
+/** Idle session detail stays fresh across tab switches; running turns refresh via the live policy. */
+export const SESSION_DETAIL_SWITCH_STALE_MS = 30_000;/** Cursor/ChatGPT-style idle warm of a few nearby chats without thrashing the network. */
 export const SESSION_DETAIL_NEIGHBOR_PREFETCH_COUNT = 3;
 export const SESSION_DETAIL_PREFETCH_STALE_MS = 30_000;
 

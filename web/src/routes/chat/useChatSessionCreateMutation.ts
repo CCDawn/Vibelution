@@ -18,8 +18,7 @@ import {
   mergeSessionDetailMessageWindow,
   sessionSummaryFromDetail,
 } from "../chatSessionState";
-import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
-import { pinSessionCreatePreserve, unpinSessionCreatePreserve } from "../sessionCreatePreserve";
+import { SESSION_DETAIL_INITIAL_MESSAGE_LIMIT, fetchSessionDetailWindow } from "./chatSessionDetailHelpers";import { pinSessionCreatePreserve, unpinSessionCreatePreserve } from "../sessionCreatePreserve";
 import {
   clearSessionDeleteTombstone,
   isSessionDeleteTombstoned,
@@ -436,9 +435,8 @@ export function useChatSessionCreateMutation({
         return next;
       });
       // Progressive hydrate: partial window first (no secondary lists), then full workspace cache refresh.
-      void fetchSessionDetailWindow(nextId, {
-        messageLimit: 40,
-        includeSecondary: false,
+void fetchSessionDetailWindow(nextId, {
+        messageLimit: SESSION_DETAIL_INITIAL_MESSAGE_LIMIT,        includeSecondary: false,
         transcriptScope: "window",
       }).then((partial) => {
         if (!partial || String(partial.id || "").trim() !== nextId) {

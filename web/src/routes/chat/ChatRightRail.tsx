@@ -19,8 +19,8 @@ import {
 } from "../../components/vui";
 import { assistantTurnIsInFlight } from "../chatTurnProtocol";
 import { resolveSessionActivity, sessionActivityStatusLabel, sessionOwnsExecution } from "../sessionActivityState";
-import { ChatChangeRail } from "./ChatChangeRail";
-import type { CliAgentRunView, CliAgentTerminalSession } from "./cliAgentRunModel";
+import { SESSION_DETAIL_INITIAL_MESSAGE_LIMIT } from "./chatSessionDetailHelpers";
+import { ChatChangeRail } from "./ChatChangeRail";import type { CliAgentRunView, CliAgentTerminalSession } from "./cliAgentRunModel";
 import { encodeUtf8Base64 } from "./chatComposerSubmitModel";
 import {
   activeChatRightRailTab,
@@ -114,12 +114,11 @@ const defaultSideClient: ChatRightRailSideClient = {
       queueIfBusy: true,
     });
   },
-  fetchDetail: async (sessionId, signal) => fetchSessionDetail(sessionId, {
-    messageLimit: 40,
+fetchDetail: async (sessionId, signal) => fetchSessionDetail(sessionId, {
+    messageLimit: SESSION_DETAIL_INITIAL_MESSAGE_LIMIT,
     includeSecondary: false,
     signal,
-  }),
-};
+  }),};
 
 export type ChatRightRailReview = {
   sessionTitle: string;

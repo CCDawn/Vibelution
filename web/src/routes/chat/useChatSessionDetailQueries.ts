@@ -22,8 +22,11 @@ import {
   type ChatLiveQueryPolicyInput,
 } from "../chatLiveQueryPolicy";
 import { mergeSessionDetailSecondaryLists } from "../chatSessionState";
-import { fetchSessionDetailWindow, isProvisionalSessionTranscript } from "./chatSessionDetailHelpers";
 import {
+  SESSION_DETAIL_SWITCH_STALE_MS,
+  fetchSessionDetailWindow,
+  isProvisionalSessionTranscript,
+} from "./chatSessionDetailHelpers";import {
   sessionDetailStructuralSharing,
   useStableSessionDetailPlaceholder,
 } from "./chatSessionQuerySeams";
@@ -119,10 +122,16 @@ export function useChatSessionDetailQueries({
       // They arrive from the trailing hydration query below.
       includeSecondary: false,
     }),
-    // Select + GET often race on switch; brief freshness avoids immediate double rebuild
-    // when /select already wrote a windowed detail into the same query key.
-    staleTime: 1_500,
-    structuralSharing: sessionDetailStructuralSharing,
+// Select + GET often race on switch; a cached window stays fresh instead of
+    // re-pulling the whole detail (a long transcript measured ~1.5 MB / 0.5-0.8 s).
+    // Switching back to an idle session paints from cache; only a session that
+    // still owns a running turn refreshes on mount.
+    staleTime: SESSION_DETAIL_SWITCH_STALE_MS,
+    refetchOnMount: (query) => {
+      const cached = query.state.data as SessionDetail | undefined;
+      if (!cached) return true;
+      return sessionOwnsExecution(cached);
+    },    structuralSharing: sessionDetailStructuralSharing,
     placeholderData: sessionDetailPlaceholder,
     refetchInterval: startupDetailSettledSessionId === activeSessionId
       ? chatLiveQueryPolicy.sessionDetailRefetchInterval
