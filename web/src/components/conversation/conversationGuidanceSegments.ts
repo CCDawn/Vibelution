@@ -144,6 +144,9 @@ export function projectGuidanceWorkSegments(messages: ConversationMessage[]): Co
   const guidesByTurn = new Map<string, Guide[]>();
   for (const message of messages) {
     if (message.role !== "user" || !isSteerGuidanceMessage(message)) continue;
+    // Only a pending insert belongs in the waiting slot without an anchor.
+    // Preserve recorded order for already received legacy rows.
+    if (!positiveSequence(message.metadata?.guidanceSequence) && guidanceDisplayState(message) !== "pending") continue;
     const turnId = guidanceTurnId(message);
     if (!turnId) continue;
     const guides = guidesByTurn.get(turnId) ?? [];
