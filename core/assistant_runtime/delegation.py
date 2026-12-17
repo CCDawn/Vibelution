@@ -390,6 +390,10 @@ class DelegationManager:
         if not args.retry_of:
             child_identity.pop("retry_of", None)  # Preserve pre-retry child fingerprints.
         identity = _hash(child_identity)
+        compatible_identities = {identity}
+        if not args.retry_of:
+            # Rows persisted while retry_of was included in the dump keep matching too.
+            compatible_identities.add(_hash({**child_identity, "retry_of": None}))
         async with self.dispatch._dispatch_admission:
             self.dispatch._check_dispatch_unfenced()
             async with self._locks.setdefault(args.goal_id, anyio.Lock()):
@@ -401,10 +405,10 @@ class DelegationManager:
                     if args.permission_profile == "workspace_write" and goal.permission_profile != "workspace_write":
                         raise _error("DELEGATION_PERMISSION_DENIED")
                     previous = row["children"].get(args.dispatch_id)
-                    if previous is not None and previous != identity:
+                    if previous is not None and previous not in compatible_identities:
                         raise _error("DELEGATION_DISPATCH_CONFLICT")
                     if previous is None:
-                        if identity in row["children"].values():
+                        if any(value in compatible_identities for value in row["children"].values()):
                             raise _error("DELEGATION_ORIGINAL_DISPATCH_REQUIRED")
                         if len(row["children"]) >= goal.max_tasks:
                             raise _error("DELEGATION_QUOTA_EXHAUSTED")
