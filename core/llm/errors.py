@@ -188,7 +188,19 @@ def classify_exception(exc: Exception) -> LLMError:
         )
     if "context_length" in lower or "context length" in lower or "maximum context" in lower or "too many tokens" in lower:
         return LLMError("context_length_error", "上下文长度超过模型限制", retryable=False)
-    if "quota" in lower or "insufficient_quota" in lower or "billing" in lower:
+    # 欠费/计费关键词：OpenAI 的 insufficient_quota 与 Anthropic 的
+    # billing_error 之外，DeepSeek 402 文案是 "Insufficient Balance"（body
+    # code 为 insufficient_balance_error），OpenRouter 402 文案是
+    # "insufficient credits"——都不含 quota/billing 字样，需按欠费同族归
+    # quota_error（官方错误码表核实；402 状态码分支见下方结构化状态块）。
+    if (
+        "quota" in lower
+        or "insufficient_quota" in lower
+        or "billing" in lower
+        or "insufficient balance" in lower
+        or "insufficient_balance" in lower
+        or "insufficient credit" in lower
+    ):
         return LLMError("quota_error", "provider 额度不足或计费受限", retryable=False)
     if "duplicate tool_call id" in lower or ("tool" in lower and "schema" in lower):
         return LLMError("tool_protocol_error", exc_msg or "tool calling 协议错误", retryable=False)
@@ -250,15 +262,28 @@ def classify_exception(exc: Exception) -> LLMError:
     # "HTTP 401"/"code=400" 形态是硬证据，先按状态码定类。这样 "invalid
     # authorization header" + 上游 400 归 provider_protocol_error 而不是被
     # "authorization" 文案拖进 auth_error；真 401 消息里夹带 "400" 文案时
-    # 仍归 auth_error，不被 bad_request 子串抢走。只覆盖 401/403/400 三类：
-    # 429/5xx 仍走下方关键词表——litellm.RateLimitError 等异常对象自带
-    # status_code=429 但依赖关键词表语义（类型证据提升归 error_classification
-    # 管），这里抢先判定会漂移既有判例。
+    # 仍归 auth_error，不被 bad_request 子串抢走。只覆盖 401/403/402/400
+    # 四类：429/5xx 仍走下方关键词表——litellm.RateLimitError 等异常对象
+    # 自带 status_code=429 但依赖关键词表语义（类型证据提升归
+    # error_classification 管），这里抢先判定会漂移既有判例。
     upstream_status = _upstream_http_status(exc, exc_msg)
     if upstream_status in (401, 403):
         return LLMError(
             "auth_error",
             "认证失败，请检查 provider 凭据",
+            retryable=False,
+            details={"httpStatus": upstream_status},
+        )
+    # 402 Payment Required：DeepSeek/OpenRouter/Anthropic 都用它表达账户
+    # 欠费（余额不足/credits 用尽/billing_error）。语义与认证（401/403）和
+    # 限流（429）不同：重发同一请求必然复现，恢复动作是充值/换凭据，故归
+    # quota_error 且不可重试。独立分支不并入 (401, 403) 元组——欠费文案与
+    # 恢复动作都和认证不同，litellm 通道的 PaymentRequiredError 对象自带
+    # status_code=402（openai 兼容映射对 402 无关键词时也落这里）。
+    if upstream_status == 402:
+        return LLMError(
+            "quota_error",
+            exc_msg or "provider 额度不足或计费受限",
             retryable=False,
             details={"httpStatus": upstream_status},
         )

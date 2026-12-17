@@ -11,11 +11,15 @@
 
 from __future__ import annotations
 
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
 
-from core.llm.client import _llm_retry_event_fields
+from core.llm.client import _deepseek_completion_backend, _llm_retry_event_fields
 from core.llm.error_classification import (
     BUDGET_OR_CONTEXT,
     PERMANENT,
@@ -101,6 +105,25 @@ _CLASSIFICATION_TABLE = [
     # --- 预算/上下文族 → budget_or_context --------------------------------
     ("maximum context length exceeded", "context_length_error", BUDGET_OR_CONTEXT),
     ("insufficient_quota: billing limit reached", "quota_error", BUDGET_OR_CONTEXT),
+    # HTTP 402 欠费族（官方错误码表核实过的响应体形态，凭据已脱敏）：
+    # DeepSeek "Insufficient Balance"、OpenRouter "insufficient credits"、
+    # Anthropic billing_error——旧关键词表只认 quota/billing，这些文案曾全部
+    # 落进 provider_protocol_error（见 errors.classify_exception 402 分支）。
+    (
+        "Error code: 402 - {'error': {'message': 'Insufficient Balance', 'code': 'insufficient_balance_error'}}",
+        "quota_error",
+        BUDGET_OR_CONTEXT,
+    ),
+    (
+        "Error code: 402 - {'error': {'message': 'The account or API key has insufficient credits.', 'code': 'payment_required'}}",
+        "quota_error",
+        BUDGET_OR_CONTEXT,
+    ),
+    (
+        "Error code: 402 - {'type': 'error', 'error': {'type': 'billing_error', 'message': 'There is an issue with your billing or payment information.'}}",
+        "quota_error",
+        BUDGET_OR_CONTEXT,
+    ),
     # --- 永久族：鉴权 / schema 拒绝 / capability / 配置 --------------------
     ("401 unauthorized", "auth_error", PERMANENT),
     ("invalid params, duplicate tool_call id: call_1", "tool_protocol_error", PERMANENT),
@@ -788,3 +811,206 @@ def test_litellm_rate_limit_object_status_does_not_short_circuit_keyword_table()
     )
     assert bare.category == "provider_protocol_error"
     assert bare.retryable is False
+
+
+# ---------------------------------------------------------------------------
+# HTTP 402 欠费分类：关键词表补 balance/credit 字样 + 结构化状态块 402 分支。
+# 欠费（quota_error/不可重试）与认证（401/403）、限流（429）、请求参数错误
+# （400）语义不同：重发同一请求必然复现，恢复动作是充值/换凭据。
+# ---------------------------------------------------------------------------
+
+
+def test_http_402_statused_exception_is_quota_error_never_auth_or_rate_limit():
+    # 对象携带 status_code=402 且文案无欠费关键词（部分网关只回
+    # "Payment Required"）：由结构化状态块的新 402 分支定类，细节记 httpStatus。
+    exc = _StatusedError("Error code: 402 - Payment Required", status_code=402)
+    bare = classify_exception(exc)
+    assert bare.category == "quota_error"
+    assert bare.retryable is False
+    assert bare.details.get("httpStatus") == 402
+
+    classification = classify_error(exc)
+    assert classification.category == "quota_error"
+    assert classification.disposition == BUDGET_OR_CONTEXT
+    assert classification.retryable is False
+    # 红线：不得落到请求参数错误 / 认证失败 / 限流。
+    assert bare.category != "provider_protocol_error"
+    assert bare.category != "auth_error"
+    assert bare.category != "rate_limit"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Error code: 402 - {'error': {'message': 'Insufficient Balance', 'code': 'insufficient_balance_error'}}",
+        "Error code: 402 - {'error': {'message': 'The account or API key has insufficient credits.', 'code': 'payment_required'}}",
+        "Error code: 402 - {'type': 'error', 'error': {'type': 'billing_error', 'message': 'There is an issue with your billing or payment information.'}}",
+    ],
+    ids=["deepseek-402", "openrouter-402", "anthropic-402"],
+)
+def test_http_402_vendor_bodies_classify_quota_error(message):
+    # 回归红线：402 欠费文案此前整批落 provider_protocol_error（兜底），修复
+    # 后必须是 quota_error，且绝不落认证/限流/请求参数错误。
+    bare = classify_exception(Exception(message))
+    assert bare.category == "quota_error", message
+    assert bare.retryable is False, message
+    assert bare.category != "provider_protocol_error", message
+    assert bare.category != "auth_error", message
+    assert bare.category != "rate_limit", message
+
+    classification = classify_error(Exception(message))
+    assert classification.category == "quota_error", message
+    assert classification.disposition == BUDGET_OR_CONTEXT, message
+
+
+def test_http_402_statused_error_with_balance_message_prefers_keyword_path():
+    # 对象携带 402 且文案含 "Insufficient Balance"：关键词表先于结构化状态块
+    # 命中，同为 quota_error（与既有先关键词后状态码的分支顺序一致）。
+    bare = classify_exception(_StatusedError("Insufficient Balance", status_code=402))
+    assert bare.category == "quota_error"
+    assert bare.retryable is False
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Error code: 4020 - upstream trace anomaly",
+        "HTTP 4020 gateway logged an odd status",
+        "trace id 40210 completed",
+    ],
+)
+def test_http_402_digit_neighbors_do_not_trigger_quota(message):
+    # "4020"/"40210" 不是独立 402 token：结构化状态码词边界要求三位数后紧跟
+    # 非数字，纯数字邻居不得把无关数字误判成欠费。
+    bare = classify_exception(Exception(message))
+    assert bare.category != "quota_error", message
+    classification = classify_error(Exception(message))
+    assert classification.category == "provider_protocol_error", message
+    assert classification.disposition == PERMANENT, message
+
+
+def test_gateway_chinese_quota_phrase_stays_rate_limit_not_quota():
+    # 红线（两层语义不同，防误并）：one-api/new-api 系网关的「令牌额度已耗尽」
+    # 是中转令牌调度语义（可换 key/等待），仍按限流可重试处理；新欠费关键词
+    # （balance/credit）不得把它吞进 quota_error。
+    message = "令牌额度已耗尽"
+    bare = classify_exception(Exception(message))
+    assert bare.category == "rate_limit"
+    assert bare.retryable is True
+
+    classification = classify_error(Exception(message))
+    assert classification.category == "rate_limit"
+    assert classification.disposition == TRANSIENT_RETRYABLE
+
+
+def test_litellm_payment_required_error_classifies_quota_error():
+    # litellm 通道（生产 chat_completions 路径）：1.113.1 的 openai 兼容映射
+    # 对 402 抛 PaymentRequiredError（对象自带 status_code=402）。
+    pytest.importorskip("litellm")
+    from litellm import PaymentRequiredError as LiteLLMPaymentRequiredError
+
+    # 带 DeepSeek 欠费文案：关键词路径命中。
+    keyworded = classify_error(
+        LiteLLMPaymentRequiredError(
+            message="Error code: 402 - Insufficient Balance",
+            model="review-model",
+            llm_provider="openai",
+        )
+    )
+    assert keyworded.category == "quota_error"
+    assert keyworded.disposition == BUDGET_OR_CONTEXT
+    assert keyworded.retryable is False
+
+    # 文案无欠费关键词（litellm 包装消息只带状态码）：结构化 402 分支兜底，
+    # 不再落 provider_protocol_error，细节记 httpStatus=402。
+    bare = classify_exception(
+        LiteLLMPaymentRequiredError(
+            message="Error code: 402 - upstream declined the request",
+            model="review-model",
+            llm_provider="openai",
+        )
+    )
+    assert bare.category == "quota_error"
+    assert bare.retryable is False
+    assert bare.details.get("httpStatus") == 402
+
+    neutral = classify_error(
+        LiteLLMPaymentRequiredError(
+            message="Error code: 402 - upstream declined the request",
+            model="review-model",
+            llm_provider="openai",
+        )
+    )
+    assert neutral.category == "quota_error"
+    assert neutral.disposition == BUDGET_OR_CONTEXT
+
+
+def test_deepseek_raw_backend_402_response_classifies_quota_error(monkeypatch):
+    # 真实 HTTP 客户端路径端到端：本地桩 HTTP 服务返回 402 + DeepSeek 脱敏
+    # 响应体，生产 DeepSeek raw 后端（openai SDK，_deepseek_completion_backend
+    # 同款）收到后抛 APIStatusError（对象携带 status_code=402，str 为
+    # "Error code: 402 - Insufficient Balance"），按欠费归 quota_error。
+    # 桩服务写法照 tests/test_llm_stream_http_timing.py 的现有模式。
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            body = json.dumps(
+                {
+                    "error": {
+                        "message": "Insufficient Balance",
+                        "code": "insufficient_balance_error",
+                    }
+                }
+            ).encode("utf-8")
+            self.send_response(402)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.handle_request, daemon=True)
+    thread.start()
+    _host, port = server.server_address
+
+    # _deepseek_completion_backend 会把回环地址追加进 NO_PROXY 环境变量；
+    # monkeypatch 登记原值，测试结束后自动恢复，不泄漏到其它用例。
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.setenv(name, os.environ.get(name, ""))
+
+    caught = None
+    try:
+        try:
+            _deepseek_completion_backend(
+                {
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "sk-redacted-test",
+                    "model": "deepseek/deepseek-chat",
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "stream": False,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 断言前的分类即测试目标
+            caught = exc
+    finally:
+        server.server_close()
+    thread.join(timeout=2)
+
+    assert caught is not None
+    # openai SDK 的状态码映射表没有 402，抛通用 APIStatusError（保留
+    # status_code 属性），这正是结构化 402 证据的来源。
+    assert getattr(caught, "status_code", None) == 402
+
+    bare = classify_exception(caught)
+    assert bare.category == "quota_error"
+    assert bare.retryable is False
+
+    classification = classify_error(caught)
+    assert classification.category == "quota_error"
+    assert classification.disposition == BUDGET_OR_CONTEXT
+    assert classification.retryable is False
