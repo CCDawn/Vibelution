@@ -241,17 +241,7 @@ Do not retry a blocked merge directly from `main`. If a blocked worktree needs a
 
 ## Shared Files
 
-Avoid concurrent edits to shared hot files unless the current main integration session has explicitly serialized the work:
-
-- `agent.py`
-- `core/web/app.py`
-- `core/web/services/session_service.py`
-- `core/web/services/runtime_service.py`
-- `web/src/api/types.ts`
-- `web/src/i18n/dictionary.ts`
-- `tests/test_web_app.py`
-- inventory `activePaths.memory/**`
-- Git common-dir coordination registry
+Shared hot files are enumerated once in [development-standard.md §7](../standards/development-standard.md#7-shared-hot-files); that list — including resolved external `<active-memory>/**` inventory state and the live Git common-dir coordination registry — is the single authority, and this section does not duplicate it. Avoid concurrent edits to any listed hot file unless the current main integration session has explicitly serialized the work.
 
 Project memory is external single-writer state. Parallel Agents should write append-only memory proposals or report lane/update payloads; the current memory-sync step applies them after code merges. Live claim and territory ownership stays in the Git common-dir registry, not project memory.
 

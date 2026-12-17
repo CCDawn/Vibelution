@@ -105,9 +105,9 @@
 
 ## 热文件（改前 claim）
 
-`agent.py` · `session/*` 热路径 · `team_workflow` residual/facade · `ChatCodingRoute` / Teams workbench model · `core/llm/payload_builder.py` · `client.py` · wire registry · 共享 DTO · VUI 公共 primitive
+热点文件唯一枚举在 [development-standard.md §7](../standards/development-standard.md#7-shared-hot-files)，改前按该节做 claim 与串行；多 Agent 并发语义见 [worktree-collaboration.md](../agents/worktree-collaboration.md#shared-files)。
 
-→ 标准 §7；多 Agent：`docs/agents/worktree-collaboration.md`。
+高频文件分层另见测试矩阵 [`tests/test_matrix.yaml`](../../tests/test_matrix.yaml) 的聚焦规则（`llm-client-core`、`config-schema-hotspots`、`team-workflow-route-hotfiles`、`electron-main-shell` 等），改哪测哪按矩阵选。
 
 ---
 

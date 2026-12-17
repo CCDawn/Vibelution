@@ -270,7 +270,7 @@ The local quality gate is evidence-producing, not lifecycle-owning. `scripts/loc
 
 ## 7. Shared Hot Files
 
-Treat these as shared hot files. They may be edited, but require active-claim review, narrow impact scope, scoped staging, stronger validation evidence, and a final reconciliation note:
+Treat these as shared hot files. They may be edited, but require active-claim review, narrow impact scope, scoped staging, stronger validation evidence, and a final reconciliation note. This section is the single authoritative enumeration of shared hot files; other documents link here instead of re-enumerating the paths, and `tests/test_hot_file_list_contract.py` freezes that structure:
 
 - `AGENTS.md`;
 - `docs/standards/development-standard.md`;
