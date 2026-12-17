@@ -85,6 +85,14 @@ function normalizedTurnId(value: unknown): string {
   return turnId.startsWith("live:") ? turnId.slice("live:".length) : turnId;
 }
 
+function documentPageHidden(): boolean {
+  if (typeof document === "undefined") {
+    return false;
+  }
+  const visibilityState: string = document.visibilityState;
+  return visibilityState === "hidden" || visibilityState === "prerender";
+}
+
 function sessionTurnIdForMessage(message: SessionDetail["messages"][number]): string {
   return normalizedTurnId(message.metadata?.turnId || message.metadata?.turn_id
     || (message.role === "assistant" ? message.turnId : ""));
@@ -387,6 +395,8 @@ export function useSessionDetailStream({
     const assistantDeltaScheduler = createSessionAssistantDeltaScheduler({
       nowMs: chatStreamPerformanceNowMs,
     });
+    let pageHidden = documentPageHidden();
+    assistantDeltaScheduler.setHidden(pageHidden);
     let assistantDeltaApplyFrame: number | null = null;
     let frameScheduledAtMs = 0;
     let rejectedSessionStreamRouteLogged = false;
@@ -765,7 +775,7 @@ export function useSessionDetailStream({
           window.cancelAnimationFrame(assistantDeltaApplyFrame);
           assistantDeltaApplyFrame = null;
         }
-        const frozenCount = assistantDeltaScheduler.pendingCount;
+        const frozenCount = assistantDeltaScheduler.pendingFrameCount;
         assistantDeltaScheduler.cancel();
         const frozenStats = normalizeSessionStreamApplyStats(
           sessionStreamApplyStatsRef.current[streamSessionId],
@@ -810,6 +820,19 @@ export function useSessionDetailStream({
             heldCount: drainHold.heldCount,
           },
         });
+        // A bounded catch-up drain can leave older frames behind the held
+        // frame in the queue. The gate holds everything behind a gap until
+        // watermark recovery; discard the remainder too so a post-recovery
+        // re-baseline cannot apply pre-recovery frames out of order.
+        if (assistantDeltaScheduler.pendingCount > 0) {
+          const remainingHeld = assistantDeltaScheduler.pendingFrameCount;
+          assistantDeltaScheduler.cancel();
+          const heldStats = normalizeSessionStreamApplyStats(
+            sessionStreamApplyStatsRef.current[streamSessionId],
+          );
+          heldStats.dropped += remainingHeld;
+          sessionStreamApplyStatsRef.current[streamSessionId] = heldStats;
+        }
         sessionStreamRecovery.request(drainHold.watermark);
       }
       if (!decision.applied) {
@@ -859,7 +882,10 @@ export function useSessionDetailStream({
     }
 
     function scheduleAssistantDeltaFrame() {
-      if (assistantDeltaApplyFrame !== null || disposed) {
+      // A hidden page never fires requestAnimationFrame; keep coalescing in
+      // the scheduler and resume from the visibilitychange handler instead of
+      // leaving one pending callback to drain an unbounded backlog on return.
+      if (assistantDeltaApplyFrame !== null || disposed || pageHidden) {
         return;
       }
       frameScheduledAtMs = chatStreamPerformanceNowMs();
@@ -995,7 +1021,7 @@ export function useSessionDetailStream({
         // onerror fires on every failed reconnect attempt; keep the first
         // timestamp so the duration counter measures the whole outage.
         setStreamDisconnectedSinceMs((current) => current ?? Date.now());
-        const pendingAssistantDeltaCount = assistantDeltaScheduler.pendingCount;
+        const pendingAssistantDeltaCount = assistantDeltaScheduler.pendingFrameCount;
         applyPendingAssistantDeltas("close");
         // The stream reports an error on every reconnect attempt while it keeps
         // failing. Each authoritative refetch rewrites the session cache and
@@ -1219,6 +1245,32 @@ export function useSessionDetailStream({
     stream.addEventListener("stream_resume", handleStreamResume as EventListener);
     stream.addEventListener("session_journal_event", handleSessionJournalEvent as EventListener);
 
+    function handleVisibilityChange() {
+      if (disposed) {
+        return;
+      }
+      const hidden = documentPageHidden();
+      if (hidden === pageHidden) {
+        return;
+      }
+      pageHidden = hidden;
+      assistantDeltaScheduler.setHidden(hidden);
+      if (hidden) {
+        if (assistantDeltaApplyFrame !== null) {
+          window.cancelAnimationFrame(assistantDeltaApplyFrame);
+          assistantDeltaApplyFrame = null;
+        }
+        frameScheduledAtMs = 0;
+        return;
+      }
+      if (assistantDeltaScheduler.pendingCount > 0) {
+        scheduleAssistantDeltaFrame();
+      }
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
     return () => {
       // Route/session switch or unmount: detach this effect's projection state
       // synchronously BEFORE touching the UI. Any pending payload from the old
@@ -1260,6 +1312,9 @@ export function useSessionDetailStream({
       stream.removeEventListener("assistant_delta", handleAssistantDelta as EventListener);
       stream.removeEventListener("stream_resume", handleStreamResume as EventListener);
       stream.removeEventListener("session_journal_event", handleSessionJournalEvent as EventListener);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       releaseSessionStream(streamSessionId, stream);
       if (!closeTelemetryFired) {
         postBrowserTelemetry({
