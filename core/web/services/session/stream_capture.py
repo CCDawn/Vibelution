@@ -29,6 +29,7 @@ Capture invariants（回归保护清单，行为测试见 tests/test_stream_capt
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 import time
@@ -205,6 +206,8 @@ class SessionTurnCapture:
     _tool_loop_last_failure: str = ""
     _committed_content_length: int = 0
     _latest_tool_feedback_sequence: int = 0
+    _thought_summary_prefix: str = field(default="", repr=False, compare=False)
+    _thought_summary_value: str = field(default="", repr=False, compare=False)
     _turn_mismatch_discard_recorded: bool = False
     _display_order_item_ids: set[str] = field(default_factory=set, repr=False)
     _native_thought_item_id: str = ""
@@ -270,37 +273,42 @@ class SessionTurnCapture:
         s = _service()
         cleaned = s._sanitize_thought_delta_text(text)
         if cleaned:
-            previous_total = self.thought
-            previous_segment = self._latest_thought_text if self._latest_thought_sequence else ""
-            if previous_total and not previous_segment and cleaned == previous_total:
-                self._mark_repeated_thought_after_boundary()
-                return
-            next_total, next_text = self._resolve_thought_text_update(cleaned, previous_total, previous_segment)
-            if not next_text:
-                return
-            if not previous_segment and self._is_repeated_recorded_thought(next_text):
-                self._mark_repeated_thought_after_boundary()
-                return
-            if previous_segment and next_text == previous_segment:
-                self.thought = next_total
-                return
+            self._note_cleaned_thought(cleaned)
+
+    def _note_cleaned_thought(self, cleaned: str) -> None:
+        if not cleaned:
+            return
+        previous_total = self.thought
+        previous_segment = self._latest_thought_text if self._latest_thought_sequence else ""
+        if previous_total and not previous_segment and cleaned == previous_total:
+            self._mark_repeated_thought_after_boundary()
+            return
+        next_total, next_text = self._resolve_thought_text_update(cleaned, previous_total, previous_segment)
+        if not next_text:
+            return
+        if not previous_segment and self._is_repeated_recorded_thought(next_text):
+            self._mark_repeated_thought_after_boundary()
+            return
+        if previous_segment and next_text == previous_segment:
             self.thought = next_total
-            self._latest_thought_text = next_text
-            self._pending_related_thought_sequence = 0
-            if self._latest_thought_sequence:
-                self._update_latest_thought_event(next_text)
-                self._remember_recorded_thought(self._latest_thought_sequence, next_text)
-            else:
-                self._latest_thought_sequence = self._append_feedback_event(
-                    {
-                        "kind": "thought",
-                        "status": "running",
-                        "revision": 0,
-                        "summary": trim_lines(next_text, max_lines=2),
-                        "resultPreview": next_text,
-                    }
-                )
-                self._remember_recorded_thought(self._latest_thought_sequence, next_text)
+            return
+        self.thought = next_total
+        self._latest_thought_text = next_text
+        self._pending_related_thought_sequence = 0
+        if self._latest_thought_sequence:
+            self._update_latest_thought_event(next_text)
+            self._remember_recorded_thought(self._latest_thought_sequence, next_text)
+        else:
+            self._latest_thought_sequence = self._append_feedback_event(
+                {
+                    "kind": "thought",
+                    "status": "running",
+                    "revision": 0,
+                    "summary": trim_lines(next_text, max_lines=2),
+                    "resultPreview": next_text,
+                }
+            )
+            self._remember_recorded_thought(self._latest_thought_sequence, next_text)
 
     def _mark_repeated_thought_after_boundary(self) -> None:
         s = _service()
@@ -353,8 +361,23 @@ class SessionTurnCapture:
         next_segment = f"{previous_segment}{cleaned}" if previous_segment else cleaned
         return next_total, next_segment
 
+    def _thought_summary_for(self, text: str) -> str:
+        prefix = self._thought_summary_prefix
+        if prefix and text.startswith(prefix):
+            return self._thought_summary_value
+        summary = trim_lines(text, max_lines=2)
+        sealed = _sealed_two_line_prefix(text)
+        if sealed:
+            self._thought_summary_prefix = sealed
+            self._thought_summary_value = summary
+        else:
+            self._thought_summary_prefix = ""
+            self._thought_summary_value = ""
+        return summary
+
     def _update_latest_thought_event(self, text: str) -> None:
         s = _service()
+        summary = self._thought_summary_for(text)
         for index in range(len(self.feedback_events) - 1, -1, -1):
             latest = self.feedback_events[index]
             if (
@@ -364,7 +387,7 @@ class SessionTurnCapture:
                 updated = dict(latest)
                 updated["status"] = "running"
                 updated["revision"] = s._coerce_nonnegative_int(latest.get("revision")) + 1
-                updated["summary"] = trim_lines(text, max_lines=2)
+                updated["summary"] = summary
                 updated["resultPreview"] = text
                 updated["timestamp"] = s._now_timestamp()
                 self.feedback_events[index] = updated
@@ -871,6 +894,574 @@ class SessionTurnCapture:
                 return
         self._append_tool_feedback_event(tool_call, related_thought_sequence=related_thought_sequence)
 
+_INCREMENTAL_TEXT_SENTINEL = "\x01"
+
+_NAMED_PROTOCOL_BLOCK_PATTERN = r"(?:state|active_components|invoke|parameter)"
+_PROTOCOL_BLOCK_OPEN_RE = re.compile(
+    rf"<(?P<named>{_NAMED_PROTOCOL_BLOCK_PATTERN})\b[^>]*>"
+    r"|<(?P<tool>[\w:.-]*tool_call)\b[^>]*>"
+    r"|<(?P<dsml>[^>\n]*DSML[^>]*)>",
+    re.IGNORECASE,
+)
+_PROTOCOL_BLOCK_CLOSE_RE = re.compile(
+    rf"</(?P<named>{_NAMED_PROTOCOL_BLOCK_PATTERN})\s*>"
+    r"|</(?P<tool>[\w:.-]*tool_call)\s*>"
+    r"|</(?P<dsml>[^>\n]*DSML[^>]*)>",
+    re.IGNORECASE,
+)
+_PROTOCOL_STANDALONE_TAG_RE = re.compile(
+    rf"</?(?:{_NAMED_PROTOCOL_BLOCK_PATTERN})[^>]*>"
+    r"|</?[\w:.-]*tool_call[^>]*>"
+    r"|</?[^>\n]*DSML[^>]*>",
+    re.IGNORECASE,
+)
+_PROTOCOL_TAG_PREFIX_RE = re.compile(
+    rf"</?(?:"
+    rf"{_NAMED_PROTOCOL_BLOCK_PATTERN}\b"
+    r"|[\w:.-]*tool_call\b"
+    r"|[^>\n]*DSML)",
+    re.IGNORECASE,
+)
+_THINK_TAG_TOKEN_RE = re.compile(r"</?(?:think|thinking)[^>]*>", re.IGNORECASE)
+_THINK_TAG_PREFIX_RE = re.compile(r"</?think", re.IGNORECASE)
+_VISIBLE_THINK_OPEN_RE = re.compile(r"<(?:think|thinking)\b[^>]*>", re.IGNORECASE)
+_VISIBLE_THINK_CLOSE_RE = re.compile(r"</(?:think|thinking)\s*>", re.IGNORECASE)
+_VISIBLE_FOREIGN_CLOSE_RE = re.compile(r"</([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*>", re.IGNORECASE)
+_SUSPECT_TAG_PREFIX_RE = re.compile(
+    r"</?(?:state|active_components|invoke|parameter|think)"
+    r"|</?[\w:.-]*tool_call"
+    r"|</?[^>\n]*DSML",
+    re.IGNORECASE,
+)
+_SPECIAL_LINE_BREAK_RE = re.compile(r"[\v\f\x1c-\x1e\x85\u2028\u2029]")
+_CR_OR_LF_RE = re.compile(r"[\r\n]")
+_TEXT_PAYLOAD_KEYS = frozenset(
+    ("content", "text", "delta", "visible", "thought", "visibleText", "thoughtText")
+)
+_ENVELOPE_PAYLOAD_KEYS = frozenset(
+    ("message", "payload", "messages", "items", "history", "parts", "chunks")
+)
+_CONTROL_MARKER_KEYWORDS = ("outcome", "task_outcome", "status")
+_BARE_CONTROL_MARKER_VALUES = (
+    "done",
+    "success",
+    "failed",
+    "ready",
+    "blocked",
+    "needs_input",
+    "progress",
+)
+_COMPLETE_PROTOCOL_TAG_NAMES = (
+    "state",
+    "active_components",
+    "invoke",
+    "parameter",
+    "tool_call",
+    "think",
+    "thinking",
+)
+_THINK_TRAILING_PREFIXES = ("thi", "think", "thinking")
+
+
+def _strip_trailing_partial_fast(
+    text: str,
+    *,
+    extra_prefixes: tuple[str, ...] = (),
+) -> str:
+    """Fast equivalent of the protocol module's trailing partial tag stripper."""
+
+    cleaned = text
+    names = _COMPLETE_PROTOCOL_TAG_NAMES + tuple(extra_prefixes)
+    while True:
+        length = len(cleaned)
+        if not length:
+            return cleaned
+        effective_end = length - 1 if cleaned.endswith("\n") else length
+        if effective_end <= 0:
+            return cleaned
+        lt = cleaned.rfind("<", 0, effective_end)
+        if lt < 0:
+            return cleaned
+        if (
+            cleaned.rfind(">", lt + 1, effective_end) >= 0
+            or cleaned.rfind("\n", lt + 1, effective_end) >= 0
+        ):
+            return cleaned
+        normalized = cleaned[lt + 1 : effective_end].strip().lower()
+        token = normalized.split()[0].strip().lstrip("/").strip() if normalized else ""
+        if not token or "dsml" in normalized or any(name.startswith(token) for name in names):
+            cleaned = cleaned[:lt]
+            continue
+        return cleaned
+
+
+def _sealed_two_line_prefix(text: str) -> str:
+    """Return the prefix whose first two non-empty lines are fixed, if any.
+
+    ``trim_lines`` only reads the first two non-empty lines.  Once the second
+    line is terminated by a newline, appending more text cannot change the
+    summary as long as the original prefix stays intact.
+    """
+
+    if "\n" not in text and "\r" not in text:
+        return ""
+    if _SPECIAL_LINE_BREAK_RE.search(text):
+        return ""
+    length = len(text)
+    pos = 0
+    nonempty = 0
+    while pos < length:
+        match = _CR_OR_LF_RE.search(text, pos)
+        if match is not None:
+            line_end = match.start()
+            if text[line_end] == "\r" and line_end + 1 < length and text[line_end + 1] == "\n":
+                next_pos = line_end + 2
+            else:
+                next_pos = line_end + 1
+        else:
+            line_end = length
+            next_pos = length
+        if text[pos:line_end].strip():
+            nonempty += 1
+            if nonempty >= 2:
+                if match is None:
+                    return ""
+                return text[:next_pos]
+        pos = next_pos
+    return ""
+
+
+def _marker_prefix_or_match(low: str) -> bool:
+    """Whether a lower-cased, left-stripped line can be/remain a marker line."""
+
+    if not low:
+        return True
+    if low.startswith("["):
+        for keyword in _CONTROL_MARKER_KEYWORDS:
+            head = f"[{keyword}"
+            if head.startswith(low):
+                return True
+            if not low.startswith(head):
+                continue
+            tail = low[len(head):]
+            if not tail or tail[0] in (" ", "	", "\f", "\v"):
+                return True
+            if tail[0] != "=":
+                continue
+            close = tail.find("]")
+            if close < 0:
+                return True
+            after = tail[close + 1:]
+            return after.strip(" 	") == ""
+        if "[system:".startswith(low):
+            return True
+        system_tail = low[len("[system:"):] if low.startswith("[system:") else None
+        if system_tail is not None:
+            for phrase in (
+                " empty message content sanitized to satisfy protocol]",
+                " empty message content sanitised to satisfy protocol]",
+            ):
+                if phrase.startswith(system_tail):
+                    return True
+                if system_tail.startswith(phrase):
+                    return system_tail[len(phrase):].strip(" 	") == ""
+            return False
+        return False
+    for keyword in _CONTROL_MARKER_KEYWORDS:
+        if keyword.startswith(low):
+            return True
+        if not low.startswith(keyword):
+            continue
+        tail = low[len(keyword):]
+        if not tail or tail[0] in (" ", "	", "\f", "\v"):
+            return True
+        if tail[0] != "=":
+            continue
+        value_part = tail[1:].lstrip(" 	\f\v")
+        if not value_part:
+            return True
+        if any(value.startswith(value_part) for value in _BARE_CONTROL_MARKER_VALUES):
+            return True
+        for value in _BARE_CONTROL_MARKER_VALUES:
+            if value_part.startswith(value):
+                return value_part[len(value):].strip(" 	") == ""
+        return False
+    return False
+
+
+def _line_could_be_control_marker(line: str) -> bool:
+    """Whether an unterminated line must stay mutable in the tail.
+
+    A line is unsafe when it is currently a marker line at end-of-string,
+    can still become one after more characters arrive, or starts with a tag
+    whose removal could expose a marker.
+    """
+
+    if "\r" in line or _SPECIAL_LINE_BREAK_RE.search(line):
+        return True
+    stripped = line.lstrip(" 	")
+    if not stripped:
+        return True
+    if "<" in stripped:
+        before = stripped.split("<", 1)[0].strip()
+        if not before:
+            return True
+        return _marker_prefix_or_match(before.lower())
+    return _marker_prefix_or_match(stripped.lower())
+
+
+def _match_block_kind(match: re.Match[str]) -> tuple[str, str]:
+    named = match.group("named")
+    if named:
+        return "named", named.lower()
+    if match.groupdict().get("tool") is not None:
+        return "tool", ""
+    return "dsml", ""
+
+
+def _drop_open_blocks(open_blocks: list[tuple[str, str, int]], kind: str, name: str) -> None:
+    for index, (entry_kind, entry_name, _start) in enumerate(open_blocks):
+        if entry_kind == kind and (kind != "named" or entry_name == name):
+            del open_blocks[index:]
+            return
+
+
+def _trailing_lt_start(raw: str, start: int, end: int) -> int | None:
+    """Start of a trailing `<...` cascade that a chunk sanitizer could touch."""
+
+    if end <= start:
+        return None
+    effective_end = end - 1 if raw[end - 1] == "\n" else end
+    if effective_end <= start:
+        return None
+    last_gt = raw.rfind(">", start, effective_end)
+    last_nl = raw.rfind("\n", start, effective_end)
+    boundary = last_gt if last_gt > last_nl else last_nl
+    region_start = boundary + 1 if boundary >= start else start
+    if region_start >= effective_end:
+        return None
+    found = raw.find("<", region_start, effective_end)
+    return found if found >= 0 else None
+
+
+def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) -> tuple[int, bool]:
+    """Largest prefix that is stable w.r.t. protocol tag removal.
+
+    Returns ``(limit, unclosed_visible_think)``.  ``limit`` is the first
+    position where an open protocol/think block, an unfinished suspect tag
+    token, or an unclosed visible think block obstructs freezing.
+    """
+
+    length = len(raw)
+    open_blocks: list[tuple[str, str, int]] = []
+    suspect_limit = length
+    visible_unclosed_think = False
+    index = start
+    while index < length:
+        lt = raw.find("<", index)
+        if lt < 0:
+            break
+        if strip_think_blocks and open_blocks and open_blocks[-1][0] == "think":
+            match = _VISIBLE_THINK_CLOSE_RE.match(raw, lt)
+            if match is not None:
+                _drop_open_blocks(open_blocks, "think", "")
+                index = match.end()
+                continue
+            match = _VISIBLE_FOREIGN_CLOSE_RE.match(raw, lt)
+            if match is not None:
+                if match.group(1).lower() not in {"think", "thinking"}:
+                    _drop_open_blocks(open_blocks, "think", "")
+                    index = match.end()
+                    continue
+                token = _THINK_TAG_TOKEN_RE.match(raw, lt)
+                if token is not None:
+                    index = token.end()
+                    continue
+                index = lt + 1
+                continue
+            token = _THINK_TAG_TOKEN_RE.match(raw, lt)
+            if token is not None:
+                index = token.end()
+                continue
+            index = lt + 1
+            continue
+        if raw.startswith("</", lt):
+            match = _PROTOCOL_BLOCK_CLOSE_RE.match(raw, lt)
+            if match is not None:
+                kind, name = _match_block_kind(match)
+                _drop_open_blocks(open_blocks, kind, name)
+                index = match.end()
+                continue
+            match = _THINK_TAG_TOKEN_RE.match(raw, lt)
+            if match is not None:
+                index = match.end()
+                continue
+            match = _PROTOCOL_STANDALONE_TAG_RE.match(raw, lt)
+            if match is not None:
+                index = match.end()
+                continue
+            if _SUSPECT_TAG_PREFIX_RE.match(raw, lt):
+                suspect_limit = lt
+                if strip_think_blocks and _THINK_TAG_PREFIX_RE.match(raw, lt):
+                    visible_unclosed_think = True
+                break
+            index = lt + 1
+            continue
+        match = _PROTOCOL_BLOCK_OPEN_RE.match(raw, lt)
+        if match is not None:
+            kind, name = _match_block_kind(match)
+            open_blocks.append((kind, name, lt))
+            index = match.end()
+            continue
+        if strip_think_blocks:
+            match = _VISIBLE_THINK_OPEN_RE.match(raw, lt)
+            if match is not None:
+                open_blocks.append(("think", "", lt))
+                index = match.end()
+                continue
+            match = _THINK_TAG_TOKEN_RE.match(raw, lt)
+            if match is not None:
+                index = match.end()
+                continue
+            if _THINK_TAG_PREFIX_RE.match(raw, lt):
+                suspect_limit = lt
+                visible_unclosed_think = True
+                break
+        else:
+            match = _THINK_TAG_TOKEN_RE.match(raw, lt)
+            if match is not None:
+                index = match.end()
+                continue
+            if _THINK_TAG_PREFIX_RE.match(raw, lt):
+                suspect_limit = lt
+                break
+        match = _PROTOCOL_STANDALONE_TAG_RE.match(raw, lt)
+        if match is not None:
+            index = match.end()
+            continue
+        if _SUSPECT_TAG_PREFIX_RE.match(raw, lt):
+            suspect_limit = lt
+            break
+        index = lt + 1
+    limit = suspect_limit
+    if open_blocks:
+        limit = min(limit, min(entry[2] for entry in open_blocks))
+        if strip_think_blocks and any(entry[0] == "think" for entry in open_blocks):
+            visible_unclosed_think = True
+    return limit, visible_unclosed_think
+
+
+def _incremental_freeze_cut(raw: str, start: int, *, strip_think_blocks: bool) -> tuple[int, bool]:
+    if start >= len(raw):
+        return start, False
+    limit, visible_unclosed_think = _scan_protocol_tag_limit(
+        raw, start, strip_think_blocks=strip_think_blocks
+    )
+    if limit < start:
+        limit = start
+    while limit > start:
+        changed = False
+        trailing_start = _trailing_lt_start(raw, start, limit)
+        if trailing_start is not None and trailing_start < limit:
+            limit = trailing_start
+            changed = True
+        elif raw[limit - 1] != "\n":
+            line_start = raw.rfind("\n", 0, limit) + 1
+            if _line_could_be_control_marker(raw[line_start:limit]):
+                new_limit = line_start if line_start >= start else start
+                if new_limit < limit:
+                    limit = new_limit
+                    changed = True
+        if not changed:
+            prefix_limit, _ = _scan_protocol_tag_limit(
+                raw[:limit], start, strip_think_blocks=strip_think_blocks
+            )
+            if prefix_limit < start:
+                prefix_limit = start
+            if prefix_limit < limit:
+                limit = prefix_limit
+                changed = True
+        if not changed:
+            break
+    return limit, visible_unclosed_think
+
+
+def _join_incremental_cleaned(prefix: str, chunk: str) -> str:
+    if not prefix:
+        return chunk
+    if not chunk:
+        return prefix
+    trailing = 0
+    while trailing < len(prefix) and prefix[-1 - trailing] == "\n":
+        trailing += 1
+    leading = 0
+    while leading < len(chunk) and chunk[leading] == "\n":
+        leading += 1
+    if trailing and leading and trailing + leading > 2:
+        keep_tail = max(0, 2 - min(trailing, 2))
+        if leading > keep_tail:
+            chunk = chunk[leading - keep_tail:] if keep_tail else chunk[leading:]
+        if trailing > 2:
+            prefix = prefix[: len(prefix) - (trailing - 2)]
+    return prefix + chunk
+
+
+def _top_level_text_json_would_coerce(snapshot: str) -> bool:
+    left = snapshot.lstrip()
+    if not left or left[0] not in "{[":
+        return False
+    right = snapshot.rstrip()
+    if not right or right[-1] not in "}]":
+        return False
+    try:
+        parsed = json.loads(snapshot)
+    except (TypeError, ValueError):
+        return False
+    if isinstance(parsed, dict):
+        return any(key in parsed for key in _TEXT_PAYLOAD_KEYS) or any(
+            key in parsed for key in _ENVELOPE_PAYLOAD_KEYS
+        )
+    if isinstance(parsed, list):
+        if not parsed:
+            return False
+        for item in parsed:
+            if isinstance(item, (str, bytes, bytearray, memoryview, dict)):
+                continue
+            if getattr(item, "content", None) is not None:
+                continue
+            return False
+        return True
+    return False
+
+
+def _plain_chunk_for_sanitizer(chunk: str) -> bool:
+    return not any(char in chunk for char in "<[={")
+
+
+def _collapse_plain_newlines(chunk: str) -> str:
+    newline = chr(10)
+    if newline * 3 not in chunk:
+        return chunk
+    return re.sub(newline + "{3,}", newline * 2, chunk)
+
+
+class _IncrementalStreamTextSanitizer:
+    """Incremental snapshot sanitizer for cumulative streamed thought/content.
+
+    Full snapshots grow monotonically in the common path.  We freeze a stable
+    prefix once it cannot be affected by later appends (no open protocol/think
+    block, no trailing partial tag, no unterminated control-marker line), clean
+    only the newly appended region, and sanitize the bounded unfrozen tail for
+    the current snapshot.  The result is identical to cleaning the whole
+    cumulative snapshot while doing O(total) sanitizer work.
+    """
+
+    def __init__(self, mode: str) -> None:
+        self._mode = mode
+        self._strip_think_blocks = mode == "content"
+        self.reset()
+
+    def reset(self) -> None:
+        self._raw = ""
+        self._frozen_len = 0
+        self._cleaned_prefix = ""
+        self._last_snapshot: str | None = None
+        self._last_result = ""
+
+    def _sanitize_full(self, text: str) -> str:
+        s = _service()
+        if self._mode == "thought":
+            return s._sanitize_thought_text(text)
+        return s._sanitize_message_content("assistant", text)
+
+    def _sanitize_delta(self, text: str) -> str:
+        s = _service()
+        if self._mode == "thought":
+            return s._sanitize_thought_delta_text(text)
+        return s._sanitize_message_delta_content("assistant", text)
+
+    def _sanitize_chunk(self, chunk: str, at_line_start: bool) -> str:
+        if not chunk:
+            return ""
+        if _plain_chunk_for_sanitizer(chunk):
+            return _collapse_plain_newlines(chunk)
+        guard_start = not at_line_start
+        if at_line_start and _top_level_text_json_would_coerce(chunk):
+            guard_start = True
+        prefix = _INCREMENTAL_TEXT_SENTINEL if guard_start else ""
+        suffix = _INCREMENTAL_TEXT_SENTINEL + "\n\n"
+        text = f"{prefix}{chunk}{suffix}"
+        cleaned = self._sanitize_delta(text)
+        if guard_start and cleaned.startswith(_INCREMENTAL_TEXT_SENTINEL):
+            cleaned = cleaned[1:]
+        if cleaned.endswith(suffix):
+            cleaned = cleaned[: -len(suffix)]
+        return cleaned
+
+    def _sanitize_tail(self, chunk: str, at_line_start: bool) -> str:
+        if not chunk:
+            return ""
+        if _plain_chunk_for_sanitizer(chunk):
+            return _collapse_plain_newlines(chunk)
+        guard_start = not at_line_start
+        if at_line_start and _top_level_text_json_would_coerce(chunk):
+            guard_start = True
+        text = f"{_INCREMENTAL_TEXT_SENTINEL}{chunk}" if guard_start else chunk
+        cleaned = self._sanitize_delta(text)
+        if guard_start and cleaned.startswith(_INCREMENTAL_TEXT_SENTINEL):
+            cleaned = cleaned[len(_INCREMENTAL_TEXT_SENTINEL):]
+        return cleaned
+
+    def sanitize(self, snapshot: str) -> str:
+        snapshot = str(snapshot or "")
+        if self._last_snapshot is not None and snapshot == self._last_snapshot:
+            return self._last_result
+        if self._raw and not snapshot.startswith(self._raw[: self._frozen_len]):
+            self.reset()
+        if snapshot and _top_level_text_json_would_coerce(snapshot):
+            self.reset()
+            result = self._sanitize_delta(snapshot).strip()
+            self._raw = snapshot
+            self._last_snapshot = snapshot
+            self._last_result = result
+            return result
+        cut, fallback_full = _incremental_freeze_cut(
+            snapshot,
+            self._frozen_len,
+            strip_think_blocks=self._strip_think_blocks,
+        )
+        if fallback_full:
+            self.reset()
+            result = self._sanitize_full(snapshot)
+            self._raw = snapshot
+            self._last_snapshot = snapshot
+            self._last_result = result
+            return result
+        if cut > self._frozen_len:
+            chunk = snapshot[self._frozen_len:cut]
+            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == "\n"
+            cleaned_chunk = self._sanitize_chunk(chunk, at_line_start)
+            self._cleaned_prefix = _join_incremental_cleaned(
+                self._cleaned_prefix, cleaned_chunk
+            )
+            self._frozen_len = cut
+        self._raw = snapshot
+        tail = snapshot[self._frozen_len:]
+        if tail:
+            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == "\n"
+            cleaned_tail = self._sanitize_tail(tail, at_line_start)
+            combined = _join_incremental_cleaned(self._cleaned_prefix, cleaned_tail)
+        else:
+            combined = self._cleaned_prefix
+        cleaned = _strip_trailing_partial_fast(
+            combined, extra_prefixes=_THINK_TRAILING_PREFIXES
+        )
+        result = cleaned.strip()
+        self._last_snapshot = snapshot
+        self._last_result = result
+        return result
+
+
 @dataclass
 class _SessionUiCaptureTextBatcher:
     session_id: str
@@ -887,10 +1478,58 @@ class _SessionUiCaptureTextBatcher:
     _pending_response_content: str = ""
     _pending_response_started_at: float = 0.0
     _published_response_content: str = ""
+    _thought_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _response_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _thought_publish_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _thought_live_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _response_publish_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _response_live_sanitizer: _IncrementalStreamTextSanitizer | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+
+    def _thought_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._thought_sanitizer is None:
+            self._thought_sanitizer = _IncrementalStreamTextSanitizer("thought")
+        return self._thought_sanitizer
+
+    def _response_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._response_sanitizer is None:
+            self._response_sanitizer = _IncrementalStreamTextSanitizer("content")
+        return self._response_sanitizer
+
+    def _thought_publish_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._thought_publish_sanitizer is None:
+            self._thought_publish_sanitizer = _IncrementalStreamTextSanitizer("thought")
+        return self._thought_publish_sanitizer
+
+    def _thought_live_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._thought_live_sanitizer is None:
+            self._thought_live_sanitizer = _IncrementalStreamTextSanitizer("thought")
+        return self._thought_live_sanitizer
+
+    def _response_publish_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._response_publish_sanitizer is None:
+            self._response_publish_sanitizer = _IncrementalStreamTextSanitizer("content")
+        return self._response_publish_sanitizer
+
+    def _response_live_sanitizer_state(self) -> _IncrementalStreamTextSanitizer:
+        if self._response_live_sanitizer is None:
+            self._response_live_sanitizer = _IncrementalStreamTextSanitizer("content")
+        return self._response_live_sanitizer
 
     def note_thought(self, thought: str, *, feedback_events: list[dict[str, Any]] | None = None) -> None:
         s = _service()
-        cleaned = s._sanitize_thought_text(thought)
+        cleaned = self._thought_sanitizer_state().sanitize(thought)
         if not cleaned:
             return
         self._pending_thought_text = cleaned
@@ -901,7 +1540,7 @@ class _SessionUiCaptureTextBatcher:
 
     def note_response(self, content: str, *, done: bool = False) -> None:
         s = _service()
-        cleaned = s._sanitize_message_content("assistant", content)
+        cleaned = self._response_sanitizer_state().sanitize(str(content or "").strip())
         if not cleaned:
             if done:
                 self.flush_all()
@@ -915,17 +1554,24 @@ class _SessionUiCaptureTextBatcher:
 
     def flush_thought(self, *, feedback_events: list[dict[str, Any]] | None = None) -> None:
         s = _service()
-        thought = s._sanitize_thought_text(self._pending_thought_text)
+        pending = self._pending_thought_text
+        if not pending:
+            self._pending_thought_text = ""
+            self._pending_thought_started_at = 0.0
+            return
+        thought = self._thought_publish_sanitizer_state().sanitize(pending)
         if not thought:
             self._pending_thought_text = ""
             self._pending_thought_started_at = 0.0
             return
         if thought != self._published_thought_text or feedback_events is not None:
+            live_thought = self._thought_live_sanitizer_state().sanitize(thought)
             s._set_session_live_output(
                 self.session_id,
                 turn_id=self.capture.turn_id,
-                thought=thought,
+                thought=live_thought,
                 feedback_events=feedback_events if feedback_events is not None else self.capture.feedback_events,
+                thought_sanitized=True,
             )
             self._published_thought_text = thought
         self._pending_thought_text = ""
@@ -933,17 +1579,24 @@ class _SessionUiCaptureTextBatcher:
 
     def flush_response(self) -> None:
         s = _service()
-        content = s._sanitize_message_content("assistant", self._pending_response_content)
+        pending = self._pending_response_content
+        if not pending:
+            self._pending_response_content = ""
+            self._pending_response_started_at = 0.0
+            return
+        content = self._response_publish_sanitizer_state().sanitize(pending)
         if not content:
             self._pending_response_content = ""
             self._pending_response_started_at = 0.0
             return
         if content != self._published_response_content:
+            live_content = self._response_live_sanitizer_state().sanitize(content)
             s._set_session_live_output(
                 self.session_id,
                 turn_id=self.capture.turn_id,
                 stage="assistant_response",
-                content=content,
+                content=live_content,
+                content_sanitized=True,
             )
             self._published_response_content = content
         self._pending_response_content = ""
@@ -951,6 +1604,12 @@ class _SessionUiCaptureTextBatcher:
 
     def clear_thought(self) -> None:
         s = _service()
+        if self._thought_sanitizer is not None:
+            self._thought_sanitizer.reset()
+        if self._thought_publish_sanitizer is not None:
+            self._thought_publish_sanitizer.reset()
+        if self._thought_live_sanitizer is not None:
+            self._thought_live_sanitizer.reset()
         self._pending_thought_text = ""
         self._pending_thought_started_at = 0.0
         self._published_thought_text = ""
@@ -958,6 +1617,12 @@ class _SessionUiCaptureTextBatcher:
 
     def clear_response(self) -> None:
         s = _service()
+        if self._response_sanitizer is not None:
+            self._response_sanitizer.reset()
+        if self._response_publish_sanitizer is not None:
+            self._response_publish_sanitizer.reset()
+        if self._response_live_sanitizer is not None:
+            self._response_live_sanitizer.reset()
         self._pending_response_content = ""
         self._pending_response_started_at = 0.0
         self._published_response_content = ""
@@ -1866,7 +2531,7 @@ def _ensure_session_ui_capture_hooks(ui: Any) -> None:
                     stage="worker_stream",
                 )
                 batcher = context.get("textBatcher")
-                capture.note_thought(cleaned)
+                capture._note_cleaned_thought(cleaned)
                 if not done:
                     s._set_session_model_thinking_live_output(
                         session_id,

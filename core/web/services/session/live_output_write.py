@@ -262,6 +262,8 @@ def _set_session_live_output(
     feedback_events: Any = _UNSET,
     context_composition: Any = _UNSET,
     llm_payload_trace: Any = _UNSET,
+    thought_sanitized: bool = False,
+    content_sanitized: bool = False,
 ) -> None:
     s = _service()
     requested_turn_id = str(turn_id or "").strip()
@@ -300,9 +302,9 @@ def _set_session_live_output(
         if stage is not _UNSET:
             state.stage = str(stage or "").strip()
         if thought is not _UNSET:
-            state.thought = s._sanitize_thought_text(thought)
+            state.thought = thought if thought_sanitized else s._sanitize_thought_text(thought)
         if content is not _UNSET:
-            state.content = s._sanitize_message_content("assistant", content)
+            state.content = content if content_sanitized else s._sanitize_message_content("assistant", content)
         thought_delta = ""
         content_delta = ""
         replace_thought = False
