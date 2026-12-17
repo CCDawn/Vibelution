@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 热点文件清单合一：development-standard.md §7 声明为唯一枚举处；worktree-collaboration.md「Shared Files」与 ownership.md「热文件」改为指回 §7 与 tests/test_matrix.yaml 高频规则的链接，删除重复枚举；新增 tests/test_hot_file_list_contract.py 结构防漂移契约测试（链接可解析、无重复枚举、枚举路径真实存在）。
 
 ## 5.9.0 - 2026-12-17
 - 删除 `core/web/services/personal_assistant_patrol_service.py` 中 `_merged_wake_message` 末尾 645 行无条件 `return message, consumed_ids` 之后的 16 行不可达旧实现（旧版按摘要渲染的遗留代码块，其尾部 `return message` 与函数声明的元组返回类型不符）；活代码与导入原样保留，无可达行为变化。
