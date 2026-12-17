@@ -313,14 +313,14 @@ _MAIN_HELP = {
 
 
 class Dispatch(Project, RequiredTools):
-    model_config = ConfigDict(extra="forbid", strict=True, json_schema_extra={"oneOf": [
+    model_config = ConfigDict(extra="forbid", strict=True, json_schema_extra={"anyOf": [
         {"required": [key]} for key in ("task", "task_source", "retry_of")
     ]})
     agent_id: str = Field(min_length=1, max_length=160)
     task: str | None = Field(default=None, min_length=1, max_length=64000)
     task_source: TaskSelector | None = None
     retry_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
-        description="仅使用原失败回执 modelRecovery.retryParameters，复用已确认的原文，不另传 task 或 task_source。")
+        description="仅使用原失败回执 modelRecovery.retryParameters；只读恢复在此基础上补回原任务全文 task（逐字一致），不传 task_source。")
     dispatch_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$")
     title: str = Field(default="", max_length=120)
     wait_for_result_seconds: int = Field(default=0, ge=0, le=15,
@@ -329,7 +329,14 @@ class Dispatch(Project, RequiredTools):
     @model_validator(mode="after")
     def one_source(self):
         sources = self.model_fields_set & {"task", "task_source", "retry_of"}
-        if len(sources) != 1 or getattr(self, next(iter(sources))) is None:
+        if self.retry_of is not None:
+            # Model recovery: retryParameters plus the verbatim original task
+            # text; a selector would re-quote the user's words instead.
+            if self.task_source is not None:
+                raise ValueError("retry_of cannot be combined with task_source")
+            return self
+        provided = {key for key in ("task", "task_source") if getattr(self, key) is not None}
+        if len(provided) != 1 or sources - {"retry_of"} != provided:
             raise ValueError("Choose exactly one task, task_source or retry_of")
         return self
 
@@ -433,7 +440,7 @@ def _management_contracts():
     })
     result["dispatch_write"] = (DispatchWrite, {
         "action": "dispatch_write", "governed": True,
-        "description": "按原生审批策略派遣单个已有 Agent 修改项目，仅申请 workspace_write，实际权限以目标项目回执为准。先用dispatch_preflight检查同档工具，再将同一required_tools绑定派单；运行命令至少要求cli_tool，缺项不得自动扩权或换ID重派。task 使用当前用户消息去除首尾空白后的完整正文，保留原文；执行者的角色和工作区由目标运行时下发。过长时请用户重新提供完整消息。你负责本轮按 nextAction 查询同一个 dispatch_id 到终态或明确受阻，并依据实际改动和测试结果向用户回报。",
+        "description": "按原生审批策略派遣单个已有 Agent 修改项目，仅申请 workspace_write，实际权限以目标项目回执为准。task 由你按用户目标自拟（保留用户给出的原始限制），本会话 24 小时内有用户本人消息即可派遣，本人发消息、点「继续」、巡检或系统续接的任何一轮都行；那条消息会自动记为派遣依据，不要求与用户原话逐字一致。先用dispatch_preflight检查同档工具，再将同一required_tools绑定派单；运行命令至少要求cli_tool，缺项不得自动扩权或换ID重派。过长时拆分或缩短任务描述。被拦时按结果的 nextStep 处理：缺本人消息就请用户发任意一句话后再派。你负责本轮按 nextAction 查询同一个 dispatch_id 到终态或明确受阻，并依据实际改动和测试结果向用户回报。",
         "parameters": DispatchWrite.model_json_schema(),
     })
     result["dispatch_cancel"] = (DispatchCancel, {
@@ -625,7 +632,7 @@ _HELP = {
     "agents": "查询直接派遣候选，完整目录用 agent_list。未指定人选时按任务能力和近期回执选人。recentDispatch 仅表示近24小时派遣回执或本助理当前会话中可核对的最近一次成功或失败，不代表实时模型可用性。同等条件下优先近期成功者，避开近期额度或认证失败者，不替换用户指定的执行者。Launcher本地scope=launcher_local_dispatchable、dispatchContext=launcher_local；第三方为externally_dispatchable、dispatchContext=external。catalogComplete=false；返回1项不能推断项目只有1个Agent，不会创建项目内个人助理。团队成员使用所属团队的team_get与flow_list/flow_start调度，虚拟人使用专属会话，不能当普通worker派遣。",
     "agent_list": "分页只读完整Agent目录（Agent catalog），含活跃、归档、系统、团队及hidden Agent，仅公开名称、状态、归属等目录元数据。ownership.teams仅含当前roster实证成员关系；recordedTeams是Agent元数据保留但未确认当前成员的团队引用，不证明当前归属，也不改变派遣。createdBy是公开创建来源，templateId是登记模板，未知为空；ownerAgentId/ownerAgentName仅展示显式宿主Agent引用及同一目录公开名称，不读取对方Session或配置；kind=unknown不表示丢失Agent。dispatchContext标明资格口径；Launcher本地为launcher_local，dispatchable/counts.dispatchable与本地agents及任务提交共用判定，不使用第三方gateway开关/allowlist。external仅表示第三方调用资格。dispatchable=false不等于不可管理：当前团队成员使用ownership.teams对应团队的team_get、flow_list/flow_start，只有recordedTeams时先核对当前团队归属，虚拟人使用专属会话；已归档或明确禁用按dispatchReason说明。不扩大执行权限。total是本次query匹配总量，registryTotal是登记总量，当前页行数不能称总量。默认及最多6项，单行query最多64字符且无控制字符。保持query，用offset=nextOffset、expected_revision=revision续页，直到nextOffset为空才查全；revision变化则从首页重查。需独立agents:directory:read，缺scope先查authorization_status，再用authorization_upgrade只显式增加所需scope。旧目标不支持时明确不可用，不能把不可用说成空目录。",
     "dispatch_preflight": "派单前只读核对已有Agent在所选任务权限档的当前工具；required_tools列出必需工具。read_only仅检索和读文件，不含命令执行；运行命令须经原生管理审批使用dispatch_write/workspace_write。ready只是当前工具快照，不能证明模型额度或上游服务正常，仍需参数级原生审批，不授予权限或创建任务。缺项时报告阻塞，不自动扩权。此查询不需要新增operations:read。",
-    "dispatch": "以稳定 dispatch_id 派遣只读任务。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。优先用 task_source 的 start_after/end_before 唯一短锚点提取当前用户原文（都为空表示整条消息）；不得改写任务、ID或引号文字。task 仅允许用户消息的精确原文子串。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。模型失败仅按 modelRecovery.retryParameters 恢复一次，retry_of 与 task、task_source 三选一。",
+    "dispatch": "以稳定 dispatch_id 派遣只读任务，任何一轮都能派遣。task 由你按用户目标自拟，不要求与用户原话逐字一致；需要逐字引用用户原话时才用 task_source 的 start_after/end_before 唯一短锚点（都为空表示整条依据消息），锚点解不出时结果会带 sourceHint 提示已忽略并回退整条消息。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。模型失败仅按 modelRecovery.retryParameters 恢复一次；只读恢复在此基础上补回原任务全文 task（与原派遣逐字一致），拿不到原文就换新编号重新派遣，retry_of 不与 task_source 同带。被拦时按结果的 nextStep 处理，不要求用户重发整段任务。",
     "receipt": "查询派遣回执和最终结果（dispatch receipt），沿用原 dispatch_id。需要最终结果时设 wait_for_result_seconds=15；未完成时按 nextAction 继续核对原任务。非终态任务在进度可用时会附带 receipt.progress（包含当前阶段 phase、正在执行的工具名 activeToolName、已完成工具步数 completedToolCalls、最近活动时间 lastActivityAt 和是否等待审批 awaitingApproval），仅反映执行进展，不代表完成。succeeded 表示执行回合结束，以 receipt.resultSummary 的实际产出和验证证据判断用户目标是否达成。离线、超时和等待审批都不代表目标完成。",
     "agent_get": "读取目标项目普通 Agent 当前 configRevision、updatedAt、模型与头像，用于配置 CAS。可选 archiveEligibility 只读身份资格，不代表审批或空闲；eligible 对象用本次 configRevision 执行归档，blocked 说明阻止原因。",
     "agent_purge_preview": "只读预览永久删除已归档Agent，返回身份、名称、configRevision和固定删除影响，不执行删除。永久删除用agent_purge，必须沿用预览的agentId和configRevision；活跃或受保护对象拒绝。需agents:read。",
@@ -1101,6 +1108,22 @@ async def _active_operations(management, project_id, parameters):
                                "parameters": {"project_id": project_id, "actions": ["runtime_list"]}}}
 
 
+# Split task-source failures carry their own model-visible next step; the
+# plain-text ``nextStep`` field avoids the structured ``nextAction`` contract.
+_TASK_SOURCE_NEXT_STEPS = {
+    "TASK_SOURCE_NO_OPERATOR_MESSAGE": "写入任务请用户在会话里发任意一句话（说「继续」也可以）后再派，或先做只读工作；只读任务可改用自拟的 task 直接派遣。",
+    "TASK_SOURCE_RETRY_NEEDS_TASK": "按 modelRecovery.retryParameters 原样恢复并补回原任务全文 task；只读任务拿不到原文就换新编号重新派遣。",
+    "TASK_SOURCE_BUSY": "稍后原样重试同一 dispatch_id。",
+    "ASSISTANT_STOPPING": "等助理重启完成后再派遣。",
+    "TASK_SOURCE_TURN_SETTLED": "等下一轮再派，不要在本轮重复派遣。",
+    "TASK_SOURCE_IDENTITY_INVALID": "把该 dispatch_id 报告给用户，不要换号重派。",
+    "TASK_SOURCE_NOT_OPERATOR": "依据消息已被编辑或重新生成；用新的 dispatch_id 重新派遣。",
+    "TASK_SOURCE_UNAVAILABLE": "稍后原样重试；或用 receipt 查询原派遣回执。",
+    "TASK_SOURCE_TOO_LONG": "拆分或缩短任务文本后重试，不要换号重派未决任务。",
+    "TASK_SOURCE_INVALID": "核对任务输入后重试，不要换号重派未决任务。",
+}
+
+
 def execute_action(action: str, parameters: dict, *, runtime: dict | None = None, governed: bool = False, cancel_checker=None) -> dict:
     """Called only after the canonical tool's native Agent/Session identity gate.
 
@@ -1184,7 +1207,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         raise ValueError("Unknown Launcher action; use index for supported operations")
     if (action == "dispatch_write" and isinstance(parameters.get("task"), str)
             and len(parameters["task"]) > MAX_WRITE_TASK_CHARS):
-        return {"ok": False, "code": "TASK_SOURCE_TOO_LONG", "message": "用户消息过长，无法完整派遣；请重新提供范围明确的完整消息。"}
+        return {"ok": False, "code": "TASK_SOURCE_TOO_LONG", "message": "任务文本过长（上限12000字）；请拆分或缩短任务描述后重试。",
+                "nextStep": "拆分或缩短任务文本后重试，不要换号重派未决任务。"}
     try:
         schema = {**_MAIN_SCHEMAS, **_APPEARANCE_SCHEMAS, **_BROWSER_SCHEMAS, "initial_migration_queue": InitialMigrationQueue,
                   "initial_migration_receipt": InitialMigrationReceipt, "knowledge_sync_queue": HistoryImport,
@@ -1608,6 +1632,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         return {"ok": False, "code": exc.code, "message": str(exc),
                 **({"nextStep": "请用 authorization_status 核对项目授权，已登记的原审批会自动续查。"}
                    if action == "authorization_recover" else {}),
+                **({"nextStep": _TASK_SOURCE_NEXT_STEPS[exc.code]} if exc.code in _TASK_SOURCE_NEXT_STEPS else {}),
                 **({"recovery": exc.recovery, **_restart_steps(exc.recovery, runtime)}
                    if getattr(exc, "recovery", None) else {})}
 

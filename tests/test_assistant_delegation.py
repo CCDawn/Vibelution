@@ -30,6 +30,9 @@ def setup_goal(tmp_path):
         def _check_dispatch_unfenced(self):
             pass
 
+        def _path(self, dispatch_id):
+            return self._root / "records" / f"{dispatch_id}.json"
+
         async def _dispatch(self, pid, **kwargs):
             self.calls.append((pid, kwargs))
             return {"dispatchId": kwargs["dispatch_id"], "nativeTaskId": "native-" + kwargs["dispatch_id"]}
@@ -49,7 +52,7 @@ def setup_goal(tmp_path):
 
     dispatch = Dispatch()
     owner = DelegationManager(dispatch, source_reader=read_source,
-        source_resolver=lambda *_a, **_kw: ("operator goal", deepcopy(source)), clock=lambda: now[0])
+        source_resolver=lambda *_a, **_kw: ("operator goal", deepcopy(source), ""), clock=lambda: now[0])
     goal = {"goal_id": "goal-1", "targets": [{"project_id": "project-1", "agent_id": "worker"}],
         "permission_profile": "workspace_write", "max_tasks": 2, "ttl_minutes": 10}
     return owner, dispatch, runtime, goal, now, seen
@@ -130,6 +133,10 @@ def test_unknown_native_dispatch_reserves_work_and_forbids_replacement_id(setup_
     owner.create(goal, runtime)
 
     async def lose_ack(*args, **kwargs):
+        # The dispatch record is persisted before the POST; an unknown outcome
+        # therefore leaves a record behind and keeps its quota slot.
+        dispatch._path(kwargs["dispatch_id"]).parent.mkdir(parents=True, exist_ok=True)
+        dispatch._path(kwargs["dispatch_id"]).write_text("{}", encoding="utf-8")
         raise DispatchError("unknown", code="OPERATION_UNCONFIRMED")
 
     dispatch._dispatch = lose_ack
@@ -139,6 +146,24 @@ def test_unknown_native_dispatch_reserves_work_and_forbids_replacement_id(setup_
     with pytest.raises(DispatchError) as error:
         anyio.run(owner.derived, child(dispatch_id="new-id"), runtime)
     assert error.value.code == "DELEGATION_ORIGINAL_DISPATCH_REQUIRED"
+
+
+def test_failed_derived_without_dispatch_record_releases_quota(setup_goal):
+    owner, dispatch, runtime, goal, *_ = setup_goal
+    owner.create(goal, runtime)
+
+    async def fail_before_record(*args, **kwargs):
+        raise DispatchError("rejected before any record", code="BACKEND_UNAVAILABLE")
+
+    dispatch._dispatch = fail_before_record
+    with pytest.raises(DispatchError):
+        anyio.run(owner.derived, child(), runtime)
+    assert owner.get("goal-1", runtime)["usedTasks"] == 0
+    # The released slot is immediately reusable with the same identity.
+    del dispatch._dispatch  # Restore the real dispatch for the retry.
+    result = anyio.run(owner.derived, child(), runtime)
+    assert result["nativeTaskId"] == "native-child-1"
+    assert owner.get("goal-1", runtime)["usedTasks"] == 1
 
 
 @pytest.mark.parametrize("changes", [{"permission_profile": "full_access"}, {"max_tasks": True},

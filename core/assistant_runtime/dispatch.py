@@ -1482,6 +1482,16 @@ class DispatchService:
             raise DispatchError("执行工具预检结果无法核实。", code="BACKEND_PROTOCOL_ERROR") from None
         return profile.model_dump()
 
+    @staticmethod
+    def _request_digest(project_id: str, *, agent_id: str, task: str, title: str,
+                        permission_profile: str, required: list[str]) -> str:
+        """Stable idempotency digest, shared by admission and recovery precheck."""
+        return _digest(json.dumps({
+            "projectId": project_id, "agentId": agent_id, "task": task,
+            "title": title, "permissionProfile": permission_profile,
+            **({"requiredTools": required} if required else {}),
+        }, sort_keys=True, ensure_ascii=False))
+
     async def _dispatch(
         self,
         project_id: str,
@@ -1513,14 +1523,15 @@ class DispatchService:
         if permission_profile not in {"read_only", "workspace_write", "full_access"}:
             raise DispatchError("Unsupported permission profile.", code="INVALID_DISPATCH")
         if source_ref is not None:
+            # The stored reference is operator provenance only: the task text is
+            # assistant-authored and bound by the request digest below, so the
+            # span hash no longer has to match the task.
             from pydantic import ValidationError
             from .task_source import SourceReference
             try:
                 source_ref = SourceReference.model_validate(source_ref).model_dump()
             except ValidationError:
                 raise DispatchError("Invalid native task source reference.", code="INVALID_DISPATCH") from None
-            if source_ref["spanHash"] != _digest(task):
-                raise DispatchError("Native task source hash changed.", code="DISPATCH_CONFLICT")
         if derived_ref is not None:
             from .delegation import DerivedReference
             try:
@@ -1529,11 +1540,8 @@ class DispatchService:
                 raise DispatchError("Invalid derived source reference.", code="DISPATCH_CONFLICT") from None
             if source_ref is not None or derived_ref["taskHash"] != _digest(task):
                 raise DispatchError("Derived source reference changed.", code="DISPATCH_CONFLICT")
-        request_digest = _digest(json.dumps({
-            "projectId": project_id, "agentId": agent_id, "task": task,
-            "title": title, "permissionProfile": permission_profile,
-            **({"requiredTools": required} if required else {}),
-        }, sort_keys=True, ensure_ascii=False))
+        request_digest = self._request_digest(project_id, agent_id=agent_id, task=task, title=title,
+            permission_profile=permission_profile, required=required)
         if retry_record and request_digest != retry_record.get("requestDigest"):
             raise DispatchError("恢复请求与原任务不一致。", code="DISPATCH_CONFLICT")
         async with self._dispatch_lock(dispatch_id):
@@ -1637,18 +1645,18 @@ class DispatchService:
     async def dispatch_write_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str,
                                          runtime: dict, task: str, title: str = "",
                                          required_tools: list[str] | None = None, retry_of: str | None = None) -> dict:
-        """Request workspace write for an exact source span after the caller's native policy gate.
+        """Request workspace write for an assistant-authored task after the caller's native policy gate.
 
         This internal entry point does not grant or decide approval. The caller
         must bind its approval to these exact arguments and route through the
         native manage tool; the target still applies its own permission ceiling.
         """
-        if not isinstance(task, str) or not task or task != task.strip():
-            raise DispatchError("Invalid exact task source.", code="TASK_SOURCE_INVALID")
+        if not isinstance(task, str) or not task.strip():
+            raise DispatchError("任务文本为空；请自拟明确的写入任务描述。", code="TASK_SOURCE_INVALID")
         async with self._dispatch_admission:
             self._check_dispatch_unfenced()
             return await self._dispatch_from_source(project_id, agent_id=agent_id, dispatch_id=dispatch_id,
-                runtime=runtime, task=task, title=title, permission_profile="workspace_write", required_tools=required_tools, retry_of=retry_of)
+                runtime=runtime, task=task.strip(), title=title, permission_profile="workspace_write", required_tools=required_tools, retry_of=retry_of)
 
     async def _dispatch_from_source(self, project_id: str, *, agent_id: str, dispatch_id: str, runtime: dict,
                                     task: str | None = None, task_source: dict | None = None, title: str = "",
@@ -1667,12 +1675,26 @@ class DispatchService:
                         or original["requestedPermissionProfile"] != permission_profile
                         or recovery["retryParameters"]["dispatch_id"] != dispatch_id):
                     raise DispatchError("请核对原派遣的模型失败回执。", code="DISPATCH_CONFLICT")
-                resolved, reference = await asyncio.to_thread(resolve_task, runtime, task=task, task_source=task_source,
-                    source_ref=original["sourceRef"], failed_dispatch=retry_of,
-                    require_full_message=permission_profile == "workspace_write")
-                return await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
+                from .task_preflight import RequiredTools
+                required = RequiredTools(required_tools=[] if required_tools is None else required_tools).required_tools
+                resolved, reference, hint = await asyncio.to_thread(resolve_task, runtime, task=task, task_source=task_source,
+                    source_ref=original["sourceRef"], failed_dispatch=retry_of)
+                # Predict the recovery digest before any record or client
+                # effect: a span-derived fallback cannot reproduce an
+                # assistant-authored task, so the retry must say so instead of
+                # surfacing a generic conflict.
+                if (self._request_digest(project_id, agent_id=agent_id, task=resolved, title=title,
+                        permission_profile=permission_profile, required=required)
+                        != original.get("requestDigest")):
+                    if task is None:
+                        raise DispatchError(
+                            "原任务全文已无法从派遣依据复现；请按 modelRecovery.retryParameters 原样恢复并补回原任务全文 task，"
+                            "只读任务拿不到原文就换新编号重新派遣。", code="TASK_SOURCE_RETRY_NEEDS_TASK")
+                    raise DispatchError("恢复请求与原任务不一致。", code="DISPATCH_CONFLICT")
+                result = await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
                     title=title, permission_profile=permission_profile, source_ref=reference,
                     required_tools=required_tools, retry_record=original)
+                return {**result, **({"sourceHint": hint} if hint else {})}
         async with self._dispatch_lock(dispatch_id):
             self._project(project_id)
             record = self._read(dispatch_id) if self._path(dispatch_id).exists() else None
@@ -1683,13 +1705,14 @@ class DispatchService:
                 if (permission_profile != "read_only" or not record.get("nativeTaskId")
                         or task is None or task_source is not None):
                     raise DispatchError("原请求缺少任务原文引用；请先查询原 dispatch_id 回执，不要重新创建。", code="TASK_SOURCE_UNAVAILABLE")
-                resolved, reference = task, None
+                resolved, reference, hint = task, None, ""
             else:
-                resolved, reference = await asyncio.to_thread(resolve_task, runtime, task=task, task_source=task_source,
+                resolved, reference, hint = await asyncio.to_thread(resolve_task, runtime, task=task, task_source=task_source,
                     source_ref=record.get("sourceRef") if record is not None else None,
-                    require_full_message=permission_profile == "workspace_write")
-        return await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
+                    require_recent_operator=permission_profile == "workspace_write")
+        result = await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
             title=title, permission_profile=permission_profile, source_ref=reference, required_tools=required_tools)
+        return {**result, **({"sourceHint": hint} if hint else {})}
 
     async def reconcile(self, dispatch_id: str) -> dict[str, Any]:
         """Renew and read the known native task; never infer or create a new task."""
@@ -2625,7 +2648,7 @@ class DispatchService:
             params["wait_for_result_seconds"] = 15
         return {"action": "dispatch" if profile == "read_only" else "dispatch_write",
                 "retryParameters": params,
-                "instructions": "先查恢复编号的回执，已有则沿用。按换模指引实测、改绑并读回后再恢复。写任务仅本轮确认无副作用时补入完整原文 task。"}
+                "instructions": "先查恢复编号的回执，已有则沿用。按换模指引实测、改绑并读回后再恢复。恢复时在 retryParameters 基础上补回原任务全文 task（逐字一致，取自当初派遣时的 task）；只读任务拿不到原文就换新编号重新派遣；写任务须本轮核实原任务未发生写入再补入，副作用不明则停止。"}
 
     @staticmethod
     def _public(record: dict[str, Any]) -> dict[str, Any]:

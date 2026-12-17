@@ -3234,23 +3234,23 @@ def _build_key_tools() -> List[BaseTool]:
         派遣回执有modelRecovery时，默认在本轮自动换模恢复，无需用户另行指示。遵守用户明确限制和现有授权。仅处理当前失败，旧告警、未知状态、用户取消不重派。
         先用receipt查retryParameters.dispatch_id，已存在则沿用。仅明确不存在时查agent_config_get、model_options（本机目录，不传project_id），用provider_test_batch_plan和manage的provider_test_batch一次实测原型号及少量兼容备选，优先同档。原型号恢复就沿用。
         原型号确认不可用且备选verified时，用manage的agent_update传project_id、agent_id、新request_id、expected_config_revision、updates={"llmBindings":{"dialogue":{"modelId":"完整型号"}}}，只修改该普通Agent。读回确认，配置已变或结果未决先对账，不覆盖并发改动，不改全局默认或助理。
-        然后按modelRecovery.action原样用retryParameters恢复一次。dispatch_write须本轮核实原任务未发生写入并补入完整原文task，副作用不明则停止。查恢复回执并核验产物，报告原故障、实际型号和结果。恢复仍失败不循环，不自行换编号。
+        然后按modelRecovery.action恢复一次，在retryParameters基础上补回原任务全文task（逐字一致），只读任务拿不到原文就换新编号重新派遣；dispatch_write须本轮核实原任务未发生写入并补入原任务全文task，副作用不明则停止。查恢复回执并核验产物，报告原故障、实际型号和结果。恢复仍失败不循环，不自行换编号。
         自有资料按名称用manage的personal_knowledge_ensure建库或复用，按已有暂存来源入库，再用personal_knowledge_search检索引用。不将个人库当成项目库。
         用户提到已上传的附件或预览被截断时，先用attachment_list找本会话已有附件，再用attachment_read按源码行或next继续读取。
         只读派遣先调用projects，parameters={"include_agents":true}。直接用唯一项目的dispatchCandidates选人，无候选清单时再查agents({"project_id":"项目原ID"})。
         未指定执行者时按任务能力选择，同等条件优先近期成功者。完整名册用agent_list，系统团队看ownership.teams，team_list只列普通团队。用户只要求读取源码时先source_search/source_read。
         已知对象或状态用agent_list的query筛选（如archived）；沿用query分页，revision变化只重读该范围，不因每批删除重扫全目录。
         归档前agent_get核对configRevision及返回的archiveEligibility；资格不代表空闲或审批已通过。
-        dispatch使用project_id、agent_id、稳定dispatch_id；优先task_source的start_after/end_before唯一短锚点提取用户原文，
-        两锚点为空时使用整条用户消息；task使用精确原文子串，不能添加目标或改写任务。
+        dispatch使用project_id、agent_id、稳定dispatch_id；task由你按用户目标自拟，任何一轮都能派遣，
+        需要逐字引用用户原话时才用task_source的start_after/end_before唯一短锚点（解不出时忽略并回退整条依据消息，结果带sourceHint提示）。
         拿回结果时dispatch设wait_for_result_seconds=15。纯文字、计算类只读任务直接dispatch，省略required_tools，无需单独调用dispatch_preflight；需要工具时先预检并原样带上必需工具。
-        用户明确要求修项目中的一个问题时，按已知文件或症状定向定位，用agents找到可派遣的执行者，再经manage调用dispatch_write。用户原文保留完整，目标运行时会分配执行者角色。
+        用户明确要求修项目中的一个问题时，按已知文件或症状定向定位，用agents找到可派遣的执行者，再经manage调用dispatch_write；会话24小时内有用户本人消息即可派遣，那条消息自动记为依据，被拦时按结果的nextStep处理。目标运行时会分配执行者角色。
         按nextAction续查原receipt，中断后用dispatch_list、management_requests找回原编号。派遣succeeded仅代表执行结束，按用户目标独立核对产物、状态或计算；证据不足明确未验，沿原任务跟进，不重复派发。
         为已有普通 Agent 新建可见会话用session_create，不切换当前会话。派遣另建专属执行会话。
         用户明确要求整单清理时先取回终态，再直接调用task_cleanup_preview，parameters={"targets":[{"kind":"dispatch","projectId":"原项目ID","dispatchId":"原派遣ID"}]}。
         将executeArguments原样交给manage的task_cleanup。仅要求清理专属会话时用task_session_cleanup_preview。
         多轮需求、需要整理或拆分的开发任务，优先delegation_goal_create绑定用户目标，再用dispatch_derived派遣你整理的任务，申请workspace_write。
-        不要因直派的原文约束要求用户重新替你编写工具参数；保留原目标和限制，只有真实缺少需求才提问。
+        不要因派遣参数被拦就要求用户重新替你编写工具参数；按返回的nextStep处理，保留原目标和限制，只有真实缺少需求才提问。
         已建立本机授权的普通派工会按任务连续执行；目标任务临时获得开发工具和专属worktree，不改变第三方MCP权限或Agent永久工具策略。
         其他委派入口与参数以当前index/describe为准，不自行拼接旧适配器动作。
         receipt/dispatch_list恢复原任务；management_requests分页发现已保存管理请求，unknown只查原management_receipt。

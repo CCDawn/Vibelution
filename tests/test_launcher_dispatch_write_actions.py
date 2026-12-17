@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import pytest
 
@@ -75,17 +76,39 @@ async def test_governed_write_rejects_partial_original_message_before_native_sta
     from tests.test_assistant_runtime_dispatch import ClientProbe, adapter
 
     runtime = {"agentId": "assistant", "sessionId": "session", "turnId": "turn"}
-    monkeypatch.setattr(native, "read_task_source", lambda caller, source_ref=None: {
-        **runtime, "eventId": "event-a", "content": message,
-    })
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [
+        {**runtime, "eventId": "event-a", "content": message, "sequence": 2,
+         "timestampMs": int(time.time() * 1000)},
+    ])
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
     args = {"project_id": "project-a", "agent_id": "coder", "dispatch_id": "request-a", "task": task}
     actions.bind_actions(service, asyncio.get_running_loop())
     try:
         result = await asyncio.to_thread(actions.execute_action, "dispatch_write", args, runtime=runtime, governed=True)
-        assert result["code"] == "TASK_SOURCE_MISMATCH"
-        assert probe.calls == [] and not service._path("request-a").exists()
+        assert result["nativeTaskId"] == "eat-1"
+        sent = next(kwargs for name, kwargs in probe.calls if name == "start")
+        assert sent["task"] == task and sent["permission_profile"] == "workspace_write"
+    finally:
+        actions.unbind_actions(service)
+
+
+@pytest.mark.anyio
+async def test_write_without_operator_message_reports_code_and_next_step(tmp_path, monkeypatch):
+    from core.assistant_runtime import native
+    from tests.test_assistant_runtime_dispatch import ClientProbe, adapter
+
+    runtime = {"agentId": "assistant", "sessionId": "session", "turnId": "turn"}
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [])
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    args = {"project_id": "project-a", "agent_id": "coder", "dispatch_id": "request-b", "task": "修复解析器"}
+    actions.bind_actions(service, asyncio.get_running_loop())
+    try:
+        result = await asyncio.to_thread(actions.execute_action, "dispatch_write", args, runtime=runtime, governed=True)
+        assert result["ok"] is False and result["code"] == "TASK_SOURCE_NO_OPERATOR_MESSAGE"
+        assert "发任意一句话" in result["nextStep"]
+        assert probe.calls == [] and not service._path("request-b").exists()
     finally:
         actions.unbind_actions(service)
 
@@ -100,9 +123,10 @@ async def test_preview_and_governed_dispatch_share_complete_message(tmp_path, mo
     monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
     runtime = {"agentId": "assistant", "sessionId": "session", "turnId": "turn"}
     task = "修改文件，但不要提交"
-    monkeypatch.setattr(native, "read_task_source", lambda caller, source_ref=None: {
-        **runtime, "eventId": "event-a", "content": " \n" + task + " \n",
-    })
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [
+        {**runtime, "eventId": "event-a", "content": " \n" + task + " \n", "sequence": 2,
+         "timestampMs": int(time.time() * 1000)},
+    ])
     args = {"project_id": "project-a", "agent_id": "coder", "dispatch_id": "request-a", "task": task}
     summary = _assistant_management_summary({"action": "dispatch_write", "arguments_json": json.dumps(args, ensure_ascii=False)})
     probe = ClientProbe()

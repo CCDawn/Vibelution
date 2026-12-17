@@ -712,39 +712,83 @@ async def test_expired_management_wait_releases_local_locks_and_preserves_native
 
 
 @pytest.mark.anyio
-async def test_dispatch_model_marker_rewrite_fails_before_record_or_network(tmp_path, monkeypatch):
+async def test_quote_mode_without_operator_basis_fails_before_record_or_network(tmp_path, monkeypatch):
+    from core.assistant_runtime import native
+    from core.assistant_runtime.dispatch import DispatchService
+    runtime = {"agentId": "assistant-a", "sessionId": "assistant-session", "turnId": "turn-a"}
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda *_args, **_kwargs: [], raising=False)
+    service = DispatchService(tmp_path / "profile", {"test-project": tmp_path / "project"},
+        client_factory=lambda *_args, **_kwargs: pytest.fail("basis-less quote reached network"))
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        result = await asyncio.to_thread(execute_action, "dispatch", {
+            "project_id": "test-project", "agent_id": "agent-1", "task_source": {"start_after": "只回复"},
+            "dispatch_id": "source-1"}, runtime=runtime)
+        assert result["ok"] is False and result["code"] == "TASK_SOURCE_NO_OPERATOR_MESSAGE"
+        assert not list(tmp_path.rglob("*.json"))
+    finally:
+        unbind_actions(service)
+
+
+@pytest.mark.anyio
+async def test_dispatch_accepts_assistant_authored_task_without_any_marker_binding(tmp_path, monkeypatch):
     from core.assistant_runtime import native
     from core.assistant_runtime.dispatch import DispatchService
     marker = "E3_RECEIPT_3E159D2DFC294ED1"
     runtime = {"agentId": "assistant-a", "sessionId": "assistant-session", "turnId": "turn-a"}
-    monkeypatch.setattr(native, "read_task_source", lambda *_args, **_kwargs: {
-        **runtime, "eventId": "user-a", "content": "只回复 " + marker}, raising=False)
+    started = []
+
+    class Client:
+        async def diagnostics(self):
+            return {}
+
+        async def start_task(self, **kwargs):
+            started.append(kwargs)
+            return {"taskId": "native-free", "status": "running"}
+
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda *_args, **_kwargs: [
+        {**runtime, "eventId": "user-a", "content": "只回复 " + marker, "sequence": 2,
+         "timestampMs": 0}], raising=False)
     service = DispatchService(tmp_path / "profile", {"test-project": tmp_path / "project"},
-        client_factory=lambda *_args, **_kwargs: pytest.fail("rewritten task reached network"))
+        client_factory=lambda *_args, **_kwargs: Client())
     bind_actions(service, asyncio.get_running_loop())
     try:
         result = await asyncio.to_thread(execute_action, "dispatch", {
             "project_id": "test-project", "agent_id": "agent-1", "task": "只回复 " + marker[:-1] + "4",
             "dispatch_id": "source-1"}, runtime=runtime)
-        assert result["ok"] is False and "task_source" in result["message"]
-        assert not list(tmp_path.rglob("*.json"))
+        assert result["nativeTaskId"] == "native-free"
+        assert started[0]["task"] == "只回复 " + marker[:-1] + "4"
     finally:
         unbind_actions(service)
 
 
 @pytest.mark.parametrize("source", [{}, {"task": "x", "task_source": {}}, {"task": None}, {"task_source": None},
     {"task_source": {"start_after": "x" * 257}}, {"task_source": {"sessionId": "other"}},
-    {"task_source": {}, "source_ref": {"turnId": "model-selected"}}],
-    ids=["missing", "both", "null_raw", "null_selector", "long_anchor", "target_identity", "forged_ref"])
-def test_dispatch_model_schema_has_exactly_one_closed_source(source):
+    {"task_source": {}, "source_ref": {"turnId": "model-selected"}},
+    {"retry_of": "model-retry-1", "task_source": {}},
+    {"retry_of": "model-retry-1", "task": "x", "task_source": {}}],
+    ids=["missing", "both", "null_raw", "null_selector", "long_anchor", "target_identity", "forged_ref",
+         "retry_with_selector", "retry_with_all"])
+def test_dispatch_model_schema_keeps_closed_source_combinations(source):
     from pydantic import ValidationError
     from core.assistant_runtime.actions import Dispatch as Schema
     with pytest.raises(ValidationError):
         Schema.model_validate({"project_id": "project", "agent_id": "agent", "dispatch_id": "request", **source})
     schema = Schema.model_json_schema()
-    assert {tuple(item["required"]) for item in schema["oneOf"]} == {("task",), ("task_source",), ("retry_of",)}
+    assert {tuple(item["required"]) for item in schema["anyOf"]} == {("task",), ("task_source",), ("retry_of",)}
+    assert "oneOf" not in schema
     assert schema["additionalProperties"] is False
     assert schema["$defs"]["TaskSelector"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("source", [{"task": "x"}, {"task_source": {}}, {"retry_of": "model-retry-1"},
+    {"retry_of": "model-retry-1", "task": "x"}],
+    ids=["raw", "selector", "retry_only", "retry_with_task"])
+def test_dispatch_model_schema_accepts_closed_source_combinations(source):
+    from core.assistant_runtime.actions import Dispatch as Schema
+    values = Schema.model_validate({"project_id": "project", "agent_id": "agent", "dispatch_id": "request", **source})
+    assert values.retry_of == source.get("retry_of")
+    assert values.task == source.get("task")
 
 
 @pytest.mark.anyio

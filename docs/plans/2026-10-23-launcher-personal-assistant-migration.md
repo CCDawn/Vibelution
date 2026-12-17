@@ -932,3 +932,13 @@ Agent归档现已接通动态说明、SDK、独立agents:archive权限和原生�
 旧授权继续复用既有显式升级、持久化证明及重启后的只读回执恢复；原 8/9/10 项授权不自动扩大。新增 `assistant_migration_inventory.py --project <source> --handoff-preview <explicit-pa-agent-id>` 只读预览：复用纯身份裁决和旧派遣报告规则，扫描明确来源中 active/archived Agent 的默认 inbox，记录来源指纹、旧 message ID、双方 Session 与严格关联的回执；正常用户/系统消息允许空来源，不作为任务报告。错误路由、重复 ID、来源变化、损坏、限额及自定义路径均显式不完整，报告不导出正文或 evidence 原文。迟到回执可在重跑后被读取，不创建或重放任务。
 
 预览不转移执行权，不把旧 message ID 当成 native task ID；`nativeTaskId=null`、`nativeCorrelation=unresolved`、`sourceQuiesced=false`、`readyForCutover=false` 保持明确。全部历史 Session、自定义路径、原生队列/运行权和真正只读历史导入仍待后续交接。结构化预览本身提供有界问题、数量和哈希证据，不新增运行时日志写入者。此片不修改普通 Session 核心，不调用真实模型，不扫描或修改正式数据；DeepSeek 等额度确认，平台旧助理保留至完整验收通过。
+
+### 2026-12-17：派任务来源规则根治（用户已批准）
+
+用户 2026-12-17 明确「我要根治，不要给个人助理出现阻力」后，按定稿设计调整个人助理派遣的两条来源规则，其余闸门（审批卡与管理审批档位、目标授权文件格式、被派 Agent 一侧权限与审批、前端）全部保持原样。
+
+一、任务文本由助理自拟：只读派遣与写入派遣都不再把任务文本与用户原话做子串或全文比对，`task_source` 锚点降级为可选的逐字引用（依据消息里解不出时忽略锚点、回退整条本人消息，并在结果里以 `sourceHint` 提示）；`resolve_task` 返回值改为「任务文本、依据引用、提示」三元组。二、写入派遣与建目标的条件从「必须在用户发消息的那一轮」改为「会话 24 小时内（`OPERATOR_BASIS_MAX_AGE_SECONDS`，与目标授权最大有效期一致）有一条可核验的用户本人消息」，任何活着的轮（本人、点「继续」、巡检、系统续接）都可以；该消息按 Journal 顺序取最近一条，自动记为派遣依据（现有 `SourceReference`，整条消息为片段），判定谓词原样沿用 `native` 的 operator 校验并抽为共享函数，行为不变。`native.read_task_source` 带引用时只核验引用那一轮，与目标授权回查同口径；不带引用的旧当前轮读取保持原样。
+
+配套：兜底码拆分（`TASK_SOURCE_NO_OPERATOR_MESSAGE`/`TASK_SOURCE_BUSY`/`ASSISTANT_STOPPING`/`TASK_SOURCE_TURN_SETTLED`/`TASK_SOURCE_IDENTITY_INVALID`/`TASK_SOURCE_NOT_OPERATOR` 等），动作结果按码附带 `nextStep`（避免占用已有 `nextAction` 结构含义）；写入任务文本首尾空白自动清理，换行与制表符放行，其余不可见控制字符仍拒绝，长度上限不动；派遣在未留下记录文件即失败时，`dispatch_derived` 释放本次占用的目标额度，留下记录（含状态未知）的仍占额度；重试与幂等沿用原派遣记录已存依据，「同号换任务文本仍报冲突」「本轮已结束不能再派」「身份核验」不变，派遣记录仍不存任务文本与用户原话。实施核对：日志事件时间字段为 Journal `timestamp`（UTC ISO-8601，复用 `_event_timestamp_ms` 解析）；`resultSummary` 经工具层 `personal_assistant_action_tool`/`personal_assistant_manage_tool` 统一以 `untrustedContent: true` 信封进入助理上下文，与派生结果同口径，无需再加标记。
+
+恢复重试契约（实施复审补定）：自拟文本任务的原任务全文不落盘、日志也不再包含；只读恢复重试由助理在 `retryParameters` 基础上补回原任务全文 `task`（`Dispatch` 模型允许 `retry_of` 与 `task` 同带，仍不得与 `task_source` 同带，逐字引用型记录仍可只带 `retry_of`）；拿不到原文时改报专用码 `TASK_SOURCE_RETRY_NEEDS_TASK` 并提示换新编号重新派遣，「同一个编号换任务文本仍报冲突」保持不变。工具说明改写覆盖 `actions.py` 的 dispatch/dispatch_write、`Dispatch.retry_of` 及 `tools/Key_Tools.py` Launcher 助理说明中的原文约束表述。测试与真机验证另行执行；本节仅记录设计变更本身。

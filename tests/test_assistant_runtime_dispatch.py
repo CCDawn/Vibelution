@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -629,7 +630,13 @@ def journal_source(monkeypatch):
     current = dict(original)
     def read(caller, *, source_ref=None, failed_dispatch=""):
         return deepcopy(original if source_ref is not None else current)
+    def recent(caller, *, limit=5):
+        row = deepcopy(current)
+        row["sequence"] = 2
+        row["timestampMs"] = int(time.time() * 1000)
+        return [row]
     monkeypatch.setattr(native, "read_task_source", read)
+    monkeypatch.setattr(native, "read_recent_operator_messages", recent)
     return runtime, original, current
 
 
@@ -703,30 +710,34 @@ async def test_raw_original_source_and_corrupt_ref_receipt_stay_separate(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_write_dispatch_is_exact_source_bound_and_reuses_original_request(tmp_path, journal_source):
-    runtime, original, current = journal_source
+async def test_write_dispatch_is_assistant_authored_and_reuses_original_request(tmp_path, journal_source):
+    runtime, _, current = journal_source
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
-    params = {"agent_id": "coder", "dispatch_id": "write-a", "runtime": runtime, "task": original["content"]}
+    params = {"agent_id": "coder", "dispatch_id": "write-a", "runtime": runtime, "task": "修复解析器并补测试"}
     probe.start_error = True
     with pytest.raises(DispatchError):
         await service.dispatch_write_from_source("project-a", **params)
     record = json.loads(service._path("write-a").read_text(encoding="utf-8"))
-    assert original["content"] not in json.dumps(record, ensure_ascii=False)
+    assert params["task"] not in json.dumps(record, ensure_ascii=False)
     probe.start_error = False
     restarted = adapter(tmp_path, probe)
     await restarted.dispatch_write_from_source("project-a", **params)
     await restarted.dispatch_write_from_source("project-a", **params)
     starts = [args for name, args in probe.calls if name == "start"]
     assert [call["permission_profile"] for call in starts] == ["workspace_write"] * 2
-    assert [call["task"] for call in starts] == [original["content"]] * 2
+    assert [call["task"] for call in starts] == [params["task"]] * 2
     assert [call["client_request_id"] for call in starts] == ["launcher-assistant:write-a"] * 2
     assert starts[1]["require_existing_capability"] is True
+    # 换轮续派：沿用原依据，不再要求逐字复述，也不报 MISMATCH。
     runtime["turnId"] = "turn-new"
     current.update(turnId="turn-new", eventId="user-new", content="查询原请求")
-    with pytest.raises(DispatchError) as stale:
-        await restarted.dispatch_write_from_source("project-a", **params)
-    assert stale.value.code == "TASK_SOURCE_MISMATCH"
+    replay = await restarted.dispatch_write_from_source("project-a", **params)
+    assert replay["nativeTaskId"] == "eat-1"
+    # 同一个编号换任务文本仍然报冲突。
+    with pytest.raises(DispatchError) as conflict:
+        await restarted.dispatch_write_from_source("project-a", **{**params, "task": "换一个任务"})
+    assert conflict.value.code == "DISPATCH_CONFLICT"
     assert [name for name, _ in probe.calls].count("start") == 2
 
 
@@ -736,60 +747,149 @@ async def test_write_dispatch_is_exact_source_bound_and_reuses_original_request(
     ("修改文件，但不要提交", "修改文件"),
     ("修改文件，但不要提交", "但不要提交"),
 ])
-async def test_write_dispatch_rejects_omitted_current_message_constraints(tmp_path, journal_source, content, task):
+async def test_write_dispatch_accepts_assistant_authored_task_text(tmp_path, journal_source, content, task):
     runtime, original, current = journal_source
     original["content"] = current["content"] = content
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
-    with pytest.raises(DispatchError) as error:
-        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime, task=task)
-    assert error.value.code == "TASK_SOURCE_MISMATCH"
-    assert not service._path("write-a").exists() and not probe.calls
+    await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime, task=task)
+    start = next(kwargs for name, kwargs in probe.calls if name == "start")
+    assert start["task"] == task and start["permission_profile"] == "workspace_write"
 
 
 @pytest.mark.anyio
-async def test_write_dispatch_only_normalizes_complete_message_outer_whitespace(tmp_path, journal_source):
+async def test_write_dispatch_strips_outer_whitespace(tmp_path, journal_source):
     runtime, original, current = journal_source
-    original["content"] = current["content"] = " \n  修改文件，但不要提交  \n"
+    original["content"] = current["content"] = "修改文件，但不要提交"
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
-    await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime, task="修改文件，但不要提交")
+    await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime,
+                                             task=" \n 修改文件，但不要提交 \n")
     assert next(kwargs for name, kwargs in probe.calls if name == "start")["task"] == "修改文件，但不要提交"
 
 
 @pytest.mark.anyio
-async def test_long_write_source_refuses_partial_message_instead_of_truncating(tmp_path, journal_source):
-    runtime, original, current = journal_source
-    original["content"] = current["content"] = "x" * 12001
+async def test_write_task_length_limits_stay_enforced(tmp_path, journal_source):
+    runtime, _, _ = journal_source
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
     with pytest.raises(DispatchError) as error:
-        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime, task="x" * 12000)
-    assert error.value.code == "TASK_SOURCE_TOO_LONG"
+        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a",
+                                                 runtime=runtime, task="x" * 64001)
+    assert error.value.code == "TASK_SOURCE_INVALID"
     assert not service._path("write-a").exists() and not probe.calls
+    from pydantic import ValidationError
+
+    from core.assistant_runtime.dispatch_approval import (
+        MAX_WRITE_TASK_CHARS,
+        DispatchWrite,
+    )
+    with pytest.raises(ValidationError):
+        DispatchWrite.model_validate({"project_id": "project-a", "agent_id": "coder", "dispatch_id": "write-a",
+                                      "task": "x" * (MAX_WRITE_TASK_CHARS + 1)})
 
 
 @pytest.mark.anyio
-async def test_read_only_dispatch_retains_existing_substring_semantics(tmp_path, journal_source):
+async def test_read_only_dispatch_accepts_free_text_task(tmp_path, journal_source):
     runtime, original, current = journal_source
     original["content"] = current["content"] = "先查询，然后修改文件，但不要提交"
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
-    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="read-a", runtime=runtime, task="先查询")
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="read-a", runtime=runtime,
+                                       task="先查询，然后整理一份只读检查报告")
     start_args = next(kwargs for name, kwargs in probe.calls if name == "start")
-    assert start_args["task"] == "先查询" and start_args["permission_profile"] == "read_only"
+    assert start_args["task"] == "先查询，然后整理一份只读检查报告" and start_args["permission_profile"] == "read_only"
+    record = json.loads(service._path("read-a").read_text(encoding="utf-8"))
+    assert record["sourceRef"]["turnId"] == runtime["turnId"]
+    assert original["content"] not in json.dumps(record, ensure_ascii=False)
 
 
 @pytest.mark.anyio
-async def test_write_dispatch_rejects_unverified_or_changed_task_before_start(tmp_path, journal_source):
+async def test_write_dispatch_accepts_task_variants_without_recopying_user_words(tmp_path, journal_source):
     runtime, original, _ = journal_source
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
-    for task in (original["content"] + " 并修改文件", " " + original["content"]):
-        with pytest.raises(DispatchError):
-            await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-a", runtime=runtime, task=task)
-    assert not service._path("write-a").exists()
-    assert not probe.calls
+    for index, task in enumerate((original["content"] + " 并补测试", " " + original["content"] + " ")):
+        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id=f"write-{index}",
+                                                 runtime=runtime, task=task)
+    assert [call["task"] for call in (args for name, args in probe.calls if name == "start")] == [
+        original["content"] + " 并补测试", original["content"]]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("turn_id", ["turn-operator", "turn-continue", "turn-patrol", "turn-managed"])
+async def test_write_dispatch_works_from_any_live_turn_with_assistant_authored_task(tmp_path, journal_source, turn_id):
+    runtime, _, _ = journal_source
+    runtime["turnId"] = turn_id
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    result = await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-any",
+                                                      runtime=runtime, task="修复解析器并补测试")
+    assert result["nativeTaskId"] == "eat-1"
+    record = json.loads(service._path("write-any").read_text(encoding="utf-8"))
+    assert record["sourceRef"]["turnId"] == "turn-a"  # 依据自动记为最近一条本人消息
+    assert "修复解析器并补测试" not in json.dumps(record, ensure_ascii=False)
+
+
+@pytest.mark.anyio
+async def test_write_dispatch_needs_a_fresh_operator_message_and_recovers_after_one(tmp_path, monkeypatch):
+    from core.assistant_runtime import native
+    runtime = {"agentId": "assistant-a", "sessionId": "own-session", "turnId": "turn-patrol"}
+    stale = {**runtime, "turnId": "turn-old", "eventId": "user-old", "content": "最早的请求",
+             "sequence": 1, "timestampMs": int((time.time() - 25 * 3600) * 1000)}
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [dict(stale)])
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    with pytest.raises(DispatchError) as expired:
+        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-old",
+                                                 runtime=runtime, task="修复解析器")
+    assert expired.value.code == "TASK_SOURCE_NO_OPERATOR_MESSAGE"
+    assert not service._path("write-old").exists() and not probe.calls
+    # 只读派遣不受窗口限制，也不记依据。
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="read-old",
+                                       runtime=runtime, task="整理只读检查报告")
+    record = json.loads(service._path("read-old").read_text(encoding="utf-8"))
+    assert "sourceRef" not in record and record["nativeTaskId"] == "eat-1"
+    # 用户再发一句（包括点「继续」）后恢复。
+    fresh = {**stale, "turnId": "turn-new", "eventId": "user-new", "content": "继续修",
+             "sequence": 9, "timestampMs": int(time.time() * 1000)}
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [dict(fresh)])
+    result = await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-new",
+                                                      runtime=runtime, task="修复解析器")
+    assert result["nativeTaskId"] == "eat-1"
+    record = json.loads(service._path("write-new").read_text(encoding="utf-8"))
+    assert record["sourceRef"]["turnId"] == "turn-new"
+
+
+@pytest.mark.anyio
+async def test_new_session_allows_read_only_but_rejects_write_with_code(tmp_path, monkeypatch):
+    from core.assistant_runtime import native
+    runtime = {"agentId": "assistant-a", "sessionId": "own-session", "turnId": "turn-patrol"}
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [])
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="read-new",
+                                       runtime=runtime, task="整理只读检查报告")
+    assert next(kwargs for name, kwargs in probe.calls if name == "start")["task"] == "整理只读检查报告"
+    with pytest.raises(DispatchError) as rejected:
+        await service.dispatch_write_from_source("project-a", agent_id="coder", dispatch_id="write-new",
+                                                 runtime=runtime, task="修复解析器")
+    assert rejected.value.code == "TASK_SOURCE_NO_OPERATOR_MESSAGE"
+    assert not service._path("write-new").exists()
+
+
+@pytest.mark.anyio
+async def test_unresolvable_anchors_are_ignored_with_a_hint(tmp_path, journal_source):
+    runtime, original, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    result = await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="quoted",
+                                                runtime=runtime, task_source={"start_after": "不存在的锚点"})
+    assert result["sourceHint"] == "任务来源锚点已忽略；任务文本改用最近一条用户本人消息的完整正文。"
+    start = next(kwargs for name, kwargs in probe.calls if name == "start")
+    assert start["task"] == original["content"]
+    record = json.loads(service._path("quoted").read_text(encoding="utf-8"))
+    assert original["content"] not in json.dumps(record, ensure_ascii=False)
 
 
 @pytest.mark.anyio
@@ -1668,6 +1768,70 @@ async def test_model_recovery_uses_original_span_one_successor_and_same_permissi
     original["content"] += " changed"
     with pytest.raises(DispatchError):
         await getattr(restarted, call)(**args)
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_model_recovery_retries_with_original_task_text(tmp_path, journal_source):
+    runtime, _, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="authored",
+        runtime=runtime, title="authored title", task="整理一份只读检查报告")
+    row = service._read("authored")
+    assert row["sourceRef"]["turnId"] == runtime["turnId"]
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    assert retry["action"] == "dispatch"
+    args = dict(retry["retryParameters"], runtime=runtime, task="整理一份只读检查报告")
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(tmp_path, probe)
+    result = await restarted.dispatch_from_source(**args)
+    assert result["retryOf"] == "authored" and result["nativeTaskId"] == "eat-1"
+    assert [body for name, body in probe.calls if name == "start"][-1]["task"] == "整理一份只读检查报告"
+    replay = await restarted.dispatch_from_source(**args)
+    assert replay["nativeTaskId"] == "eat-1"
+    assert len([name for name, _ in probe.calls if name == "start"]) == 2
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_retry_without_task_reports_dedicated_code(tmp_path, journal_source):
+    runtime, _, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="authored-lost",
+        runtime=runtime, title="authored title", task="整理一份只读检查报告")
+    row = service._read("authored-lost")
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    args = dict(retry["retryParameters"], runtime=runtime)
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(tmp_path, probe)
+    with pytest.raises(DispatchError) as denied:
+        await restarted.dispatch_from_source(**args)
+    assert denied.value.code == "TASK_SOURCE_RETRY_NEEDS_TASK"
+    assert len([name for name, _ in probe.calls if name == "start"]) == 1
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_retry_with_different_task_text_conflicts(tmp_path, journal_source):
+    runtime, _, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="authored-conflict",
+        runtime=runtime, title="authored title", task="整理一份只读检查报告")
+    row = service._read("authored-conflict")
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    args = dict(retry["retryParameters"], runtime=runtime, task="换一种说法的只读任务")
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(tmp_path, probe)
+    with pytest.raises(DispatchError) as conflict:
+        await restarted.dispatch_from_source(**args)
+    assert conflict.value.code == "DISPATCH_CONFLICT"
+    assert len([name for name, _ in probe.calls if name == "start"]) == 1
 
 
 def test_model_recovery_only_for_bound_native_provider_failure():

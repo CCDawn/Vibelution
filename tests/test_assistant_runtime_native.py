@@ -1310,11 +1310,14 @@ def native_source(tmp_path, monkeypatch):
 
     runtime = {"agentId": "assistant-a", "sessionId": "own-session", "turnId": "turn-a"}
     def event(kind, sequence, *, turn_id="turn-a", **changes):
-        payload = {"agentId": "assistant-a", "source": "raw"} if kind == "turn_started" else {
-            "content": "只回复 E3_RECEIPT_3E159D2DFC294ED1", "source": "raw", "metadata": {"clientSubmissionId": "operator-1"}}
+        if kind == "turn_started":
+            changes.setdefault("payload", {"agentId": "assistant-a", "source": "raw"})
+        else:
+            changes.setdefault("payload", {"content": "只回复 E3_RECEIPT_3E159D2DFC294ED1",
+                                           "source": "raw", "metadata": {"clientSubmissionId": "operator-1"}})
         return SimpleNamespace(event_type=kind, turn_id=turn_id, session_id="own-session", event_id="event-" + str(sequence),
-            sequence=sequence, source="submit_session_message", source_kind="", correlation_id="operator-1",
-            visible_in_model=True, payload=payload, **changes)
+            sequence=sequence, source="submit_session_message", source_kind=changes.pop("source_kind", ""),
+            correlation_id="operator-1", visible_in_model=True, **changes)
     events = [event("turn_started", 1), event("user_message", 2)]
     directory = SimpleNamespace(PROJECT_ROOT=tmp_path, current_agent_runtime=lambda: dict(runtime))
     sessions = SimpleNamespace(PROJECT_ROOT=tmp_path, SessionNotFoundError=type("Missing", (Exception,), {}),
@@ -1338,6 +1341,34 @@ def test_native_source_reads_only_admitted_fixed_operator_event(native_source):
     result = env.native.read_task_source(dict(env.runtime))
     assert result == {**env.runtime, "eventId": "event-2", "content": "只回复 E3_RECEIPT_3E159D2DFC294ED1"}
     assert env.reads == [(env.root, "own-session")]
+
+
+def test_recent_operator_messages_return_newest_first_and_skip_machine_turns(native_source):
+    env = native_source
+    env.events.append(env.event("turn_started", 4, turn_id="turn-new"))
+    env.events.append(env.event("user_message", 5, turn_id="turn-new", timestamp="2026-12-17T01:02:03Z"))
+    env.events.append(env.event("turn_started", 6, turn_id="turn-machine"))
+    env.events.append(env.event("user_message", 7, turn_id="turn-machine", timestamp="2026-12-17T01:02:04Z",
+                                source_kind="proactive"))
+    env.events.append(env.event("turn_started", 8, turn_id="turn-patrol"))
+    env.events.append(env.event("user_message", 9, turn_id="turn-patrol", timestamp="2026-12-17T01:02:05Z",
+                                payload={"content": "巡检唤醒", "source": "proactive",
+                                         "metadata": {"clientSubmissionId": "patrol-1", "kind": "proactive",
+                                                      "proactive": True}}))
+    env.runtime["turnId"] = "turn-patrol"
+    messages = env.native.read_recent_operator_messages(dict(env.runtime))
+    assert [row["turnId"] for row in messages] == ["turn-new", "turn-a"]
+    assert messages[0]["timestampMs"] is not None
+    assert messages[0]["content"] == "只回复 E3_RECEIPT_3E159D2DFC294ED1"
+    assert messages[0]["eventId"] == "event-5" and messages[0]["agentId"] == "assistant-a"
+
+
+def test_recent_operator_messages_refuse_a_settled_current_turn(native_source):
+    env = native_source
+    env.events.append(env.event("turn_completed", 3))
+    with pytest.raises(env.native.AssistantSessionError) as error:
+        env.native.read_recent_operator_messages(dict(env.runtime))
+    assert error.value.code == "TASK_SOURCE_TURN_SETTLED"
 
 
 @pytest.mark.parametrize("change", ["runtime_agent", "runtime_session", "runtime_turn", "empty_turn", "root", "role", "unstarted"])
@@ -1501,7 +1532,7 @@ async def test_native_source_busy_refuses_without_blocking_host_loop_or_writes(n
         with pytest.raises(DispatchError) as denied:
             await pending
         probe_at = await probe
-        assert denied.value.code == "TASK_SOURCE_UNAVAILABLE"
+        assert denied.value.code == ("ASSISTANT_STOPPING" if stopping else "TASK_SOURCE_BUSY")
         assert probe_at - before < 0.5 and time.monotonic() - before < 0.5
         assert not clients and not env.reads and not list((env.root / "profile").rglob("*.json"))
     finally:
@@ -2063,9 +2094,10 @@ def test_patrol_can_only_rehydrate_its_own_failed_dispatch(native_source, monkey
     env.runtime["turnId"] = "patrol-turn"
     monkeypatch.setattr(patrol, "owner", lambda: SimpleNamespace(
         current_failed_dispatch=lambda runtime, key: key == "failed-one"))
+    # A patrol turn may verify an already-recorded operator basis...
+    assert env.native.read_task_source(env.runtime, source_ref=reference)["eventId"] == "event-2"
+    # ...but rehydrating a failed dispatch stays limited to its own failures.
     with pytest.raises(env.native.AssistantSessionError):
         env.native.read_task_source(env.runtime, source_ref=reference, failed_dispatch="different")
-    with pytest.raises(env.native.AssistantSessionError):
-        env.native.read_task_source(env.runtime, source_ref=reference)
     assert env.native.read_task_source(env.runtime, source_ref=reference,
         failed_dispatch="failed-one")["eventId"] == "event-2"

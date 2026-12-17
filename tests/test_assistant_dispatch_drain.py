@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -358,8 +359,10 @@ async def test_source_admission_and_fence_are_serialized(tmp_path, monkeypatch):
     def read_source(*_args, **_kwargs):
         entered.set()
         assert release.wait(5)
-        return {**runtime, "eventId": "event", "content": "original task"}
-    monkeypatch.setattr(native, "read_task_source", read_source)
+        # Newest-first list of operator messages, matching the real contract.
+        return [{**runtime, "eventId": "event", "content": "original task", "sequence": 1,
+                 "timestampMs": int(time.time() * 1000)}]
+    monkeypatch.setattr(native, "read_recent_operator_messages", read_source)
     async def source():
         await service.dispatch_from_source("project", agent_id="coder", dispatch_id="source-id",
                                            runtime=runtime, task_source={})

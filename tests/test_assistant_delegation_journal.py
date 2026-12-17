@@ -51,7 +51,7 @@ def canonical_goal(tmp_path, monkeypatch):
          "payload": {"content": content, "source": "raw", "metadata": {
              "clientSubmissionId": "operator-submit", "turnId": runtime["turnId"]}}},
     ])
-    task, reference = resolve_task(dict(runtime), task_source={})
+    task, reference, _ = resolve_task(dict(runtime), task_source={})
     assert task == content and reference["eventId"] == user.event_id
     journal.append_turn_event(root, runtime["sessionId"], runtime["turnId"], journal.EVENT_TURN_COMPLETED,
                               status="completed", visible_in_model=False)
@@ -94,33 +94,83 @@ def test_real_operator_goal_can_be_verified_from_real_proactive_turn_without_jou
     assert env.content not in json.dumps(env.reference, ensure_ascii=False)
 
 
-def test_real_goal_source_does_not_open_ordinary_native_source_or_dispatch_in_proactive_turn(canonical_goal, tmp_path):
+def test_proactive_turns_resolve_stored_operator_source_like_goal_reads(canonical_goal):
     env = canonical_goal
     assert delegation.read_goal_source(dict(env.runtime), env.reference) == env.reference
-    with pytest.raises(native.AssistantSessionError) as failure:
-        native.read_task_source(dict(env.runtime), source_ref=env.reference)
-    assert failure.value.code == "TASK_SOURCE_NOT_OPERATOR"
-    with pytest.raises(DispatchError) as failure:
-        resolve_task(dict(env.runtime), task_source={}, source_ref=env.reference)
-    assert failure.value.code == "TASK_SOURCE_UNAVAILABLE"
-    calls = []
+    source = native.read_task_source(dict(env.runtime), source_ref=env.reference)
+    assert (source["turnId"], source["eventId"], source["content"]) == (
+        env.user.turn_id, env.user.event_id, env.content)
+    task, reference, hint = resolve_task(dict(env.runtime), task_source={}, source_ref=env.reference)
+    assert task == env.content and reference == env.reference and hint == ""
 
-    def client_factory(*args, **kwargs):
-        calls.append((args, kwargs))
-        pytest.fail("ordinary proactive dispatch reached a native client")
 
+@pytest.mark.anyio
+async def test_proactive_turn_dispatches_assistant_authored_write_on_the_real_operator_basis(canonical_goal, tmp_path):
+    env = canonical_goal
     target = tmp_path / "target-project"
     target.mkdir()
-    service = DispatchService(tmp_path / "dispatch-profile", {"project-a": target}, client_factory=client_factory)
+    started = []
 
-    async def dispatch():
-        return await service.dispatch_from_source("project-a", agent_id="worker-a", dispatch_id="ordinary-proactive",
-                                                  runtime=dict(env.runtime), task_source={})
+    class Client:
+        async def diagnostics(self):
+            return {}
 
-    with pytest.raises(DispatchError) as failure:
-        anyio.run(dispatch)
-    assert failure.value.code == "TASK_SOURCE_UNAVAILABLE" and calls == []
-    assert not list(service._root.glob("*.json"))
+        async def start_task(self, **kwargs):
+            started.append(kwargs)
+            return {"taskId": "native-proactive", "status": "running"}
+
+    service = DispatchService(tmp_path / "dispatch-profile", {"project-a": target},
+                              client_factory=lambda *_args, **_kwargs: Client())
+    result = await service.dispatch_write_from_source("project-a", agent_id="worker-a", dispatch_id="proactive-write",
+                                                      runtime=dict(env.runtime), task="修复已核验的缺陷")
+    assert result["nativeTaskId"] == "native-proactive"
+    assert started[0]["task"] == "修复已核验的缺陷"
+    record = json.loads(service._path("proactive-write").read_text(encoding="utf-8"))
+    assert record["sourceRef"]["turnId"] == "operator-turn"
+    assert env.content not in json.dumps(record, ensure_ascii=False)
+
+
+def test_goal_creation_works_from_patrol_and_continuation_turns_within_the_window(canonical_goal, tmp_path):
+    env = canonical_goal
+    target = tmp_path / "target-project"
+    target.mkdir()
+    service = DispatchService(tmp_path / "dispatch-profile", {"project-a": target},
+                              client_factory=lambda *_args, **_kwargs: pytest.fail("goal creation opens no client"))
+    goal = {"goal_id": "goal-patrol", "targets": [{"project_id": "project-a", "agent_id": "worker"}],
+            "permission_profile": "workspace_write", "max_tasks": 2, "ttl_minutes": 10}
+    row = service.delegation.create(goal, dict(env.runtime))
+    assert row["sourceTurnId"] == "operator-turn"
+    # 系统续接轮同样能建目标；依据仍是最近一条本人消息。
+    journal.append_turn_events(env.root, "own-session", "continuation-turn", [
+        {"event_type": journal.EVENT_TURN_STARTED, "status": "running", "source": "submit_session_message",
+         "correlation_id": "managed-continuation", "source_kind": "", "visible_in_model": False,
+         "payload": {"agentId": env.runtime["agentId"], "source": "raw"}},
+        {"event_type": journal.EVENT_USER_MESSAGE, "source": "submit_session_message", "provider_role": "user",
+         "correlation_id": "managed-continuation", "source_kind": "",
+         "payload": {"content": "继续推进当前会话中的剩余工作。", "source": "raw", "metadata": {
+             "clientSubmissionId": "managed-continuation", "kind": "managed_continuation"}}},
+    ])
+    env.runtime["turnId"] = "continuation-turn"
+    row = service.delegation.create({**goal, "goal_id": "goal-continuation"}, dict(env.runtime))
+    assert row["sourceTurnId"] == "operator-turn"
+
+
+def test_goal_creation_requires_a_fresh_operator_message(canonical_goal, tmp_path):
+    env = canonical_goal
+    target = tmp_path / "target-project"
+    target.mkdir()
+    service = DispatchService(tmp_path / "dispatch-profile", {"project-a": target},
+                              client_factory=lambda *_args, **_kwargs: pytest.fail("goal creation opens no client"))
+    goal = {"goal_id": "goal-fresh", "targets": [{"project_id": "project-a", "agent_id": "worker"}],
+            "permission_profile": "workspace_write", "max_tasks": 2, "ttl_minutes": 10}
+    assert service.delegation.create(goal, dict(env.runtime))["sourceTurnId"] == "operator-turn"
+    from datetime import datetime, timedelta, timezone
+    aged = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat().replace("+00:00", "Z")
+    rewrite_event(env, env.user.event_id, timestamp=aged)
+    with pytest.raises(DispatchError) as expired:
+        service.delegation.create({**goal, "goal_id": "goal-expired"}, dict(env.runtime))
+    assert expired.value.code == "TASK_SOURCE_NO_OPERATOR_MESSAGE"
+    assert not list((tmp_path / "dispatch-profile" / "assistant_delegation").glob("goal-*.json"))
 
 
 @pytest.mark.parametrize("source_kind", ["agent", "system", "proactive"])

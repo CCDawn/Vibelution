@@ -1,4 +1,4 @@
-"""Exact, displayable write-dispatch arguments shared by execution and approval."""
+"""Self-authored, displayable write-dispatch arguments shared by execution and approval."""
 from __future__ import annotations
 
 import re
@@ -19,7 +19,7 @@ class DispatchWrite(RequiredTools):
     agent_id: str = Field(min_length=1, max_length=160)
     dispatch_id: str = Field(min_length=1, max_length=120)
     retry_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
-        description="原派遣模型恢复编号。仍需提交本轮完整用户原文，并核对原任务未产生写入。")
+        description="原派遣模型恢复编号。仍需传回原任务全文 task，并核对原任务未产生写入。")
     task: str = Field(min_length=1, max_length=MAX_WRITE_TASK_CHARS)
     title: str = Field(default="", max_length=160,
         description="简短可识别的任务名称，单行且不超过160字符；新任务应明确填写。")
@@ -39,10 +39,17 @@ class DispatchWrite(RequiredTools):
             raise ValueError("Identity cannot be displayed safely")
         return value
 
-    @field_validator("task")
+    @field_validator("task", mode="before")
     @classmethod
-    def displayable_task(cls, value: str):
-        if (value != value.strip() or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"}
+    def displayable_task(cls, value):
+        # The assistant authors the task text: outer whitespace is stripped
+        # automatically, newlines and tabs are allowed, and every other
+        # invisible control character is rejected so the approval card can
+        # show the full text.
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if (not value or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"}
                 and char not in "\n\t" for char in value)):
             raise ValueError("Task cannot be displayed safely")
         return value

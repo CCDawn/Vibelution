@@ -10,6 +10,7 @@ per-minute heartbeat/patrol from re-querying the backend forever.
 from __future__ import annotations
 
 import json
+import time
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,9 @@ def journal_source(monkeypatch):
     runtime = {"agentId": "assistant-a", "sessionId": "own-session", "turnId": "turn-a"}
     source = {**runtime, "eventId": "user-a", "content": "只回复 E3_RECEIPT_3E159D2DFC294ED1"}
     monkeypatch.setattr(native, "read_task_source", lambda caller, *, source_ref=None: deepcopy(source))
+    monkeypatch.setattr(native, "read_recent_operator_messages",
+                        lambda caller, **_: [{**deepcopy(source), "sequence": 2,
+                                              "timestampMs": int(time.time() * 1000)}])
     return runtime, source
 
 

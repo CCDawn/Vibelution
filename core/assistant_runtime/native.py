@@ -1049,9 +1049,97 @@ def _source_command():
                             "source_command", round(held_seconds * 1000))
 
 
+def _operator_event(events, session_id, turn_id):
+    """One admitted operator message gate, shared by every Journal source reader.
+
+    The checks are byte-for-byte the original inline read_task_source gate:
+    patrol wakeups, managed continuations and restart resumes are never
+    operator messages; only explicit submissions (including「继续」) qualify.
+    """
+    from core.chat.turn_journal import EVENT_TURN_STARTED, EVENT_USER_MESSAGE
+
+    rows = [event for event in events if event.session_id == session_id and event.turn_id == turn_id]
+    users = [event for event in rows if event.event_type == EVENT_USER_MESSAGE]
+    starts = [event for event in rows if event.event_type == EVENT_TURN_STARTED]
+    if len(users) != 1 or len(starts) != 1:
+        raise AssistantSessionError("TASK_SOURCE_UNAVAILABLE")
+    user, start = users[0], starts[0]
+    metadata = user.payload.get("metadata")
+    if (not isinstance(metadata, dict) or not isinstance(metadata.get("clientSubmissionId"), str)
+        or not metadata["clientSubmissionId"] or user.correlation_id != metadata["clientSubmissionId"]
+        or user.source != "submit_session_message" or user.source_kind not in {"", "user", "operator"}
+        or user.payload.get("source") != "raw" or metadata.get("kind") not in (None, "", "user")
+        or metadata.get("turnId") not in (None, "", turn_id)
+        or metadata.get("source") not in (None, "", "user", "operator", "raw")
+        or any(metadata.get(key) not in (None, "", "user", "operator") for key in ("actor", "actorId", "actorType", "sourceKind"))
+        or any(metadata.get(key) for key in ("agentId", "actorAgentId", "proactive", "system", "sourceAgentId"))
+        or start.source != "submit_session_message" or start.payload.get("agentId") != _AGENT_ID
+        or start.correlation_id != user.correlation_id
+        or start.source_kind not in {"", "user", "operator"}
+        or start.payload.get("source") != "raw" or user.sequence <= start.sequence
+        or not user.visible_in_model):
+        raise AssistantSessionError("TASK_SOURCE_NOT_OPERATOR")
+    return user
+
+
+def read_recent_operator_messages(runtime: dict, *, limit: int = 5) -> list[dict]:
+    """Tool-only read of the most recent admitted operator messages, newest first.
+
+    Dispatch provenance finder: the current turn may be any live admission
+    (patrol, managed continuation, operator), but every returned message
+    passes the same operator gate as read_task_source. Timestamps come from
+    the Journal event stamp so callers can apply the dispatch request window.
+    """
+    from core.chat.turn_journal import EVENT_USER_MESSAGE, TERMINAL_EVENTS, _event_timestamp_ms, load_turn_events
+
+    try:
+        root = assistant_native_root()
+    except RuntimeError:
+        raise AssistantSessionError("TASK_SOURCE_IDENTITY_INVALID") from None
+    with _source_command() as (sessions, session_id):
+        directory, _, _, directory_runtime = _services()
+        trusted = directory.current_agent_runtime()
+        if (not isinstance(runtime, dict) or not isinstance(trusted, dict)
+            or any(not isinstance(runtime.get(key), str) or not runtime[key] or runtime[key] != trusted.get(key)
+                   for key in ("agentId", "sessionId", "turnId"))
+            or runtime["agentId"] != _AGENT_ID or runtime["sessionId"] != session_id
+            or Path(sessions.PROJECT_ROOT).resolve() != root or Path(directory.PROJECT_ROOT).resolve() != root
+            or directory_runtime.directory_store_project_root() != root
+            or directory_runtime.get_open_directory_store() is None):
+            raise AssistantSessionError("TASK_SOURCE_IDENTITY_INVALID")
+        events = load_turn_events(root, session_id)
+        if any(event.turn_id == runtime["turnId"] and event.event_type in TERMINAL_EVENTS for event in events):
+            raise AssistantSessionError("TASK_SOURCE_TURN_SETTLED")
+        messages, seen_turns = [], set()
+        for event in reversed(events):
+            if (event.event_type != EVENT_USER_MESSAGE or event.turn_id in seen_turns
+                    or not event.visible_in_model):
+                continue
+            seen_turns.add(event.turn_id)
+            try:
+                user = _operator_event(events, session_id, event.turn_id)
+            except AssistantSessionError:
+                continue  # Machine channels (patrol, continuation) are not operator messages.
+            content = user.payload.get("content")
+            if not isinstance(content, str) or not content:
+                continue
+            messages.append({"agentId": _AGENT_ID, "sessionId": session_id, "turnId": user.turn_id,
+                             "eventId": user.event_id, "content": content, "sequence": user.sequence,
+                             "timestampMs": _event_timestamp_ms(getattr(user, "timestamp", ""))})
+            if len(messages) >= max(1, int(limit)):
+                break
+        return messages
+
+
 def read_task_source(runtime: dict, *, source_ref: dict | None = None, failed_dispatch: str = "") -> dict:
-    """Private tool-only read of one admitted operator event in the fixed Journal."""
-    from core.chat.turn_journal import EVENT_TURN_STARTED, EVENT_USER_MESSAGE, TERMINAL_EVENTS, load_turn_events
+    """Private tool-only read of one admitted operator event in the fixed Journal.
+
+    With a ``source_ref`` this verifies exactly that turn (read_goal_source's
+    scope): the current turn only needs to be a live admission, so patrols and
+    continuations can resolve dispatch provenance from the most recent
+    operator message. Without a reference the legacy current-turn read stays.
+    """
+    from core.chat.turn_journal import TERMINAL_EVENTS, load_turn_events
 
     try:
         root = assistant_native_root()
@@ -1074,39 +1162,16 @@ def read_task_source(runtime: dict, *, source_ref: dict | None = None, failed_di
         if any(event.turn_id == runtime["turnId"] and event.event_type in TERMINAL_EVENTS for event in events):
             raise AssistantSessionError("TASK_SOURCE_TURN_SETTLED")
 
-        def operator_event(turn_id):
-            rows = [event for event in events if event.session_id == session_id and event.turn_id == turn_id]
-            users = [event for event in rows if event.event_type == EVENT_USER_MESSAGE]
-            starts = [event for event in rows if event.event_type == EVENT_TURN_STARTED]
-            if len(users) != 1 or len(starts) != 1:
-                raise AssistantSessionError("TASK_SOURCE_UNAVAILABLE")
-            user, start = users[0], starts[0]
-            metadata = user.payload.get("metadata")
-            if (not isinstance(metadata, dict) or not isinstance(metadata.get("clientSubmissionId"), str)
-                or not metadata["clientSubmissionId"] or user.correlation_id != metadata["clientSubmissionId"]
-                or user.source != "submit_session_message" or user.source_kind not in {"", "user", "operator"}
-                or user.payload.get("source") != "raw" or metadata.get("kind") not in (None, "", "user")
-                or metadata.get("turnId") not in (None, "", turn_id)
-                or metadata.get("source") not in (None, "", "user", "operator", "raw")
-                or any(metadata.get(key) not in (None, "", "user", "operator") for key in ("actor", "actorId", "actorType", "sourceKind"))
-                or any(metadata.get(key) for key in ("agentId", "actorAgentId", "proactive", "system", "sourceAgentId"))
-                or start.source != "submit_session_message" or start.payload.get("agentId") != _AGENT_ID
-                or start.correlation_id != user.correlation_id
-                or start.source_kind not in {"", "user", "operator"}
-                or start.payload.get("source") != "raw" or user.sequence <= start.sequence
-                or not user.visible_in_model):
-                raise AssistantSessionError("TASK_SOURCE_NOT_OPERATOR")
-            return user
-
         if failed_dispatch and source_ref and source_ref["turnId"] != runtime["turnId"]:
             from . import patrol
             watcher = patrol.owner()
             if not watcher or not watcher.current_failed_dispatch(runtime, failed_dispatch):
                 raise AssistantSessionError("TASK_SOURCE_NOT_OPERATOR")
-            user = operator_event(source_ref["turnId"])
+            user = _operator_event(events, session_id, source_ref["turnId"])
+        elif source_ref is not None:
+            user = _operator_event(events, session_id, source_ref["turnId"])
         else:
-            current = operator_event(runtime["turnId"])
-            user = operator_event(source_ref["turnId"]) if source_ref is not None else current
+            user = _operator_event(events, session_id, runtime["turnId"])
         if source_ref is not None and user.event_id != source_ref.get("eventId"):
             raise AssistantSessionError("TASK_SOURCE_UNAVAILABLE")
         content = user.payload.get("content")

@@ -219,7 +219,9 @@ class DelegationManager:
                     raise _error("DELEGATION_GOAL_CONFLICT")
                 self._verify(row, runtime, active=False)
                 return self._public(row)
-            _, source = self._source_resolver(runtime, task_source={})
+            # Any live turn can bind a goal now; the source is the most recent
+            # verifiable operator message within the dispatch request window.
+            _, source, _ = self._source_resolver(runtime, task_source={}, require_recent_operator=True)
             bindings = self._bindings(args.targets)
             now = self._clock()
             row = {"schemaVersion": 1, "parameters": args.model_dump(), "source": source,
@@ -410,19 +412,34 @@ class DelegationManager:
                         sourceEventId=row["source"]["eventId"], sourceTurnId=row["source"]["turnId"],
                         taskHash=hashlib.sha256(args.task.encode()).hexdigest()).model_dump()
                 await anyio.to_thread.run_sync(self._verify, row, runtime)
-                return await self.dispatch._dispatch(args.project_id, agent_id=args.agent_id, task=args.task,
-                    dispatch_id=args.dispatch_id, title=args.title,
-                    permission_profile=args.permission_profile, derived_ref=reference, required_tools=args.required_tools)
+                try:
+                    return await self.dispatch._dispatch(args.project_id, agent_id=args.agent_id, task=args.task,
+                        dispatch_id=args.dispatch_id, title=args.title,
+                        permission_profile=args.permission_profile, derived_ref=reference, required_tools=args.required_tools)
+                except DispatchError:
+                    # A failure with no persisted dispatch record never reached
+                    # the native owner: release the reserved quota slot. An
+                    # existing record (including unknown state) keeps its slot.
+                    await anyio.to_thread.run_sync(self._release_unused_child, args.goal_id, args.dispatch_id)
+                    raise
+
+    def _release_unused_child(self, goal_id, dispatch_id):
+        if self.dispatch._path(dispatch_id).exists():
+            return
+        with cross_process_file_lock(self._path(goal_id).with_suffix(".lock"), timeout=5):
+            row = self._read(goal_id)
+            if row["children"].pop(dispatch_id, None) is not None:
+                self._save(goal_id, row)
 
 
 def contracts():
     return {name: {"action": name, "parameters": model.model_json_schema(), "governed": governed,
         "description": description} for name, model, governed, description in (
-        ("delegation_goal_create", GoalCreate, True, "将当前用户目标绑定到有限目标Agent、权限上限、任务额度和有效期；只存原生来源引用。稳定goal_id重试不延长有效期。需manage原生审批。"),
+        ("delegation_goal_create", GoalCreate, True, "将当前用户目标绑定到有限目标Agent、权限上限、任务额度和有效期；来源取会话最近24小时内一条可核验的用户本人消息，任何一轮都能建（巡检、系统续接轮也可以），不要求逐字复述用户原话。只存原生来源引用。稳定goal_id重试不延长有效期。需manage原生审批。"),
         ("delegation_goal_get", GoalQuery, False, "读取本会话已授权目标及额度/有效期，不返回用户正文；未知派遣查询原receipt。"),
         ("delegation_goal_list", GoalList, False, "分页发现当前助理会话的目标授权ID及额度/有效期元数据，不返回目标正文或源消息。sourceVerified=false，active只表示未撤销且未过期，不证明原生来源当前可执行；继续前必须用原goal_id查询/验证。partial不代表完整目录，续页保持expected_digest。"),
         ("delegation_goal_revoke", GoalQuery, True, "撤销原目标的新派工权限，不中止已有原生任务；已有任务仍用原receipt核验。"),
-        ("dispatch_derived", DerivedDispatch, True, "在已授权goal_id范围内派遣助理拆出的任务，允许原生巡检续接。每次遵循具体任务/目标/权限原生审批；目标权限仍限制实际执行。稳定dispatch_id重试不重复扣额度、不更换ID重派未知任务。"),
+        ("dispatch_derived", DerivedDispatch, True, "在已授权goal_id范围内派遣助理自拟的子任务，允许原生巡检续接，不要求子任务与用户原话逐字一致。每次遵循具体任务/目标/权限原生审批；目标权限仍限制实际执行。稳定dispatch_id重试不重复扣额度、不更换ID重派未知任务；派遣未留下记录的失败会释放本次额度。"),
     )}
 
 

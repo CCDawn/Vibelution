@@ -427,8 +427,9 @@ def test_exact_write_title_is_persisted_and_restored_without_storing_task_body(t
 
     runtime = {"agentId": "assistant", "sessionId": "session", "turnId": "turn"}
     task, title = "修改任务卡元数据，不要保留这段完整任务正文。", "修复任务卡展示"
-    monkeypatch.setattr(native, "read_task_source", lambda caller, source_ref=None: {
-        **runtime, "eventId": "event-a", "content": task})
+    monkeypatch.setattr(native, "read_recent_operator_messages", lambda caller, **_: [
+        {**runtime, "eventId": "event-a", "content": task, "sequence": 2,
+         "timestampMs": int(time.time() * 1000)}])
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
 
