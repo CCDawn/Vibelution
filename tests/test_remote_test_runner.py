@@ -127,7 +127,7 @@ def test_build_parallel_pytest_command_uses_xdist_marker_and_workers():
     assert "tests/test_a.py" in command
     assert "tests/test_b.py" in command
     assert command[command.index("-n") + 1] == "16"
-    assert command[command.index("--dist") + 1] == "loadfile"
+    assert command[command.index("--dist") + 1] == "load"
     assert command[command.index("-m", 3) + 1] == "not serial"
     assert "--maxfail=0" in command
 
@@ -140,6 +140,10 @@ def test_build_parallel_pytest_shell_command_reads_targets_from_manifest():
 
     assert "python -m pytest $(cat .remote-test/remote-targets.txt)" in command
     assert "-n 16" in command
+    # Remote hosts are Linux: per-test distribution and signal timeouts keep a
+    # hanging or crashed test from killing the whole xdist worker.
+    assert "--dist load" in command
+    assert "-o timeout_method=signal" in command
     assert "-m 'not serial'" in command
     assert "--maxfail=0" in command
 

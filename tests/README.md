@@ -94,7 +94,7 @@ HTTP routes 现位于 `core/web/routes/team_workflows/` 包（不再是单文件
 
 推荐顺序：
 
-`pytest.ini` 为临时定位默认配置了 `-x`。全量回归命令必须显式追加 `--maxfail=0`；selector 输出的 pytest 命令和 `test_runner.py` 启动的实际 pytest 子进程也遵守同一约束，避免健康审计在首个失败处提前截断。
+`pytest.ini` 默认不配置遇错即停；聚焦定位单个失败时再手动加 `-x`。全量回归命令必须显式追加 `--maxfail=0`；selector 输出的 pytest 命令和 `test_runner.py` 启动的实际 pytest 子进程也遵守同一约束，避免健康审计在首个失败处提前截断。
 
 1. 先跑 selector 输出的 focused 命令；所有 pytest 命令都会显式带 `--maxfail=0`。纯 `local-parallel` 规则中包含至少两个测试文件的 pytest 命令还会自动带 `--dist loadfile -m "not serial"`，worker 数不超过文件数且最多为 6；单文件命令保持串行。例外是已实测可安全按测试分发的 serial 套件（`tests/test_web_app.py` 回退批次、web-session-chat 路由/服务批次），它们带 `-n 4 --dist load` 且不排除 serial 标记（见 §3.4）。小改动不要因为迭代次数多而重复跑无关重量测试。
 2. 如果输出 `local-parallel` 且需要扩大到 Python 全量回归，再跑本地 `pytest-xdist` 的完整 `not serial` 并发层。
@@ -159,7 +159,7 @@ npm --prefix web run build
 .\.venv\Scripts\python.exe tests/test_runner.py --per-file
 ```
 
-`test_runner.py` 面向健康审计，会在构造实际 pytest 子进程命令时显式追加 `--maxfail=0`，覆盖项目默认的遇错即停设置并收集同一批次里的多个失败；需要快速停在首个失败时，只对聚焦命令直接使用 `pytest ... -x`。
+`test_runner.py` 面向健康审计，会在构造实际 pytest 子进程命令时显式追加 `--maxfail=0`，保证批量运行收集同一批次里的多个失败；需要快速停在首个失败时，只对聚焦命令直接使用 `pytest ... -x`。
 
 ### 3.4 进程级并行策略
 
@@ -169,7 +169,7 @@ Vibelution 支持通过 `pytest-xdist` 做进程级并行。直接运行 pytest 
 
 ```bash
 # 直接使用 pytest-xdist
-.\.venv\Scripts\python.exe -m pytest tests/ -n 4 --dist loadfile -m "not serial" -q --maxfail=0
+.\.venv\Scripts\python.exe -m pytest tests/ -n 4 --dist load -m "not serial" -q --maxfail=0
 
 # 使用项目 test runner
 .\.venv\Scripts\python.exe tests/test_runner.py --parallel --workers 4
@@ -180,7 +180,8 @@ Vibelution 支持通过 `pytest-xdist` 做进程级并行。直接运行 pytest 
 
 并行策略：
 
-- 优先使用 `--dist loadfile`，按测试文件分发，降低同一文件内共享 fixture/全局状态的交叉风险。
+- 通用默认用 `--dist load`，按测试粒度把用例发给空闲 worker；这也是 Linux 服务器车道的唯一实测可用模式（worker 被杀后 `loadfile` 补位收集会崩，见 §3.7）。
+- `test_runner.py --parallel`、矩阵规则和 selector 的本地回退批次仍按文件分发（`--dist loadfile`），以降低同一文件内共享 fixture/全局状态的交叉风险；pytest-xdist ≥ 3.9.0 已修复 worker 崩溃后文件级调度崩溃的已知缺陷。
 - 已实测可安全按测试分发的 serial 套件是显式例外：`tests/test_web_app.py` 从 155.8s 降到 55.8s/55.9s/59.5s（`-n 4 --dist load`，三次通过；队列/并发时序测试的等待窗口已放宽到 10s）；web-session-chat 三文件路由/服务批次从 176.7s 降到 54.4s/56.9s（`-n 4 --dist load`，两次通过）；`tests/test_web_runtime_routes.py` 从 47.5s 降到 26.2s/22.1s（两次通过）；`tests/test_web_config_routes.py` 从 60.3s 降到 24.8s/30.4s（两次通过）。这类文件仍保留模块级 `serial` 标记（不进入通用 `not serial` 批次），只在矩阵规则或回退批次里用显式 `--dist load` 覆盖。
 - 在并行模式下排除 `serial` 标记；涉及真实进程、端口、共享全局状态、真实 workspace、外部 config 或 Launcher/runtime 生命周期的测试应标记为 `serial`。
 - 需要完整验证时优先使用 `--hybrid`：先并行运行 `not serial`，再串行运行 `serial`，避免把并行子集误判为全量通过。
@@ -274,6 +275,8 @@ Outcome 必须结合 mode 解释，每个组合只对应一个恢复动作：
 
 - 只覆盖 Python pytest 的 `not serial` 子集。
 - 模块级 `serial` 测试文件不会进入分布式目标清单。
+- 远端命令固定用 `--dist load` 并追加 `-o timeout_method=signal`（Linux）：worker 被杀后 `loadfile` 的补位收集会以 `KeyError: WorkerController` 中断整场（pytest-xdist #1425，3.9.0 才修复）；signal 超时只判挂死的单测试失败，不像 pytest.ini 默认的 thread 超时那样硬杀整个 worker。`requirements.txt` 已把 pytest-xdist 下限抬到 3.9.0，requirements 哈希变化会自动重建远端 venv 缓存。
+- 带 `windows` 标记的用例（assistant 运行时打包等）在远端 Linux 上由 `tests/conftest.py` 自动跳过，不计入失败。
 - 不覆盖前端 Vitest、前端 build、Launcher/runtime 本地生命周期、Windows-only、真实端口/进程、operator config、Git 副作用测试。
 - 远端失败时先看 `logs/remote_test_runs/<run-id>/remote-test.log` 和本地 `local-test.log`，定位首个失败分片后再聚焦复跑。
 

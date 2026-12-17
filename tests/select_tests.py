@@ -790,9 +790,9 @@ def _dedupe_commands(commands: list[str]) -> list[str]:
 def _override_project_pytest_fail_fast(command: str) -> str:
     """Make selector-managed pytest batches collect every failure.
 
-    ``pytest.ini`` enables ``-x`` for ad-hoc local invocations.  Selector output
-    is an audit/closeout batch instead, so its later command-line option must
-    explicitly reset pytest's maximum failure count.
+    Ad-hoc local invocations may still stop at the first failure by hand.
+    Selector output is an audit/closeout batch instead, so its later
+    command-line option must explicitly reset pytest's maximum failure count.
     """
     if " -m pytest " not in command or re.search(
         r"(?:^|\s)--maxfail(?:=|\s+)0(?:\s|$)", command

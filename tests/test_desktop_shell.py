@@ -69,6 +69,7 @@ def _confirm_spawn_as_owner(monkeypatch) -> list[dict]:
     return confirmations
 
 
+@pytest.mark.windows
 def test_assistant_payload_build_reuses_owned_deadline_and_unique_session(tmp_path, monkeypatch):
     calls = []
     payload = tmp_path / "dist/.desktop-shell-build-fixture/launcher-assistant"
@@ -92,6 +93,7 @@ def test_assistant_payload_build_reuses_owned_deadline_and_unique_session(tmp_pa
     assert options["deadline"] == deadline and options["env"] == {"fixture": "1"}
 
 
+@pytest.mark.windows
 def test_assistant_payload_build_prefers_project_venv_interpreter(tmp_path, monkeypatch):
     calls = []
     payload = tmp_path / "dist/.desktop-shell-build-fixture/launcher-assistant"
@@ -119,6 +121,7 @@ def test_lightweight_shell_import_does_not_require_assistant_build_dependencies(
 
 
 @pytest.mark.parametrize("source", ["core/__init__.py", "requirements.txt"])
+@pytest.mark.windows
 def test_packaged_assistant_source_changes_make_shell_stale(tmp_path, monkeypatch, source):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40)
     _mock_frontend_inspection(monkeypatch, tmp_path)
@@ -129,6 +132,7 @@ def test_packaged_assistant_source_changes_make_shell_stale(tmp_path, monkeypatc
     assert desktop_shell.inspect_desktop_shell(tmp_path)["reason"] == "assistant_source_mismatch"
 
 
+@pytest.mark.windows
 def test_full_assistant_verification_hashes_payload_in_the_existing_file_reads(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40)
     package = desktop_shell.packaged_desktop_exe(tmp_path).parent
@@ -153,6 +157,7 @@ def test_full_assistant_verification_hashes_payload_in_the_existing_file_reads(t
                       "expected_content_sha256": evidence["contentSha256"]}]
 
 
+@pytest.mark.windows
 def test_stale_assistant_sources_skip_full_payload_verification(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40)
     (tmp_path / "core/__init__.py").write_bytes(b"source changed")
@@ -165,6 +170,7 @@ def test_stale_assistant_sources_skip_full_payload_verification(tmp_path, monkey
     assert desktop_shell._assistant_package_block_reason(tmp_path, package, full=True) == "assistant_source_mismatch"
 
 
+@pytest.mark.windows
 def test_full_assistant_verification_rejects_sources_changed_during_payload_read(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40)
     original_verify = assistant_builder.verify_launcher_assistant_payload
@@ -179,6 +185,7 @@ def test_full_assistant_verification_rejects_sources_changed_during_payload_read
     assert desktop_shell._assistant_package_block_reason(tmp_path, package, full=True) == "assistant_source_mismatch"
 
 
+@pytest.mark.windows
 def test_raw_assistant_content_mismatch_retains_its_diagnostic_reason(tmp_path):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40)
     proof_path = desktop_shell.packaged_provenance_path(tmp_path)
@@ -190,6 +197,7 @@ def test_raw_assistant_content_mismatch_retains_its_diagnostic_reason(tmp_path):
 
 
 @pytest.mark.parametrize("fault", ["missing", "tampered", "source_changed", "wrong_hash_domain"])
+@pytest.mark.windows
 def test_bad_staged_assistant_never_replaces_live_shell(tmp_path, monkeypatch, fault):
     live = _write_live_win_unpacked(tmp_path)
     staged = _write_staged_shell(tmp_path, tree_hash="a" * 40)
@@ -211,6 +219,7 @@ def test_bad_staged_assistant_never_replaces_live_shell(tmp_path, monkeypatch, f
     assert staged.is_dir()
 
 
+@pytest.mark.windows
 def test_source_change_during_build_is_rejected_before_publication(tmp_path, monkeypatch):
     live = _write_live_win_unpacked(tmp_path)
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda *args: "a" * 40)
@@ -357,6 +366,7 @@ def test_frontend_directory_digest_uses_shared_path_and_byte_sha256_format(tmp_p
     )
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_provenance_mismatch_is_stale(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="b" * 40)
     _mock_frontend_inspection(monkeypatch, tmp_path)
@@ -367,6 +377,7 @@ def test_inspect_desktop_shell_provenance_mismatch_is_stale(tmp_path, monkeypatc
     assert status["launchBlocking"] is True
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_missing_current_electron_tree_is_not_current(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     _mock_frontend_inspection(monkeypatch, tmp_path)
@@ -383,6 +394,7 @@ def test_inspect_desktop_shell_missing_current_electron_tree_is_not_current(tmp_
     assert status["launchBlocking"] is True
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_current_when_hashes_match(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -398,6 +410,7 @@ def test_inspect_desktop_shell_current_when_hashes_match(tmp_path, monkeypatch):
     assert status["packagedFrontendContentSha256"] == status["expectedFrontendContentSha256"]
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_source_newer_than_asar(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=1_000_000)
@@ -412,6 +425,7 @@ def test_inspect_desktop_shell_source_newer_than_asar(tmp_path, monkeypatch):
     assert status["launchBlocking"] is True
 
 
+@pytest.mark.windows
 def test_clean_electron_worktree_ignores_newer_timestamps(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=1_000_000)
@@ -427,6 +441,7 @@ def test_clean_electron_worktree_ignores_newer_timestamps(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("source_mtime,stale", [(1_000, False), (2_000_000_100, True)])
+@pytest.mark.windows
 def test_dirty_electron_worktree_is_stale_only_when_source_is_newer(tmp_path, monkeypatch, source_mtime, stale):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -444,6 +459,7 @@ def test_dirty_electron_worktree_is_stale_only_when_source_is_newer(tmp_path, mo
 
 @pytest.mark.parametrize("kind", ["packaged", "unpackaged"])
 @pytest.mark.parametrize("source_mtime", [1_000, 2_000_000_000])
+@pytest.mark.windows
 def test_electron_source_mtimes_that_cannot_block_skip_git_status(tmp_path, monkeypatch, kind, source_mtime):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     artifact = desktop_shell.packaged_asar_path(tmp_path)
@@ -461,6 +477,7 @@ def test_electron_source_mtimes_that_cannot_block_skip_git_status(tmp_path, monk
     assert desktop_shell._electron_sources_newer_than(tmp_path, artifact) is False
 
 
+@pytest.mark.windows
 def test_electron_source_newer_mtime_uses_fresh_git_status_each_time(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=1_000_000)
     source = tmp_path / desktop_shell.ELECTRON_SRC_RELATIVE / "main.ts"
@@ -481,6 +498,7 @@ def test_electron_source_newer_mtime_uses_fresh_git_status_each_time(tmp_path, m
 
 @pytest.mark.parametrize("dirty", [False, True, None])
 @pytest.mark.parametrize("failure", ["artifact_stat", "source_scan"])
+@pytest.mark.windows
 def test_electron_mtime_probe_errors_keep_existing_git_fallback(tmp_path, monkeypatch, dirty, failure):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     artifact = desktop_shell.packaged_asar_path(tmp_path)
@@ -539,6 +557,7 @@ def test_electron_mtime_probe_missing_inputs_do_not_query_git(tmp_path, monkeypa
     assert desktop_shell._electron_sources_newer_than(tmp_path, artifact) is False
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_package_frontend_bytes_must_match_provenance(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -552,6 +571,7 @@ def test_inspect_desktop_shell_package_frontend_bytes_must_match_provenance(tmp_
     assert status["reason"] == "frontend_package_content_mismatch"
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_requires_current_frontend_build_inputs(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -564,6 +584,7 @@ def test_inspect_desktop_shell_requires_current_frontend_build_inputs(tmp_path, 
     assert status["reason"] == "frontend_source_stale"
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_missing_current_frontend_tree_is_not_current(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -585,6 +606,7 @@ def test_inspect_desktop_shell_missing_current_frontend_tree_is_not_current(tmp_
     assert status["reason"] == "current_frontend_tree_unavailable"
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_compares_package_to_latest_active_frontend_bytes(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -599,6 +621,7 @@ def test_inspect_desktop_shell_compares_package_to_latest_active_frontend_bytes(
     assert status["reason"] == "frontend_release_mismatch"
 
 
+@pytest.mark.windows
 def test_inspect_desktop_shell_requires_packaged_frontend_content_proof(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -665,6 +688,7 @@ def _build_shell_with_frontend_reason(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize("reason", sorted(desktop_shell.FRONTEND_ONLY_STALE_REASONS))
+@pytest.mark.windows
 def test_inspect_desktop_shell_frontend_reasons_follow_active_release_availability(tmp_path, monkeypatch, reason):
     _build_shell_with_frontend_reason(tmp_path, monkeypatch, reason)
 
@@ -689,6 +713,7 @@ def test_inspect_desktop_shell_frontend_reasons_follow_active_release_availabili
     assert launch["reason"] == reason
 
 
+@pytest.mark.windows
 def test_launch_readiness_does_not_hash_frontends_when_active_release_is_usable(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: "a" * 40)
@@ -705,6 +730,7 @@ def test_launch_readiness_does_not_hash_frontends_when_active_release_is_usable(
     assert "stale" not in result
 
 
+@pytest.mark.windows
 def test_launch_readiness_rechecks_active_release_after_electron_inspection(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     _mock_frontend_inspection(monkeypatch, tmp_path)
@@ -728,6 +754,7 @@ def test_launch_readiness_rechecks_active_release_after_electron_inspection(tmp_
     ("tree_mismatch", "provenance_mismatch"),
     ("source_newer", "source_newer_than_asar"),
 ])
+@pytest.mark.windows
 def test_launch_readiness_retains_every_electron_package_blocker(tmp_path, monkeypatch, fault, reason):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     electron_exe = _write_unpackaged_electron(tmp_path, tree_hash="a" * 40, main_mtime=2_000_000_000)
@@ -1452,6 +1479,7 @@ def test_package_build_retirement_failure_keeps_lock_and_stage_until_retry(tmp_p
         ("staging", desktop_shell.STAGING_WIN_UNPACKED_RELATIVE),
     ],
 )
+@pytest.mark.windows
 def test_package_build_reports_published_windows_output(tmp_path, monkeypatch, mode, relative_output):
     tree = "a" * 40
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
@@ -1520,6 +1548,7 @@ def test_inspect_unpackaged_electron_missing_binary(tmp_path, monkeypatch):
     assert status["reason"] == "missing_binary"
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_prefers_current_packaged(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -1559,6 +1588,7 @@ def test_resolve_desktop_shell_launch_uses_unpackaged_when_packaged_missing(tmp_
     assert "--open-workbench" in spec["args"]
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_launches_packaged_with_advisory_frontend_stale(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -1576,6 +1606,7 @@ def test_resolve_desktop_shell_launch_launches_packaged_with_advisory_frontend_s
     assert spec["args"][0] == str(desktop_shell.packaged_desktop_exe(tmp_path))
 
 
+@pytest.mark.windows
 def test_launch_desktop_shell_rechecks_release_before_spawning_packaged(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -1604,6 +1635,7 @@ def test_launch_desktop_shell_rechecks_release_before_spawning_packaged(tmp_path
     assert spawned[0][0] == str(electron_exe)
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_falls_back_when_launch_blocking(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash="b" * 40, asar_mtime=2_000_000_000)
@@ -2259,6 +2291,7 @@ def test_desktop_shell_electron_args_default_keeps_hidden_presentation_off(tmp_p
     assert hidden_args == default_args + ["--hidden-presentation"]
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_default_omits_hidden_presentation(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -2269,6 +2302,7 @@ def test_resolve_desktop_shell_launch_default_omits_hidden_presentation(tmp_path
     assert "--hidden-presentation" not in spec["args"]
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_forwards_hidden_presentation(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
@@ -2331,6 +2365,7 @@ def test_resolve_desktop_shell_launch_roots_falls_back_without_git(tmp_path):
     assert slot_root is None
 
 
+@pytest.mark.windows
 def test_resolve_desktop_shell_launch_forwards_worktree_as_project_slot(tmp_path, monkeypatch):
     integration = tmp_path / "repo"
     worktree = integration / ".worktrees" / "task"
@@ -3163,6 +3198,7 @@ def _shell_tree_snapshot(root: Path) -> dict:
     }
 
 
+@pytest.mark.windows
 def test_prebuild_reuses_staging_after_an_unrelated_commit(tmp_path, monkeypatch):
     live, staged = _write_current_staging_beside_stale_live(tmp_path, monkeypatch)
     before_live, before_staged = _shell_tree_snapshot(live), _shell_tree_snapshot(staged)
@@ -3176,6 +3212,7 @@ def test_prebuild_reuses_staging_after_an_unrelated_commit(tmp_path, monkeypatch
     assert _shell_tree_snapshot(staged) == before_staged
 
 
+@pytest.mark.windows
 def test_prebuild_reuses_current_staging_without_touching_live_or_building(tmp_path, monkeypatch):
     live, staged = _write_current_staging_beside_stale_live(tmp_path, monkeypatch)
     before_live, before_staged = _shell_tree_snapshot(live), _shell_tree_snapshot(staged)
@@ -3213,6 +3250,7 @@ def test_prebuild_reuses_current_staging_without_touching_live_or_building(tmp_p
     assert not desktop_shell._refresh_lock_path(tmp_path, desktop_shell.PREBUILD_LOCK_RELATIVE).exists()
 
 
+@pytest.mark.windows
 def test_live_inspection_keeps_assistant_rejection_before_frontend_rejection(tmp_path, monkeypatch):
     _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
     _mock_frontend_inspection(monkeypatch, tmp_path)
@@ -3228,6 +3266,7 @@ def test_live_inspection_keeps_assistant_rejection_before_frontend_rejection(tmp
     "frontend_bytes", "frontend_tree", "frontend_build_key", "frontend_source_commit", "frontend_source_stale",
     "active_frontend_bytes", "assistant_missing", "assistant_bytes", "assistant_source", "assistant_provenance",
 ])
+@pytest.mark.windows
 def test_prebuild_rebuilds_staging_when_current_package_cannot_be_proven(tmp_path, monkeypatch, fault):
     live, staged = _write_current_staging_beside_stale_live(tmp_path, monkeypatch)
     proof_path = staged / "resources/app.asar.unpacked/package-provenance.json"
@@ -3313,6 +3352,7 @@ def test_prebuild_rebuilds_staging_when_current_package_cannot_be_proven(tmp_pat
 
 
 @pytest.mark.parametrize("mutation", ["unusable", "path_changed"])
+@pytest.mark.windows
 def test_prebuild_rechecks_active_release_after_full_assistant_verification(tmp_path, monkeypatch, mutation):
     _live, staged = _write_current_staging_beside_stale_live(tmp_path, monkeypatch)
     active = tmp_path / "web/.vibelution-builds/release-current"
@@ -3390,6 +3430,7 @@ def test_run_desktop_shell_prebuild_ignores_dead_refresh_lock(tmp_path, monkeypa
     assert result["skipped"] == "current"
 
 
+@pytest.mark.windows
 def test_run_desktop_shell_prebuild_stages_valid_build(tmp_path, monkeypatch):
     monkeypatch.setattr(
         desktop_shell,
@@ -3412,6 +3453,7 @@ def test_run_desktop_shell_prebuild_stages_valid_build(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.windows
 def test_run_desktop_shell_prebuild_discards_staging_on_provenance_mismatch(tmp_path, monkeypatch):
     monkeypatch.setattr(
         desktop_shell,
@@ -3502,6 +3544,7 @@ def test_run_desktop_shell_prebuild_releases_lock_when_build_explodes(tmp_path, 
     assert not desktop_shell._refresh_lock_path(tmp_path, desktop_shell.PREBUILD_LOCK_RELATIVE).is_file()
 
 
+@pytest.mark.windows
 def test_try_promote_staged_desktop_shell_rejects_mismatched_and_incomplete_staging(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -3516,6 +3559,7 @@ def test_try_promote_staged_desktop_shell_rejects_mismatched_and_incomplete_stag
     assert (live / "main.js").read_text(encoding="utf-8") == "old"
 
 
+@pytest.mark.windows
 def test_try_promote_staged_desktop_shell_yields_to_running_prebuild(tmp_path, monkeypatch):
     """A live prebuild helper owns the staging tree; promotion must not race it.
 
@@ -3541,6 +3585,7 @@ def test_try_promote_staged_desktop_shell_yields_to_running_prebuild(tmp_path, m
     assert not (tmp_path / desktop_shell.PREVIOUS_WIN_UNPACKED_RELATIVE).exists()
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_waits_for_prebuild_then_promotes_without_parallel_package_build(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -3616,6 +3661,7 @@ def test_rebuild_desktop_shell_refreshes_frontend_before_packaging(tmp_path, mon
     assert order == ["frontend", "package"]
 
 
+@pytest.mark.windows
 def test_try_promote_staged_desktop_shell_releases_prebuild_lock_on_every_exit(tmp_path, monkeypatch):
     tree = "a" * 40
     lock_path = desktop_shell._refresh_lock_path(tmp_path, desktop_shell.PREBUILD_LOCK_RELATIVE)
@@ -3636,6 +3682,7 @@ def test_try_promote_staged_desktop_shell_releases_prebuild_lock_on_every_exit(t
     assert not (tmp_path / desktop_shell.PREVIOUS_WIN_UNPACKED_RELATIVE).exists()
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_promotes_valid_staging_without_npm(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_live_win_unpacked(tmp_path)
@@ -3660,6 +3707,7 @@ def test_rebuild_desktop_shell_promotes_valid_staging_without_npm(tmp_path, monk
     assert not (tmp_path / desktop_shell.STAGING_OUTPUT_DIR_RELATIVE).exists()
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_falls_back_to_npm_when_promoted_still_stale(tmp_path, monkeypatch):
     tree = "a" * 40
     _write_live_win_unpacked(tmp_path)
@@ -3682,6 +3730,7 @@ def test_rebuild_desktop_shell_falls_back_to_npm_when_promoted_still_stale(tmp_p
     assert inspections["count"] == 2
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_promote_sharing_violation_falls_back_to_npm(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -3728,6 +3777,7 @@ def test_live_package_process_ids_only_include_current_package(tmp_path, monkeyp
     assert desktop_shell._live_package_process_ids(tmp_path) == (41,)
 
 
+@pytest.mark.windows
 def test_staged_shell_waits_for_remaining_package_process_before_promotion(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -3745,6 +3795,7 @@ def test_staged_shell_waits_for_remaining_package_process_before_promotion(tmp_p
     assert (live / "main.js").read_text(encoding="utf-8") == "new"
 
 
+@pytest.mark.windows
 def test_package_process_timeout_keeps_live_and_staged_shells(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -3816,6 +3867,7 @@ def test_rebuild_does_not_repackage_when_valid_stage_hits_a_persistent_live_lock
     assert (staged / "main.js").read_text(encoding="utf-8") == "new"
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_refuses_to_promote_over_live_owner(tmp_path, monkeypatch):
     """A live owner maps the packaged exe; promoting would fail at the rename."""
     tree = "a" * 40
@@ -3841,6 +3893,7 @@ def test_rebuild_desktop_shell_refuses_to_promote_over_live_owner(tmp_path, monk
     assert not desktop_shell._refresh_lock_path(tmp_path, desktop_shell.PREBUILD_LOCK_RELATIVE).is_file()
 
 
+@pytest.mark.windows
 def test_rebuild_desktop_shell_refuses_publish_when_owner_appears_during_build(tmp_path, monkeypatch):
     tree = "a" * 40
     live = _write_live_win_unpacked(tmp_path)
@@ -4238,6 +4291,7 @@ def test_refresh_rebuild_fallback_refuses_launch_when_owner_appeared(tmp_path, m
     assert result["ownerPid"] == 999
 
 
+@pytest.mark.windows
 def test_refresh_reports_live_owner_block_when_owner_appears_during_rebuild(tmp_path, monkeypatch):
     """Path 3b: a primary that appears during the build is a block, not a failure.
 

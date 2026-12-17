@@ -869,6 +869,8 @@ def pytest_collection_modifyitems(items):
     - tests/test_xxx.py (core/infrastructure/) → infrastructure
     - tests/test_xxx.py (core/orchestration/)  → orchestration
     - tests/test_xxx.py (config/)  → config
+    - 非 Windows 平台：带 windows 标记的用例自动加 skip（保持收集可见，
+      不产生 Linux 假红，也不丢 Windows 上的覆盖）。
 
     """
     from pathlib import Path
@@ -896,3 +898,6 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.config)
         elif "tools." in source or "from tools" in source or "import tools" in source:
             item.add_marker(pytest.mark.tools)
+
+        if os.name != "nt" and item.get_closest_marker("windows") is not None:
+            item.add_marker(pytest.mark.skip(reason="requires Windows"))

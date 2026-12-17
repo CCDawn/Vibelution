@@ -302,8 +302,11 @@ def build_parallel_pytest_command(
         "no:warnings",
         "-n",
         str(workers),
+        # load (not loadfile): file-level scheduling stalls behind a crashed
+        # worker's replacement collection (pytest-xdist #1425, fixed in 3.9.0,
+        # but per-test scheduling also keeps surviving workers busy).
         "--dist",
-        "loadfile",
+        "load",
         "-m",
         "not serial",
         "--maxfail=0",
@@ -329,8 +332,13 @@ def build_parallel_pytest_shell_command_from_manifest(
         "no:warnings",
         "-n",
         str(workers),
+        # Remote hosts are Linux: load avoids the loadfile replacement-collection
+        # KeyError, and signal timeouts fail only the hanging test instead of
+        # hard-exiting the whole xdist worker (pytest.ini keeps thread for Windows).
         "--dist",
-        "loadfile",
+        "load",
+        "-o",
+        "timeout_method=signal",
         "-m",
         shlex.quote("not serial"),
         "--maxfail=0",

@@ -166,6 +166,7 @@ def test_stable_read_rejects_path_replacement_after_handle_closes(tmp_path, monk
     assert changed
 
 
+@pytest.mark.windows
 def test_raw_directory_hash_uses_the_same_stable_reads_as_file_verification(package_fixture, monkeypatch):
     from core.launcher.desktop_shell import _frontend_directory_content_sha256
     from scripts import build_assistant_runtime as builder
@@ -201,12 +202,14 @@ def test_raw_directory_hash_uses_the_same_stable_reads_as_file_verification(pack
 
 
 @pytest.mark.parametrize("expected", ["", "a" * 63, "A" * 64, 123])
+@pytest.mark.windows
 def test_raw_directory_hash_rejects_invalid_expected_digest(package_fixture, expected):
     _build(package_fixture)
     with pytest.raises(ValueError, match="content.*SHA-256"):
         verify_launcher_assistant_payload(package_fixture[-1], expected_content_sha256=expected)
 
 
+@pytest.mark.windows
 def test_raw_directory_hash_rejects_a_different_digest_domain(package_fixture):
     result = _build(package_fixture)
     with pytest.raises(ValueError, match="content.*SHA-256"):
@@ -216,6 +219,7 @@ def test_raw_directory_hash_rejects_a_different_digest_domain(package_fixture):
         )
 
 
+@pytest.mark.windows
 def test_raw_directory_hash_preserves_link_rejection(package_fixture, tmp_path):
     from core.launcher.desktop_shell import _frontend_directory_content_sha256
 
@@ -258,6 +262,7 @@ def test_raw_directory_hash_preserves_junction_rejection(package_fixture, tmp_pa
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_verifier_resolves_the_admitted_root_once(package_fixture, monkeypatch, verify_content):
     from scripts import build_assistant_runtime as builder
 
@@ -279,6 +284,7 @@ def test_verifier_resolves_the_admitted_root_once(package_fixture, monkeypatch, 
     assert resolutions == 1
 
 
+@pytest.mark.windows
 def test_builder_resolves_the_admitted_output_root_once(package_fixture, monkeypatch):
     from scripts import build_assistant_runtime as builder
 
@@ -424,6 +430,7 @@ def test_path_guard_preserves_hardlink_inputs(tmp_path):
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_public_verifier_does_not_repeat_canonical_ancestor_link_checks(package_fixture, monkeypatch, verify_content):
     from scripts import build_assistant_runtime as builder
 
@@ -457,6 +464,7 @@ def test_public_verifier_does_not_repeat_canonical_ancestor_link_checks(package_
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_verifier_reuses_admitted_parents_for_file_reads(package_fixture, monkeypatch, verify_content):
     from scripts import build_assistant_runtime as builder
 
@@ -553,6 +561,7 @@ def test_verifier_rejects_ancestor_redirection_after_root_admission(
     assert changed
 
 
+@pytest.mark.windows
 def test_builds_offline_closure_and_complete_product_files(package_fixture):
     project, python, _site, output = package_fixture
     for root, name in ((project, "config/config.toml"), (project, "config/private.json"),
@@ -592,6 +601,7 @@ def test_builds_offline_closure_and_complete_product_files(package_fixture):
     ("missing_record", "RECORD"), ("missing_file", "missing"),
     ("modified", "RECORD"), ("conflict", "conflict"),
 ])
+@pytest.mark.windows
 def test_dependency_fault_retains_incomplete_output_without_manifest(package_fixture, fault, match):
     project, _python, site, output = package_fixture
     info = site / "root-1.0.dist-info"
@@ -657,6 +667,7 @@ def test_verifier_rejects_corrupt_or_unbound_payload(package_fixture, fault, ver
         verify_launcher_assistant_payload(output, expected_manifest_sha256=expected, **kwargs)
 
 
+@pytest.mark.windows
 def test_snapshot_without_contracts_module_fails_the_build(package_fixture):
     project, python, site, output = package_fixture
     (project / "core/external_agent/contracts.py").unlink()
@@ -693,6 +704,7 @@ def test_verifier_rejects_manifest_whose_contracts_identity_disagrees(package_fi
         )
 
 
+@pytest.mark.windows
 def test_missing_product_entrypoint_prevents_manifest(package_fixture):
     project, _, _, output = package_fixture
     (project / "scripts/assistant_host.py").unlink()
@@ -702,6 +714,7 @@ def test_missing_product_entrypoint_prevents_manifest(package_fixture):
 
 
 @pytest.mark.parametrize("link_kind", ["source", "dependency"])
+@pytest.mark.windows
 def test_rejects_source_and_dependency_symlinks(package_fixture, link_kind):
     project, _, site, output = package_fixture
     target = site / "root/data.json"
@@ -717,6 +730,7 @@ def test_rejects_source_and_dependency_symlinks(package_fixture, link_kind):
     assert not (output / "manifest.json").exists()
 
 
+@pytest.mark.windows
 def test_source_changes_do_not_change_stable_runtime_identity(package_fixture, tmp_path):
     first = _build(package_fixture)
     _write(package_fixture[0], "core/new.py", b"new source")
@@ -725,6 +739,7 @@ def test_source_changes_do_not_change_stable_runtime_identity(package_fixture, t
     assert first["manifest"]["runtimeContentSha256"] == second["manifest"]["runtimeContentSha256"]
 
 
+@pytest.mark.windows
 def test_preserves_competition_product_data_without_collecting_live_data(package_fixture):
     project, _, _, output = package_fixture
     resources = ("science_125_questions.json", "legacy_representative_deep_cases.v1.json",
@@ -741,6 +756,7 @@ def test_preserves_competition_product_data_without_collecting_live_data(package
     verify_launcher_assistant_payload(output, expected_manifest_sha256=result["manifestSha256"])
 
 
+@pytest.mark.windows
 def test_records_missing_excluded_files_without_reading_installation_urls(package_fixture):
     site = package_fixture[2]
     with (site / "root-1.0.dist-info/RECORD").open("a", encoding="utf-8") as handle:
@@ -755,6 +771,7 @@ def test_records_missing_excluded_files_without_reading_installation_urls(packag
     assert not (package_fixture[-1] / "python/Lib/site-packages/root-1.0.dist-info/direct_url.json").exists()
 
 
+@pytest.mark.windows
 def test_excludes_only_distribution_owned_standard_venv_build_headers(package_fixture):
     site, output = package_fixture[2:]
     headers = ("../../include/site/python3.12/root/root.h",
@@ -776,6 +793,7 @@ def test_excludes_only_distribution_owned_standard_venv_build_headers(package_fi
     "../../include/site/python3.12/root/root.dll",
     "../../include/site/python3.12/root/./root.h",
 ])
+@pytest.mark.windows
 def test_rejects_escape_paths_disguised_as_build_headers(package_fixture, relative):
     with (package_fixture[2] / "root-1.0.dist-info/RECORD").open("a", encoding="utf-8", newline="") as handle:
         csv.writer(handle).writerow((relative, "", ""))
@@ -785,6 +803,7 @@ def test_rejects_escape_paths_disguised_as_build_headers(package_fixture, relati
 
 
 @pytest.mark.parametrize("content", [b"C:/private/python\n", b"../outside\n", b"import arbitrary_bootstrap\n"])
+@pytest.mark.windows
 def test_rejects_external_pth_paths_and_unknown_executable_bootstraps(package_fixture, content):
     _distribution(package_fixture[2], "root", files={"escape.pth": content})
     with pytest.raises(ValueError, match="unsafe runtime .pth in distribution root"):
@@ -792,6 +811,7 @@ def test_rejects_external_pth_paths_and_unknown_executable_bootstraps(package_fi
     assert not (package_fixture[-1] / "manifest.json").exists()
 
 
+@pytest.mark.windows
 def test_preserves_known_pywin32_bootstrap_and_internal_search_paths(package_fixture):
     project, _, site, output = package_fixture
     _write(project, "requirements.txt", b"pywin32\n# \xe5\xbc\x80\xe5\x8f\x91/\xe6\xb5\x8b\xe8\xaf\x95\xe4\xbe\x9d\xe8\xb5\x96\n")
@@ -817,6 +837,7 @@ def _tokenizer_fixture(fixture, *, record_bytes=b"YQ== 0\r\nYg== 1\r\n", install
     (b"YQ== 0\r\nYg== 1\r\n", b"YQ== 0\nYg== 1\n"),
     (b"YQ== 0\nYg== 1\n", b"YQ== 0\r\nYg== 1\r\n"),
 ])
+@pytest.mark.windows
 def test_restores_only_tokenizer_newlines_that_exactly_match_record(package_fixture, record_bytes, installed_bytes):
     relative, source, _ = _tokenizer_fixture(package_fixture, record_bytes=record_bytes, installed_bytes=installed_bytes)
     result = _build(package_fixture)
@@ -828,6 +849,7 @@ def test_restores_only_tokenizer_newlines_that_exactly_match_record(package_fixt
 
 
 @pytest.mark.parametrize("fault", ["content", "binary", "invalid_utf8", "hash", "no_hash", "size", "python_code", "owner"])
+@pytest.mark.windows
 def test_tokenizer_newline_recovery_never_accepts_other_record_mismatches(package_fixture, fault):
     options = {}
     if fault == "content":
@@ -858,6 +880,7 @@ def test_tokenizer_newline_recovery_never_accepts_other_record_mismatches(packag
     assert not (package_fixture[-1] / "manifest.json").exists()
 
 
+@pytest.mark.windows
 def test_build_and_verify_support_windows_extended_length_paths(package_fixture, tmp_path):
     long_output = tmp_path / ("build-" + "a" * 75) / ("snapshot-" + "b" * 75) / ("output-" + "c" * 75)
     assert len(str(long_output)) > 260
@@ -883,11 +906,13 @@ def test_build_and_verify_support_windows_extended_length_paths(package_fixture,
 
 
 @pytest.mark.parametrize("root", [r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1", r"\\.\C:\private"])
+@pytest.mark.windows
 def test_rejects_nonfilesystem_device_namespaces(root):
     with pytest.raises(ValueError, match="namespace"):
         verify_launcher_assistant_payload(root)
 
 
+@pytest.mark.windows
 def test_deduplicates_only_exact_record_rows_within_one_distribution(package_fixture):
     record = package_fixture[2] / "root-1.0.dist-info/RECORD"
     rows = list(csv.reader(record.read_text(encoding="utf-8").splitlines()))
@@ -901,6 +926,7 @@ def test_deduplicates_only_exact_record_rows_within_one_distribution(package_fix
 
 
 @pytest.mark.parametrize("difference", ["hash", "size", "case", "dot", "traversal", "owner"])
+@pytest.mark.windows
 def test_rejects_same_owner_alias_or_nonidentical_record_rows(package_fixture, difference):
     record = package_fixture[2] / "root-1.0.dist-info/RECORD"
     rows = list(csv.reader(record.read_text(encoding="utf-8").splitlines()))
@@ -926,6 +952,7 @@ def test_rejects_same_owner_alias_or_nonidentical_record_rows(package_fixture, d
 
 
 @pytest.mark.parametrize("empty_first", [False, True])
+@pytest.mark.windows
 def test_merges_separator_aliases_using_strongest_constraints_in_either_order(package_fixture, empty_first):
     record = package_fixture[2] / "root-1.0.dist-info/RECORD"
     rows = list(csv.reader(record.read_text(encoding="utf-8").splitlines()))
@@ -942,6 +969,7 @@ def test_merges_separator_aliases_using_strongest_constraints_in_either_order(pa
     verify_launcher_assistant_payload(package_fixture[-1], expected_manifest_sha256=result["manifestSha256"])
 
 
+@pytest.mark.windows
 def test_empty_alias_cannot_bypass_original_hashed_constraint(package_fixture):
     site = package_fixture[2]
     with (site / "root-1.0.dist-info/RECORD").open("a", encoding="utf-8", newline="") as handle:
@@ -953,6 +981,7 @@ def test_empty_alias_cannot_bypass_original_hashed_constraint(package_fixture):
 
 
 @pytest.mark.parametrize("relative", ["../../Scripts/__pycache__/../outside.pyc", "../../Scripts/__pycache__/script.py"])
+@pytest.mark.windows
 def test_script_bytecode_exclusion_does_not_allow_other_escapes(package_fixture, relative):
     with (package_fixture[2] / "root-1.0.dist-info/RECORD").open("a", encoding="utf-8", newline="") as handle:
         csv.writer(handle).writerow([relative, "", ""])
@@ -1005,6 +1034,7 @@ def _change_during_legacy_read(monkeypatch, target, change):
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_legacy_manifest_read_refuses_growth_after_stat(package_fixture, monkeypatch, verify_content):
     _build(package_fixture)
     path = package_fixture[-1] / "manifest.json"
@@ -1022,6 +1052,7 @@ def test_legacy_manifest_read_refuses_growth_after_stat(package_fixture, monkeyp
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_legacy_file_hash_bounds_read_even_when_file_grows(package_fixture, monkeypatch, verify_content):
     _build(package_fixture)
     kwargs = _content_verification_kwargs(package_fixture[-1], verify_content)
@@ -1038,6 +1069,7 @@ def test_legacy_file_hash_bounds_read_even_when_file_grows(package_fixture, monk
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_legacy_file_hash_checks_mtime_after_same_bytes_read(package_fixture, monkeypatch, verify_content):
     import os
     _build(package_fixture)
@@ -1053,6 +1085,7 @@ def test_legacy_file_hash_checks_mtime_after_same_bytes_read(package_fixture, mo
 
 
 @pytest.mark.parametrize("verify_content", [False, True])
+@pytest.mark.windows
 def test_legacy_hash_checks_opened_file_identity(package_fixture, monkeypatch, verify_content):
     import os
     from scripts.build_assistant_runtime import _io_path
@@ -1079,6 +1112,7 @@ def test_legacy_hash_checks_opened_file_identity(package_fixture, monkeypatch, v
     assert changed
 
 
+@pytest.mark.windows
 def test_ordinary_build_copy_has_the_same_growth_bound(package_fixture, monkeypatch):
     source = package_fixture[0] / "agent.py"
     initial_size = source.stat().st_size
@@ -1093,6 +1127,7 @@ def test_ordinary_build_copy_has_the_same_growth_bound(package_fixture, monkeypa
     assert not (package_fixture[-1] / "manifest.json").exists()
 
 
+@pytest.mark.windows
 def test_manifest_seals_the_build_commit_of_the_packaged_checkout(package_fixture):
     from scripts.build_assistant_runtime import manifest_build_commit
 
@@ -1104,6 +1139,7 @@ def test_manifest_seals_the_build_commit_of_the_packaged_checkout(package_fixtur
     assert manifest_build_commit(manifest) == sha
 
 
+@pytest.mark.windows
 def test_manifest_build_commit_is_empty_without_git_and_helper_rejects_garbage(package_fixture):
     from scripts.build_assistant_runtime import manifest_build_commit
 
@@ -1114,6 +1150,7 @@ def test_manifest_build_commit_is_empty_without_git_and_helper_rejects_garbage(p
     assert manifest_build_commit({}) == "" and manifest_build_commit(None) == ""
 
 
+@pytest.mark.windows
 def test_manifest_seals_a_worktree_style_gitdir_pointer_head(package_fixture):
     from scripts.build_assistant_runtime import manifest_build_commit
 
@@ -1127,6 +1164,7 @@ def test_manifest_seals_a_worktree_style_gitdir_pointer_head(package_fixture):
     assert manifest_build_commit(manifest) == sha
 
 
+@pytest.mark.windows
 def test_manifest_seals_a_ref_style_head(package_fixture):
     sha = "c" * 40
     git_dir = package_fixture[3].parent / "ref-git"

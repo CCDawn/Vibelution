@@ -4,9 +4,17 @@ import importlib.util
 import sys
 from pathlib import Path
 
-import h5py
 import numpy as np
 import pytest
+
+try:  # h5py is an optional science-stack dependency (not in requirements.txt).
+    import h5py
+except ModuleNotFoundError:  # pragma: no cover - only on slim test venvs
+    h5py = None
+
+# Skip at runtime instead of failing collection (same rationale as
+# tests/e2e/conftest.py: zero-collected files make the closeout selector exit 5).
+pytestmark = pytest.mark.skipif(h5py is None, reason="h5py is not installed (optional dependency)")
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
