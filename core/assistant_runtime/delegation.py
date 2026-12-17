@@ -387,6 +387,8 @@ class DelegationManager:
             child_identity["required_tools"] = args.required_tools
         if not args.title:
             child_identity.pop("title")  # Preserve pre-title child fingerprints.
+        if not args.retry_of:
+            child_identity.pop("retry_of", None)  # Preserve pre-retry child fingerprints.
         identity = _hash(child_identity)
         async with self.dispatch._dispatch_admission:
             self.dispatch._check_dispatch_unfenced()
