@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 页面隐藏或动画帧停顿时合并流式 assistant 增量并限制补处理批次，避免待处理队列占用持续膨胀和恢复可见后单次应用过多数据导致白屏。
 
 ## 6.0.1 - 2026-12-17
 - fix: 删除桌面壳打包的 `linux-arm64` 假入口。该模式此前在三处入口（`package.json` 脚本、`runDesktopPackage.js`、`build_desktop_shell_package.py --mode`）都被接受，但实现无条件拒绝（报「需要原生 Windows 构建」），拒绝分支之后还跟着永远走不到的死代码。
