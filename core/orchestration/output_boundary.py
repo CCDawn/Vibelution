@@ -188,57 +188,319 @@ def _strip_think_tags_keep_body(text: str) -> str:
     return _strip_trailing_partial_protocol_tag(cleaned, extra_prefixes=("thi", "think", "thinking"))
 
 
+_NAMED_PROTOCOL_TAG_OPEN_RE = {
+    tag: re.compile(rf"<{tag}\b", re.IGNORECASE) for tag in _NAMED_PROTOCOL_TAGS
+}
+_NAMED_PROTOCOL_TAG_CLOSE_RE = {
+    tag: re.compile(rf"</{tag}\s*>", re.IGNORECASE) for tag in _NAMED_PROTOCOL_TAGS
+}
+_UNCLOSED_NAMED_PROTOCOL_TAG_RE = re.compile(
+    r"<(?:state|active_components|invoke|parameter)\b",
+    re.IGNORECASE,
+)
+_STRAY_NAMED_PROTOCOL_TAG_RE = re.compile(
+    r"</?(?:state|active_components|invoke|parameter)",
+    re.IGNORECASE,
+)
+_TOOL_CALL_LITERAL_RE = re.compile(r"tool_call", re.IGNORECASE)
+_DSML_LITERAL_RE = re.compile(r"DSML", re.IGNORECASE)
+_TOKEN_RUN_RE = re.compile(r"[\w:.-]*")
+_WHITESPACE_RUN_RE = re.compile(r"\s*")
+_SEGMENT_STOP_RE = re.compile(r"[>\n]")
+
+
+def _segment_stop(text: str, start: int) -> int:
+    """Return the first ``>`` or newline index at/after start, or len(text)."""
+
+    match = _SEGMENT_STOP_RE.search(text, start)
+    return match.start() if match is not None else len(text)
+
+
+def _strip_complete_named_protocol_tag(text: str, tag: str) -> str:
+    open_re = _NAMED_PROTOCOL_TAG_OPEN_RE[tag]
+    close_re = _NAMED_PROTOCOL_TAG_CLOSE_RE[tag]
+    n = len(text)
+    pos = 0
+    parts: list[str] = []
+    while pos < n:
+        opening = open_re.search(text, pos)
+        if opening is None:
+            break
+        tag_end = text.find(">", opening.end())
+        if tag_end < 0:
+            break
+        closing = close_re.search(text, tag_end + 1)
+        if closing is None:
+            break
+        parts.append(text[pos : opening.start()])
+        pos = closing.end()
+    if not parts:
+        return text
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _first_tool_call_end(
+    text: str, start: int, run_end: int, *, require_boundary: bool
+) -> int:
+    cursor = start
+    while cursor < run_end:
+        match = _TOOL_CALL_LITERAL_RE.search(text, cursor, run_end)
+        if match is None:
+            return -1
+        end = match.end()
+        if not require_boundary or end >= run_end or text[end] in ":.-":
+            return end
+        cursor = match.start() + 1
+    return -1
+
+
+def _find_tool_call_close(text: str, pos: int) -> int:
+    n = len(text)
+    cursor = pos
+    while cursor < n:
+        start = text.find("</", cursor)
+        if start < 0:
+            return -1
+        run_start = start + 2
+        run_end = _TOKEN_RUN_RE.match(text, run_start).end()
+        if run_end - run_start >= 9 and _TOOL_CALL_LITERAL_RE.fullmatch(
+            text, run_end - 9, run_end
+        ):
+            whitespace_end = _WHITESPACE_RUN_RE.match(text, run_end).end()
+            if whitespace_end < n and text[whitespace_end] == ">":
+                return whitespace_end + 1
+        cursor = start + 2
+    return -1
+
+
+def _strip_complete_tool_call(text: str) -> str:
+    if _TOOL_CALL_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    last = 0
+    parts: list[str] = []
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            break
+        run_start = opening + 1
+        run_end = _TOKEN_RUN_RE.match(text, run_start).end()
+        token_end = _first_tool_call_end(text, run_start, run_end, require_boundary=True)
+        if token_end < 0:
+            cursor = run_end
+            continue
+        gt = text.find(">", token_end)
+        if gt < 0:
+            break
+        close_end = _find_tool_call_close(text, gt + 1)
+        if close_end < 0:
+            break
+        parts.append(text[last:opening])
+        last = close_end
+        cursor = close_end
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _strip_unclosed_tool_call(text: str) -> str:
+    if _TOOL_CALL_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            return text
+        run_start = opening + 1
+        run_end = _TOKEN_RUN_RE.match(text, run_start).end()
+        if _first_tool_call_end(text, run_start, run_end, require_boundary=True) >= 0:
+            return text[:opening]
+        cursor = run_end
+    return text
+
+
+def _strip_stray_tool_call(text: str) -> str:
+    if _TOOL_CALL_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    last = 0
+    parts: list[str] = []
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            break
+        body_start = (
+            opening + 2
+            if opening + 1 < n and text[opening + 1] == "/"
+            else opening + 1
+        )
+        run_end = _TOKEN_RUN_RE.match(text, body_start).end()
+        token = _TOOL_CALL_LITERAL_RE.search(text, body_start, run_end)
+        if token is None:
+            cursor = run_end
+            continue
+        gt = text.find(">", token.end())
+        if gt < 0:
+            break
+        parts.append(text[last:opening])
+        last = gt + 1
+        cursor = gt + 1
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _find_dsml_close(text: str, pos: int) -> int:
+    n = len(text)
+    cursor = pos
+    while cursor < n:
+        start = text.find("</", cursor)
+        if start < 0:
+            return -1
+        body_start = start + 2
+        segment_end = _segment_stop(text, body_start)
+        token = _DSML_LITERAL_RE.search(text, body_start, segment_end)
+        if token is not None:
+            gt = text.find(">", token.end())
+            if gt < 0:
+                return -1
+            return gt + 1
+        cursor = segment_end
+    return -1
+
+
+def _strip_complete_dsml(text: str) -> str:
+    if _DSML_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    last = 0
+    parts: list[str] = []
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            break
+        body_start = opening + 1
+        segment_end = _segment_stop(text, body_start)
+        token = _DSML_LITERAL_RE.search(text, body_start, segment_end)
+        if token is None:
+            cursor = segment_end
+            continue
+        gt = text.find(">", token.end())
+        if gt < 0:
+            break
+        close_end = _find_dsml_close(text, gt + 1)
+        if close_end < 0:
+            break
+        parts.append(text[last:opening])
+        last = close_end
+        cursor = close_end
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _strip_unclosed_dsml(text: str) -> str:
+    if _DSML_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            return text
+        body_start = opening + 1
+        segment_end = _segment_stop(text, body_start)
+        token = _DSML_LITERAL_RE.search(text, body_start, segment_end)
+        if token is None:
+            cursor = segment_end
+            continue
+        if segment_end >= n or text[segment_end] == ">":
+            return text[:opening]
+        if segment_end == n - 1 and text[segment_end] == "\n":
+            return text[:opening] + text[segment_end:]
+        cursor = segment_end
+    return text
+
+
+def _strip_stray_named_protocol_tags(text: str) -> str:
+    n = len(text)
+    cursor = 0
+    last = 0
+    parts: list[str] = []
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            break
+        prefix = _STRAY_NAMED_PROTOCOL_TAG_RE.match(text, opening)
+        if prefix is None:
+            cursor = opening + 1
+            continue
+        gt = text.find(">", prefix.end())
+        if gt < 0:
+            break
+        parts.append(text[last:opening])
+        last = gt + 1
+        cursor = gt + 1
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def _strip_stray_dsml(text: str) -> str:
+    if _DSML_LITERAL_RE.search(text) is None:
+        return text
+    n = len(text)
+    cursor = 0
+    last = 0
+    parts: list[str] = []
+    while cursor < n:
+        opening = text.find("<", cursor)
+        if opening < 0:
+            break
+        body_start = opening + 1
+        segment_end = _segment_stop(text, body_start)
+        token = _DSML_LITERAL_RE.search(text, body_start, segment_end)
+        if token is None:
+            cursor = segment_end
+            continue
+        gt = text.find(">", token.end())
+        if gt < 0:
+            break
+        parts.append(text[last:opening])
+        last = gt + 1
+        cursor = gt + 1
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
 def _strip_protocol_tags(text: str) -> str:
     for tag in _NAMED_PROTOCOL_TAGS:
-        text = re.sub(
-            rf"<{tag}\b[^>]*>[\s\S]*?</{tag}\s*>",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        )
+        text = _strip_complete_named_protocol_tag(text, tag)
 
-    text = re.sub(
-        r"<[\w:.-]*tool_call\b[^>]*>[\s\S]*?</[\w:.-]*tool_call\s*>",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"<[^>\n]*DSML[^>]*>[\s\S]*?</[^>\n]*DSML[^>]*>",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
+    text = _strip_complete_tool_call(text)
+    text = _strip_complete_dsml(text)
 
-    for tag in _NAMED_PROTOCOL_TAGS:
-        text = re.sub(
-            rf"<{tag}\b[^>]*(?:>[\s\S]*)?$",
-            "",
-            text,
-            flags=re.IGNORECASE,
-        )
+    unclosed_named = _UNCLOSED_NAMED_PROTOCOL_TAG_RE.search(text)
+    if unclosed_named is not None:
+        text = text[: unclosed_named.start()]
 
-    text = re.sub(
-        r"<[\w:.-]*tool_call\b[^>]*(?:>[\s\S]*)?$",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"<[^>\n]*DSML[^>\n]*(?:>[\s\S]*)?$",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
+    text = _strip_unclosed_tool_call(text)
+    text = _strip_unclosed_dsml(text)
 
-    text = re.sub(
-        r"</?(?:state|active_components|invoke|parameter)[^>]*>",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(r"</?[\w:.-]*tool_call[^>]*>", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"</?[^>\n]*DSML[^>]*>", "", text, flags=re.IGNORECASE)
+    text = _strip_stray_named_protocol_tags(text)
+    text = _strip_stray_tool_call(text)
+    text = _strip_stray_dsml(text)
     return text
 
 
@@ -306,16 +568,23 @@ def _is_trailing_protocol_fragment(normalized: str, extra_names: tuple[str, ...]
 def _strip_trailing_partial_protocol_tag(text: str, *, extra_prefixes: tuple[str, ...] = ()) -> str:
     extra_prefixes = _coerce_name_tuple(extra_prefixes)
     cleaned = text or ""
-    while True:
-        match = re.search(r"<[^<>\n]*$", cleaned)
-        if not match:
-            return cleaned
-        fragment = match.group(0)
+    end = len(cleaned)
+    while end > 0:
+        start = cleaned.rfind("<", 0, end)
+        if start < 0:
+            break
+        end_limit = end - 1 if cleaned[end - 1] == "\n" else end
+        if (
+            cleaned.find(">", start + 1, end_limit) >= 0
+            or cleaned.find("\n", start + 1, end_limit) >= 0
+        ):
+            break
+        fragment = cleaned[start:end_limit]
         normalized = fragment[1:].strip().lower()
-        if not normalized or _is_trailing_protocol_fragment(normalized, extra_prefixes):
-            cleaned = cleaned[: match.start()]
-            continue
-        return cleaned
+        if normalized and not _is_trailing_protocol_fragment(normalized, extra_prefixes):
+            break
+        end = start
+    return cleaned[:end]
 
 
 __all__ = [
