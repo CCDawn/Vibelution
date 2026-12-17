@@ -7,6 +7,7 @@
 - 修复自拟文本只读任务的模型恢复重试死胡同：恢复时允许在 retryParameters 基础上补回原任务全文 task（retry_of 不再与 task 互斥，仍不得与 task_source 同带）；拿不到原文的重试改报专用码 TASK_SOURCE_RETRY_NEEDS_TASK 并给出下一步，不再落进通用冲突。
 - 「没有可依据的用户本人消息」的下一步同时覆盖两种场景：写入任务请用户发任意一句话后重试，只读任务改用自拟 task 直接派遣；逐字引用的锚点选中空白内容时也回退整条依据消息并带提示，不再误报没有本人消息。
 - 兼容旧目标记录：计算子任务身份指纹时省略空的 retry_of，旧版存入的 children 指纹仍能重试匹配，不再误报派工冲突。
+- 兼容旧目标记录与过渡期记录：计算子任务身份指纹时省略空的 retry_of，同时接受旧版与已含 retry_of=null 的历史 children 指纹，不再误报派工冲突。
 
 ## 5.9.3 - 2026-12-17
 - refactor: Windows 后台 Git 的无窗口启动参数改为统一复用 scripts/windowless_subprocess.py 的公共实现，删除 core/infrastructure/no_console_git.py 里手拼的第二份副本，公开函数行为不变，并新增防回归门禁防止再次出现手拼副本。
