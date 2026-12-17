@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 
 import json
+import os
 import sqlite3
 import subprocess
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PosixPath
 
 import pytest
 from core.infrastructure.agent_session import get_session_state, reset_session_state
@@ -68,7 +69,13 @@ def test_git_memory_service_run_git_hides_console_windows_on_windows(monkeypatch
     monkeypatch.delenv("ProgramW6432", raising=False)
     monkeypatch.delenv("ProgramFiles(x86)", raising=False)
     monkeypatch.delenv("LocalAppData", raising=False)
-    monkeypatch.setattr(ncg, "_is_windows", lambda: True)
+    if os.name != "nt":
+        # Simulated Windows on a POSIX host: pathlib.Path() dispatches on
+        # os.name at call time (Python 3.12+), so re-bind the module's Path
+        # to PosixPath to keep path construction instantiable. A real
+        # Windows host keeps its native flavour; assertions are unchanged.
+        monkeypatch.setattr(ncg, "Path", PosixPath)
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(ncg.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     # Hostile process env that previously caused visible cmd flash.
     monkeypatch.setenv("GIT_EDITOR", r"C:\Windows\System32\cmd.exe /c exit 0")

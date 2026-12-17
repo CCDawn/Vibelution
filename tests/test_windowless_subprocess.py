@@ -53,6 +53,7 @@ def test_windowless_policy_is_used_by_high_risk_process_owners() -> None:
         "scripts/remote_test_runner.py",
         "core/infrastructure/background_tasks.py",
         "core/infrastructure/boot_pipeline.py",
+        "core/infrastructure/no_console_git.py",
         "core/infrastructure/test_gate.py",
         "core/restarter_manager/restarter.py",
         "core/web/services/config_service.py",
@@ -74,6 +75,30 @@ def test_windowless_policy_is_used_by_high_risk_process_owners() -> None:
             assert "_resolve_git_executable" in source, relative_path
         else:
             assert "no_window_subprocess_kwargs" in source, relative_path
+
+
+def test_no_console_git_delegates_shared_policy_without_local_reimpl() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    source = (project_root / "core/infrastructure/no_console_git.py").read_text(encoding="utf-8")
+    assert "no_window_subprocess_kwargs" in source
+    # Hand-rolled STARTUPINFO construction is the drift this guard prevents;
+    # the waitable policy must come from the shared helper, not a local copy.
+    assert "STARTF_USESHOWWINDOW" not in source
+
+
+def test_no_console_git_policy_matches_shared_policy() -> None:
+    ncg = importlib.import_module("core.infrastructure.no_console_git")
+
+    actual = ncg.no_console_subprocess_kwargs()
+    shared = no_window_subprocess_kwargs()
+
+    if os.name != "nt":
+        assert actual == {}
+        return
+    assert actual.keys() == shared.keys()
+    assert actual["creationflags"] == shared["creationflags"]
+    assert actual["startupinfo"].dwFlags == shared["startupinfo"].dwFlags
+    assert actual["startupinfo"].wShowWindow == shared["startupinfo"].wShowWindow
 
 
 def _hook_subprocess_calls(project_root: Path) -> list[tuple[str, ast.Call]]:

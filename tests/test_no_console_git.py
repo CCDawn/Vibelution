@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import os
+from pathlib import Path, PosixPath
 
 from core.infrastructure import no_console_git as ncg
 
@@ -61,7 +62,13 @@ def test_run_git_uses_create_no_window_on_windows(monkeypatch) -> None:
         captured.update(kwargs)
         return type("R", (), {"returncode": 0, "stdout": "main\n", "stderr": ""})()
 
-    monkeypatch.setattr(ncg, "_is_windows", lambda: True)
+    if os.name != "nt":
+        # Simulated Windows on a POSIX host: pathlib.Path() dispatches on
+        # os.name at call time (Python 3.12+), so re-bind the module's Path
+        # to PosixPath to keep path construction instantiable. A real
+        # Windows host keeps its native flavour; assertions are unchanged.
+        monkeypatch.setattr(ncg, "Path", PosixPath)
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(ncg.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(ncg.subprocess, "run", fake_run)
     monkeypatch.setattr(ncg, "resolve_git_executable", lambda: r"C:\Git\mingw64\bin\git.exe")

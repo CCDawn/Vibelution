@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PosixPath
 from types import SimpleNamespace
 
 import psutil
@@ -273,7 +273,7 @@ def test_no_console_subprocess_kwargs_hides_windows_process(monkeypatch):
             self.dwFlags = 0
             self.wShowWindow = -1
 
-    monkeypatch.setattr(ncg, "_is_windows", lambda: True)
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(ncg.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(ncg.subprocess, "STARTUPINFO", DummyStartupInfo, raising=False)
     monkeypatch.setattr(ncg.subprocess, "STARTF_USESHOWWINDOW", 0x00000001, raising=False)
@@ -290,7 +290,13 @@ def test_run_git_uses_resolved_executable_and_no_console(monkeypatch, tmp_path):
     calls = []
     resolved_git = str(tmp_path / "Git" / "mingw64" / "bin" / "git.exe")
     monkeypatch.setattr(git_process, "resolve_git_executable", lambda: resolved_git)
-    monkeypatch.setattr(ncg, "_is_windows", lambda: True)
+    if os.name != "nt":
+        # Simulated Windows on a POSIX host: pathlib.Path() dispatches on
+        # os.name at call time (Python 3.12+), so re-bind the module's Path
+        # to PosixPath to keep path construction instantiable. A real
+        # Windows host keeps its native flavour; assertions are unchanged.
+        monkeypatch.setattr(ncg, "Path", PosixPath)
+    monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setattr(ncg.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
 
     def fake_run(args, **kwargs):

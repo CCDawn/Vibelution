@@ -14,6 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
 
+from scripts.windowless_subprocess import no_window_subprocess_kwargs
+
 # Real mingw64 git.exe is multi-MB; cmd/bin wrappers are ~45KB.
 _MIN_REAL_GIT_BYTES = 200_000
 
@@ -116,33 +118,16 @@ def clear_git_executable_cache() -> None:
     resolve_git_executable.cache_clear()
 
 
-def _creation_flags_waitable() -> int:
-    if not _is_windows():
-        return 0
-    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-
-
-def _hidden_startupinfo() -> subprocess.STARTUPINFO | None:
-    if not _is_windows() or not hasattr(subprocess, "STARTUPINFO"):
-        return None
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= int(getattr(subprocess, "STARTF_USESHOWWINDOW", 0))
-    startupinfo.wShowWindow = int(getattr(subprocess, "SW_HIDE", 0))
-    return startupinfo
-
-
 def no_console_subprocess_kwargs() -> dict:
     """Kwargs for waitable, windowless subprocesses on Windows."""
 
-    if not _is_windows():
-        return {}
-    kwargs: dict = {
-        "creationflags": _creation_flags_waitable(),
-    }
-    startupinfo = _hidden_startupinfo()
-    if startupinfo is not None:
-        kwargs["startupinfo"] = startupinfo
-    return kwargs
+    # Delegated to the shared policy (scripts/windowless_subprocess.py). The
+    # explicit CREATE_NO_WINDOW fallback keeps this module's previous waitable
+    # default (0x08000000); the shared helper would fall back to 0 and omit
+    # creationflags entirely if the subprocess module ever lacked the constant.
+    return no_window_subprocess_kwargs(
+        creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    )
 
 
 def _git_install_root(git_exe: str) -> Path | None:
