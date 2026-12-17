@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 6.0.1 - 2026-12-17
 - fix: 删除桌面壳打包的 `linux-arm64` 假入口。该模式此前在三处入口（`package.json` 脚本、`runDesktopPackage.js`、`build_desktop_shell_package.py --mode`）都被接受，但实现无条件拒绝（报「需要原生 Windows 构建」），拒绝分支之后还跟着永远走不到的死代码。
 - 变更：`linux-arm64` 不再是合法打包模式，`package:linux-arm64:dir` 脚本、`electron-builder.json` 的 `linux` 配置块及发布/死分支一并删除；`dir` / `staging` / `unpackaged` 模式在 Windows 上的行为不变。
 - 行为变化：传入 `linux-arm64` 现在按各入口现有的非法模式路径直接报错（`unsupported desktop package mode` / `Unsupported desktop package mode`），不再先报需要 Windows；非 Windows 主机上打包被拒绝的行为保留并有测试覆盖。
