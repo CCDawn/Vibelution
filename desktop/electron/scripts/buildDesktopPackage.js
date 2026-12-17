@@ -24,7 +24,7 @@ export function parseDesktopPackageArgs(argv) {
       throw new Error(`Unknown desktop package argument: ${flag}`);
     }
     const value = String(argv[index + 1] ?? "").trim();
-    if (!["dir", "staging", "linux-arm64"].includes(value)) {
+    if (!["dir", "staging"].includes(value)) {
       throw new Error(`Unsupported desktop package mode: ${value}`);
     }
     result.mode = value;
@@ -53,8 +53,6 @@ export function createIsolatedBuilderConfig(input) {
 }
 
 export function resolveInstalledElectronDistribution(packageRoot, mode, platform = process.platform, input = {}) {
-  // A cross-build must download its target runtime, not copy the host runtime.
-  if (mode === "linux-arm64") return {};
   const installed = join(packageRoot, "node_modules", "electron");
   const metadata = readJsonFile(join(installed, "package.json"));
   const electronDist = join(installed, "dist");
@@ -112,10 +110,10 @@ function ensureElectronDistribution(installed, electronDist, executable, input) 
 
 export function runDesktopPackageBuild(input = {}) {
   const mode = input.mode ?? "dir";
-  if (!["dir", "staging", "linux-arm64"].includes(mode)) {
+  if (!["dir", "staging"].includes(mode)) {
     throw new Error(`Unsupported desktop package mode: ${mode}`);
   }
-  if (mode === "linux-arm64" || process.platform !== "win32") {
+  if (process.platform !== "win32") {
     throw new Error("Launcher assistant packages currently require a native Windows build.");
   }
   const root = resolve(input.workspaceRoot ?? resolve(electronRoot, "..", ".."));
@@ -185,19 +183,10 @@ export function runDesktopPackageBuild(input = {}) {
       throw new Error("electron-builder CLI entrypoint is missing.");
     }
     const builderCli = resolve(packageRoot, "node_modules", "electron-builder", builderBin);
-    const builderArgs = ["--config", generatedConfigPath];
-    if (mode === "linux-arm64") {
-      builderArgs.push("--linux", "dir", "--arm64");
-    } else {
-      builderArgs.push("--dir");
-    }
+    const builderArgs = ["--config", generatedConfigPath, "--dir"];
     runNode(input, builderCli, builderArgs, packageRoot, environment);
 
-    if (mode !== "linux-arm64") {
-      validateWindowsBuild(outputRoot);
-    } else if (!existsSync(outputRoot)) {
-      throw new Error("electron-builder did not produce its isolated output directory.");
-    }
+    validateWindowsBuild(outputRoot);
 
     return { buildRoot, appRoot, frontendRoot, assistantRoot, outputRoot, generatedConfigPath };
   } catch (error) {

@@ -76,10 +76,6 @@ describe("installed Electron package runtime", () => {
     });
   });
 
-  it("does not reuse the host runtime for a Linux ARM64 cross-build", () => {
-    expect(resolveInstalledElectronDistribution("missing-host-installation", "linux-arm64", "win32")).toEqual({});
-  });
-
   it("refuses an old installed runtime after the project Electron pin changes", () => {
     fixture((root) => {
       writeFileSync(join(root, "package.json"), JSON.stringify({ devDependencies: { electron: "43.8.3" } }));
@@ -87,8 +83,20 @@ describe("installed Electron package runtime", () => {
     });
   });
 
-  it("rejects the unsupported migrated assistant cross-build before output", () => {
-    expect(() => runDesktopPackageBuild({ mode: "linux-arm64" })).toThrow(/assistant.*Windows/);
+  it("rejects an unsupported desktop package mode before output", () => {
+    expect(() => runDesktopPackageBuild({ mode: "linux-arm64" })).toThrow(/Unsupported desktop package mode/);
+  });
+
+  it("refuses a production package build on a non-Windows host", () => {
+    if (process.platform === "win32") {
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
+    }
+    try {
+      expect(() => runDesktopPackageBuild({ mode: "dir" }))
+        .toThrow("Launcher assistant packages currently require a native Windows build.");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses a production package configuration without its owned assistant", () => {
@@ -337,7 +345,6 @@ describe("desktop package script", () => {
 
     expect(packageJson.scripts?.["package:dir"]).toContain("runDesktopPackage.js --mode dir");
     expect(packageJson.scripts?.["package:staging"]).toContain("runDesktopPackage.js --mode staging");
-    expect(packageJson.scripts?.["package:linux-arm64:dir"]).toContain("runDesktopPackage.js --mode linux-arm64");
     for (const entry of ["build", "build:preload"]) {
       expect(packageJson.scripts?.[entry]).toContain("runDesktopPackage.js --mode unpackaged");
     }
@@ -346,15 +353,34 @@ describe("desktop package script", () => {
     expect(builder).toContain("Invoke desktop packaging through the Python build owner.");
   });
 
+  it("keeps the packaged runtime entry contract and builder dependencies", () => {
+    const packageJson = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
+      main?: string;
+      devDependencies?: Record<string, string>;
+    };
+    const builderConfig = JSON.parse(readFileSync(electronBuilderConfigPath, "utf8")) as {
+      files?: string[];
+      linux?: unknown;
+    };
+    const builder = readFileSync(packageBuilderPath, "utf8");
+
+    // Runtime entry points: tsc emits dist/main.js, the preload build emits dist/preload.cjs.
+    expect(packageJson.main).toBe("dist/main.js");
+    expect(builder).toContain('`--outfile=${join(distRoot, "preload.cjs")}`');
+    expect(builder).toContain('"--external:electron"');
+    expect(builderConfig.files).toContain("dist/**/*");
+    // Desktop packaging is Windows-only; the removed Linux builder block must stay gone.
+    expect(builderConfig.linux).toBeUndefined();
+    expect(packageJson.devDependencies?.electron).toBeDefined();
+    expect(packageJson.devDependencies?.["electron-builder"]).toBeDefined();
+  });
+
   it("packages the verified active frontend release and binds its copied bytes", () => {
     const config = JSON.parse(readFileSync(electronBuilderConfigPath, "utf8")) as {
       extraResources?: Array<{ from?: string; to?: string }>;
     };
     const writer = readFileSync(provenanceWriterPath, "utf8");
     const frontendBundle = readFileSync(frontendBundlePath, "utf8");
-    const packageJson = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")) as {
-      scripts?: Record<string, string>;
-    };
 
     expect(JSON.stringify(config)).not.toContain("node_modules/.cache/vibelution-package-web-dist");
     expect((config.extraResources ?? []).some((entry) => entry.from === "../../web/dist")).toBe(false);
@@ -364,7 +390,6 @@ describe("desktop package script", () => {
     expect(readFileSync(packageBuilderPath, "utf8")).toContain("frontendRoot");
     expect(readFileSync(packageBuilderPath, "utf8")).toContain('{ from: resolve(input.frontendRoot), to: "web-dist" }');
     expect(readFileSync(packageBuilderPath, "utf8")).toContain('{ from: resolve(input.assistantRoot), to: "launcher-assistant" }');
-    expect(packageJson.scripts?.["package:linux-arm64:dir"]).toContain("runDesktopPackage.js --mode linux-arm64");
   });
 
   it("provides a reusable package verification entrypoint", () => {

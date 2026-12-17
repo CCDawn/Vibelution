@@ -12,7 +12,6 @@
     "build:preload": "node scripts/runDesktopPackage.js --mode unpackaged",
     "package:dir": "node scripts/runDesktopPackage.js --mode dir",
     "package:staging": "node scripts/runDesktopPackage.js --mode staging",
-    "package:linux-arm64:dir": "node scripts/runDesktopPackage.js --mode linux-arm64",
     "test": "vitest run tests",
     "dev": "npm run build && electron dist/main.js"
   },

@@ -2116,7 +2116,7 @@ def _stabilize_build_temp(root: Path, env: dict[str, str]) -> dict[str, str]:
 
 
 def _run_desktop_shell_package_build(root: Path, *, mode: str, deadline: float) -> Path:
-    if mode == "linux-arm64" or sys.platform != "win32":
+    if sys.platform != "win32":
         raise ValueError("Launcher assistant packages currently require a native Windows build")
     session = root / "dist" / f".desktop-shell-build-{uuid4().hex}"
     electron_dir = root / ELECTRON_PACKAGE_DIR
@@ -2159,9 +2159,9 @@ def build_desktop_shell_package(
 ) -> dict[str, Any]:
     """Build and publish a package through the shared project build owner."""
 
-    if mode not in {"dir", "staging", "linux-arm64"}:
+    if mode not in {"dir", "staging"}:
         raise ValueError(f"unsupported desktop package mode: {mode}")
-    if mode == "linux-arm64" or sys.platform != "win32":
+    if sys.platform != "win32":
         raise ValueError("Launcher assistant packages currently require a native Windows build")
     root = Path(project_root).resolve()
     deadline = time.monotonic() + DESKTOP_SHELL_BUILD_DEADLINE_SECONDS
@@ -2176,36 +2176,28 @@ def build_desktop_shell_package(
     try:
         session = _run_desktop_shell_package_build(root, mode=mode, deadline=deadline)
         output = session / "builder-output"
-        if mode == "linux-arm64":
-            published_output = root / "dist" / "desktop-linux-arm64"
-            _publish_built_shell_tree(
-                output,
-                published_output,
-                previous=root / "dist" / ".desktop-linux-arm64-previous",
+        built = output / "win-unpacked"
+        built_provenance = built / "resources" / "app.asar.unpacked" / "package-provenance.json"
+        packaged_tree = str(_read_json(built_provenance).get("electronTreeHash") or "").strip()
+        current_tree = _git_tree_hash(root, "HEAD:desktop/electron")
+        if not packaged_tree or not current_tree or packaged_tree != current_tree:
+            raise RuntimeError(
+                "desktop package provenance does not match HEAD:desktop/electron "
+                f"(packaged={packaged_tree!r} current={current_tree!r})"
             )
-        else:
-            built = output / "win-unpacked"
-            built_provenance = built / "resources" / "app.asar.unpacked" / "package-provenance.json"
-            packaged_tree = str(_read_json(built_provenance).get("electronTreeHash") or "").strip()
-            current_tree = _git_tree_hash(root, "HEAD:desktop/electron")
-            if not packaged_tree or not current_tree or packaged_tree != current_tree:
-                raise RuntimeError(
-                    "desktop package provenance does not match HEAD:desktop/electron "
-                    f"(packaged={packaged_tree!r} current={current_tree!r})"
-                )
-            _assert_assistant_package(root, built, deadline=deadline)
-            published_output = (
-                root / STAGING_WIN_UNPACKED_RELATIVE
-                if mode == "staging"
-                else root / PACKAGED_EXE_RELATIVE.parent
-            )
-            previous = root / STAGING_OUTPUT_DIR_RELATIVE / ".win-unpacked-previous" if mode == "staging" else root / PREVIOUS_WIN_UNPACKED_RELATIVE
-            if mode == "dir":
-                _wait_for_live_package_processes(root, deadline=deadline)
-            _publish_built_shell_tree(
-                built, published_output, previous=previous,
-                live_package_root=root if mode == "dir" else None, deadline=deadline,
-            )
+        _assert_assistant_package(root, built, deadline=deadline)
+        published_output = (
+            root / STAGING_WIN_UNPACKED_RELATIVE
+            if mode == "staging"
+            else root / PACKAGED_EXE_RELATIVE.parent
+        )
+        previous = root / STAGING_OUTPUT_DIR_RELATIVE / ".win-unpacked-previous" if mode == "staging" else root / PREVIOUS_WIN_UNPACKED_RELATIVE
+        if mode == "dir":
+            _wait_for_live_package_processes(root, deadline=deadline)
+        _publish_built_shell_tree(
+            built, published_output, previous=previous,
+            live_package_root=root if mode == "dir" else None, deadline=deadline,
+        )
         return {"built": True, "mode": mode, "output": str(published_output)}
     except Exception as exc:
         # Once a build session exists, every later failure is publish-side

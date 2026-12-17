@@ -32,8 +32,8 @@ export function resolveBuildPython(workspaceRoot) {
 }
 
 export function runDesktopPackageOwner(argv = process.argv.slice(2)) {
-  if (argv.length !== 2 || argv[0] !== "--mode" || !["dir", "staging", "linux-arm64", "unpackaged"].includes(argv[1])) {
-    throw new Error("Usage: runDesktopPackage.js --mode <dir|staging|linux-arm64|unpackaged>");
+  if (argv.length !== 2 || argv[0] !== "--mode" || !["dir", "staging", "unpackaged"].includes(argv[1])) {
+    throw new Error("Usage: runDesktopPackage.js --mode <dir|staging|unpackaged>");
   }
   const workspaceRoot = resolve(electronRoot, "..", "..");
   const python = resolveBuildPython(workspaceRoot);

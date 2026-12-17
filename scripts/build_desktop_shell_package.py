@@ -18,7 +18,7 @@ from core.launcher.desktop_shell import build_desktop_shell_package, build_unpac
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("dir", "staging", "linux-arm64", "unpackaged"), required=True)
+    parser.add_argument("--mode", choices=("dir", "staging", "unpackaged"), required=True)
     args = parser.parse_args(argv)
     try:
         result = (build_unpackaged_desktop_shell(PROJECT_ROOT) if args.mode == "unpackaged"

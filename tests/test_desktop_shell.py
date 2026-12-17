@@ -1493,10 +1493,18 @@ def test_package_build_reports_published_windows_output(tmp_path, monkeypatch, m
     assert not Path(result["output"]).name.startswith(".desktop-shell-build-")
 
 
-def test_package_build_rejects_unsupported_assistant_cross_build_before_output(tmp_path, monkeypatch):
+def test_package_build_rejects_unsupported_mode_before_output(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop_shell, "_run_desktop_shell_package_build", lambda *args, **kwargs: pytest.fail("must not build"))
-    with pytest.raises(ValueError, match="assistant.*Windows"):
+    with pytest.raises(ValueError, match="unsupported desktop package mode"):
         desktop_shell.build_desktop_shell_package(tmp_path, mode="linux-arm64")
+    assert not (tmp_path / "dist").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="covers the non-Windows packaging rejection")
+def test_package_build_requires_native_windows_host(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop_shell, "_run_desktop_shell_package_build", lambda *args, **kwargs: pytest.fail("must not build"))
+    with pytest.raises(ValueError, match="native Windows"):
+        desktop_shell.build_desktop_shell_package(tmp_path, mode="dir")
     assert not (tmp_path / "dist").exists()
 
 

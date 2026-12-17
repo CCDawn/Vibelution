@@ -4,7 +4,7 @@
 
 目标：在本机 Linux 上跑起 Vibelution 工作台，适合本机使用与开发调试。流程与 macOS 相同（headless 启动器 + 浏览器访问）。
 
-> 服务器/私有仓库的正式部署（源获取、Codex CLI 沙盒验收、Electron linux-arm64 打包）见 [Linux 部署参考](../ops/linux-bootstrap.md)，两者不重复；本文只覆盖单机安装起步。
+> 服务器/私有仓库的正式部署（源获取、Codex CLI 沙盒验收）见 [Linux 部署参考](../ops/linux-bootstrap.md)，两者不重复；本文只覆盖单机安装起步。
 
 ## 你需要什么
 
@@ -84,7 +84,7 @@ cd ..
 | 能力 | Linux |
 |------|-------|
 | 工作台界面 | 浏览器访问，功能同 Windows |
-| Electron 桌面壳 | 可选，仅 linux-arm64 有打包脚本（见 [Linux 部署参考](../ops/linux-bootstrap.md)），普通安装无需 |
+| Electron 桌面壳 | 打包目前仅支持 Windows，Linux 无打包入口；普通安装用浏览器访问工作台，无需桌面壳 |
 | Agent shell 工具（Codex CLI 沙盒） | 需另装 Codex CLI 才能启用；缺失时相关命令拒绝执行而非绕过沙盒（细节见部署参考） |
 | Windows 专属依赖（`pywinpty` 等） | 安装时按平台标记自动跳过 |
 
