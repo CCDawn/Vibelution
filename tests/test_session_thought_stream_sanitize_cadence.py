@@ -492,3 +492,61 @@ def test_thought_batcher_matches_legacy_on_nonmonotonic_trailing_fragments(monke
     assert published_new == published_old
     assert published_new
     assert published_new[-1] == session_service.sanitize_assistant_thought_text(snapshots[-1])
+
+def test_incremental_sanitizer_matches_full_on_fallback_edge_cases() -> None:
+    lf = chr(10)
+    cr = chr(13)
+    thought_cases = [
+        "a = b\t[task_outcome=ready]<invoke>x</invoke>[outcome=done]</DSML>out",
+        (
+            'x > y<parameter name="p"><state>a < ba = ba < b中文'
+            "<parameter>p</parameter></state><sum"
+        ),
+        "  [status=progress]      <a = bresult: outcome=done<think>内部思考</think>" + lf,
+        (
+            "<think[System: Empty message content sanitized to satisfy protocol]"
+            + lf
+            + "中文<summary>outcome=done"
+            + lf
+        ),
+        (
+            "<invoke><think</summary>中文<state>思考一下</invoke>hello"
+            "[System: Empty message content sanitized to satisfy protocol]"
+            + lf
+            + "xxxxxxxxxxxxxxxxxxxx<state>hidden</state>helloxx"
+        ),
+        "  leading<invoke>status=failed" + lf + lf + "[outcome=done</a></invoke>",
+        (
+            "中文段落内容  leading<state>hidden</state><state attr='x'>y</state>"
+            "outcome=done<thi<state attr='x'>y</state>  leading"
+            "<DSML>d</DSML>中文段落内容"
+        ),
+    ]
+    content_cases = [
+        " </DSML>[outcome=done]" + lf + "s",
+        cr + lf + "<a = b<state>working</state>" + lf + lf,
+        "[outcome=done]" + cr,
+        "中文段落" + lf + lf + "<a = b" + lf + lf,
+        (
+            "<<thi" + lf + cr + "<x<think><think<parameter>p</parameter>"
+            + cr + lf + "<think>trailing  <parameter>outcome</think>"
+            "<summary></sta段落内容"
+        ),
+        "<think>  [status=progress]" + lf + "trailing  <thinking></a>status=progress",
+        (
+            "<invoke>x</invoke><thinking>中文<parameter>p</parameter>"
+            "outcome=done" + lf + "</a>中文<summary><thinking>x</thinking>"
+            "</analysis><state>hidden</stat"
+        ),
+    ]
+    thought_full = session_service.sanitize_assistant_thought_text
+    content_full = lambda value: session_service._sanitize_message_content("assistant", value)
+    for mode, expected_fn, cases in (
+        ("thought", thought_full, thought_cases),
+        ("content", content_full, content_cases),
+    ):
+        for text in cases:
+            sanitizer = stream_capture._IncrementalStreamTextSanitizer(mode)
+            for cut in range(1, len(text) + 1):
+                snapshot = text[:cut]
+                assert sanitizer.sanitize(snapshot) == expected_fn(snapshot), (mode, cut, text)

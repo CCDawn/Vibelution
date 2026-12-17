@@ -895,6 +895,8 @@ class SessionTurnCapture:
         self._append_tool_feedback_event(tool_call, related_thought_sequence=related_thought_sequence)
 
 _INCREMENTAL_TEXT_SENTINEL = "\x01"
+_LF = chr(10)
+_CR = chr(13)
 
 _NAMED_PROTOCOL_BLOCK_PATTERN = r"(?:state|active_components|invoke|parameter)"
 _PROTOCOL_BLOCK_OPEN_RE = re.compile(
@@ -1119,11 +1121,16 @@ def _match_block_kind(match: re.Match[str]) -> tuple[str, str]:
     return "dsml", ""
 
 
-def _drop_open_blocks(open_blocks: list[tuple[str, str, int]], kind: str, name: str) -> None:
-    for index, (entry_kind, entry_name, _start) in enumerate(open_blocks):
-        if entry_kind == kind and (kind != "named" or entry_name == name):
-            del open_blocks[index:]
-            return
+def _close_open_block(open_blocks: list[tuple[str, str, int]], kind: str, name: str) -> bool:
+    if not open_blocks:
+        return False
+    entry_kind, entry_name, _start = open_blocks[-1]
+    if entry_kind != kind:
+        return False
+    if kind == "named" and entry_name != name:
+        return False
+    open_blocks.pop()
+    return True
 
 
 def _trailing_lt_start(raw: str, start: int, end: int) -> int | None:
@@ -1131,11 +1138,11 @@ def _trailing_lt_start(raw: str, start: int, end: int) -> int | None:
 
     if end <= start:
         return None
-    effective_end = end - 1 if raw[end - 1] == "\n" else end
+    effective_end = end - 1 if raw[end - 1] == _LF else end
     if effective_end <= start:
         return None
     last_gt = raw.rfind(">", start, effective_end)
-    last_nl = raw.rfind("\n", start, effective_end)
+    last_nl = raw.rfind(_LF, start, effective_end)
     boundary = last_gt if last_gt > last_nl else last_nl
     region_start = boundary + 1 if boundary >= start else start
     if region_start >= effective_end:
@@ -1144,18 +1151,23 @@ def _trailing_lt_start(raw: str, start: int, end: int) -> int | None:
     return found if found >= 0 else None
 
 
-def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) -> tuple[int, bool]:
+def _scan_protocol_tag_limit(
+    raw: str, start: int, *, strip_think_blocks: bool
+) -> tuple[int, bool, bool]:
     """Largest prefix that is stable w.r.t. protocol tag removal.
 
-    Returns ``(limit, unclosed_visible_think)``.  ``limit`` is the first
-    position where an open protocol/think block, an unfinished suspect tag
-    token, or an unclosed visible think block obstructs freezing.
+    Returns ``(limit, unclosed_visible_think, ambiguous)``.  ``limit`` is the
+    first position where an open protocol/think block, an unfinished suspect
+    tag token, or an unclosed visible think block obstructs freezing.
+    ``ambiguous`` flags malformed or improperly nested tag structure where
+    exact regex ordering cannot be guaranteed by incremental chunks.
     """
 
     length = len(raw)
     open_blocks: list[tuple[str, str, int]] = []
     suspect_limit = length
     visible_unclosed_think = False
+    ambiguous = False
     index = start
     while index < length:
         lt = raw.find("<", index)
@@ -1164,13 +1176,17 @@ def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) 
         if strip_think_blocks and open_blocks and open_blocks[-1][0] == "think":
             match = _VISIBLE_THINK_CLOSE_RE.match(raw, lt)
             if match is not None:
-                _drop_open_blocks(open_blocks, "think", "")
+                if not _close_open_block(open_blocks, "think", ""):
+                    ambiguous = True
+                    break
                 index = match.end()
                 continue
             match = _VISIBLE_FOREIGN_CLOSE_RE.match(raw, lt)
             if match is not None:
                 if match.group(1).lower() not in {"think", "thinking"}:
-                    _drop_open_blocks(open_blocks, "think", "")
+                    if not _close_open_block(open_blocks, "think", ""):
+                        ambiguous = True
+                        break
                     index = match.end()
                     continue
                 token = _THINK_TAG_TOKEN_RE.match(raw, lt)
@@ -1189,7 +1205,9 @@ def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) 
             match = _PROTOCOL_BLOCK_CLOSE_RE.match(raw, lt)
             if match is not None:
                 kind, name = _match_block_kind(match)
-                _drop_open_blocks(open_blocks, kind, name)
+                if not _close_open_block(open_blocks, kind, name):
+                    ambiguous = True
+                    break
                 index = match.end()
                 continue
             match = _THINK_TAG_TOKEN_RE.match(raw, lt)
@@ -1210,12 +1228,21 @@ def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) 
         match = _PROTOCOL_BLOCK_OPEN_RE.match(raw, lt)
         if match is not None:
             kind, name = _match_block_kind(match)
+            if any(
+                entry_kind == kind and (kind != "named" or entry_name == name)
+                for entry_kind, entry_name, _entry_start in open_blocks
+            ):
+                ambiguous = True
+                break
             open_blocks.append((kind, name, lt))
             index = match.end()
             continue
         if strip_think_blocks:
             match = _VISIBLE_THINK_OPEN_RE.match(raw, lt)
             if match is not None:
+                if any(entry_kind == "think" for entry_kind, _n, _s in open_blocks):
+                    ambiguous = True
+                    break
                 open_blocks.append(("think", "", lt))
                 index = match.end()
                 continue
@@ -1248,15 +1275,72 @@ def _scan_protocol_tag_limit(raw: str, start: int, *, strip_think_blocks: bool) 
         limit = min(limit, min(entry[2] for entry in open_blocks))
         if strip_think_blocks and any(entry[0] == "think" for entry in open_blocks):
             visible_unclosed_think = True
-    return limit, visible_unclosed_think
+    return limit, visible_unclosed_think, ambiguous
+
+
+def _incremental_region_needs_full_fallback(text: str, mode: str) -> bool:
+    """Conservative exactness gate for malformed interactive markup."""
+
+    if not text:
+        return False
+    if "dsml" in text.lower():
+        return True
+    think_matches = list(_THINK_TAG_TOKEN_RE.finditer(text))
+    for match in think_matches:
+        token = match.group(0)
+        if "<" in token[1:] or _LF in token or _CR in token:
+            return True
+    if mode == "content":
+        stack: list[str] = []
+        last_open_end = 0
+        for match in think_matches:
+            token = match.group(0).lower()
+            closing = token.startswith("</")
+            inner = token[2:-1] if closing else token[1:-1]
+            if closing:
+                name = inner.strip()
+                if name not in ("think", "thinking"):
+                    return True
+                if not stack or stack[-1] != name:
+                    return True
+                stack.pop()
+            else:
+                if stack:
+                    return True
+                parts = inner.split(None, 1)
+                if not parts or parts[0] not in ("think", "thinking"):
+                    return True
+                if len(parts) > 1 and not parts[1].strip():
+                    return True
+                stack.append(parts[0])
+                last_open_end = match.end()
+        if stack:
+            suffix = text[last_open_end:]
+            if _VISIBLE_FOREIGN_CLOSE_RE.search(suffix):
+                return True
+    for line in text.split(_LF):
+        if "<" not in line:
+            continue
+        stripped = line.lstrip(" 	").lower()
+        if not stripped:
+            continue
+        if stripped.startswith(("[outcome", "[task_outcome", "[status", "[system:")):
+            return True
+        for keyword in _CONTROL_MARKER_KEYWORDS:
+            if stripped.startswith(keyword):
+                rest = stripped[len(keyword):].lstrip(" 	" + chr(12) + chr(11))
+                if rest.startswith("="):
+                    return True
+    return False
 
 
 def _incremental_freeze_cut(raw: str, start: int, *, strip_think_blocks: bool) -> tuple[int, bool]:
     if start >= len(raw):
         return start, False
-    limit, visible_unclosed_think = _scan_protocol_tag_limit(
+    limit, visible_unclosed_think, ambiguous = _scan_protocol_tag_limit(
         raw, start, strip_think_blocks=strip_think_blocks
     )
+    fallback_full = visible_unclosed_think or ambiguous
     if limit < start:
         limit = start
     while limit > start:
@@ -1265,15 +1349,15 @@ def _incremental_freeze_cut(raw: str, start: int, *, strip_think_blocks: bool) -
         if trailing_start is not None and trailing_start < limit:
             limit = trailing_start
             changed = True
-        elif raw[limit - 1] != "\n":
-            line_start = raw.rfind("\n", 0, limit) + 1
+        elif raw[limit - 1] != _LF:
+            line_start = raw.rfind(_LF, 0, limit) + 1
             if _line_could_be_control_marker(raw[line_start:limit]):
                 new_limit = line_start if line_start >= start else start
                 if new_limit < limit:
                     limit = new_limit
                     changed = True
         if not changed:
-            prefix_limit, _ = _scan_protocol_tag_limit(
+            prefix_limit, _unclosed, _ambiguous = _scan_protocol_tag_limit(
                 raw[:limit], start, strip_think_blocks=strip_think_blocks
             )
             if prefix_limit < start:
@@ -1283,7 +1367,7 @@ def _incremental_freeze_cut(raw: str, start: int, *, strip_think_blocks: bool) -
                 changed = True
         if not changed:
             break
-    return limit, visible_unclosed_think
+    return limit, fallback_full
 
 
 def _join_incremental_cleaned(prefix: str, chunk: str) -> str:
@@ -1367,6 +1451,7 @@ class _IncrementalStreamTextSanitizer:
         self._cleaned_prefix = ""
         self._last_snapshot: str | None = None
         self._last_result = ""
+        self._force_full = False
 
     def _sanitize_full(self, text: str) -> str:
         s = _service()
@@ -1414,13 +1499,30 @@ class _IncrementalStreamTextSanitizer:
 
     def sanitize(self, snapshot: str) -> str:
         snapshot = str(snapshot or "")
+        if self._mode == "content":
+            snapshot = snapshot.strip()
         if self._last_snapshot is not None and snapshot == self._last_snapshot:
             return self._last_result
         if self._raw and not snapshot.startswith(self._raw[: self._frozen_len]):
             self.reset()
+        if self._force_full:
+            result = self._sanitize_full(snapshot)
+            self._raw = snapshot
+            self._last_snapshot = snapshot
+            self._last_result = result
+            return result
         if snapshot and _top_level_text_json_would_coerce(snapshot):
             self.reset()
             result = self._sanitize_delta(snapshot).strip()
+            self._raw = snapshot
+            self._last_snapshot = snapshot
+            self._last_result = result
+            return result
+        region = snapshot[self._frozen_len:]
+        if _incremental_region_needs_full_fallback(region, self._mode):
+            self.reset()
+            self._force_full = True
+            result = self._sanitize_full(snapshot)
             self._raw = snapshot
             self._last_snapshot = snapshot
             self._last_result = result
@@ -1439,7 +1541,7 @@ class _IncrementalStreamTextSanitizer:
             return result
         if cut > self._frozen_len:
             chunk = snapshot[self._frozen_len:cut]
-            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == "\n"
+            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == _LF
             cleaned_chunk = self._sanitize_chunk(chunk, at_line_start)
             self._cleaned_prefix = _join_incremental_cleaned(
                 self._cleaned_prefix, cleaned_chunk
@@ -1448,7 +1550,7 @@ class _IncrementalStreamTextSanitizer:
         self._raw = snapshot
         tail = snapshot[self._frozen_len:]
         if tail:
-            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == "\n"
+            at_line_start = self._frozen_len == 0 or snapshot[self._frozen_len - 1] == _LF
             cleaned_tail = self._sanitize_tail(tail, at_line_start)
             combined = _join_incremental_cleaned(self._cleaned_prefix, cleaned_tail)
         else:
