@@ -2993,6 +2993,15 @@ class _CancellableProviderStream:
         finally:
             self._finish()
 
+    def __del__(self) -> None:
+        # 兜底：消费者放弃且从未 close 的包装流在 GC 时归还请求槽位。正常
+        # 退出路径由消费生成器的 finally 确定性关闭，这里只接住残余引用
+        # 滞留（如异常 traceback 钉住生成器链）的情况。
+        try:
+            self.close()
+        except Exception:
+            pass
+
 
 def _payload_uses_responses(payload: Dict[str, Any]) -> bool:
     return "input" in payload and "messages" not in payload
@@ -6112,14 +6121,25 @@ class LLMClient:
                                 usage=provider_usage or canonical_usage,
                                 provider_payload={"turn_outcome": turn_outcome},
                             )
-                except LLMCancelledError:
+                finally:
+                    # 每条退出路径（正常耗尽、取消、异常、消费者放弃时的
+                    # GeneratorExit）都确定性关闭解码链与底层 provider 流：
+                    # _CancellableProviderStream.close() 会经 finish() 归还本
+                    # 客户端的请求槽位。清理不查询取消状态、不让单个 close
+                    # 失败掩盖在途异常，与 _invoke_payload_once 的 finally
+                    # 收尾语义对齐。
                     close = getattr(normalized_iterator, "close", None)
                     if callable(close):
-                        close()
+                        try:
+                            close()
+                        except Exception:
+                            pass
                     close = getattr(iterator, "close", None)
                     if callable(close):
-                        close()
-                    raise
+                        try:
+                            close()
+                        except Exception:
+                            pass
 
         def timed_events() -> Iterator[StreamChunk]:
             identity = dict(scene_identity or {})
@@ -6387,6 +6407,7 @@ class LLMClient:
                         message_count=message_count,
                         tool_count=tool_count,
                     )
+                    events: Any = None
                     try:
                         provider_started = True
                         events, emitted_fn, content_emitted_fn, outcome_fn = self._stream_attempt(
@@ -6565,6 +6586,19 @@ class LLMClient:
                             _raise_if_llm_cancelled()
                     finally:
                         stop_cache_keepalive()
+                        # 消费循环的每条退出路径（正常耗尽、取消、异常、可
+                        # 重试失败换 attempt）都确定性关闭 attempt 的流生成
+                        # 器链：上层消费者放弃或取消发生在本层检查点时，内
+                        # 层生成器仍悬挂在 yield 上，若只靠引用回收关闭，
+                        # _CancellableProviderStream 不会被 close、请求槽位
+                        # 随客户端缓存滞留到 gate_timeout。close 失败不掩
+                        # 盖在途异常。
+                        events_close = getattr(events, "close", None)
+                        if callable(events_close):
+                            try:
+                                events_close()
+                            except Exception:
+                                pass
                 usage_observation.latency_ms = int((time.time() - start) * 1000)
                 estimated_input_tokens = 0
                 estimated_output_tokens = 0
