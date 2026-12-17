@@ -643,22 +643,6 @@ def _merged_wake_message(
         f"合并 {len(receipts)} 条回执：{_text(message, 'summary')}", limit=_SUMMARY_LIMIT
     )
     return message, consumed_ids
-    lines = [
-        f"[合并消化] 本轮唤醒一并处理 {len(receipts)} 条未消化回执（全部随本轮标记为已消化）：",
-    ]
-    for index, row in enumerate([carrier, *others], start=1):
-        source = _text(row, "sourceAgentName") or _text(row, "sourceAgentId") or "外部来源"
-        summary = _clip(_text(row, "summary"), limit=_SUMMARY_LIMIT) or "（无摘要）"
-        lines.append(
-            f"{index}. {_text(row, 'messageId')}（{source}，{_text(row, 'createdAt')}）：{summary}"
-        )
-    lines.append("请逐条核对以上回执并纳入处理；这些回执已随本轮一并消化，无需再等下一次提醒。")
-    content = _text(message, "content") or _text(message, "summary")
-    message["content"] = "\n".join([content, *lines]) if content else "\n".join(lines)
-    message["summary"] = _clip(
-        f"合并 {len(receipts)} 条回执：{_text(message, 'summary')}", limit=_SUMMARY_LIMIT
-    )
-    return message
 
 
 # Wake exceptions escaping ``wake_agent_for_inbox_message`` before its
