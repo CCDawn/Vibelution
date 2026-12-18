@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- perf(frontend): 思考摘要改尾部有界扫描并缓存，流式展开体只挂载尾窗并在结算或主动展开时显示全文，sanitize 结果按文本复用，展示计划改用轻量协议判断
 
 ## 6.5.1 - 2026-12-18
 - perf(frontend): 延迟流式 trace 投影与文本长度统计，hidden/backlog 合并改为增量累计器并按最近 apply 耗时限制慢帧 catch-up，保留 final/stop/gap 语义
