@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- fix: Launcher 后端源码签名改用共享清单的目录推导超集，桌面入口与 PowerShell 脚本使用同一输入集合，新增或删除源文件都会触发刷新
+- perf: 源码签名与助理载荷源内容校验使用带 racy 规则的 stat 摘要缓存，文件未变时复用 sha256；缓存损坏或不可写时自动重算且不影响结果
 
 ## 6.2.0 - 2026-12-18
 - feat: 后端启动阶段新增相对 lifespan 起点的打点汇总（backend.startup.breakdown / backend.startup.first_message），并在 /api/health 增加只读的 firstMessageReady 与 dependencies，用于拆解启动耗时和判断首条消息送达前依赖是否齐备。
