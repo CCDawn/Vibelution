@@ -2,8 +2,9 @@
 import re
 from pathlib import Path
 
-from .policy import (LOCAL_REUSE_EVIDENCE_TOOL, LOCAL_RUNTIME_SOURCE_PREFIX, normal_development_call,
-                     workspace_paths_allowed)
+from core.web.services.tool_catalog import TOOL_CATALOG
+from .policy import (_FORBIDDEN_TAGS, LOCAL_REUSE_EVIDENCE_TOOL, LOCAL_RUNTIME_SOURCE_PREFIX,
+                     normal_development_call, workspace_paths_allowed)
 
 
 class LocalTaskScopeError(PermissionError):
@@ -112,5 +113,12 @@ def local_approval_policy(runtime, tool_name, args, requirement, permission_pres
     risk = requirement[1] if requirement else "execute"
     if risk not in {"network", "destructive"} and normal_development_call(tool_name, args, workspace):
         return None, permission_preset
-    # The target Agent's standing preset cannot grant consent for a dispatched task.
+    if permission_preset == "full_access":
+        metadata = TOOL_CATALOG.get(tool_name) or {}
+        if not _FORBIDDEN_TAGS.intersection(metadata.get("riskTags") or ()):
+            # A verified task follows the target Agent's full_access preset for
+            # non-red-line calls, matching ordinary full_access sessions.
+            return None, permission_preset
+    # Non-full_access presets cannot grant consent for a dispatched task;
+    # red-line tagged tools stay pinned for every preset.
     return ("always", risk), "request_approval"

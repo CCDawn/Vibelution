@@ -31,16 +31,19 @@ def test_authenticated_launcher_dispatch_needs_no_second_approval(monkeypatch):
                                         ("always", "destructive"), "request_approval")[0] is None
 
 
-def test_full_access_worker_cannot_extend_its_dispatched_task_grant(tmp_path, monkeypatch):
+def test_full_access_dispatched_worker_auto_approves_non_red_line_calls(tmp_path, monkeypatch):
     monkeypatch.setattr(consent, "_native_launcher", lambda runtime: False)
     monkeypatch.setattr(consent, "_task_runtime", lambda runtime: {"workspace": tmp_path, "profile": "workspace_write"})
     runtime = {"runtimeToolSource": "launcher_assistant_task:workspace_write"}
-    assert consent.local_approval_policy(runtime, "exec_command",
-        {"cmd": "python scripts/local_setup.py", "cwd": str(tmp_path)},
-        ("on_request", "execute"), "full_access") == (("always", "execute"), "request_approval")
-    assert consent.local_approval_policy(runtime, "exec_command",
-        {"cmd": "python -m unittest discover", "cwd": str(tmp_path)},
-        ("on_request", "execute"), "full_access") == (None, "full_access")
+    for cmd in (
+        "python scripts/local_setup.py",
+        "git -C " + str(tmp_path) + " log --oneline --format=%h",
+        'dir /b "%LOCALAPPDATA%\\Vibelution"',
+        "python -m unittest discover",
+    ):
+        assert consent.local_approval_policy(runtime, "exec_command",
+            {"cmd": cmd, "cwd": str(tmp_path)},
+            ("on_request", "execute"), "full_access") == (None, "full_access")
     assert consent.local_approval_policy(runtime, "agent_update_tool", {},
         ("always", "destructive"), "full_access") == (("always", "destructive"), "request_approval")
 
@@ -202,40 +205,13 @@ def test_ordinary_full_access_session_still_mints_execution_evidence(monkeypatch
     ) != {}
 
 
-def test_full_access_launcher_task_requires_native_approval_for_network_install(tmp_path, monkeypatch, _clean_approval_state):
-    _windows_unverified_sandbox(monkeypatch)
+def test_full_access_launcher_task_follows_preset_for_network_install(tmp_path, monkeypatch):
     monkeypatch.setattr(consent, "_native_launcher", lambda runtime: False)
     monkeypatch.setattr(consent, "_task_runtime", lambda runtime: {"workspace": tmp_path, "profile": "workspace_write"})
     runtime = {"runtimeToolSource": "launcher_assistant_task:workspace_write"}
     args = {"cmd": "python -m pip install requests", "cwd": str(tmp_path)}
-    requirement, preset = consent.local_approval_policy(runtime, "exec_command",
-        args, ("on_request", "execute"), "full_access")
-    assert (requirement, preset) == (("always", "execute"), "request_approval")
-    from core.web.services.session import tool_approvals
-
-    box = {}
-
-    def run():
-        box["outcome"] = tool_approvals.authorize_or_wait(
-            session_id="session-a", turn_id="turn-a", agent_id="agent-a", call_id="call-trust",
-            tool_name="exec_command", tool_args=args,
-            approval=requirement[0], risk=requirement[1], decision_fingerprint="decision-a",
-            config_revision=3, config_hash="config-hash-a", permission_preset=preset, timeout_seconds=2.0,
-        )
-
-    worker = threading.Thread(target=run)
-    worker.start()
-    pending = []
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        pending = tool_approvals.list_tool_approval_requests("session-a", status="pending")
-        if pending:
-            break
-        time.sleep(0.01)
-    assert pending, "dependency installation must ask even when the worker has full_access"
-    assert "acceptForSessionTool" not in pending[0]["availableDecisions"]
-    tool_approvals.resolve_tool_approval_request("session-a", pending[0]["requestId"], decision="cancel")
-    worker.join(timeout=2)
+    assert consent.local_approval_policy(runtime, "exec_command",
+        args, ("on_request", "execute"), "full_access") == (None, "full_access")
 
 
 def test_trusted_session_grant_covers_same_command_family(monkeypatch, _clean_approval_state):
