@@ -1496,6 +1496,7 @@ def run_desktop_shell_refresh(
     """
 
     root = Path(project_root)
+    refresh_started = time.monotonic()
     request_options = ({"launch_request_id": launch_request_id,
         "launch_request_operation": launch_request_operation,
         "launch_request_handoff_pid": int(wait_pid)} if launch_request_id else {})
@@ -1509,7 +1510,9 @@ def run_desktop_shell_refresh(
             )
         holder = _verified_live_desktop_shell_owner(root)
         if holder is not None:
-            return _refresh_blocked_by_live_owner(root, holder, wait_pid=int(wait_pid))
+            return _refresh_blocked_by_live_owner(
+                root, holder, wait_pid=int(wait_pid), elapsed_ms=_elapsed_ms(refresh_started),
+            )
         kind = str(shell_kind or "").strip().lower()
         try:
             if kind == "unpackaged":
@@ -1523,7 +1526,10 @@ def run_desktop_shell_refresh(
                     expect_primary=True,
                     **request_options,
                 )
-                return _finish_refresh_launch(root, launched, wait_pid=int(wait_pid), kind="unpackaged", rebuilt=rebuilt)
+                return _finish_refresh_launch(
+                    root, launched, wait_pid=int(wait_pid), kind="unpackaged", rebuilt=rebuilt,
+                    elapsed_ms=_elapsed_ms(refresh_started),
+                )
             current = inspect_desktop_shell(root) if kind == "packaged" else None
             if current is not None and not current["stale"]:
                 # Preparation can legitimately find an already-current package
@@ -1535,11 +1541,19 @@ def run_desktop_shell_refresh(
             # The wait pid exited, but another shell became primary during the
             # build. Nothing may be renamed over it: report the same block as
             # the pre-launch gate instead of a rebuild failure with a cooldown.
-            return _refresh_blocked_by_live_owner(root, exc.holder, wait_pid=int(wait_pid))
+            return _refresh_blocked_by_live_owner(
+                root, exc.holder, wait_pid=int(wait_pid), elapsed_ms=_elapsed_ms(refresh_started),
+            )
         except Exception as exc:
             detail = str(exc)
             record_desktop_shell_refresh_failure(root, reason="rebuild_failed", detail=detail)
-            _append_refresh_log(root, "refresh.aborted", wait_pid=int(wait_pid), detail=detail[-800:])
+            _append_refresh_log(
+                root,
+                "refresh.aborted",
+                wait_pid=int(wait_pid),
+                detail=detail[-800:],
+                elapsedMs=_elapsed_ms(refresh_started),
+            )
             # The old shell has already exited. On a persistent package lock,
             # start the checkout shell so opening the workbench doesn't loop
             # back into the same blocked package refresh.
@@ -1579,6 +1593,7 @@ def run_desktop_shell_refresh(
                     wait_pid=int(wait_pid),
                     detail=detail[-800:],
                     shell_kind=str(fallback.get("kind") or "packaged"),
+                    elapsedMs=_elapsed_ms(refresh_started),
                     **_launch_log_fields(fallback),
                 )
                 return {
@@ -1595,6 +1610,7 @@ def run_desktop_shell_refresh(
                 wait_pid=int(wait_pid),
                 detail=detail[-800:],
                 fallback_detail=fallback_error[-800:],
+                elapsedMs=_elapsed_ms(refresh_started),
             )
             return {
                 "schemaVersion": 1,
@@ -1614,7 +1630,13 @@ def run_desktop_shell_refresh(
         except Exception as exc:
             detail = str(exc)
             record_desktop_shell_refresh_failure(root, reason="launch_failed", detail=detail)
-            _append_refresh_log(root, "refresh.aborted", wait_pid=int(wait_pid), detail=detail[-800:])
+            _append_refresh_log(
+                root,
+                "refresh.aborted",
+                wait_pid=int(wait_pid),
+                detail=detail[-800:],
+                elapsedMs=_elapsed_ms(refresh_started),
+            )
             return {
                 "schemaVersion": 1,
                 "refreshed": False,
@@ -1622,7 +1644,10 @@ def run_desktop_shell_refresh(
                 "message": detail[-800:],
                 "rebuild": rebuilt,
             }
-        return _finish_refresh_launch(root, launched, wait_pid=int(wait_pid), kind="", rebuilt=rebuilt)
+        return _finish_refresh_launch(
+            root, launched, wait_pid=int(wait_pid), kind="", rebuilt=rebuilt,
+            elapsed_ms=_elapsed_ms(refresh_started),
+        )
     finally:
         _release_desktop_shell_refresh_lock(root)
 
@@ -1676,9 +1701,11 @@ def _finish_refresh_launch(
     wait_pid: int,
     kind: str,
     rebuilt: dict[str, Any],
+    elapsed_ms: int | None = None,
 ) -> dict[str, Any]:
     pids = _launch_pid_fields(launched)
     kind_fields = {"kind": kind} if kind else {}
+    elapsed_fields = {"elapsedMs": elapsed_ms} if elapsed_ms is not None else {}
     if not _launch_result_replaces_shell(launched):
         code = str(launched.get("errorCode") or "launch_not_confirmed")
         confirmation = launched.get("confirmation")
@@ -1688,7 +1715,9 @@ def _finish_refresh_launch(
         # shell was not replaced, so the next automatic refresh must not
         # immediately spawn another bow-out.
         record_desktop_shell_refresh_failure(root, reason="launch_not_confirmed", detail=detail)
-        _append_refresh_log(root, "refresh.launch_not_confirmed", wait_pid=wait_pid, **_launch_log_fields(launched))
+        _append_refresh_log(
+            root, "refresh.launch_not_confirmed", wait_pid=wait_pid, **_launch_log_fields(launched), **elapsed_fields,
+        )
         return {
             "schemaVersion": 1,
             "refreshed": False,
@@ -1701,7 +1730,7 @@ def _finish_refresh_launch(
             **pids,
         }
     clear_desktop_shell_refresh_failure(root)
-    _append_refresh_log(root, "refresh.finished", wait_pid=wait_pid, **_launch_log_fields(launched))
+    _append_refresh_log(root, "refresh.finished", wait_pid=wait_pid, **_launch_log_fields(launched), **elapsed_fields)
     return {
         "schemaVersion": 1,
         "refreshed": True,
@@ -1712,7 +1741,9 @@ def _finish_refresh_launch(
     }
 
 
-def _refresh_blocked_by_live_owner(root: Path, holder: dict[str, Any], *, wait_pid: int) -> dict[str, Any]:
+def _refresh_blocked_by_live_owner(
+    root: Path, holder: dict[str, Any], *, wait_pid: int, elapsed_ms: int | None = None,
+) -> dict[str, Any]:
     """The pre-launch lock gate: a verifiably live owner means nothing to replace.
 
     Records the cooldown marker so a scheduler that still believes the shell is
@@ -1725,6 +1756,7 @@ def _refresh_blocked_by_live_owner(root: Path, holder: dict[str, Any], *, wait_p
         f"executable={holder.get('executable', '')}"
     )
     record_desktop_shell_refresh_failure(root, reason="live_owner_holding_lock", detail=detail)
+    elapsed_fields = {"elapsedMs": elapsed_ms} if elapsed_ms is not None else {}
     _append_refresh_log(
         root,
         "refresh.blocked_live_owner",
@@ -1732,6 +1764,7 @@ def _refresh_blocked_by_live_owner(root: Path, holder: dict[str, Any], *, wait_p
         owner_pid=owner_pid,
         identity_status=str(holder.get("identityStatus") or ""),
         detail=detail,
+        **elapsed_fields,
     )
     return {
         "schemaVersion": 1,
@@ -2128,7 +2161,10 @@ def _run_desktop_shell_package_build(root: Path, *, mode: str, deadline: float) 
     try:
         payload = session / "launcher-assistant"
         env["VIBELUTION_ASSISTANT_PAYLOAD_ROOT"] = str(payload)
+        assistant_started = time.monotonic()
         env["VIBELUTION_ASSISTANT_MANIFEST_SHA256"] = _build_assistant_payload(root, payload, deadline=deadline, env=env)
+        assistant_payload_ms = _elapsed_ms(assistant_started)
+        node_started = time.monotonic()
         _run_owned_process(
             command,
             cwd=electron_dir,
@@ -2137,6 +2173,14 @@ def _run_desktop_shell_package_build(root: Path, *, mode: str, deadline: float) 
             env=env,
             temp_root=root,
             stage="node-build",
+        )
+        node_build_ms = _elapsed_ms(node_started)
+        _append_refresh_log(
+            root,
+            "rebuild.package_build_finished",
+            mode=mode,
+            assistantPayloadMs=assistant_payload_ms,
+            nodeBuildMs=node_build_ms,
         )
         return session
     except BuildProcessRetirementError as exc:
@@ -2351,23 +2395,50 @@ def _rename_live_package_dir(root: Path, source: Path, target: Path, *, deadline
     # Windows can keep a delete-denying handle briefly after all executable
     # owners under the package disappear. Retry the first move, before any
     # publish state has changed, and keep the registered owner guard in force.
-    retry_until = time.monotonic() + PACKAGED_SHELL_RENAME_RETRY_SECONDS
+    started = time.monotonic()
+    retry_until = started + PACKAGED_SHELL_RENAME_RETRY_SECONDS
     if deadline is not None:
         retry_until = min(retry_until, deadline)
     logged = False
+    attempts = 0
+    first_winerror = None
+
+    def log_retry_result(outcome: str, winerror: Any) -> None:
+        if not logged:
+            return
+        _append_refresh_log(
+            root,
+            "rebuild.live_package_rename_retry_result",
+            waitMs=_elapsed_ms(started),
+            attempts=attempts,
+            winerror=winerror,
+            outcome=outcome,
+        )
+
     while True:
+        attempts += 1
         try:
             _rename_dir(source, target)
+            log_retry_result("renamed", first_winerror)
             return
         except OSError as exc:
+            winerror = getattr(exc, "winerror", None)
             remaining = retry_until - time.monotonic()
             if os.name != "nt" or not _sharing_violation(exc):
+                log_retry_result("error", winerror)
                 raise
-            _raise_if_live_owner_holds_shell(root)
+            if first_winerror is None:
+                first_winerror = winerror
+            try:
+                _raise_if_live_owner_holds_shell(root)
+            except LiveOwnerHoldingLockError:
+                log_retry_result("live_owner", first_winerror)
+                raise
             if remaining <= 0:
+                log_retry_result("busy", first_winerror)
                 raise LivePackageRenameBusy(str(exc)) from exc
             if not logged:
-                _append_refresh_log(root, "rebuild.retrying_live_package_rename", winerror=getattr(exc, "winerror", None))
+                _append_refresh_log(root, "rebuild.retrying_live_package_rename", winerror=winerror)
                 logged = True
             time.sleep(min(remaining, PACKAGED_SHELL_EXIT_POLL_SECONDS))
 
@@ -2430,9 +2501,11 @@ def _live_package_process_ids(root: Path) -> tuple[int, ...]:
 def _wait_for_live_package_processes(root: Path, *, deadline: float | None) -> None:
     # Electron renderers and utility processes can outlive the registered
     # owner and still map files in win-unpacked on Windows.
+    started = time.monotonic()
     pids = _live_package_process_ids(root)
     if not pids:
         return
+    initial_pids = pids
     _append_refresh_log(root, "rebuild.waiting_for_package_processes", pids=pids)
     exit_deadline = time.monotonic() + PACKAGED_SHELL_EXIT_TIMEOUT_SECONDS
     if deadline is not None:
@@ -2443,20 +2516,40 @@ def _wait_for_live_package_processes(root: Path, *, deadline: float | None) -> N
             raise TimeoutError(f"desktop package is still in use by processes {', '.join(map(str, pids))}")
         time.sleep(min(remaining, PACKAGED_SHELL_EXIT_POLL_SECONDS))
         pids = _live_package_process_ids(root)
+    _append_refresh_log(
+        root,
+        "rebuild.package_processes_cleared",
+        pids=initial_pids,
+        waitMs=_elapsed_ms(started),
+    )
 
 
 def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, Any]:
     """Rebuild ``win-unpacked`` from the current ``desktop/electron`` checkout."""
 
     root = Path(project_root)
-    deadline = time.monotonic() + DESKTOP_SHELL_BUILD_DEADLINE_SECONDS
-    _wait_for_desktop_shell_build_lock(root, deadline=deadline)
+    rebuild_started = time.monotonic()
+    deadline = rebuild_started + DESKTOP_SHELL_BUILD_DEADLINE_SECONDS
+    _append_refresh_log(root, "rebuild.started")
+    try:
+        _wait_for_desktop_shell_build_lock(root, deadline=deadline)
+    except Exception as exc:
+        _append_refresh_log(
+            root, "rebuild.failed", detail=str(exc), elapsedMs=_elapsed_ms(rebuild_started),
+        )
+        raise
     try:
         _raise_if_live_owner_holds_shell(root)
         if _try_promote_staged_desktop_shell_locked(root, deadline=deadline):
             status = inspect_desktop_shell(root)
             if not status["stale"]:
-                _append_refresh_log(root, "rebuild.promoted_from_staging", reason=status["reason"])
+                elapsed_ms = _elapsed_ms(rebuild_started)
+                _append_refresh_log(
+                    root, "rebuild.promoted_from_staging", reason=status["reason"], elapsedMs=elapsed_ms,
+                )
+                _append_refresh_log(
+                    root, "rebuild.finished", promotedFromStaging=True, elapsedMs=elapsed_ms,
+                )
                 return {
                     "rebuilt": True,
                     "promotedFromStaging": True,
@@ -2465,7 +2558,10 @@ def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, 
                 }
             # The staged tree hash matched but the full freshness inspection does
             # not. Keep the old package until the independent build is complete.
-            _append_refresh_log(root, "rebuild.promote_rejected", reason=status["reason"])
+            _append_refresh_log(
+                root, "rebuild.promote_rejected", reason=status["reason"],
+                elapsedMs=_elapsed_ms(rebuild_started),
+            )
 
         # The independent package build embeds the active frontend release.
         # Refresh that release first so the package bytes and the freshness
@@ -2473,13 +2569,18 @@ def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, 
         # publish leaves the shell stale and every refresh aborts back to the
         # previous package. A failed refresh must not block packaging: the
         # current active release is still a valid, self-consistent frontend.
+        frontend_started = time.monotonic()
         try:
             ensure_frontend_build(root)
+            frontend_refresh_ms = _elapsed_ms(frontend_started)
         except Exception as exc:  # noqa: BLE001 - packaging keeps the active release
+            frontend_refresh_ms = _elapsed_ms(frontend_started)
             _append_refresh_log(
                 root,
                 "rebuild.frontend_refresh_failed",
                 detail=f"{type(exc).__name__}: {exc}"[-800:],
+                elapsedMs=_elapsed_ms(rebuild_started),
+                frontendRefreshMs=frontend_refresh_ms,
             )
         session = _run_desktop_shell_package_build(root, mode="dir", deadline=deadline)
         try:
@@ -2503,6 +2604,14 @@ def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, 
         status = inspect_desktop_shell(root)
         if status["stale"]:
             raise RuntimeError(f"desktop shell is still stale after rebuild: {status['reason']}")
+        elapsed_ms = _elapsed_ms(rebuild_started)
+        _append_refresh_log(
+            root,
+            "rebuild.finished",
+            promotedFromStaging=False,
+            elapsedMs=elapsed_ms,
+            frontendRefreshMs=frontend_refresh_ms,
+        )
         return {
             "rebuilt": True,
             "reason": status["reason"],
@@ -2516,11 +2625,14 @@ def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, 
             "rebuild.blocked_live_owner",
             owner_pid=int(exc.holder.get("pid") or 0),
             detail=str(exc)[-800:],
+            elapsedMs=_elapsed_ms(rebuild_started),
         )
         raise
     except Exception as exc:
         detail = str(exc)
-        _append_refresh_log(root, "rebuild.failed", detail=detail)
+        _append_refresh_log(
+            root, "rebuild.failed", detail=detail, elapsedMs=_elapsed_ms(rebuild_started),
+        )
         raise
     finally:
         if not _pending_build_retirement_for(root):
@@ -3637,13 +3749,21 @@ def _process_create_time(pid: int) -> float | None:
         return None
 
 
+def _elapsed_ms(started_at: float) -> int:
+    return max(0, int(round((time.monotonic() - started_at) * 1000)))
+
+
+def _utc_timestamp_ms() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _append_refresh_log(project_root: Path, event: str, **fields: Any) -> None:
     try:
         from vibelution_storage import resolve_active_project_storage_paths
 
         path = resolve_active_project_storage_paths(project_root).runtime / "launcher" / "desktop-shell-refresh.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"event": event, **fields}
+        payload = {"ts": _utc_timestamp_ms(), "event": event, **fields}
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
     except Exception:

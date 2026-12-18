@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -118,6 +119,28 @@ def test_lightweight_shell_import_does_not_require_assistant_build_dependencies(
         encoding="utf-8", errors="replace", timeout=20, **no_window_subprocess_kwargs(),
     )
     assert result.returncode == 0, result.stderr[-1000:]
+
+
+def test_package_build_logs_assistant_and_node_phase_durations(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(desktop_shell, "sys", types.SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(desktop_shell, "_node_command", lambda: "node")
+    monkeypatch.setattr(desktop_shell, "_build_assistant_payload", lambda *_args, **_kwargs: "a" * 64)
+    monkeypatch.setattr(desktop_shell, "_run_owned_process", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        desktop_shell, "_append_refresh_log", lambda _root, event, **fields: events.append((event, fields))
+    )
+
+    session = desktop_shell._run_desktop_shell_package_build(
+        tmp_path, mode="dir", deadline=time.monotonic() + 30,
+    )
+
+    assert session.name.startswith(".desktop-shell-build-")
+    event, fields = events[-1]
+    assert event == "rebuild.package_build_finished"
+    assert fields["mode"] == "dir"
+    assert isinstance(fields["assistantPayloadMs"], int) and fields["assistantPayloadMs"] >= 0
+    assert isinstance(fields["nodeBuildMs"], int) and fields["nodeBuildMs"] >= 0
 
 
 @pytest.mark.parametrize("source", ["core/__init__.py", "requirements.txt"])
@@ -1238,6 +1261,24 @@ def test_run_desktop_shell_refresh_rebuild_failure_without_exe_aborts_with_warni
     names = [name for name, _fields in events]
     assert "refresh.aborted_no_shell" in names
     assert "refresh.fallback_launch" not in names
+
+
+def test_refresh_log_adds_utc_millisecond_timestamp_and_keeps_fields(tmp_path, monkeypatch):
+    runtime_root = tmp_path / ".runtime"
+    monkeypatch.setattr(
+        "vibelution_storage.resolve_active_project_storage_paths",
+        lambda _root: types.SimpleNamespace(runtime=runtime_root),
+    )
+
+    desktop_shell._append_refresh_log(tmp_path, "refresh.finished", wait_pid=7, launch_confirmed=True)
+
+    log_path = runtime_root / "launcher" / "desktop-shell-refresh.log"
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    timestamp = payload.pop("ts")
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", timestamp)
+    assert payload == {"event": "refresh.finished", "wait_pid": 7, "launch_confirmed": True}
 
 
 def test_run_desktop_shell_refresh_packaged_relaunch_opens_workbench(tmp_path, monkeypatch):
@@ -3645,6 +3686,10 @@ def test_rebuild_desktop_shell_refreshes_frontend_before_packaging(tmp_path, mon
         "ensure_frontend_build",
         lambda root: order.append("frontend") or {"skipped": True},
     )
+    events = []
+    monkeypatch.setattr(
+        desktop_shell, "_append_refresh_log", lambda _root, event, **fields: events.append((event, fields))
+    )
     session = tmp_path / "dist" / ".desktop-shell-build-test"
     (session / "builder-output" / "win-unpacked").mkdir(parents=True)
 
@@ -3667,6 +3712,13 @@ def test_rebuild_desktop_shell_refreshes_frontend_before_packaging(tmp_path, mon
 
     assert result["rebuilt"] is True
     assert order == ["frontend", "package"]
+    names = [name for name, _fields in events]
+    assert names[0] == "rebuild.started"
+    assert names[-1] == "rebuild.finished"
+    finished = dict(events)["rebuild.finished"]
+    assert finished["promotedFromStaging"] is False
+    assert isinstance(finished["elapsedMs"], int) and finished["elapsedMs"] >= 0
+    assert isinstance(finished["frontendRefreshMs"], int) and finished["frontendRefreshMs"] >= 0
 
 
 @pytest.mark.windows
@@ -3793,6 +3845,10 @@ def test_staged_shell_waits_for_remaining_package_process_before_promotion(tmp_p
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
     snapshots = iter([(41,), ()])
     monkeypatch.setattr(desktop_shell, "_live_package_process_ids", lambda _root: next(snapshots))
+    events = []
+    monkeypatch.setattr(
+        desktop_shell, "_append_refresh_log", lambda _root, event, **fields: events.append((event, fields))
+    )
 
     def check_old_package_before_exit(_seconds):
         assert (live / "main.js").read_text(encoding="utf-8") == "old"
@@ -3801,6 +3857,9 @@ def test_staged_shell_waits_for_remaining_package_process_before_promotion(tmp_p
 
     assert desktop_shell._try_promote_staged_desktop_shell(tmp_path) is True
     assert (live / "main.js").read_text(encoding="utf-8") == "new"
+    cleared = dict(events)["rebuild.package_processes_cleared"]
+    assert cleared["pids"] == (41,)
+    assert isinstance(cleared["waitMs"], int) and cleared["waitMs"] >= 0
 
 
 @pytest.mark.windows
@@ -3828,7 +3887,9 @@ def test_staged_shell_retries_transient_live_directory_access_denied(tmp_path, m
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
     events = []
     attempts = []
-    monkeypatch.setattr(desktop_shell, "_append_refresh_log", lambda _root, event, **_fields: events.append(event))
+    monkeypatch.setattr(
+        desktop_shell, "_append_refresh_log", lambda _root, event, **fields: events.append((event, fields))
+    )
     monkeypatch.setattr(desktop_shell.time, "sleep", lambda _seconds: None)
     real_rename = desktop_shell._rename_dir
 
@@ -3846,7 +3907,16 @@ def test_staged_shell_retries_transient_live_directory_access_denied(tmp_path, m
 
     assert desktop_shell._try_promote_staged_desktop_shell(tmp_path) is True
     assert len(attempts) == 2
-    assert events == ["rebuild.retrying_live_package_rename"]
+    assert [name for name, _fields in events] == [
+        "rebuild.retrying_live_package_rename",
+        "rebuild.live_package_rename_retry_result",
+    ]
+    assert events[0][1] == {"winerror": 5}
+    result_fields = events[1][1]
+    assert result_fields["outcome"] == "renamed"
+    assert result_fields["attempts"] == 2
+    assert result_fields["winerror"] == 5
+    assert isinstance(result_fields["waitMs"], int) and result_fields["waitMs"] >= 0
     assert (live / "main.js").read_text(encoding="utf-8") == "new"
 
 

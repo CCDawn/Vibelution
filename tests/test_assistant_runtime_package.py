@@ -848,6 +848,45 @@ def test_restores_only_tokenizer_newlines_that_exactly_match_record(package_fixt
     verify_launcher_assistant_payload(package_fixture[-1], expected_manifest_sha256=result["manifestSha256"])
 
 
+def test_record_restore_rules_are_an_explicit_owner_scoped_table():
+    from scripts import build_assistant_runtime as builder
+
+    assert builder._RECORD_RESTORE_RULES == (
+        ("litellm", r"python/Lib/site-packages/litellm/litellm_core_utils/tokenizers/[0-9a-f]{40}"),
+    )
+
+
+@pytest.mark.parametrize(("record_bytes", "installed_bytes"), [
+    (b"a=1\r\nb=2\r\n", b"a=1\nb=2\n"),
+    (b"a=1\nb=2\n", b"a=1\r\nb=2\r\n"),
+])
+def test_record_restore_table_recovers_only_whitelisted_lf_crlf_rewrites(tmp_path, record_bytes, installed_bytes):
+    from scripts import build_assistant_runtime as builder
+
+    path = tmp_path / "tokenizer"
+    path.write_bytes(installed_bytes)
+    relative = "python/Lib/site-packages/litellm/litellm_core_utils/tokenizers/" + "a" * 40
+    digest = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(record_bytes).digest()).decode().rstrip("=")
+    assert builder._restored_tokenizer_bytes(path, relative, "litellm", digest, len(record_bytes)) == record_bytes
+    assert builder._restored_tokenizer_bytes(path, relative, "root", digest, len(record_bytes)) is None
+    assert builder._restored_tokenizer_bytes(
+        path, "python/Lib/site-packages/litellm/tokenizer.py", "litellm", digest, len(record_bytes),
+    ) is None
+    assert builder._restored_tokenizer_bytes(
+        path, "python/Lib/site-packages/root/" + relative.rsplit("/", 1)[-1], "root", digest, len(record_bytes),
+    ) is None
+
+
+@pytest.mark.windows
+def test_empty_record_restore_rules_reject_tokenizer_lf_crlf_mismatch(package_fixture, monkeypatch):
+    from scripts import build_assistant_runtime as builder
+
+    _tokenizer_fixture(package_fixture)
+    monkeypatch.setattr(builder, "_RECORD_RESTORE_RULES", ())
+    with pytest.raises(ValueError, match="RECORD size mismatch"):
+        _build(package_fixture)
+
+
 @pytest.mark.parametrize("fault", ["content", "binary", "invalid_utf8", "hash", "no_hash", "size", "python_code", "owner"])
 @pytest.mark.windows
 def test_tokenizer_newline_recovery_never_accepts_other_record_mismatches(package_fixture, fault):

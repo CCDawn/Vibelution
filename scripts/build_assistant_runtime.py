@@ -360,11 +360,24 @@ def _is_build_header(parts: list[str], owner: str, python_version: str) -> bool:
     return canonicalize_name(parts[5]) == owner and PurePosixPath(parts[-1]).suffix.lower() in {".h", ".hpp"}
 
 
+# Explicit allowlist for RECORD line-ending recovery, scoped by distribution
+# owner and output-relative path pattern. Matching a rule only permits trying
+# the recovery; the recovered bytes must still match both the RECORD SHA-256
+# and size exactly below, so a rule can never accept other content changes.
+# Only observed text-cache LF/CRLF rewrites belong here.
+_RECORD_RESTORE_RULES: tuple[tuple[str, str], ...] = (
+    ("litellm", r"python/Lib/site-packages/litellm/litellm_core_utils/tokenizers/[0-9a-f]{40}"),
+)
+
+
 def _restored_tokenizer_bytes(path: Path, relative: str, owner: str, record_hash: str, record_size: int | None) -> bytes | None:
     """Recover a known text-cache newline rewrite only by exact RECORD proof."""
-    allowed = r"python/Lib/site-packages/litellm/litellm_core_utils/tokenizers/[0-9a-f]{40}"
+    allowed = any(
+        owner == rule_owner and re.fullmatch(pattern, relative)
+        for rule_owner, pattern in _RECORD_RESTORE_RULES
+    )
     limit = 16 * 1024 * 1024
-    if (owner != "litellm" or not re.fullmatch(allowed, relative)
+    if (not allowed
         or not re.fullmatch(r"sha256=[A-Za-z0-9_-]{43}", record_hash)
         or record_size is None or not 0 < record_size <= limit or path.stat().st_size > limit):
         return None
