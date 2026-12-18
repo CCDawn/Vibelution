@@ -12,6 +12,10 @@ from core.infrastructure.mental_model import (
     reset_mental_model,
     update_self_model_tool,
 )
+from core.prompt_manager.core_prompt_sources import (
+    PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH,
+    load_core_prompt_bundle,
+)
 from core.orchestration.task_planner import task_storage_override
 from core.ui.chat_state import CHAT_STATE_VERSION, load_chat_state, save_chat_state
 from core.web.services import agent_directory_service, chat_room_service, conversation_service, prompt_template_service, session_service
@@ -64,6 +68,10 @@ def _seed_session(project_root: Path, session_id: str = "session-live") -> None:
     core_prompt_root.mkdir(parents=True, exist_ok=True)
     (core_prompt_root / "COMMON.md").write_text("# Test COMMON\n\nTEST_COMMON_CORE", encoding="utf-8")
     (core_prompt_root / "SOUL.md").write_text("# Test SOUL\n\nTEST_SOUL_CORE", encoding="utf-8")
+    (core_prompt_root / "AGENTS.personal_assistant.md").write_text(
+        "# Test compact AGENTS\n\nTEST_PERSONAL_ASSISTANT_AGENTS_CORE",
+        encoding="utf-8",
+    )
     (project_root / "AGENTS.md").write_text("# Test AGENTS\n\nTEST_AGENTS_CORE", encoding="utf-8")
     save_chat_state(
         project_root,
@@ -692,6 +700,170 @@ def test_session_upgrades_legacy_snapshot_once_then_reuses_it(tmp_path, monkeypa
         prompt_template_service.CORE_PROMPT_NAMES
     )
     assert reused == upgraded
+
+
+def test_session_rebuilds_legacy_personal_assistant_snapshot_once_then_reuses_it(tmp_path, monkeypatch):
+    _seed_session(tmp_path, "session-live")
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(prompt_template_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(
+        display_name="个人助理快照升级 Agent",
+        llm_bindings={"dialogue": {"modelId": "model-primary"}},
+        direct_session_id="session-live",
+        primary_mode="general",
+        prompt_template_id="prompt-chat-default",
+        metadata={"personalAssistantProfile": "personal_assistant_v1"},
+    )
+    legacy = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id=agent["agentId"],
+        project_root=tmp_path,
+    )
+    legacy.pop("corePromptProfile", None)
+    legacy.pop("corePromptProfileVersion", None)
+    assert "TEST_AGENTS_CORE" in legacy["content"]
+    assert "TEST_PERSONAL_ASSISTANT_AGENTS_CORE" not in legacy["content"]
+    state = load_chat_state(tmp_path)
+    state["conversations"][0]["agent_id"] = agent["agentId"]
+    state["conversations"][0]["agentId"] = agent["agentId"]
+    state["conversations"][0]["agentPromptSnapshot"] = legacy
+    save_chat_state(tmp_path, state)
+
+    real_build = prompt_template_service.build_agent_prompt_snapshot
+    build_calls = []
+
+    def counting_build(*args, **kwargs):
+        build_calls.append(kwargs)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(prompt_template_service, "build_agent_prompt_snapshot", counting_build)
+    rebuilt = session_service._ensure_session_agent_prompt_snapshot("session-live", agent)
+
+    repo_root = Path(__file__).resolve().parents[1]
+    compact_bundle = load_core_prompt_bundle(repo_root, profile="personal_assistant_v1")
+    assert len(build_calls) == 1
+    assert build_calls[0]["core_prompt_profile"] == "personal_assistant_v1"
+    assert rebuilt["corePromptProfile"] == "personal_assistant_v1"
+    assert rebuilt["corePromptProfileVersion"] == prompt_template_service.core_prompt_profile_version(
+        "personal_assistant_v1"
+    )
+    assert rebuilt["contentHash"] != legacy["contentHash"]
+    assert rebuilt["corePromptHash"] == compact_bundle["contentHash"]
+    assert rebuilt["corePromptLength"] == compact_bundle["contentLength"]
+    assert "TEST_AGENTS_CORE" not in rebuilt["content"]
+    assert "TEST_PERSONAL_ASSISTANT_AGENTS_CORE" not in rebuilt["content"]
+    assert "# Personal Assistant Project Rules" in rebuilt["content"]
+    assert "## 2. Global Red Lines" not in rebuilt["content"]
+    assert [item["sourcePath"] for item in rebuilt["corePrompts"]][2] == PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH
+    persisted = load_chat_state(tmp_path)["conversations"][0]["agentPromptSnapshot"]
+    assert persisted["corePromptProfile"] == "personal_assistant_v1"
+    assert persisted["corePromptProfileVersion"] == rebuilt["corePromptProfileVersion"]
+
+    monkeypatch.setattr(
+        prompt_template_service,
+        "build_agent_prompt_snapshot",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("rebuilt personal assistant snapshot must be reused")
+        ),
+    )
+    reused = session_service._ensure_session_agent_prompt_snapshot("session-live", agent)
+    assert reused == rebuilt
+
+
+def test_ordinary_legacy_snapshot_without_profile_fields_is_reused(tmp_path, monkeypatch):
+    _seed_session(tmp_path, "session-live")
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(prompt_template_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(
+        display_name="普通旧快照复用 Agent",
+        llm_bindings={"dialogue": {"modelId": "model-primary"}},
+        direct_session_id="session-live",
+        primary_mode="chat",
+        prompt_template_id="prompt-chat-default",
+    )
+    snapshot = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id=agent["agentId"],
+        project_root=tmp_path,
+        include_chat_base=True,
+    )
+    snapshot.pop("corePromptProfile", None)
+    snapshot.pop("corePromptProfileVersion", None)
+    state = load_chat_state(tmp_path)
+    state["conversations"][0]["agent_id"] = agent["agentId"]
+    state["conversations"][0]["agentId"] = agent["agentId"]
+    state["conversations"][0]["agentPromptSnapshot"] = snapshot
+    save_chat_state(tmp_path, state)
+    monkeypatch.setattr(
+        prompt_template_service,
+        "build_agent_prompt_snapshot",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("ordinary snapshot must stay valid without profile fields")
+        ),
+    )
+
+    reused = session_service._ensure_session_agent_prompt_snapshot("session-live", agent)
+
+    assert reused == snapshot
+    assert "TEST_AGENTS_CORE" in reused["content"]
+    assert "TEST_PERSONAL_ASSISTANT_AGENTS_CORE" not in reused["content"]
+
+
+def test_personal_assistant_profile_version_bump_only_invalidates_personal_assistant(tmp_path, monkeypatch):
+    import core.prompt_manager.core_prompt_sources as core_sources
+    from core.web.services.session.agent_runtime import _agent_prompt_snapshot_matches_agent
+
+    _seed_session(tmp_path, "session-live")
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(prompt_template_service, "PROJECT_ROOT", tmp_path)
+    personal_assistant = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-personal-assistant",
+        project_root=tmp_path,
+        core_prompt_profile="personal_assistant_v1",
+    )
+    ordinary = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-ordinary",
+        project_root=tmp_path,
+    )
+    initial_version = personal_assistant["corePromptProfileVersion"]
+    assert initial_version >= 1
+
+    def matches(snapshot, profile, version):
+        return _agent_prompt_snapshot_matches_agent(
+            snapshot,
+            agent_id=snapshot["agentId"],
+            prompt_template_id="prompt-chat-default",
+            builtin_content_version=0,
+            chat_base_prompt_version=0,
+            core_prompt_schema_version=prompt_template_service.CORE_PROMPT_SCHEMA_VERSION,
+            core_prompt_profile=profile,
+            core_prompt_profile_version=version,
+        )
+
+    assert matches(personal_assistant, "personal_assistant_v1", initial_version)
+    assert matches(ordinary, "", 0)
+    monkeypatch.setitem(
+        core_sources.CORE_PROMPT_PROFILE_VERSIONS,
+        core_sources.PERSONAL_ASSISTANT_CORE_PROMPT_PROFILE,
+        initial_version + 1,
+    )
+    bumped_version = prompt_template_service.core_prompt_profile_version("personal_assistant_v1")
+    assert bumped_version == initial_version + 1
+    assert not matches(personal_assistant, "personal_assistant_v1", bumped_version)
+    assert matches(ordinary, "", 0)
+    rebuilt = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-personal-assistant",
+        project_root=tmp_path,
+        core_prompt_profile="personal_assistant_v1",
+    )
+    assert rebuilt["corePromptProfileVersion"] == bumped_version
+    assert matches(rebuilt, "personal_assistant_v1", bumped_version)
 
 
 def test_session_reuses_valid_prompt_snapshot_without_rebuilding_template_registry(tmp_path, monkeypatch):

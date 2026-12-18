@@ -1,11 +1,20 @@
 from pathlib import Path
+import hashlib
 import json
 import re
 
 import pytest
 
+from core.prompt_manager.core_prompt_sources import (
+    PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH,
+    core_prompt_profile_for_agent,
+    load_core_prompt_bundle,
+)
 from core.research.agent_templates import research_default_prompt
 from core.web.services import prompt_template_service
+
+
+TEST_COMPACT_AGENTS_CONTENT = "# Test compact AGENTS\n\nTEST_PERSONAL_ASSISTANT_AGENTS_CORE"
 
 
 def test_workspace_template_only_resolves_routed_source(tmp_path, monkeypatch):
@@ -33,6 +42,9 @@ def _use_tmp_project_root(tmp_path, monkeypatch):
     core_prompt_root.mkdir(parents=True, exist_ok=True)
     (core_prompt_root / "COMMON.md").write_text("# Test COMMON\n\nTEST_COMMON_CORE", encoding="utf-8")
     (core_prompt_root / "SOUL.md").write_text("# Test SOUL\n\nTEST_SOUL_CORE", encoding="utf-8")
+    (core_prompt_root / "AGENTS.personal_assistant.md").write_text(
+        TEST_COMPACT_AGENTS_CONTENT, encoding="utf-8",
+    )
     (tmp_path / "AGENTS.md").write_text("# Test AGENTS\n\nTEST_AGENTS_CORE", encoding="utf-8")
 
 
@@ -982,6 +994,138 @@ def test_non_chat_snapshot_does_not_compose_conversation_common_prompt(tmp_path,
 
     assert snapshot["chatBasePromptVersion"] == 0
     assert "## Conversation Agent Common Prompt" not in snapshot["content"]
+
+
+def test_ordinary_agent_snapshot_keeps_full_agents_unchanged(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+
+    snapshot = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-ordinary",
+        project_root=tmp_path,
+        core_prompt_profile="other",
+    )
+    template = prompt_template_service.get_prompt_template("prompt-chat-default")
+    core_bundle = load_core_prompt_bundle(tmp_path)
+    expected_content = "\n\n".join(
+        part
+        for part in (
+            str(core_bundle["content"]).strip(),
+            str(template["content"]).strip(),
+        )
+        if part
+    )
+
+    assert snapshot["reason"] == ""
+    assert snapshot["corePromptProfile"] == ""
+    assert snapshot["corePromptProfileVersion"] == 0
+    assert snapshot["content"] == expected_content
+    assert snapshot["content"].count("TEST_AGENTS_CORE") == 1
+    assert "TEST_PERSONAL_ASSISTANT_AGENTS_CORE" not in snapshot["content"]
+    assert snapshot["contentHash"] == "sha256:" + hashlib.sha256(expected_content.encode("utf-8")).hexdigest()
+    assert snapshot["corePromptHash"] == core_bundle["contentHash"]
+    assert [item["name"] for item in snapshot["corePrompts"]] == list(
+        prompt_template_service.CORE_PROMPT_NAMES
+    )
+    assert snapshot["corePrompts"][2]["sourcePath"] == "AGENTS.md"
+    assert core_prompt_profile_for_agent(
+        {"metadata": {"personalAssistantProfile": "personal_assistant_v1"}}
+    ) == "personal_assistant_v1"
+    assert core_prompt_profile_for_agent({"metadata": {"personalAssistantProfile": "other"}}) == ""
+    assert core_prompt_profile_for_agent(
+        {"roleKey": "personal_assistant", "promptTemplateId": "prompt-chat-default"}
+    ) == ""
+
+
+def test_personal_assistant_snapshot_uses_compact_agents(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+
+    snapshot = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-personal-assistant",
+        project_root=tmp_path,
+        core_prompt_profile="personal_assistant_v1",
+    )
+    compact_text = TEST_COMPACT_AGENTS_CONTENT.strip()
+    compact_bundle = load_core_prompt_bundle(tmp_path, profile="personal_assistant_v1")
+
+    assert snapshot["reason"] == ""
+    assert snapshot["corePromptProfile"] == "personal_assistant_v1"
+    assert snapshot["corePromptProfileVersion"] == (
+        prompt_template_service.core_prompt_profile_version("personal_assistant_v1")
+    )
+    assert snapshot["corePromptProfileVersion"] > 0
+    assert snapshot["content"].count("## Core Prompt: COMMON") == 1
+    assert snapshot["content"].count("## Core Prompt: SOUL") == 1
+    assert snapshot["content"].count("## Core Prompt: AGENTS") == 1
+    assert snapshot["content"].count("TEST_COMMON_CORE") == 1
+    assert snapshot["content"].count("TEST_SOUL_CORE") == 1
+    assert snapshot["content"].count("TEST_PERSONAL_ASSISTANT_AGENTS_CORE") == 1
+    assert "TEST_AGENTS_CORE" not in snapshot["content"]
+    assert snapshot["contentHash"] == "sha256:" + hashlib.sha256(snapshot["content"].encode("utf-8")).hexdigest()
+    assert snapshot["corePromptHash"] == compact_bundle["contentHash"]
+    assert snapshot["corePromptHash"] != load_core_prompt_bundle(tmp_path)["contentHash"]
+    assert [item["name"] for item in snapshot["corePrompts"]] == list(
+        prompt_template_service.CORE_PROMPT_NAMES
+    )
+    agents_source = next(item for item in snapshot["corePrompts"] if item["name"] == "AGENTS")
+    assert agents_source["sourcePath"] == PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH
+    assert agents_source["contentLength"] == len(compact_text)
+    assert agents_source["contentHash"] == "sha256:" + hashlib.sha256(compact_text.encode("utf-8")).hexdigest()
+    segments = snapshot["promptAssembly"]["segments"]
+    assert [segment["key"] for segment in segments] == [
+        "core_common",
+        "core_soul",
+        "core_agents",
+        "agent_role_prompt",
+    ]
+    agents_segment = next(segment for segment in segments if segment["key"] == "core_agents")
+    assert agents_segment["source"] == PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH
+
+
+def test_personal_assistant_snapshot_fails_closed_when_compact_agents_missing(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    (tmp_path / PERSONAL_ASSISTANT_AGENTS_RELATIVE_PATH).unlink()
+
+    personal_assistant = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-personal-assistant",
+        project_root=tmp_path,
+        core_prompt_profile="personal_assistant_v1",
+    )
+    ordinary = prompt_template_service.build_agent_prompt_snapshot(
+        "prompt-chat-default",
+        agent_id="agent-ordinary",
+        project_root=tmp_path,
+    )
+
+    assert personal_assistant["reason"] == "missing_core_prompt"
+    assert personal_assistant["missingCorePrompts"] == ["AGENTS"]
+    assert personal_assistant["content"] == ""
+    assert personal_assistant["corePromptProfile"] == "personal_assistant_v1"
+    assert ordinary["reason"] == ""
+    assert ordinary["content"].count("TEST_AGENTS_CORE") == 1
+    assert "TEST_PERSONAL_ASSISTANT_AGENTS_CORE" not in ordinary["content"]
+
+
+def test_snapshot_versions_include_profile_version(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+
+    ordinary = prompt_template_service.get_agent_prompt_snapshot_versions(
+        "prompt-chat-default", project_root=tmp_path,
+    )
+    personal_assistant = prompt_template_service.get_agent_prompt_snapshot_versions(
+        "prompt-chat-default",
+        project_root=tmp_path,
+        core_prompt_profile="personal_assistant_v1",
+    )
+
+    assert ordinary["corePromptProfile"] == ""
+    assert ordinary["corePromptProfileVersion"] == 0
+    assert personal_assistant["corePromptProfile"] == "personal_assistant_v1"
+    assert personal_assistant["corePromptProfileVersion"] == (
+        prompt_template_service.core_prompt_profile_version("personal_assistant_v1")
+    )
 
 
 def test_build_agent_prompt_snapshot_reports_missing_and_empty(tmp_path, monkeypatch):

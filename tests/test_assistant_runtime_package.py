@@ -50,6 +50,7 @@ def package_fixture(tmp_path):
                  "scripts/assistant_host.py", "scripts/windowless_subprocess.py",
                  "core/__init__.py", "core/external_agent/contracts.py",
                  "core/core_prompt/COMMON.md", "core/core_prompt/SOUL.md",
+                 "core/core_prompt/AGENTS.personal_assistant.md",
                  "config/__init__.py", "tools/__init__.py", "schemas/example.json",
                  "assets/theme_backgrounds/default.png", "assets/agent-avatars/default.png"):
         _write(project, name)
@@ -584,7 +585,8 @@ def test_builds_offline_closure_and_complete_product_files(package_fixture):
                                           "reason": "console_entrypoint"}]
     paths = {entry["path"] for entry in manifest["files"]}
     assert {"source/assets/theme_backgrounds/default.png", "source/assets/agent-avatars/default.png",
-            "source/core/core_prompt/COMMON.md", "source/AGENTS.md", "python/LICENSE.txt",
+            "source/core/core_prompt/COMMON.md", "source/AGENTS.md",
+            "source/core/core_prompt/AGENTS.personal_assistant.md", "python/LICENSE.txt",
             "python/Lib/site-packages/root/native.pyd", "python/Lib/site-packages/root.libs/a.dll",
             "python/Lib/site-packages/root-1.0.dist-info/licenses/LICENSE"} <= paths
     assert not any("torch" in path or "private" in path or "__pycache__" in path for path in paths)
@@ -675,6 +677,31 @@ def test_snapshot_without_contracts_module_fails_the_build(package_fixture):
     # never produces a manifest, let alone a sealed contract identity.
     with pytest.raises(ValueError, match="required product file missing: core/external_agent/contracts.py"):
         _build(package_fixture)
+
+
+@pytest.mark.windows
+def test_snapshot_without_personal_assistant_compact_agents_fails_the_build(package_fixture):
+    project, python, site, output = package_fixture
+    (project / "core/core_prompt/AGENTS.personal_assistant.md").unlink()
+    with pytest.raises(
+        ValueError,
+        match="required product file missing: core/core_prompt/AGENTS.personal_assistant.md",
+    ):
+        _build(package_fixture)
+
+
+def test_source_inventory_includes_and_requires_personal_assistant_compact_agents(package_fixture):
+    from scripts import build_assistant_runtime as builder
+
+    project = builder._trusted_root(package_fixture[0])
+    source_files = {path.relative_to(project).as_posix() for path in builder._source_files(project)}
+    assert "core/core_prompt/AGENTS.personal_assistant.md" in source_files
+    (project / "core/core_prompt/AGENTS.personal_assistant.md").unlink()
+    with pytest.raises(
+        ValueError,
+        match="required product file missing: core/core_prompt/AGENTS.personal_assistant.md",
+    ):
+        builder._source_files(project)
 
 
 @pytest.mark.parametrize("verify_content", [False, True])

@@ -19,6 +19,14 @@ Vibelution Agent 的系统提示词装配模块。
 
 `core_prompt_sources.py` 是三核心名称、顺序、路径、版本和内容哈希的唯一代码定义。核心文件缺失或为空时应失败关闭，不能静默降级。
 
+### 个人助理 profile 精简项目规则
+
+- 仅 canonical 个人助理（Agent metadata `personalAssistantProfile == "personal_assistant_v1"`）的会话快照使用 `core/core_prompt/AGENTS.personal_assistant.md` 替换快照中的 AGENTS 内容；仍输出 `## Core Prompt: AGENTS`，`corePrompts` 名称、顺序与 segment key 保持 COMMON / SOUL / AGENTS。
+- 不按 `promptTemplateId` 或 `roleKey` 判断；普通 Agent、`PromptManager` 受保护 floor 和根 `AGENTS.md` 保持完整规则不变。
+- 快照记录 `corePromptProfile` 与 `corePromptProfileVersion`。旧个人助理快照缺少 profile 或版本落后时，下一次会话确保快照自动重建一次后复用；普通 Agent 旧快照按原规则复用。profile 版本升级只使个人助理快照失效。
+- 紧凑文件随产品打包并在 Launcher payload 必需源清单内；文件缺失或为空时 fail-closed 为 `missing_core_prompt`，不会静默省略 AGENTS 或改用无提示降级。
+- 受理时 `accepted_prompt_config` 捕获同一 profile 快照，受理后冻结提示词内容，worker 直接使用该快照。
+
 ## 装配与快照
 
 - 普通运行由 `PromptManager` 注入三核心，再组合运行目标、记忆和其他动态章节。

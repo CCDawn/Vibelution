@@ -19,6 +19,7 @@ from tests.helpers.web_chat_state import _bind_seeded_submittable_agent, _reset_
 def prompt_environment(tmp_path, monkeypatch):
     state = {
         "body": "accepted prompt A",
+        "build_calls": [],
         "agent": {"agentId": "agent-a", "status": "active", "agentCode": "A", "displayName": "Agent A",
                   "primaryMode": "chat", "promptTemplateId": "prompt-a",
                   "personaProfile": {"identity": "persona A"}, "taskProfile": {"mission": "task A"},
@@ -29,7 +30,8 @@ def prompt_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "get_agent", lambda *_a, **_k: copy.deepcopy(state["agent"]))
     monkeypatch.setattr(accepted.developer_sandbox, "sandboxed_workspace_path", lambda root, *parts: tmp_path.joinpath(*parts))
 
-    def build(template_id, *, agent_id, **_kwargs):
+    def build(template_id, *, agent_id, **kwargs):
+        state["build_calls"].append({"templateId": template_id, "agentId": agent_id, **kwargs})
         body = state["body"]
         return {"agentId": agent_id, "promptTemplateId": template_id, "content": body,
                 "contentHash": hashlib.sha256(body.encode()).hexdigest(), "reason": ""}
@@ -118,6 +120,28 @@ def test_reference_cannot_cross_identity_bindings(prompt_environment, binding):
     reference = _capture(prompt_environment)
     with pytest.raises(session_service.SessionValidationError, match="缺失或损坏"):
         _load(reference, **{f"{binding}_id": f"other-{binding}"})
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected_profile"),
+    [
+        ({"personalAssistantProfile": "personal_assistant_v1"}, "personal_assistant_v1"),
+        ({"personalAssistantProfile": "personal_assistant_v1", "permission": "old"}, "personal_assistant_v1"),
+        ({"personalAssistantProfile": "other"}, ""),
+        ({}, ""),
+    ],
+)
+def test_accepted_prompt_capture_passes_canonical_profile_only(
+    prompt_environment, metadata, expected_profile,
+):
+    state = prompt_environment
+    state["agent"]["metadata"] = dict(metadata)
+    state["agent"]["roleKey"] = "personal_assistant"
+    state["agent"]["promptTemplateId"] = "prompt-chat-default"
+    _capture(state)
+    call = state["build_calls"][-1]
+    assert call["core_prompt_profile"] == expected_profile
+    assert call["templateId"] == "prompt-chat-default"
 
 
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "oversize", "invalid_ref"])

@@ -43,7 +43,8 @@ _ROOT_SOURCE = ("agent.py", "vibelution_storage.py", "VERSION", "AGENTS.md", "re
 _REQUIRED_SOURCE = (*_ROOT_SOURCE, "scripts/assistant_host.py", "core/__init__.py",
                     "core/external_agent/contracts.py",
                     "config/__init__.py", "tools/__init__.py", "core/core_prompt/COMMON.md",
-                    "core/core_prompt/SOUL.md")
+                    "core/core_prompt/SOUL.md",
+                    "core/core_prompt/AGENTS.personal_assistant.md")
 _ENTRYPOINT = "source/scripts/assistant_host.py"
 _PYTHON_ENTRYPOINT = "python/pythonw.exe"
 # The snapshot's copy of the external-Agent wire contract. Its hash is sealed

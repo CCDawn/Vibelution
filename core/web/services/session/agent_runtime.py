@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
+from core.prompt_manager.core_prompt_sources import (
+    core_prompt_profile_for_agent,
+    core_prompt_profile_version,
+    normalize_core_prompt_profile,
+)
 from .agent_runtime_retirement import (
     close_retired_runtime_agent_entries,
     retain_runtime_agent_entry_locked,
@@ -515,6 +520,8 @@ def _agent_prompt_snapshot_matches_agent(
     builtin_content_version: int = 0,
     chat_base_prompt_version: int = 0,
     core_prompt_schema_version: int = 0,
+    core_prompt_profile: str = "",
+    core_prompt_profile_version: int = 0,
 ) -> bool:
     s = _service()
     if not isinstance(snapshot, dict):
@@ -537,6 +544,15 @@ def _agent_prompt_snapshot_matches_agent(
         snapshot_core_prompt_schema_version = max(0, int(snapshot.get("corePromptSchemaVersion") or 0))
     except (TypeError, ValueError):
         snapshot_core_prompt_schema_version = 0
+    snapshot_core_prompt_profile = str(snapshot.get("corePromptProfile") or "").strip()
+    try:
+        snapshot_core_prompt_profile_version = max(0, int(snapshot.get("corePromptProfileVersion") or 0))
+    except (TypeError, ValueError):
+        snapshot_core_prompt_profile_version = 0
+    try:
+        required_core_prompt_profile_version = max(0, int(core_prompt_profile_version or 0))
+    except (TypeError, ValueError):
+        required_core_prompt_profile_version = 0
     snapshot_core_prompt_names = tuple(
         str(item.get("name") or "").strip().upper()
         for item in list(snapshot.get("corePrompts") or [])
@@ -550,6 +566,8 @@ def _agent_prompt_snapshot_matches_agent(
             max(0, int(core_prompt_schema_version or 0)) == 0
             or snapshot_core_prompt_names == tuple(s.prompt_template_service.CORE_PROMPT_NAMES)
         )
+        and snapshot_core_prompt_profile == normalize_core_prompt_profile(core_prompt_profile)
+        and required_core_prompt_profile_version <= snapshot_core_prompt_profile_version
     )
 
 
@@ -571,6 +589,7 @@ def _ensure_session_agent_prompt_snapshot(
     if not agent_id or not prompt_template_id:
         return {}
     include_chat_base = str(agent.get("primaryMode") or "").strip().lower() == "chat"
+    core_prompt_profile = core_prompt_profile_for_agent(agent)
     raise_if_agent_context_interrupted(
         interrupt_checker,
         stage="prepare_prompt_snapshot.versions",
@@ -578,6 +597,7 @@ def _ensure_session_agent_prompt_snapshot(
     required_versions = s.prompt_template_service.get_agent_prompt_snapshot_versions(
         prompt_template_id,
         include_chat_base=include_chat_base,
+        core_prompt_profile=core_prompt_profile,
     )
     match_kwargs = {
         "agent_id": agent_id,
@@ -585,6 +605,11 @@ def _ensure_session_agent_prompt_snapshot(
         "builtin_content_version": required_versions.get("builtinContentVersion", 0),
         "chat_base_prompt_version": required_versions.get("chatBasePromptVersion", 0),
         "core_prompt_schema_version": required_versions.get("corePromptSchemaVersion", 0),
+        "core_prompt_profile": required_versions.get("corePromptProfile", core_prompt_profile),
+        "core_prompt_profile_version": required_versions.get(
+            "corePromptProfileVersion",
+            core_prompt_profile_version(core_prompt_profile),
+        ),
     }
     if s._agent_prompt_snapshot_matches_agent(snapshot_hint, **match_kwargs):
         s._record_session_prompt_snapshot_event(
@@ -619,6 +644,7 @@ def _ensure_session_agent_prompt_snapshot(
         agent_display_name=str(agent.get("displayName") or "").strip(),
         core_prompt_root=Path(__file__).resolve().parents[4],
         include_chat_base=include_chat_base,
+        core_prompt_profile=core_prompt_profile,
     )
     raise_if_agent_context_interrupted(
         interrupt_checker,
@@ -722,6 +748,8 @@ def _record_session_prompt_snapshot_event(
                 "contentLength": int(snapshot.get("contentLength") or len(str(snapshot.get("content") or ""))),
                 "category": str(snapshot.get("category") or "").strip(),
                 "corePromptSchemaVersion": int(snapshot.get("corePromptSchemaVersion") or 0),
+                "corePromptProfile": str(snapshot.get("corePromptProfile") or "").strip(),
+                "corePromptProfileVersion": int(snapshot.get("corePromptProfileVersion") or 0),
                 "corePromptHash": str(snapshot.get("corePromptHash") or "").strip(),
                 "corePromptNames": ",".join(
                     str(item.get("name") or "").strip()
@@ -740,6 +768,8 @@ def _record_session_prompt_snapshot_event(
                 "content_length": int(snapshot.get("contentLength") or len(str(snapshot.get("content") or ""))),
                 "category": str(snapshot.get("category") or "").strip(),
                 "core_prompt_schema_version": int(snapshot.get("corePromptSchemaVersion") or 0),
+                "core_prompt_profile": str(snapshot.get("corePromptProfile") or "").strip(),
+                "core_prompt_profile_version": int(snapshot.get("corePromptProfileVersion") or 0),
                 "core_prompt_hash": str(snapshot.get("corePromptHash") or "").strip(),
                 "reason": str(snapshot.get("reason") or "").strip(),
                 "outcome": str(outcome or "").strip(),

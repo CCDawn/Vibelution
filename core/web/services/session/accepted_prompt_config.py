@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from core.infrastructure import developer_sandbox
+from core.prompt_manager.core_prompt_sources import core_prompt_profile_for_agent
 
 MAX_ACCEPTED_PROMPT_BYTES = 2 * 1024 * 1024
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -93,6 +94,7 @@ def capture_accepted_prompt_config(
                 agent_display_name=str(current.get("displayName") or ""),
                 core_prompt_root=Path(__file__).resolve().parents[4],
                 include_chat_base=str(current.get("primaryMode") or "").strip().lower() == "chat",
+                core_prompt_profile=core_prompt_profile_for_agent(current),
             ) if template_id else {}
         if (not isinstance(prompt, dict) or prompt.get("reason")
                 or template_id and (not str(prompt.get("content") or "").strip()

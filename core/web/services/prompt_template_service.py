@@ -31,7 +31,9 @@ from core.prompt_manager.core_prompt_sources import (
     CORE_PROMPT_NAMES as CORE_PROMPT_NAMES,
     CORE_PROMPT_SCHEMA_VERSION,
     CorePromptSourceError,
+    core_prompt_profile_version,
     load_core_prompt_bundle,
+    normalize_core_prompt_profile,
     public_core_prompt_sources,
 )
 from core.research.agent_templates import research_default_prompt
@@ -1090,7 +1092,8 @@ def get_agent_prompt_snapshot_versions(
     *,
     project_root: Path | None = None,
     include_chat_base: bool = False,
-) -> dict[str, int]:
+    core_prompt_profile: str = "",
+) -> dict[str, int | str]:
     """Return only the version fields needed to validate a frozen snapshot.
 
     Snapshot validation is on the chat hot path.  It must not call
@@ -1137,10 +1140,13 @@ def get_agent_prompt_snapshot_versions(
         nonnegative_version(default_metadata.get("builtinContentVersion")),
         nonnegative_version(stored_metadata.get("builtinContentVersion")),
     )
+    normalized_profile = normalize_core_prompt_profile(core_prompt_profile)
     return {
         "builtinContentVersion": builtin_content_version,
         "chatBasePromptVersion": CHAT_AGENT_BASE_PROMPT_VERSION if include_chat_base else 0,
         "corePromptSchemaVersion": CORE_PROMPT_SCHEMA_VERSION,
+        "corePromptProfile": normalized_profile,
+        "corePromptProfileVersion": core_prompt_profile_version(normalized_profile),
     }
 
 
@@ -1154,15 +1160,20 @@ def build_agent_prompt_snapshot(
     project_root: Path | None = None,
     core_prompt_root: Path | None = None,
     include_chat_base: bool = False,
+    core_prompt_profile: str = "",
 ) -> dict[str, Any]:
     """Freeze the three core prompts and one role template for a session."""
 
     normalized = str(template_id or "").strip()
+    normalized_profile = normalize_core_prompt_profile(core_prompt_profile)
+    profile_version = core_prompt_profile_version(normalized_profile)
     if not normalized:
         return {
             "schemaVersion": 2,
             "promptTemplateId": "",
             "templateId": "",
+            "corePromptProfile": normalized_profile,
+            "corePromptProfileVersion": profile_version,
             "reason": "missing_template_id",
         }
     template = _get_prompt_template_for_project(normalized, project_root=project_root)
@@ -1171,6 +1182,8 @@ def build_agent_prompt_snapshot(
             "schemaVersion": 2,
             "promptTemplateId": normalized,
             "templateId": normalized,
+            "corePromptProfile": normalized_profile,
+            "corePromptProfileVersion": profile_version,
             "reason": "missing_template",
         }
     metadata = template.get("metadata") if isinstance(template.get("metadata"), dict) else {}
@@ -1196,6 +1209,8 @@ def build_agent_prompt_snapshot(
             "builtinContentVersion": builtin_content_version,
             "chatBasePromptVersion": chat_base_prompt_version,
             "corePromptSchemaVersion": CORE_PROMPT_SCHEMA_VERSION,
+            "corePromptProfile": normalized_profile,
+            "corePromptProfileVersion": profile_version,
             "capturedAt": _now(),
             "agentId": str(agent_id or "").strip(),
             "agentCode": str(agent_code or "").strip(),
@@ -1207,7 +1222,10 @@ def build_agent_prompt_snapshot(
         # template registry is workspace data. Keep the two roots separate so a
         # source-tree core root never hijacks workspace template lookups.
         default_core_root = SOURCE_ROOT if is_launcher_assistant_process() else PROJECT_ROOT
-        core_bundle = load_core_prompt_bundle(Path(core_prompt_root or project_root or default_core_root))
+        core_bundle = load_core_prompt_bundle(
+            Path(core_prompt_root or project_root or default_core_root),
+            profile=normalized_profile,
+        )
     except CorePromptSourceError as exc:
         return {
             "schemaVersion": 2,
@@ -1223,6 +1241,8 @@ def build_agent_prompt_snapshot(
             "builtinContentVersion": builtin_content_version,
             "chatBasePromptVersion": chat_base_prompt_version,
             "corePromptSchemaVersion": CORE_PROMPT_SCHEMA_VERSION,
+            "corePromptProfile": normalized_profile,
+            "corePromptProfileVersion": profile_version,
             "missingCorePrompts": list(exc.missing_names),
             "capturedAt": _now(),
             "agentId": str(agent_id or "").strip(),
@@ -1289,6 +1309,8 @@ def build_agent_prompt_snapshot(
         "builtinContentVersion": builtin_content_version,
         "chatBasePromptVersion": chat_base_prompt_version,
         "corePromptSchemaVersion": CORE_PROMPT_SCHEMA_VERSION,
+        "corePromptProfile": normalized_profile,
+        "corePromptProfileVersion": profile_version,
         "corePromptHash": str(core_bundle.get("contentHash") or "").strip(),
         "corePromptLength": max(0, int(core_bundle.get("contentLength") or 0)),
         "corePrompts": public_core_prompt_sources(core_bundle),
