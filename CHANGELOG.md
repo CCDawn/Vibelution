@@ -2,6 +2,8 @@
 
 ## Unreleased
 - 并入服务器 msa2/main 的四个修复：授权会话可越过验证继续自主执行并标记停滞轮次；个人助理可分页汇总跨项目运行巡检（include_overview）；修复服务商启用状态透传避免可用模型被隐藏；运行巡检修复同名运行翻页漏查与无效页面污染。
+- feat: 个人助理会话快照改用人工审阅的精简项目规则（`core/core_prompt/AGENTS.personal_assistant.md`），仅对 canonical `personalAssistantProfile=personal_assistant_v1` 替换快照中的 AGENTS 内容并记录 profile 版本；旧个人助理快照自动重建一次，普通 Agent 快照保持完整 AGENTS 与内容哈希不变，受理时捕获同一 profile 快照。
+- test: 同步修正过期的核心提示词 token 预算断言（5650→5900，覆盖已合入的两条规则预算，当前实测 5841）。
 
 ## 6.5.3 - 2026-12-18
 - perf(frontend): 回读消息合并改用结构化内容比较与弱引用投影缓存，按 item/cell 复用 transcript 与预览并限制预览/placeholder 全文扫描
