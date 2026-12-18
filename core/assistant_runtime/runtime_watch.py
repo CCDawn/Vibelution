@@ -117,6 +117,15 @@ def _in_backoff(source, now):
     return now < next_retry and next_retry - now <= _BACKOFF_MAX_SECONDS
 
 
+def is_quiet_session_terminal(event):
+    """Normal stop/cancel/close of a session turn is not a failure wake."""
+    return (event.get("kind") == "platform_runtime"
+            and event.get("runtimeKind") == "session_turn"
+            and event.get("issue") == "terminal"
+            and event.get("status") in _TERMINAL
+            and event.get("status") not in _FAILURES)
+
+
 def _reference(project, row):
     kind, rid = row.get("kind"), row.get("resourceId")
     if kind not in KINDS or not isinstance(rid, str) or not _ID.fullmatch(rid):
@@ -492,7 +501,9 @@ class RuntimeWatchObserver:
         self._state["rows"][key] = item
         # A successful session turn is a sample, not a second completion
         # notice. Dispatch receipts and conversation subscriptions own delivery.
-        if ref["runtimeKind"] == "session_turn" and status in _SUCCESS:
+        # Normal stop/cancel/close of a session turn (user stop, queue or
+        # session cleanup) is not an incident either; only real failures wake.
+        if ref["runtimeKind"] == "session_turn" and status in _TERMINAL and status not in _FAILURES:
             return []
         if item.get("groupedFailure"):
             return []

@@ -23,7 +23,8 @@ from core.infrastructure.atomic_io import atomic_write_json
 from .conversations.events import CONVERSATION_SUBSCRIPTION, conversation_event
 from .migration_io import check_path, pinned_target_directory, strict_json
 from .team_patrol import TeamPatrolObserver, team_event
-from .runtime_watch import RuntimeWatchObserver, dispatch_deletion_confirmed, management_event, runtime_event
+from .runtime_watch import (RuntimeWatchObserver, dispatch_deletion_confirmed, is_quiet_session_terminal,
+                            management_event, runtime_event)
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _DISPATCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
@@ -608,6 +609,8 @@ class LauncherPatrol:
         from . import native
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         from core.web.services.session.queued_turns import session_queue_hold_active
+        if is_quiet_session_terminal(event):
+            return False
         if (not is_launcher_assistant_process() or not native._STARTED or native._OFFLINE_MIGRATION
                 or native._STOP_REQUESTED.is_set() or native._QUIESCING
                 or (native._AGENT_ID, native._SESSION_ID) != (self.agent_id, self.session_id)

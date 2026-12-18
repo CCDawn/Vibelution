@@ -523,3 +523,65 @@ def test_non_session_completion_keeps_its_own_notification(platform):
     rows["external_task"] = [operation("external_task", "task-1", "completed")]
     event, = refresh(runtime, 10061)
     assert event["runtimeKind"] == "external_task" and event["status"] == "completed"
+
+
+@pytest.mark.parametrize("status", ["stopped", "cancelled", "canceled", "closed", "dropped", "exited"])
+def test_session_normal_terminal_is_observed_without_event_or_wake(platform, status):
+    root, dispatch, runtime = platform
+    rows = dispatch.management.rows
+    rows["session_turn"] = [operation("session_turn", "turn-1", "running")]
+    assert refresh(runtime, 10000) == []
+    rows["session_turn"] = [operation("session_turn", "turn-1", status)]
+    assert refresh(runtime, 10061) == []
+    sample, = runtime._runtime._state["rows"].values()
+    assert sample["wasActive"] and sample["status"] == status
+    assert runtime.inspect([], now=10061)["wake"] == "none"
+    runtime.close()
+    restarted = patrol.LauncherPatrol(root, "pa", "session", dispatch)
+    assert refresh(restarted, 10122) == []
+    rows["session_turn"] = [operation("session_turn", "turn-1", "failed")]
+    event, = refresh(restarted, 10183)
+    assert event["status"] == "failed" and event["issue"] == "terminal"
+
+
+@pytest.mark.parametrize("status", ["failed", "error", "timed_out"])
+def test_session_failure_still_emits_terminal_event(platform, status):
+    _, dispatch, runtime = platform
+    rows = dispatch.management.rows
+    rows["session_turn"] = [operation("session_turn", "turn-1", "running")]
+    assert refresh(runtime, 10000) == []
+    rows["session_turn"] = [operation("session_turn", "turn-1", status)]
+    event, = refresh(runtime, 10061)
+    assert event["runtimeKind"] == "session_turn"
+    assert event["status"] == status and event["issue"] == "terminal"
+
+
+@pytest.mark.parametrize(("kind", "status"), [
+    ("external_task", "cancelled"), ("external_task", "stopped"),
+    ("runtime_task", "stopped"), ("session_queue", "cancelled"),
+])
+def test_non_session_normal_terminal_still_notifies(platform, kind, status):
+    _, dispatch, runtime = platform
+    rows = dispatch.management.rows
+    rows[kind] = [operation(kind, "item-1", "running")]
+    assert refresh(runtime, 10000) == []
+    rows[kind] = [operation(kind, "item-1", status)]
+    event, = refresh(runtime, 10061)
+    assert event["runtimeKind"] == kind and event["status"] == status and event["issue"] == "terminal"
+
+
+def test_patrol_defensively_ignores_normal_session_terminal_event(platform, monkeypatch):
+    _, dispatch, runtime = platform
+    observer = runtime._runtime
+    assert refresh(runtime, 10000) == []
+    ref = runtime_watch._reference("project-a", operation("session_turn", "turn-1", "stopped"))
+    quiet = observer._event(ref, "terminal", "stopped", ["quiet-turn"], observer._binding("project-a"), runtime_read=True)
+    assert observer.current(quiet)
+    calls = []
+    monkeypatch.setattr(proactive, "submit_session_proactive_turn", lambda **kw: calls.append(kw) or {"accepted": True})
+    assert runtime.inspect([quiet], now=10000)["wake"] == "none"
+    assert not calls and runtime._state["entries"] == []
+    failed = observer._event(ref, "terminal", "failed", ["failed-turn"], observer._binding("project-a"), runtime_read=True)
+    assert observer.current(failed)
+    assert runtime.inspect([failed], now=10000)["wake"] == "accepted"
+    assert len(calls) == 1 and len(runtime._state["entries"]) == 1
