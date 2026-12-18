@@ -888,7 +888,7 @@ composer 图片附件的上传生命周期与失败恢复：每个 chip 携带 `
 ## ConversationMarkdownCodeBlock
 
 ### 功能
-Settled 消息里 fenced 代码块的头部三件套（对齐 ZCode CodeBlockHeader）：左侧小写语言标签（无语言回退 `text`），右侧自动换行切换与复制按钮；复制成功后图标 Copy→Check 短暂反馈。头部与代码卡片视觉合为一体，超行数折叠路径共用同一头部。
+Settled 消息里 fenced 代码块的头部三件套（对齐 ZCode CodeBlockHeader）：左侧小写语言标签（无语言回退 `text`），右侧自动换行切换与复制按钮；复制成功后图标 Copy→Check 短暂反馈，复制失败经统一 `useVToast()` 弹出 danger 提示。头部与代码卡片视觉合为一体，超行数折叠路径共用同一头部。控件标签与「展开其余 N 行」跟随 Markdown 的 UI `language` 双语输出（默认中文）。
 
 ### 适用范围
 - **适用**：`ConversationMarkdownRenderer`（settled 内容路径）渲染的 `<pre>` 代码块；折叠（`<details>`）与完整路径同构。
@@ -909,6 +909,7 @@ Settled 消息里 fenced 代码块的头部三件套（对齐 ZCode CodeBlockHea
 | Prop / 槽位 | 说明 | 设计注意 |
 | --- | --- | --- |
 | language | fence 语言（`language-*` 提取） | 渲染为小写；缺失回退 `text` |
+| uiLanguage | 头部控件与折叠文案语言（`zh`/`en`） | 由 `ConversationMarkdownRenderer` 的 UI `language` 传入；缺省 `zh` 保持现有文案 |
 | text | 代码纯文本（clipboard 源） | 与渲染内容同源，不经 DOM 取值 |
 | preClassName | 宿主传入的 `responseSegmentPre` | 边框/圆角归宿主样式 map，头部只做附加 |
 | truncation | 超行预算切分结果 | 为空渲染完整 `<pre>`，存在则 `visible`+`<details>` |
@@ -916,11 +917,12 @@ Settled 消息里 fenced 代码块的头部三件套（对齐 ZCode CodeBlockHea
 ### 非职责
 - 不持久化换行偏好（仅本块挂载期生效）；不做跨块同步。
 - 不处理流式 live tail 渲染；不改动折叠预算与展开交互。
-- 不承担剪贴板权限 UI；复制失败静默（与 turn hover copy 一致）。
+- 不承担剪贴板权限 UI；复制失败经共享 `copyTextToClipboard` 返回 `false` 后弹出统一失败 Toast（`VToastProvider`，与 turn hover copy / 选区复制失败一致）。
 
 ### 视觉与状态
 - 语言标签 `text-vui-2xs` + `--fg-tertiary` 最浅文字色；头部底 `--vui-surface-row`，与 pre 共享边框拼成一张卡。
 - 换行切换 `aria-pressed`，激活态 `--accent-cool`；复制反馈 Copy→Check 约 1.6s（与 turn hover copy 同语义）后自动还原。
+- 中文标签「自动换行」「复制代码」「展开其余 N 行」；英文标签「Wrap lines」「Copy code」「Show N more lines」，由 `uiLanguage` 控制。
 - 控件用 `VNativeButton` + 图标 14px，命中区 h-6 w-6；`data-markdown-code-block` 作测试锚点。
 
 ### 实现落点
@@ -955,7 +957,7 @@ Settled 会话 markdown 里的工作区文件链接升级为可操作目标：�
 ### 非职责
 - 不做文件预览、不读文件内容；打开/显示/复制全部委托桌面桥。
 - 不改 external 链接语义（新窗口/window.open 分流归 Electron 壳）。
-- 不承担剪贴板权限 UI；复制失败静默。
+- 不承担剪贴板权限 UI；复制路径经共享 `copyTextToClipboard` 委托，成功才显示行内轻提示，复制失败仍保持静默降级（不弹 Toast）。
 
 ### 视觉与状态
 - 链接本体复用宿主 `inlineLink` 样式，仅附加 cursor + focus-visible ring（`--accent-cool` 混合）；`title` 为完整路径。

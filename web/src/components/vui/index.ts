@@ -1,4 +1,5 @@
 export { cn } from "./lib/cn";
+export { copyTextToClipboard } from "./lib/clipboard";
 export { VuiProvider, type VuiProviderProps } from "./VuiProvider";
 export {
   type VuiButtonVariant,
@@ -30,6 +31,14 @@ export {
 export { VIconButton, type VIconButtonProps } from "./primitives/VIconButton";
 export { VPopover, type VPopoverProps } from "./primitives/VPopover";
 export { VSelectionToolbar, type VSelectionToolbarProps } from "./primitives/VSelectionToolbar";
+export {
+  VToastProvider,
+  useVToast,
+  type VToastApi,
+  type VToastOptions,
+  type VToastProviderProps,
+  type VToastTone,
+} from "./primitives/VToast";
 export { VNativeButton, type VNativeButtonProps } from "./primitives/VNativeButton";
 export { VPanel, type VPanelProps } from "./primitives/VPanel";
 export { VScrollRegion, type VScrollRegionProps } from "./primitives/VScrollRegion";

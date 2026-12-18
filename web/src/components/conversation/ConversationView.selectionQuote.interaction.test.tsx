@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dictionary } from "../../i18n/dictionary";
 import { queryKeys } from "../../api/queryKeys";
 import type { ConversationMessage } from "../../api/types";
+import { VToastProvider } from "../vui";
 import type { ConversationSelectionLike, ConversationSelectionRangeLike, ConversationSelectionRect } from "./conversationTextSelection";
 import { ConversationView } from "./ConversationView";
 
@@ -135,25 +136,27 @@ describe("ConversationView text selection quote menu", () => {
       const [value, setValue] = useState("");
       return (
         <QueryClientProvider client={queryClient}>
-          <div data-testid="outside-timeline">外部不可引用文本</div>
-          <ConversationView
-            sessionId="session-selection-quote"
-            title="Session"
-            phase="ready"
-            messages={[message]}
-            showHeader={false}
-            showSessionOverview={false}
-            showComposer
-            defaultFileContext="workspace"
-            composerValue={value}
-            composerPlaceholder=""
-            composerDisabled={false}
-            composerPending={false}
-            onComposerChange={setValue}
-            onSubmit={() => undefined}
-            onEditUserMessage={() => undefined}
-            onAddComposerReference={handlers.onAddComposerReference}
-          />
+          <VToastProvider>
+            <div data-testid="outside-timeline">外部不可引用文本</div>
+            <ConversationView
+              sessionId="session-selection-quote"
+              title="Session"
+              phase="ready"
+              messages={[message]}
+              showHeader={false}
+              showSessionOverview={false}
+              showComposer
+              defaultFileContext="workspace"
+              composerValue={value}
+              composerPlaceholder=""
+              composerDisabled={false}
+              composerPending={false}
+              onComposerChange={setValue}
+              onSubmit={() => undefined}
+              onEditUserMessage={() => undefined}
+              onAddComposerReference={handlers.onAddComposerReference}
+            />
+          </VToastProvider>
         </QueryClientProvider>
       );
     }
@@ -305,6 +308,53 @@ describe("ConversationView text selection quote menu", () => {
     expect(menu).not.toBeNull();
     expect(menu?.textContent).toContain("引用到输入框");
     expect(menu?.textContent).not.toContain("作为引用");
+  });
+
+  it("surfaces a danger toast when copying the selection fails", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockRejectedValue(new Error("denied"));
+    const prototypeDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+    const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: vi.fn(() => false), configurable: true, writable: true });
+    try {
+      const { targetNode } = await renderSelectionConversation();
+      vi.spyOn(window, "getSelection").mockReturnValue(
+        fakeSelection(targetNode, fakeRect({ top: 40, left: 10, width: 80, height: 16, bottom: 56, right: 90 })),
+      );
+      await act(async () => {
+        document.dispatchEvent(new Event("mouseup"));
+      });
+      await flushSelectionFrames();
+
+      const menu = selectionMenu();
+      expect(menu).not.toBeNull();
+      const copyButton = Array.from(menu?.querySelectorAll("button") ?? []).find(
+        (button) => button.textContent?.trim() === "复制",
+      );
+      if (!copyButton) {
+        throw new Error("copy button not mounted");
+      }
+      await act(async () => {
+        copyButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      expect(selectionMenu()).toBeNull();
+      const toast = document.body.querySelector<HTMLElement>('[data-vui="toast"]');
+      expect(toast).not.toBeNull();
+      expect(toast!.getAttribute("role")).toBe("alert");
+      expect(toast!.textContent).toContain("复制失败");
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+      if (prototypeDescriptor) {
+        Object.defineProperty(Navigator.prototype, "clipboard", prototypeDescriptor);
+      }
+      if (execCommandDescriptor) {
+        Object.defineProperty(document, "execCommand", execCommandDescriptor);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
+    }
   });
 
   it("closes on Escape and on timeline scroll", async () => {

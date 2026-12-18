@@ -45,6 +45,8 @@
 | `VInput` | `ShadcnInput` | |
 | `VTextarea` | `ShadcnTextarea` | |
 | `VSelect` | `ShadcnSelect` (`@radix-ui/react-select`) | `selectedKey` / `onSelectionChange` retained; portal list |
+| `VToastProvider` / `useVToast()` | `ShadcnToast` | Lightweight transient feedback mounted by `VuiProvider`; portal viewport above dialogs, bounded queue, auto-dismiss, close via `ShadcnButton`; no provider is a no-op |
+| `copyTextToClipboard` | `lib/clipboard.ts` | Shared clipboard write (Clipboard API + textarea/`execCommand` fallback); resolves `false` instead of throwing |
 | `VCheckbox` | `ShadcnCheckbox` | |
 | `VNativeButton` / `VNativeInput` / `VNativeSelect` / `VNativeTextarea` | native | Prefer for dense ops / zero-float paths |
 | Layout / display (`VPage`, `VSurface`, strips, …) | Tailwind composition | Not shadcn primitives; keep project-owned |

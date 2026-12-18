@@ -28,6 +28,13 @@ describe("SessionContextMenu", () => {
     expect(menuSource).not.toContain('role="menuitem"');
   });
 
+  it("reports copy-link failures through the shared clipboard helper and VToast", () => {
+    expect(menuSource).toContain("copyTextToClipboard");
+    expect(menuSource).toContain("useVToast");
+    expect(menuSource).toContain('toast(t("copyFailed"), { tone: "danger" })');
+    expect(menuSource).not.toContain("document.execCommand");
+  });
+
   it("wires pending labels and busy aria for async actions", () => {
     expect(menuSource).toContain("const busy = addToReviewPending || clearHistoryPending");
     expect(menuSource).toContain('"aria-busy": busy ? "true" : undefined');

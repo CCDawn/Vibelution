@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
-import { VNativeButton } from "../vui";
+import { VNativeButton, copyTextToClipboard, useVToast } from "../vui";
 import {
   ConversationMarkdownBlockBoundary,
   markdownBlockBoundaryKey,
@@ -415,6 +415,7 @@ function ConversationMarkdownPreBlock({ children, preClassName, language }: Conv
   return (
     <ConversationMarkdownCodeBlock
       language={languageLabel}
+      uiLanguage={language}
       text={markdownCodeBlockText(codeBlock)}
       preClassName={preClassName}
       code={codeBlock}
@@ -485,7 +486,9 @@ function ConversationMarkdownTableBlock({ children, classNames, language }: Conv
       ) : null}
       <details className={conversationMarkdownOverflowStyles.overflowDetails}>
         <summary className={conversationMarkdownOverflowStyles.overflowSummary}>
-          {`展开其余 ${truncation.overflowCount} 行`}
+          {language === "zh"
+            ? `展开其余 ${truncation.overflowCount} 行`
+            : `Show ${truncation.overflowCount} more rows`}
         </summary>
         <div className={classNames.markdownTableWrap}>
           <table className={tableClassName}>{truncation.overflow}</table>
@@ -534,28 +537,10 @@ function markdownCodeBlockText(node: React.ReactNode): string {
 // window as the turn hover copy action in ConversationView.
 const CODE_COPY_FEEDBACK_MS = 1600;
 
-async function copyMarkdownCodeToClipboard(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  if (!copied) {
-    throw new Error("copy failed");
-  }
-}
-
 type ConversationMarkdownCodeBlockProps = {
   language?: string;
+  /** UI chrome language for wrap/copy/overflow labels; defaults to `zh`. */
+  uiLanguage?: "zh" | "en";
   text: string;
   preClassName: string;
   code: React.ReactNode;
@@ -571,6 +556,7 @@ type ConversationMarkdownCodeBlockProps = {
  */
 export function ConversationMarkdownCodeBlock({
   language,
+  uiLanguage = "zh",
   text,
   preClassName,
   code,
@@ -579,6 +565,7 @@ export function ConversationMarkdownCodeBlock({
   const [wrapped, setWrapped] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyFeedbackRef = useRef<number | null>(null);
+  const { toast } = useVToast();
   useEffect(
     () => () => {
       if (copyFeedbackRef.current !== null) {
@@ -602,12 +589,20 @@ export function ConversationMarkdownCodeBlock({
     .filter(Boolean)
     .join(" ");
   const languageLabel = (language ?? "").trim().toLowerCase() || "text";
+  const zh = uiLanguage === "zh";
+  const wrapLabel = zh ? "自动换行" : "Wrap lines";
+  const copyLabel = zh ? "复制代码" : "Copy code";
+  const overflowLabel = (count: number) => (zh ? `展开其余 ${count} 行` : `Show ${count} more lines`);
 
   const handleCopy = () => {
     if (!text.trim()) {
       return;
     }
-    void copyMarkdownCodeToClipboard(text).then(() => {
+    void copyTextToClipboard(text).then((copied) => {
+      if (!copied) {
+        toast(zh ? "复制失败" : "Copy failed", { tone: "danger" });
+        return;
+      }
       setCopied(true);
       if (copyFeedbackRef.current !== null) {
         window.clearTimeout(copyFeedbackRef.current);
@@ -616,7 +611,7 @@ export function ConversationMarkdownCodeBlock({
         copyFeedbackRef.current = null;
         setCopied(false);
       }, CODE_COPY_FEEDBACK_MS);
-    }).catch(() => undefined);
+    });
   };
 
   return (
@@ -634,8 +629,8 @@ export function ConversationMarkdownCodeBlock({
               .join(" ")}
             onClick={() => setWrapped((current) => !current)}
             aria-pressed={wrapped}
-            aria-label="自动换行"
-            title="自动换行"
+            aria-label={wrapLabel}
+            title={wrapLabel}
           >
             <WrapText size={14} aria-hidden="true" />
           </VNativeButton>
@@ -643,8 +638,8 @@ export function ConversationMarkdownCodeBlock({
             data-vui="icon-button"
             className={conversationMarkdownCodeBlockStyles.headerButton}
             onClick={handleCopy}
-            aria-label="复制代码"
-            title="复制代码"
+            aria-label={copyLabel}
+            title={copyLabel}
           >
             {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           </VNativeButton>
@@ -655,7 +650,7 @@ export function ConversationMarkdownCodeBlock({
           <pre className={preClasses}>{truncation.visible}</pre>
           <details className={conversationMarkdownOverflowStyles.overflowDetails}>
             <summary className={conversationMarkdownOverflowStyles.overflowSummary}>
-              {`展开其余 ${truncation.overflowCount} 行`}
+              {overflowLabel(truncation.overflowCount)}
             </summary>
             <pre className={overflowPreClasses}>{truncation.overflow}</pre>
           </details>

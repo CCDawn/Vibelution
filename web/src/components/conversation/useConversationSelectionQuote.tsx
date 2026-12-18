@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import type { SessionReferenceAttachment } from "../../api/types";
 import type { Language } from "../../i18n/dictionaryTypes";
 import { buildMessageReferencePayload } from "../../routes/chat/chatComposerSubmitModel";
+import { useVToast } from "../vui";
 import { ConversationSelectionQuoteMenu } from "./ConversationSelectionQuoteMenu";
 import {
   buildQuotedDraftText,
@@ -20,7 +21,7 @@ export type UseConversationSelectionQuoteInput = {
   onComposerChange: (value: string) => void;
   onOpenSideChat?: (draft: string, send: boolean) => void;
   onAddComposerReference?: (reference: SessionReferenceAttachment) => void;
-  copyText: (text: string) => Promise<void>;
+  copyText: (text: string) => Promise<boolean>;
 };
 
 export type UseConversationSelectionQuoteResult = {
@@ -47,6 +48,7 @@ export function useConversationSelectionQuote({
   // Text-selection quote menu (zai-org/ZCode useTextSelection pattern,
   // Apache-2.0): snapshot of the selected text. The menu centers itself on
   // that viewport rect.
+  const { toast } = useVToast();
   const timelineAreaRef = useRef<HTMLDivElement | null>(null);
   const selectionQuoteDismissedTextRef = useRef<string | null>(null);
   const selectionQuoteTextRef = useRef("");
@@ -163,9 +165,16 @@ export function useConversationSelectionQuote({
     if (!selectionQuoteMenu) {
       return;
     }
-    void copyText(selectionQuoteMenu.text);
+    const selectedText = selectionQuoteMenu.text;
     setSelectionQuoteMenu(null);
-  }, [copyText, selectionQuoteMenu]);
+    void copyText(selectedText).then((copied) => {
+      if (!copied) {
+        toast(lang === "zh" ? "复制失败" : "Copy failed", { tone: "danger" });
+      }
+    }).catch(() => {
+      toast(lang === "zh" ? "复制失败" : "Copy failed", { tone: "danger" });
+    });
+  }, [copyText, lang, selectionQuoteMenu, toast]);
   /**
    * Structured quote: attaches the selection as a `message` reference chip
    * (contract: referenceId `message:{sourceMessageId}` + source session/

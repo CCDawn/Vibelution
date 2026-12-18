@@ -1,5 +1,7 @@
 import { type ReactNode } from "react";
 
+import { VToastProvider } from "./primitives/VToast";
+
 export type VuiProviderProps = {
   children: ReactNode;
 };
@@ -11,7 +13,7 @@ export type VuiProviderProps = {
 export function VuiProvider({ children }: VuiProviderProps) {
   return (
     <div className="vui-provider contents" data-vui-provider="shadcn">
-      {children}
+      <VToastProvider>{children}</VToastProvider>
     </div>
   );
 }

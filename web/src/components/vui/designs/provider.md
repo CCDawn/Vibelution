@@ -3,7 +3,7 @@
 ## VuiProvider
 
 ### 功能
-VUI 根 Provider：挂载 `data-vui-provider="shadcn"`，划定主题/密度与设计 token 边界。
+VUI 根 Provider：挂载 `data-vui-provider="shadcn"`，划定主题/密度与设计 token 边界，并内置挂载 `VToastProvider` 供全应用使用 `useVToast()` 反馈。
 
 ### 适用范围
 - **适用**：应用根（Workbench 已挂一处）。
@@ -35,7 +35,7 @@ import { VuiProvider } from "@/components/vui";
 - 不做业务路由状态。
 
 ### 实现落点
-- `VuiProvider.tsx` + `design/vui-provider-theme.css`
+- `VuiProvider.tsx` + `design/vui-provider-theme.css`（内部挂载 `primitives/VToast.tsx` 的 `VToastProvider`）
 
 ### 反冗余
 - 禁止第二 Provider 包一层 Hero/其它 UI 库。

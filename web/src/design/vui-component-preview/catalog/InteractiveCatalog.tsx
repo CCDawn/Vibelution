@@ -13,8 +13,10 @@ import {
   VNativeButton,
   VPopover,
   VRouteLinkButton,
+  VToastProvider,
   VTooltip,
   VWorkbenchPowerMenu,
+  useVToast,
 } from "../../../components/vui";
 import { ConversationTurnModelControl } from "../../../components/conversation/ConversationTurnModelControl";
 import { ConversationModelControlTrigger } from "../../../components/conversation/ConversationModelControlTrigger";
@@ -97,6 +99,20 @@ function ConversationModelCandidateListPreview() {
       searchLabel="搜索模型"
       emptyLabel="没有匹配的模型"
     />
+  );
+}
+
+function ToastPreview() {
+  const { toast } = useVToast();
+  return (
+    <div className="flex flex-wrap gap-2">
+      <VButton variant="secondary" onPress={() => toast("已复制到剪贴板", { tone: "success" })}>
+        成功提示
+      </VButton>
+      <VButton variant="secondary" onPress={() => toast("复制失败", { tone: "danger" })}>
+        失败提示
+      </VButton>
+    </div>
   );
 }
 
@@ -184,6 +200,11 @@ export function InteractiveCatalog() {
       </VuiPreviewCard>
       <VuiPreviewCard name="VContextualHint">
         <VContextualHint label="详情" content="知识包" />
+      </VuiPreviewCard>
+      <VuiPreviewCard name="VToastProvider">
+        <VToastProvider closeLabel="关闭提示">
+          <ToastPreview />
+        </VToastProvider>
       </VuiPreviewCard>
       <VuiPreviewCard name="VDropdownMenu">
         <VDropdownMenu

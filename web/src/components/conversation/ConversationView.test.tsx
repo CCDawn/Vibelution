@@ -37,6 +37,7 @@ import conversationTurnNavSource from "./useConversationTurnNav.ts?raw";
 import conversationTurnNavigationSource from "./conversationTurnNavigation.ts?raw";
 import conversationInlineMarkdownSource from "./conversationInlineMarkdown.tsx?raw";
 import conversationViewTypesSource from "./conversationViewTypes.ts?raw";
+import useConversationSelectionQuoteSource from "./useConversationSelectionQuote.tsx?raw";
 import chatConversationSurfaceModelSource from "../../routes/chat/useChatConversationSurfaceModel.tsx?raw";
 import { ConversationView } from "./ConversationView";
 import { createConversationCodexSurface, type ConversationCodexSurfaceDeps } from "./conversationCodexSurface";
@@ -275,6 +276,16 @@ describe("ConversationView VUI control contract", () => {
     expect(conversationComposerSource).not.toMatch(/<textarea\b/);
     expect(conversationComposerSource).toContain("resolveComposerPrimaryAction");
     expect(conversationComposerSource).toContain("ConversationFollowupQueueBar");
+  });
+
+  it("reports answer and selection copy failures through the shared clipboard helper and VToast", () => {
+    expect(conversationViewSource).toContain("useVToast");
+    expect(conversationViewSource).toContain("copyTextToClipboard");
+    expect(conversationViewSource).not.toContain("async function copyTextToClipboard");
+    expect(conversationViewSource).toContain('toast(t("copyFailed"), { tone: "danger" })');
+    expect(useConversationSelectionQuoteSource).toContain("useVToast");
+    expect(useConversationSelectionQuoteSource).toContain("复制失败");
+    expect(useConversationSelectionQuoteSource).toContain("copyText(selectedText)");
   });
 });
 

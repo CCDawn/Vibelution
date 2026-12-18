@@ -353,3 +353,70 @@ import { VHoverCard, VButton } from "@/components/vui";
 
 ### 反冗余
 - 禁止 CSS `:hover` 显隐手写浮层；禁止为预览再建第二套 hover 卡片组件。
+
+---
+
+## VToastProvider
+
+### 功能
+轻量全局瞬时反馈：把复制失败、操作结果等非阻断消息以短暂浮层提示给用户，不打断当前焦点与流程。`VuiProvider` 根内已默认挂载一份，业务通过 `useVToast()` 发送/关闭消息；无 Provider 时调用为安全的 no-op。
+
+### 适用范围
+- **适用**：短时、非阻断的操作结果或失败反馈（如复制回答/选区/代码/会话链接失败、保存成功提示）。
+- **不适用**：需要用户确认或输入的阻塞错误 → `VErrorSummary` / `VConfirmDialog` / 表单字段内联错误；持久在场说明 → `VContextualHint` 或面板内提示；需要点击交互的浮层 → `VPopover`。
+
+| 场景 | 选择 |
+| --- | --- |
+| 复制/保存失败，用户需要知道但无需处理弹窗 | `useVToast()` |
+| 必须先处理的阻断错误 | 内联 `role="alert"` / `VErrorSummary` |
+| 简短悬停释义 | `VTooltip` |
+
+### 使用方式
+```tsx
+import { VButton, copyTextToClipboard, useVToast } from "@/components/vui";
+
+function CopyControl({ text }: { text: string }) {
+  const { toast } = useVToast();
+  return (
+    <VButton
+      onPress={() => {
+        void copyTextToClipboard(text).then((copied) => {
+          if (!copied) toast("复制失败", { tone: "danger" });
+        });
+      }}
+    >
+      复制
+    </VButton>
+  );
+}
+```
+
+| Prop / 方法 | 说明 | 设计注意 |
+| --- | --- | --- |
+| `VToastProvider` | 根反馈边界；`VuiProvider` 内置挂载 | 通常不直接手写；独立预览/测试可单独包裹。无 Provider 时 `useVToast()` 返回 no-op |
+| `toast(message, options?)` | 入队一条消息并返回 id（无 Provider 返回 `null`） | `tone`: `info \| success \| warning \| danger`，缺省 `info`；`durationMs` 缺省 4000，`0` 表示需手动关闭 |
+| `dismiss(id?)` | 关闭单条；不传 id 清空全部 | 手动关闭按钮复用 `ShadcnButton` |
+| `maxVisible` | 同时可见上限，缺省 3；超出时丢弃最早的一条 | 队列有界，避免通知风暴 |
+| `closeLabel` | 关闭按钮无障碍标签，缺省 `Close` | 调用方按界面语言传入 |
+
+`role` 与 `aria-live`：`danger` / `warning` 用 `role="alert"` + `aria-live="assertive"`，其余用 `role="status"` + `aria-live="polite"`，并带 `aria-atomic="true"`。每条 toast 自动消退（可在渲染器内手动关闭），卸载时清理计时器。
+
+### 非职责
+- 不做 Promise 队列/撤销重试/操作按钮（需要动作时用 `VDialog`/`VConfirmDialog` 或后续扩展 API）。
+- 不替代内联表单错误或 `VErrorSummary`；不做持久通知中心。
+- 不引入 Radix Toast 或新依赖。
+
+### 视觉与状态
+- 固定视口位于底部居中，`z-[120]` 高于 `VDialog`（`z-[91]`）与浮层（`z-[100]`）；Portal/fixed 只在 `ShadcnToast` renderer 内实现。
+- 表面使用 `--vui-surface-panel`、`--vui-radius-overlay`（8px）与 `--vui-elevation-overlay`；图标/边线按 tone 使用 `--vui-status-*` / `--state-*` 语义 token，跟随 `data-theme` 双主题继承。
+- 文案使用 `text-vui-sm`；关闭按钮复用 `ShadcnButton`（ghost/compact/icon-only），无裸 `<button>`、无 CSS Module。
+
+### 实现落点
+- 源码：`web/src/components/vui/primitives/VToast.tsx`（`VToastProvider` / `useVToast`）
+- Renderer：`web/src/components/vui/renderers/shadcn/ShadcnToast.tsx`（Portal、固定视口、自动消退与关闭按钮）
+- 挂载：`web/src/components/vui/VuiProvider.tsx`
+- 共享剪贴板：`web/src/components/vui/lib/clipboard.ts`（`copyTextToClipboard`，失败返回 `false` 不抛异常）
+
+### 反冗余
+- 禁止在 route/组件内手写 `fixed` toast 容器、独立计时器状态或第二套 toast 上下文；统一走 `useVToast()`。
+- 禁止再引入 Radix Toast / 第三方 toast 库；失败提示与成功反馈保留各自既有内联状态外，新增复制失败统一走本组件。

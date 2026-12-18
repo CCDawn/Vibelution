@@ -96,6 +96,7 @@
 | `VPopover` | [primitives/feedback.md](./primitives/feedback.md#vpopover) |
 | `VSelectionToolbar` | [primitives/selection-toolbar.md](./primitives/selection-toolbar.md#vselectiontoolbar) |
 | `VHoverCard` | [primitives/feedback.md](./primitives/feedback.md#vhovercard) |
+| `VToastProvider` | [primitives/feedback.md](./primitives/feedback.md#vtoastprovider) |
 
 ## Forms
 

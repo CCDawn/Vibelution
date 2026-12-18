@@ -8,6 +8,7 @@
  * bridge presence is probed here (read-only, same contextBridge global the
  * platform module reads).
  */
+import { copyTextToClipboard } from "../vui";
 import { openPath, showItemInFolder } from "../../api/desktopPlatform";
 
 export type WorkspaceFileActionResult = "done" | "unavailable";
@@ -43,25 +44,7 @@ export async function revealWorkspaceFile(path: string): Promise<WorkspaceFileAc
   return (await showItemInFolder(path)) ? "done" : "unavailable";
 }
 
-/** Clipboard write with the legacy `execCommand` fallback; false when both fail. */
+/** Clipboard write via the shared VUI helper; false when every fallback fails. */
 export async function copyWorkspaceFilePath(path: string): Promise<boolean> {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(path);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  const textArea = document.createElement("textarea");
-  textArea.value = path;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  return copied;
+  return copyTextToClipboard(path);
 }

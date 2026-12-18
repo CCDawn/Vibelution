@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
 import type { SessionSummary } from "../api/types";
-import { VDropdownMenu } from "../components/vui";
+import { VDropdownMenu, copyTextToClipboard, useVToast } from "../components/vui";
 import type { TranslationKey } from "../i18n/dictionary";
 import styles from "./SessionContextMenu.styles";
 
@@ -108,6 +108,7 @@ export function SessionContextMenu({
 
   // The menu no longer offers an Agent-config shortcut; keep the prop for callers.
   void onOpenAgentConfig;
+  const { toast } = useVToast();
   const [linkCopied, setLinkCopied] = useState(false);
   const linkCopiedTimer = useRef<number | null>(null);
   useEffect(() => () => {
@@ -121,31 +122,21 @@ export function SessionContextMenu({
       params.set("agent", session.agentId);
     }
     const link = `/chat?${params.toString()}`;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(link);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = link;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        document.body.removeChild(area);
-      }
-      setLinkCopied(true);
-      if (linkCopiedTimer.current !== null) {
-        window.clearTimeout(linkCopiedTimer.current);
-      }
-      linkCopiedTimer.current = window.setTimeout(() => {
-        setLinkCopied(false);
-        onDismiss?.();
-      }, 1400);
-    } catch {
+    const copied = await copyTextToClipboard(link);
+    if (!copied) {
       setLinkCopied(false);
+      toast(t("copyFailed"), { tone: "danger" });
+      return;
     }
-  }, [onDismiss, session.agentId, session.id]);
+    setLinkCopied(true);
+    if (linkCopiedTimer.current !== null) {
+      window.clearTimeout(linkCopiedTimer.current);
+    }
+    linkCopiedTimer.current = window.setTimeout(() => {
+      setLinkCopied(false);
+      onDismiss?.();
+    }, 1400);
+  }, [onDismiss, session.agentId, session.id, t, toast]);
 
   return (
     <VDropdownMenu

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Load the renderer during suite collection so dependency startup does not
 // consume the unchanged behavior-test deadline. Vitest hoists vi.mock first.
+import { VToastProvider } from "../vui";
 import { ConversationMarkdownRenderer } from "./ConversationMarkdownRenderer";
 import { loadConversationMathRenderer } from "./conversationMathRenderer";
 
@@ -254,6 +255,87 @@ describe("ConversationMarkdownRenderer", () => {
     // Copy source is the rendered code text (including the fence trailing newline).
     expect(html).toContain("lucide-copy");
     expect(html).toContain("lucide-text-wrap");
+  });
+
+  it("localizes code-block controls and overflow disclosures from the UI language", () => {
+    const codeLines = Array.from({ length: 260 }, (_, index) => `code line ${index + 1}`);
+    const codeHtml = renderToStaticMarkup(
+      <ConversationMarkdownRenderer
+        content={["```text", ...codeLines, "```"].join("\n")}
+        classNames={styles}
+        language="en"
+      />,
+    );
+    expect(codeHtml).toContain('aria-label="Copy code"');
+    expect(codeHtml).toContain('aria-label="Wrap lines"');
+    expect(codeHtml).toContain("Show 60 more lines");
+    expect(codeHtml).not.toContain("展开其余");
+    expect(codeHtml).not.toContain("复制代码");
+    expect(codeHtml).not.toContain("自动换行");
+
+    const rows = Array.from({ length: 40 }, (_, index) => `| row ${index + 1} | value |`);
+    const tableHtml = renderToStaticMarkup(
+      <ConversationMarkdownRenderer
+        content={["| name | value |", "| --- | --- |", ...rows].join("\n")}
+        classNames={styles}
+        language="en"
+      />,
+    );
+    expect(tableHtml).toContain("Show 10 more rows");
+    expect(tableHtml).not.toContain("展开其余");
+  });
+
+  it("shows a danger toast when copying code fails", async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockRejectedValue(new Error("denied"));
+    const prototypeDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+    const execCommandDescriptor = Object.getOwnPropertyDescriptor(document, "execCommand");
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    Object.defineProperty(document, "execCommand", { value: vi.fn(() => false), configurable: true, writable: true });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          <VToastProvider>
+            <ConversationMarkdownRenderer
+              content={["```python", "print('hi')", "```"].join("\n")}
+              classNames={styles}
+            />
+          </VToastProvider>,
+        );
+      });
+      const copyButton = host.querySelector<HTMLButtonElement>('button[aria-label="复制代码"]');
+      expect(copyButton).not.toBeNull();
+
+      await act(async () => {
+        copyButton!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      const toast = document.body.querySelector<HTMLElement>('[data-vui="toast"]');
+      expect(toast).not.toBeNull();
+      expect(toast!.getAttribute("role")).toBe("alert");
+      expect(toast!.textContent).toContain("复制失败");
+      expect(copyButton!.querySelector("svg.lucide-check")).toBeNull();
+      expect(copyButton!.querySelector("svg.lucide-copy")).not.toBeNull();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      host.remove();
+      delete (navigator as { clipboard?: unknown }).clipboard;
+      if (prototypeDescriptor) {
+        Object.defineProperty(Navigator.prototype, "clipboard", prototypeDescriptor);
+      }
+      if (execCommandDescriptor) {
+        Object.defineProperty(document, "execCommand", execCommandDescriptor);
+      } else {
+        delete (document as { execCommand?: unknown }).execCommand;
+      }
+      document.body.innerHTML = "";
+    }
   });
 
   it("copies the block text from the header with a Copy→Check feedback window", async () => {

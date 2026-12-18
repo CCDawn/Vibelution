@@ -184,7 +184,7 @@ import { useConversationComposer } from "./useConversationComposer";
 import { useConversationFind } from "./useConversationFind";
 import { useConversationForkSession } from "./useConversationForkSession";
 import { useConversationSelectionQuote } from "./useConversationSelectionQuote";
-import { VButton } from "../vui";
+import { VButton, copyTextToClipboard, useVToast } from "../vui";
 import styles from "./ConversationView.styles";
 
 
@@ -201,27 +201,6 @@ const TIMELINE_VIRTUAL_SCROLL_MARGIN_PX = 28;
 const TIMELINE_NARROW_ROW_GAP_PX = 20;
 const TIMELINE_NARROW_SCROLL_MARGIN_PX = 22;
 const TIMELINE_VIRTUAL_INITIAL_RECT = { width: 1280, height: 900 };
-
-async function copyTextToClipboard(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  if (!copied) {
-    throw new Error("copy failed");
-  }
-}
 
 // Memo gate: with stable prop references from the route (memoized conversation
 // model + composer bridge) unrelated parent re-renders stop here. Streaming
@@ -370,6 +349,7 @@ export const ConversationView = React.memo(function ConversationView({
   followupQueueSteerLabel,
 }: ConversationViewProps) {
   const { lang, t, statusLabel } = useAppI18n({ domains: ["chat"] });
+  const { toast } = useVToast();
   // The draft is a store subscription rather than a prop: passing it here
   // re-rendered the whole timeline for every keystroke.
   // Read the current draft without subscribing: the composer island owns the
@@ -1277,7 +1257,11 @@ export const ConversationView = React.memo(function ConversationView({
     if (!trimmed) {
       return;
     }
-    void copyTextToClipboard(trimmed).then(() => {
+    void copyTextToClipboard(trimmed).then((copied) => {
+      if (!copied) {
+        toast(t("copyFailed"), { tone: "danger" });
+        return;
+      }
       setCopiedAnswerMessageId(messageId);
       if (copyAnswerFeedbackTimerRef.current !== null) {
         window.clearTimeout(copyAnswerFeedbackTimerRef.current);
@@ -1286,7 +1270,7 @@ export const ConversationView = React.memo(function ConversationView({
         copyAnswerFeedbackTimerRef.current = null;
         setCopiedAnswerMessageId((current) => (current === messageId ? "" : current));
       }, 1600);
-    }).catch(() => undefined);
+    });
   }
 
   /** Persistent per-turn curation result; the notice dismisses explicitly. */
