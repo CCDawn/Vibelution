@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionStreamEvent } from "../api/types";
 import { createAssistantDeltaSeqGate } from "./chatStreamProjectionGate";
-import { createSessionAssistantDeltaScheduler } from "./sessionAssistantDeltaScheduler";
+import {
+  createSessionAssistantDeltaScheduler,
+  resolveSessionAssistantDeltaDrainLimit,
+  sessionAssistantDeltaApplyIsSlow,
+} from "./sessionAssistantDeltaScheduler";
 
 type AssistantDelta = Extract<SessionStreamEvent, { type: "assistant_delta" }>;
 
@@ -335,6 +339,85 @@ describe("sessionAssistantDeltaScheduler bounded hidden backlog", () => {
     expect(items.find((item) => item.itemId === "thought")).toMatchObject({ text: "旧思考", revision: 1 });
   });
 
+  it("defers telemetry text-length walks until telemetry fields are read", () => {
+    let textReads = 0;
+    const item = {
+      id: "answer-r1", itemId: "answer", version: 3, sessionId: "session-1", turnId: "turn-1",
+      type: "agent_message", phase: "final_answer", status: "running", revision: 1, sequence: 1,
+      get text() {
+        textReads += 1;
+        return "完成。";
+      },
+    } as unknown as AssistantDelta["turnItems"][number];
+    const payload: AssistantDelta = { ...delta(), turnItems: [item] };
+    const scheduler = createSessionAssistantDeltaScheduler({ nowMs: () => 100 });
+
+    const queued = scheduler.enqueue(payload, 120);
+    expect(textReads).toBe(0);
+    expect(queued.contentDeltaLength).toBe(3);
+    expect(textReads).toBe(1);
+
+    const result = scheduler.drain("frame", { frameScheduledAtMs: 90 });
+    expect(result.telemetry.done).toBe(false);
+    expect(textReads).toBe(1);
+    expect(result.telemetry.contentDeltaLength).toBe(3);
+    expect(textReads).toBe(2);
+  });
+
+  it("accumulates hidden frames without consolidating or sorting every frame", () => {
+    let metadataReads = 0;
+    const itemWithMetadataProbe = (
+      itemId: string,
+      type: "agent_message" | "reasoning",
+      revision: number,
+      text: string,
+    ) => {
+      const item = {
+        id: `${itemId}-r${revision}`, itemId, version: 3, sessionId: "session-1", turnId: "turn-1",
+        type, ...(type === "agent_message" ? { phase: "final_answer" } : {}),
+        status: "running", revision, sequence: revision, text,
+      };
+      Object.defineProperty(item, "metadata", {
+        enumerable: true,
+        get() {
+          metadataReads += 1;
+          return undefined;
+        },
+      });
+      return item as unknown as AssistantDelta["turnItems"][number];
+    };
+    const scheduler = createSessionAssistantDeltaScheduler({ nowMs: () => 100 });
+    scheduler.setHidden(true);
+    for (let index = 1; index <= 500; index += 1) {
+      const payload = streamDelta({
+        ledgerSeq: index,
+        deltaSeq: index,
+        revision: index,
+        text: `第${index}帧`,
+        thought: `思考${index}`,
+      });
+      payload.turnItems = [
+        itemWithMetadataProbe("answer", "agent_message", index, `第${index}帧`),
+        itemWithMetadataProbe("thought", "reasoning", index, `思考${index}`),
+      ];
+      scheduler.enqueue(payload, 20);
+    }
+
+    expect(scheduler.pendingCount).toBe(1);
+    expect(scheduler.pendingFrameCount).toBe(500);
+    expect(metadataReads).toBe(0);
+    scheduler.setHidden(false);
+    // One materialization sorts two items; a per-frame consolidate would walk
+    // the order probe hundreds of times before visibility returns.
+    expect(metadataReads).toBeLessThan(20);
+    const drained = scheduler.drain("final");
+    expect(drained.entries).toHaveLength(1);
+    expect(drained.entries[0]?.payload.turnItems.find((item) => item.itemId === "answer"))
+      .toMatchObject({ revision: 500, text: "第500帧" });
+    expect(drained.entries[0]?.payload.turnItems.find((item) => item.itemId === "thought"))
+      .toMatchObject({ revision: 500, text: "思考500" });
+  });
+
   it("keeps done and last stage/update when a terminal frame coalesces", () => {
     const scheduler = createSessionAssistantDeltaScheduler({ nowMs: () => 100 });
     scheduler.setHidden(true);
@@ -365,5 +448,101 @@ describe("sessionAssistantDeltaScheduler bounded hidden backlog", () => {
       revision: 11,
       status: "completed",
     });
+  });
+});
+
+describe("sessionAssistantDeltaScheduler cost-aware apply pacing", () => {
+  it("flags applies beyond twice the frame budget as slow", () => {
+    expect(sessionAssistantDeltaApplyIsSlow(4, 12)).toBe(false);
+    expect(sessionAssistantDeltaApplyIsSlow(24, 12)).toBe(false);
+    expect(sessionAssistantDeltaApplyIsSlow(25, 12)).toBe(true);
+    expect(sessionAssistantDeltaApplyIsSlow(16, 8)).toBe(false);
+    expect(sessionAssistantDeltaApplyIsSlow(17, 8)).toBe(true);
+    expect(resolveSessionAssistantDeltaDrainLimit({
+      mode: "catch_up",
+      pendingCount: 10,
+      maxCatchUpDrainEntries: 4,
+      lastApplyElapsedMs: 200,
+      frameBudgetMs: 12,
+    })).toBe(1);
+    expect(resolveSessionAssistantDeltaDrainLimit({
+      mode: "catch_up",
+      pendingCount: 10,
+      maxCatchUpDrainEntries: 4,
+      lastApplyElapsedMs: 4,
+      frameBudgetMs: 12,
+    })).toBe(4);
+    expect(resolveSessionAssistantDeltaDrainLimit({
+      mode: "final",
+      pendingCount: 10,
+      maxCatchUpDrainEntries: 4,
+      lastApplyElapsedMs: 200,
+      frameBudgetMs: 12,
+    })).toBe(10);
+  });
+
+  it("drains one entry per frame after a slow apply and recovers after a fast one", () => {
+    let nowMs = 1000;
+    const scheduler = createSessionAssistantDeltaScheduler({
+      nowMs: () => nowMs,
+      maxPendingEntries: 16,
+      maxCatchUpDrainEntries: 4,
+    });
+    for (let index = 0; index < 10; index += 1) {
+      nowMs += 100;
+      scheduler.enqueue(streamDelta({
+        turnId: `turn-${index}`,
+        ledgerSeq: index + 1,
+        deltaSeq: 1,
+        revision: 1,
+        text: `t${index}`,
+      }), 10);
+    }
+    expect(scheduler.pendingCount).toBe(10);
+
+    scheduler.noteApplyElapsedMs(200);
+    nowMs += 1000;
+    const firstSlow = scheduler.drain("frame");
+    expect(firstSlow.mode).toBe("catch_up");
+    expect(firstSlow.entries).toHaveLength(1);
+    expect(firstSlow.pendingAfter).toBe(9);
+
+    nowMs += 1000;
+    const stillSlow = scheduler.drain("frame");
+    expect(stillSlow.entries).toHaveLength(1);
+    expect(stillSlow.pendingAfter).toBe(8);
+
+    scheduler.noteApplyElapsedMs(4);
+    nowMs += 1000;
+    const recovered = scheduler.drain("frame");
+    expect(recovered.mode).toBe("catch_up");
+    expect(recovered.entries).toHaveLength(4);
+  });
+
+  it("ranks final drains ahead of slow-apply pacing", () => {
+    const scheduler = createSessionAssistantDeltaScheduler({ nowMs: () => 100, maxPendingEntries: 16 });
+    for (let index = 0; index < 6; index += 1) {
+      scheduler.enqueue(streamDelta({ turnId: `t${index}`, ledgerSeq: index + 1, revision: 1, text: `x${index}` }), 10);
+    }
+    scheduler.noteApplyElapsedMs(300);
+    const final = scheduler.drain("final");
+    expect(final.entries).toHaveLength(6);
+    expect(final.pendingAfter).toBe(0);
+  });
+
+  it("keeps visible tail-coalescing active after a slow apply", () => {
+    const scheduler = createSessionAssistantDeltaScheduler({ nowMs: () => 100 });
+    scheduler.noteApplyElapsedMs(200);
+    scheduler.enqueue(streamDelta({ ledgerSeq: 1, deltaSeq: 1, revision: 1, text: "旧" }), 5);
+    scheduler.enqueue(streamDelta({ ledgerSeq: 2, deltaSeq: 2, revision: 2, text: "新" }), 5);
+
+    expect(scheduler.pendingCount).toBe(1);
+    expect(scheduler.pendingFrameCount).toBe(2);
+
+    scheduler.noteApplyElapsedMs(2);
+    const drained = scheduler.drain("frame");
+    expect(drained.entries).toHaveLength(1);
+    expect(drained.entries[0]?.payload.turnItems.find((item) => item.itemId === "answer"))
+      .toMatchObject({ revision: 2, text: "新" });
   });
 });
