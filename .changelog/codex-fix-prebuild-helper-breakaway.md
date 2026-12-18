@@ -1,0 +1,1 @@
+- 修复在禁止 job breakaway 的 shell 中调度 Launcher 刷新/预构建助手时报 WinError 5 导致预构建起不来的问题：保留 breakaway，被拒后降级为同 job 内启动。

@@ -1030,6 +1030,41 @@ def test_schedule_desktop_shell_refresh_spawns_pythonw_helper(tmp_path, monkeypa
     assert result["scheduled"] is True
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Job Object breakaway denial is Windows-only")
+def test_schedule_desktop_shell_refresh_retries_without_job_breakaway(tmp_path, monkeypatch):
+    captured: list[int] = []
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            flags = int(kwargs.get("creationflags") or 0)
+            captured.append(flags)
+            if flags & desktop_shell.CREATE_BREAKAWAY_FROM_JOB:
+                error = PermissionError(13, "拒绝访问。")
+                error.winerror = 5
+                raise error
+            self.pid = 654
+
+    python = tmp_path / "python.exe"
+    python.write_text("", encoding="utf-8")
+    pythonw = tmp_path / "pythonw.exe"
+    pythonw.write_text("", encoding="utf-8")
+    monkeypatch.setattr(desktop_shell.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(desktop_shell, "_new_scheduled_helper_job", lambda: None)
+    monkeypatch.setattr(desktop_shell, "_resume_scheduled_helper", lambda _process: None)
+    result = desktop_shell.schedule_desktop_shell_refresh(
+        wait_pid=44,
+        then_lifecycle="start",
+        project_root=tmp_path,
+        python_executable=str(python),
+    )
+    assert result["scheduled"] is True
+    assert result["helperPid"] == 654
+    assert len(captured) == 2
+    assert captured[0] & desktop_shell.CREATE_BREAKAWAY_FROM_JOB
+    assert not captured[1] & desktop_shell.CREATE_BREAKAWAY_FROM_JOB
+    assert captured[1] & desktop_shell.CREATE_SUSPENDED
+
+
 def test_schedule_desktop_shell_refresh_skips_during_recent_failure(tmp_path, monkeypatch):
     desktop_shell.record_desktop_shell_refresh_failure(
         tmp_path,

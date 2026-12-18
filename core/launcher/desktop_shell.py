@@ -707,6 +707,48 @@ def _retry_pending_scheduled_helper_retirements(project_root: Path) -> bool:
         return True
 
 
+def _job_breakaway_denied(error: OSError) -> bool:
+    """Return whether CreateProcess refused CREATE_BREAKAWAY_FROM_JOB.
+
+    A caller that runs inside a Job Object without JOB_OBJECT_LIMIT_BREAKAWAY_OK
+    gets ERROR_ACCESS_DENIED (WinError 5) instead of a child process.
+    """
+
+    return os.name == "nt" and getattr(error, "winerror", None) == 5
+
+
+def _spawn_scheduled_helper_process(
+    command: list[str],
+    *,
+    project_root: Path,
+    label: str,
+    flags: int,
+) -> subprocess.Popen[Any]:
+    """Spawn the scheduled helper, tolerating a job object that denies breakaway."""
+
+    def spawn(creationflags: int) -> subprocess.Popen[Any]:
+        return subprocess.Popen(
+            command,
+            cwd=str(project_root),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            **no_window_subprocess_kwargs(creationflags=creationflags),
+        )
+
+    try:
+        return spawn(flags)
+    except OSError as exc:
+        if not _job_breakaway_denied(exc):
+            raise
+        # The caller sits in a job that forbids breakaway. The helper can still
+        # run inside that job, so drop only the escape hatch instead of failing
+        # the whole scheduled refresh/prebuild.
+        _append_refresh_log(project_root, "helper.breakaway_denied", label=label)
+        return spawn(flags & ~CREATE_BREAKAWAY_FROM_JOB)
+
+
 def _start_scheduled_desktop_shell_helper(
     args: list[str],
     *,
@@ -735,16 +777,12 @@ def _start_scheduled_desktop_shell_helper(
     flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
     if os.name == "nt":
         flags |= CREATE_SUSPENDED
-    kwargs = no_window_subprocess_kwargs(creationflags=flags)
     try:
-        process = subprocess.Popen(
+        process = _spawn_scheduled_helper_process(
             [*args, "--scheduled-owner-token", lock_token],
-            cwd=str(project_root),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            **kwargs,
+            project_root=project_root,
+            label=label,
+            flags=flags,
         )
     except OSError as exc:
         if job is not None:
