@@ -1243,49 +1243,58 @@ def get_session_detail(
         if not light_running_poll:
             conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id) or conversation
         _accumulate_session_detail_stage_ms(timings, "reconcileMs", reconcile_started_at)
-    target = s._load_conversation_detail_target(
-        normalized_session_id,
-        payload={"conversations": [conversation]},
-        repair=not read_only and not light_running_poll,
-        persist_session_row=not read_only,
-        agent_by_id=agent_by_id,
-        agent_lookup_is_partial=bool(bound_agent_ids),
-        lightweight=window_requested,
-    )
-    if target is not None:
-        if include_secondary_lists:
-            from . import directory_bridge
-
-            # Sync only after the reload-repair pass so the directory row
-            # follows the conversation state that pass produced.
-            directory_sync_started_at = time.perf_counter()
-            repaired = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
-            directory_bridge.sync_conversation_record(repaired or conversation, touch_recency=False)
-            _accumulate_session_detail_stage_ms(timings, "directorySyncMs", directory_sync_started_at)
-        projection_started_at = time.perf_counter()
-        if secondary_only:
-            detail = _secondary_session_detail(target, include_secondary_lists)
-        else:
-            detail = s._build_session_detail(
-                target,
-                message_limit=message_limit,
-                before_message_index=before_message_index,
-                transcript_scope=transcript_scope,
-                include_secondary=include_secondary_lists,
-                reconcile_work_runs=not read_only,
-            )
-        _accumulate_session_detail_stage_ms(timings, "projectionMs", projection_started_at)
-        _record_session_detail_timing(
-            s,
-            started_at=detail_started_at,
-            timings=timings,
-            session_id=normalized_session_id,
-            include_secondary=include_secondary_lists,
-            session_running=session_running,
-            window_requested=window_requested,
+    # Target normalization can fall back to the ledger projection cache for
+    # its preview slice; share the same request mode from here through detail
+    # assembly so a lightweight readback never takes a synchronous rebuild on
+    # either step.
+    lightweight_projection = not include_secondary_lists
+    projection_token = _LEDGER_PROJECTION_LIGHTWEIGHT_READ.set(lightweight_projection)
+    try:
+        target = s._load_conversation_detail_target(
+            normalized_session_id,
+            payload={"conversations": [conversation]},
+            repair=not read_only and not light_running_poll,
+            persist_session_row=not read_only,
+            agent_by_id=agent_by_id,
+            agent_lookup_is_partial=bool(bound_agent_ids),
+            lightweight=window_requested,
         )
-        return detail
-    return None
+        if target is not None:
+            if include_secondary_lists:
+                from . import directory_bridge
+
+                # Sync only after the reload-repair pass so the directory row
+                # follows the conversation state that pass produced.
+                directory_sync_started_at = time.perf_counter()
+                repaired = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
+                directory_bridge.sync_conversation_record(repaired or conversation, touch_recency=False)
+                _accumulate_session_detail_stage_ms(timings, "directorySyncMs", directory_sync_started_at)
+            projection_started_at = time.perf_counter()
+            if secondary_only:
+                detail = _secondary_session_detail(target, include_secondary_lists)
+            else:
+                detail = s._build_session_detail(
+                    target,
+                    message_limit=message_limit,
+                    before_message_index=before_message_index,
+                    transcript_scope=transcript_scope,
+                    include_secondary=include_secondary_lists,
+                    reconcile_work_runs=not read_only,
+                )
+            _accumulate_session_detail_stage_ms(timings, "projectionMs", projection_started_at)
+            _record_session_detail_timing(
+                s,
+                started_at=detail_started_at,
+                timings=timings,
+                session_id=normalized_session_id,
+                include_secondary=include_secondary_lists,
+                session_running=session_running,
+                window_requested=window_requested,
+            )
+            return detail
+        return None
+    finally:
+        _LEDGER_PROJECTION_LIGHTWEIGHT_READ.reset(projection_token)
 
 
 def _accumulate_session_detail_stage_ms(
