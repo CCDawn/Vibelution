@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- perf: allow stale-serve while running for lightweight session detail readback (`include_secondary=false`) so an expired snapshot returns immediately and one background rebuild catches up instead of a synchronous full projection; heavy and idle reads keep exact rebuild semantics.
 
 ## 6.4.0 - 2026-12-18
 - fix: 助理只读派单模型失败恢复时可从固定 Journal 的原工具调用参数核对并找回原任务文本，不再依赖上下文逐字补回。
