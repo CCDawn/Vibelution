@@ -8,12 +8,81 @@
  */
 export const CHAT_ROUTE_LONG_TASK_BUCKET_MS = 10_000;
 export const CHAT_ROUTE_LONG_TASK_MAX_EVENTS_PER_BUCKET = 8;
+export const CHAT_ROUTE_LONG_TASK_WINDOW_MS = CHAT_ROUTE_LONG_TASK_BUCKET_MS;
+export const CHAT_ROUTE_LONG_TASK_WINDOW_MAX_ENTRIES = 32;
 
 export type ChatRouteLongTaskTelemetryReport = {
   message: string;
   summary: boolean;
   fields: Record<string, number | boolean>;
 };
+
+export type ChatRouteLongTaskWindowEntry = {
+  startTime: number;
+  duration: number;
+  blockingDuration?: number;
+};
+
+export type ChatRouteLongTaskWindowStats = {
+  count: number;
+  maxDurationMs: number;
+  maxBlockingDurationMs: number;
+};
+
+/**
+ * Bounded rolling window for recent long-task / long-animation-frame evidence.
+ * It mirrors the limiter above: only a fixed number of entries is retained so
+ * a burst of tasks can never grow the payload or memory without bound.
+ */
+export function createChatRouteLongTaskWindow(options: {
+  windowMs?: number;
+  maxEntries?: number;
+} = {}) {
+  const windowMs = Math.max(1, Math.floor(options.windowMs ?? CHAT_ROUTE_LONG_TASK_WINDOW_MS));
+  const maxEntries = Math.max(
+    1,
+    Math.floor(options.maxEntries ?? CHAT_ROUTE_LONG_TASK_WINDOW_MAX_ENTRIES),
+  );
+  const entries: Array<Required<ChatRouteLongTaskWindowEntry>> = [];
+  const finiteNonNegative = (value: number) => (
+    Number.isFinite(value) ? Math.max(0, value) : 0
+  );
+
+  return {
+    record(entry: ChatRouteLongTaskWindowEntry) {
+      const startTime = finiteNonNegative(entry.startTime);
+      const duration = finiteNonNegative(entry.duration);
+      const blockingDuration = entry.blockingDuration === undefined
+        ? 0
+        : finiteNonNegative(entry.blockingDuration);
+      entries.push({ startTime, duration, blockingDuration });
+      if (entries.length > maxEntries) {
+        entries.splice(0, entries.length - maxEntries);
+      }
+    },
+    stats(nowMs: number): ChatRouteLongTaskWindowStats {
+      const now = Number.isFinite(nowMs) ? nowMs : 0;
+      const cutoff = now - windowMs;
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        if (entries[index].startTime < cutoff) {
+          entries.splice(index, 1);
+        }
+      }
+      let count = 0;
+      let maxDurationMs = 0;
+      let maxBlockingDurationMs = 0;
+      for (const entry of entries) {
+        count += 1;
+        maxDurationMs = Math.max(maxDurationMs, entry.duration);
+        maxBlockingDurationMs = Math.max(maxBlockingDurationMs, entry.blockingDuration);
+      }
+      return { count, maxDurationMs, maxBlockingDurationMs };
+    },
+    reset() {
+      entries.length = 0;
+    },
+  };
+}
 
 export function createChatRouteLongTaskTelemetryLimiter(options: {
   bucketMs?: number;

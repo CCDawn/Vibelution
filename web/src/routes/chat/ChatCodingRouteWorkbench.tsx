@@ -108,6 +108,10 @@ import { shouldShowNextStateSignalInConversation } from "../../components/conver
 import { VButton, VConfirmDialog, VContextualHint, VInput, VNativeInput, VStateSurface, VTooltip, type VButtonProps } from "../../components/vui";
 import { collectBrowserPageSnapshot, postBrowserTelemetry } from "../../app/browserTelemetry";
 import { createChatRouteLongTaskTelemetryLimiter } from "./chatRouteLongTaskTelemetry";
+import {
+  createConversationStreamingProbe,
+  type ConversationStreamingProbe,
+} from "./conversationStreamingProbe";
 import { getPageInstanceId } from "../../app/pageInstance";
 import { useBootStaggeredPollReady, usePageVisibility, useStartupWarmup } from "../../app/pollingPolicy";
 import type { TranslationKey } from "../../i18n/dictionary";
@@ -590,6 +594,7 @@ export function ChatCodingRouteWorkbench() {
   const [expandedGroupMessageIds, setExpandedGroupMessageIds] = useState<string[]>([]);
   const lastConversationStreamingFrameTelemetryAtRef = useRef<Record<string, number>>({});
   const lastAssistantDeltaAppliedAtRef = useRef<Record<string, number>>({});
+  const conversationStreamingProbeRef = useRef<ConversationStreamingProbe | null>(null);
   // Epoch-ms stamp of the last applied stream event per session; feeds the
   // active-turn no-output stall baseline through a getter (see below).
   const lastStreamActivityAppliedAtRef = useRef<Record<string, number>>({});
@@ -696,9 +701,6 @@ export function ChatCodingRouteWorkbench() {
     });
   }, [activeSessionId, location.pathname, requestedRoomId, requestedSessionId]);
   useEffect(() => {
-    if (typeof PerformanceObserver === "undefined") {
-      return undefined;
-    }
     const limiter = createChatRouteLongTaskTelemetryLimiter();
     const postReports = (reports: ReturnType<typeof limiter.observe>) => {
       for (const report of reports) {
@@ -710,19 +712,18 @@ export function ChatCodingRouteWorkbench() {
         });
       }
     };
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
+    const probe = createConversationStreamingProbe({
+      onLongTaskEntry: (entry) => {
         postReports(limiter.observe({ duration: entry.duration, startTime: entry.startTime }));
-      }
-      return undefined;
+      },
     });
-    try {
-      observer.observe({ entryTypes: ["longtask"] });
-    } catch {
-      return undefined;
-    }
+    conversationStreamingProbeRef.current = probe;
+    probe.start();
     return () => {
-      observer.disconnect();
+      probe.dispose();
+      if (conversationStreamingProbeRef.current === probe) {
+        conversationStreamingProbeRef.current = null;
+      }
       postReports(limiter.flush());
     };
   }, []);
@@ -1838,6 +1839,7 @@ export function ChatCodingRouteWorkbench() {
       firstPaintedRunningToolAtBySessionRef,
       lastConversationStreamingFrameTelemetryAtRef,
       lastAssistantDeltaAppliedAtRef,
+      streamingProbe: conversationStreamingProbeRef.current,
     });
   }, [activeSessionId]);
   const {

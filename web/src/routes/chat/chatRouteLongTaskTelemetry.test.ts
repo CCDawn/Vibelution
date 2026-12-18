@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   CHAT_ROUTE_LONG_TASK_BUCKET_MS,
   CHAT_ROUTE_LONG_TASK_MAX_EVENTS_PER_BUCKET,
+  CHAT_ROUTE_LONG_TASK_WINDOW_MAX_ENTRIES,
+  CHAT_ROUTE_LONG_TASK_WINDOW_MS,
   createChatRouteLongTaskTelemetryLimiter,
+  createChatRouteLongTaskWindow,
 } from "./chatRouteLongTaskTelemetry";
 
 describe("chat route long task telemetry limiter", () => {
@@ -73,5 +76,58 @@ describe("chat route long task telemetry limiter", () => {
     for (const report of summaries) {
       expect(report.fields.bucketSuppressedCount).toBe(12);
     }
+  });
+});
+
+describe("chat route long task recent window", () => {
+  it("reports max duration, blocking duration, and count inside the window", () => {
+    const window = createChatRouteLongTaskWindow();
+    window.record({ startTime: 100, duration: 60, blockingDuration: 20 });
+    window.record({ startTime: 200, duration: 140, blockingDuration: 90 });
+    window.record({ startTime: 300, duration: 80 });
+
+    expect(window.stats(500)).toEqual({
+      count: 3,
+      maxDurationMs: 140,
+      maxBlockingDurationMs: 90,
+    });
+  });
+
+  it("evicts entries older than the window and stays bounded by max entries", () => {
+    expect(CHAT_ROUTE_LONG_TASK_WINDOW_MS).toBe(CHAT_ROUTE_LONG_TASK_BUCKET_MS);
+    expect(CHAT_ROUTE_LONG_TASK_WINDOW_MAX_ENTRIES).toBeGreaterThanOrEqual(4);
+    const window = createChatRouteLongTaskWindow({
+      windowMs: 1_000,
+      maxEntries: 4,
+    });
+    for (let index = 0; index < 10; index += 1) {
+      window.record({ startTime: 100 + index, duration: 10 + index, blockingDuration: 5 });
+    }
+    const bounded = window.stats(109);
+    expect(bounded.count).toBe(4);
+    expect(bounded.maxDurationMs).toBe(19);
+
+    const expired = window.stats(2_000);
+    expect(expired).toEqual({ count: 0, maxDurationMs: 0, maxBlockingDurationMs: 0 });
+    expect(window.stats(2_000)).toEqual(expired);
+
+    window.reset();
+    window.record({ startTime: 2_100, duration: 55 });
+    expect(window.stats(2_200)).toEqual({
+      count: 1,
+      maxDurationMs: 55,
+      maxBlockingDurationMs: 0,
+    });
+  });
+
+  it("sanitizes invalid values", () => {
+    const window = createChatRouteLongTaskWindow({ windowMs: 1_000, maxEntries: 2 });
+    window.record({ startTime: Number.NaN, duration: -10, blockingDuration: Number.NaN });
+    window.record({ startTime: Number.POSITIVE_INFINITY, duration: 25, blockingDuration: 15 });
+    expect(window.stats(100)).toEqual({
+      count: 2,
+      maxDurationMs: 25,
+      maxBlockingDurationMs: 15,
+    });
   });
 });

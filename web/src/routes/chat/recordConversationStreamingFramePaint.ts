@@ -9,6 +9,12 @@ import {
 } from "../chatActiveTurnLayer";
 import { chatStreamPerformanceNowMs } from "./chatCodingRouteViewModel";
 import type { ActiveTurnLayersState } from "./activeTurnLayersStore";
+import {
+  conversationStreamingProbeTelemetryFields,
+  evaluateConversationStreamingProbeBudget,
+  type ConversationStreamingProbe,
+} from "./conversationStreamingProbe";
+import { STREAMING_PERFORMANCE_BUDGET } from "./streamingPerformanceBudget";
 
 type MutableRef<T> = { current: T };
 const firstPaintByLayer = new WeakMap<ActiveTurnLayerState, { atMs: number; reported: boolean }>();
@@ -26,6 +32,7 @@ export function recordConversationStreamingFramePaint({
   paintedRunningToolIdsBySessionRef,
   firstPaintedRunningToolAtBySessionRef,
   lastConversationStreamingFrameTelemetryAtRef,
+  streamingProbe,
 }: {
   metrics: ConversationStreamingFramePaintMetrics;
   activeSessionId: string | null;
@@ -35,6 +42,8 @@ export function recordConversationStreamingFramePaint({
   lastConversationStreamingFrameTelemetryAtRef: MutableRef<Record<string, number>>;
   /** Legacy caller reference; session-only stamps cannot identify a frame. */
   lastAssistantDeltaAppliedAtRef?: MutableRef<Record<string, number>>;
+  /** Optional bounded performance probe; absent callers keep the legacy payload. */
+  streamingProbe?: Pick<ConversationStreamingProbe, "sample"> | null;
 }) {
   const sessionId = String(metrics.sessionId || "").trim();
   if (!sessionId || sessionId !== activeSessionId) {
@@ -78,7 +87,7 @@ export function recordConversationStreamingFramePaint({
     [sessionId]: firstPaintedToolAtById,
   };
   const lastLoggedAt = lastConversationStreamingFrameTelemetryAtRef.current[sessionId] ?? 0;
-  if (now - lastLoggedAt < 1_000 && !newlyPaintedRunningTool) {
+  if (now - lastLoggedAt < STREAMING_PERFORMANCE_BUDGET.frameTelemetryMinIntervalMs && !newlyPaintedRunningTool) {
     return;
   }
   if (newlyPaintedRunningTools.length > 0) {
@@ -113,6 +122,20 @@ export function recordConversationStreamingFramePaint({
   };
   const reportTiming = timingMatches && firstPaint && !firstPaint.reported;
   if (reportTiming && firstPaint) firstPaint.reported = true;
+  const applyToPaintMs = reportTiming && firstPaint
+    ? Math.round(firstPaint.atMs - appliedAtMs)
+    : undefined;
+  let probeFields: Record<string, number | boolean | string> = {};
+  try {
+    const probeSample = streamingProbe?.sample() ?? null;
+    if (probeSample) {
+      const budget = evaluateConversationStreamingProbeBudget(probeSample, applyToPaintMs);
+      probeFields = conversationStreamingProbeTelemetryFields(probeSample, budget);
+    }
+  } catch {
+    // Telemetry must never interfere with streaming frame reporting.
+    probeFields = {};
+  }
   postBrowserTelemetry({
     phase: "conversation_stream",
     eventCode: "browser.conversation_stream.frame_painted",
@@ -134,6 +157,7 @@ export function recordConversationStreamingFramePaint({
       } : {}),
       toolStartToBrowserPaintMs: Math.max(0, toolStartToBrowserPaintMs),
       activeStatusSource: paintedActiveTurn?.ledgerSeq ? "assistant_delta" : "optimistic_submit",
+      ...probeFields,
     },
   });
 }
