@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/cn";
 import { VInput } from "../../forms/VInput";
@@ -88,6 +88,11 @@ export function VCommandPalette({
   const [internalQuery, setInternalQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // Radix owns role="dialog" and the modal focus trap, but does not emit
+  // aria-modal itself; mark the rendered dialog node once the portal mounts.
+  const markDialogRef = useCallback((node: HTMLDivElement | null) => {
+    node?.closest<HTMLElement>('[role="dialog"]')?.setAttribute("aria-modal", "true");
+  }, []);
 
   const isControlledQuery = query !== undefined && onQueryChange !== undefined;
   const activeQuery = isControlledQuery ? query : internalQuery;
@@ -161,7 +166,7 @@ export function VCommandPalette({
       className={cn("w-[min(560px,92vw)]", className)}
       data-vui={dataVui}
     >
-      <div className="flex min-h-0 flex-col" onKeyDown={onKeyDown} data-testid="vui-command-palette">
+      <div ref={markDialogRef} className="flex min-h-0 flex-col" onKeyDown={onKeyDown} data-testid="vui-command-palette">
         <VInput
           value={activeQuery}
           onChange={(event) => setQuery(event.currentTarget.value)}

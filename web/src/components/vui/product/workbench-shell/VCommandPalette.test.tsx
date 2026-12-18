@@ -208,4 +208,14 @@ describe("VCommandPalette", () => {
     await act(async () => document.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(list[0].onRun).toHaveBeenCalledOnce();
   });
+
+  it("marks the portaled dialog as modal", async () => {
+    await act(async () => root.render(
+      <VCommandPalette open onOpenChange={() => {}} items={items()}
+        labels={{ searchPlaceholder: "Search", emptyTitle: "Empty", hint: "hint" }} />,
+    ));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("true");
+    });
+  });
 });
