@@ -11,14 +11,29 @@
 @source not "../agent-thread/**/*.test.{ts,tsx}";
 /*
  * The components tree stays in the shell entry (VUI + conversation are
- * chat-primary). Two sub-trees are excluded because their consumers always
- * reach them through their own lazy CSS entry:
+ * chat-primary). Sub-trees are excluded because their consumers always reach
+ * them through their own lazy CSS entry:
  *   - components/editor: config-route only (design/route-css/config.tailwind.css)
  *   - components/preview: dynamic file-preview chunks (design/route-css/file-preview.tailwind.css)
+ *   - memory VUI: memory-route only (design/route-css/memory.tailwind.css)
+ *   - workflow / team-management / agent-list VUI: teams/agents routes only
+ *     (design/route-css/teams.tailwind.css and agents.tailwind.css).
+ *     AgentPermissionPresetControl and AgentBulkActionBar stay shell-scanned
+ *     because chat/Launcher also mount them.
  */
 @source "../components/**/*.{ts,tsx}";
 @source not "../components/editor/**/*.{ts,tsx}";
 @source not "../components/preview/**/*.{ts,tsx}";
+@source not "../components/vui/renderers/shadcn/memory/**/*.{ts,tsx}";
+@source not "../components/vui/product/memory/**/*.{ts,tsx}";
+@source not "../components/vui/renderers/shadcn/workflow/**/*.{ts,tsx}";
+@source not "../components/vui/product/workflow/**/*.{ts,tsx}";
+@source not "../components/vui/product/team-management/**/*.{ts,tsx}";
+@source not "../components/vui/product/agent-management/AgentDenseList.tsx";
+@source not "../components/vui/product/agent-management/AgentFilterRail.tsx";
+@source not "../components/vui/product/agent-management/AgentPageHeader.tsx";
+@source not "../components/vui/product/agent-management/AgentSummaryStrip.tsx";
+@source not "../components/vui/product/agent-management/AgentWorkspacePanel.tsx";
 @source not "../components/**/*.test.{ts,tsx}";
 /*
  * Shared surface/state recipes are imported as class constants. Tailwind cannot

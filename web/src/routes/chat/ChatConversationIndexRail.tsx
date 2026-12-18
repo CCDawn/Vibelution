@@ -4,7 +4,7 @@ import {
   MessageCircleHeart,
   UsersRound,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type Dispatch, type ReactNode, type Ref, type SetStateAction } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type Dispatch, type ReactNode, type Ref, type SetStateAction } from "react";
 
 import type {
   AgentInstance,
@@ -38,10 +38,17 @@ import routeStyles from "../ChatCodingRoute.styles";
 import { ProgressiveRegionSkeleton } from "../shared/ProgressiveRegionSkeleton";
 import styles from "./ChatConversationIndexRail.styles";
 import { ChatSessionIndexToolbar } from "./ChatSessionIndexToolbar";
-import { ChatSessionIndexSearch } from "./ChatSessionIndexSearch";
 import type { SessionListPreferences } from "./sessionListPreferences";
 import { SESSION_INDEX_SEARCH_EVENT } from "../../shortcuts/sessionSearchDispatch";
 import { AgentMessageChatRail } from "./AgentMessageChatRail";
+
+// Search is an explicit shortcut/toolbar action; keep its query UI out of the
+// rail's first-paint chunk and load it on the first open.
+const ChatSessionIndexSearch = lazy(() =>
+  import("./ChatSessionIndexSearch").then((module) => ({
+    default: module.ChatSessionIndexSearch,
+  })),
+);
 
 export type ConversationIndexPanelKey = "conversations" | "members";
 
@@ -614,13 +621,17 @@ export function ChatConversationIndexRail(props: ChatConversationIndexRailProps)
           )}
           </div>
           </AgentMessageChatRail>
-          <ChatSessionIndexSearch
-            open={searchOpen} onOpenChange={setSearchOpen} lang={lang} agentsById={agentsById} teams={teams}
-            activeSessionId={activeSessionId} approvalSessionIds={sessionIdsNeedingApproval}
-            runningSessionIds={runtimeRunningSessionIds} knownSessions={sessionsById}
-            onOpenSession={(id) => id === activeSessionId ? onSetActiveTab(id, "agent") : onOpenDirectSession(id)}
-            onOpenAgent={onOpenSearchAgent} onOpenTeam={onOpenSearchTeam}
-          />
+          {searchOpen ? (
+            <Suspense fallback={null}>
+              <ChatSessionIndexSearch
+                open onOpenChange={setSearchOpen} lang={lang} agentsById={agentsById} teams={teams}
+                activeSessionId={activeSessionId} approvalSessionIds={sessionIdsNeedingApproval}
+                runningSessionIds={runtimeRunningSessionIds} knownSessions={sessionsById}
+                onOpenSession={(id) => id === activeSessionId ? onSetActiveTab(id, "agent") : onOpenDirectSession(id)}
+                onOpenAgent={onOpenSearchAgent} onOpenTeam={onOpenSearchTeam}
+              />
+            </Suspense>
+          ) : null}
         </aside>
   );
 }

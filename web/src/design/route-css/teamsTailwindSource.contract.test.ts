@@ -17,9 +17,16 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const routeCssDir = import.meta.dirname;
+const designDir = resolve(routeCssDir, "..");
 const srcRoot = resolve(routeCssDir, "../..");
 const teamsDir = join(srcRoot, "routes/teams");
 const cssPath = join(routeCssDir, "teams.tailwind.css");
+const shellCssPath = join(designDir, "tailwind.css");
+const teamsOnlyComponentTrees = [
+  join(srcRoot, "components/vui/renderers/shadcn/workflow"),
+  join(srcRoot, "components/vui/product/workflow"),
+  join(srcRoot, "components/vui/product/team-management"),
+];
 
 function escapeRegExp(text: string) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -61,11 +68,11 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
-function parseSources(css: string) {
+function parseSources(css: string, baseDir = routeCssDir) {
   const positive: RegExp[] = [];
   const negative: RegExp[] = [];
   for (const match of css.matchAll(/@source\s+(not\s+)?"([^"]+)"\s*;/g)) {
-    const absolute = resolve(routeCssDir, match[2]).replaceAll("\\", "/");
+    const absolute = resolve(baseDir, match[2]).replaceAll("\\", "/");
     const pattern = globToRegExp(absolute);
     if (match[1]) {
       negative.push(pattern);
@@ -114,5 +121,39 @@ describe("teams.tailwind.css source coverage", () => {
   it("actually walks the teams tree (sanity)", () => {
     expect(productionFiles.length).toBeGreaterThan(50);
     expect(testFiles.length).toBeGreaterThan(10);
+  });
+
+  it("covers Teams-only VUI component trees and keeps their tests out", () => {
+    for (const tree of teamsOnlyComponentTrees) {
+      const treeFiles = walk(tree);
+      const production = treeFiles.filter((file) => !/\.test\.(ts|tsx)$/.test(file));
+      const tests = treeFiles.filter((file) => /\.test\.(ts|tsx)$/.test(file));
+      expect(production.length, tree).toBeGreaterThan(0);
+      expect(
+        production.filter(
+          (file) =>
+            !positive.some((pattern) => pattern.test(file)) ||
+            negative.some((pattern) => pattern.test(file)),
+        ),
+        tree,
+      ).toEqual([]);
+      expect(
+        tests.filter(
+          (file) =>
+            positive.some((pattern) => pattern.test(file)) &&
+            !negative.some((pattern) => pattern.test(file)),
+        ),
+        tree,
+      ).toEqual([]);
+    }
+  });
+
+  it("keeps Teams-only component trees out of the shell CSS walk", () => {
+    const shellSources = parseSources(readFileSync(shellCssPath, "utf8"), designDir);
+    for (const tree of teamsOnlyComponentTrees) {
+      for (const file of walk(tree).filter((file) => !/\.test\.(ts|tsx)$/.test(file))) {
+        expect(shellSources.negative.some((pattern) => pattern.test(file)), file).toBe(true);
+      }
+    }
   });
 });

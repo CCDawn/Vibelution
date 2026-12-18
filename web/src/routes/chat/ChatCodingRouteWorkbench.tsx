@@ -76,8 +76,6 @@ import { prefetchConversationView } from "../../components/conversation/prefetch
 import { isSessionIndexQueryStaleAfterTurn } from "../../api/sessionQueryScope";
 import type { ActiveTurnStreamState } from "../../components/conversation/activeTurnStreamState";
 import type { ComposerQueueItem } from "../../components/conversation/composerFollowupQueueModel";
-import { ConversationRerunFileChoiceDialog } from "../../components/conversation/ConversationRerunFileChoiceDialog";
-import { ChatCodingWorkbenchDialogs } from "./ChatCodingWorkbenchDialogs";
 import { FollowupQueueTogglePauseContext } from "../../components/conversation/ConversationFollowupQueueBar";
 import { queryKeys } from "../../api/queryKeys";
 import { isFetchJsonHttpError } from "../../api/chat";
@@ -107,11 +105,7 @@ import type { ConversationForkScope } from "../../components/conversation/conver
 import { shouldShowNextStateSignalInConversation } from "../../components/conversation/conversationNextStateSignal";
 import { VButton, VConfirmDialog, VContextualHint, VInput, VNativeInput, VStateSurface, VTooltip, type VButtonProps } from "../../components/vui";
 import { collectBrowserPageSnapshot, postBrowserTelemetry } from "../../app/browserTelemetry";
-import { createChatRouteLongTaskTelemetryLimiter } from "./chatRouteLongTaskTelemetry";
-import {
-  createConversationStreamingProbe,
-  type ConversationStreamingProbe,
-} from "./conversationStreamingProbe";
+import type { ConversationStreamingProbe } from "./conversationStreamingProbe";
 import { getPageInstanceId } from "../../app/pageInstance";
 import { useBootStaggeredPollReady, usePageVisibility, useStartupWarmup } from "../../app/pollingPolicy";
 import type { TranslationKey } from "../../i18n/dictionary";
@@ -193,7 +187,6 @@ import { useChatConversationSurfaceModel } from "./useChatConversationSurfaceMod
 import { useChatGroupRoomViewModel } from "./useChatGroupRoomViewModel";
 import { ChatSessionWorkspacePanel } from "./ChatSessionWorkspacePanel";
 import { ChatCodingStatusRail } from "./ChatCodingStatusRail";
-import { recordConversationStreamingFramePaint } from "./recordConversationStreamingFramePaint";
 import { ChatConversationIndexRail } from "./ChatConversationIndexRail";
 import { ChatComposerPlusMenu, type ChatComposerSessionReferenceOption } from "./ChatComposerPlusMenu";
 import type { ChatComposerBudgetControl } from "./ChatComposerBudgetPopover";
@@ -211,7 +204,6 @@ import { ChatCenterSessionSurface } from "./ChatCenterSessionSurface";
 import centerSurfaceStyles from "./ChatCenterSessionSurface.styles";
 import type { ChatSessionBrowserProps } from "./ChatSessionBrowser";
 import { ChatCodingCenterTabs } from "./ChatCodingCenterTabs";
-import { ChatCodingGroupSurface } from "./ChatCodingGroupSurface";
 import { ChatConversationIndexPanel } from "./ChatConversationIndexPanel";
 import { ChatSessionWorkbenchShell } from "./ChatSessionWorkbenchShell";
 import type { CompanionRailState } from "../companions/CompanionPersonRail";
@@ -371,6 +363,54 @@ const ChatSessionBrowserLazy = lazy(() =>
     default: module.ChatSessionBrowser as typeof import("./ChatSessionBrowser")["ChatSessionBrowser"],
   })),
 );
+
+// Group workspace chrome is mounted only while a room/project bus is active.
+const ChatCodingGroupSurface = lazy(() =>
+  import("./ChatCodingGroupSurface").then((module) => ({
+    default: module.ChatCodingGroupSurface,
+  })),
+);
+
+// Dialogs render only while one of their open flags is set; keep their
+// wrapper and the shared danger dialog out of the chat first navigation.
+const ChatCodingWorkbenchDialogs = lazy(() =>
+  import("./ChatCodingWorkbenchDialogs").then((module) => ({
+    default: module.ChatCodingWorkbenchDialogs,
+  })),
+);
+
+// Rerun file restore is an explicit edit/regenerate affordance; load its
+// dialog only when a rerun actually has disk-truth file changes to offer.
+const ConversationRerunFileChoiceDialog = lazy(() =>
+  import("../../components/conversation/ConversationRerunFileChoiceDialog").then((module) => ({
+    default: module.ConversationRerunFileChoiceDialog,
+  })),
+);
+
+type ConversationFramePaintInput = Parameters<
+  typeof import("./recordConversationStreamingFramePaint")["recordConversationStreamingFramePaint"]
+>[0];
+
+let conversationFramePaintRecorder: ((input: ConversationFramePaintInput) => void) | null = null;
+let conversationFramePaintRecorderPromise: Promise<void> | null = null;
+
+/** Load frame-paint telemetry alongside the streaming probe instead of first paint. */
+function recordConversationStreamingFramePaintLazily(input: ConversationFramePaintInput) {
+  if (conversationFramePaintRecorder) {
+    conversationFramePaintRecorder(input);
+    return;
+  }
+  conversationFramePaintRecorderPromise ??= import("./recordConversationStreamingFramePaint")
+    .then((module) => {
+      conversationFramePaintRecorder = module.recordConversationStreamingFramePaint;
+    })
+    .catch(() => {
+      conversationFramePaintRecorderPromise = null;
+    });
+  void conversationFramePaintRecorderPromise.then(() => {
+    conversationFramePaintRecorder?.(input);
+  });
+}
 
 /**
  * Module-level shared default so `changedFiles: detail.changedFiles ?? []` in
@@ -701,30 +741,48 @@ export function ChatCodingRouteWorkbench() {
     });
   }, [activeSessionId, location.pathname, requestedRoomId, requestedSessionId]);
   useEffect(() => {
-    const limiter = createChatRouteLongTaskTelemetryLimiter();
-    const postReports = (reports: ReturnType<typeof limiter.observe>) => {
-      for (const report of reports) {
-        postBrowserTelemetry({
-          phase: "navigation",
-          eventCode: "browser.chat_route.long_task",
-          message: report.message,
-          fields: report.fields,
-        });
+    let disposed = false;
+    let probe: ConversationStreamingProbe | null = null;
+    let flushLongTasks: (() => void) | null = null;
+    // Telemetry must not sit in the chat first-navigation chunk; load both
+    // modules together and start the probe once they land.
+    void Promise.all([
+      import("./chatRouteLongTaskTelemetry"),
+      import("./conversationStreamingProbe"),
+    ]).then(([telemetry, streaming]) => {
+      if (disposed) {
+        return;
       }
-    };
-    const probe = createConversationStreamingProbe({
-      onLongTaskEntry: (entry) => {
-        postReports(limiter.observe({ duration: entry.duration, startTime: entry.startTime }));
-      },
+      const limiter = telemetry.createChatRouteLongTaskTelemetryLimiter();
+      const postReports = (reports: ReturnType<typeof limiter.observe>) => {
+        for (const report of reports) {
+          postBrowserTelemetry({
+            phase: "navigation",
+            eventCode: "browser.chat_route.long_task",
+            message: report.message,
+            fields: report.fields,
+          });
+        }
+      };
+      const created = streaming.createConversationStreamingProbe({
+        onLongTaskEntry: (entry) => {
+          postReports(limiter.observe({ duration: entry.duration, startTime: entry.startTime }));
+        },
+      });
+      probe = created;
+      flushLongTasks = () => postReports(limiter.flush());
+      conversationStreamingProbeRef.current = created;
+      created.start();
+    }).catch(() => {
+      // Telemetry must never block or fail the chat route.
     });
-    conversationStreamingProbeRef.current = probe;
-    probe.start();
     return () => {
-      probe.dispose();
-      if (conversationStreamingProbeRef.current === probe) {
+      disposed = true;
+      probe?.dispose();
+      if (probe && conversationStreamingProbeRef.current === probe) {
         conversationStreamingProbeRef.current = null;
       }
-      postReports(limiter.flush());
+      flushLongTasks?.();
     };
   }, []);
   const pageVisible = usePageVisibility();
@@ -1831,7 +1889,7 @@ export function ChatCodingRouteWorkbench() {
     });
   }, [activeSessionId, activeTurnSettledByDetail, detail, queryClient, setActiveTurnLayersBySession, activeTurnLayersBySessionRef]);
   const handleConversationStreamingFramePaint = useCallback((metrics: ConversationStreamingFramePaintMetrics) => {
-    recordConversationStreamingFramePaint({
+    recordConversationStreamingFramePaintLazily({
       metrics,
       activeSessionId,
       activeTurnLayersBySessionRef,
@@ -3859,6 +3917,8 @@ export function ChatCodingRouteWorkbench() {
       ) : null}
     </ChatSessionWorkbenchShell>
     )}
+      {groupManageDialogOpen || (cacheDetailOpen && cacheDetailAvailable) || agentCreateWizardOpen || pendingConfirm ? (
+      <Suspense fallback={null}>
       <ChatCodingWorkbenchDialogs
         open={groupManageDialogOpen}
         onOpenChange={setGroupManageDialogOpen}
@@ -3922,12 +3982,16 @@ export function ChatCodingRouteWorkbench() {
         dismissPendingConfirm={dismissPendingConfirm}
         confirmPendingWorkbenchAction={confirmPendingWorkbenchAction}
       />
+      </Suspense>
+      ) : null}
+      {rerunFileChoice ? (
+      <Suspense fallback={null}>
       <ConversationRerunFileChoiceDialog
-        open={Boolean(rerunFileChoice)}
+        open
         language={lang === "en" ? "en" : "zh"}
-        paths={rerunFileChoice?.paths ?? []}
-        pending={Boolean(rerunFileChoice?.restoring)}
-        error={rerunFileChoice?.error ?? ""}
+        paths={rerunFileChoice.paths}
+        pending={Boolean(rerunFileChoice.restoring)}
+        error={rerunFileChoice.error}
         onOpenChange={(open) => {
           if (!open) dismissRerunFileChoice();
         }}
@@ -3936,6 +4000,8 @@ export function ChatCodingRouteWorkbench() {
         }}
         onRerunOnly={keepFilesAndRerun}
       />
+      </Suspense>
+      ) : null}
       {agentArchiveConfirm ? (
         <VConfirmDialog
           open

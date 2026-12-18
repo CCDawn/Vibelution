@@ -13,3 +13,13 @@
 @source "../../routes/agentConfigForm.styles.ts";
 @source "../../routes/agentPerception/**/*.{ts,tsx}";
 @source not "../../routes/agentPerception/**/*.test.{ts,tsx}";
+/*
+ * Agent list/detail product surfaces are AgentsRoute-only. They stay out of
+ * the shell CSS entry; chat keeps AgentPermissionPresetControl/AgentBulkActionBar
+ * in the shell (design/tailwind.css) because it mounts those directly.
+ */
+@source "../../components/vui/product/agent-management/AgentDenseList.tsx";
+@source "../../components/vui/product/agent-management/AgentFilterRail.tsx";
+@source "../../components/vui/product/agent-management/AgentPageHeader.tsx";
+@source "../../components/vui/product/agent-management/AgentSummaryStrip.tsx";
+@source "../../components/vui/product/agent-management/AgentWorkspacePanel.tsx";

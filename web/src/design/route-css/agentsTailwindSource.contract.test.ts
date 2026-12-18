@@ -11,10 +11,22 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const routeCssDir = import.meta.dirname;
+const designDir = resolve(routeCssDir, "..");
 const srcRoot = resolve(routeCssDir, "../..");
 const perceptionDir = join(srcRoot, "routes/agentPerception");
+const agentManagementDir = join(srcRoot, "components/vui/product/agent-management");
 const cssPath = join(routeCssDir, "agents.tailwind.css");
+const shellCssPath = join(designDir, "tailwind.css");
 const routePath = join(srcRoot, "routes/AgentsRoute.tsx");
+const agentMgmtOnlyFiles = [
+  "AgentDenseList.tsx",
+  "AgentFilterRail.tsx",
+  "AgentPageHeader.tsx",
+  "AgentSummaryStrip.tsx",
+  "AgentWorkspacePanel.tsx",
+];
+// Chat and Launcher also mount these two files, so they stay in the shell.
+const sharedAgentMgmtFiles = ["AgentBulkActionBar.tsx", "AgentPermissionPresetControl.tsx"];
 
 function escapeRegExp(text: string) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -56,11 +68,11 @@ function globToRegExp(glob: string): RegExp {
   return new RegExp(`^${out}$`);
 }
 
-function parseSources(css: string) {
+function parseSources(css: string, baseDir = routeCssDir) {
   const positive: RegExp[] = [];
   const negative: RegExp[] = [];
   for (const match of css.matchAll(/@source\s+(not\s+)?"([^"]+)"\s*;/g)) {
-    const absolute = resolve(routeCssDir, match[2]).replaceAll("\\", "/");
+    const absolute = resolve(baseDir, match[2]).replaceAll("\\", "/");
     const pattern = globToRegExp(absolute);
     if (match[1]) negative.push(pattern);
     else positive.push(pattern);
@@ -108,5 +120,25 @@ describe("agents.tailwind.css perception source coverage", () => {
   it("actually walks the perception panel source tree (sanity)", () => {
     expect(productionFiles.length).toBeGreaterThan(3);
     expect(testFiles.length).toBeGreaterThan(0);
+  });
+
+  it("covers Agents-only agent-management files here and excludes them from the shell", () => {
+    const shellSources = parseSources(readFileSync(shellCssPath, "utf8"), designDir);
+    for (const name of agentMgmtOnlyFiles) {
+      const file = join(agentManagementDir, name).replaceAll("\\", "/");
+      expect(positive.some((pattern) => pattern.test(file)), name).toBe(true);
+      expect(negative.some((pattern) => pattern.test(file)), name).toBe(false);
+      expect(shellSources.negative.some((pattern) => pattern.test(file)), name).toBe(true);
+    }
+  });
+
+  it("keeps chat/Launcher shared agent-management files in the shell walk", () => {
+    const shellSources = parseSources(readFileSync(shellCssPath, "utf8"), designDir);
+    for (const name of sharedAgentMgmtFiles) {
+      const file = join(agentManagementDir, name).replaceAll("\\", "/");
+      expect(positive.some((pattern) => pattern.test(file)), name).toBe(false);
+      expect(shellSources.positive.some((pattern) => pattern.test(file)), name).toBe(true);
+      expect(shellSources.negative.some((pattern) => pattern.test(file)), name).toBe(false);
+    }
   });
 });

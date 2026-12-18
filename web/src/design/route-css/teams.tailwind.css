@@ -20,3 +20,14 @@
  */
 @source "../../routes/teams/**/*.{ts,tsx}";
 @source not "../../routes/teams/**/*.test.{ts,tsx}";
+/*
+ * Workflow canvas and team-management product surfaces are Teams-only.
+ * They stay out of the shell CSS entry (design/tailwind.css) so chat first
+ * paint does not carry their utilities; TeamsRouteWorkbench loads this entry.
+ */
+@source "../../components/vui/renderers/shadcn/workflow/**/*.{ts,tsx}";
+@source not "../../components/vui/renderers/shadcn/workflow/**/*.test.{ts,tsx}";
+@source "../../components/vui/product/workflow/**/*.{ts,tsx}";
+@source not "../../components/vui/product/workflow/**/*.test.{ts,tsx}";
+@source "../../components/vui/product/team-management/**/*.{ts,tsx}";
+@source not "../../components/vui/product/team-management/**/*.test.{ts,tsx}";
