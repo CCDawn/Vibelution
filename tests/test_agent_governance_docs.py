@@ -43,8 +43,9 @@ def test_stable_core_keeps_prompt_budget_headroom() -> None:
         for spec in CORE_PROMPT_SPECS
     )
 
-    # 5650 = 原 5400 + 「完整掌握再动手」治理条款（COMMON 小节 + AGENTS 一条）预算。
-    assert estimate_prompt_tokens(content) <= 5650
+    # 5900 = 原 5650 + 「个人凭据库读取边界」(47eba657f) 与「前端验收地点」(504b9735c)
+    # 两条已合入规则的预算（当前实测 5841）。
+    assert estimate_prompt_tokens(content) <= 5900
 
 
 def test_global_governance_uses_root_agents_and_docs_standards():
