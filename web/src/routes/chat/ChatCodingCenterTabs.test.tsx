@@ -66,6 +66,23 @@ afterEach(async () => {
   host = undefined;
 });
 
+describe("ChatCodingCenterTabs session actions", () => {
+  it("keeps one Codex launch entry after switching sessions", async () => {
+    const input = props({ headerExportVisible: true, onCliAgentLaunched: vi.fn(async () => {}) });
+    const element = await render(input);
+    expect(element.querySelectorAll('button[aria-label="启动 Codex CLI"]')).toHaveLength(1);
+    for (const sessionId of ["session-2", "session-3", "session-1"]) {
+      await render({
+        ...input,
+        activeSessionId: sessionId,
+        conversationModel: { sessionId, messages: messages() },
+      });
+      expect(element.querySelectorAll('button[aria-label="启动 Codex CLI"]')).toHaveLength(1);
+      expect(element.querySelectorAll('button[aria-label="更多会话操作"]')).toHaveLength(1);
+    }
+  });
+});
+
 describe("ChatCodingCenterTabs task progress entry", () => {
   it("shows only the current native session's compact speed gauge", async () => {
     const input = props();

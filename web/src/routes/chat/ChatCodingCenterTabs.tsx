@@ -236,7 +236,7 @@ export function ChatCodingCenterTabs({
           <>
             {activeSessionId && onCliAgentLaunched && (
               <ChatCliAgentLaunchButton
-                key={activeSessionId}
+                key={`cli-launch-${activeSessionId}`}
                 lang={lang}
                 sourceSessionId={activeSessionId}
                 onLaunched={(cliRunId) => onCliAgentLaunched(activeSessionId, cliRunId)}
@@ -244,7 +244,7 @@ export function ChatCodingCenterTabs({
             )}
             {headerExportVisible && conversationModel && (
               <ConversationShareExportButton
-                key={conversationModel.sessionId}
+                key={`share-export-${conversationModel.sessionId}`}
                 sessionId={conversationModel.sessionId}
                 messages={conversationModel.messages}
                 language={lang}

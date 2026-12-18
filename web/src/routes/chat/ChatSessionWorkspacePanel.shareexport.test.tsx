@@ -79,7 +79,7 @@ describe("ChatSessionWorkspacePanel share export wiring", () => {
     expect(workbenchSource).toContain("headerExportVisible={headerExportVisible}");
     expect(centerTabsSource).toContain("sessionId={conversationModel.sessionId}");
     expect(centerTabsSource).toContain("messages={conversationModel.messages}");
-    expect(centerTabsSource).toContain("key={conversationModel.sessionId}");
+    expect(centerTabsSource).toContain("key={`share-export-${conversationModel.sessionId}`}");
     expect(workbenchSource).toContain("hideExportControl: verifiedCompanionMode || headerExportVisible");
   });
 
