@@ -16,8 +16,10 @@ _ROUTINE = frozenset({
     "agent_parameters_update", "agent_prompt_update", "session_create",
 })
 _DESTRUCTIVE = frozenset({"agent_archive", "team_archive", "project_lifecycle",
-                          "branch_cleanup_execute", "task_cleanup", "task_session_cleanup"})
+                          "branch_cleanup_execute", "platform_cleanup_execute",
+                          "task_cleanup", "task_session_cleanup"})
 _READS = frozenset({"delegation_goal_get", "delegation_goal_list", "branch_cleanup_plan",
+                    "platform_cleanup_overview", "platform_cleanup_plan",
                     "task_cleanup_preview", "task_session_cleanup_preview"})
 
 
@@ -115,6 +117,11 @@ def _risk(action: str, parameters: dict, runtime: dict | None = None) -> str:
         from core.web.services.local_assistant import branch_cleanup_actions
         model = (branch_cleanup_actions.BranchCleanupPlan if action == "branch_cleanup_plan"
                  else branch_cleanup_actions.BranchCleanupExecute)
+    elif action in {"platform_cleanup_overview", "platform_cleanup_plan", "platform_cleanup_execute"}:
+        from core.web.services.local_assistant import platform_cleanup_actions as cleanup
+        model = {"platform_cleanup_overview": cleanup.PlatformCleanupOverview,
+                 "platform_cleanup_plan": cleanup.PlatformCleanupPlan,
+                 "platform_cleanup_execute": cleanup.PlatformCleanupExecute}[action]
     elif action == "settings_update":
         settings_update_fields(parameters)
         return "explicit"

@@ -59,6 +59,10 @@ flowchart LR
 - `model_steward_status`（`governed=false`，只读）：读取最近一次由个人助理按需发起的体检报告、最近尝试时间、状态（`ready` / `unavailable` / `never_run`）、预算、变更摘要、未解决项、需确认的高风险提案与建议复检时间。零网络请求、零写入，参数必须为空对象，列表有界返回。
 - `model_steward_check`（`governed=true`，原生审批）：由个人助理判断需要时经原生审批立即执行一轮体检并可选修复 Agent 绑定；不存在后台自动触发。参数为 `provider_ids`（可选，最多 16 个合法 provider id；空表示全量到期检查）和 `repair_bindings`（默认 `true`；`false` 时跳过绑定修复）。指定 `provider_ids` 时为单服务复检，始终跳过全局 Agent 绑定修复，结果记录 `bindingRepair.skipped=true`、`reason=scoped_provider_recheck` 并在摘要说明；仅 `provider_ids` 为空的全量检查在 `repair_bindings=true` 时运行绑定修复。未获得原生审批（`governed is not True`）不会执行。审批卡显示实际参数、请求范围、是否修复绑定、单轮最多 20 次最小调用及不自动停用/删除/切换默认模型的边界；批准后按顺序运行配置巡检与绑定修复，部分失败如实返回 `failed` / `partial` 并隔离继续另一项。手动动作沿用统一取消判定（callable、Event、停止 token；callable 异常按已取消处理），取消信号会贯穿到 W3/W4 并在取消后停止后续写入。
 
+## 按需平台清理
+
+个人助理不设后台定时清理或维护唤醒。平台清理由个人助理根据用户请求或对话上下文主动判断（例如用户提到磁盘空间、卡顿、旧文件，或刚完成一批分支/任务/会话操作），先调用只读 `platform_cleanup_overview` 查看各类占用与受保护项，再用 `platform_cleanup_plan` 按类别和条件制定计划，向用户简要说明范围与影响后，按当前原生审批策略经 `personal_assistant_manage_tool` 调用 `platform_cleanup_execute` 执行并汇报实际结果。工具不接受任意路径；归档会话是活的可恢复数据不会进入候选，当前活跃构建、运行现场、存活实例和隔离期内条目同样受保护。较大或属于用户数据的删除先进入同盘隔离区保留 7–14 天，隔离区到期清理仍需由个人助理发起，不自动后台运行。
+
 ## 生效边界
 
 用户明确修改职责、人物设定或提示词后，下一次新提交使用当前内容。受理时将提示词正文及有限档案保存到 Session 自有的私有目录，队列和 Journal 只持有带 Session、Agent、submission 绑定的有界引用；worker 校验后消费原版本。暂停/恢复和中断恢复保留原版本；编辑队列内容算新提交。损坏或缺失引用拒绝执行，不悄悄退回当前内容。

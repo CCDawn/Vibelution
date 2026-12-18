@@ -34,6 +34,7 @@ _APPROVED_OPERATOR_ACTIONS = frozenset({
     "reminder_handoff_queue", "reminder_handoff_recover",
     # 清理执行
     "branch_cleanup_execute",
+    "platform_cleanup_execute",
     "task_cleanup",
     "task_session_cleanup",
 })
@@ -82,7 +83,7 @@ def closed_gate(monkeypatch):
 
 
 def test_operator_tier_set_is_exactly_the_approved_catalog():
-    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 33
+    assert len(action_tiers.OPERATOR_TIER_ACTIONS) == 34
     assert action_tiers.OPERATOR_TIER_ACTIONS == _APPROVED_OPERATOR_ACTIONS
     # 只读对账/预览的对应动作必须留在默认档。
     assert not action_tiers.OPERATOR_TIER_ACTIONS & {
@@ -123,7 +124,8 @@ async def test_closed_gate_keeps_readonly_and_preview_counterparts_visible(close
     try:
         page = await _walk_index()
         present = set(page["names"])
-        for name in ("branch_cleanup_plan", "agent_purge_preview", "provider_update",
+        for name in ("branch_cleanup_plan", "platform_cleanup_overview", "platform_cleanup_plan",
+                     "agent_purge_preview", "provider_update",
                      "model_add", "model_default", "settings_update", "agent_create"):
             assert name in present, name
     finally:
@@ -133,6 +135,7 @@ async def test_closed_gate_keeps_readonly_and_preview_counterparts_visible(close
 @pytest.mark.anyio
 @pytest.mark.parametrize(("visible", "hidden"), [
     ("branch_cleanup_plan", "branch_cleanup_execute"),
+    ("platform_cleanup_overview", "platform_cleanup_execute"),
     ("provider_update", "provider_remove"),
     ("model_add", "model_remove"),
     ("agent_purge_preview", "agent_purge"),

@@ -73,6 +73,7 @@ for source ownership and recovery rules.
 | Delegated goals and derived tasks | `delegation_goal_*`, `dispatch_derived`, `receipt` | Current native user source, finite target/permission/task/expiry envelope; every task retains native approval and target authorization |
 | Grant reduction and revocation | `authorization_status`, `authorization_reduce`, `authorization_revoke` | Current subject only, exact scope/revision CAS; revocation rejects business calls and permits only its original revoke receipt recovery |
 | Project and branch lifecycle | `project_status`, `project_lifecycle`, `project_lifecycle_receipt` | Registered physical root and native main queue or branch instance supervisor; no force, arbitrary path or alternate executor |
+| Platform cleanup | `platform_cleanup_overview`, `platform_cleanup_plan`, `platform_cleanup_execute` | Personal-assistant-driven on-demand cleanup over owned categories; no background scheduler, arbitrary path or second transcript; 30-minute single-use fingerprinted plan, per-item revalidation and quarantine for user data |
 
 An unavailable source is not an empty inventory, a zero-reference proof or a
 successful operation. Admission/receipt confirmation is distinct from business

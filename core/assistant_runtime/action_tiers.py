@@ -41,6 +41,7 @@ OPERATOR_TIER_ACTIONS: frozenset[str] = frozenset({
     "reminder_handoff_queue", "reminder_handoff_recover",
     # Cleanup execution.
     "branch_cleanup_execute",
+    "platform_cleanup_execute",
     "task_cleanup",
     "task_session_cleanup",
 })

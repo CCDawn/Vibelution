@@ -25,6 +25,7 @@ def test_catalog_reuses_native_schema_and_governance_without_project_actions():
         "model_steward_status", "model_steward_check",
         "preference_proposals", "preference_proposal_accept", "preference_proposal_reject", "dispatch_list", "management_requests",
         "branch_cleanup_plan", "branch_cleanup_execute",
+        "platform_cleanup_overview", "platform_cleanup_plan", "platform_cleanup_execute",
         "conversation_subscribe", "conversation_subscriptions", "conversation_read",
         "conversation_send", "conversation_control", "conversation_assess",
     }

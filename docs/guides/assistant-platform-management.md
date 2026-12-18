@@ -35,6 +35,25 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 
 私有配置通道丢失确认时，保留原配置进程与登记保护，只恢复同一代控制通道。只有原工作线程确认引用写锁与配置工作已结束，或原 Job 已完整退出，才能解除未知租约；临时完成记录不包含配置正文，也不替代业务回执。
 
+## 平台清理（个人助理按需负责）
+
+平台清理由个人助理在自身对话回合中根据用户请求或上下文主动判断并发起，不设后台定时器、巡检循环或维护事件唤醒。动作面固定为三个：`platform_cleanup_overview`（只读总览各类占用、可清理、受保护与隔离区状态）、`platform_cleanup_plan`（只读制定计划，按类别与条件选择条目并返回 planId、指纹与有效期）、`platform_cleanup_execute`（`governed=true`、operator 档破坏性执行，只接受 planId + fingerprint，经原生管理审批策略执行）。模型不能传任意路径；所有路径由引擎按项目根、存储解析器与登记所有者目录解析。个人助理不能以本工具合并已有专用清理入口：分支实例、已结束任务、任务独占会话、已归档 Agent、模型与 provider 仍走各自 `*_plan`/`*_preview` → `*_execute` 动作。
+
+首期类别（默认年龄/保留数可按类别规则收紧到下限）：
+
+| 类别 | 内容 | 清理方式 | 默认保留 |
+| --- | --- | --- | --- |
+| `frontend_builds` | `web/.vibelution-builds` 旧 `release-*` / `stage-*` | 直接删除 | 至少保留 active、serving 租约、最新 5 个 release 与最新 stage |
+| `runtime_scenes` | `logs/runtime_scenes` 运行现场日志与诊断包 | 直接删除 | 当前场景、活动状态、最新 10 个与最近 30 天 |
+| `project_snapshots` | `data/backups/project-snapshots/backup_*.zip` | 移入同盘隔离区 14 天 | 最新 5 个与最近 30 天 |
+| `hot_restart_failure_packages` | `runtime-manager/hot-restart/failure-packages` | 直接删除 | 最新 10 个与最近 30 天 |
+| `desktop_shell_packages` | 托管桌面壳旧包与残留 staging | 直接删除 | active 包、被运行进程引用、最新包 |
+| `deleted_session_residue` | 仅带有效 `.session_deleted` 墓碑且不在活跃会话表里的已删除会话工作区 | 移入同盘隔离区 7 天 | 最新 0 个，默认已删除满 7 天 |
+| `dead_instance_storage` | 项目根已不存在、无注册表引用、无存活/未知进程的实例目录 | 直接删除 | 默认已死亡满 7 天；证据不足一律保留 |
+| `quarantine_expired` | 隔离区中 `expiresAt` 已到的条目 | 直接删除 | 只清到期条目 |
+
+硬门：归档会话并未删除、仍是活的可恢复数据，绝不作为垃圾清理；活跃会话、不存在有效删除墓碑的目录、当前运行场景与活跃构建、服务租约未知时的全部 release、当前项目与实例、注册表引用或进程状态不明的实例、链接/硬链接/重解析点一律保留或使该类 fail-closed。存储未迁移、数据库不可读、注册表损坏或扫描超预算时不猜测，按类别返回不可用/受保护并保留原数据。每次计划 30 分钟有效且一次性，最多 200 项、默认预算 4 GiB（可显式指定 `max_bytes`，最高 20 GiB）；隔离区总量上限 8 GiB，超限条目跳过而不驱逐旧条目或直接删除兜底。执行前在进程锁内重查计划指纹、过期、已执行状态，并重新扫描确认每条仍可清理、未受保护且大小未明显变化，否则跳过该条并记录原因。执行结果写入项目数据目录下的清理账本（`.cleanup/ledger.jsonl`），总览读取最近记录；不使用任意删除命令或改写其他对象。
+
 ## 运行巡检与未知操作
 
 跨项目巡检用 `projects(include_overview=true)`，每页最多 4 个已登记项目。沿用 `nextOffset` 和 `registryRevision` 翻页。仅对本页可达项目并发读取 `platform:overview:read` 范围内的计数，保留跳过的项目及原因。授权变化后丢弃整页并从头读取。默认不取汇总。

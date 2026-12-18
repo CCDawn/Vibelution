@@ -63,6 +63,8 @@ def contracts() -> dict:
     result.update(legacy_memory_actions.contracts())
     from core.web.services.local_assistant import branch_cleanup_actions
     result.update(branch_cleanup_actions.contracts())
+    from core.web.services.local_assistant import platform_cleanup_actions
+    result.update(platform_cleanup_actions.contracts())
     result["assistant_settings_update"] = {**result["assistant_settings_update"],
         "description": result["assistant_settings_update"]["description"] + " 当前轮结束后自动刷新生效，不要求用户手动刷新或重启。"}
     # This native read action predates describe support. Its empty arguments
@@ -117,6 +119,9 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     if action in {"branch_cleanup_plan", "branch_cleanup_execute"}:
         from core.web.services.local_assistant import branch_cleanup_actions
         return branch_cleanup_actions.execute(action, parameters, runtime, governed=governed)
+    if action in {"platform_cleanup_overview", "platform_cleanup_plan", "platform_cleanup_execute"}:
+        from core.web.services.local_assistant import platform_cleanup_actions
+        return platform_cleanup_actions.execute(action, parameters, runtime, governed=governed)
     if action in {"preference_proposals", "preference_proposal_accept", "preference_proposal_reject", "dispatch_list", "management_requests",
                   "personal_knowledge_search", "personal_knowledge_ensure"}:
         from .discovery_actions import execute as execute_discovery

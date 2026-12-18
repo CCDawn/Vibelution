@@ -1831,6 +1831,22 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
                     "assistantOperationDescription": "删除选中的分支实例：停止实例、删除 worktree 目录和本地分支；主项目与当前工作区不可删，活跃 claim 一律拒绝。执行前应已把 branch_cleanup_plan 结果给用户确认。"}
         except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
             return {"assistantAction": action, "assistantArgumentsInvalid": True}
+    if action == "platform_cleanup_execute":
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+        if not is_launcher_assistant_process():
+            return {"assistantArgumentsInvalid": True}
+        try:
+            raw = args.get("arguments_json")
+            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            if not isinstance(values, dict):
+                raise ValueError("Invalid platform cleanup arguments")
+            from core.web.services.local_assistant.platform_cleanup_actions import PlatformCleanupExecute
+            validated = PlatformCleanupExecute.model_validate(values)
+            return {"assistantAction": action,
+                    "assistantTargets": {"planId": validated.plan_id, "fingerprint": validated.fingerprint},
+                    "assistantOperationDescription": "执行个人助理制定的一次性平台清理计划：重验计划未过期、指纹一致，并重扫确认条目仍可清理且未受保护后逐项删除或移入隔离区；不清归档/活跃会话、当前活跃构建/运行现场、存活实例或隔离期内条目。"}
+        except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
     if action == "dispatch_write":
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         if not is_launcher_assistant_process():

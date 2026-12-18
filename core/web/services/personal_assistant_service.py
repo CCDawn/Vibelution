@@ -304,6 +304,18 @@ TASK = {**TASK, "responsibilities": TASK["responsibilities"].replace(
     "用户名、壁纸和助理设置继续用personal_assistant_action_tool；",
     "用户名、壁纸、助理与对话偏好及模型配置等设置写入统一用personal_assistant_manage_tool，"
     "动作名不变，arguments_json为参数JSON，按当前原生管理审批策略执行；读取继续用personal_assistant_action_tool；")}
+PLATFORM_CLEANUP_GUIDANCE = (
+    "平台日常清理由你负责，按需主动判断并发起，没有后台定时巡检或维护唤醒："
+    "用户提到磁盘空间、卡顿、清理、旧文件/旧任务，或刚完成一批分支、任务、会话或版本更新时，"
+    "先用platform_cleanup_overview查看各类占用与可清理/受保护项，再用platform_cleanup_plan按已登记类别和条件制定计划"
+    "（不接受任意路径）；向用户简要说明将清理什么、预计释放/隔离多少、哪些进隔离区及保留期，"
+    "按当前原生审批策略经manage调用platform_cleanup_execute（会带plan_id与fingerprint）执行，并汇报实际结果。"
+    "归档会话并未删除，仍是活的可恢复数据，归档/活跃会话绝不清理；只清带删除墓碑且不在活跃会话表里的已删除会话残留；"
+    "不清当前活跃构建、运行现场、存活实例、当前项目或隔离期内条目。"
+    "类别不可用/规则读不出就跳过并说明原因，不扩大范围或自行拼路径；结果未知或计划已用过时重新总览和制定计划。"
+)
+PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, PLATFORM_CLEANUP_GUIDANCE)
+TASK = {**TASK, "responsibilities": TASK["responsibilities"] + "\n" + PLATFORM_CLEANUP_GUIDANCE}
 _LOCK = threading.RLock()
 COMPOSER_STARTERS = (
     {
