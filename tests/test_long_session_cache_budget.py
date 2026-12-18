@@ -18,7 +18,6 @@ import pytest
 
 from core.chat import conversation_ledger as conversation_ledger_module
 from core.chat import turn_journal
-from core.infrastructure import developer_sandbox
 from core.chat.conversation_ledger import (
     EVENT_ASSISTANT_MESSAGE,
     EVENT_BRANCH_REBASE,
@@ -34,6 +33,7 @@ from core.chat.turn_journal import (
     load_turn_events,
     turn_journal_path,
 )
+from core.infrastructure import developer_sandbox
 from core.infrastructure.cache_memory_budget import (
     ENTRY_BASE_BYTES,
     estimate_event_file_bytes,
@@ -46,6 +46,30 @@ from core.web.services.session import (
     signals_format,
     turn_steer,
 )
+
+
+def _fake_clock(start: float = 100.0, step: float = 1.0):
+    """Return a monotonically increasing tick source for deterministic LRU tests."""
+
+    current = [float(start)]
+
+    def tick() -> float:
+        current[0] += float(step)
+        return current[0]
+
+    return tick
+
+
+def _clock_time(**overrides):
+    """Proxy the stdlib time module with deterministic clock functions."""
+
+    class _TimeProxy:
+        def __getattr__(self, name: str):
+            if name in overrides:
+                return overrides[name]
+            return getattr(time, name)
+
+    return _TimeProxy()
 
 
 @pytest.fixture(autouse=True)
@@ -150,6 +174,11 @@ def _count_turn_item_projection(monkeypatch) -> list[str]:
 
 def test_projection_cache_byte_budget_evicts_lru_and_skips_oversized(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        projection,
+        "time",
+        _clock_time(perf_counter=_fake_clock()),
+    )
     messages = tuple({"role": "user", "content": "m" * 200} for _ in range(2))
     entry_weight = ENTRY_BASE_BYTES + estimate_serialized_bytes(messages)
     monkeypatch.setattr(
@@ -159,12 +188,9 @@ def test_projection_cache_byte_budget_evicts_lru_and_skips_oversized(tmp_path, m
     )
 
     projection._store_ledger_projection_cache_entry("proj-a", ("sig-a", 0, 1, 1), messages=messages)
-    time.sleep(0.002)
     projection._store_ledger_projection_cache_entry("proj-b", ("sig-b", 0, 1, 1), messages=messages)
-    time.sleep(0.002)
     # Hit refreshes proj-a's recency; storing proj-c must evict the older proj-b.
     assert projection._ledger_projection_cache_entry("proj-a", ("sig-a", 0, 1, 1)) is not None
-    time.sleep(0.002)
     projection._store_ledger_projection_cache_entry("proj-c", ("sig-c", 0, 1, 1), messages=messages)
 
     cache = projection._LEDGER_PROJECTION_CACHE
@@ -480,15 +506,14 @@ def test_journal_bridge_events_cache_byte_budget_and_oversized_skip(tmp_path, mo
         weight * 2 + 64,
     )
 
+    monkeypatch.setattr(journal_bridge, "_perf_counter", _fake_clock())
+
     def load(session_id: str):
         return journal_bridge.load_session_conversation_events_cached(session_id, project_root=root)
 
     assert len(load("bridge-a")) == 2
-    time.sleep(0.002)
     assert len(load("bridge-b")) == 2
-    time.sleep(0.002)
     assert len(load("bridge-a")) == 2  # cache hit refreshes recency
-    time.sleep(0.002)
     assert len(load("bridge-c")) == 2
 
     cache = journal_bridge._SESSION_CONVERSATION_EVENTS_CACHE
@@ -525,6 +550,11 @@ def test_turn_journal_prefix_cache_byte_budget_lru_and_oversized_skip(tmp_path, 
     path_a = turn_journal_path(tmp_path, "prefix-a")
     path_b = turn_journal_path(tmp_path, "prefix-b")
     path_c = turn_journal_path(tmp_path, "prefix-c")
+    monkeypatch.setattr(
+        turn_journal,
+        "time",
+        _clock_time(monotonic=_fake_clock()),
+    )
 
     assert len(load_turn_events(tmp_path, "prefix-a")) == 1
     cached_a = turn_journal._TURN_EVENTS_PREFIX_CACHE[str(path_a)]
@@ -537,9 +567,7 @@ def test_turn_journal_prefix_cache_byte_budget_lru_and_oversized_skip(tmp_path, 
     )
 
     assert len(load_turn_events(tmp_path, "prefix-b")) == 1
-    time.sleep(0.002)
     assert len(load_turn_events(tmp_path, "prefix-a")) == 1  # hit refreshes LRU
-    time.sleep(0.002)
     assert len(load_turn_events(tmp_path, "prefix-c")) == 1
 
     cache = turn_journal._TURN_EVENTS_PREFIX_CACHE
@@ -578,12 +606,15 @@ def test_conversation_ledger_disk_cache_byte_budget_lru_and_invalidation(tmp_pat
         "_CONVERSATION_EVENTS_DISK_CACHE_MAX_BYTES",
         weight * 2 + 64,
     )
+    monkeypatch.setattr(
+        conversation_ledger_module,
+        "time",
+        _clock_time(monotonic=_fake_clock()),
+    )
 
     assert len(load_conversation_events_cached(tmp_path, "disk-a")) == 1
     assert len(load_conversation_events_cached(tmp_path, "disk-b")) == 1
-    time.sleep(0.002)
     assert len(load_conversation_events_cached(tmp_path, "disk-a")) == 1  # hit refreshes LRU
-    time.sleep(0.002)
     assert len(load_conversation_events_cached(tmp_path, "disk-c")) == 1
 
     cache = conversation_ledger_module._CONVERSATION_EVENTS_DISK_CACHE
@@ -648,6 +679,11 @@ def test_visible_messages_cache_byte_budget_lru_and_oversized_skip(tmp_path, mon
     )
     monkeypatch.setattr(session_service, "_normalize_messages", normalize)
     signals_format._reset_session_ledger_visible_messages_cache()
+    monkeypatch.setattr(
+        signals_format,
+        "time",
+        _clock_time(monotonic=_fake_clock()),
+    )
 
     first = signals_format._session_ledger_visible_messages("visible-a")
     assert first == [{"role": "user", "content": "a" * 400}]
@@ -662,9 +698,7 @@ def test_visible_messages_cache_byte_budget_lru_and_oversized_skip(tmp_path, mon
     )
 
     signals_format._session_ledger_visible_messages("visible-b")
-    time.sleep(0.002)
     signals_format._session_ledger_visible_messages("visible-a")  # hit refreshes LRU
-    time.sleep(0.002)
     signals_format._session_ledger_visible_messages("visible-c")
 
     cache = signals_format._SESSION_LEDGER_VISIBLE_MESSAGES_CACHE
