@@ -16,6 +16,7 @@ from core.infrastructure.developer_sandbox import snapshot_formal_workspace_path
 import hashlib
 import json
 import logging
+import pickle
 import threading
 import time
 from collections import Counter
@@ -279,6 +280,7 @@ def _rebuild_stat_messages_snapshot(
         # Metrics still need canonical turn items, filtering and coalescing,
         # but never historical file checkpoints or per-turn work headers.
         include_display_metadata=False,
+        statistics_only=True,
         # The turn-item cache key must derive from the bundle-captured
         # signature: a lazy re-read here could capture a newer generation
         # than the snapshot skeleton and split the rebuild across two keys.
@@ -477,7 +479,7 @@ def _turn_item_cache_get(
         items, order = entry
     # Deep copies happen outside the global lock so one large response cannot
     # stall another session's turn-item lookup.
-    return deepcopy(items), deepcopy(order)
+    return _clone_projection_value(items), _clone_projection_value(order)
 
 
 def _turn_item_cache_put(
@@ -505,8 +507,8 @@ def _turn_item_cache_put(
             except ValueError:
                 pass
         return
-    snapshot_items = deepcopy(items)
-    snapshot_order = deepcopy(order)
+    snapshot_items = _clone_projection_value(items)
+    snapshot_order = _clone_projection_value(order)
     with _TURN_ITEM_CACHE_LOCK:
         if (
             len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE)
@@ -544,39 +546,79 @@ def _clear_turn_item_cache() -> None:
         _TURN_ITEM_CACHE_TOTAL_BYTES = 0
 
 
-def _turn_item_event_fingerprint(event: Any) -> bytes:
-    """Canonical content fingerprint for one active slice event."""
+def _clone_projection_value(value: Any) -> Any:
+    """Deep-copy JSON-like projection values without deepcopy dispatch overhead.
 
-    record = {
-        "schemaVersion": getattr(event, "schema_version", ""),
-        "eventId": str(getattr(event, "event_id", "") or ""),
-        "sessionId": str(getattr(event, "session_id", "") or ""),
-        "turnId": str(getattr(event, "turn_id", "") or ""),
-        "sequence": getattr(event, "sequence", 0),
-        "eventType": str(getattr(event, "event_type", "") or ""),
-        "status": str(getattr(event, "status", "") or ""),
-        "timestamp": str(getattr(event, "timestamp", "") or ""),
-        "source": str(getattr(event, "source", "") or ""),
-        "payload": getattr(event, "payload", None) or {},
-        "parentEventId": str(getattr(event, "parent_event_id", "") or ""),
-        "visibleInModel": bool(getattr(event, "visible_in_model", True)),
-        "projectionKind": str(getattr(event, "projection_kind", "") or ""),
-        "providerRole": str(getattr(event, "provider_role", "") or ""),
-        "toolCallId": str(getattr(event, "tool_call_id", "") or ""),
-        "correlationId": str(getattr(event, "correlation_id", "") or ""),
-        "sourceKind": str(getattr(event, "source_kind", "") or ""),
-    }
-    try:
-        serialized = json.dumps(
-            record,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
+    Turn items and provenance maps are plain dict/list/scalar trees. A direct
+    recursive copy keeps the caller/cache isolation contract while avoiding
+    ``copy.deepcopy``'s memo and arbitrary-type machinery; unexpected types
+    fall back to ``deepcopy`` so the helper stays behavior-compatible.
+    """
+
+    value_type = type(value)
+    if value_type is dict:
+        return {key: _clone_projection_value(item) for key, item in value.items()}
+    if value_type is list:
+        return [_clone_projection_value(item) for item in value]
+    if value_type is tuple:
+        return tuple(_clone_projection_value(item) for item in value)
+    if value_type is str or value_type is int or value_type is float or value_type is bool or value is None:
+        return value
+    return deepcopy(value)
+
+
+def _canonical_fingerprint_value(value: Any) -> Any:
+    """Order-insensitive, JSON-like freeze for content fingerprints."""
+
+    if isinstance(value, dict):
+        try:
+            items = sorted(value.items(), key=lambda item: str(item[0]))
+        except (TypeError, ValueError):
+            items = list(value.items())
+        return tuple(
+            (key, _canonical_fingerprint_value(item))
+            for key, item in items
         )
-    except (TypeError, ValueError, RecursionError):
-        serialized = repr(record)
-    return serialized.encode("utf-8", "surrogatepass")
+    if isinstance(value, (list, tuple)):
+        return tuple(_canonical_fingerprint_value(item) for item in value)
+    return value
+
+
+def _turn_item_event_fingerprint(event: Any) -> bytes:
+    """Content fingerprint for one active slice event.
+
+    The fingerprint only feeds an in-process cache key. ``pickle`` encodes the
+    same canonical field set as the previous sorted-JSON record faster while
+    remaining content-complete: any field or payload change produces different
+    bytes and therefore a cache miss, and dict key order stays insignificant.
+    """
+
+    raw_payload = getattr(event, "payload", None) or {}
+    record_head = (
+        getattr(event, "schema_version", ""),
+        str(getattr(event, "event_id", "") or ""),
+        str(getattr(event, "session_id", "") or ""),
+        str(getattr(event, "turn_id", "") or ""),
+        getattr(event, "sequence", 0),
+        str(getattr(event, "event_type", "") or ""),
+        str(getattr(event, "status", "") or ""),
+        str(getattr(event, "timestamp", "") or ""),
+        str(getattr(event, "source", "") or ""),
+    )
+    record_tail = (
+        str(getattr(event, "parent_event_id", "") or ""),
+        bool(getattr(event, "visible_in_model", True)),
+        str(getattr(event, "projection_kind", "") or ""),
+        str(getattr(event, "provider_role", "") or ""),
+        str(getattr(event, "tool_call_id", "") or ""),
+        str(getattr(event, "correlation_id", "") or ""),
+        str(getattr(event, "source_kind", "") or ""),
+    )
+    try:
+        payload = _canonical_fingerprint_value(raw_payload)
+        return pickle.dumps(record_head + (payload,) + record_tail, protocol=5)
+    except (TypeError, ValueError, pickle.PicklingError, RecursionError):
+        return repr(record_head + (raw_payload,) + record_tail).encode("utf-8", "surrogatepass")
 
 
 @dataclass
@@ -605,7 +647,26 @@ class _SessionJournalProjection:
         from .turn_steer import _sequence
 
         events = _service()._load_session_conversation_events_cached(str(session_id or "").strip())
-        items_order = sorted(events, key=lambda event: (event.sequence, event.event_id))
+        # Journal files are appended in sequence order; skip the O(n log n)
+        # tuple-key sort when the loaded stream is already ordered.
+        ordered = True
+        previous = None
+        for event in events:
+            if previous is not None and (
+                event.sequence < previous.sequence
+                or (
+                    event.sequence == previous.sequence
+                    and str(event.event_id or "") < str(previous.event_id or "")
+                )
+            ):
+                ordered = False
+                break
+            previous = event
+        items_order = (
+            list(events)
+            if ordered
+            else sorted(events, key=lambda event: (event.sequence, event.event_id))
+        )
         active_items = fold_active_events(items_order)
         # Legacy entry points differ only on tied sequence values. Preserve
         # stable provenance order rather than silently changing old logs.
@@ -654,6 +715,38 @@ class _SessionJournalProjection:
                 hasher.update(_turn_item_event_fingerprint(event))
         return hasher.hexdigest()
 
+    def _turn_slices(self, session_id: str, turn_id: str) -> tuple[list[Any], list[Any]]:
+        if session_id != self.session_id:
+            raise ValueError("Journal projection belongs to a different session")
+        self._ensure_active_slices(session_id)
+        items_events = self._items_events_by_turn.get(turn_id, [])
+        order_events = self._order_events_by_turn.get(turn_id, [])
+        return items_events, order_events
+
+    def for_turn_statistics(
+        self,
+        session_id: str,
+        turn_id: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Project one turn's raw journal items without the shared turn cache.
+
+        Statistics snapshots only need the canonical source items for one pass;
+        caching/fingerprinting every historical turn would outlive the request
+        with full-fidelity payloads the stats projection never keeps. The shared
+        active-slice fold is still reused, so branch analysis stays single-pass.
+        """
+
+        items_events, order_events = self._turn_slices(session_id, turn_id)
+        if not items_events and not order_events:
+            return [], {}
+        from core.chat.turn_journal import _session_turn_items_from_active_events
+        from .turn_steer import _display_item_order_provenance_from_active_events
+
+        return (
+            _session_turn_items_from_active_events(items_events, turn_id=turn_id),
+            _display_item_order_provenance_from_active_events(order_events, turn_id),
+        )
+
     def for_turn(self, session_id: str, turn_id: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         if session_id != self.session_id:
             raise ValueError("Journal projection belongs to a different session")
@@ -665,9 +758,7 @@ class _SessionJournalProjection:
         # An empty journal path means the signature carries no identity at all:
         # caching on it would let one projection answer another session read.
         cacheable = bool(self._signature[0])
-        self._ensure_active_slices(session_id)
-        items_events = self._items_events_by_turn.get(turn_id, [])
-        order_events = self._order_events_by_turn.get(turn_id, [])
+        items_events, order_events = self._turn_slices(session_id, turn_id)
         active = bool(items_events or order_events)
         cache_key: _TurnItemCacheKey | None = None
         # Inactive turns (cut off by a branch rebase or never present in this
@@ -703,7 +794,7 @@ class _SessionJournalProjection:
         for item in items:
             for key in ("metadata", "diagnosticSummary"):
                 if key in item:
-                    item[key] = deepcopy(item[key])
+                    item[key] = _clone_projection_value(item[key])
         return items, _display_item_order_provenance_from_active_events(
             order_events, turn_id,
         )
@@ -2480,6 +2571,7 @@ def _normalize_messages(
     include_timeline: bool = True,
     include_display_metadata: bool = True,
     include_turn_items: bool = True,
+    statistics_only: bool = False,
     journal_projection: _SessionJournalProjection | None = None,
 ) -> list[dict[str, Any]]:
     s = _service()
@@ -2493,6 +2585,11 @@ def _normalize_messages(
     timeline_lang = s.get_web_language() if include_timeline else ""
     normalized_start_index = max(1, int(source_start_index or 1))
     normalized_transcript_scope = s._normalize_session_detail_transcript_scope(transcript_scope)
+    statistics_only = bool(
+        statistics_only
+        and normalized_transcript_scope == "none"
+        and not include_timeline
+    )
     timeline_scope_turn_ids: set[str] | None = None
     if include_timeline and normalized_transcript_scope == "window":
         timeline_scope_turn_ids = {
@@ -2519,9 +2616,11 @@ def _normalize_messages(
     }
     # Always compute per-turn hosts so tool-event air bubbles can be collapsed even
     # when timeline/transcript enrichment is disabled for a payload window.
+    sanitized_content_by_index: dict[int, str] = {}
     timeline_target_indices = s._assistant_timeline_target_indices(
         raw_items,
         source_start_index=normalized_start_index,
+        content_cache=sanitized_content_by_index,
     )
     client_submission_id_by_turn: dict[str, str] = {}
     for raw in raw_items:
@@ -2555,48 +2654,111 @@ def _normalize_messages(
             and str(raw_metadata.get("kind") or "").strip() == "checkpoint"
         ):
             continue
-        content = s._sanitize_message_content(role, raw.get("content") or "")
-        thought = s._normalize_message_thought(raw, role=role)
-        mental_snapshot = s._normalize_mental_snapshot(raw.get("mental_snapshot") or raw.get("mentalSnapshot"))
-        tool_calls = s._normalize_message_tool_calls(raw.get("tool_calls") or raw.get("toolCalls") or raw.get("tools") or [])
-        feedback_events = s._normalize_message_feedback_events(raw.get("feedback_events") or raw.get("feedbackEvents") or [])
-        raw_message_attachments = raw.get("attachments") or raw.get("imageAttachments") or []
-        attachments = [
-            *s._normalize_message_attachments(raw_message_attachments),
-            # Privacy mask rows survive the generic normalizer's drop so a
-            # reloaded bubble can still render the user_secret chip.
-            *_user_secret_attachment_rows(raw_message_attachments),
-        ]
-        reference_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
-        raw_references = raw.get("references") or reference_metadata.get("sessionReferences") or []
-        references = []
-        seen_reference_ids: set[str] = set()
-        for raw_reference in list(raw_references):
-            if len(references) >= conversation_references.KNOWLEDGE_FILE_MAX_REFERENCES_PER_TURN:
-                break
-            if not isinstance(raw_reference, dict):
-                continue
-            kind = str(raw_reference.get("kind") or "session").strip().lower()
-            normalizer = (
-                s._normalize_session_references if kind == "session"
-                else conversation_references.normalize_knowledge_file_references
+        raw_content = raw.get("content") or ""
+        if role == "assistant" and index in sanitized_content_by_index:
+            content = sanitized_content_by_index[index]
+        else:
+            content = s._sanitize_message_content(role, raw_content) if raw_content else ""
+        raw_thought = raw.get("thought") or ""
+        if role == "assistant" and (raw_thought or raw_content):
+            thought = s._normalize_message_thought(raw, role=role)
+        else:
+            thought = ""
+        raw_mental_snapshot = raw.get("mental_snapshot") or raw.get("mentalSnapshot")
+        mental_snapshot = (
+            s._normalize_mental_snapshot(raw_mental_snapshot)
+            if raw_mental_snapshot
+            else None
+        )
+        # Statistics projections never read the UI-only side envelopes
+        # (feedback timeline, attachments, references, raw toolCalls): only
+        # message retention/counts and metric fields survive into the stats
+        # fold. A row with text/thought or a compression marker is already
+        # retained and can never be an ephemeral tool shell, so its side
+        # envelopes can be skipped entirely.
+        skip_side_envelopes = bool(
+            statistics_only and (content or thought or is_context_compression_marker)
+        )
+        if skip_side_envelopes:
+            feedback_events = []
+            attachments = []
+            references = []
+            raw_tool_calls = []
+        else:
+            raw_feedback_events = raw.get("feedback_events") or raw.get("feedbackEvents") or []
+            feedback_events = (
+                s._normalize_message_feedback_events(raw_feedback_events)
+                if raw_feedback_events
+                else []
             )
-            for reference in normalizer([raw_reference]):
-                reference_id = reference["referenceId"]
-                if reference_id not in seen_reference_ids:
-                    seen_reference_ids.add(reference_id)
-                    references.append(reference)
-        if (
+            raw_message_attachments = raw.get("attachments") or raw.get("imageAttachments") or []
+            attachments = (
+                [
+                    *s._normalize_message_attachments(raw_message_attachments),
+                    # Privacy mask rows survive the generic normalizer's drop so a
+                    # reloaded bubble can still render the user_secret chip.
+                    *_user_secret_attachment_rows(raw_message_attachments),
+                ]
+                if raw_message_attachments
+                else []
+            )
+            reference_metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+            raw_references = raw.get("references") or reference_metadata.get("sessionReferences") or []
+            references = []
+            if raw_references:
+                seen_reference_ids: set[str] = set()
+                for raw_reference in list(raw_references):
+                    if len(references) >= conversation_references.KNOWLEDGE_FILE_MAX_REFERENCES_PER_TURN:
+                        break
+                    if not isinstance(raw_reference, dict):
+                        continue
+                    kind = str(raw_reference.get("kind") or "session").strip().lower()
+                    normalizer = (
+                        s._normalize_session_references if kind == "session"
+                        else conversation_references.normalize_knowledge_file_references
+                    )
+                    for reference in normalizer([raw_reference]):
+                        reference_id = reference["referenceId"]
+                        if reference_id not in seen_reference_ids:
+                            seen_reference_ids.add(reference_id)
+                            references.append(reference)
+            raw_tool_calls = raw.get("tool_calls") or raw.get("toolCalls") or raw.get("tools") or []
+        base_empty_without_tool_calls = (
             not content
             and not thought
             and mental_snapshot is None
-            and not tool_calls
             and not feedback_events
             and not attachments
             and not references
+        )
+        raw_metadata_kind = (
+            str(raw_metadata.get("kind") or "").strip().lower()
+            if isinstance(raw_metadata, dict)
+            else ""
+        )
+        if (
+            role == "assistant"
+            and base_empty_without_tool_calls
+            and raw_metadata_kind in _TOOL_EVENT_BUBBLE_KINDS
             and not is_context_compression_marker
         ):
-            continue
+            # Pure tool-journal shells: normalization can't make an empty shell
+            # visible, and the timeline target check decides survival before any
+            # tool-call payload is parsed.
+            turn_id = s._message_turn_id(raw)
+            if not turn_id or timeline_target_indices.get(turn_id) != index:
+                continue
+            tool_calls = s._normalize_message_tool_calls(raw_tool_calls) if raw_tool_calls else []
+            if not tool_calls:
+                continue
+        else:
+            tool_calls = s._normalize_message_tool_calls(raw_tool_calls) if raw_tool_calls else []
+            if (
+                base_empty_without_tool_calls
+                and not tool_calls
+                and not is_context_compression_marker
+            ):
+                continue
         if (
             role == "user"
             and isinstance(raw_metadata, dict)
@@ -2826,7 +2988,7 @@ def _normalize_messages(
                 entry["content"] = s._complete_turn_error_visible_content(entry["content"], metadata)
         if role == "assistant":
             if not turn_items and include_turn_items:
-                turn_items = s._build_session_turn_items_projection(
+                turn_items_kwargs = dict(
                     session_id=conversation_id,
                     turn_id=turn_id,
                     message_id=entry["id"],
@@ -2839,6 +3001,14 @@ def _normalize_messages(
                     stage=raw.get("streamStage"),
                     journal_projection=journal_projection,
                 )
+                if statistics_only:
+                    turn_items = _build_session_statistics_turn_items_projection(
+                        **turn_items_kwargs,
+                    )
+                else:
+                    turn_items = s._build_session_turn_items_projection(
+                        **turn_items_kwargs,
+                    )
             assistant_status = (
                 "running"
                 if bool(raw.get("streaming"))
@@ -3218,6 +3388,7 @@ def _session_detail_messages_with_window(
             # Metrics still need canonical turn items, filtering and coalescing,
             # but never historical file checkpoints or per-turn work headers.
             include_display_metadata=False,
+            statistics_only=True,
             journal_projection=journal_projection,
         )
         if ledger_signature is not None:
@@ -3410,10 +3581,10 @@ def _merge_live_thought_into_turn_items(
     finished streaming.
     """
     s = _service()
-    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
     thought_text = s._sanitize_thought_text(thought)
     if not thought_text:
-        return merged
+        return [item for item in list(items or []) if isinstance(item, dict)]
+    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
 
     reasoning_index = next(
         (index for index, item in enumerate(merged) if _is_session_turn_reasoning_item(item)),
@@ -3525,10 +3696,10 @@ def _merge_live_content_into_turn_items(
     and assistant_delta share the package_cells path with settled detail.
     """
     s = _service()
-    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
     content_text = s._sanitize_message_content("assistant", content)
     if not content_text:
-        return merged
+        return [item for item in list(items or []) if isinstance(item, dict)]
+    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
 
     final_index = next(
         (index for index, item in enumerate(merged) if _is_session_turn_final_answer_item(item)),
@@ -3722,14 +3893,14 @@ def _merge_live_reasoning_cells_into_turn_items(
     """Merge each feedback reasoning segment by stable identity, never as one turn blob."""
 
     s = _service()
-    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
     reasoning_cells = [
         (index, cell)
         for index, cell in enumerate(list((codex_transcript or {}).get("cells") or []), start=1)
         if isinstance(cell, dict) and str(cell.get("kind") or "").strip() == "reasoning_summary"
     ]
     if not reasoning_cells:
-        return merged, False
+        return [item for item in list(items or []) if isinstance(item, dict)], False
+    merged = [dict(item) for item in list(items or []) if isinstance(item, dict)]
 
     next_sequence = max((s._coerce_nonnegative_int(item.get("sequence")) for item in merged), default=0)
     # A frame can replay every previous cell. Index the frame once, counting
@@ -3789,6 +3960,223 @@ def _merge_live_reasoning_cells_into_turn_items(
             texts[live_text_key] += 1
         merged.append(live_item)
     return merged, True
+
+
+# Statistics snapshots feed only ``_session_runtime_metrics`` (context size,
+# tool-call count, provider cache aggregates). Re-projecting full v3 turn items
+# for every historical assistant message built large metadata/diagnostic
+# dictionaries, canonical copies and cache snapshots that the metrics never
+# read. The compact path keeps the same journal source, live content/thought
+# merges, canonical type/text extraction and coalescing identity, but emits
+# only the fields the metric fold consumes.
+_STATISTICS_TURN_ITEM_SOURCE_KEYS = frozenset(
+    {
+        "type",
+        "kind",
+        "channel",
+        "phase",
+        "status",
+        "provisional",
+        "terminal",
+        "sequence",
+        "revision",
+        "itemId",
+        "id",
+        "callId",
+        "toolName",
+        "title",
+        "summary",
+        "input",
+        "output",
+        "text",
+        "messageId",
+        "source",
+    }
+)
+
+
+def _compact_statistics_source_item(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        key: item[key]
+        for key in _STATISTICS_TURN_ITEM_SOURCE_KEYS
+        if key in item
+    }
+
+
+def _compact_canonical_item_for_statistics(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Reduce an already-canonical v3 item to metric-relevant fields."""
+
+    compact: dict[str, Any] = {}
+    for key in ("id", "itemId", "type", "sequence", "text", "summary", "toolName", "input", "output"):
+        value = item.get(key)
+        if value not in (None, ""):
+            compact[key] = value
+    return compact
+
+
+def _compact_canonicalize_session_turn_items_for_statistics(
+    items: list[dict[str, Any]] | None,
+    *,
+    session_id: str,
+    turn_id: str,
+    order_provenance: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Metric-only counterpart of ``_canonicalize_session_turn_items_for_protocol``.
+
+    Preserves item identity (``itemId``/``id``), resolved protocol type, the
+    sanitized display-length fields and the same ordering/sequence derivation;
+    everything else in the v3 DTO is omitted because the statistics fold never
+    reads it. Coalescing still sees the same identity keys and length-bearing
+    values as the full path.
+    """
+
+    s = _service()
+    canonical: list[dict[str, Any]] = []
+    for index, raw in enumerate(items or []):
+        if not isinstance(raw, dict):
+            continue
+        raw_type = str(raw.get("type") or raw.get("kind") or "status").strip().lower()
+        item_type = _SESSION_TURN_ITEM_TYPE_ALIASES.get(raw_type, raw_type)
+        if item_type not in _SESSION_TURN_ITEM_TYPES:
+            item_type = "status"
+        item_id = str(raw.get("itemId") or raw.get("id") or "").strip()
+        if not item_id:
+            item_id = f"{s._session_turn_item_base_id(session_id, turn_id or 'turn')}-{index + 1}"
+        origin = (order_provenance or {}).get(item_id) or (order_provenance or {}).get(
+            f"call:{str(raw.get('callId') or '').strip()}"
+        )
+        if origin:
+            item_id = str(origin.get("itemId") or item_id)
+        revision = max(0, int(raw.get("revision") or 0))
+        text = s._sanitize_message_content(
+            "assistant",
+            raw.get("text") or raw.get("summary") or raw.get("title") or "",
+        )
+        compact: dict[str, Any] = {
+            "id": f"{item_id}:{revision}",
+            "itemId": item_id,
+            "type": item_type,
+            "sequence": max(0, int(raw.get("sequence") or index + 1)),
+        }
+        summary = str(raw.get("summary") or "").strip()
+        if summary:
+            compact["summary"] = summary
+        if item_type == "tool_call":
+            compact["toolName"] = str(raw.get("toolName") or raw.get("title") or "tool").strip()
+            input_text = str(raw.get("input") or "").strip()
+            if input_text:
+                compact["input"] = input_text
+            if text:
+                compact["output"] = text
+        elif item_type != "retry" and text:
+            # The full protocol carries reason (not text) for retries;
+            # metrics never count retry text, so keep the same zero shape.
+            compact["text"] = text
+        canonical.append(compact)
+    return sorted(
+        canonical,
+        key=lambda item: (int(item.get("sequence") or 0), str(item.get("itemId") or "")),
+    )
+
+
+def _build_session_statistics_turn_items_projection(
+    *,
+    session_id: str,
+    turn_id: str,
+    message_id: str,
+    content: Any = "",
+    thought: Any = "",
+    mental_snapshot: Mapping[str, Any] | None = None,
+    done: bool = False,
+    source: str = "session_detail",
+    metadata: Mapping[str, Any] | None = None,
+    stage: Any = "",
+    journal_projection: _SessionJournalProjection | None = None,
+) -> list[dict[str, Any]]:
+    """Project compact turn items with full-path metric equivalence."""
+
+    s = _service()
+    if journal_projection is not None and journal_projection.session_id != session_id:
+        raise ValueError("Journal projection belongs to a different session")
+    normalized_metadata = dict(metadata or {})
+    normalized_turn_id = str(
+        turn_id
+        or normalized_metadata.get("turnId")
+        or normalized_metadata.get("turn_id")
+        or ""
+    ).strip()
+    normalized_message_id = str(message_id or "").strip()
+    metadata_kind = str(normalized_metadata.get("kind") or "").strip()
+    fallback_required = (
+        not normalized_turn_id
+        or metadata_kind in {"context_compression_marker", "turn_error"}
+        or normalized_metadata.get("providerFailure") is True
+    )
+    if not fallback_required:
+        if journal_projection is None:
+            journal_projection = _SessionJournalProjection(session_id)
+        canonical_items, order_provenance = journal_projection.for_turn_statistics(
+            session_id,
+            normalized_turn_id,
+        )
+        response_origin = order_provenance.get("latest:agent_message")
+        if response_origin:
+            order_provenance[s._session_turn_agent_message_item_id(session_id, normalized_turn_id)] = response_origin
+            if not done and source in {"assistant_delta", "session_live_overlay"}:
+                offset = s._coerce_nonnegative_int(response_origin.get("contentOffset"))
+                content = str(content or "")[offset:]
+        if canonical_items:
+            source_items = [
+                _compact_statistics_source_item(item)
+                for item in canonical_items
+                if isinstance(item, dict)
+            ]
+            merged = _merge_live_content_into_turn_items(
+                source_items,
+                session_id=session_id,
+                turn_id=normalized_turn_id,
+                message_id=normalized_message_id,
+                content=content,
+                done=done,
+                source=source,
+            )
+            # The statistics path never carries a codex transcript, so
+            # reasoning-cell merges are absent and the aggregate thought bridge
+            # always applies (matching the full builder's no-cells branch).
+            merged = _merge_live_thought_into_turn_items(
+                merged,
+                session_id=session_id,
+                turn_id=normalized_turn_id,
+                message_id=normalized_message_id,
+                thought=thought,
+                done=done,
+                source=source,
+                stage=stage,
+            )
+            return _compact_canonicalize_session_turn_items_for_statistics(
+                merged,
+                session_id=session_id,
+                turn_id=normalized_turn_id,
+                order_provenance=order_provenance,
+            )
+    full_items = s._build_session_turn_items_projection(
+        session_id=session_id,
+        turn_id=turn_id,
+        message_id=message_id,
+        content=content,
+        thought=thought,
+        mental_snapshot=mental_snapshot,
+        done=done,
+        source=source,
+        metadata=normalized_metadata,
+        stage=stage,
+        journal_projection=journal_projection,
+    )
+    return [
+        _compact_canonical_item_for_statistics(item)
+        for item in full_items
+        if isinstance(item, dict)
+    ]
 
 
 def _build_session_turn_items_projection(
@@ -3880,26 +4268,29 @@ def _build_session_turn_items_projection(
                 offset = s._coerce_nonnegative_int(response_origin.get("contentOffset"))
                 content = str(content or "")[offset:]
         if canonical_items:
-            stamped = s._stamp_turn_items_message_id(canonical_items, normalized_message_id)
-            stamped = _merge_live_tool_start_metadata_into_turn_items(
-                stamped,
-                codex_transcript,
-                session_id=session_id,
-                turn_id=normalized_turn_id,
-                message_id=normalized_message_id,
-                source=source,
-            )
-            stamped, has_reasoning_cells = _merge_live_reasoning_cells_into_turn_items(
-                stamped,
-                codex_transcript,
-                session_id=session_id,
-                turn_id=normalized_turn_id,
-                message_id=normalized_message_id,
-                source=source,
-                order_provenance=order_provenance,
-            )
+            working_items = list(canonical_items)
+            if codex_transcript:
+                working_items = _merge_live_tool_start_metadata_into_turn_items(
+                    working_items,
+                    codex_transcript,
+                    session_id=session_id,
+                    turn_id=normalized_turn_id,
+                    message_id=normalized_message_id,
+                    source=source,
+                )
+                working_items, has_reasoning_cells = _merge_live_reasoning_cells_into_turn_items(
+                    working_items,
+                    codex_transcript,
+                    session_id=session_id,
+                    turn_id=normalized_turn_id,
+                    message_id=normalized_message_id,
+                    source=source,
+                    order_provenance=order_provenance,
+                )
+            else:
+                has_reasoning_cells = False
             merged = _merge_live_content_into_turn_items(
-                stamped,
+                working_items,
                 session_id=session_id,
                 turn_id=normalized_turn_id,
                 message_id=normalized_message_id,
@@ -4103,6 +4494,23 @@ def _build_session_turn_items_projection(
     )
 
 
+_SESSION_TURN_ITEM_TYPE_ALIASES = {
+    "assistant_message": "agent_message",
+    "assistant_text": "agent_message",
+    "commentary": "agent_message",
+    "analysis": "reasoning",
+    "thought": "reasoning",
+    "tool_result": "tool_call",
+    "tool": "tool_call",
+    "tool_call_started": "tool_call",
+    "retrying": "retry",
+    "model_retry": "retry",
+}
+_SESSION_TURN_ITEM_TYPES = frozenset(
+    {"agent_message", "reasoning", "tool_call", "retry", "status", "error"}
+)
+
+
 def _canonicalize_session_turn_items_for_protocol(
     items: list[dict[str, Any]] | None,
     *,
@@ -4122,19 +4530,8 @@ def _canonicalize_session_turn_items_for_protocol(
         if not isinstance(raw, dict):
             continue
         raw_type = str(raw.get("type") or raw.get("kind") or "status").strip().lower()
-        item_type = {
-            "assistant_message": "agent_message",
-            "assistant_text": "agent_message",
-            "commentary": "agent_message",
-            "analysis": "reasoning",
-            "thought": "reasoning",
-            "tool_result": "tool_call",
-            "tool": "tool_call",
-            "tool_call_started": "tool_call",
-            "retrying": "retry",
-            "model_retry": "retry",
-        }.get(raw_type, raw_type)
-        if item_type not in {"agent_message", "reasoning", "tool_call", "retry", "status", "error"}:
+        item_type = _SESSION_TURN_ITEM_TYPE_ALIASES.get(raw_type, raw_type)
+        if item_type not in _SESSION_TURN_ITEM_TYPES:
             item_type = "status"
         raw_status = str(raw.get("status") or "").strip().lower()
         raw_semantic_status = str(

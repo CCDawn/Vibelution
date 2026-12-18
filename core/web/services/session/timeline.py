@@ -10,10 +10,14 @@ from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 from collections.abc import Iterable
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
+
+from core.infrastructure.cache_memory_budget import estimate_serialized_bytes
 
 
 def _service():
@@ -134,7 +138,12 @@ def _persist_session_preflight_rejection(
     return turn_error
 
 
-def _assistant_timeline_target_indices(items: list[Any], *, source_start_index: int = 1) -> dict[str, int]:
+def _assistant_timeline_target_indices(
+    items: list[Any],
+    *,
+    source_start_index: int = 1,
+    content_cache: dict[int, str] | None = None,
+) -> dict[str, int]:
     s = _service()
     targets: dict[str, int] = {}
     first_assistant_by_turn: dict[str, int] = {}
@@ -144,10 +153,13 @@ def _assistant_timeline_target_indices(items: list[Any], *, source_start_index: 
         if str(raw.get("role") or "").strip().lower() != "assistant":
             continue
         turn_id = s._message_turn_id(raw)
+        raw_content = raw.get("content") or ""
+        content = s._sanitize_message_content("assistant", raw_content) if raw_content else ""
+        if content_cache is not None:
+            content_cache[index] = content
         if not turn_id:
             continue
         first_assistant_by_turn.setdefault(turn_id, index)
-        content = s._sanitize_message_content("assistant", raw.get("content") or "")
         if content:
             targets[turn_id] = index
     for turn_id, index in first_assistant_by_turn.items():
@@ -597,6 +609,73 @@ def _normalize_message_feedback_events(value: Any) -> list[dict[str, Any]]:
     return events
 
 
+# Window transcript reads pass a scoped turn-id set, so their timeline map is
+# deterministic for one ledger signature + turn set but never fills the shared
+# full-projection snapshot. A small bounded LRU keeps repeated window polls
+# from rescanning the whole journal each time; the key includes the resolved
+# projection namespace, the signed ledger file revision and the exact scoped
+# turn set, so any append/rebuild misses immediately.
+_ASSISTANT_TIMELINE_SCOPED_CACHE_MAX_ENTRIES = 32
+_ASSISTANT_TIMELINE_SCOPED_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_ASSISTANT_TIMELINE_SCOPED_CACHE_LOCK = threading.Lock()
+_ASSISTANT_TIMELINE_SCOPED_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def _reset_assistant_timeline_scoped_cache() -> None:
+    with _ASSISTANT_TIMELINE_SCOPED_CACHE_LOCK:
+        _ASSISTANT_TIMELINE_SCOPED_CACHE.clear()
+
+
+def _scoped_timeline_cache_get(
+    key: tuple[Any, ...],
+) -> dict[str, list[dict[str, Any]]] | None:
+    with _ASSISTANT_TIMELINE_SCOPED_CACHE_LOCK:
+        entry = _ASSISTANT_TIMELINE_SCOPED_CACHE.get(key)
+        if entry is None:
+            return None
+        entry["last_access"] = time.perf_counter()
+        payload = entry.get("payload") or {}
+    # Timeline entries are flat scalar dicts; copy them so a caller mutating a
+    # returned feedback row cannot poison the cached scoped result.
+    return {turn_id: [dict(item) for item in items] for turn_id, items in payload.items()}
+
+
+def _scoped_timeline_cache_put(
+    key: tuple[Any, ...],
+    result: dict[str, list[dict[str, Any]]],
+) -> None:
+    payload = {
+        turn_id: tuple(dict(item) for item in items)
+        for turn_id, items in result.items()
+    }
+    weight = estimate_serialized_bytes(payload)
+    with _ASSISTANT_TIMELINE_SCOPED_CACHE_LOCK:
+        cache = _ASSISTANT_TIMELINE_SCOPED_CACHE
+        if weight > _ASSISTANT_TIMELINE_SCOPED_CACHE_MAX_BYTES:
+            cache.pop(key, None)
+            return
+        cache[key] = {
+            "payload": payload,
+            "weight": weight,
+            "last_access": time.perf_counter(),
+        }
+        while len(cache) > _ASSISTANT_TIMELINE_SCOPED_CACHE_MAX_ENTRIES:
+            oldest = min(
+                cache,
+                key=lambda cached_key: float(cache[cached_key].get("last_access") or 0.0),
+            )
+            cache.pop(oldest, None)
+        while cache and (
+            sum(int(entry.get("weight") or 0) for entry in cache.values())
+            > _ASSISTANT_TIMELINE_SCOPED_CACHE_MAX_BYTES
+        ):
+            oldest = min(
+                cache,
+                key=lambda cached_key: float(cache[cached_key].get("last_access") or 0.0),
+            )
+            cache.pop(oldest, None)
+
+
 def _assistant_timeline_events_by_turn(
     conversation_id: str,
     *,
@@ -625,6 +704,7 @@ def _assistant_timeline_events_by_turn(
         signature = s._session_conversation_events_signature(normalized_session_id)
     from .projection import (
         _ledger_projection_cache_entry,
+        _ledger_projection_cache_key,
         _store_ledger_projection_cache_entry,
     )
 
@@ -636,6 +716,16 @@ def _assistant_timeline_events_by_turn(
             for turn_id, items in cached_by_turn.items()
             if scoped_turn_ids is None or turn_id in scoped_turn_ids
         }
+    scoped_cache_key: tuple[Any, ...] | None = None
+    if scoped_turn_ids is not None and bool(signature and signature[0]):
+        scoped_cache_key = (
+            _ledger_projection_cache_key(normalized_session_id),
+            tuple(signature),
+            tuple(sorted(scoped_turn_ids)),
+        )
+        scoped_cached = _scoped_timeline_cache_get(scoped_cache_key)
+        if scoped_cached is not None:
+            return scoped_cached
     events_by_turn: dict[str, list[dict[str, Any]]] = {}
     tool_event_keys: dict[str, dict[str, int]] = {}
     journal_events = list(s._load_session_conversation_events_cached(normalized_session_id))
@@ -731,6 +821,8 @@ def _assistant_timeline_events_by_turn(
                 turn_id: tuple(items) for turn_id, items in result.items()
             },
         )
+    elif scoped_cache_key is not None:
+        _scoped_timeline_cache_put(scoped_cache_key, result)
     return result
 
 
