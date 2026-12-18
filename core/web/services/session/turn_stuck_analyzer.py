@@ -60,6 +60,7 @@ __all__ = [
     "append_tool_call_records",
     "is_turn_stuck_detection_enabled",
     "normalize_tool_value",
+    "normalize_observation",
     "records_from_tool_trace",
     "thresholds_from_env",
 ]
@@ -237,6 +238,21 @@ def normalize_tool_value(value: Any) -> Any:
     return text
 
 
+# A wait counter is clock noise, but counts of completed jobs, offsets,
+# percentages and phase transitions must remain visible to both guards.
+_WAIT_CLOCK = re.compile(
+    r"\b(pending|waiting|queued|running)\s+(?:tick|heartbeat|elapsed)\s*[=:]?\s*\d+(?:\.\d+)?(?:ms|s)?\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_observation(value: Any) -> Any:
+    normalized = normalize_tool_value(value)
+    if isinstance(normalized, str):
+        return _WAIT_CLOCK.sub(r"\1 <clock>", normalized)
+    return normalized
+
+
 def _full_signature(record: ToolCallRecord) -> str:
     """Signature binding tool name + arguments + outcome + observation."""
 
@@ -244,7 +260,7 @@ def _full_signature(record: ToolCallRecord) -> str:
         "name": normalize_tool_value(record.tool_name),
         "arguments": normalize_tool_value(record.arguments),
         "failed": bool(record.failed),
-        "observation": normalize_tool_value(record.error_text),
+        "observation": normalize_observation(record.error_text),
     }
     return _canonical_hash(payload)
 

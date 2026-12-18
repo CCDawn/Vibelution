@@ -1932,3 +1932,62 @@ def test_model_recovery_only_for_bound_native_provider_failure():
         assert not DispatchService._model_recovery(dict(row, receipt={**failure, **change}))
     for change in ({"lastError": {"code": "OFFLINE"}}, {"sourceRef": None}, {"retryOf": "other"}):
         assert not DispatchService._model_recovery({**row, **change, "receipt": failure})
+@pytest.mark.asyncio
+async def test_platform_followup_projects_summary_is_scoped_paged_and_fault_isolated(tmp_path, monkeypatch):
+    import asyncio
+
+    from core.assistant_runtime import dispatch
+    from core.assistant_runtime.actions import bind_actions, execute_action, unbind_actions
+
+    roots = {k: tmp_path / k for k in ("a", "b", "c", "d", "e", "f")}
+    for root in roots.values():
+        root.mkdir()
+
+    class Client:
+        def __init__(self, root, **kwargs):
+            self.root = root
+
+        async def diagnostics(self):
+            if self.root.name == "b":
+                raise BackendClientError("offline", code="BACKEND_UNAVAILABLE", reason="runtime_descriptor_missing")
+
+    calls = []
+    service = DispatchService(tmp_path / "profile", roots, client_factory=Client)
+
+    async def overview(key, *, sections):
+        calls.append(key)
+        if key == "c":
+            raise DispatchError("private detail", code="SCOPE_DENIED")
+        if key == "d":
+            await anyio.sleep_forever()
+        if key == "f":
+            service.suspend_projects()
+        return {"projectId": key, "anomalies": ["private details"], "untrustedContent": True,
+                "inventory": {"status": "partial", "activeOperations": {
+                    "available": True, "total": 4, "partial": True, "incompleteKinds": ["session_turn"],
+                    "attentionByKind": {"research_run": 2}}},
+                "recentErrors": {"status": "unavailable", "errorCount": 0},
+                "dispatches": {"status": "available", "pendingApprovalsCount": 1, "stuckOrFailedCount": 2}}
+
+    monkeypatch.setattr(dispatch, "_PROJECT_OVERVIEW_SECONDS", 0.2)
+    monkeypatch.setattr(service.management, "platform_overview", overview)
+    bind_actions(service, asyncio.get_running_loop())
+    try:
+        plain = await asyncio.to_thread(execute_action, "projects", {})
+        assert not calls and plain["nextOffset"] is None
+        page = await asyncio.to_thread(execute_action, "projects", {"include_overview": True})
+        assert page["nextOffset"] == 4 and sorted(calls) == ["a", "c", "d"]
+        assert page["skippedProjects"][0]["projectId"] == "b"
+        assert "private" not in json.dumps(page)
+        summary, denied, slow = [row["overview"] for row in page["projects"]]
+        assert summary["attentionByKind"] == {"research_run": 2}
+        assert summary["incompleteKinds"] == ["session_turn"] and summary["activeOperations"] == 4
+        assert summary["pendingApprovals"] == 1 and summary["stuckOrFailedDispatches"] == 2
+        assert "errors24h" not in summary and summary["recentErrors"] == "unavailable"
+        assert denied == {"status": "unavailable"}
+        assert slow == {"status": "timeout"}
+        with pytest.raises(DispatchError, match="授权"):
+            await service.available_projects(include_overview=True, offset=4, expected_revision=page["registryRevision"])
+        assert service.list_dispatches() == []
+    finally:
+        unbind_actions(service)

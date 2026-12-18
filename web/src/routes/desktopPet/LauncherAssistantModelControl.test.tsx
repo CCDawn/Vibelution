@@ -235,6 +235,14 @@ it("retains a current model absent from the catalogue and locks pending configur
     expect(options().some(node => (node.textContent || "").includes("另一个模型"))).toBe(false);
   });
 
+  it("distinguishes legacy catalogues from providers explicitly turned off", async () => {
+    const { trigger } = await renderControl({ choices: [{ ...CHOICES[0], providerEnabled: undefined }] });
+    await act(async () => trigger.click());
+    expect(document.body.textContent).toContain("未收到服务商状态");
+    expect(document.body.textContent).not.toContain("此服务未启用");
+    expect(options().every(node => node.disabled)).toBe(true);
+  });
+
   it("keeps the bound model visible when its provider is disabled", async () => {
     const choices = [{ ...CHOICES[0], providerLabel: "停用服务", providerEnabled: false }];
     const { trigger } = await renderControl({ choices });

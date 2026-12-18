@@ -37,7 +37,11 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 
 ## 运行巡检与未知操作
 
-`runtime_list` / `runtime_get` 投影原生 Session Turn、runtime task、external task、Team、supervised、self-evolution、Research 元数据，携带 snapshot、分页与逐来源 coverage。`runtime_watch` / `patrol` 按有界页面观察失败、停滞和来源变化，再通过原生助理续接处理。观察范围受项目授权和可达性限制，不是所有登记项目的原子运行快照；checkpoint 不成为第二运行索引。空页、缺项或来源消失都不能证明任务结束或项目空闲。
+跨项目巡检用 `projects(include_overview=true)`，每页最多 4 个已登记项目。沿用 `nextOffset` 和 `registryRevision` 翻页。仅对本页可达项目并发读取 `platform:overview:read` 范围内的计数，保留跳过的项目及原因。授权变化后丢弃整页并从头读取。默认不取汇总。
+
+按项目列出待跟进类型、运行数量、待审批、卡住或失败的派遣和近 24 小时错误。各项可能重叠，不能相加当成任务总数。超时、未授权、`partial` 和 `incompleteKinds` 要单独说明。单项目 `platform_overview` 的会话计数仅覆盖实时控制器、调度与持久队列，历史日志里的待续接会话由运行巡检跟进。按 `attentionByKind` 用 `runtime_list(state=all)` 续页，再用 `runtime_get` 核对具体对象，遵守原有授权和审批。
+
+`runtime_list` / `runtime_get` 投影原生 Session Turn、session_queue、runtime task、external task、Team、supervised、self-evolution、Research 元数据，携带 snapshot、分页与逐来源 coverage。`runtime_watch` / `patrol` 按有界页面观察失败、停滞和来源变化，再通过原生助理续接处理。观察范围受项目授权和可达性限制，不是所有登记项目的原子运行快照；checkpoint 不成为第二运行索引。空页、缺项或来源消失都不能证明任务结束或项目空闲。
 
 控制使用对象当前返回的 `commands`、精确 owner 引用及 revision。`revisionCheck=preflight_only` 只代表预检，原生 owner 仍决定能否执行。`accepted`、`stopRequested`、`restart_queued`、外层管理 `completed` 均不等于业务终态，之后读取原对象核验。
 

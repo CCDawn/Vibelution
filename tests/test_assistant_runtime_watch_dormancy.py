@@ -404,3 +404,66 @@ def test_state_validation_accepts_new_fields_and_rejects_invalid_or_unknown_fiel
         write_source(bad)
         with pytest.raises(RuntimeError, match="runtime_watch_state_invalid"):
             RuntimeWatchObserver(dispatch, tmp_path)
+
+
+@pytest.mark.parametrize("status", ["needs_continue", "paused_limit"])
+def test_resting_session_surfaces_after_grace_without_replay(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
+    dispatch = StubDispatch(tmp_path)
+    key = ("project-a", "session_turn")
+    dispatch.management.rows[key] = [_operation("session_turn", status="running")]
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    assert _refresh(observer, 10000) == []
+    dispatch.management.rows[key] = [_operation("session_turn", status=status)]
+    assert _refresh(observer, 10100) == []
+    due = 10100 + runtime_watch._BLOCK_AFTER
+    events = _refresh(observer, due)
+    assert [(e["issue"], e["status"]) for e in events] == [("attention_required", status)]
+    assert _refresh(RuntimeWatchObserver(dispatch, tmp_path), due + 80) == events
+    dispatch.management.rows[key] = [_operation("session_turn", status="running")]
+    assert _refresh(observer, due + 180) == []
+
+
+def test_platform_followup_distinguishes_same_id_across_owners_and_projects(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime_watch, "_CALLS", 2 * (len(runtime_watch.KINDS) + 1))
+    dispatch = StubDispatch(tmp_path, ("project-a", "project-b"))
+    row = _operation("session_queue", "q", "blocked")
+    dispatch.management.rows["project-a", "session_queue"] = [row, dict(row, sessionId="other")]
+    dispatch.management.rows["project-b", "session_queue"] = [row]
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    assert not _refresh(observer, 10000)
+    events = _refresh(observer, 10400)
+    assert {(e["projectId"], e["sessionId"]) for e in events} == {
+        ("project-a", "session-1"), ("project-a", "other"), ("project-b", "session-1")}
+    assert len({e["eventId"] for e in events}) == 3
+    assert observer.status["state"] == "ready"
+
+
+@pytest.mark.parametrize("bad", [{}, {"sessionId": "other", "revision": ""}])
+def test_platform_followup_bad_page_cannot_seed_a_false_episode(tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
+    dispatch = StubDispatch(tmp_path)
+    row = _operation("session_queue", "q", "blocked")
+    dispatch.management.rows["project-a", "session_queue"] = [row, dict(row, **bad)]
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    assert not _refresh(observer, 10000)
+    assert observer.status["state"] == "partial"
+    assert not observer._state["rows"]
+    dispatch.management.rows["project-a", "session_queue"] = [row]
+    assert not _refresh(observer, 10400)
+
+
+def test_platform_followup_history_leaves_room_for_live_operations(tmp_path, monkeypatch):
+    monkeypatch.setattr(runtime_watch, "_CALLS", len(runtime_watch.KINDS) + 1)
+    dispatch = StubDispatch(tmp_path)
+    rows = [_operation("runtime_task", str(i), "completed") for i in range(10)]
+    dispatch.management.rows["project-a", "runtime_task"] = rows + [_operation("runtime_task", "live", "running")]
+    observer = RuntimeWatchObserver(dispatch, tmp_path)
+    monkeypatch.setattr(runtime_watch, "_MAX_ROWS", 10)
+    for tick in range(4):
+        assert not _refresh(observer, 10000 + tick)
+    assert observer.status["state"] == "ready"
+    assert len(observer._state["rows"]) == 1
+    dispatch.management.rows["project-a", "runtime_task"] = [_operation("runtime_task", "live", "completed")]
+    events = _refresh(observer, 10100)
+    assert [(e["resourceId"], e["issue"]) for e in events] == [("live", "terminal")]

@@ -34,6 +34,12 @@ this package and be re-exported from the facade when it is part of the public AP
 
 Historical structure/optimization notes (non-authoritative): `docs/archive/plans/2026-06-07/`.
 
+## 单次自主执行
+
+用户在普通原生会话直接输入“自主执行：修复登录并运行回归测试”，可让本条消息在同一执行回合内自动续接。也支持半角冒号。该前缀只读取用户原文开头，不能由引用、附件、工具输出或 Agent 收件箱开启。显式关闭优先，原工具权限、预算、停止、等待用户和连续无进展保护仍然生效。下一条消息不继承本次选择。
+
+收到代码改动后，已授权的自动续接会跟踪最近改动以后的检查记录。仅口头声明通过不能消除待验证状态。验证受阻时应说明原因并返回 blocked 或 needs_input。该记录仅覆盖本次循环内可识别的修改和检查，不证明测试覆盖、部署或设备验收。通过 Shell 直接写文件且没有改动记录时无法自动识别。
+
 ## 30-second routing (edit here first)
 
 | You are changing… | Open first |

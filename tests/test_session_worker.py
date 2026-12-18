@@ -2551,3 +2551,106 @@ def test_continuation_loop_preflight_stop_keeps_last_observed_usage(tmp_path, mo
 
     assert result["status"] == "stopped"
     assert result["llm_usage"]["input_tokens"] == 10
+
+
+def _continuity_reply(text, **fields):
+    return {"status": "completed", "summary": text, "raw_output": text, **fields}
+
+
+@pytest.mark.parametrize("text", [
+    "我已定位到出错的函数，接下来会修改实现并运行回归测试。",
+    "I found the cause. I'll patch the code and run tests next.",
+])
+def test_continuity_unfinished_commitment_is_resumable(tmp_path, monkeypatch, text):
+    first = _continuity_reply(text, tool_call_count=1, read_files=["main.py"])
+    assert session_service._chat_turn_result_status("completed", first, stop_requested=False) == "needs_continue"
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, [first, _continuity_reply("已修复并通过测试。", outcome="done")],
+        no_progress_limit=3,
+    )
+    assert len(calls) == 2 and result["outcome"] == "done"
+
+
+@pytest.mark.parametrize("fields", [
+    {"summary": "建议下一步运行回归测试。"},
+    {"summary": "如果你同意，我会继续修改。", "needs_user_input": True},
+    {"summary": "接下来会修改实现。", "outcome": "blocked"},
+    {"summary": "已完成修改。", "outcome": "needs_input", "verification_status": "failed"},
+    {"summary": "只修改了文档。", "changed_files": ["README.md"]},
+    {"summary": "代码未改动，测试失败。", "verification_status": "failed"},
+])
+def test_continuity_keeps_normal_terminal_replies(tmp_path, monkeypatch, fields):
+    result = {"status": "completed", "tool_call_count": 1, **fields}
+    calls, _ = _run_scripted_continuation_results(tmp_path, monkeypatch, [result], no_progress_limit=3)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("verification", ["failed", ""])
+def test_continuity_unverified_changes_need_evidence_across_rounds(tmp_path, monkeypatch, verification):
+    first = _continuity_reply("已完成修复。", changed_files=["main.py"], verification_status=verification)
+    claims = _continuity_reply("任务已完成。", outcome="done", verification_status="passed")
+    verified = _continuity_reply("测试通过。", verification_status="passed", outcome="done",
+                                 tool_trace=[{"name": "run_test_for_tool", "result": "2 passed"}])
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, [first, claims, verified], no_progress_limit=3,
+    )
+    assert len(calls) == 3 and result["verification_status"] == "passed"
+
+
+def test_continuity_pending_tick_does_not_reset_progress(tmp_path, monkeypatch):
+    rows = [_continuity_reply("正在等待。", outcome="progress", tool_trace=[{
+        "name": "read_file_tool", "args": {"path": "build.log"}, "status": "done",
+        "result": f"pending tick {i}",
+    }]) for i in range(8)]
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, rows + [_continuity_reply("已结束。", outcome="done")], no_progress_limit=3,
+    )
+    assert len(calls) == 4 and result["status"] == "paused_limit"
+
+
+@pytest.mark.parametrize("message,source,expected", [
+    ("自主执行：修复登录并验证", "raw", True),
+    ("自主执行：修复登录并验证", "agent_inbox", False),
+    ("帮我分析‘自主执行：修复登录’", "raw", False),
+    ("自主执行：", "raw", False),
+    ("查看项目", "raw", False),
+])
+def test_continuity_user_opt_in_is_local_to_direct_request(message, source, expected):
+    ctx = {"raw_user_message": message, "raw_user_message_source": source,
+           "user_message_source": "raw_meaningful"}
+    assert worker._session_context_allows_internal_auto_continue(ctx) is expected
+    ctx["allow_internal_auto_continue"] = False
+    assert not worker._session_context_allows_internal_auto_continue(ctx)
+
+
+def test_continuity_stale_pass_before_write_does_not_clear_check(tmp_path, monkeypatch):
+    first = _continuity_reply("已修改。", outcome="done", verification_status="passed", tool_trace=[
+        {"name": "run_test_for_tool", "result": "2 passed"},
+        {"name": "write_file_tool", "args": {"path": "login.py"}, "status": "done"},
+    ])
+    blocked = _continuity_reply("缺少设备。", outcome="needs_input", required_user_input="请连接设备")
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, [first, blocked], no_progress_limit=3,
+    )
+    assert len(calls) == 2 and result["outcome"] == "needs_input"
+
+
+def test_continuity_no_evidence_pauses_without_claiming_success(tmp_path, monkeypatch):
+    claims = _continuity_reply("已完成修复。", outcome="done", changed_files=["main.py"])
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, [claims] * 4, no_progress_limit=3,
+    )
+    assert len(calls) == 3 and result["status"] == "paused_limit"
+    assert "尚未验证" in result["summary"] and "已完成修复" not in result["summary"]
+
+
+def test_continuity_real_progress_survives_clock_normalization(tmp_path, monkeypatch):
+    series = [_continuity_reply("正在推进。", outcome="progress", tool_trace=[{
+        "name": "read_file_tool", "args": {"path": "build.log"}, "status": "done",
+        "result": f"pending tick {i} jobs completed {i}",
+    }]) for i in range(6)]
+    calls, result = _run_scripted_continuation_results(
+        tmp_path, monkeypatch, series + [_continuity_reply("验证已通过。", outcome="done")],
+        no_progress_limit=3,
+    )
+    assert len(calls) == 7 and result["outcome"] == "done"

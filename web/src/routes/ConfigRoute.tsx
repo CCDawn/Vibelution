@@ -1,5 +1,6 @@
 import "../design/route-css/config.tailwind.css";
 import "./ConfigSettingsWorkbench.css";
+import { LauncherAssistantBinding } from "./desktopPet/LauncherAssistantBinding";
 import { ConfigSettingsIndex } from "./ConfigSettingsIndex";
 import { ConfigShortcutsPanel } from "./ConfigShortcutsPanel";
 import { ConfigDecisionModelsPanel, readDecisionModelMap } from "./ConfigDecisionModelsPanel";
@@ -265,6 +266,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   // restart verbs only exist in the Launcher shell.
   const [assistantBridgeAvailable] = useState(() => hasAssistantHostRestartBridge());
   const [assistantRestarting, setAssistantRestarting] = useState(false);
+  const [assistantNeedsReload, setAssistantNeedsReload] = useState(false);
   const [providerConnecting, setProviderConnecting] = useState(false);
   const [discardDraftOpen, setDiscardDraftOpen] = useState(false);
   const [providerShowMore, setProviderShowMore] = useState(false);
@@ -954,6 +956,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       const outcome = await restartAssistantHost(context === "save" ? "config_apply" : "user_request");
       if (!outcome) return;
       if (outcome.restarted) {
+        setAssistantNeedsReload(false);
+        void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", "model-binding"] });
+        void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
         setNotice({ tone: "success", text: context === "save" ? copy.saveAssistantRestartDone : copy.restartAssistantDone });
       } else {
         setNotice({ tone: "error", text: context === "save" ? copy.saveAssistantRestartFailed : copy.restartAssistantFailed });
@@ -1306,6 +1311,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       // The assistant reloads its saved model configuration and keys on startup.
       // Launcher lets the user choose when to interrupt the current conversation.
       if (modelConnectionOnly) {
+        setAssistantNeedsReload(true);
         setNotice({ tone: "success", text: modelConnectionSavedNotice });
       } else if (hasAssistantHostRestartBridge()) {
         setNotice({ tone: "neutral", text: copy.saveAssistantRestarting });
@@ -1423,7 +1429,10 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     if (hasWorkingDraft) syncWorkspace(projected, "neutral", { resetBase: false });
     if (!modelConnectionOnly) publishConfigDraftPresence(hasWorkingDraft || pendingConfigDraftCount > 0);
     if (projectionError) markError(`${copy.rowStatusApplied}: ${readableErrorMessage(projectionError)}`);
-    else if (modelConnectionOnly) setNotice({ tone: "success", text: modelConnectionSavedNotice });
+    else if (modelConnectionOnly) {
+      setAssistantNeedsReload(true);
+      setNotice({ tone: "success", text: modelConnectionSavedNotice });
+    }
     await refreshSavedWorkspace(saved);
   }
 
@@ -1833,6 +1842,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           sections={workspaceSections} language={currentLanguage} onNavigate={handleNavigateSettings}
         /> : null}
 
+        {modelConnectionOnly && assistantBridgeAvailable ? <LauncherAssistantBinding
+          lang={currentLanguage === "en" ? "en" : "zh"}
+          disabled={Boolean(busyAction) || assistantRestarting || assistantNeedsReload || hasLocalConfigChanges} /> : null}
         {notice.text && (modelConnectionOnly || !providerSetupVisible) ? (
           <div
             role={modelConnectionOnly ? notice.tone === "error" ? "alert" : "status" : undefined}

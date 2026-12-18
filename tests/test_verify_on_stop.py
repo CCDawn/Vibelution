@@ -10,6 +10,7 @@ from core.orchestration.verify_on_stop import (
     note_tool_outcome,
     reset_verify_on_stop_turn,
     take_verify_finish,
+    update_pending_code_check,
 )
 
 
@@ -190,3 +191,20 @@ def test_tool_result_bridge_records_a_verifiable_edit(monkeypatch):
     )
 
     assert decide_verify_finish().action == "nudge"
+
+
+def test_continuity_full_native_evidence_survives_a_truncated_trace():
+    note_tool_outcome(tool_name="write_file_tool", args={"path": "app.py"}, result="wrote")
+    assert update_pending_code_check(False, {}, {})
+    note_tool_outcome(tool_name="cli_tool", args={"command": "npx vitest run"}, result="passed")
+    assert not update_pending_code_check(False, {}, {})
+    note_tool_outcome(tool_name="write_file_tool", args={"path": "app.py"}, result="wrote")
+    assert update_pending_code_check(False, {}, {})
+
+
+@pytest.mark.parametrize("extra", [
+    {"action": "skip"}, {"status": "running"}, {"exitCode": 1}, {"error": "failed"},
+])
+def test_continuity_failed_or_skipped_check_never_clears_pending(extra):
+    record = {"name": "run_test_for_tool", "result": "1 passed", **extra}
+    assert update_pending_code_check(True, {"tool_trace": [record]}, {})
