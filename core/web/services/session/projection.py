@@ -13,6 +13,7 @@ from core.chat.session_activity import activity_outcome, execution_owns_turn
 from core.runtime_manager.work_run_status import resolve_work_run_activity, work_run_has_execution
 from core.infrastructure.developer_sandbox import snapshot_formal_workspace_paths
 
+import hashlib
 import json
 import logging
 import threading
@@ -26,6 +27,11 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from core.chat.turn_journal import EVENT_SESSION_RECOVERY_RESUMED
+from core.infrastructure.cache_memory_budget import (
+    ENTRY_BASE_BYTES,
+    estimate_serialized_bytes,
+    evict_lru_entries,
+)
 from core.research.workflow.contracts.discussion_scope import (
     PREFORMAL_CANDIDATE_REVIEW_SCOPE_KIND,
 )
@@ -62,6 +68,10 @@ _SESSION_SUMMARY_EVENT_SCAN_LIMIT = 64
 # to a dedicated single-worker executor so at most one projection rebuild runs
 # process-wide at any time. Idle sessions keep the exact rebuild semantics.
 _LEDGER_PROJECTION_CACHE_MAX_ENTRIES = 32
+# The snapshot holds raw messages + normalized stat messages + timeline rows,
+# all proportional to the ledger; cap total weight so a few long sessions do
+# not pin unbounded payloads.
+_LEDGER_PROJECTION_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _LEDGER_PROJECTION_CACHE_LOCK = threading.Lock()
 _LEDGER_PROJECTION_CACHE: dict[str, dict[str, Any]] = {}
 # How long the previous snapshot may be served while a rebuild is pending.
@@ -284,6 +294,37 @@ def _rebuild_stat_messages_snapshot(
     )
 
 
+_PROJECTION_CACHE_METADATA_KEYS = frozenset(
+    {
+        "signature",
+        "active_leaf_id",
+        "active_branch_id",
+        "built_at",
+        "last_access",
+    }
+)
+
+
+def _ledger_projection_cache_entry_weight(entry: Any) -> int:
+    if not isinstance(entry, dict):
+        return ENTRY_BASE_BYTES
+    stored = entry.get("_weight")
+    if isinstance(stored, (int, float)) and stored >= 0:
+        return int(stored)
+    total = ENTRY_BASE_BYTES
+    for key, value in entry.items():
+        if key in _PROJECTION_CACHE_METADATA_KEYS or str(key).startswith("_"):
+            continue
+        total += estimate_serialized_bytes(value)
+    return total
+
+
+def _ledger_projection_cache_entry_recency(entry: Any) -> float:
+    if isinstance(entry, dict):
+        return float(entry.get("last_access") or 0.0)
+    return 0.0
+
+
 def _store_ledger_projection_cache_entry(
     session_id: str,
     signature: tuple[Any, ...],
@@ -299,6 +340,9 @@ def _store_ledger_projection_cache_entry(
     the stale-serve candidate for the next append). Dropping the fill instead
     would pin the session to its first snapshot and turn every later read
     into a permanent miss.
+
+    Total estimated payload bytes are capped in addition to the entry-count
+    LRU gate; a single snapshot larger than the whole budget is not cached.
     """
 
     normalized_session_id = str(session_id or "").strip()
@@ -316,23 +360,39 @@ def _store_ledger_projection_cache_entry(
                 "stat_messages": None,
                 "built_at": time.perf_counter(),
                 "last_access": time.perf_counter(),
+                "_field_weights": {},
+                "_weight": ENTRY_BASE_BYTES,
             }
-            _LEDGER_PROJECTION_CACHE[cache_key] = entry
         entry.update(fields)
+        field_weights = entry.get("_field_weights")
+        if not isinstance(field_weights, dict):
+            field_weights = {
+                key: estimate_serialized_bytes(value)
+                for key, value in entry.items()
+                if key not in _PROJECTION_CACHE_METADATA_KEYS and not str(key).startswith("_")
+            }
+            entry["_field_weights"] = field_weights
+        for field_name, field_value in fields.items():
+            field_weights[field_name] = estimate_serialized_bytes(field_value)
+        total_weight = ENTRY_BASE_BYTES + sum(field_weights.values())
+        entry["_weight"] = total_weight
         now = time.perf_counter()
         # ``built_at`` is the age anchor for the stale-serve window; every
         # store refreshes it because a store always carries freshly rebuilt
         # data for the entry's signature.
         entry["built_at"] = now
         entry["last_access"] = now
-        while len(_LEDGER_PROJECTION_CACHE) > _LEDGER_PROJECTION_CACHE_MAX_ENTRIES:
-            oldest_key = min(
-                _LEDGER_PROJECTION_CACHE,
-                key=lambda key: float(
-                    _LEDGER_PROJECTION_CACHE.get(key, {}).get("last_access") or 0.0
-                ),
-            )
-            _LEDGER_PROJECTION_CACHE.pop(oldest_key, None)
+        if total_weight > _LEDGER_PROJECTION_CACHE_MAX_BYTES:
+            _LEDGER_PROJECTION_CACHE.pop(cache_key, None)
+            return
+        _LEDGER_PROJECTION_CACHE[cache_key] = entry
+        evict_lru_entries(
+            _LEDGER_PROJECTION_CACHE,
+            max_entries=_LEDGER_PROJECTION_CACHE_MAX_ENTRIES,
+            max_bytes=_LEDGER_PROJECTION_CACHE_MAX_BYTES,
+            weight_of=lambda _key, cached: _ledger_projection_cache_entry_weight(cached),
+            recency_of=lambda _key, cached: _ledger_projection_cache_entry_recency(cached),
+        )
 
 
 def _service():
@@ -356,17 +416,54 @@ class _SessionListBuildResult:
 
 # Turn-item projection is the dominant cost of one detail read: every request
 # re-folds the whole active journal and re-projects each turn from scratch.
-# Reuse the projected pair across requests keyed by the journal signature, which
-# moves on every append, so an entry can never outlive the file it came from.
-# Both sides deep-copy because callers merge message metadata into the items.
+# Reuse the projected pair per turn keyed by the fold result itself rather than
+# the journal-wide signature: a plain append leaves terminal turns' active
+# slices untouched (cache hit) and only the open turn re-projects. Branch
+# rebases change the active slice (or remove the turn from the active path), so
+# stale results can never be served. Both sides deep-copy because callers merge
+# message metadata into the items.
 _TURN_ITEM_CACHE_MAX_ENTRIES = 4096
+_TURN_ITEM_CACHE_MAX_BYTES = 128 * 1024 * 1024
 _TURN_ITEM_CACHE_LOCK = threading.Lock()
-_TURN_ITEM_CACHE: dict[tuple[str, tuple[Any, ...], str], tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
-_TURN_ITEM_CACHE_ORDER: list[tuple[str, tuple[Any, ...], str]] = []
+_TurnItemCacheKey = tuple[str, str, str]
+_TURN_ITEM_CACHE: dict[_TurnItemCacheKey, tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]] = {}
+_TURN_ITEM_CACHE_ORDER: list[_TurnItemCacheKey] = []
+_TURN_ITEM_CACHE_WEIGHTS: dict[_TurnItemCacheKey, int] = {}
+_TURN_ITEM_CACHE_TOTAL_BYTES = 0
+
+
+def _turn_item_entry_weight(
+    items: list[dict[str, Any]],
+    order: dict[str, dict[str, Any]],
+) -> int:
+    return (
+        ENTRY_BASE_BYTES
+        + estimate_serialized_bytes(items)
+        + estimate_serialized_bytes(order)
+    )
+
+
+def _reset_turn_item_cache_accounting_locked() -> None:
+    global _TURN_ITEM_CACHE_TOTAL_BYTES
+
+    known = set(_TURN_ITEM_CACHE)
+    for key in [key for key in _TURN_ITEM_CACHE_WEIGHTS if key not in known]:
+        _TURN_ITEM_CACHE_WEIGHTS.pop(key, None)
+    if len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE):
+        for key, entry in _TURN_ITEM_CACHE.items():
+            if key not in _TURN_ITEM_CACHE_WEIGHTS:
+                items, order = entry
+                _TURN_ITEM_CACHE_WEIGHTS[key] = _turn_item_entry_weight(items, order)
+    _TURN_ITEM_CACHE_ORDER[:] = [key for key in _TURN_ITEM_CACHE_ORDER if key in known]
+    ordered = set(_TURN_ITEM_CACHE_ORDER)
+    for key in _TURN_ITEM_CACHE:
+        if key not in ordered:
+            _TURN_ITEM_CACHE_ORDER.append(key)
+    _TURN_ITEM_CACHE_TOTAL_BYTES = sum(_TURN_ITEM_CACHE_WEIGHTS.values())
 
 
 def _turn_item_cache_get(
-    key: tuple[str, tuple[Any, ...], str],
+    key: _TurnItemCacheKey,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None:
     with _TURN_ITEM_CACHE_LOCK:
         entry = _TURN_ITEM_CACHE.get(key)
@@ -378,27 +475,108 @@ def _turn_item_cache_get(
             pass
         _TURN_ITEM_CACHE_ORDER.append(key)
         items, order = entry
-        return deepcopy(items), deepcopy(order)
+    # Deep copies happen outside the global lock so one large response cannot
+    # stall another session's turn-item lookup.
+    return deepcopy(items), deepcopy(order)
 
 
 def _turn_item_cache_put(
-    key: tuple[str, tuple[Any, ...], str],
+    key: _TurnItemCacheKey,
     items: list[dict[str, Any]],
     order: dict[str, dict[str, Any]],
 ) -> None:
+    global _TURN_ITEM_CACHE_TOTAL_BYTES
+
+    weight = _turn_item_entry_weight(items, order)
+    if weight > _TURN_ITEM_CACHE_MAX_BYTES:
+        # Graceful skip: do not store an entry larger than the whole budget.
+        with _TURN_ITEM_CACHE_LOCK:
+            if (
+                len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE)
+                or len(_TURN_ITEM_CACHE_ORDER) != len(_TURN_ITEM_CACHE)
+            ):
+                _reset_turn_item_cache_accounting_locked()
+            removed = _TURN_ITEM_CACHE.pop(key, None)
+            removed_weight = _TURN_ITEM_CACHE_WEIGHTS.pop(key, 0)
+            if removed is not None:
+                _TURN_ITEM_CACHE_TOTAL_BYTES -= removed_weight
+            try:
+                _TURN_ITEM_CACHE_ORDER.remove(key)
+            except ValueError:
+                pass
+        return
+    snapshot_items = deepcopy(items)
+    snapshot_order = deepcopy(order)
     with _TURN_ITEM_CACHE_LOCK:
-        if key not in _TURN_ITEM_CACHE:
-            _TURN_ITEM_CACHE_ORDER.append(key)
-        _TURN_ITEM_CACHE[key] = (deepcopy(items), deepcopy(order))
-        while len(_TURN_ITEM_CACHE_ORDER) > _TURN_ITEM_CACHE_MAX_ENTRIES:
+        if (
+            len(_TURN_ITEM_CACHE_WEIGHTS) != len(_TURN_ITEM_CACHE)
+            or len(_TURN_ITEM_CACHE_ORDER) != len(_TURN_ITEM_CACHE)
+        ):
+            _reset_turn_item_cache_accounting_locked()
+        previous_weight = _TURN_ITEM_CACHE_WEIGHTS.get(key, 0)
+        if key in _TURN_ITEM_CACHE:
+            try:
+                _TURN_ITEM_CACHE_ORDER.remove(key)
+            except ValueError:
+                pass
+            _TURN_ITEM_CACHE_TOTAL_BYTES -= previous_weight
+        _TURN_ITEM_CACHE_ORDER.append(key)
+        _TURN_ITEM_CACHE[key] = (snapshot_items, snapshot_order)
+        _TURN_ITEM_CACHE_WEIGHTS[key] = weight
+        _TURN_ITEM_CACHE_TOTAL_BYTES += weight
+        while _TURN_ITEM_CACHE_ORDER and (
+            len(_TURN_ITEM_CACHE_ORDER) > _TURN_ITEM_CACHE_MAX_ENTRIES
+            or _TURN_ITEM_CACHE_TOTAL_BYTES > _TURN_ITEM_CACHE_MAX_BYTES
+        ):
             victim = _TURN_ITEM_CACHE_ORDER.pop(0)
-            _TURN_ITEM_CACHE.pop(victim, None)
+            removed = _TURN_ITEM_CACHE.pop(victim, None)
+            if removed is not None:
+                _TURN_ITEM_CACHE_TOTAL_BYTES -= _TURN_ITEM_CACHE_WEIGHTS.pop(victim, 0)
 
 
 def _clear_turn_item_cache() -> None:
+    global _TURN_ITEM_CACHE_TOTAL_BYTES
+
     with _TURN_ITEM_CACHE_LOCK:
         _TURN_ITEM_CACHE.clear()
         _TURN_ITEM_CACHE_ORDER.clear()
+        _TURN_ITEM_CACHE_WEIGHTS.clear()
+        _TURN_ITEM_CACHE_TOTAL_BYTES = 0
+
+
+def _turn_item_event_fingerprint(event: Any) -> bytes:
+    """Canonical content fingerprint for one active slice event."""
+
+    record = {
+        "schemaVersion": getattr(event, "schema_version", ""),
+        "eventId": str(getattr(event, "event_id", "") or ""),
+        "sessionId": str(getattr(event, "session_id", "") or ""),
+        "turnId": str(getattr(event, "turn_id", "") or ""),
+        "sequence": getattr(event, "sequence", 0),
+        "eventType": str(getattr(event, "event_type", "") or ""),
+        "status": str(getattr(event, "status", "") or ""),
+        "timestamp": str(getattr(event, "timestamp", "") or ""),
+        "source": str(getattr(event, "source", "") or ""),
+        "payload": getattr(event, "payload", None) or {},
+        "parentEventId": str(getattr(event, "parent_event_id", "") or ""),
+        "visibleInModel": bool(getattr(event, "visible_in_model", True)),
+        "projectionKind": str(getattr(event, "projection_kind", "") or ""),
+        "providerRole": str(getattr(event, "provider_role", "") or ""),
+        "toolCallId": str(getattr(event, "tool_call_id", "") or ""),
+        "correlationId": str(getattr(event, "correlation_id", "") or ""),
+        "sourceKind": str(getattr(event, "source_kind", "") or ""),
+    }
+    try:
+        serialized = json.dumps(
+            record,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    except (TypeError, ValueError, RecursionError):
+        serialized = repr(record)
+    return serialized.encode("utf-8", "surrogatepass")
 
 
 @dataclass
@@ -406,10 +584,9 @@ class _SessionJournalProjection:
     """One read's derived active paths; never retained across detail requests.
 
     ``entry_signature`` lets a rebuild-bundle caller hand down the signature
-    captured once at bundle entry; ``for_turn`` then derives the turn-item
-    cache key from that shared signature instead of re-reading the journal
-    signature mid-rebuild (a re-read could land on a newer generation than
-    the bundle's snapshot skeleton, splitting the bundle across two keys).
+    captured once at bundle entry; ``for_turn`` keeps the shared namespace for
+    cacheability checks while the turn-item cache key itself is derived from
+    the active event slice (safe across plain appends and branch rebases).
     Standalone reads leave it ``None`` and capture the live signature once,
     lazily, exactly as before.
     """
@@ -419,6 +596,63 @@ class _SessionJournalProjection:
     _items_events_by_turn: dict[str, list[Any]] | None = field(default=None, init=False)
     _order_events_by_turn: dict[str, list[Any]] = field(default_factory=dict, init=False)
     _signature: tuple[Any, ...] | None = field(default=None, init=False)
+    _order_slices_differ: bool = field(default=False, init=False)
+
+    def _ensure_active_slices(self, session_id: str) -> None:
+        if self._items_events_by_turn is not None:
+            return
+        from core.chat.turn_journal import fold_active_events
+        from .turn_steer import _sequence
+
+        events = _service()._load_session_conversation_events_cached(str(session_id or "").strip())
+        items_order = sorted(events, key=lambda event: (event.sequence, event.event_id))
+        active_items = fold_active_events(items_order)
+        # Legacy entry points differ only on tied sequence values. Preserve
+        # stable provenance order rather than silently changing old logs.
+        order_order = (
+            items_order if len({event.sequence for event in events}) == len(events)
+            else sorted(events, key=lambda event: _sequence(getattr(event, "sequence", 0)))
+        )
+        active_order = active_items if all(
+            left is right for left, right in zip(items_order, order_order)
+        ) else fold_active_events(order_order)
+        self._items_events_by_turn = {}
+        for event in active_items:
+            self._items_events_by_turn.setdefault(event.turn_id, []).append(event)
+        self._order_events_by_turn = {}
+        for event in active_order:
+            self._order_events_by_turn.setdefault(str(event.turn_id or "").strip(), []).append(event)
+        self._order_slices_differ = active_items is not active_order
+
+    def _active_slice_digest(
+        self,
+        session_id: str,
+        turn_id: str,
+        items_events: list[Any],
+        order_events: list[Any],
+    ) -> str:
+        hasher = hashlib.blake2b(digest_size=16)
+        namespace = str(self._signature[0] if self._signature else "")
+        hasher.update(namespace.encode("utf-8", "surrogatepass"))
+        hasher.update(b"\x00")
+        hasher.update(str(session_id).encode("utf-8", "surrogatepass"))
+        hasher.update(b"\x00")
+        hasher.update(str(turn_id).encode("utf-8", "surrogatepass"))
+        hasher.update(b"\x00")
+        hasher.update(b"items")
+        for event in items_events:
+            hasher.update(b"\x00")
+            hasher.update(_turn_item_event_fingerprint(event))
+        if (
+            self._order_slices_differ
+            or len(order_events) != len(items_events)
+            or (not items_events and bool(order_events))
+        ):
+            hasher.update(b"\x00order")
+            for event in order_events:
+                hasher.update(b"\x00")
+                hasher.update(_turn_item_event_fingerprint(event))
+        return hasher.hexdigest()
 
     def for_turn(self, session_id: str, turn_id: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
         if session_id != self.session_id:
@@ -431,39 +665,38 @@ class _SessionJournalProjection:
         # An empty journal path means the signature carries no identity at all:
         # caching on it would let one projection answer another session read.
         cacheable = bool(self._signature[0])
-        cache_key = (session_id, self._signature, turn_id)
-        if cacheable:
+        self._ensure_active_slices(session_id)
+        items_events = self._items_events_by_turn.get(turn_id, [])
+        order_events = self._order_events_by_turn.get(turn_id, [])
+        active = bool(items_events or order_events)
+        cache_key: _TurnItemCacheKey | None = None
+        # Inactive turns (cut off by a branch rebase or never present in this
+        # active path) never consult the cache: their projection is empty and
+        # an old entry for the same session/turn must not answer for them.
+        if cacheable and active:
+            cache_key = (
+                session_id,
+                turn_id,
+                self._active_slice_digest(session_id, turn_id, items_events, order_events),
+            )
             cached = _turn_item_cache_get(cache_key)
             if cached is not None:
                 return cached
-        items, order = self._project_turn(session_id, turn_id)
-        if cacheable:
+        items, order = self._project_turn_slices(items_events, order_events, turn_id)
+        if cache_key is not None:
             _turn_item_cache_put(cache_key, items, order)
         return items, order
 
-    def _project_turn(self, session_id: str, turn_id: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        from core.chat.turn_journal import fold_active_events, _session_turn_items_from_active_events
-        from .turn_steer import _display_item_order_provenance_from_active_events, _sequence
+    def _project_turn_slices(
+        self,
+        items_events: list[Any],
+        order_events: list[Any],
+        turn_id: str,
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        from core.chat.turn_journal import _session_turn_items_from_active_events
+        from .turn_steer import _display_item_order_provenance_from_active_events
 
-        if self._items_events_by_turn is None:
-            events = _service()._load_session_conversation_events_cached(str(session_id or "").strip())
-            items_order = sorted(events, key=lambda event: (event.sequence, event.event_id))
-            active_items = fold_active_events(items_order)
-            # Legacy entry points differ only on tied sequence values. Preserve
-            # stable provenance order rather than silently changing old logs.
-            order_order = (
-                items_order if len({event.sequence for event in events}) == len(events)
-                else sorted(events, key=lambda event: _sequence(getattr(event, "sequence", 0)))
-            )
-            active_order = active_items if all(
-                left is right for left, right in zip(items_order, order_order)
-            ) else fold_active_events(order_order)
-            self._items_events_by_turn = {}
-            for event in active_items:
-                self._items_events_by_turn.setdefault(event.turn_id, []).append(event)
-            for event in active_order:
-                self._order_events_by_turn.setdefault(str(event.turn_id or "").strip(), []).append(event)
-        items = _session_turn_items_from_active_events(self._items_events_by_turn.get(turn_id, []), turn_id=turn_id)
+        items = _session_turn_items_from_active_events(items_events, turn_id=turn_id)
         # Retain event slices only, never message-owned projected dictionaries.
         # The canonical projector creates scalar fields afresh; detach its two
         # nested payload fields from the shared journal event objects as well.
@@ -472,7 +705,15 @@ class _SessionJournalProjection:
                 if key in item:
                     item[key] = deepcopy(item[key])
         return items, _display_item_order_provenance_from_active_events(
-            self._order_events_by_turn.get(turn_id, []), turn_id,
+            order_events, turn_id,
+        )
+
+    def _project_turn(self, session_id: str, turn_id: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+        self._ensure_active_slices(session_id)
+        return self._project_turn_slices(
+            self._items_events_by_turn.get(turn_id, []),
+            self._order_events_by_turn.get(turn_id, []),
+            turn_id,
         )
 
 

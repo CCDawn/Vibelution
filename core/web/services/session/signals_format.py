@@ -16,6 +16,11 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from core.infrastructure.cache_memory_budget import (
+    estimate_serialized_bytes,
+    evict_lru_entries,
+)
+
 
 def _service():
     from core.web.services import session_service
@@ -1150,8 +1155,26 @@ def _session_last_cache_composition(
 # marker, so (event count + first/last event id) plus the display language is
 # enough to reuse the previous normalized list until the next append.
 _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_ENTRIES = 4
+# Normalized transcript rows can duplicate megabytes of ledger text per entry;
+# cap the whole cache in addition to the 4-entry LRU gate.
+_SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_LOCK = threading.Lock()
 _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+
+
+def _session_ledger_visible_messages_entry_weight(entry: Any) -> int:
+    if isinstance(entry, dict):
+        stored = entry.get("weight")
+        if isinstance(stored, (int, float)) and stored > 0:
+            return int(stored)
+        return estimate_serialized_bytes(entry.get("messages"))
+    return 0
+
+
+def _session_ledger_visible_messages_entry_recency(entry: Any) -> float:
+    if isinstance(entry, dict):
+        return float(entry.get("last_access") or 0.0)
+    return 0.0
 
 
 def _session_events_revision(events: list[Any]) -> tuple[int, str, str]:
@@ -1231,19 +1254,25 @@ def _session_ledger_visible_messages(
         } if for_runtime else {}),
     )
     cached_messages = copy.deepcopy(messages)
+    weight = estimate_serialized_bytes(cached_messages)
     with _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_LOCK:
-        _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE[cache_key] = {
-            "messages": cached_messages,
-            "last_access": now,
-        }
-        while len(_SESSION_LEDGER_VISIBLE_MESSAGES_CACHE) > _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_ENTRIES:
-            oldest_key = min(
-                _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE,
-                key=lambda key: float(
-                    _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE.get(key, {}).get("last_access") or 0.0
-                ),
-            )
-            _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE.pop(oldest_key, None)
+        if weight > _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_BYTES:
+            # Oversized normalized transcripts bypass the cache; this read still
+            # returns the fresh rows and the next read recomputes.
+            _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE.pop(cache_key, None)
+        else:
+            _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE[cache_key] = {
+                "messages": cached_messages,
+                "last_access": now,
+                "weight": weight,
+            }
+        evict_lru_entries(
+            _SESSION_LEDGER_VISIBLE_MESSAGES_CACHE,
+            max_entries=_SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_ENTRIES,
+            max_bytes=_SESSION_LEDGER_VISIBLE_MESSAGES_CACHE_MAX_BYTES,
+            weight_of=lambda _key, entry: _session_ledger_visible_messages_entry_weight(entry),
+            recency_of=lambda _key, entry: _session_ledger_visible_messages_entry_recency(entry),
+        )
     return messages
 
 

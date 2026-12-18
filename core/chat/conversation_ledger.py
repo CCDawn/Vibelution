@@ -15,7 +15,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
+import threading
+import time
 from typing import Any, Iterable
+
+from core.infrastructure.cache_memory_budget import (
+    estimate_event_file_bytes,
+    evict_lru_entries,
+)
 
 from .turn_journal import (
     AUDIT_ONLY_EVENT_TYPES,
@@ -176,7 +183,26 @@ def load_conversation_events(project_root: Path, session_id: str) -> list[Conver
 
 
 _CONVERSATION_EVENTS_DISK_CACHE_MAX_ENTRIES = 64
+_CONVERSATION_EVENTS_DISK_CACHE_MAX_BYTES = 256 * 1024 * 1024
+_CONVERSATION_EVENTS_DISK_CACHE_LOCK = threading.Lock()
 _CONVERSATION_EVENTS_DISK_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _conversation_events_disk_entry_weight(entry: Any) -> int:
+    if isinstance(entry, dict):
+        stored = entry.get("weight")
+        if isinstance(stored, (int, float)) and stored > 0:
+            return int(stored)
+        signature = entry.get("signature")
+        if isinstance(signature, (tuple, list)) and len(signature) >= 2:
+            return estimate_event_file_bytes(signature[1])
+    return estimate_event_file_bytes(0)
+
+
+def _conversation_events_disk_entry_recency(entry: Any) -> float:
+    if isinstance(entry, dict):
+        return float(entry.get("last_access") or 0.0)
+    return 0.0
 
 
 def _conversation_events_disk_signature(path: Path) -> tuple[int, int]:
@@ -211,25 +237,40 @@ def load_conversation_events_cached(project_root: Path, session_id: str) -> list
     path = turn_journal_path(root, normalized_session_id)
     cache_key = (str(root), normalized_session_id)
     signature = _conversation_events_disk_signature(path)
-    cached = (
-        _CONVERSATION_EVENTS_DISK_CACHE.get(cache_key)
-        if signature != (-1, -1)
-        else None
-    )
-    if cached is not None and tuple(cached.get("signature") or ()) == signature:
-        return list(cached.get("events") or ())
+    with _CONVERSATION_EVENTS_DISK_CACHE_LOCK:
+        cached = (
+            _CONVERSATION_EVENTS_DISK_CACHE.get(cache_key)
+            if signature != (-1, -1)
+            else None
+        )
+        if cached is not None and tuple(cached.get("signature") or ()) == signature:
+            cached["last_access"] = time.monotonic()
+            return list(cached.get("events") or ())
     # Always read through ``load_conversation_events`` (the monkeypatchable
     # seam, snapshot-aware); a missing file simply never populates the cache,
     # so the first journal write loads normally.
     events = load_conversation_events(root, normalized_session_id)
     if signature != (-1, -1):
-        _CONVERSATION_EVENTS_DISK_CACHE[cache_key] = {
-            "signature": signature,
-            "events": tuple(events),
-        }
-        while len(_CONVERSATION_EVENTS_DISK_CACHE) > _CONVERSATION_EVENTS_DISK_CACHE_MAX_ENTRIES:
-            oldest = next(iter(_CONVERSATION_EVENTS_DISK_CACHE))
-            _CONVERSATION_EVENTS_DISK_CACHE.pop(oldest, None)
+        weight = estimate_event_file_bytes(signature[1])
+        with _CONVERSATION_EVENTS_DISK_CACHE_LOCK:
+            if weight > _CONVERSATION_EVENTS_DISK_CACHE_MAX_BYTES:
+                # Oversized ledgers skip the cache instead of pinning their
+                # parsed event tuple past the prefix cache's own eviction.
+                _CONVERSATION_EVENTS_DISK_CACHE.pop(cache_key, None)
+            else:
+                _CONVERSATION_EVENTS_DISK_CACHE[cache_key] = {
+                    "signature": signature,
+                    "events": tuple(events),
+                    "last_access": time.monotonic(),
+                    "weight": weight,
+                }
+            evict_lru_entries(
+                _CONVERSATION_EVENTS_DISK_CACHE,
+                max_entries=_CONVERSATION_EVENTS_DISK_CACHE_MAX_ENTRIES,
+                max_bytes=_CONVERSATION_EVENTS_DISK_CACHE_MAX_BYTES,
+                weight_of=lambda _key, entry: _conversation_events_disk_entry_weight(entry),
+                recency_of=lambda _key, entry: _conversation_events_disk_entry_recency(entry),
+            )
     return events
 
 
@@ -270,10 +311,11 @@ def rewrite_conversation_events(
     ``core.chat.conversation_invariant.LEDGER_REWRITE_EXCEPTION_OWNERS``.
     """
 
-    _CONVERSATION_EVENTS_DISK_CACHE.pop(
-        (str(Path(project_root)), str(session_id or "").strip()),
-        None,
-    )
+    with _CONVERSATION_EVENTS_DISK_CACHE_LOCK:
+        _CONVERSATION_EVENTS_DISK_CACHE.pop(
+            (str(Path(project_root)), str(session_id or "").strip()),
+            None,
+        )
     rewrite_turn_events(project_root, session_id, events)
 
 

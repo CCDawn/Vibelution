@@ -26,6 +26,10 @@ from core.chat.turn_journal import (
     append_turn_events,
     set_turn_transition_guard_hook,
 )
+from core.infrastructure.cache_memory_budget import (
+    estimate_event_file_bytes,
+    evict_lru_entries,
+)
 
 from ..runtime_scene_service import record_runtime_scene_event
 
@@ -35,6 +39,10 @@ PROJECT_ROOT = DEFAULT_PROJECT_ROOT
 
 SESSION_CONVERSATION_EVENTS_CACHE_MAX_ENTRIES = 64
 _SESSION_CONVERSATION_EVENTS_CACHE_MAX_ENTRIES = SESSION_CONVERSATION_EVENTS_CACHE_MAX_ENTRIES
+# Parsed journal events are several times the JSONL byte size; cap the whole
+# cache so a few long sessions cannot pin unbounded event object graphs.
+SESSION_CONVERSATION_EVENTS_CACHE_MAX_BYTES = 256 * 1024 * 1024
+_SESSION_CONVERSATION_EVENTS_CACHE_MAX_BYTES = SESSION_CONVERSATION_EVENTS_CACHE_MAX_BYTES
 
 _SESSION_CONVERSATION_EVENTS_CACHE_LOCK = threading.Lock()
 _SESSION_CONVERSATION_EVENTS_CACHE_CONDITION = threading.Condition(
@@ -84,15 +92,31 @@ def session_conversation_events_signature(
     return (str(path), int(sequence or 0), modified_ns, size)
 
 
+def _session_conversation_events_cache_weight(entry: Any) -> int:
+    if isinstance(entry, dict):
+        stored = entry.get("weight")
+        if isinstance(stored, (int, float)) and stored > 0:
+            return int(stored)
+        signature = entry.get("signature")
+        if isinstance(signature, (tuple, list)) and len(signature) >= 4:
+            return estimate_event_file_bytes(signature[3])
+    return estimate_event_file_bytes(0)
+
+
+def _session_conversation_events_cache_recency(entry: Any) -> float:
+    if isinstance(entry, dict):
+        return float(entry.get("last_access") or 0.0)
+    return 0.0
+
+
 def prune_session_conversation_events_cache_locked() -> None:
-    while len(_SESSION_CONVERSATION_EVENTS_CACHE) > _SESSION_CONVERSATION_EVENTS_CACHE_MAX_ENTRIES:
-        oldest_key = min(
-            _SESSION_CONVERSATION_EVENTS_CACHE,
-            key=lambda key: float(
-                _SESSION_CONVERSATION_EVENTS_CACHE.get(key, {}).get("last_access") or 0.0
-            ),
-        )
-        _SESSION_CONVERSATION_EVENTS_CACHE.pop(oldest_key, None)
+    evict_lru_entries(
+        _SESSION_CONVERSATION_EVENTS_CACHE,
+        max_entries=_SESSION_CONVERSATION_EVENTS_CACHE_MAX_ENTRIES,
+        max_bytes=_SESSION_CONVERSATION_EVENTS_CACHE_MAX_BYTES,
+        weight_of=lambda _key, entry: _session_conversation_events_cache_weight(entry),
+        recency_of=lambda _key, entry: _session_conversation_events_cache_recency(entry),
+    )
 
 
 # Per-process resolve cache: Path.resolve() is a slow syscall on Windows and
@@ -189,11 +213,18 @@ def load_session_conversation_events_cached(
     with _SESSION_CONVERSATION_EVENTS_CACHE_CONDITION:
         inflight = _SESSION_CONVERSATION_EVENTS_INFLIGHT.get(cache_key)
         if inflight is not None and inflight[0] is owner:
-            _SESSION_CONVERSATION_EVENTS_CACHE[cache_key] = {
-                "signature": signature,
-                "events": tuple(events),
-                "last_access": now,
-            }
+            weight = estimate_event_file_bytes(signature[3] if len(signature) > 3 else 0)
+            if weight > _SESSION_CONVERSATION_EVENTS_CACHE_MAX_BYTES:
+                # Oversized single sessions bypass the cache (graceful skip)
+                # instead of evicting every smaller entry or exceeding budget.
+                _SESSION_CONVERSATION_EVENTS_CACHE.pop(cache_key, None)
+            else:
+                _SESSION_CONVERSATION_EVENTS_CACHE[cache_key] = {
+                    "signature": signature,
+                    "events": tuple(events),
+                    "last_access": now,
+                    "weight": weight,
+                }
             _SESSION_CONVERSATION_EVENTS_INFLIGHT.pop(cache_key, None)
             prune_session_conversation_events_cache_locked()
         _SESSION_CONVERSATION_EVENTS_CACHE_CONDITION.notify_all()

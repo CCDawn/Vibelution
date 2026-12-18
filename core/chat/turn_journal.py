@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -22,6 +23,10 @@ except ImportError:  # pragma: no cover - environments without the extra
 
 from core.infrastructure import developer_sandbox
 from core.infrastructure.file_lock import locked_sidecar
+from core.infrastructure.cache_memory_budget import (
+    estimate_event_file_bytes,
+    evict_lru_entries,
+)
 
 from .model_messages import (
     EMPTY_TOOL_RESULT_PLACEHOLDER_TEXT,
@@ -1052,15 +1057,53 @@ def _emit_turn_transition_violation(record: dict[str, Any]) -> None:
 
 _TURN_EVENTS_PREFIX_CACHE: dict[str, dict[str, Any]] = {}
 _TURN_EVENTS_PREFIX_CACHE_MAX_ENTRIES = 128
+# Parsed prefix events are several times the journal byte offset they came
+# from; cap the whole cache so long sessions cannot pin unbounded history.
+_TURN_EVENTS_PREFIX_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _TURN_EVENTS_PREFIX_CACHE_GUARD = threading.Lock()
 
 
+def _turn_events_prefix_entry_weight(entry: Any) -> int:
+    if isinstance(entry, dict):
+        stored = entry.get("weight")
+        if isinstance(stored, (int, float)) and stored > 0:
+            return int(stored)
+        return estimate_event_file_bytes(entry.get("size") or 0)
+    return estimate_event_file_bytes(0)
+
+
+def _turn_events_prefix_entry_recency(entry: Any) -> float:
+    if isinstance(entry, dict):
+        return float(entry.get("last_access") or 0.0)
+    return 0.0
+
+
 def _remember_turn_events_prefix(key: str, value: dict[str, Any]) -> None:
+    weight = estimate_event_file_bytes(value.get("size") or 0)
     with _TURN_EVENTS_PREFIX_CACHE_GUARD:
-        _TURN_EVENTS_PREFIX_CACHE[key] = value
-        while len(_TURN_EVENTS_PREFIX_CACHE) > _TURN_EVENTS_PREFIX_CACHE_MAX_ENTRIES:
-            oldest = next(iter(_TURN_EVENTS_PREFIX_CACHE))
-            _TURN_EVENTS_PREFIX_CACHE.pop(oldest, None)
+        if weight > _TURN_EVENTS_PREFIX_CACHE_MAX_BYTES:
+            # A single oversized prefix is not cached; callers still get the
+            # freshly parsed events from this read.
+            _TURN_EVENTS_PREFIX_CACHE.pop(key, None)
+            return
+        stored = dict(value)
+        stored["weight"] = weight
+        stored["last_access"] = time.monotonic()
+        _TURN_EVENTS_PREFIX_CACHE[key] = stored
+        evict_lru_entries(
+            _TURN_EVENTS_PREFIX_CACHE,
+            max_entries=_TURN_EVENTS_PREFIX_CACHE_MAX_ENTRIES,
+            max_bytes=_TURN_EVENTS_PREFIX_CACHE_MAX_BYTES,
+            weight_of=lambda _key, entry: _turn_events_prefix_entry_weight(entry),
+            recency_of=lambda _key, entry: _turn_events_prefix_entry_recency(entry),
+        )
+
+
+def _touch_turn_events_prefix(key: str) -> None:
+    with _TURN_EVENTS_PREFIX_CACHE_GUARD:
+        entry = _TURN_EVENTS_PREFIX_CACHE.get(key)
+        if isinstance(entry, dict):
+            entry["last_access"] = time.monotonic()
 
 
 def _forget_turn_events_prefix(key: str) -> None:
@@ -1154,6 +1197,7 @@ def _load_turn_events_with_prefix_reuse(path: Path) -> list[TurnJournalEvent]:
                 cached_mtime_ns = int(cached["mtime_ns"])
                 watermark_changed = tuple(cached["watermark_signature"]) != watermark_signature
                 if size == cached_size and mtime_ns == cached_mtime_ns and not watermark_changed:
+                    _touch_turn_events_prefix(key)
                     return list(cached["events"])
                 if (
                     size < cached_size
