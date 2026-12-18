@@ -2535,3 +2535,71 @@ def test_open_launcher_keeps_backend_when_git_freshness_unknown_and_source_curre
 
     assert result == 0
     assert terminated == []
+
+
+def test_desktop_entry_source_signature_uses_racy_cache_and_full_rehashes(monkeypatch, tmp_path):
+    import hashlib
+
+    entry = _load_desktop_entry_py()
+    monkeypatch.setattr(entry, "PROJECT_ROOT", tmp_path)
+    source = tmp_path / "core" / "launcher" / "developer_mode.py"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"bbbb")
+    original_mtime = 1_700_000_000_000_000_000
+    os.utime(source, ns=(original_mtime, original_mtime))
+    cache_path = entry._source_digest_cache_path(tmp_path)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    entry_key = os.path.normcase(os.path.realpath(str(source)))
+    stale_sha = hashlib.sha256(b"aaaa").hexdigest()
+    actual_sha = hashlib.sha256(b"bbbb").hexdigest()
+
+    def write_cache_entry(sha256: str, recorded_at_ns: int) -> None:
+        cache_path.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "entries": {
+                        entry_key: {
+                            "size": 4,
+                            "mtime_ns": original_mtime,
+                            "sha256": sha256,
+                            "recorded_at_ns": recorded_at_ns,
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # File mtime equals the cache write timestamp: racy, so rehash catches the
+    # stale digest despite matching size+mtime.
+    write_cache_entry(stale_sha, original_mtime)
+    racy = entry._source_signature()
+    healed = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert healed["entries"][entry_key]["sha256"] == actual_sha
+
+    # Outside the racy window the matching stat is reused; full=True bypasses
+    # the cache and sees the real content again.
+    write_cache_entry(stale_sha, original_mtime + 1_000_000)
+    reused = entry._source_signature()
+    assert reused != racy
+    forced = entry._source_signature(full=True)
+    assert forced == racy
+
+
+def test_desktop_entry_source_signature_self_heals_corrupt_digest_cache(monkeypatch, tmp_path):
+    entry = _load_desktop_entry_py()
+    monkeypatch.setattr(entry, "PROJECT_ROOT", tmp_path)
+    source = tmp_path / "core" / "launcher" / "app.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("app = 1\n", encoding="utf-8")
+    cache_path = entry._source_digest_cache_path(tmp_path)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text("{broken", encoding="utf-8")
+
+    signature = entry._source_signature()
+
+    assert len(signature) == 64
+    healed = json.loads(cache_path.read_text(encoding="utf-8"))
+    assert healed["schemaVersion"] == 1
+    assert healed["entries"]

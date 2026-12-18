@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "roots": [
+    {
+      "path": "core",
+      "suffixes": [".py"]
+    },
+    {
+      "path": "config",
+      "suffixes": [".py"]
+    },
+    {
+      "path": "scripts",
+      "suffixes": [".py"]
+    },
+    {
+      "path": "web/src",
+      "suffixes": [".ts", ".tsx", ".css"]
+    }
+  ],
+  "files": [
+    "agent.py",
+    "vibelution_storage.py",
+    "requirements.txt",
+    "VERSION",
+    "web/package.json",
+    "web/package-lock.json",
+    "web/vite.config.ts",
+    "web/tsconfig.json",
+    "web/tsconfig.app.json",
+    "web/tsconfig.node.json",
+    "web/index.html",
+    "scripts/launcher_source_signature.json"
+  ],
+  "excludeDirectories": [
+    "__pycache__",
+    ".git",
+    "node_modules",
+    ".venv",
+    ".runtime",
+    ".pytest_cache",
+    ".mypy_cache"
+  ]
+}

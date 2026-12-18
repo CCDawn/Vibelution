@@ -1858,34 +1858,141 @@ function Get-FileFingerprint {
     return Get-StringHash -Value ($parts -join "`n")
 }
 
-function Get-LauncherControlSourceSignature {
-    $paths = @(
-        (Join-Path $projectDir "core\launcher\app.py"),
-        (Join-Path $projectDir "core\launcher\developer_mode.py"),
-        (Join-Path $projectDir "core\launcher\service.py"),
-        (Join-Path $projectDir "core\runtime_manager\__init__.py"),
-        (Join-Path $projectDir "core\runtime_manager\constants.py"),
-        (Join-Path $projectDir "core\runtime_manager\evolution_store.py"),
-        (Join-Path $projectDir "core\runtime_manager\scene_logging.py"),
-        (Join-Path $projectDir "core\runtime_manager\state_store.py"),
-        (Join-Path $projectDir "core\runtime_manager\work_run_store.py"),
-        (Join-Path $projectDir "core\runtime_manager\workbench_controller.py"),
-        (Join-Path $projectDir "core\web\control.py"),
-        (Join-Path $projectDir "core\version.py"),
-        (Join-Path $projectDir "web\package.json"),
-        (Join-Path $projectDir "web\package-lock.json"),
-        (Join-Path $projectDir "web\vite.config.ts"),
-        (Join-Path $projectDir "web\src\api\client.ts"),
-        (Join-Path $projectDir "web\src\api\launcher.ts"),
-        (Join-Path $projectDir "web\src\api\types.ts"),
-        (Join-Path $projectDir "web\src\app\LauncherShell.tsx"),
-        (Join-Path $projectDir "web\src\app\LauncherShell.styles.ts"),
-        (Join-Path $projectDir "web\src\app\pollingPolicy.ts"),
-        (Join-Path $projectDir "web\src\app\router.tsx"),
-        (Join-Path $projectDir "web\src\routes\LauncherRoute.tsx"),
-        (Join-Path $projectDir "web\src\routes\LauncherRoute.styles.ts")
+function Get-LauncherSourceSignatureManifest {
+    param([Parameter(Mandatory = $true)][string]$ManifestPath)
+
+    if (-not [System.IO.File]::Exists($ManifestPath)) {
+        throw "Launcher source signature manifest was not found: $ManifestPath"
+    }
+    $raw = [System.IO.File]::ReadAllText($ManifestPath, [System.Text.Encoding]::UTF8)
+    $manifest = $raw | ConvertFrom-Json
+    if ($null -eq $manifest -or [int]$manifest.schemaVersion -ne 1) {
+        throw "Launcher source signature manifest schema is unsupported: $ManifestPath"
+    }
+    return $manifest
+}
+
+function ConvertTo-LauncherSourcePosixPath {
+    param([string]$Value)
+
+    $normalized = ([string]$Value).Trim().Replace('\', '/')
+    if (
+        [string]::IsNullOrWhiteSpace($normalized) -or
+        $normalized.StartsWith('/') -or
+        $normalized -match '^[A-Za-z]:' -or
+        $normalized -match '(^|/)\.{1,2}(/|$)'
+    ) {
+        throw "Unsafe launcher source signature path: $Value"
+    }
+    return $normalized.TrimEnd('/')
+}
+
+function Get-LauncherSourceSignatureRelativePaths {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)][string]$ManifestPath
     )
-    return Get-FileFingerprint -Paths $paths
+
+    $manifest = Get-LauncherSourceSignatureManifest -ManifestPath $ManifestPath
+    $rootFull = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd([char[]]@('\', '/'))
+    $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in @($manifest.excludeDirectories)) {
+        if ($null -ne $name -and [string]$name) {
+            [void]$excluded.Add([string]$name)
+        }
+    }
+    foreach ($rootRule in @($manifest.roots)) {
+        $baseRelative = ConvertTo-LauncherSourcePosixPath -Value ([string]$rootRule.path)
+        $suffixes = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($suffix in @($rootRule.suffixes)) {
+            if ($null -ne $suffix -and [string]$suffix) {
+                [void]$suffixes.Add(([string]$suffix).ToLowerInvariant())
+            }
+        }
+        $baseFull = [System.IO.Path]::GetFullPath((Join-Path $rootFull ($baseRelative.Replace('/', '\'))))
+        if (-not [System.IO.Directory]::Exists($baseFull)) {
+            continue
+        }
+        $stack = New-Object 'System.Collections.Generic.Stack[string]'
+        $stack.Push($baseFull)
+        while ($stack.Count -gt 0) {
+            $directory = $stack.Pop()
+            try {
+                $files = [System.IO.Directory]::GetFiles($directory)
+            } catch {
+                $files = @()
+            }
+            foreach ($file in $files) {
+                $extension = [System.IO.Path]::GetExtension($file).ToLowerInvariant()
+                if (-not $suffixes.Contains($extension)) {
+                    continue
+                }
+                $relative = $file.Substring($rootFull.Length).TrimStart([char[]]@('\', '/')).Replace('\', '/')
+                [void]$paths.Add($relative)
+            }
+            try {
+                $subdirectories = [System.IO.Directory]::GetDirectories($directory)
+            } catch {
+                $subdirectories = @()
+            }
+            foreach ($subdirectory in $subdirectories) {
+                $leaf = [System.IO.Path]::GetFileName($subdirectory)
+                if ($excluded.Contains($leaf)) {
+                    continue
+                }
+                $stack.Push($subdirectory)
+            }
+        }
+    }
+    foreach ($file in @($manifest.files)) {
+        if ($null -ne $file -and [string]$file) {
+            [void]$paths.Add((ConvertTo-LauncherSourcePosixPath -Value ([string]$file)))
+        }
+    }
+    $ordered = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($relative in $paths) {
+        $ordered.Add($relative)
+    }
+    $ordered.Sort([System.StringComparer]::Ordinal)
+    return $ordered.ToArray()
+}
+
+function Get-LauncherSourceSignatureFingerprint {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [Parameter(Mandatory = $true)][string]$ManifestPath
+    )
+
+    $rootFull = [System.IO.Path]::GetFullPath($ProjectRoot)
+    $relativePaths = Get-LauncherSourceSignatureRelativePaths -ProjectRoot $ProjectRoot -ManifestPath $ManifestPath
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($relative in @($relativePaths)) {
+        $fullPath = Join-Path $rootFull ($relative.Replace('/', '\'))
+        if (-not [System.IO.File]::Exists($fullPath)) {
+            [void]$parts.Add("$relative|MISSING|")
+            continue
+        }
+        $item = Get-Item -LiteralPath $fullPath
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($item.FullName)
+            try {
+                $hash = ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace("-", "").ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+            }
+        } finally {
+            $sha.Dispose()
+        }
+        [void]$parts.Add("$relative|$($item.Length)|$hash")
+    }
+    return Get-StringHash -Value ($parts -join "`n")
+}
+
+function Get-LauncherControlSourceSignature {
+    $manifestPath = Join-Path $projectDir "scripts\launcher_source_signature.json"
+    return Get-LauncherSourceSignatureFingerprint -ProjectRoot $projectDir -ManifestPath $manifestPath
 }
 
 function Get-StoredStampValue {

@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 import tomllib
@@ -50,6 +50,7 @@ from core.logging.log_rotation import (
     append_rotating_text,
 )
 from core.runtime_manager.process_identity import capture_process_identity, inspect_process_identity
+from core.infrastructure.source_digest_cache import SourceDigestCache, source_digest_cache_path
 
 PROJECT_STORAGE = resolve_active_project_storage_paths(PROJECT_ROOT)
 RUNTIME_DIR = PROJECT_STORAGE.runtime / "launcher"
@@ -72,7 +73,10 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_WORKBENCH_PORT = 8000
 DEFAULT_LAUNCHER_CONTROL_PORT = 8765
 MANAGED_LAUNCHER_MARKER = "--managed-launcher-control"
-SOURCE_SIGNATURE_PATHS = (
+# Historical hand-maintained list (31 files). It is retained as the migration
+# baseline for tests; active inputs are discovered from the shared manifest so
+# new files in covered directories can never silently drop out of freshness.
+LEGACY_SOURCE_SIGNATURE_PATHS = (
     "core/infrastructure/git_process.py",
     "core/infrastructure/no_console_git.py",
     "core/launcher/app.py",
@@ -105,6 +109,135 @@ SOURCE_SIGNATURE_PATHS = (
     "web/src/routes/LauncherRoute.tsx",
     "web/src/routes/LauncherRoute.styles.ts",
 )
+SOURCE_SIGNATURE_MANIFEST_FILENAME = "launcher_source_signature.json"
+SOURCE_SIGNATURE_MANIFEST_PATH = Path(__file__).resolve().with_name(SOURCE_SIGNATURE_MANIFEST_FILENAME)
+
+
+def _manifest_relative_path(value: object, *, field: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"source signature manifest {field} must be a string.")
+    raw = value.strip()
+    if not raw or "\\" in raw:
+        raise ValueError(f"source signature manifest {field} must use POSIX separators: {value!r}")
+    path = PurePosixPath(raw)
+    if (
+        path.is_absolute()
+        or any(part in {"", ".", ".."} for part in raw.split("/"))
+        or any(char in raw for char in ':*?"<>|\x00')
+    ):
+        raise ValueError(f"source signature manifest {field} is not a safe relative path: {value!r}")
+    return path.as_posix()
+
+
+def _load_source_signature_rules(manifest_path: Path) -> dict[str, object] | None:
+    try:
+        raw = manifest_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError as error:
+        raise ValueError(f"source signature manifest is not valid JSON: {manifest_path}") from error
+    if not isinstance(payload, dict) or payload.get("schemaVersion") != 1:
+        raise ValueError(f"unsupported source signature manifest schema: {manifest_path}")
+    roots: list[tuple[str, frozenset[str]]] = []
+    raw_roots = payload.get("roots")
+    if not isinstance(raw_roots, list):
+        raise ValueError("source signature manifest roots must be a list.")
+    for item in raw_roots:
+        if not isinstance(item, dict):
+            raise ValueError("source signature manifest root entry must be an object.")
+        root_path = _manifest_relative_path(item.get("path"), field="root path")
+        raw_suffixes = item.get("suffixes")
+        if not isinstance(raw_suffixes, list) or not raw_suffixes:
+            raise ValueError(f"source signature manifest root has no suffixes: {root_path}")
+        suffixes: set[str] = set()
+        for suffix in raw_suffixes:
+            if not isinstance(suffix, str) or not suffix.startswith(".") or "/" in suffix or "\\" in suffix:
+                raise ValueError(f"invalid source signature suffix: {suffix!r}")
+            suffixes.add(suffix.lower())
+        roots.append((root_path, frozenset(suffixes)))
+    raw_files = payload.get("files")
+    if not isinstance(raw_files, list):
+        raise ValueError("source signature manifest files must be a list.")
+    files = tuple(
+        dict.fromkeys(_manifest_relative_path(item, field="file path") for item in raw_files)
+    )
+    raw_excluded = payload.get("excludeDirectories", [])
+    if not isinstance(raw_excluded, list):
+        raise ValueError("source signature manifest excludeDirectories must be a list.")
+    excluded = frozenset(str(name).casefold() for name in raw_excluded if str(name))
+    return {"roots": tuple(roots), "files": files, "excluded": excluded}
+
+
+def _source_signature_manifest_path(root: Path) -> Path:
+    candidate = root / "scripts" / SOURCE_SIGNATURE_MANIFEST_FILENAME
+    if candidate.is_file():
+        return candidate
+    return SOURCE_SIGNATURE_MANIFEST_PATH
+
+
+def _source_signature_paths(
+    root: Path | None = None,
+    *,
+    manifest_path: Path | None = None,
+) -> tuple[str, ...]:
+    project_root = Path(root if root is not None else PROJECT_ROOT)
+    resolved_manifest = manifest_path or _source_signature_manifest_path(project_root)
+    rules = _load_source_signature_rules(resolved_manifest)
+    if rules is None:
+        return LEGACY_SOURCE_SIGNATURE_PATHS
+    paths: set[str] = set()
+    excluded = rules["excluded"]
+    root_text = os.path.abspath(os.fspath(project_root))
+    for base_relative, suffixes in rules["roots"]:
+        base = project_root / base_relative
+        if not base.is_dir():
+            continue
+        if hasattr(os, "walk"):
+            # os.walk uses scandir and does not stat every file just to classify
+            # it; keep path handling string-based for the same reason.
+            base_text = os.path.join(root_text, *base_relative.split("/"))
+            for directory, dirnames, filenames in os.walk(base_text, followlinks=False):
+                dirnames[:] = sorted(name for name in dirnames if name.casefold() not in excluded)
+                for filename in filenames:
+                    if os.path.splitext(filename)[1].lower() not in suffixes:
+                        continue
+                    relative = os.path.relpath(os.path.join(directory, filename), root_text)
+                    paths.add(relative.replace("\\", "/"))
+            continue
+        stack = [base]
+        while stack:
+            directory = stack.pop()
+            try:
+                entries = list(directory.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                try:
+                    is_directory = entry.is_dir()
+                except OSError:
+                    continue
+                if is_directory:
+                    if entry.is_symlink() or entry.name.casefold() in excluded:
+                        continue
+                    stack.append(entry)
+                    continue
+                if entry.suffix.lower() not in suffixes:
+                    continue
+                paths.add(entry.relative_to(project_root).as_posix())
+    for relative in rules["files"]:
+        paths.add(relative)
+    return tuple(sorted(paths))
+
+
+# Live snapshot for callers that inspect the active input set. Skip walking at
+# import only when a test replaced the os module; real imports stay current.
+if hasattr(os, "walk"):
+    SOURCE_SIGNATURE_PATHS = _source_signature_paths(PROJECT_ROOT)
+else:
+    SOURCE_SIGNATURE_PATHS = LEGACY_SOURCE_SIGNATURE_PATHS
+source_signature_paths = _source_signature_paths
 
 
 def _now_iso() -> str:
@@ -325,15 +458,31 @@ def _write_state(state: dict[str, object]) -> None:
     tmp_path.replace(STATE_PATH)
 
 
-def _source_signature() -> str:
+def _source_digest_cache_path(root: Path) -> Path:
+    return source_digest_cache_path(root)
+
+
+def _source_signature(*, full: bool = False) -> str:
+    project_root = PROJECT_ROOT
+    project_root_text = os.path.abspath(os.fspath(project_root))
+    cache = SourceDigestCache.load(_source_digest_cache_path(project_root))
     lines: list[str] = []
-    for relative_path in SOURCE_SIGNATURE_PATHS:
-        path = PROJECT_ROOT / relative_path
-        if not path.exists() or not path.is_file():
-            lines.append(f"{path}|MISSING|")
-            continue
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        lines.append(f"{path}|{path.stat().st_size}|{digest}")
+    try:
+        for relative_path in _source_signature_paths(project_root):
+            path = os.path.join(project_root_text, *relative_path.split("/"))
+            try:
+                file_digest = cache.digest(path, full=full)
+            except OSError as error:
+                if (
+                    isinstance(error, (FileNotFoundError, IsADirectoryError, NotADirectoryError))
+                    or not os.path.isfile(path)
+                ):
+                    lines.append(f"{relative_path}|MISSING|")
+                    continue
+                raise
+            lines.append(f"{relative_path}|{file_digest.size}|{file_digest.sha256}")
+    finally:
+        cache.flush()
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 

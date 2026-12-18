@@ -1081,17 +1081,11 @@ def _assistant_payload_builder() -> Any:
     return build_assistant_runtime
 
 
-def _assistant_source_content_sha256(root: Path) -> str:
+def _assistant_source_content_sha256(root: Path, *, full: bool = False) -> str:
     """Use the payload owner's exact source selection and content-hash domain."""
+
     assistant_payload = _assistant_payload_builder()
-    root = assistant_payload._trusted_root(root)
-    entries = []
-    for path in assistant_payload._source_files(root):
-        with path.open("rb") as handle:
-            digest = hashlib.file_digest(handle, "sha256").hexdigest()
-        entries.append({"path": "source/" + path.relative_to(root).as_posix(),
-                        "size": path.stat().st_size, "sha256": digest})
-    return assistant_payload._content_hash(entries, "source/")
+    return assistant_payload.source_content_sha256(root, full=full)
 
 
 def _assistant_package_block_reason(root: Path, package: Path, *, full: bool = False) -> str:
@@ -1114,7 +1108,7 @@ def _assistant_package_block_reason(root: Path, package: Path, *, full: bool = F
             manifest.get(key) != evidence.get(key) for key in (*hashes[2:], "pythonVersion")
         ) or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", str(evidence.get("pythonVersion", ""))):
             return "assistant_manifest_mismatch"
-        if _assistant_source_content_sha256(root) != evidence["sourceContentSha256"]:
+        if _assistant_source_content_sha256(root, full=full) != evidence["sourceContentSha256"]:
             return "assistant_source_mismatch"
         if full:
             try:
@@ -1125,9 +1119,9 @@ def _assistant_package_block_reason(root: Path, package: Path, *, full: bool = F
             except assistant_payload.AssistantPayloadContentMismatch:
                 return "assistant_package_content_mismatch"
             # Workspace edits are not serialized by the package build lock.
-            # Keep the original post-verification source proof as well as the
-            # fast rejection above, so a long payload read cannot admit drift.
-            if _assistant_source_content_sha256(root) != evidence["sourceContentSha256"]:
+            # Keep the unconditional post-verification content proof so a long
+            # payload read cannot admit source drift, even with unchanged stat.
+            if _assistant_source_content_sha256(root, full=True) != evidence["sourceContentSha256"]:
                 return "assistant_source_mismatch"
     except (OSError, ValueError, TypeError):
         return "assistant_payload_invalid"

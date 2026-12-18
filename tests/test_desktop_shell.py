@@ -4641,3 +4641,195 @@ def test_gc_desktop_shell_build_dirs_keeps_pending_retirement(tmp_path, monkeypa
 
     assert pending.is_dir()
     assert pending.name in result["skipped"]
+
+
+def _prepare_minimal_assistant_source(root: Path) -> None:
+    for name in assistant_builder._REQUIRED_SOURCE:
+        _write(root, name, b"")
+    for directory in ("core", "config", "tools", "schemas", "assets"):
+        (root / directory).mkdir(exist_ok=True)
+    _write(root, "requirements.txt", "fixture-runtime>=1\n# 开发/测试依赖\n".encode())
+    _write(root, "core/module.py", b"value = 1\n")
+
+
+def _write_fake_assistant_package(root: Path, package: Path) -> dict:
+    import hashlib
+
+    source_sha = assistant_builder.source_content_sha256(root, full=True)
+    manifest = {
+        "sourceContentSha256": source_sha,
+        "runtimeContentSha256": "b" * 64,
+        "requirementsSha256": "c" * 64,
+        "contractsSha256": "d" * 64,
+        "pythonVersion": "3.12.10",
+    }
+    content = json.dumps(manifest, sort_keys=True).encode("utf-8")
+    manifest_path = package / "resources/launcher-assistant/manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_bytes(content)
+    evidence = {
+        **manifest,
+        "manifestSha256": hashlib.sha256(content).hexdigest(),
+        "contentSha256": "e" * 64,
+    }
+    provenance = package / "resources/app.asar.unpacked/package-provenance.json"
+    provenance.parent.mkdir(parents=True, exist_ok=True)
+    provenance.write_text(json.dumps({"assistant": evidence}), encoding="utf-8")
+    return evidence
+
+
+def test_full_assistant_verification_hashes_source_twice_and_rejects_same_size_mtime_edit(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "project"
+    package = tmp_path / "package"
+    _prepare_minimal_assistant_source(root)
+    _write_fake_assistant_package(root, package)
+    original = assistant_builder.source_content_sha256
+    calls = []
+
+    def recording_sha256(project_root, *, full=False, cache=None):
+        calls.append(bool(full))
+        return original(project_root, full=full, cache=cache)
+
+    monkeypatch.setattr(assistant_builder, "source_content_sha256", recording_sha256)
+    verified = []
+    monkeypatch.setattr(
+        assistant_builder,
+        "verify_launcher_assistant_payload",
+        lambda *_args, **_kwargs: verified.append("verify"),
+    )
+
+    assert desktop_shell._assistant_package_block_reason(root, package, full=True) == ""
+    assert calls == [True, True]
+    assert verified == ["verify"]
+
+    calls.clear()
+    source = root / "core" / "module.py"
+    stat_before = source.stat()
+
+    def verify_then_tamper(*_args, **_kwargs):
+        source.write_bytes(b"value = 2\n")
+        os.utime(source, ns=(stat_before.st_atime_ns, stat_before.st_mtime_ns))
+        return {}
+
+    monkeypatch.setattr(assistant_builder, "verify_launcher_assistant_payload", verify_then_tamper)
+    assert desktop_shell._assistant_package_block_reason(root, package, full=True) == "assistant_source_mismatch"
+    assert calls == [True, True]
+
+
+def test_non_full_assistant_check_uses_cached_source_digest(tmp_path, monkeypatch):
+    from core.infrastructure.source_digest_cache import source_digest_cache_path
+
+    root = tmp_path / "project"
+    package = tmp_path / "package"
+    _prepare_minimal_assistant_source(root)
+    _write_fake_assistant_package(root, package)
+    original = assistant_builder.source_content_sha256
+    calls = []
+
+    def recording_sha256(project_root, *, full=False, cache=None):
+        calls.append(bool(full))
+        return original(project_root, full=full, cache=cache)
+
+    monkeypatch.setattr(assistant_builder, "source_content_sha256", recording_sha256)
+
+    assert desktop_shell._assistant_package_block_reason(root, package, full=False) == ""
+    assert calls == [False]
+    assert source_digest_cache_path(root).is_file()
+
+
+@pytest.mark.windows
+def test_full_assistant_verification_hashes_source_twice_when_unchanged(tmp_path, monkeypatch):
+    _write_packaged_shell(tmp_path, tree_hash="a" * 40)
+    package = desktop_shell.packaged_desktop_exe(tmp_path).parent
+    original = assistant_builder.source_content_sha256
+    calls = []
+
+    def recording_sha256(*args, **kwargs):
+        calls.append(bool(kwargs.get("full")))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(assistant_builder, "source_content_sha256", recording_sha256)
+
+    assert desktop_shell._assistant_package_block_reason(tmp_path, package, full=True) == ""
+    assert calls == [True, True]
+
+
+@pytest.mark.windows
+def test_full_assistant_verification_bypasses_digest_cache(tmp_path, monkeypatch):
+    from core.infrastructure.source_digest_cache import (
+        SOURCE_DIGEST_CACHE_SCHEMA_VERSION,
+        source_digest_cache_path,
+    )
+
+    _write_packaged_shell(tmp_path, tree_hash="a" * 40)
+    package = desktop_shell.packaged_desktop_exe(tmp_path).parent
+    evidence = json.loads(desktop_shell.packaged_provenance_path(tmp_path).read_text())["assistant"]
+    source = tmp_path / "core" / "__init__.py"
+    stat_result = source.stat()
+    cache_path = source_digest_cache_path(tmp_path)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": SOURCE_DIGEST_CACHE_SCHEMA_VERSION,
+                "entries": {
+                    os.path.normcase(os.path.realpath(str(source))): {
+                        "size": stat_result.st_size,
+                        "mtime_ns": stat_result.st_mtime_ns,
+                        "sha256": "0" * 64,
+                        "recorded_at_ns": time.time_ns() + 10**12,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cached = desktop_shell._assistant_source_content_sha256(tmp_path, full=False)
+    forced = desktop_shell._assistant_source_content_sha256(tmp_path, full=True)
+
+    assert cached != evidence["sourceContentSha256"]
+    assert forced == evidence["sourceContentSha256"]
+
+
+@pytest.mark.windows
+def test_launch_readiness_reads_assistant_digest_cache_without_full_hash(tmp_path, monkeypatch):
+    from core.infrastructure.source_digest_cache import source_digest_cache_path
+
+    _write_packaged_shell(tmp_path, tree_hash="a" * 40, asar_mtime=2_000_000_000)
+    original = assistant_builder.source_content_sha256
+    calls = []
+
+    def recording_sha256(*args, **kwargs):
+        calls.append(bool(kwargs.get("full")))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(assistant_builder, "source_content_sha256", recording_sha256)
+    monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: "a" * 40)
+
+    result = desktop_shell.inspect_desktop_shell_launch_readiness(tmp_path)
+
+    assert result["launchBlocking"] is False
+    assert result["reason"] == "active_frontend_release"
+    assert calls == [False]
+    assert source_digest_cache_path(tmp_path).is_file()
+
+
+def test_assistant_source_content_sha256_detects_changed_added_and_deleted_sources(tmp_path):
+    _prepare_minimal_assistant_source(tmp_path)
+
+    digest = desktop_shell._assistant_source_content_sha256(tmp_path, full=True)
+
+    assert len(digest) == 64
+    _write(tmp_path, "core/module.py", b"value = 2\n")
+    changed = desktop_shell._assistant_source_content_sha256(tmp_path, full=True)
+    assert changed != digest
+    _write(tmp_path, "core/new_module.py", b"new = True\n")
+    added = desktop_shell._assistant_source_content_sha256(tmp_path, full=True)
+    assert added != changed
+    (tmp_path / "core/new_module.py").unlink()
+    assert desktop_shell._assistant_source_content_sha256(tmp_path, full=True) == changed
+    (tmp_path / "core/module.py").unlink()
+    assert desktop_shell._assistant_source_content_sha256(tmp_path, full=True) != changed

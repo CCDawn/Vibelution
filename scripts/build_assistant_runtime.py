@@ -324,6 +324,34 @@ def _content_hash(files: list[dict], prefix: str = "") -> str:
     return _sha(_json_bytes([entry for entry in files if entry["path"].startswith(prefix)]))
 
 
+def _source_digest_cache_for(project_root: Path, cache: Any = None):
+    if cache is not None:
+        return cache
+    from core.infrastructure.source_digest_cache import SourceDigestCache, source_digest_cache_path
+
+    return SourceDigestCache.load(source_digest_cache_path(project_root))
+
+
+def source_content_sha256(project_root: Path | str, *, full: bool = False, cache: Any = None) -> str:
+    """Content-hash the exact assistant source set.
+
+    Uses the shared racy-aware digest cache; ``full=True`` bypasses cached
+    entries and always rereads every source file.
+    """
+
+    project = _trusted_root(project_root)
+    digest_cache = _source_digest_cache_for(Path(project_root), cache)
+    entries: list[dict] = []
+    try:
+        for path in _source_files(project):
+            info = digest_cache.digest(path, full=full)
+            relative = path.relative_to(project).as_posix()
+            entries.append({"path": "source/" + relative, "size": info.size, "sha256": info.sha256})
+    finally:
+        digest_cache.flush()
+    return _content_hash(entries, "source/")
+
+
 def _python_names(version: str) -> tuple[str, str]:
     if not isinstance(version, str) or not re.fullmatch(r"3\.[0-9]+\.[0-9]+", version):
         raise ValueError("a complete CPython 3 version is required")

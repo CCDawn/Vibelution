@@ -2279,14 +2279,60 @@ def _vbs_args_target_launcher(args: list[str]) -> bool:
     return candidate == "launcher"
 
 
+def _write_signature_fixture(root: Path, relative_paths: tuple[str, ...]) -> None:
+    for relative_path in relative_paths:
+        source_path = root / relative_path
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        source_path.write_text(f"initial {relative_path}\n", encoding="utf-8")
+
+
+def test_desktop_entry_source_signature_covers_legacy_list_with_directory_superset():
+    bridge = _load_desktop_entry_py()
+    discovered = set(bridge._source_signature_paths(PROJECT_ROOT))
+
+    assert set(bridge.LEGACY_SOURCE_SIGNATURE_PATHS) <= discovered
+    assert "core/infrastructure/source_digest_cache.py" in discovered
+    assert "web/src/app/LauncherShell.styles.ts" in discovered
+    assert "web/src/routes/LauncherRoute.styles.ts" in discovered
+    assert any(path.endswith(".css") for path in discovered)
+    assert "scripts/launcher_source_signature.json" in discovered
+
+
+def test_shared_launcher_source_signature_manifest_declares_directory_rules():
+    manifest = json.loads(
+        (PROJECT_ROOT / "scripts" / "launcher_source_signature.json").read_text(encoding="utf-8")
+    )
+    assert manifest["schemaVersion"] == 1
+    roots = {item["path"]: set(item["suffixes"]) for item in manifest["roots"]}
+    assert {".py"} <= roots["core"]
+    assert {".py"} <= roots["config"]
+    assert {".py"} <= roots["scripts"]
+    assert {".ts", ".tsx", ".css"} <= roots["web/src"]
+    assert {
+        "web/package.json",
+        "web/package-lock.json",
+        "web/vite.config.ts",
+        "agent.py",
+        "vibelution_storage.py",
+        "requirements.txt",
+        "VERSION",
+    } <= set(manifest["files"])
+    assert "launcher_source_signature.json" in LAUNCHER_SCRIPT.read_text(encoding="utf-8")
+
+
 def test_desktop_entry_source_signature_changes_when_developer_mode_changes(monkeypatch, tmp_path):
     bridge = _load_desktop_entry_py()
     monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
-
-    for relative_path in bridge.SOURCE_SIGNATURE_PATHS:
-        source_path = tmp_path / relative_path
-        source_path.parent.mkdir(parents=True, exist_ok=True)
-        source_path.write_text(f"initial {relative_path}\n", encoding="utf-8")
+    _write_signature_fixture(
+        tmp_path,
+        (
+            "core/launcher/developer_mode.py",
+            "config/__init__.py",
+            "scripts/vibelution_launcher.py",
+            "web/src/api/client.ts",
+            "web/package.json",
+        ),
+    )
 
     before = bridge._source_signature()
     developer_mode_source = tmp_path / "core" / "launcher" / "developer_mode.py"
@@ -2294,21 +2340,64 @@ def test_desktop_entry_source_signature_changes_when_developer_mode_changes(monk
     after = bridge._source_signature()
 
     assert before != after
+    cache_path = bridge._source_digest_cache_path(tmp_path)
+    assert cache_path.name == "source-digest-cache.json"
+    assert cache_path.parent.name == "launcher"
+    assert cache_path.is_file()
+
+
+def test_desktop_entry_source_signature_tracks_directory_files_and_changes(monkeypatch, tmp_path):
+    bridge = _load_desktop_entry_py()
+    monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
+    _write_signature_fixture(
+        tmp_path,
+        (
+            "core/launcher/developer_mode.py",
+            "config/__init__.py",
+            "scripts/windowless_subprocess.py",
+            "web/package.json",
+        ),
+    )
+
+    baseline = bridge._source_signature()
+    new_files = (
+        "core/launcher/new_module.py",
+        "config/new_config.py",
+        "scripts/new_helper.py",
+        "web/src/routes/NewRoute.tsx",
+        "web/src/routes/newStyles.css",
+    )
+    for relative_path in new_files:
+        before = bridge._source_signature()
+        new_path = tmp_path / relative_path
+        new_path.parent.mkdir(parents=True, exist_ok=True)
+        new_path.write_text(f"created {relative_path}\n", encoding="utf-8")
+        assert bridge._source_signature() != before
+
+    created = bridge._source_signature()
+    (tmp_path / "web/src/routes/newStyles.css").unlink()
+    assert bridge._source_signature() != created
+    (tmp_path / "core/launcher/new_module.py").write_text("edited new module\n", encoding="utf-8")
+    assert bridge._source_signature() != created
+    assert baseline != created
 
 
 def test_desktop_entry_source_signature_tracks_launcher_style_maps(monkeypatch, tmp_path):
     bridge = _load_desktop_entry_py()
-    monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
 
     assert "web/src/app/LauncherShell.styles.ts" in bridge.SOURCE_SIGNATURE_PATHS
     assert "web/src/routes/LauncherRoute.styles.ts" in bridge.SOURCE_SIGNATURE_PATHS
-    assert not any(path.endswith(".module.css") for path in bridge.SOURCE_SIGNATURE_PATHS)
+    assert "web/src/routes/LauncherRoute.module.css" not in bridge.SOURCE_SIGNATURE_PATHS
+    assert "web/src/app/LauncherShell.module.css" not in bridge.SOURCE_SIGNATURE_PATHS
 
-    for relative_path in bridge.SOURCE_SIGNATURE_PATHS:
-        source_path = tmp_path / relative_path
-        source_path.parent.mkdir(parents=True, exist_ok=True)
-        source_path.write_text(f"initial {relative_path}\n", encoding="utf-8")
-
+    monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
+    _write_signature_fixture(
+        tmp_path,
+        (
+            "web/src/routes/LauncherRoute.styles.ts",
+            "web/src/routes/LauncherRoute.tsx",
+        ),
+    )
     before = bridge._source_signature()
     launcher_route_styles = tmp_path / "web" / "src" / "routes" / "LauncherRoute.styles.ts"
     launcher_route_styles.write_text("changed launcher route styles\n", encoding="utf-8")
@@ -2321,11 +2410,9 @@ def test_desktop_entry_source_signature_covers_startup_and_lifecycle_modules(mon
     # development-standard.md 8.0: the launcher control-surface freshness
     # signature must cover every module that can run startup, polling,
     # developer-mode, shutdown, or lifecycle logic, so a stale backend cannot
-    # keep old popup-producing code. Hardcode the required paths so future
-    # startup/lifecycle modules cannot silently drop out of the list again.
+    # keep old popup-producing code. The shared manifest must keep these files
+    # in its directory-derived superset.
     bridge = _load_desktop_entry_py()
-    monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
-
     required_startup_lifecycle_paths = (
         "core/infrastructure/git_process.py",
         "core/infrastructure/no_console_git.py",
@@ -2338,11 +2425,11 @@ def test_desktop_entry_source_signature_covers_startup_and_lifecycle_modules(mon
     for required_path in required_startup_lifecycle_paths:
         assert required_path in bridge.SOURCE_SIGNATURE_PATHS
 
-    for relative_path in bridge.SOURCE_SIGNATURE_PATHS:
-        source_path = tmp_path / relative_path
-        source_path.parent.mkdir(parents=True, exist_ok=True)
-        source_path.write_text(f"initial {relative_path}\n", encoding="utf-8")
-
+    monkeypatch.setattr(bridge, "PROJECT_ROOT", tmp_path)
+    _write_signature_fixture(
+        tmp_path,
+        ("core/launcher/desktop_shell.py", "scripts/windowless_subprocess.py"),
+    )
     before = bridge._source_signature()
     desktop_shell_source = tmp_path / "core" / "launcher" / "desktop_shell.py"
     desktop_shell_source.write_text("changed desktop shell source\n", encoding="utf-8")
@@ -5353,33 +5440,39 @@ if ($null -eq $signatureAst) {
     throw "Get-LauncherControlSourceSignature was not found."
 }
 $signatureText = $signatureAst.Extent.Text
-foreach ($requiredControlInput in @(
-    "core\\launcher\\developer_mode.py",
-    "core\\runtime_manager\\__init__.py",
-    "core\\runtime_manager\\constants.py",
-    "core\\runtime_manager\\evolution_store.py",
-    "core\\runtime_manager\\scene_logging.py",
-    "core\\runtime_manager\\state_store.py",
-    "core\\runtime_manager\\work_run_store.py",
-    "core\\runtime_manager\\workbench_controller.py",
-    "web\\src\\routes\\LauncherRoute.tsx",
-    "web\\src\\routes\\LauncherRoute.styles.ts",
-    "web\\src\\app\\LauncherShell.tsx",
-    "web\\src\\app\\LauncherShell.styles.ts",
-    "web\\src\\app\\pollingPolicy.ts",
-    "web\\src\\api\\launcher.ts",
-    "web\\src\\api\\client.ts"
+foreach ($requiredSignatureReference in @(
+    "Get-LauncherSourceSignatureFingerprint",
+    "launcher_source_signature.json",
+    "Get-LauncherSourceSignatureRelativePaths",
+    "Get-LauncherSourceSignatureManifest"
 )) {
-    if ($signatureText -notmatch [regex]::Escape($requiredControlInput)) {
-        throw "Launcher control source signature is missing '$requiredControlInput'."
+    if ($signatureText -notmatch [regex]::Escape($requiredSignatureReference) -and
+        $source -notmatch [regex]::Escape($requiredSignatureReference)) {
+        throw "Launcher control source signature is missing shared manifest reference '$requiredSignatureReference'."
     }
 }
-foreach ($retiredControlInput in @(
-    "web\\src\\routes\\LauncherRoute.module.css",
-    "web\\src\\app\\LauncherShell.module.css"
+foreach ($hardcodedControlInput in @(
+    "core\\launcher\\developer_mode.py",
+    "core\\runtime_manager\\__init__.py",
+    "web\\src\\routes\\LauncherRoute.styles.ts",
+    "web\\src\\app\\LauncherShell.styles.ts"
 )) {
-    if ($signatureText -match [regex]::Escape($retiredControlInput)) {
-        throw "Launcher control source signature still includes retired '$retiredControlInput'."
+    if ($signatureText -match [regex]::Escape($hardcodedControlInput)) {
+        throw "Launcher control source signature still hardcodes '$hardcodedControlInput'."
+    }
+}
+foreach ($helperName in @(
+    "Get-LauncherSourceSignatureManifest",
+    "Get-LauncherSourceSignatureRelativePaths",
+    "Get-LauncherSourceSignatureFingerprint"
+)) {
+    $helperAst = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq $helperName
+    }, $true)
+    if ($null -eq $helperAst) {
+        throw "$helperName was not found."
     }
 }
 
@@ -5796,6 +5889,126 @@ Write-Output "ok"
 
     assert result.returncode == 0, result.stderr or result.stdout
     assert result.stdout.strip().splitlines()[-1] == "ok"
+
+
+def test_launcher_control_source_signature_matches_python_directory_rules(tmp_path):
+    powershell = _powershell_exe()
+    fixture = tmp_path / "project"
+    scripts_dir = fixture / "scripts"
+    scripts_dir.mkdir(parents=True)
+    shutil.copyfile(
+        PROJECT_ROOT / "scripts" / "launcher_source_signature.json",
+        scripts_dir / "launcher_source_signature.json",
+    )
+    fixture_files = {
+        "core/launcher/app.py": b"app = 1\n",
+        "core/Another.py": b"another = 1\n",
+        "config/settings.py": b"settings = 1\n",
+        "scripts/helper.py": b"helper = 1\n",
+        "scripts/launcher_source_signature.json": (
+            PROJECT_ROOT / "scripts" / "launcher_source_signature.json"
+        ).read_bytes(),
+        "web/src/app/LauncherShell.tsx": b"export const Shell = 1\n",
+        "web/src/app/theme.css": b".shell { color: red }\n",
+        "web/src/app/Upper.TSX": b"export const Upper = 1\n",
+        "web/package.json": b"{}\n",
+        "agent.py": b"agent = 1\n",
+        "requirements.txt": b"fixture\n",
+        "core/__pycache__/ignored.py": b"ignored = 1\n",
+        "core/notes.md": b"ignored\n",
+        "web/src/ignored.js": b"ignored = 1\n",
+        "web/node_modules/ignored.py": b"ignored = 1\n",
+    }
+    for relative_path, content in fixture_files.items():
+        path = fixture / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    bridge = _load_desktop_entry_py()
+    previous_root = bridge.PROJECT_ROOT
+    bridge.PROJECT_ROOT = fixture
+    try:
+        python_signature = bridge._source_signature()
+    finally:
+        bridge.PROJECT_ROOT = previous_root
+
+    harness_path = tmp_path / "launcher-signature-parity.ps1"
+    harness_path.write_text(
+        f"""
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$LauncherPath
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+$source = Get-Content -Raw -Encoding UTF8 -LiteralPath $LauncherPath
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$parseErrors)
+if ($parseErrors -and $parseErrors.Count -gt 0) {{
+    throw "Launcher script parse failed: $($parseErrors[0].Message)"
+}}
+
+foreach ($functionName in @(
+    "Get-StringHash",
+    "Get-FileFingerprint",
+    "Get-LauncherSourceSignatureManifest",
+    "ConvertTo-LauncherSourcePosixPath",
+    "Get-LauncherSourceSignatureRelativePaths",
+    "Get-LauncherSourceSignatureFingerprint",
+    "Get-LauncherControlSourceSignature"
+)) {{
+    $functionAst = $ast.Find({{
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -eq $functionName
+    }}, $true)
+    if ($null -eq $functionAst) {{
+        throw "$functionName was not found."
+    }}
+    . ([scriptblock]::Create($functionAst.Extent.Text))
+}}
+
+$projectDir = '{str(fixture).replace("'", "''")}'
+Write-Output (Get-LauncherControlSourceSignature)
+""".strip(),
+        encoding="utf-8-sig",
+    )
+
+    def run_powershell_signature() -> str:
+        completed = subprocess.run(
+            [
+                powershell,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(harness_path),
+                "-LauncherPath",
+                str(LAUNCHER_SCRIPT),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert completed.returncode == 0, completed.stderr or completed.stdout
+        return completed.stdout.strip().splitlines()[-1]
+
+    powershell_signature = run_powershell_signature()
+    assert powershell_signature == python_signature
+
+    (fixture / "web" / "src" / "newFeature.ts").write_text("export const New = 1\n", encoding="utf-8")
+    bridge.PROJECT_ROOT = fixture
+    try:
+        updated_python_signature = bridge._source_signature()
+    finally:
+        bridge.PROJECT_ROOT = previous_root
+    updated_powershell_signature = run_powershell_signature()
+    assert updated_python_signature != python_signature
+    assert updated_powershell_signature == updated_python_signature
 
 
 def test_frontend_toolchain_detection_requires_real_package_entries(tmp_path):

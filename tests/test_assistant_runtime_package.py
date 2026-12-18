@@ -1213,3 +1213,67 @@ def test_manifest_seals_a_ref_style_head(package_fixture):
     (package_fixture[0] / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
     manifest = _build(package_fixture)["manifest"]
     assert manifest["buildCommit"] == sha
+
+
+def test_source_content_sha256_matches_source_selection_and_tracks_new_files(package_fixture, tmp_path):
+    import time
+
+    from core.infrastructure.source_digest_cache import SourceDigestCache
+    from scripts import build_assistant_runtime as builder
+
+    project = package_fixture[0]
+    cache_path = tmp_path / "runtime" / "launcher" / "source-digest-cache.json"
+    cache = SourceDigestCache(cache_path, clock=lambda: time.time_ns() + 10**12)
+    trusted = builder._trusted_root(project)
+
+    def expected_digest() -> str:
+        entries = []
+        for path in builder._source_files(trusted):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            entries.append(
+                {
+                    "path": "source/" + path.relative_to(trusted).as_posix(),
+                    "size": path.stat().st_size,
+                    "sha256": digest,
+                }
+            )
+        return builder._content_hash(entries, "source/")
+
+    digest = builder.source_content_sha256(project, cache=cache)
+    assert digest == expected_digest()
+    file_count = len(builder._source_files(trusted))
+    assert cache.misses == file_count
+    assert builder.source_content_sha256(project, cache=cache) == digest
+    assert cache.hits == file_count
+    assert builder.source_content_sha256(project, cache=cache, full=True) == digest
+    assert cache.forced_rehashes == file_count
+
+    _write(project, "core/new_module.py", b"new = True\n")
+    new_digest = builder.source_content_sha256(project, cache=cache)
+    assert new_digest != digest
+    assert new_digest == expected_digest()
+    (project / "core/new_module.py").unlink()
+    assert builder.source_content_sha256(project, cache=cache) == digest
+
+
+def test_source_content_sha256_full_bypasses_same_size_mtime_cache_entry(package_fixture, tmp_path):
+    import os
+    import time
+
+    from core.infrastructure.source_digest_cache import SourceDigestCache
+    from scripts import build_assistant_runtime as builder
+
+    project = package_fixture[0]
+    source = _write(project, "core/same_size.py", b"aaaa")
+    original = source.stat()
+    cache = SourceDigestCache(
+        tmp_path / "cache.json",
+        clock=lambda: time.time_ns() + 10**12,
+    )
+    cached_digest = builder.source_content_sha256(project, cache=cache)
+    source.write_bytes(b"bbbb")
+    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+    assert builder.source_content_sha256(project, cache=cache) == cached_digest
+    forced_digest = builder.source_content_sha256(project, cache=cache, full=True)
+    assert forced_digest != cached_digest
