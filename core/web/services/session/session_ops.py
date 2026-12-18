@@ -314,6 +314,43 @@ def _chat_turn_result_status(
     return normalized or "completed"
 
 
+_LIVE_REASONING_TAIL_MAX_CHARS = 1200
+_LIVE_REASONING_SOURCE_KEYS = ("resultPreview", "content", "text", "summary")
+
+
+def _codex_live_reasoning_tail(source: dict[str, Any]) -> tuple[str, int]:
+    """Return the bounded live reasoning tail and the original source length.
+
+    ``summary`` stays the sealed two-line progress summary; the item ``text``
+    carries the latest reasoning lines while the model is still streaming so an
+    expanded live item no longer freezes on the first two lines.
+    """
+
+    s = _service()
+    full_text = ""
+    for key in _LIVE_REASONING_SOURCE_KEYS:
+        value = source.get(key)
+        if value is None:
+            continue
+        candidate = str(value).strip()
+        if candidate:
+            full_text = candidate
+            break
+    if not full_text:
+        return "", 0
+    length = len(full_text)
+    declared_length = s._coerce_tool_number(
+        source.get("resultLength") or source.get("result_length")
+    )
+    if isinstance(declared_length, (int, float)) and declared_length > length:
+        # Feedback normalization may already have bounded resultPreview to its
+        # tail; resultLength carries the original full reasoning length.
+        length = int(declared_length)
+    if length <= _LIVE_REASONING_TAIL_MAX_CHARS:
+        return full_text, length
+    return full_text[-_LIVE_REASONING_TAIL_MAX_CHARS:].strip(), length
+
+
 def _codex_transcript_cell_from_operation_source(
     message_id: str,
     source: dict[str, Any],
@@ -357,6 +394,10 @@ def _codex_transcript_cell_from_operation_source(
         and not str(source.get("content") or "").strip()
     ):
         return None, s._empty_codex_tool_lifecycle_projection(), []
+    reasoning_live_text = ""
+    reasoning_content_length = 0
+    if cell_kind == "reasoning_summary":
+        reasoning_live_text, reasoning_content_length = _codex_live_reasoning_tail(source)
     cell = s._compact_codex_record(
         {
             "id": f"{message_id}-{operation_id}",
@@ -382,6 +423,12 @@ def _codex_transcript_cell_from_operation_source(
             ) or None,
         }
     )
+    if cell_kind == "reasoning_summary":
+        if reasoning_live_text:
+            cell["text"] = reasoning_live_text
+        if reasoning_content_length > _LIVE_REASONING_TAIL_MAX_CHARS:
+            cell["contentTruncated"] = True
+            cell["contentLength"] = reasoning_content_length
     if kind != "tool":
         return cell, s._empty_codex_tool_lifecycle_projection(), []
     lifecycle = s._codex_tool_lifecycle_projection_from_source(source, operation_id, ordinal, status, title, summary)
@@ -1310,6 +1357,8 @@ def _session_turn_item_from_codex_cell(
             "title": str(cell.get("title") or "").strip(),
             "summary": str(cell.get("summary") or "").strip(),
             "text": str(cell.get("text") or "").strip(),
+            "contentTruncated": True if cell.get("contentTruncated") is True else None,
+            "contentLength": s._coerce_nonnegative_int(cell.get("contentLength")) or None,
             "input": s._session_turn_item_input_from_codex_cell(cell),
             "sourceItemId": source_item_id,
             "callId": call_id,

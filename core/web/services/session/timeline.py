@@ -442,6 +442,29 @@ def _normalize_feedback_event_kind(value: Any) -> str:
     return ""
 
 
+def _trim_thought_tail_preview(value: Any, *, max_chars: int, max_lines: int) -> tuple[str, int]:
+    """Bound a live thought preview to its newest tail; return (tail, raw length).
+
+    Unlike tool output (where the header carries the useful facts), a long live
+    reasoning body only stays informative through its latest lines. Keep the
+    same line/char budget as the former head trim while preserving the end.
+    """
+
+    full_text = str(value or "").strip()
+    if not full_text:
+        return "", 0
+    length = len(full_text)
+    if "\n" not in full_text and "\r" not in full_text:
+        if length <= max_chars:
+            return full_text, length
+        return full_text[-max_chars:].strip(), length
+    lines = [line.rstrip() for line in full_text.splitlines()[-max_lines:]]
+    tail = "\n".join(lines).strip()
+    if len(tail) > max_chars:
+        tail = tail[-max_chars:].strip()
+    return tail, length
+
+
 def _normalize_persisted_feedback_events(value: Any) -> list[dict[str, Any]]:
     s = _service()
     events: list[dict[str, Any]] = []
@@ -505,11 +528,22 @@ def _normalize_persisted_feedback_events(value: Any) -> list[dict[str, Any]]:
         )
         if arguments:
             entry["arguments"] = arguments
-        result_preview = s._trim_tool_detail_text(
-            item.get("resultPreview") or item.get("result_preview") or item.get("result"),
-            max_chars=1800 if kind == "thought" else 1200,
-            max_lines=18 if kind == "thought" else 10,
+        raw_result_preview = (
+            item.get("resultPreview") or item.get("result_preview") or item.get("result")
         )
+        thought_preview_length = 0
+        if kind == "thought":
+            result_preview, thought_preview_length = _trim_thought_tail_preview(
+                raw_result_preview,
+                max_chars=1800,
+                max_lines=18,
+            )
+        else:
+            result_preview = s._trim_tool_detail_text(
+                raw_result_preview,
+                max_chars=1200,
+                max_lines=10,
+            )
         if result_preview:
             entry["resultPreview"] = result_preview
         terminal_facts = s._sandbox_terminal_result_facts(
@@ -523,7 +557,15 @@ def _normalize_persisted_feedback_events(value: Any) -> list[dict[str, Any]]:
         if result_type:
             entry["resultType"] = result_type
         result_length = s._coerce_tool_number(item.get("resultLength") or item.get("result_length"))
-        if result_length is not None:
+        if kind == "thought":
+            # The live preview is bounded to its tail; keep the original full
+            # length so the reasoning turn item can still report contentLength.
+            original_length = max(thought_preview_length, int(result_length or 0))
+            if original_length > len(result_preview or ""):
+                entry["resultLength"] = original_length
+            elif result_length is not None:
+                entry["resultLength"] = result_length
+        elif result_length is not None:
             entry["resultLength"] = result_length
         error = s._trim_tool_detail_text(item.get("error"), max_chars=1200, max_lines=10)
         if error:

@@ -4596,7 +4596,7 @@ def _canonicalize_session_turn_items_for_protocol(
                 "terminal", "callId", "toolName", "title", "summary", "text", "diagnosticSummary",
                 "source", "sourceCellId", "sourceCellKind", "sourceItemId", "metadata", "code",
                 "input", "output", "createdAt", "updatedAt", "semanticStatus",
-                "durationMs", "error",
+                "durationMs", "error", "contentTruncated", "contentLength",
             }
         }
         if raw_item_metadata:
@@ -4621,6 +4621,11 @@ def _canonicalize_session_turn_items_for_protocol(
             "diagnosticSummary": dict(raw.get("diagnosticSummary") or {}) if isinstance(raw.get("diagnosticSummary"), dict) else None,
             "metadata": metadata or None,
         }
+        if raw.get("contentTruncated") is True:
+            item["contentTruncated"] = True
+            content_length = s._coerce_nonnegative_int(raw.get("contentLength"))
+            if content_length > 0:
+                item["contentLength"] = content_length
         if item_type == "agent_message":
             item["phase"] = "commentary" if str(raw.get("phase") or "").strip().lower() in {"commentary", "interim"} else "final_answer"
             item["text"] = text
