@@ -287,7 +287,7 @@ _APPEARANCE_SCHEMAS = {"launcher_theme_get": Parameters, "launcher_theme_set": L
                        "operator_image_upload": OperatorImageImport}
 _APPEARANCE_HELP = {
     "launcher_theme_get": "读取Launcher当前持久化的明暗主题；仅Launcher同来源窗口，不代表各项目HTTP页面的独立主题。",
-    "launcher_theme_set": "设置Launcher为light或dark；authorityStatus说明权威记录已提交或未知，assistantSync和workbenchSync分别报告投影已应用、冲突、不可达或未知。离线或不可达时不保证同步，其他项目不变；未知时先读取状态，不自动重复写入。",
+    "launcher_theme_set": "设置Launcher为light或dark；写入经personal_assistant_manage_tool按原生审批策略执行。authorityStatus说明权威记录已提交或未知，assistantSync和workbenchSync分别报告投影已应用、冲突、不可达或未知。离线或不可达时不保证同步，其他项目不变；未知时先读取状态，不自动重复写入。",
     "operator_image_upload": "经原生审批打开单张图片选择框，用户选择PNG/JPEG/WebP后自动上传并应用为头像avatar或壁纸background，无须进入设置页；取消不修改。模型不得传文件路径、URL或图片内容。等待最多120秒，unknown/unavailable时先读operator_image_options/当前外观，不自动重复打开选择框。重复人工导入可能新增资源。",
 }
 
@@ -1266,7 +1266,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             "description": _MAIN_HELP["reminder_handoff_receipt"], "parameters": MainControlProject.model_json_schema(), "governed": False}
     if main_control is not None and getattr(main_control, "appearance_enabled", False):
         main_contracts.update({key: {"action": key, "description": _APPEARANCE_HELP[key],
-            "parameters": model.model_json_schema(), "governed": key == "operator_image_upload"}
+            "parameters": model.model_json_schema(),
+            "governed": key in {"operator_image_upload", "launcher_theme_set"}}
             for key, model in _APPEARANCE_SCHEMAS.items()})
     if main_control is not None and getattr(main_control, "browser_enabled", False):
         main_contracts.update({key: {"action": key, "description": _BROWSER_HELP[key],
@@ -1349,7 +1350,7 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
     # with identity drift can still arm the restart escape for this project.
     request_project_id = args.get("project_id")
     if action in main_contracts:
-        if action in {"browser_interact", "project_lifecycle", "operator_image_upload", "history_import", "affairs_sync", "episodic_sync", "initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover", "reminder_handoff_queue", "reminder_handoff_recover"} and governed is not True:
+        if main_contracts[action]["governed"] and governed is not True:
             return {"ok": False, "status": "approval_required", "action": action, "tool": "personal_assistant_manage_tool"}
         if action in {"initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover"}:
             from .main_control import initial_model_env_unavailable

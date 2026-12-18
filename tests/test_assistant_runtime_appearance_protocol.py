@@ -85,9 +85,17 @@ def test_appearance_actions_keep_native_governance_and_model_result_budget():
                 raw,outcome,facts,rendered=_through_native_model_budget(contract)
                 assert outcome is None and not facts.truncated
                 assert json.loads(rendered.split("\nResult:\n",1)[1])==json.loads(raw)
-                assert contract.get("governed",False) is (action=="operator_image_upload")
+                assert contract.get("governed",False) is (action in {"launcher_theme_set","operator_image_upload","operator_image_select"})
             result=await asyncio.to_thread(execute_action,"operator_image_upload",{"kind":"avatar"},runtime={"agentId":"a","sessionId":"s"})
             assert result["status"]=="approval_required"
+            denied_theme=await asyncio.to_thread(execute_action,"launcher_theme_set",{"theme":"dark"},runtime={"agentId":"a","sessionId":"s"})
+            assert denied_theme=={"ok":False,"status":"approval_required","action":"launcher_theme_set","tool":"personal_assistant_manage_tool"}
+            theme_task=asyncio.create_task(asyncio.to_thread(execute_action,"launcher_theme_set",{"theme":"dark"},runtime={"agentId":"a","sessionId":"s"},governed=True))
+            wire=(await broker.claim())["request"]
+            assert wire["action"]=="launcher_theme_set" and wire["operation"]=="set" and wire["theme"]=="dark"
+            theme_result={"schemaVersion":1,"operation":"set","code":"applied","theme":"dark"}
+            assert broker.settle(wire["deliveryId"],theme_result)
+            assert await theme_task==theme_result
             with pytest.raises(ValueError):
                 await asyncio.to_thread(execute_action,"operator_image_upload",{"kind":"avatar","path":"C:/private.png"},runtime={"agentId":"a","sessionId":"s"},governed=True)
             for payload in ({"ok":True,"kind":"avatar","options":["workspace/user_avatars/"+"a"*180+".png"]*12,"total":12,"nextOffset":None},

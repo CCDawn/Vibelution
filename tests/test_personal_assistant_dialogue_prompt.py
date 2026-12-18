@@ -89,11 +89,15 @@ def test_management_guidance_reaches_existing_direct_session_without_reprovision
     assert "不凭历史记忆或旧工具说明断言能力" in block
     assert "只查原请求ID的回执，不换ID" in block
     assert "不绕过策略或执行任意命令" in block
+    assert "配置与设置写入按实时目录判断" in block
+    assert "operator_image_select、launcher_theme_set" in block
     assert ("acceptance_criteria" in block) is launcher
     assert directory.get_agent(row["agentId"])["taskProfile"] == saved
     if stored_profile == "current":
         assert "仍有效的授权连续办完" in saved["constraints"]
         assert "删除、重启和权限变更须确认具体对象与影响" not in saved["constraints"]
+        assert "用户名、壁纸和助理设置继续用personal_assistant_action_tool" not in saved["responsibilities"]
+        assert "personal_assistant_manage_tool" in saved["responsibilities"]
 
 
 def test_ordinary_agent_never_scans_assistant_directory_or_reads_plugin_store(

@@ -42,8 +42,11 @@ def test_catalog_reuses_native_schema_and_governance_without_project_actions():
                 assert "provider_model_resolve" in contracts[name]["description"]
             else:
                 assert contracts[name]["description"] == native["description"]
-    for name in ("settings_update", "model_add", "model_options"):
-        assert contracts[name] == {**platform.action_catalog(name), "governed": False}
+    for name in ("settings_update", "model_add"):
+        assert contracts[name] == {**platform.action_catalog(name), "governed": True}
+    assert contracts["model_options"] == {**platform.action_catalog("model_options"), "governed": False}
+    assert contracts["operator_image_options"]["governed"] is False
+    assert contracts["operator_image_select"]["governed"] is True
     for name, contract in contracts.items():
         assert contract["action"] == name
         assert contract["parameters"]["additionalProperties"] is False
@@ -168,9 +171,9 @@ def test_settings_catalog_and_mutations_keep_settings_owner_and_strict_dto(monke
     updates = [{"section": "user_profile", "key": "display_name", "value": "Operator"}]
     monkeypatch.setattr(settings, "settings_update", lambda values: {"ok": True, "updates": values})
     # Native dispatch restores frozen model JSON containers before strict DTOs.
-    assert local.execute("settings_update", {"updates": tuple(updates)}, {})["updates"] == updates
+    assert local.execute("settings_update", {"updates": tuple(updates)}, {}, governed=True)["updates"] == updates
     monkeypatch.setattr(settings, "model_add", lambda **values: {"ok": True, **values})
-    result = local.execute("model_add", {"provider_id": "existing", "upstream_id": "model"}, {})
+    result = local.execute("model_add", {"provider_id": "existing", "upstream_id": "model"}, {}, governed=True)
     assert result == {"ok": True, "provider_id": "existing", "upstream_id": "model", "model_key": "", "label": ""}
     for action, parameters in (
         ("settings_catalog", {"agent_id": "foreign"}),
@@ -178,7 +181,7 @@ def test_settings_catalog_and_mutations_keep_settings_owner_and_strict_dto(monke
         ("model_add", {"provider_id": "existing", "upstream_id": "model", "governed": True}),
     ):
         with pytest.raises(ValueError):
-            local.execute(action, parameters, {})
+            local.execute(action, parameters, {}, governed=True)
 
 
 def test_model_options_uses_existing_pagination_and_assistant_identity(monkeypatch):
@@ -200,8 +203,24 @@ def test_ordinary_settings_cannot_be_used_as_project_or_policy_writes(monkeypatc
     monkeypatch.setattr(settings, "_read_config", lambda path: pytest.fail("invalid config read"))
     monkeypatch.setattr(settings, "_transaction", lambda *args: pytest.fail("invalid settings write"))
     for section, key in (("agent", "display_name"), ("authorization", "writeScopes"), ("llm", "providers")):
-        result = local.execute("settings_update", {"updates": [{"section": section, "key": key, "value": "x"}]}, {})
+        result = local.execute("settings_update", {"updates": [{"section": section, "key": key, "value": "x"}]}, {}, governed=True)
         assert not result["ok"] and result["error"] == "invalid_input"
+
+
+@pytest.mark.parametrize("governed", [False, 1, "true"])
+def test_platform_config_writes_require_manage_governance(monkeypatch, governed):
+    monkeypatch.setattr(platform, "execute_action", lambda *args, **kwargs: pytest.fail("unapproved platform write"))
+    monkeypatch.setattr(settings, "settings_update", lambda *args, **kwargs: pytest.fail("unapproved settings write"))
+    monkeypatch.setattr(settings, "model_add", lambda *args, **kwargs: pytest.fail("unapproved model write"))
+    for action, parameters in (
+        ("settings_update", {"updates": [{"section": "user_profile", "key": "display_name", "value": "Operator"}]}),
+        ("model_add", {"provider_id": "existing", "upstream_id": "model"}),
+    ):
+        assert local.execute(action, parameters, {}, governed=governed) == {
+            "ok": False, "status": "approval_required", "action": action,
+            "tool": "personal_assistant_manage_tool",
+            "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
+        }
 
 
 def test_current_session_can_find_and_read_a_prior_document_after_preview(monkeypatch, tmp_path):

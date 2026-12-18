@@ -45,6 +45,45 @@ def parse_arguments(raw: str) -> dict:
     return value
 
 
+def settings_update_fields(parameters: dict) -> list[str]:
+    """Validate one ordinary settings batch without reading or echoing values."""
+    from tools import pa_managed_writes as managed, pa_settings_actions as settings
+    from tools.pa_platform_actions import SettingsUpdate
+
+    values = SettingsUpdate.model_validate(parameters, strict=True).model_dump()
+    labels: list[str] = []
+    seen: set[str] = set()
+    for item in values["updates"]:
+        if not isinstance(item, dict) or set(item) != {"section", "key", "value"}:
+            raise ValueError("Invalid settings update shape")
+        section, key, value = item["section"], item["key"], item["value"]
+        if not isinstance(section, str) or not isinstance(key, str) or not section or not key:
+            raise ValueError("Invalid settings update key")
+        if section == "ui" and key in {settings._THEME_IMAGE, settings._THEME_READABILITY}:
+            if key == settings._THEME_IMAGE:
+                if not isinstance(value, str) or len(value) > 240:
+                    raise ValueError("Invalid wallpaper value")
+            elif value not in settings._READABILITY:
+                raise ValueError("Invalid readability value")
+            target = f"{section}.{key}"
+        else:
+            if key not in settings._PREFERENCE_KEYS.get(section, ()):
+                raise ValueError("Not an ordinary preference")
+            if not (section == "user_profile" and key in {"display_name", "bio"}
+                    and isinstance(value, str) and not value.strip()):
+                managed._validate_one_update(section, key, value)
+                if key == "avatar_preset" and value not in settings._avatar_options():
+                    raise ValueError("Unknown avatar preset")
+                if key == "preferences" and any(not isinstance(entry, str) for entry in value):
+                    raise ValueError("Invalid preference type")
+            target = f"{section}.{key}"
+        if target in seen:
+            raise ValueError("Duplicate settings update target")
+        seen.add(target)
+        labels.append(target)
+    return labels
+
+
 def _risk(action: str, parameters: dict, runtime: dict | None = None) -> str:
     from core.assistant_runtime import actions
     from core.assistant_runtime.provider_approval import PROVIDER_APPROVAL_ACTIONS, provider_approval_summary
@@ -76,11 +115,48 @@ def _risk(action: str, parameters: dict, runtime: dict | None = None) -> str:
         from core.web.services.local_assistant import branch_cleanup_actions
         model = (branch_cleanup_actions.BranchCleanupPlan if action == "branch_cleanup_plan"
                  else branch_cleanup_actions.BranchCleanupExecute)
+    elif action == "settings_update":
+        settings_update_fields(parameters)
+        return "explicit"
+    elif action == "model_add":
+        from tools.pa_platform_actions import ModelAdd
+        ModelAdd.model_validate(parameters, strict=True)
+        return "explicit"
+    elif action == "assistant_settings_update":
+        from tools.pa_assistant_actions import SettingsUpdate
+        values = SettingsUpdate.model_validate(parameters, strict=True)
+        patch = values.model_dump(exclude_unset=True)
+        if not patch or any(value is None for value in patch.values()):
+            raise ValueError("Empty assistant settings patch")
+        if values.preferences is not None:
+            preferences = values.preferences.model_dump(exclude_unset=True)
+            if not preferences or any(value is None for value in preferences.values()):
+                raise ValueError("Empty assistant preferences patch")
+        return "explicit"
+    elif action == "assistant_model_set":
+        from tools.pa_assistant_actions import ModelSet
+        ModelSet.model_validate(parameters, strict=True)
+        return "explicit"
+    elif action == "dialogue_settings_update":
+        from tools.pa_assistant_actions import DialogueUpdate
+        values = DialogueUpdate.model_validate(parameters, strict=True)
+        patch = values.model_dump(exclude_unset=True)
+        if not patch or any(value is None for value in patch.values()):
+            raise ValueError("Empty dialogue settings patch")
+        return "explicit"
     elif action == "model_update":
         from tools.pa_config_actions import ModelEdits, ModelUpdate
-        edits = ModelEdits.model_validate(ModelUpdate.model_validate(parameters).updates)
-        if edits.enabled is not False:
-            raise ValueError("Only model deactivation uses the management tool")
+        values = ModelUpdate.model_validate(parameters, strict=True)
+        edits = ModelEdits.model_validate(values.updates, strict=True).model_dump(exclude_unset=True)
+        if not edits or any(value is None and field != "context_window" for field, value in edits.items()):
+            raise ValueError("Empty or invalid model update")
+        return "explicit"
+    elif action == "operator_image_select":
+        from core.assistant_runtime.operator_image_actions import ImageSelect
+        ImageSelect.model_validate(parameters, strict=True)
+        return "explicit"
+    elif action == "launcher_theme_set":
+        actions.LauncherTheme.model_validate(parameters, strict=True)
         return "explicit"
     else:
         from core.assistant_runtime.discovery_actions import _ACTIONS as discovery_actions

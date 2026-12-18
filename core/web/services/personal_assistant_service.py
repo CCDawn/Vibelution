@@ -293,6 +293,17 @@ TEAM_AUTOMATION_GUIDANCE = (
 PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, TEAM_AUTOMATION_GUIDANCE)
 TASK = {**TASK, "responsibilities": TASK["responsibilities"].replace(
     "创建四角色团队并启动原生流程", "创建默认开发团队并启动原生流程") + "\n" + TEAM_AUTOMATION_GUIDANCE}
+_PRE_CONFIG_WRITE_GOVERNANCE_TASK = TASK
+CONFIG_WRITE_GOVERNANCE_GUIDANCE = (
+    "配置与设置写入按实时目录判断：index/describe标governed=true的动作（settings_update、model_add、model_update、"
+    "assistant_settings_update、assistant_model_set、dialogue_settings_update、operator_image_select、launcher_theme_set）"
+    "用manage，action不变，arguments_json为参数JSON；读取仍用action_tool。"
+)
+PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, CONFIG_WRITE_GOVERNANCE_GUIDANCE)
+TASK = {**TASK, "responsibilities": TASK["responsibilities"].replace(
+    "用户名、壁纸和助理设置继续用personal_assistant_action_tool；",
+    "用户名、壁纸、助理与对话偏好及模型配置等设置写入统一用personal_assistant_manage_tool，"
+    "动作名不变，arguments_json为参数JSON，按当前原生管理审批策略执行；读取继续用personal_assistant_action_tool；")}
 _LOCK = threading.RLock()
 COMPOSER_STARTERS = (
     {
@@ -642,6 +653,7 @@ def create_personal_assistant(
                 directory.normalize_task_profile(_PRE_AUTHORIZATION_CONTINUITY_TASK),
                 directory.normalize_task_profile(_PRE_SECRET_REQUEST_TASK),
                 directory.normalize_task_profile(_PRE_BLUEPRINT_TASK),
+                directory.normalize_task_profile(_PRE_CONFIG_WRITE_GOVERNANCE_TASK),
                 directory.normalize_task_profile({**_PRE_QUERY_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),
                 directory.normalize_task_profile({**_PRE_AFFAIRS_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),
                 directory.normalize_task_profile({**_PRE_MESSAGES_TASK, "constraints": _LEGACY_DESKTOP_CONSTRAINTS}),

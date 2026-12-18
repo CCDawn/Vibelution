@@ -71,11 +71,12 @@ _CONTRACTS = {
     "agent_create": (AgentCreate, "创建可接收派遣的普通 Agent；默认沿用助理对话模型，权限固定为消息协作，不授予文件/命令/授权管理。"),
     "agent_update": (AgentUpdate, "修改名称、模型、提示词、人物/任务档案或压缩设置；updates 使用 API camelCase 字段。权限、身份和生命周期变更走 manage。"),
     "agent_avatar": (AgentAvatar, "使用 avatar_options 中的现有图片或恢复模型默认头像。"),
-    "settings_update": (SettingsUpdate, "更新应用用户名、头像预设、壁纸与普通设置；先 settings_catalog 取得 section/key/选项。"),
-    "model_add": (ModelAdd, "为已配置 Provider 添加模型；不接收密钥或新网络地址。"),
+    "settings_update": (SettingsUpdate, "更新应用用户名、头像预设、壁纸与普通设置；先 settings_catalog 取得 section/key/选项。写入经 personal_assistant_manage_tool 按原生审批策略执行。"),
+    "model_add": (ModelAdd, "为已配置 Provider 添加模型；不接收密钥或新网络地址。写入经 personal_assistant_manage_tool 按原生审批策略执行。"),
     "model_options": (ModelOptions, "精简分页模型目录；始终返回助理当前模型及其 providerId/upstreamId。可 query 搜索、model_id 精确查询，offset/limit 翻页。"),
     "team_status": (TeamStatus, "用 run_id 读取自己所建团队的状态和完成产物；team_id 可省略，将从自己的创建记录定位。可 wait_seconds 最多30秒。"),
 }
+_GOVERNED_ACTIONS = frozenset({"settings_update", "model_add"})
 
 
 def extension_modules() -> tuple:
@@ -141,7 +142,9 @@ def action_catalog(action: str = "") -> dict:
         if action not in _CONTRACTS:
             raise ValueError("未知操作。先 action=index 查看可用操作。")
         model, description = _CONTRACTS[action]
-        result = {"action": action, "description": description, "parameters": model.model_json_schema()}
+        result = {"action": action, "description": description,
+                  "governed": action in _GOVERNED_ACTIONS,
+                  "parameters": model.model_json_schema()}
         if action == "agent_update":
             from core.web.routes.agents import AgentUpdatePayload
             schema = AgentUpdatePayload.model_json_schema()
@@ -153,11 +156,12 @@ def action_catalog(action: str = "") -> dict:
             result["example"] = {"agent_id": "<从概览取得>", "updates": {"displayName": "新名字"}}
         return result
     return {
-        "actions": ([{"action": key, "description": item[1], "governed": False} for key, item in _CONTRACTS.items()]
+        "actions": ([{"action": key, "description": item[1], "governed": key in _GOVERNED_ACTIONS} for key, item in _CONTRACTS.items()]
                     + [{key: value for key, value in item.items() if key in {"action", "description", "governed"}}
                        for item in extended.values()]),
         "readActions": ["index", "describe", "settings_catalog", "model_options", "avatar_options"],
         "governedActions": {"tool": "personal_assistant_manage_tool", "actions": ["team_run", "agent_archive", "session_create", "session_update", "session_stop", "session_delete", "knowledge_acl_grant", "restart"]
+                            + [name for name in _CONTRACTS if name in _GOVERNED_ACTIONS]
                             + [name for name, item in extended.items() if item.get("governed") and name not in {"team_run", "agent_archive", "session_create", "session_update", "session_stop", "session_delete", "knowledge_acl_grant", "restart"}]},
         "hint": "describe 的 parameters 是对象；直接传 parameters，不要嵌套 JSON 字符串。创建时使用稳定 request_id，结果未知先核验，不换 key 重建。",
     }

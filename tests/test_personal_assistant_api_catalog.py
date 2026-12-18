@@ -283,6 +283,36 @@ def test_exact_native_action_mappings_are_bounded(monkeypatch, method, path, ope
         assert any("not arbitrary HTTP writing" in text for text in entry["constraints"])
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "operation_id", "action"),
+    [
+        ("post", "/api/agents", "agent_create_op", "agent_create"),
+        ("patch", "/api/agents/{agent_id}", "agent_update_op", "agent_update"),
+        ("patch", "/api/agents/{agent_id}/avatar", "agent_avatar_op", "agent_avatar"),
+        ("put", "/api/config/language", "language_op", "settings_update"),
+        (
+            "post",
+            "/api/config/draft/providers/{provider_id}/models",
+            "model_add_op",
+            "model_add",
+        ),
+    ],
+)
+def test_launcher_process_native_mappings_follow_governed_contracts(monkeypatch, method, path, operation_id, action):
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+    spec = _spec({path: {method: _operation(operation_id, tags=["agents"])}})
+    _patch_spec(monkeypatch, spec)
+
+    entry = catalog.api_catalog()["operations"][0]
+
+    assert entry["operationId"] == operation_id
+    assert entry["access"] == "native_action"
+    assert entry["tool"] == "personal_assistant_manage_tool"
+    assert entry["action"] == action
+    assert entry["approval"] == {"tool": "personal_assistant_manage_tool", "required": "native management approval"}
+    assert entry["execution"] == {"action": action, "arguments_json": "JSON encoding of the action's parameters object"}
+
+
 def test_invalid_reference_is_reported_as_truncated(monkeypatch):
     spec = _spec(
         {

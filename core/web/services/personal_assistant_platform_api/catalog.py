@@ -317,6 +317,19 @@ def _catalog_identity_entry(method: str, path: str, operation: dict[str, Any]) -
     }
 
 
+def _native_action_governed(action: str) -> bool:
+    """Report native mappings from the active process's actual action contracts."""
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+    if not is_launcher_assistant_process():
+        return False
+    from core.assistant_runtime import actions, local_actions
+    local = local_actions.contracts().get(action)
+    if local is not None:
+        return local.get("governed") is True
+    managed = actions._management_contracts().get(action)
+    return bool(managed and managed[1].get("governed"))
+
+
 def _catalog_entry(
     method: str, path: str, operation: dict[str, Any], read_paths: set[str]
 ) -> dict[str, Any]:
@@ -335,13 +348,15 @@ def _catalog_entry(
             entry["execution"]["note"] = "Replace each path template parameter with its actual ID."
         return entry
 
-    action = _NATIVE_ACTIONS.get((method, path)) or _extended_action(method, path)
+    native = _NATIVE_ACTIONS.get((method, path))
+    action = native or _extended_action(method, path)
     if action:
+        governed = _native_action_governed(action["action"]) if native else action.get("governed", False)
         entry.update(
             {
                 "access": "native_action",
                 "executable": True,
-                "tool": "personal_assistant_manage_tool" if action.get("governed") else "personal_assistant_action_tool",
+                "tool": "personal_assistant_manage_tool" if governed else "personal_assistant_action_tool",
                 "action": action["action"],
                 "capabilitySubset": True,
                 "constraints": list(action["constraints"]),
@@ -352,7 +367,7 @@ def _catalog_entry(
             entry["allowedFields"] = list(_SAFE_AGENT_FIELDS)
         if action.get("parameters"):
             entry["execution"] = {"action": action["action"], "parameters": action["parameters"]}
-        if action.get("governed"):
+        if governed:
             entry["approval"] = {"tool": "personal_assistant_manage_tool", "required": "native management approval"}
             entry["execution"] = {"action": action["action"], "arguments_json": "JSON encoding of the action's parameters object"}
         return entry

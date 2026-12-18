@@ -1740,6 +1740,48 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
                     "assistantOperationDescription": "新 Agent 默认没有工具和读写范围，不能保证读取或修改项目；派遣写任务不会自动增加工具权限。"}
             except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
                 return {"assistantAction": action, "assistantArgumentsInvalid": True}
+    if isinstance(action, str) and action in {"settings_update", "model_add", "operator_image_select", "launcher_theme_set"}:
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+        if not is_launcher_assistant_process():
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
+        try:
+            if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+                raise ValueError("Invalid settings management call")
+            from core.web.services.local_assistant.management_approval import parse_arguments, settings_update_fields
+            values = parse_arguments(args.get("arguments_json"))
+            if action == "settings_update":
+                fields = sorted(settings_update_fields(values))[:20]
+                return {"assistantAction": action, "assistantChangedFields": fields,
+                        "assistantOperationDescription": "更新个人助理公开设置；仅显示字段名称，不展示配置值。",
+                        "assistantDetailsOmitted": True}
+            if action == "model_add":
+                from tools.pa_platform_actions import ModelAdd
+                validated = ModelAdd.model_validate(values, strict=True)
+                import unicodedata
+                for field_value in (validated.provider_id, validated.upstream_id, validated.model_key):
+                    if any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in field_value):
+                        raise ValueError("Invalid model target")
+                targets = {"provider_id": " ".join(validated.provider_id.split())[:160],
+                           "upstream_id": " ".join(validated.upstream_id.split())[:160]}
+                if validated.model_key:
+                    targets["model_key"] = " ".join(validated.model_key.split())[:160]
+                return {"assistantAction": action, "assistantTargets": targets,
+                        "assistantOperationDescription": "在已有 Provider 下添加模型；不接收凭据或网络地址。",
+                        "assistantDetailsOmitted": True}
+            if action == "operator_image_select":
+                from core.assistant_runtime.operator_image_actions import ImageSelect
+                validated = ImageSelect.model_validate(values, strict=True)
+                return {"assistantAction": action,
+                        "assistantTargets": {"kind": validated.kind,
+                                             "selection": "clear" if validated.path == "" else "existing"},
+                        "assistantOperationDescription": "选择当前 operator 已有头像或背景图片；不展示文件路径。",
+                        "assistantDetailsOmitted": True}
+            from core.assistant_runtime.actions import LauncherTheme
+            validated = LauncherTheme.model_validate(values, strict=True)
+            return {"assistantAction": action, "assistantTargets": {"theme": validated.theme},
+                    "assistantOperationDescription": "设置 Launcher 明暗主题；其他项目不变。"}
+        except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
     if action == "operator_image_upload":
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         if not is_launcher_assistant_process():

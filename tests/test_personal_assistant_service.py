@@ -968,6 +968,27 @@ def test_pre_secret_request_task_upgrades_to_current_generation_task(
         assert "[隐私附件]" in after["taskProfile"]["responsibilities"]
 
 
+@pytest.mark.parametrize("custom_task", [False, True])
+def test_pre_config_write_governance_task_upgrades_to_current_generation_task(
+    personal_env, custom_task
+):
+    row = service.create_personal_assistant()["assistant"]
+    legacy_task = dict(service._PRE_CONFIG_WRITE_GOVERNANCE_TASK)
+    if custom_task:
+        legacy_task["mission"] = "用户自己的任务"
+    directory.update_agent_instance(row["agentId"], task_profile=legacy_task)
+    stored_task = directory.get_agent(row["agentId"])["taskProfile"]
+    service.create_personal_assistant()
+    after = directory.get_agent(row["agentId"])
+    assert after["taskProfile"] == (
+        stored_task if custom_task else directory.normalize_task_profile(service.TASK)
+    )
+    if not custom_task:
+        responsibilities = after["taskProfile"]["responsibilities"]
+        assert "用户名、壁纸和助理设置继续用personal_assistant_action_tool" not in responsibilities
+        assert "personal_assistant_manage_tool" in responsibilities
+
+
 def test_default_persona_upgrades_on_reprovision_and_user_persona_stays(personal_env):
     row = service.create_personal_assistant()["assistant"]
     directory.update_agent_instance(

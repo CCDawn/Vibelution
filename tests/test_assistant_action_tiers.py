@@ -232,9 +232,13 @@ async def test_default_open_gate_exposes_the_full_catalog_and_dispatch(monkeypat
         runtime = {"agentId": "assistant", "sessionId": "own", "turnId": "turn"}
         approval = await asyncio.to_thread(execute_action, "branch_cleanup_execute", {}, runtime=runtime)
         assert approval["status"] == "approval_required" and approval["action"] == "branch_cleanup_execute"
-        # 本地删除写放行到既有引用校验闸（环境不可用时的原语义拒绝，非档位拒绝）。
-        guarded = await asyncio.to_thread(execute_action, "model_remove",
+        # 非治理路径先在统一入口要求 manage；治理路径才放行到既有引用校验闸。
+        denied = await asyncio.to_thread(execute_action, "model_remove",
             {"project_id": "test-project", "model_id": "m-1"}, runtime=runtime)
+        assert denied["status"] == "approval_required" and denied["action"] == "model_remove"
+        assert denied["tool"] == "personal_assistant_manage_tool"
+        guarded = await asyncio.to_thread(execute_action, "model_remove",
+            {"project_id": "test-project", "model_id": "m-1"}, runtime=runtime, governed=True)
         assert guarded["status"] == "unavailable"
         assert guarded["error"] == "cross_project_reference_validation_unavailable"
     finally:

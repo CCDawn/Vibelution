@@ -52,15 +52,15 @@ def add_spare(path):
 
 def test_contracts_are_closed_and_expose_field_schema():
     contracts = actions.contracts()
-    assert contracts["model_update"]["governed"] is False
-    for name in ("provider_add", "provider_update", "provider_remove", "provider_test", "provider_discover", "model_remove", "model_default"):
+    assert contracts["model_update"]["governed"] is True
+    for name in ("provider_add", "provider_update", "provider_remove", "provider_test", "provider_discover", "model_update", "model_remove", "model_default"):
         assert contracts[name]["governed"] is True
     assert contracts["model_update"]["updatesSchema"]["additionalProperties"] is False
     assert actions.describe("model_default")["parameters"]["properties"]["target"]["enum"] == ["profile", "image2", "git"]
     assert len(actions.catalog()["actions"]) == len(contracts)
 
 
-@pytest.mark.parametrize("action", ["provider_add", "provider_update", "provider_remove", "provider_test", "provider_discover", "model_remove", "model_default"])
+@pytest.mark.parametrize("action", ["provider_add", "provider_update", "provider_remove", "provider_test", "provider_discover", "model_update", "model_remove", "model_default"])
 def test_governed_actions_fail_before_reading_config(monkeypatch, action):
     monkeypatch.setattr(actions, "_path", lambda: pytest.fail("approval gate must precede config read"))
     result = call(action, {"governed": True})
@@ -80,7 +80,7 @@ def test_catalog_is_paginated_and_never_returns_connection_or_credential(operato
 def test_model_update_persists_only_owned_entry(operator):
     before = read(operator)
     result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {
-        "label": "Changed", "temperature": 0.4, "timeout": 90, "streaming": False}})
+        "label": "Changed", "temperature": 0.4, "timeout": 90, "streaming": False}}, governed=True)
     assert result["ok"] and result["verified"]
     expected = copy.deepcopy(before)
     entry = expected["llm"]["providers"]["pixel_relay"]["models"]["gpt-5.6-luna"]
@@ -97,7 +97,7 @@ def test_model_update_persists_only_owned_entry(operator):
 ])
 def test_model_invalid_edits_do_not_write_or_echo(operator, updates):
     before = operator.read_bytes()
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": updates})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": updates}, governed=True)
     assert result["ok"] is False
     assert operator.read_bytes() == before
     assert "SECRET_NAME" not in json.dumps(result) and '"secret"' not in json.dumps(result)
@@ -186,11 +186,11 @@ def test_context_window_null_clears_only_its_override_and_schema_matches(operato
     schema = actions.contracts()["model_update"]["updatesSchema"]["properties"]
     assert {item.get("type") for item in schema["context_window"]["anyOf"]} == {"integer", "null"}
     assert schema["label"]["type"] == "string"
-    assert call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"context_window": 120000}})["ok"]
+    assert call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"context_window": 120000}}, governed=True)["ok"]
     before = read(operator)
     expected = copy.deepcopy(before)
     del expected["llm"]["providers"]["pixel_relay"]["models"]["gpt-5.6-luna"]["context_window"]
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"context_window": None}})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"context_window": None}}, governed=True)
     assert result["ok"] and result["verified"]
     assert read(operator) == expected
 
@@ -428,7 +428,7 @@ def test_provider_test_uses_native_probe_but_projects_only_outcome(operator, mon
 
 def test_native_error_is_not_echoed(operator, monkeypatch):
     monkeypatch.setattr(actions, "_commit", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("fixture-secret env:SECRET")))
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "L"}})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "L"}}, governed=True)
     assert result["status"] == "unknown" and "SECRET" not in json.dumps(result)
 
 
@@ -439,7 +439,7 @@ def test_transaction_drift_does_not_overwrite_other_writer(operator, monkeypatch
         operator.write_text(operator.read_text(encoding="utf-8") + "\n# concurrent writer\n", encoding="utf-8")
         return original(prepared, **kwargs)
     monkeypatch.setattr(transaction, "apply_operator_config_transaction", concurrent)
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "L"}})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "L"}}, governed=True)
     assert result["error"] == "config_conflict"
     assert read(operator)["llm"]["providers"]["pixel_relay"]["models"]["gpt-5.6-luna"]["label"] != "L"
     assert "# concurrent writer" in operator.read_text(encoding="utf-8")
@@ -508,7 +508,7 @@ def test_no_success_receipt_when_readback_differs(operator, monkeypatch):
             config["user_profile"]["display_name"] = "other writer"
         return config
     monkeypatch.setattr(actions, "_read", readback)
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "Changed"}})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"label": "Changed"}}, governed=True)
     assert result["error"] == "verification_failed" and result["status"] == "unknown"
 
 
@@ -604,7 +604,7 @@ def test_loopback_provider_without_explicit_class_uses_native_local_runtime(oper
 
 
 def test_model_details_independently_reads_editable_values_without_route_or_secret(operator):
-    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"temperature": 0.45}})
+    result = call("model_update", {"model_id": "pixel_relay/gpt-5.6-luna", "updates": {"temperature": 0.45}}, governed=True)
     assert result["ok"]
     before = operator.read_bytes()
     result = call("model_details", {"model_id": "pixel_relay/gpt-5.6-luna"})

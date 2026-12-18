@@ -18,6 +18,7 @@ _CONFIG_ACTIONS = (
     "model_details", "model_defaults", "model_remove", "model_default",
 )
 _PLATFORM_ACTIONS = ("settings_update", "model_add", "model_options")
+_PLATFORM_WRITES = frozenset({"settings_update", "model_add"})
 _REFERENCE_DELETIONS = frozenset({"model_remove", "provider_remove"})
 _REFERENCE_GUARD_MESSAGE = "尚未完成全部项目及助理自身的模型引用校验；保留现有配置，不能按单项目零引用执行删除或停用。"
 
@@ -42,7 +43,8 @@ def contracts() -> dict:
         for name in names:
             result[name] = source[name]
     for name in _PLATFORM_ACTIONS:
-        result[name] = {**pa_platform_actions.action_catalog(name), "governed": False}
+        result[name] = {**pa_platform_actions.action_catalog(name),
+                        "governed": name in _PLATFORM_WRITES}
     from . import discovery_actions
     result.update(discovery_actions.contracts())
     from . import operator_image_actions
@@ -86,6 +88,10 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     contract = contracts().get(action)
     if contract is None:
         raise ValueError("未知的 Launcher 本地操作，请先 index/describe 查询。")
+    if contract["governed"] and governed is not True:
+        return {"ok": False, "status": "approval_required", "action": action,
+                "tool": "personal_assistant_manage_tool",
+                "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     from .conversations.actions import contracts as conversation_contracts, execute as execute_conversation
     if action in conversation_contracts():
         return execute_conversation(action, parameters, runtime, governed=governed)
@@ -148,8 +154,12 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
 
     if action in {"operator_image_options", "operator_image_select"}:
         from .operator_image_actions import execute as execute_image
-        return execute_image(action, parameters)
-    if contract["governed"] and governed is True:
+        return execute_image(action, parameters, governed=governed)
+    if contract["governed"]:
+        if action in _PLATFORM_WRITES:
+            # The platform owner still performs its original strict DTO and
+            # transaction; manage-tool dispatch already passed the native gate.
+            return pa_platform_actions.execute_action(action, parameters, runtime)
         return pa_platform_actions.execute_extension(action, parameters, runtime, governed=True)
     # Native dispatch normalizes immutable JSON arguments, validates the native
     # DTO, and returns its approval_required guidance before a sensitive write.

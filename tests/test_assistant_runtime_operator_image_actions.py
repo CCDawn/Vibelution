@@ -63,6 +63,12 @@ def run(action="select", **parameters):
     return local_actions.execute("operator_image_" + action, parameters, {"agentId": "native-assistant"})
 
 
+def manage(action="select", **parameters):
+    return local_actions.execute(
+        "operator_image_" + action, parameters, {"agentId": "native-assistant"}, governed=True
+    )
+
+
 def read(operator):
     return tomllib.loads(operator.read_text(encoding="utf-8"))
 
@@ -75,8 +81,9 @@ def test_image_actions_are_closed_ordinary_local_actions():
     contracts = local_actions.contracts()
     for name in ("operator_image_options", "operator_image_select"):
         assert name in contracts
-        assert contracts[name]["governed"] is False
         assert contracts[name]["parameters"]["additionalProperties"] is False
+    assert contracts["operator_image_options"]["governed"] is False
+    assert contracts["operator_image_select"]["governed"] is True
     assert "预设头像" in contracts["operator_image_select"]["description"]
     assert "import_operator_image" not in contracts
 
@@ -97,7 +104,29 @@ def test_image_actions_are_closed_ordinary_local_actions():
 ])
 def test_closed_strict_invalid_input_never_writes(operator, action, parameters):
     before = operator.read_bytes()
-    assert run(action, **parameters)["error"] == "invalid_input"
+    governed = action == "select"
+    assert local_actions.execute(
+        "operator_image_" + action, parameters, {"agentId": "native-assistant"}, governed=governed
+    )["error"] == "invalid_input"
+    assert operator.read_bytes() == before
+
+
+def test_select_requires_manage_governance_and_never_writes(operator, monkeypatch):
+    logical, _ = resource(operator)
+    before = operator.read_bytes()
+    monkeypatch.setattr(settings, "_transaction", lambda *args: pytest.fail("unapproved selection write"))
+    for governed in (False, 1, "true"):
+        result = local_actions.execute(
+            "operator_image_select",
+            {"kind": "avatar", "path": logical},
+            {"agentId": "native-assistant"},
+            governed=governed,
+        )
+        assert result == {
+            "ok": False, "status": "approval_required", "action": "operator_image_select",
+            "tool": "personal_assistant_manage_tool",
+            "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
+        }
     assert operator.read_bytes() == before
 
 
@@ -154,12 +183,12 @@ def test_select_switch_clear_and_idempotence_use_only_canonical_config_writer(op
         writes.append(args[3])
         return original(*args)
     monkeypatch.setattr(settings, "_transaction", transaction)
-    assert run(kind=kind, path=one) == success(kind, one)
+    assert manage(kind=kind, path=one) == success(kind, one)
     unchanged = operator.read_bytes()
-    assert run(kind=kind, path=one) == success(kind, one)
+    assert manage(kind=kind, path=one) == success(kind, one)
     assert operator.read_bytes() == unchanged and len(writes) == 1
-    assert run(kind=kind, path=two) == success(kind, two)
-    assert run(kind=kind, path="") == success(kind, "")
+    assert manage(kind=kind, path=two) == success(kind, two)
+    assert manage(kind=kind, path="") == success(kind, "")
     assert writes == ["pa_operator_image_select"] * 3
     assert read(operator) == before
 
@@ -172,7 +201,7 @@ def test_select_switch_clear_and_idempotence_use_only_canonical_config_writer(op
 ])
 def test_invalid_or_unavailable_selection_does_not_write_or_use_legacy(operator, kind, value):
     before = operator.read_bytes()
-    result = run(kind=kind, path=value)
+    result = manage(kind=kind, path=value)
     assert not result["ok"] and result["status"] == "not_applied"
     assert operator.read_bytes() == before
     assert value not in json.dumps(result)
@@ -183,8 +212,8 @@ def test_only_registered_bundled_backgrounds_can_be_selected(operator):
     owner.BUNDLED_THEME_BACKGROUND_DIR.mkdir()
     (owner.BUNDLED_THEME_BACKGROUND_DIR / owner.DEFAULT_THEME_BACKGROUND_FILENAME).write_bytes(PNG)
     (owner.BUNDLED_THEME_BACKGROUND_DIR / "unregistered.png").write_bytes(PNG)
-    assert run(kind="background", path=owner.DEFAULT_THEME_BACKGROUND_PATH) == success("background", owner.DEFAULT_THEME_BACKGROUND_PATH)
-    assert not run(kind="background", path="theme_backgrounds/unregistered.png")["ok"]
+    assert manage(kind="background", path=owner.DEFAULT_THEME_BACKGROUND_PATH) == success("background", owner.DEFAULT_THEME_BACKGROUND_PATH)
+    assert not manage(kind="background", path="theme_backgrounds/unregistered.png")["ok"]
 
 
 @pytest.mark.parametrize("kind", ["avatar", "background"])
@@ -212,7 +241,7 @@ def test_unsafe_images_are_never_candidates_or_selected(operator, kind, bad):
         path.unlink()
         path.mkdir()
     before = operator.read_bytes()
-    assert not run(kind=kind, path=logical)["ok"]
+    assert not manage(kind=kind, path=logical)["ok"]
     assert run("options", kind=kind)["options"] == []
     assert operator.read_bytes() == before
 
@@ -226,16 +255,16 @@ def test_linked_resource_ancestor_and_owner_config_mismatch_rejected(operator, m
         root.symlink_to(real, target_is_directory=True)
     except OSError:
         pytest.skip("symlink creation unavailable")
-    assert not run(kind="avatar", path="workspace/user_avatars/sample.png")["ok"]
+    assert not manage(kind="avatar", path="workspace/user_avatars/sample.png")["ok"]
     monkeypatch.setattr(actions.assets.avatars, "CONFIG_PATH", operator.parent / "other.toml")
-    assert not run(kind="avatar", path="")["ok"]
+    assert not manage(kind="avatar", path="")["ok"]
 
 
 def test_hardlinked_and_linked_config_cannot_be_written(operator, monkeypatch):
     before = operator.read_bytes()
     alias = operator.with_name("hardlink.toml")
     os.link(operator, alias)
-    assert not run(kind="avatar", path="")["ok"]
+    assert not manage(kind="avatar", path="")["ok"]
     assert operator.read_bytes() == before
     alias.unlink()
     alias = operator.with_name("symlink.toml")
@@ -245,7 +274,7 @@ def test_hardlinked_and_linked_config_cannot_be_written(operator, monkeypatch):
         pytest.skip("symlink creation unavailable")
     monkeypatch.setattr(actions.assets.public_config, "resolve_config_path", lambda: alias)
     monkeypatch.setattr(actions.assets.avatars, "CONFIG_PATH", alias)
-    assert not run(kind="avatar", path="")["ok"]
+    assert not manage(kind="avatar", path="")["ok"]
     assert operator.read_bytes() == before
 
 
@@ -360,10 +389,10 @@ def test_write_failure_and_failed_verification_never_echo_errors_or_success(oper
     def failure(*_):
         raise RuntimeError("secret /private/config.toml")
     monkeypatch.setattr(transaction, "apply_operator_config_transaction", failure)
-    result = run(kind="avatar", path=logical)
+    result = manage(kind="avatar", path=logical)
     assert result["status"] == "unknown" and "secret" not in json.dumps(result)
     monkeypatch.setattr(transaction, "apply_operator_config_transaction", lambda _: None)
-    assert not run(kind="avatar", path=logical)["ok"]
+    assert not manage(kind="avatar", path=logical)["ok"]
 
 
 def test_post_write_concurrent_selection_change_does_not_report_success(operator, monkeypatch):
@@ -375,7 +404,7 @@ def test_post_write_concurrent_selection_change_does_not_report_success(operator
         operator.write_text(text, encoding="utf-8")
         return result
     monkeypatch.setattr(settings, "_select_operator_image", changed)
-    result = run(kind="avatar", path=logical)
+    result = manage(kind="avatar", path=logical)
     assert not result["ok"] and result["status"] == "unknown"
 
 

@@ -29,16 +29,16 @@ class ImageSelect(ImageKind):
 
 
 _ACTIONS = {
-    "operator_image_options": (ImageOptions, "分页读取当前 operator 可选头像图片或背景图片的逻辑路径，不返回图片内容。"),
-    "operator_image_select": (ImageSelect, "选择当前 operator 已有头像或背景图片；path 空串清除自定义图片。使用预设头像前需要先清除自定义头像图片。"),
+    "operator_image_options": (ImageOptions, "分页读取当前 operator 可选头像图片或背景图片的逻辑路径，不返回图片内容。", False),
+    "operator_image_select": (ImageSelect, "选择当前 operator 已有头像或背景图片；path 空串清除自定义图片。使用预设头像前需要先清除自定义头像图片。写入经 personal_assistant_manage_tool 按原生审批策略执行。", True),
 }
 _TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
 _MAX_CANDIDATES = 1000
 
 
 def contracts() -> dict:
-    return {name: {"action": name, "description": description, "governed": False,
-                   "parameters": model.model_json_schema()} for name, (model, description) in _ACTIONS.items()}
+    return {name: {"action": name, "description": description, "governed": governed,
+                   "parameters": model.model_json_schema()} for name, (model, description, governed) in _ACTIONS.items()}
 
 
 def _failure(code: str, *, unknown: bool = False) -> dict:
@@ -175,10 +175,14 @@ def _select(kind: str, selection: str, config: Path, before: dict) -> dict:
     return result
 
 
-def execute(action: str, parameters: dict) -> dict:
+def execute(action: str, parameters: dict, *, governed: bool = False) -> dict:
     contract = _ACTIONS.get(action)
     if contract is None:
         return _failure("invalid_input")
+    if contract[2] and governed is not True:
+        return {"ok": False, "status": "approval_required", "action": action,
+                "tool": "personal_assistant_manage_tool",
+                "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     attempted = False
     try:
         args = contract[0].model_validate(parameters)

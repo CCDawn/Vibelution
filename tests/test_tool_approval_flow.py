@@ -806,6 +806,82 @@ def test_assistant_management_approval_projects_nested_workflow_roles_and_acl_de
     assert "SECRET" not in str(acl())
 
 
+def test_config_management_approval_summaries_are_safe_and_valid(monkeypatch):
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: True)
+
+    def summary(action, values):
+        return tool_approvals._assistant_management_summary({
+            "action": action, "arguments_json": json.dumps(values, ensure_ascii=False),
+        })
+
+    settings = summary("settings_update", {"updates": [
+        {"section": "user_profile", "key": "display_name", "value": "SECRET-NAME"},
+        {"section": "ui", "key": "workbench_theme.background_image_path", "value": "C:/private/SECRET-BG.png"},
+    ]})
+    assert not settings.get("assistantArgumentsInvalid")
+    assert settings["assistantChangedFields"] == [
+        "ui.workbench_theme.background_image_path", "user_profile.display_name",
+    ]
+    assert settings["assistantDetailsOmitted"] is True
+    assert "SECRET-NAME" not in json.dumps(settings) and "SECRET-BG" not in json.dumps(settings)
+
+    model = summary("model_add", {
+        "provider_id": "provider-a", "upstream_id": "model-a", "model_key": "alias", "label": "SECRET-LABEL",
+    })
+    assert not model.get("assistantArgumentsInvalid")
+    assert model["assistantTargets"] == {
+        "provider_id": "provider-a", "upstream_id": "model-a", "model_key": "alias",
+    }
+    assert "SECRET-LABEL" not in json.dumps(model)
+
+    selected = summary("operator_image_select", {
+        "kind": "avatar", "path": "workspace/user_avatars/SECRET-FILE.png",
+    })
+    assert not selected.get("assistantArgumentsInvalid")
+    assert selected["assistantTargets"] == {"kind": "avatar", "selection": "existing"}
+    assert selected["assistantDetailsOmitted"] is True
+    assert "SECRET-FILE" not in json.dumps(selected)
+    assert summary("operator_image_select", {"kind": "background", "path": ""})["assistantTargets"] == {
+        "kind": "background", "selection": "clear",
+    }
+
+    theme = summary("launcher_theme_set", {"theme": "dark"})
+    assert not theme.get("assistantArgumentsInvalid")
+    assert theme["assistantTargets"] == {"theme": "dark"}
+
+    for action, values in (
+        ("assistant_settings_update", {"preferences": {"showStatus": False}}),
+        ("assistant_model_set", {"model_id": "provider/model"}),
+        ("dialogue_settings_update", {"questionInitiative": "proactive"}),
+        ("model_update", {"model_id": "provider/model", "updates": {"label": "SECRET-LABEL"}}),
+    ):
+        result = summary(action, values)
+        assert not result.get("assistantArgumentsInvalid"), action
+        assert "SECRET-LABEL" not in json.dumps(result, ensure_ascii=False)
+
+    for action, values in (
+        ("settings_update", {"updates": []}),
+        ("settings_update", {"updates": [{"section": "user_profile", "key": "display_name", "value": "ok", "extra": 1}]}),
+        ("model_add", {"provider_id": "provider-a"}),
+        ("model_add", {"provider_id": "provider\na", "upstream_id": "model-a"}),
+        ("operator_image_select", {"kind": "other"}),
+        ("operator_image_select", {"kind": "avatar", "path": "workspace/user_avatars/a.png", "extra": 1}),
+        ("launcher_theme_set", {"theme": "DARK"}),
+        ("launcher_theme_set", {"theme": "dark", "path": "C:/private"}),
+    ):
+        invalid = summary(action, values)
+        assert invalid["assistantArgumentsInvalid"] is True and invalid["assistantAction"] == action
+
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process", lambda: False)
+    for action, values in (
+        ("settings_update", {"updates": [{"section": "ui", "key": "language", "value": "en"}]}),
+        ("model_add", {"provider_id": "provider-a", "upstream_id": "model-a"}),
+        ("operator_image_select", {"kind": "avatar", "path": ""}),
+        ("launcher_theme_set", {"theme": "dark"}),
+    ):
+        assert summary(action, values) == {"assistantAction": action, "assistantArgumentsInvalid": True}
+
+
 def test_session_grant_is_invalidated_by_the_next_agent_config_revision(monkeypatch):
     _runtime(monkeypatch, permission_preset="request_approval", config_revision=3)
     _install(("web_search_tool", "on_request", "network"))

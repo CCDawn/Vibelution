@@ -164,6 +164,20 @@ def test_native_frozen_json_arrays_reach_settings_adapter_as_lists(assistant_run
     assert observed == [updates] and type(observed[0]) is list and type(observed[0][0]) is dict
 
 
+def test_old_platform_adapter_keeps_direct_settings_and_model_add_writes(assistant_runtime, monkeypatch):
+    from tools import pa_settings_actions
+    calls = []
+    monkeypatch.setattr(pa_settings_actions, "settings_update", lambda updates: calls.append(("settings", updates)) or {"ok": True})
+    monkeypatch.setattr(pa_settings_actions, "model_add", lambda **values: calls.append(("model", values)) or {"ok": True})
+    updates = [{"section": "ui", "key": "language", "value": "en"}]
+    assert call("settings_update", {"updates": updates})["ok"]
+    assert call("model_add", {"provider_id": "existing", "upstream_id": "model"})["ok"]
+    assert calls == [
+        ("settings", updates),
+        ("model", {"provider_id": "existing", "upstream_id": "model", "model_key": "", "label": ""}),
+    ]
+
+
 def test_model_options_are_compact_paginated_and_keep_exact_current_model(monkeypatch):
     from core.web.services import config_service
     rows = [{"model_id": f"provider/model-{i}", "provider_id": "provider", "model": f"upstream-{i}",

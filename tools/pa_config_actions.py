@@ -104,7 +104,7 @@ _CONTRACTS = {
     "provider_test": (ProviderTest, True, "用该连接的已固定模型执行原生连接测试；返回有限状态，不返回响应正文。"),
     "provider_discover": (ProviderModels, True, "通过已配置连接的原生发现器查询上游模型，并保存派生目录；不接收地址或凭据。"),
     "provider_models": (ProviderModels, False, "只读查询该连接的已缓存上游模型标识；不会发起网络请求，stale=true 时应先重新发现。"),
-    "model_update": (ModelUpdate, False, "修改已固定模型的人工可编辑字段；不接收协议、能力或凭据字段。"),
+    "model_update": (ModelUpdate, True, "修改已固定模型的人工可编辑字段；不接收协议、能力或凭据字段。写入经 personal_assistant_manage_tool 按原生审批策略执行。"),
     "model_details": (ModelRemove, False, "读取已固定模型的9个可编辑字段值与显式配置字段名；null表示未显式覆盖，不返回协议、路由或凭据。"),
     "model_defaults": (Arguments, False, "读取可选profile档位及当前profile/git/image2模型引用；git/image2空值表示自动选择。"),
     "model_remove": (ModelRemove, True, "移除无活动引用的固定模型；需原生审批。"),

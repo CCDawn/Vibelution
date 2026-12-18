@@ -35,10 +35,10 @@ class DialogueUpdate(Arguments):
 
 _ACTIONS = {
     "assistant_settings": (Arguments, "读取当前个人助理名称、外观、提示开关和对话模型。", False),
-    "assistant_settings_update": (SettingsUpdate, "调整助理名称、鲸鱼/小萝外观、状态/标题/完成提示和空闲提示；未指定字段保持原值。", False),
-    "assistant_model_set": (ModelSet, "给当前个人助理切换已配置且可用的对话模型；不改变其他Agent。", False),
+    "assistant_settings_update": (SettingsUpdate, "调整助理名称、鲸鱼/小萝外观、状态/标题/完成提示和空闲提示；未指定字段保持原值。写入经 personal_assistant_manage_tool 按原生审批策略执行。", True),
+    "assistant_model_set": (ModelSet, "给当前个人助理切换已配置且可用的对话模型；不改变其他Agent。写入经 personal_assistant_manage_tool 按原生审批策略执行。", True),
     "dialogue_settings": (Arguments, "读取当前助理的主动说话、提问和偏好建议设置。", False),
-    "dialogue_settings_update": (DialogueUpdate, "调整助理主动说话、提问和偏好建议程度；仅作用于当前助理，未指定字段保持原值。", False),
+    "dialogue_settings_update": (DialogueUpdate, "调整助理主动说话、提问和偏好建议程度；仅作用于当前助理，未指定字段保持原值。写入经 personal_assistant_manage_tool 按原生审批策略执行。", True),
 }
 _DIALOGUE_FIELDS = ("speakingInitiative", "questionInitiative", "preferenceProposalMode")
 
@@ -74,6 +74,10 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     contract = _ACTIONS.get(action)
     if not contract:
         raise ValueError("未知的助理设置操作。")
+    if contract[2] and governed is not True:
+        return {"ok": False, "status": "approval_required", "action": action,
+                "tool": "personal_assistant_manage_tool",
+                "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     args = contract[0].model_validate(parameters)
     if action in {"assistant_settings", "assistant_settings_update", "assistant_model_set"}:
         expected = None

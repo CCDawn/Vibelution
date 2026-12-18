@@ -60,15 +60,44 @@ def test_reminder_recovery_requires_one_time_native_acceptance(native_mode):
 
 @pytest.mark.parametrize(("action", "parameters"), [
     ("provider_test", {"provider_id": "connection", "model_id": "model-a"}),
+    ("settings_update", {"updates": [{"section": "user_profile", "key": "display_name", "value": "Operator"}]}),
+    ("model_add", {"provider_id": "connection", "upstream_id": "model-a"}),
+    ("assistant_settings_update", {"preferences": {"showStatus": False}}),
+    ("assistant_model_set", {"model_id": "provider/model-a"}),
+    ("dialogue_settings_update", {"questionInitiative": "proactive"}),
     ("model_update", {"model_id": "provider/model-a", "updates": {"enabled": False}}),
+    ("model_update", {"model_id": "provider/model-a", "updates": {"label": "Renamed"}}),
+    ("operator_image_select", {"kind": "avatar", "path": "workspace/user_avatars/one.png"}),
+    ("launcher_theme_set", {"theme": "dark"}),
     ("history_import", {"project_id": "project", "preview_id": "f" * 64}),
     ("preference_proposal_accept", {"proposal_id": "proposal", "expected_fingerprint": "f" * 64}),
 ])
 def test_native_governed_actions_use_full_access_only_with_valid_arguments(native_mode, action, parameters):
     assert check(action, parameters)[0] == ("always", "destructive")
+    native_mode["preset"] = "auto_review"
+    assert check(action, parameters)[0] == ("always", "destructive")
     native_mode["preset"] = "full_access"
     assert check(action, parameters)[0] is None
     assert check(action, {**parameters, "unexpected": True})[0] == ("always", "destructive")
+
+
+@pytest.mark.parametrize(("action", "parameters"), [
+    ("settings_update", {"updates": []}),
+    ("settings_update", {"updates": [{"section": "llm", "key": "providers", "value": []}]}),
+    ("model_add", {"provider_id": "connection"}),
+    ("assistant_settings_update", {}),
+    ("assistant_settings_update", {"display_name": None}),
+    ("assistant_model_set", {"model_id": ""}),
+    ("dialogue_settings_update", {}),
+    ("model_update", {"model_id": "provider/model-a", "updates": {}}),
+    ("model_update", {"model_id": "provider/model-a", "updates": {"temperature": 4}}),
+    ("operator_image_select", {"kind": "other"}),
+    ("operator_image_select", {"kind": "avatar", "path": 1}),
+    ("launcher_theme_set", {"theme": "DARK"}),
+])
+def test_config_governance_invalid_arguments_never_receive_automatic_consent(native_mode, action, parameters):
+    native_mode["preset"] = "full_access"
+    assert check(action, parameters)[0] == ("always", "destructive")
 
 
 @pytest.mark.parametrize(("preset", "requirement"), [("full_access", None), ("auto_review", None),
