@@ -1,0 +1,1 @@
+- DeepSeek 官方预设的思考强度档位改为 low/high/max，与官方 Thinking Mode 文档一致（原先走协议族默认只剩 low/medium/high，且 medium 会被上游映射为 high）。
