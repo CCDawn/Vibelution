@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -20,6 +21,8 @@ from core.infrastructure.native_runtime import resolve_native_project_root
 
 PROJECT_ROOT = resolve_native_project_root(Path(__file__).resolve().parents[2])
 USAGE_SCHEMA_VERSION = 2
+USAGE_ROLLUP_VERSION = 1
+_ROLLUP_TRIGGER_NAME = "trg_usage_events_daily_rollup"
 DEFAULT_LEDGER_TIMEOUT_SECONDS = 5.0
 MAX_LOCK_WAIT_SECONDS = 2.0
 MAX_WRITE_ATTEMPTS = 3
@@ -600,6 +603,272 @@ FROM usage_events
 """
 
 
+_ROLLUP_DIMENSION_COLUMNS = ("day", "provider", "model", "session_id", "agent_id")
+_ROLLUP_AGGREGATE_COLUMNS = (
+    "call_count",
+    "observed_call_count",
+    "estimated_call_count",
+    "missing_call_count",
+    "not_called_count",
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_read_input_tokens",
+    "provider_cached_input_tokens",
+    "provider_cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "uncached_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+    "context_window",
+    "latency_ms",
+    "cache_observed_input_tokens",
+    "cache_observed_call_count",
+    "cache_unobserved_call_count",
+    "skipped",
+)
+_ROLLUP_TABLE_SQL = (
+    "SELECT\n"
+    + ",\n".join(
+        f"  COALESCE(SUM({column}), 0) AS {column}"
+        for column in _ROLLUP_AGGREGATE_COLUMNS
+    )
+    + "\nFROM usage_daily_rollup\n"
+)
+_ROLLUP_SAFE_CLAUSE_RE = re.compile(
+    r"^(?:provider|model|session_id|agent_id|day)\s*(?:=|>=|<=|<|>)\s*\?$"
+)
+
+
+def _rollup_day_sql(column: str) -> str:
+    # recorded_at is UTC ISO-8601 ('Z' or numeric offset). strftime normalizes
+    # offsets to the UTC calendar day (the same semantics as the old julianday
+    # window), and COALESCE maps malformed/empty timestamps to '' so they stay
+    # outside day-window comparisons just like a SQL NULL did.
+    return f"COALESCE(strftime('%Y-%m-%d', replace({column}, 'Z', '+00:00')), '')"
+
+
+def _rollup_contribution_expressions(prefix: str) -> tuple[tuple[str, str], ...]:
+    """Row-level contributions mirroring every aggregate in ``_ROLLUP_SQL``.
+
+    ``prefix`` is ``"NEW."`` inside the AFTER INSERT trigger and ``""`` for
+    the one-time backfill scan. Each expression is wrapped in COALESCE so a
+    legacy NULL contributes zero exactly like SUM() ignoring NULL.
+    """
+
+    def column(name: str) -> str:
+        return f"{prefix}{name}"
+
+    valid = _VALID_SOURCES_SQL
+    source = column("source")
+    observed = column("cache_usage_observed")
+    input_tokens = column("input_tokens")
+    cached = column("cached_input_tokens")
+    cache_read = column("cache_read_input_tokens")
+    cache_creation = column("cache_creation_input_tokens")
+    uncached = column("uncached_input_tokens")
+    output_tokens = column("output_tokens")
+    reasoning = column("reasoning_output_tokens")
+    total = column("total_tokens")
+    context_window = column("context_window")
+    latency = column("latency_ms")
+
+    def contribution(expression: str) -> str:
+        return f"COALESCE({expression}, 0)"
+
+    return (
+        (
+            "call_count",
+            contribution(f"CASE WHEN {source} IN {valid} THEN 1 ELSE 0 END"),
+        ),
+        (
+            "observed_call_count",
+            contribution(f"CASE WHEN {source}='provider_usage' THEN 1 ELSE 0 END"),
+        ),
+        (
+            "estimated_call_count",
+            contribution(f"CASE WHEN {source}='estimated' THEN 1 ELSE 0 END"),
+        ),
+        (
+            "missing_call_count",
+            contribution(f"CASE WHEN {source}='missing' THEN 1 ELSE 0 END"),
+        ),
+        (
+            "not_called_count",
+            contribution(f"CASE WHEN {source}='not_called' THEN 1 ELSE 0 END"),
+        ),
+        (
+            "input_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} THEN MAX(0, {input_tokens}) ELSE 0 END"
+            ),
+        ),
+        (
+            "cached_input_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} AND {observed}"
+                f" THEN MAX(0, {cached}) ELSE 0 END"
+            ),
+        ),
+        (
+            "cache_read_input_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} AND {observed}"
+                f" THEN CASE WHEN {cache_read} > 0 THEN MAX(0, {cache_read})"
+                f" ELSE MAX(0, {cached}) END ELSE 0 END"
+            ),
+        ),
+        (
+            "provider_cached_input_tokens",
+            contribution(
+                f"CASE WHEN {source}='provider_usage' AND {observed}"
+                f" THEN MAX(0, {cached}) ELSE 0 END"
+            ),
+        ),
+        (
+            "provider_cache_read_input_tokens",
+            contribution(
+                f"CASE WHEN {source}='provider_usage' AND {observed}"
+                f" THEN CASE WHEN {cache_read} > 0 THEN MAX(0, {cache_read})"
+                f" ELSE MAX(0, {cached}) END ELSE 0 END"
+            ),
+        ),
+        (
+            "cache_creation_input_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} AND {observed}"
+                f" THEN MAX(0, {cache_creation}) ELSE 0 END"
+            ),
+        ),
+        (
+            "uncached_input_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} AND {observed}"
+                f" THEN CASE WHEN {uncached} > 0 THEN MAX(0, {uncached})"
+                f" WHEN {input_tokens} > 0"
+                f" THEN MAX(0, {input_tokens} - {cached})"
+                f" ELSE 0 END ELSE 0 END"
+            ),
+        ),
+        (
+            "output_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} THEN MAX(0, {output_tokens}) ELSE 0 END"
+            ),
+        ),
+        (
+            "reasoning_output_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid} THEN MAX(0, {reasoning}) ELSE 0 END"
+            ),
+        ),
+        (
+            "total_tokens",
+            contribution(
+                f"CASE WHEN {source} IN {valid}"
+                f" THEN CASE WHEN {total} > 0 THEN MAX(0, {total})"
+                f" ELSE MAX(0, {input_tokens}) + MAX(0, {output_tokens}) END"
+                f" ELSE 0 END"
+            ),
+        ),
+        (
+            "context_window",
+            contribution(
+                f"CASE WHEN {source} IN {valid}"
+                f" THEN MAX(0, {context_window}) ELSE 0 END"
+            ),
+        ),
+        (
+            "latency_ms",
+            contribution(
+                f"CASE WHEN {source} IN {valid} THEN MAX(0, {latency}) ELSE 0 END"
+            ),
+        ),
+        (
+            "cache_observed_input_tokens",
+            contribution(
+                f"CASE WHEN {source}='provider_usage' AND {observed}"
+                f" THEN MAX(0, {input_tokens}) ELSE 0 END"
+            ),
+        ),
+        (
+            "cache_observed_call_count",
+            contribution(
+                f"CASE WHEN {source}='provider_usage' AND {observed} THEN 1 ELSE 0 END"
+            ),
+        ),
+        (
+            "cache_unobserved_call_count",
+            contribution(
+                f"CASE WHEN {source}='provider_usage' AND NOT {observed}"
+                f" THEN 1 ELSE 0 END"
+            ),
+        ),
+        (
+            "skipped",
+            contribution(f"CASE WHEN {source} NOT IN {valid} THEN 1 ELSE 0 END"),
+        ),
+    )
+
+
+def _build_rollup_statements() -> tuple[str, str]:
+    trigger_expressions = dict(_rollup_contribution_expressions("NEW."))
+    backfill_expressions = dict(_rollup_contribution_expressions(""))
+    columns = (*_ROLLUP_DIMENSION_COLUMNS, *_ROLLUP_AGGREGATE_COLUMNS)
+    trigger_values = (
+        _rollup_day_sql("NEW.recorded_at"),
+        "NEW.provider",
+        "NEW.model",
+        "NEW.session_id",
+        "NEW.agent_id",
+        *(trigger_expressions[name] for name in _ROLLUP_AGGREGATE_COLUMNS),
+    )
+    conflict_updates = ",\n    ".join(
+        f"{name} = {name} + excluded.{name}" for name in _ROLLUP_AGGREGATE_COLUMNS
+    )
+    trigger_sql = (
+        f"CREATE TRIGGER {_ROLLUP_TRIGGER_NAME}\n"
+        "AFTER INSERT ON usage_events\n"
+        "BEGIN\n"
+        f"  INSERT INTO usage_daily_rollup ({', '.join(columns)})\n"
+        f"  VALUES ({', '.join(trigger_values)})\n"
+        "  ON CONFLICT(day, provider, model, session_id, agent_id) DO UPDATE SET\n"
+        f"    {conflict_updates};\n"
+        "END"
+    )
+    backfill_values = (
+        f"{_rollup_day_sql('recorded_at')} AS day",
+        "provider",
+        "model",
+        "session_id",
+        "agent_id",
+        *(
+            f"SUM({backfill_expressions[name]}) AS {name}"
+            for name in _ROLLUP_AGGREGATE_COLUMNS
+        ),
+    )
+    backfill_sql = (
+        f"INSERT INTO usage_daily_rollup ({', '.join(columns)})\n"
+        f"SELECT {', '.join(backfill_values)}\n"
+        "FROM usage_events\n"
+        "GROUP BY day, provider, model, session_id, agent_id"
+    )
+    return trigger_sql, backfill_sql
+
+
+_ROLLUP_TRIGGER_SQL, _ROLLUP_BACKFILL_SQL = _build_rollup_statements()
+
+
+def _rollup_clause_is_table_safe(base_clause: str) -> bool:
+    clause = str(base_clause or "").strip()
+    if not clause:
+        return True
+    return all(
+        _ROLLUP_SAFE_CLAUSE_RE.match(part.strip())
+        for part in clause.split(" AND ")
+    )
+
+
 def _rollup_sql(
     connection: sqlite3.Connection,
     base_clause: str,
@@ -608,14 +877,19 @@ def _rollup_sql(
     provider: str = "",
     model: str = "",
     provider_cache_only: bool = False,
+    use_events: bool = False,
 ) -> tuple[UsageRollup, int]:
     where, parameters = _rollup_where(
         base_clause, base_params, provider=provider, model=model
     )
-    row = connection.execute(
-        _ROLLUP_SQL.format(valid=_VALID_SOURCES_SQL) + where,
-        parameters,
-    ).fetchone()
+    # Exact dimension/day predicates can read the rollup table. Any special
+    # predicate outside those dimensions falls back to the raw events table so
+    # its original semantics are preserved.
+    if use_events or not _rollup_clause_is_table_safe(base_clause):
+        sql = _ROLLUP_SQL.format(valid=_VALID_SOURCES_SQL)
+    else:
+        sql = _ROLLUP_TABLE_SQL
+    row = connection.execute(sql + where, parameters).fetchone()
     return _rollup_from_row(row, provider_cache_only=provider_cache_only)
 
 
@@ -665,26 +939,24 @@ def _time_window_rollups_sql(
     today_start = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
     tomorrow_start = today_start + timedelta(days=1)
     last7_start = today_start - timedelta(days=6)
-    base = "julianday(replace(recorded_at, 'Z', '+00:00'))"
+    today_day = today_start.strftime("%Y-%m-%d")
+    tomorrow_day = tomorrow_start.strftime("%Y-%m-%d")
+    last7_day = last7_start.strftime("%Y-%m-%d")
     today_rollup, _skipped = _rollup_sql(
         connection,
-        f"{base} >= julianday(?) AND {base} < julianday(?)",
-        [_z(today_start), _z(tomorrow_start)],
+        "day >= ? AND day < ?",
+        [today_day, tomorrow_day],
         provider=provider,
         model=model,
     )
     last7_rollup, _skipped = _rollup_sql(
         connection,
-        f"{base} >= julianday(?) AND {base} < julianday(?)",
-        [_z(last7_start), _z(tomorrow_start)],
+        "day >= ? AND day < ?",
+        [last7_day, tomorrow_day],
         provider=provider,
         model=model,
     )
     return today_rollup, last7_rollup
-
-
-def _z(value: datetime) -> str:
-    return value.isoformat().replace("+00:00", "Z")
 
 
 def _query_last_valid_row(
@@ -768,6 +1040,89 @@ def _ensure_schema_once(conn: sqlite3.Connection, path: Path) -> None:
             _schema_ready.popitem(last=False)
 
 
+_LEGACY_CACHE_USAGE_OBSERVED_MIGRATION_SQL = """
+UPDATE usage_events
+SET cache_usage_observed = 1
+WHERE cache_usage_observed = 0
+  AND (
+    cached_input_tokens > 0
+    OR cache_read_input_tokens > 0
+    OR cache_creation_input_tokens > 0
+  )
+"""
+
+
+def _usage_rollup_state(conn: sqlite3.Connection) -> tuple[int, bool]:
+    try:
+        row = conn.execute(
+            "SELECT rollup_version FROM usage_rollup_meta WHERE id = 1"
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    version = int(row[0] or 0) if row is not None else 0
+    trigger_row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
+        (_ROLLUP_TRIGGER_NAME,),
+    ).fetchone()
+    return version, trigger_row is not None
+
+
+def _ensure_usage_rollup(conn: sqlite3.Connection) -> None:
+    """Bootstrap or repair the daily rollup once per ledger database.
+
+    The legacy cache_usage_observed UPDATE, the backfill scan, and trigger
+    creation run in one BEGIN IMMEDIATE transaction so an upgrade cannot be
+    observed half-applied or double-count concurrent inserts. Once
+    USAGE_ROLLUP_VERSION is recorded, reopening the ledger skips both the
+    legacy UPDATE and the backfill.
+
+    usage_events is append-only by contract. Future UPDATE/DELETE on
+    usage_events would drift usage_daily_rollup and must adjust the rollup in
+    the same transaction or bump USAGE_ROLLUP_VERSION to rebuild it.
+    """
+    version, trigger_present = _usage_rollup_state(conn)
+    if version == USAGE_ROLLUP_VERSION and trigger_present:
+        return
+    if version > USAGE_ROLLUP_VERSION:
+        # A newer writer owns a later rollup schema; never downgrade or
+        # rebuild it from this older process.
+        return
+    if conn.in_transaction:
+        conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        version, trigger_present = _usage_rollup_state(conn)
+        if version > USAGE_ROLLUP_VERSION:
+            conn.commit()
+            return
+        if version == USAGE_ROLLUP_VERSION and trigger_present:
+            conn.commit()
+            return
+        if version < USAGE_ROLLUP_VERSION:
+            # Existing upgrade order: migrate historical rows first, then
+            # snapshot them into the rollup, and only then install the trigger
+            # so the backfill can never double count new inserts.
+            conn.execute(_LEGACY_CACHE_USAGE_OBSERVED_MIGRATION_SQL)
+        conn.execute(f"DROP TRIGGER IF EXISTS {_ROLLUP_TRIGGER_NAME}")
+        conn.execute("DELETE FROM usage_daily_rollup")
+        conn.execute(_ROLLUP_BACKFILL_SQL)
+        conn.execute(_ROLLUP_TRIGGER_SQL)
+        conn.execute(
+            """
+            INSERT INTO usage_rollup_meta (id, rollup_version, backfilled_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              rollup_version = excluded.rollup_version,
+              backfilled_at = excluded.backfilled_at
+            """,
+            (USAGE_ROLLUP_VERSION, _utcnow()),
+        )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -807,6 +1162,44 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model ON usage_events(provider, model);
         CREATE INDEX IF NOT EXISTS idx_usage_events_provider_model_recorded ON usage_events(provider, model, recorded_at);
         CREATE INDEX IF NOT EXISTS idx_usage_events_recorded_julianday ON usage_events(julianday(replace(recorded_at, 'Z', '+00:00')));
+        CREATE TABLE IF NOT EXISTS usage_daily_rollup (
+          day TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          session_id TEXT NOT NULL,
+          agent_id TEXT NOT NULL,
+          call_count INTEGER NOT NULL DEFAULT 0,
+          observed_call_count INTEGER NOT NULL DEFAULT 0,
+          estimated_call_count INTEGER NOT NULL DEFAULT 0,
+          missing_call_count INTEGER NOT NULL DEFAULT 0,
+          not_called_count INTEGER NOT NULL DEFAULT 0,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+          provider_cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+          provider_cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+          uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+          total_tokens INTEGER NOT NULL DEFAULT 0,
+          context_window INTEGER NOT NULL DEFAULT 0,
+          latency_ms INTEGER NOT NULL DEFAULT 0,
+          cache_observed_input_tokens INTEGER NOT NULL DEFAULT 0,
+          cache_observed_call_count INTEGER NOT NULL DEFAULT 0,
+          cache_unobserved_call_count INTEGER NOT NULL DEFAULT 0,
+          skipped INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (day, provider, model, session_id, agent_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_rollup_provider_model_day ON usage_daily_rollup(provider, model, day);
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_rollup_session_provider_model_day ON usage_daily_rollup(session_id, provider, model, day);
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_rollup_agent_provider_model_day ON usage_daily_rollup(agent_id, provider, model, day);
+        CREATE INDEX IF NOT EXISTS idx_usage_daily_rollup_session_agent_day ON usage_daily_rollup(session_id, agent_id, day);
+        CREATE TABLE IF NOT EXISTS usage_rollup_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          rollup_version INTEGER NOT NULL,
+          backfilled_at TEXT NOT NULL
+        );
         """
     )
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(usage_events)")}
@@ -826,18 +1219,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         except sqlite3.OperationalError as exc:
             if "duplicate column name" not in str(exc).lower():
                 raise
-    conn.execute(
-        """
-        UPDATE usage_events
-        SET cache_usage_observed = 1
-        WHERE cache_usage_observed = 0
-          AND (
-            cached_input_tokens > 0
-            OR cache_read_input_tokens > 0
-            OR cache_creation_input_tokens > 0
-          )
-        """
-    )
+    _ensure_usage_rollup(conn)
     conn.commit()
 
 

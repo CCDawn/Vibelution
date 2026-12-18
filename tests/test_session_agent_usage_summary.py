@@ -190,7 +190,7 @@ def test_usage_route_accepts_the_explicit_joint_scope_and_preserves_its_filters(
 @pytest.mark.parametrize("filters", [{}, {"sessionId": "session-a"}, {"agentId": "agent-a"},
                                     {"sessionId": " ", "agentId": "agent-a"}])
 def test_joint_route_rejects_missing_identity_without_querying_the_ledger(monkeypatch, filters):
-    monkeypatch.setattr(usage_routes, "build_usage_summary", lambda **_kw: pytest.fail("Missing identity reached ledger"))
+    monkeypatch.setattr(usage_routes, "get_usage_summary_cached", lambda **_kw: pytest.fail("Missing identity reached ledger"))
     response = _client().get("/api/usage/summary", params={"scope": "session_agent", **filters})
     assert response.status_code == 400
     assert "sessionId and agentId" in response.json()["detail"]
