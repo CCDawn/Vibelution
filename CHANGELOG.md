@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- perf: 聊天主链路轮询按查询连续未变逐档退避（3s→6s→12s→30s→60s 封顶），运行中/待审批钉在首档，数据变化或失效缓存后复位；隐藏页与后台同步/暖机沿用既有 backgroundMs/false 语义，审批 750ms/2s/12s 快档不变。
 
 ## 6.1.2 - 2026-12-18
 - perf(llm): 用量账本新增按天×维度汇总表与 AFTER INSERT 触发器，升级时一次性回填；用量概览的今日/近 7 天/全时段及按 provider/model/session/agent 过滤改读汇总表，`usage_events` 明细读取路径保持不变。
