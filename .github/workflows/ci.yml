@@ -163,7 +163,7 @@ jobs:
   web:
     name: Web
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
@@ -190,19 +190,15 @@ jobs:
           npm --silent install --package-lock-only --ignore-scripts --no-audit --no-fund
           git diff --exit-code -- package-lock.json
 
-      # The full Vitest suite and the bundle-budget ratchet currently fail on
-      # known in-flight baselines (VUI contract tests and slight budget
-      # overruns owned by active workstreams). They run on manual dispatch
-      # only; return them to the push layer once the baseline is green.
+      # Both gates run on every push/PR and manual dispatch: the Vitest and
+      # bundle-budget baselines are green, so regressions must block the merge.
       - name: Run Vitest
-        if: github.event_name == 'workflow_dispatch'
         run: npm run test
 
       - name: Build frontend
         run: npm run build
 
       - name: Verify bundle budgets
-        if: github.event_name == 'workflow_dispatch'
         run: npm run check:bundle
 
   electron-tests:
