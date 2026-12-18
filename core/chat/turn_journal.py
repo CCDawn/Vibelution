@@ -772,7 +772,10 @@ def _cached_terminal_turn_ids(path: Path) -> frozenset[str]:
 
     The cache is an optimization only: when the journal file signature does
     not match (e.g. another process appended), we fall back to a full scan
-    and rebuild the cache under the caller's file lock.
+    and rebuild the cache under the caller's file lock. A cold submit first
+    loads the journal through ``load_turn_events``; that parsed-event cache
+    already summarizes the same bytes, so the first append reuses it instead
+    of scanning the file a second time.
     """
 
     if not path.exists():
@@ -783,6 +786,17 @@ def _cached_terminal_turn_ids(path: Path) -> frozenset[str]:
         cached = _TERMINAL_SET_CACHE.get(key)
         if cached is not None and cached[1] == mtime_ns and cached[2] == size:
             return cached[0]
+    shared = _shared_turn_state_from_prefix_cache(path, mtime_ns=mtime_ns, size=size)
+    if shared is not None:
+        summaries, terminal_ids = shared
+        _prime_turn_state_caches(
+            path,
+            mtime_ns=mtime_ns,
+            size=size,
+            summaries=summaries,
+            terminal_ids=terminal_ids,
+        )
+        return terminal_ids
     terminal_ids = _scan_terminal_turn_ids(path)
     with _TERMINAL_SET_CACHE_LOCK:
         _TERMINAL_SET_CACHE[key] = (terminal_ids, mtime_ns, size)
@@ -897,6 +911,41 @@ def _scan_turn_transition_summaries(path: Path) -> dict[str, tuple[int, bool, st
     }
 
 
+def _summarize_turn_events_for_caches(
+    events: Iterable[TurnJournalEvent],
+) -> tuple[dict[str, tuple[int, bool, str]], frozenset[str]]:
+    """Derive both append-time journal summaries from already-parsed events.
+
+    Mirrors ``_scan_turn_transition_summaries`` and
+    ``_scan_terminal_turn_ids`` exactly, but folds events that
+    ``load_turn_events`` has already parsed. Storing the result on the parsed
+    prefix cache lets the next append reuse it instead of parsing the same
+    JSONL bytes again.
+    """
+
+    summaries: dict[str, list] = {}
+    terminal_ids: set[str] = set()
+    for event in events:
+        event_type = str(event.event_type or "").strip()
+        if event_type in TERMINAL_EVENTS:
+            terminal_ids.add(event.turn_id)
+        turn_id = str(event.turn_id or "").strip()
+        if not turn_id:
+            continue
+        summary = summaries.get(turn_id)
+        if summary is None:
+            summary = [0, False, ""]
+            summaries[turn_id] = summary
+        _fold_turn_transition_summary(summary, event_type)
+    return (
+        {
+            turn_id: (summary[0], summary[1], summary[2])
+            for turn_id, summary in summaries.items()
+        },
+        frozenset(terminal_ids),
+    )
+
+
 def _cached_turn_transition_summary(
     path: Path,
     turn_id: str,
@@ -905,7 +954,9 @@ def _cached_turn_transition_summary(
 
     Signature-keyed like the terminal-id cache: the caller holds the journal
     file lock, so a signature mismatch can only mean a foreign append landed
-    since the last lookup; the fallback is a full rescan, never a guess.
+    since the last lookup; the fallback is a full rescan, never a guess. When
+    ``load_turn_events`` already parsed the same file bytes, its shared
+    summary is reused and it primes both append-time caches together.
     """
 
     if not turn_id or not path.exists():
@@ -916,6 +967,17 @@ def _cached_turn_transition_summary(
         cached = _TURN_TRANSITION_CACHE.get(key)
         if cached is not None and cached[1] == mtime_ns and cached[2] == size:
             return cached[0].get(turn_id, (0, False, ""))
+    shared = _shared_turn_state_from_prefix_cache(path, mtime_ns=mtime_ns, size=size)
+    if shared is not None:
+        summaries, terminal_ids = shared
+        _prime_turn_state_caches(
+            path,
+            mtime_ns=mtime_ns,
+            size=size,
+            summaries=summaries,
+            terminal_ids=terminal_ids,
+        )
+        return summaries.get(turn_id, (0, False, ""))
     summaries = _scan_turn_transition_summaries(path)
     with _TURN_TRANSITION_CACHE_LOCK:
         _TURN_TRANSITION_CACHE[key] = (summaries, mtime_ns, size)
@@ -1111,6 +1173,66 @@ def _forget_turn_events_prefix(key: str) -> None:
         _TURN_EVENTS_PREFIX_CACHE.pop(key, None)
 
 
+def _shared_turn_state_from_prefix_cache(
+    path: Path,
+    *,
+    mtime_ns: int,
+    size: int,
+) -> tuple[dict[str, tuple[int, bool, str]], frozenset[str]] | None:
+    """Return append-time summaries derived from the parsed-events cache.
+
+    ``load_turn_events`` stores the transition summaries and terminal turn ids
+    it folded alongside the parsed events, keyed by the same ``(mtime_ns,
+    size, watermark signature)`` triple that invalidates the events cache. A
+    matching entry therefore describes this exact journal file, including
+    cross-process rewrite epochs; any drift returns ``None`` so callers fall
+    back to their own authoritative scan.
+    """
+
+    if mtime_ns < 0 or size < 0:
+        return None
+    key = str(path)
+    watermark_signature = _sequence_file_signature(_sequence_watermark_path(path))
+    with _TURN_EVENTS_PREFIX_CACHE_GUARD:
+        cached = _TURN_EVENTS_PREFIX_CACHE.get(key)
+        if not isinstance(cached, dict):
+            return None
+        if int(cached.get("size", -1)) != int(size):
+            return None
+        if int(cached.get("mtime_ns", -1)) != int(mtime_ns):
+            return None
+        if tuple(cached.get("watermark_signature") or ()) != watermark_signature:
+            return None
+        summaries = cached.get("transition_summaries")
+        terminal_ids = cached.get("terminal_turn_ids")
+        if not isinstance(summaries, dict) or terminal_ids is None:
+            return None
+        return dict(summaries), terminal_ids
+
+
+def _prime_turn_state_caches(
+    path: Path,
+    *,
+    mtime_ns: int,
+    size: int,
+    summaries: dict[str, tuple[int, bool, str]],
+    terminal_ids: frozenset[str],
+) -> None:
+    """Seed both append-time caches from one shared parsed-events summary.
+
+    Storing them together matters for the batched acceptance scaffold: the
+    first ``turn_started`` append refreshes the terminal cache signature after
+    its write, so the following ``user_message`` post-terminal guard sees a
+    complete terminal set instead of triggering a full scan.
+    """
+
+    key = _sequence_cache_key(path)
+    with _TURN_TRANSITION_CACHE_LOCK:
+        _TURN_TRANSITION_CACHE[key] = (dict(summaries), mtime_ns, size)
+    with _TERMINAL_SET_CACHE_LOCK:
+        _TERMINAL_SET_CACHE[key] = (terminal_ids, mtime_ns, size)
+
+
 def _parse_journal_segment(
     handle: Any,
     *,
@@ -1210,11 +1332,14 @@ def _load_turn_events_with_prefix_reuse(path: Path) -> list[TurnJournalEvent]:
             tail, parsed_offset = _parse_journal_segment(handle, start_offset=resume_offset)
             events = [*prefix, *tail]
             if parsed_offset > 0:
+                summaries, terminal_ids = _summarize_turn_events_for_caches(events)
                 _remember_turn_events_prefix(key, {
                     "size": parsed_offset,
                     "mtime_ns": mtime_ns,
                     "watermark_signature": watermark_signature,
                     "events": tuple(events),
+                    "transition_summaries": summaries,
+                    "terminal_turn_ids": terminal_ids,
                 })
             else:
                 _forget_turn_events_prefix(key)
