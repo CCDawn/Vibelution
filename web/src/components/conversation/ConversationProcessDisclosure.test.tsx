@@ -361,6 +361,206 @@ describe("ConversationProcessDisclosure", () => {
   });
 });
 
+describe("ConversationProcessDisclosure live progress", () => {
+  it("shows the newest live reasoning line in the collapsed flow without exposing hidden work", () => {
+    const reasoning: CodexTranscriptCell = {
+      id: "thought-1",
+      kind: "reasoning_summary",
+      messageId: "m1",
+      status: "running",
+      tone: "running",
+      text: "第一行推理\n最后一行正在检查配置\n",
+      summary: "旧的两行摘要",
+    };
+    const html = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[reasoning]} language="zh" presentation="flow"
+        turnStreaming activeStage="model_thinking">
+        <p>折叠工作正文</p>
+      </ConversationProcessDisclosure>,
+    );
+    expect(html).toContain('data-codex-process-live-activity="true"');
+    expect(html).toContain('data-codex-process-live-activity-kind="reasoning"');
+    expect(html).toContain("最后一行正在检查配置");
+    expect(html).not.toContain("第一行推理");
+    expect(html).not.toContain("旧的两行摘要");
+    expect(html).toContain("折叠工作正文");
+    expect(html).toContain('hidden="" inert="" aria-hidden="true"');
+  });
+
+  it("extracts a bounded tool target for the live activity instead of dumping arguments JSON", () => {
+    const commandTool: CodexTranscriptCell = {
+      id: "tool-command",
+      kind: "tool_call",
+      messageId: "m1",
+      status: "running",
+      tone: "running",
+      title: "cli_tool",
+      toolArguments: { command: "  git   status --short  ", secretPrompt: "DO_NOT_RENDER" },
+    };
+    const commandHtml = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[commandTool]} language="zh" presentation="flow" turnStreaming>
+        <span>work</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(commandHtml).toContain('data-codex-process-live-activity-kind="tool"');
+    expect(commandHtml).toContain("执行命令 · git status --short");
+    expect(commandHtml).not.toContain("DO_NOT_RENDER");
+    expect(commandHtml).not.toContain("secretPrompt");
+
+    const actionTool: CodexTranscriptCell = {
+      id: "tool-action",
+      kind: "tool_call",
+      messageId: "m1",
+      status: "running",
+      tone: "running",
+      title: "custom_tool",
+      toolArguments: { action: "  sync   workspace  ", body: { raw: "SHOULD_NOT_APPEAR" } },
+    };
+    const actionHtml = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[actionTool]} language="zh" presentation="flow" turnStreaming>
+        <span>work</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(actionHtml).toContain("sync workspace");
+    expect(actionHtml).not.toContain("SHOULD_NOT_APPEAR");
+    expect(actionHtml).not.toContain("{&quot;");
+  });
+
+  it("deduplicates tool call counts by stable call identity", () => {
+    const base = processCell("running");
+    const withCall = (id: string): CodexTranscriptCell => ({
+      ...base,
+      id,
+      toolLifecycleModel: {
+        toolCalls: [{
+          toolCallId: "call-same",
+          rawOperationId: "op-same",
+          status: "running",
+          title: "cli_tool",
+          rawToolName: "cli_tool",
+          runtimeKind: "tool",
+        }],
+        terminalOperations: [],
+        terminalSessions: [],
+        modelObservations: [],
+      },
+    });
+    const html = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[withCall("one"), withCall("two")]} language="zh"
+        presentation="flow" turnStreaming activeStage="tool_running">
+        <span>work</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(html).toContain('data-codex-process-tool-count="1"');
+    expect(html).toContain("工具 1 次");
+  });
+
+  it("renders collapsed tool groups with spinner, target, count and aggregated duration", () => {
+    const now = Date.now();
+    const running: CodexTranscriptCell = {
+      ...processCell("running"),
+      id: "tool-running",
+      title: "read_file_tool",
+      toolArguments: { path: "src/features/deep/app.ts" },
+      toolLifecycleModel: {
+        toolCalls: [{
+          toolCallId: "call-running",
+          rawOperationId: "op-running",
+          status: "running",
+          title: "read_file_tool",
+          rawToolName: "read_file_tool",
+          arguments: { path: "src/features/deep/app.ts" },
+          runtimeKind: "tool",
+          timestamp: new Date(now - 10_000).toISOString(),
+        }],
+        terminalOperations: [],
+        terminalSessions: [],
+        modelObservations: [],
+      },
+    };
+    const completedOne = processCell("completed");
+    const completedTwo = { ...processCell("completed"), id: "tool-completed-two" };
+    const html = renderToStaticMarkup(
+      <ConversationProcessDisclosure
+        cells={[completedOne, completedTwo, running]}
+        language="zh"
+        presentation="flow"
+        turnStreaming
+        activeStage="tool_running"
+        segments={[
+          { key: "work:done", kind: "work", tools: [completedOne, completedTwo], node: <span>done</span> },
+          { key: "work:live", kind: "work", tools: [running], node: <span>live</span> },
+        ]}
+      >
+        {null}
+      </ConversationProcessDisclosure>,
+    );
+    expect(html).toContain('data-codex-tool-summary-state="completed"');
+    expect(html).toContain("已完成");
+    expect(html).toContain("共 2 项");
+    expect(html).toContain("5.8s");
+    expect(html).toContain('data-codex-tool-summary-state="running"');
+    expect(html).toContain("读取文件");
+    expect(html).toContain("app.ts");
+    expect(html).toContain("进行中");
+    expect(html).toContain("animate-spin");
+  });
+
+  it("keeps failed collapsed tool groups visibly marked", () => {
+    const failed = { ...processCell("failed"), id: "tool-failed" };
+    const html = renderToStaticMarkup(
+      <ConversationProcessDisclosure
+        cells={[failed]}
+        language="zh"
+        presentation="flow"
+        workExpanded={false}
+        segments={[{ key: "work:failed", kind: "work", tools: [failed], node: <span>failed</span> }]}
+      >
+        {null}
+      </ConversationProcessDisclosure>,
+    );
+    expect(html).toContain('data-codex-tool-summary-state="failed"');
+    expect(html).toContain("失败");
+    expect(styles.toolSummaryFailed).toContain("state-error");
+  });
+
+  it("surfaces counted retries only from the visible threshold", () => {
+    const retryItems = (attempt: number) => [{
+      id: "retry-1",
+      itemId: "retry-1",
+      version: 3,
+      sessionId: "s1",
+      turnId: "t1",
+      type: "retry",
+      status: "running",
+      revision: 1,
+      sequence: 1,
+      attempt,
+      targetItemId: "request-1",
+      reason: `第 ${attempt}/5 次；原因：server_error。`,
+      metadata: { maxAttempts: 5 },
+      terminal: false,
+    }];
+    const below = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[]} language="zh" presentation="flow"
+        turnStreaming activeStage="model_retry" turnItems={retryItems(2) as never}>
+        <span>work</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(below).toContain("请求重试");
+    expect(below).not.toContain("2/5");
+
+    const visible = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[]} language="zh" presentation="flow"
+        turnStreaming activeStage="model_retry" turnItems={retryItems(3) as never}>
+        <span>work</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(visible).toContain("第 3/5 次重试");
+    expect(visible).toContain('data-codex-process-live-activity-kind="retry"');
+  });
+});
+
 it("counts completed searches across narration, preserving failures, answers and expanded order", () => {
   const search = { ...processCell("completed"), title: "grep_search_tool", toolLifecycleModel: undefined };
   const work = (key: string, cell: CodexTranscriptCell = search) =>

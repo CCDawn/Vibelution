@@ -149,36 +149,44 @@ export function createConversationSpecialRows({
         </article>
       );
     }
-    // Context-compression checkpoints are timeline chrome, not model
-    // answers: one hairline divider per checkpoint, toned by outcome.
-    // The token-saving numbers never render.
+    // Context-compression checkpoints are quiet timeline chrome, not model
+    // answers: one low-contrast chip per applied/failed checkpoint. A
+    // low-savings skip is hidden with a zero-height placeholder so marker-only
+    // rows leave no blank line; the token-saving numbers never render.
     const compressionTone = conversationCompressionDividerTone(message);
+    if (compressionTone === "skipped_low_savings") {
+      return (
+        <span
+          key={rowKey}
+          hidden
+          data-conversation-row-key={rowKey}
+          data-conversation-compression-divider={compressionTone}
+          aria-hidden="true"
+        />
+      );
+    }
     if (compressionTone) {
       const compressionLabel = compressionTone === "applied"
         ? t("compressionDividerApplied")
-        : compressionTone === "skipped_low_savings"
-          ? t("compressionDividerSkipped")
-          : t("compressionDividerFailed");
+        : t("compressionDividerFailed");
       return (
         <article
           key={rowKey}
           className={[
-            styles.turnDividerRow,
-            compressionTone === "applied"
-              ? styles.turnDividerToneApplied
-              : compressionTone === "skipped_low_savings"
-                ? styles.turnDividerToneQuiet
-                : styles.turnDividerToneWarning,
+            styles.compressionChipRow,
+            compressionTone === "failed_preserved"
+              ? styles.compressionChipToneWarning
+              : styles.compressionChipToneApplied,
           ].filter(Boolean).join(" ")}
           data-conversation-row-key={rowKey}
           data-conversation-compression-divider={compressionTone}
         >
-          <span className={styles.turnDividerRule} aria-hidden="true" />
-          <span className={styles.turnDividerIcon} aria-hidden="true">
-            <ChevronsDownUp size={13} />
+          <span className={styles.compressionChip}>
+            <span className={styles.compressionChipIcon} aria-hidden="true">
+              <ChevronsDownUp size={12} />
+            </span>
+            <span className={styles.compressionChipLabel}>{compressionLabel}</span>
           </span>
-          <span className={styles.turnDividerLabel}>{compressionLabel}</span>
-          <span className={styles.turnDividerRule} aria-hidden="true" />
         </article>
       );
     }

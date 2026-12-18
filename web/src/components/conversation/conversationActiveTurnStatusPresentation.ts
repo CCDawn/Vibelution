@@ -391,6 +391,57 @@ export function formatActiveTurnHeartbeatText(
   return `${head} · ${formatActiveTurnElapsedDuration(totalSeconds, zh)}`;
 }
 
+export type ActiveTurnStatusLine = {
+  /** Stage (or visible retry) label. */
+  head: string;
+  /** Non-empty only from one elapsed second onward and never while stopping. */
+  duration: string;
+  /** Tool-count suffix, suppressed by callers that don't show it. */
+  toolCount: string;
+  text: string;
+};
+
+/**
+ * Shared running-status line copy for the process rail and active-turn note.
+ * Unlike the heartbeat formatter, a retry stage below the visible threshold
+ * keeps its own stage wording ("请求重试") instead of collapsing to the
+ * generic request label, and an optional tool-call count rides alongside.
+ */
+export function formatActiveTurnStatusLine(input: {
+  stage: string;
+  elapsedSeconds?: number | null;
+  language: "zh" | "en" | string;
+  retryProgress?: ActiveTurnRetryProgress | null;
+  toolCallCount?: number | null;
+}): ActiveTurnStatusLine {
+  const zh = input.language !== "en";
+  const stage = String(input.stage ?? "");
+  const stopping = stage.trim().toLowerCase() === "stopping";
+  const visibleRetry = visibleActiveTurnRetryProgress(input.retryProgress ?? null);
+  let head: string;
+  if (stopping) {
+    head = activeTurnStageLabel("stopping", input.language);
+  } else if (visibleRetry) {
+    const maxAttempts = Math.max(visibleRetry.attempt, visibleRetry.maxAttempts);
+    head = zh
+      ? `第 ${visibleRetry.attempt}/${maxAttempts} 次重试`
+      : `Retrying (attempt ${visibleRetry.attempt}/${maxAttempts})`;
+  } else {
+    head = activeTurnStageLabel(stage, input.language);
+  }
+  const elapsed = Number(input.elapsedSeconds);
+  const totalSeconds = Number.isFinite(elapsed) ? Math.floor(elapsed) : 0;
+  const duration = stopping || totalSeconds < 1
+    ? ""
+    : formatActiveTurnElapsedDuration(totalSeconds, zh);
+  const count = Math.max(0, Math.floor(Number(input.toolCallCount) || 0));
+  const toolCount = stopping || count < 1
+    ? ""
+    : zh ? `工具 ${count} 次` : `${count} tools`;
+  const text = [head, duration, toolCount].filter(Boolean).join(" · ");
+  return { head, duration, toolCount, text };
+}
+
 export function formatActiveTurnElapsedDuration(totalSeconds: number, zh: boolean) {
   const safeSeconds = Math.max(0, Math.floor(totalSeconds));
   if (safeSeconds < 60) {

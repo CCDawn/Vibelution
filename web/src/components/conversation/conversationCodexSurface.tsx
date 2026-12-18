@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import { ChevronDown, LoaderCircle, TerminalSquare } from "lucide-react";
 
-import type { ConversationMessage, SessionTurnError } from "../../api/types";
+import type { AssistantConversationTurn, ConversationMessage, SessionTurnError } from "../../api/types";
 import { assistantTurnIsInFlight, assistantTurnIsStreaming } from "../../routes/chatTurnProtocol";
 import {
   buildCodexTranscriptTimelineNodes,
@@ -508,6 +508,10 @@ export function createConversationCodexSurface({
             turnStreaming={turnStreaming || stopping}
             finalAnswerStarted={hasVisibleFinalAnswer}
             turnInProgress={assistantTurnIsInFlight(message)}
+            turnStartedAt={(message as AssistantConversationTurn & { turnStartedAt?: string }).turnStartedAt
+              || message.timestamp
+              || undefined}
+            turnItems={message.role === "assistant" ? message.turnItems : undefined}
             activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
             workSummary={transcriptWorkSummary}
             segments={processSegments.map((segment) => ({

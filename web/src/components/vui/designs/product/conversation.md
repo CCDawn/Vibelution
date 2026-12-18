@@ -161,14 +161,32 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 ### 实现落点与边界
 `components/conversation/ConversationTodoProgressButton.tsx`；顶栏只读展示与展开控制，不修改普通 Session admission、Journal、worker、persist、projection 或 SSE，也不介入 Companion 会话。
 
+## ConversationProcessDisclosure 运行状态条
+
+### 功能
+活跃回合（`turnStreaming` / `turnInProgress`）且最终回答尚未开始时，flow 过程区表头常驻阶段文案、每秒更新的已用时长和本次回合去重后的工具调用次数，例如「思考中 · 18 秒 · 工具 12 次」。计时起点优先取回合的 `turnStartedAt`，其次取消息时间戳；两者都不可用时以组件首次运行渲染的本地时间为起点；已用时长只在满 1 秒后出现。停止中显示「正在停止」，不显示计时。重试沿用既有可见阈值（第 3 次起显示「第 X/Y 次重试」），前两次保持普通阶段文案。
+
+过程区折叠时仍显示一行可更新的活动行（位于 `hidden/inert` 工作正文之外）：优先当前运行/等待工具的语义标签与参数目标摘要（路径、命令、查询、模式、URL、动作等第一个有意义值，压缩空白并截到约 60 字符，不倾倒 JSON）；否则显示实时思考正文最后一行（截到约 100 字符）；否则显示可见的重试；最后回退当前阶段标签。活动行使用 `role="status"` / `aria-live="polite"`，表头按钮不再重复播报；超长内容用 CSS truncate，完整文本保留在 title。
+
+折叠工具组保留既有聚合与失败自动展开：运行组显示 spinner、语义工具名、目标摘要、进行中及可解析的工具已用时（随同一秒级 tick 更新，解析失败静默降级）；完成组显示代表工具名、已完成、共 N 项与可得的合计耗时；失败组保留警告标识。工作区默认不展开。已有用户展开选择、焦点返回、`hidden/inert` 与注意力展开行为不变。
+
+### 适用范围
+直连会话时间线的 `ConversationProcessDisclosure`（`presentation="flow"` 的原生过程流）与非 flow 的 disclosure 摘要；Companion 行为不变。计时只在运行中接线，settled / 最终回答开始 / 停止中不创建定时器。
+
+### 使用方式
+`conversationCodexSurface.tsx` 传入 `turnStartedAt`（优先回合记录的 `turnStartedAt`，否则 `message.timestamp`）和 `turnItems`；计时复用 `useNowTick`，文案复用 `conversationActiveTurnStatusPresentation` 的阶段、重试与时长 helper，纯展示派生位于 `conversationProcessActivity.ts`。验收属性：`data-codex-process-elapsed-seconds`（仅 >=1 秒出现）、`data-codex-process-tool-count`、`data-codex-process-live-activity` 与 `data-codex-process-live-activity-kind`、`data-codex-tool-summary-state`。
+
+### 非职责与边界
+只呈现既有回合/工具状态，不修改后端投影、Journal、SSE 或工具执行；不展示后台逐条阶段日志或 token 数字。不新增 VUI primitive，复用 `VButton`、现有 lucide 图标与样式模块。
+
 ## ConversationActiveTurnStatusNote
 
 ### 功能
-普通会话只保留一个「思考中」工作提示，覆盖准备、排队、模型等待、工具间隙及重试，不展示后台阶段、次数或计时。已有原生过程记录时，由 `ConversationProcessDisclosure` 承载同一提示，等待占位仅保留异常反馈。原生最终回答开始显示后，工作提示收起，过程入口显示为「处理记录」；commentary 仍属于进行中，不能作为完成条件。
+运行中的活跃回合占位显示当前阶段、每秒更新的已用时长和本次回合可见的重试状态，例如「思考中 · 12 秒」「第 4/5 次重试 · 12 秒」；计时只在运行中接线，停止中显示「正在停止」且不显示计时。已有原生过程记录时，由 `ConversationProcessDisclosure` 承载同一提示，等待占位仅保留异常反馈。原生最终回答开始显示后，工作提示收起，过程入口显示为「处理记录」；commentary 仍属于进行中，不能作为完成条件。
 
 过程记录默认收起，用户可以展开查看工具和思考；进度正文始终可见。原生错误及需要关注的工具记录保留展开入口。输入框不重复工作状态；停止请求由主按钮立即反馈，真正终态仍由原生 Session 判定，不通过隐藏提示伪造结束。即使正文和 Journal 水位未变，原生执行归属释放、终态回合身份和停止回执也须刷新主按钮；旧回合终态不得覆盖更新的执行回合。Companion 的 typing / stopping 语义保持不变。
 
-流断线与正文长时间无输出仍显示可操作的轻量异常提示，不加计时。断流提示保留「重新连接」ghost 按钮，复用唯一 stream owner 的恢复路径。自动重试、备用路由切换不再叠加到主提示。
+流断线与正文长时间无输出仍显示可操作的轻量异常提示，与运行中的回合计时并列，不另造第二套计时。断流提示保留「重新连接」ghost 按钮，复用唯一 stream owner 的恢复路径。自动重试达到既有阈值时在阶段文案中显示「第 X/Y 次重试」；备用路由切换不叠加到主提示。
 
 ### 适用范围
 - **适用**：直连会话活跃回合的状态占位（`ConversationView` 时间线内）；需要流连通性可见性的位置。
@@ -178,7 +196,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 | --- | --- |
 | 运行中回合 + 流断开重连 | 断连提示条（`VStatusChip tone=warning`）+ 重连按钮（见下） |
 | 运行中回合 + 已连接但超 90s 无 assistant delta | 停滞提示条（可停止），与断连正交叠加 |
-| 自动重试 / 备用路由切换 | 保持单一「思考中」，不增加主提示 |
+| 自动重试（第 3 次起）/ 备用路由切换 | 重试达阈值显示「第 X/Y 次重试」；备用路由切换保持单一阶段文案，不增加主提示 |
 | 陪伴模式 | 仅 typing 提示 |
 
 ### 使用方式
@@ -191,7 +209,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 | Prop / 槽位 | 说明 | 设计注意 |
 | --- | --- | --- |
-| message | 活跃回合消息（turnItems/timestamp） | 仅用于异常判定；不将后台阶段逐个展示 |
+| message | 活跃回合消息（turnItems/timestamp） | 提供阶段、回合计时起点、结构化重试进度与异常判定；不逐条展示后台阶段 |
 | advisoriesOnly | 已有过程摘要或最终回答时仅显示异常反馈 | 无提示时不渲染空占位；不改变 Companion typing 语义 |
 | lang | 语言 | 新文案一律走 `dictionaryChat`，禁止内联三目 |
 | streamState（context） | `streamConnected` 三态 + 断连起点 + 最近 delta 时间 + `reconnectSessionStream` 回调 | 不是第二套状态通道，只是 `useSessionDetailStream` 状态的跨层投影 |
@@ -202,6 +220,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 ### 视觉与状态
 - 提示条用 `VStatusChip`（warning=断连/停滞），紧跟心跳行，非模态。
+- 心跳行显示阶段/可见重试文案与自第 1 秒起的已用时长（`data-active-turn-elapsed-seconds` 作验收锚点），每分钟进位；停止中不显示时长，Companion 仍只显示 typing/stopping。
 - 停滞阈值 `ACTIVE_TURN_NO_DELTA_STALL_AFTER_MS = 90s`（模块常量，覆盖长工具/思考静默）。
 - 重连成功提示条自动消失；断连与停滞可同时显示。
 - 重连按钮：`VButton variant=ghost density=compact` + RotateCw 图标，仅断流且有 `reconnectSessionStream` 回调时渲染（陪伴/无守卫流面板无回调即无按钮）；点击后冷却 `ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS = 2s` 防连点。
@@ -1073,8 +1092,8 @@ Settled ```mermaid fence 的显式渲染块：平时就是明文 + 语言标签 
 
 ### 功能
 对齐 ZCode 轮次信封的三类轻量分隔行，共用同一结构：两侧细发线（hairline）夹一枚 13px 小图标与一句短标签，占位一行、不打断扫读：
-- **上下文压缩检查点**：assistant 角色的 `context_compression_marker`（metadata 投影或 status turn item 的 `diagnosticSummary` 两种载体都识别）。按结果分三态——applied 正常样式「上下文已压缩」；skipped_low_savings 更安静样式「压缩未应用 · 收益不足」；failed_preserved 警示样式「压缩失败 · 已保留原上下文」。**永不渲染 token 节省数字**——那是簿记，不是转写。
-- **混合回合**：同一 turn 合并压缩状态与回答、思考或工具时，分隔线与其余内容并存；仅从本地显示视图移除已经由分隔线承载的压缩 status，不改写原消息。只有纯检查点且回合已结束时才整行显示分隔线；仍在运行时保留正常等待状态。残留的 marker metadata 也不得遮住回答。
+- **上下文压缩检查点**：assistant 角色的 `context_compression_marker`（metadata 投影或 status turn item 的 `diagnosticSummary` 两种载体都识别）。按结果分三态——applied 渲染为安静的小 chip「上下文已压缩」；skipped_low_savings 完全隐藏（只留零高度隐藏占位，不留空白行/空头像行）；failed_preserved 保留 warning 色调与「压缩失败 · 已保留原上下文」。不再是横跨整行的发线分隔条。**永不渲染 token 节省数字**——那是簿记，不是转写。
+- **混合回合**：同一 turn 合并压缩状态与回答、思考或工具时，chip 与其余内容并存；仅从本地显示视图移除已经由 chip 承载的压缩 status，不改写原消息。只有纯检查点且回合已结束时才单独显示 chip（skipped 为隐藏占位）；仍在运行时保留正常等待状态。残留的 marker metadata 也不得遮住回答。
 - **模型切换**：由 `buildConversationModelSwitchBoundaries` 纯派生，挂在开轮 user 行顶部。首个带模型的轮次给 initial「使用 <模型>」，后续换模型给 switch「从 <A> 切换到 <B>」；模型名查 config workspace 的 `modelOptions`，查不到回退原始 modelId；同模型连续轮次不渲染。
 - **分叉来源标记**：`isForkedSessionMarkerMessage` 的休眠钩子——后端目前只在 SESSION 级记 `forkedFrom`，从不投影每条消息的标记；一旦投影，消息行顶部出现「已从其他会话分叉」，消息本体照常渲染。
 
@@ -1087,8 +1106,10 @@ Settled ```mermaid fence 的显式渲染块：平时就是明文 + 语言标签 
 // 生产：ConversationView renderTurn 入口（lifecycle 行之后、agentMessage 之前）。
 // 压缩：conversationCompressionDividerTone(message) → applied | skipped_low_savings | failed_preserved
 <article data-conversation-compression-divider={tone}>
-  <span rule /><ChevronsDownUp /><span label={t("compressionDividerApplied")} /><span rule />
+  <span chip><ChevronsDownUp /><span label={t("compressionDividerApplied")} /></span>
 </article>
+// skipped_low_savings 仅渲染零高度 hidden 占位，不渲染可见行
+<span hidden data-conversation-compression-divider="skipped_low_savings" />
 // 模型切换：timelineModelSwitchBoundaries.get(userMessage.id) → initial | switch
 <div data-conversation-model-switch-divider={kind}>…<Sparkles|ArrowLeftRight />…</div>
 // 分叉：isForkedSessionMarkerMessage(message)
@@ -1101,15 +1122,15 @@ Settled ```mermaid fence 的显式渲染块：平时就是明文 + 语言标签 
 - 不做第二套压缩状态卡；上下文用量详情仍由 composer 上下文入口承载。
 
 ### 视觉与状态
-- 行样式 `turnDividerRow`：flex 居中，两侧 `turnDividerRule` 发线（`--vui-border-subtle` 78% 混合），文字 `--fg-tertiary`、`text-vui-xs`；行宽走 `mx-auto w-full max-w-[760px]`（`transcriptMeasure`），与正文列前端对齐、不铺满时间轴。
-- 三态：applied 挂 cool-info；skipped_low_savings 仅 `opacity-60`；failed_preserved 挂 warning 软态并把发线/图标/文字转到 `--state-warning`。
-- 模型/分叉行复用同一行样式，不区分 tone；时间戳不渲染（行语义是「边界」不是「事件」）。
+- 压缩检查点使用 `compressionChipRow` / `compressionChip`：行宽仍走 `mx-auto w-full max-w-[760px]`（`transcriptMeasure`）对齐正文列，但内容只是低对比圆角小 chip（小图标 + 短文案），**不再绘制整行发线**。
+- 三态：applied 使用安静的低对比 chip；skipped_low_savings 渲染零高度 `hidden` 占位（无可见行、无空头像/空正文行）；failed_preserved 挂 warning 软态，chip 边框/图标/文字转为 `--state-warning`。
+- 模型切换/分叉标记继续使用 `turnDividerRow` 发线样式，不区分 tone；时间戳不渲染（行语义是「边界」不是「事件」）。
 
 ### 实现落点
 - 源码：`web/src/components/conversation/conversationSpecialRows.tsx`（`conversationCompressionDividerTone` / `conversationCompressionTurnBody` 与分隔节点）、`conversationTimelineRows.tsx`（分隔线与正常回合的并存）
 - 纯派生：`web/src/components/conversation/conversationModelSwitch.ts`（`buildConversationModelSwitchBoundaries`）
 - 判定：`web/src/components/conversation/conversationMessagePredicates.ts`（`isContextCompressionMarkerMessage` / `isForkedSessionMarkerMessage`）
-- 样式：`web/src/components/conversation/ConversationView.styles.ts`（`turnDivider*`）
+- 样式：`web/src/components/conversation/ConversationView.styles.ts`（压缩检查点 `compressionChip*`；模型/分叉分隔行 `turnDivider*`）
 - 文案：`dictionaryChat.compressionDivider*` / `modelSwitch*Label` / `forkedSessionMarkerLabel`
 
 ### 反冗余

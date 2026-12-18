@@ -47,13 +47,19 @@ function renderNote(options: {
 describe("ConversationActiveTurnStatusNote canonical turn items", () => {
   it.each([["sending", "发送中"], ["queued", "排队中"], ["preparing", "处理中"], ["model_request", "请求模型"],
     ["model_thinking", "思考中"], ["tooling", "执行工具"], ["model_retry", "请求重试"], ["stopping", "正在停止"]])(
-    "shows the current %s stage without a timer", (stage, expected) => {
+    "shows the current %s stage and live elapsed time while running", (stage, expected) => {
       const html = renderToStaticMarkup(<ConversationActiveTurnStatusNote lang="zh"
         phase={stage === "stopping" ? stage : "running"}
         message={{ status: "running", timestamp: new Date(Date.now() - 65_000).toISOString(),
           metadata: { processStage: stage } }} />);
-      expect(html).toContain(`>${expected}<`);
-      expect(html).not.toMatch(/\d+ 秒/);
+      if (stage === "stopping") {
+        expect(html).toContain(`>${expected}<`);
+        expect(html).not.toMatch(/\d+ 秒/);
+        expect(html).not.toContain("data-active-turn-elapsed-seconds=");
+        return;
+      }
+      expect(html).toContain(`>${expected} · 1 分 5 秒<`);
+      expect(html).toContain('data-active-turn-elapsed-seconds="65"');
     },
   );
 
@@ -184,7 +190,7 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     expect(html).toContain("vui-shimmer-text");
   });
 
-  it("keeps repeated retries quiet instead of replacing the thinking label", () => {
+  it("surfaces counted retries from the third attempt on the heartbeat", () => {
     const html = renderToStaticMarkup(
       <ConversationActiveTurnStatusNote
         lang="zh"
@@ -210,15 +216,14 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
     );
 
     expect(html).toContain('data-active-turn-stage="model_retry"');
-    expect(html).toContain("请求重试");
-    expect(html).not.toContain("第 3/5 次重试");
+    expect(html).toContain("第 3/5 次重试");
     expect(html).not.toContain('data-active-turn-retry-attempt=');
     expect(html).toContain("vui-shimmer-text");
   });
 });
 
 describe("ConversationActiveTurnStatusNote stream advisories", () => {
-  it("shows actionable reconnect feedback without another elapsed counter", () => {
+  it("shows actionable reconnect feedback beside the running elapsed counter", () => {
     const html = renderNote({
       streamState: {
         streamConnected: false,
@@ -229,7 +234,8 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
 
     expect(html).toContain('data-active-turn-disconnected="true"');
     expect(html).toContain("连接已断开，正在重连…");
-    expect(html).not.toMatch(/· \d+s/);
+    expect(html).toContain("处理中");
+    expect(html).toMatch(/· \d+ 秒/);
     expect(html).toContain('data-tone="warning"');
     expect(html).not.toContain('data-active-turn-stalled="true"');
   });
@@ -285,14 +291,10 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     expect(html).toContain('data-active-turn-stage="model_thinking"');
     expect(html).not.toContain('data-active-turn-stalled="true"');
     expect(html).not.toContain(dictionaryChat.zh.chatStreamNoOutputStalled);
-    // The heartbeat bills the current thinking segment, not the whole turn.
-    // The first second shows the label alone: a static first render must not
-    // paint "0 秒".
+    // The live status line carries the elapsed time of the running turn.
     expect(html).toContain("思考中");
     expect(html).not.toContain("0 秒");
-    // ZCode keeps a live reasoning stream counter-free: the wait itself is the
-    // message, the duration belongs to the settled block.
-    expect(html).not.toContain("秒");
+    expect(html).toMatch(/思考中 · \d+ 分(?: \d+ 秒)?/);
   });
 
   it("leaves reasoning in the work record instead of adding a second preview to the heartbeat", () => {
@@ -302,11 +304,11 @@ describe("ConversationActiveTurnStatusNote stream advisories", () => {
     expect(html).not.toContain('data-active-turn-thinking-chevron=');
   });
 
-  it("keeps request waits counter-free too", () => {
+  it("shows elapsed time on request waits too", () => {
     const html = renderNote({ message: { timestamp: new Date(Date.now() - 12_000).toISOString(),
       status: "running", metadata: { processStage: "model_request" } } });
     expect(html).toContain("请求模型");
-    expect(html).not.toContain("秒");
+    expect(html).toMatch(/请求模型 · \d+ 秒/);
   });
 
   it("prefers the live activity-stamp getter over the legacy delta timestamp", () => {

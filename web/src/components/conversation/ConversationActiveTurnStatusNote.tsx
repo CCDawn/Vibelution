@@ -6,9 +6,11 @@ import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import { VButton, VStatusChip } from "../vui";
 import {
   ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS,
+  activeTurnElapsedSeconds,
+  formatActiveTurnStatusLine,
   resolveActiveTurnDisconnectSeconds,
   resolveActiveTurnProgressStage,
-  activeTurnStageLabel,
+  resolveActiveTurnRetryProgress,
   resolveActiveTurnStallSeconds,
   shouldShowActiveTurnReconnectAction,
   shouldShowNoOutputStall,
@@ -33,15 +35,32 @@ export function ConversationActiveTurnStatusNote({
 }: ConversationActiveTurnStatusNoteProps) {
   const stage = phase === "stopping" ? "stopping" : resolveActiveTurnProgressStage(message);
   const streamState = useActiveTurnStreamState();
-  // A healthy waiting turn needs no one-second clock or synthetic phase switch.
-  const nowMs = useNowTick(!companionMode
-    && (streamState.streamConnected === false || shouldShowNoOutputStall(stage)));
+  const showHeartbeat = !advisoriesOnly || companionMode;
+  const stoppingStage = stage === "stopping";
+  // A healthy waiting turn owns a live elapsed counter now; companion mode
+  // and stopping keep no timer, while disconnect/stall advisories still tick.
+  const clockActive = !companionMode && (
+    streamState.streamConnected === false
+    || shouldShowNoOutputStall(stage)
+    || (showHeartbeat && !stoppingStage)
+  );
+  const nowMs = useNowTick(clockActive);
   const langKey = lang === "en" ? "en" : "zh";
   const companionStopping = companionMode && phase === "stopping";
+  const retryProgress = companionMode ? null : resolveActiveTurnRetryProgress(message);
+  const elapsedSeconds = companionMode || stoppingStage
+    ? null
+    : activeTurnElapsedSeconds(message.timestamp, nowMs);
+  const statusLine = formatActiveTurnStatusLine({
+    stage,
+    elapsedSeconds,
+    language: langKey,
+    retryProgress,
+  });
   const heartbeatText = companionMode
     ? companionStopping ? (langKey === "zh" ? "正在停止" : "Stopping")
       : (langKey === "zh" ? "正在输入…" : "Typing…")
-    : activeTurnStageLabel(stage, langKey);
+    : statusLine.text;
   const disconnectSeconds = companionMode ? null : resolveActiveTurnDisconnectSeconds({
     streamConnected: streamState.streamConnected,
     streamDisconnectedSinceMs: streamState.streamDisconnectedSinceMs,
@@ -76,7 +95,9 @@ export function ConversationActiveTurnStatusNote({
     }, ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS);
     streamState.reconnectSessionStream?.();
   };
-  const showHeartbeat = !advisoriesOnly || companionMode;
+  const visibleElapsedSeconds = !companionMode && !stoppingStage && elapsedSeconds !== null && elapsedSeconds >= 1
+    ? elapsedSeconds
+    : null;
   if (!showHeartbeat && disconnectSeconds === null && !showStall) return null;
   const Icon = companionStopping ? CircleStop : Brain;
   return (
@@ -84,6 +105,7 @@ export function ConversationActiveTurnStatusNote({
       role="status" aria-live="polite"
       aria-label={!companionMode && showHeartbeat ? [statusLabel, heartbeatText].filter(Boolean).join(" · ") : undefined}
       data-active-turn-stage={stage}
+      data-active-turn-elapsed-seconds={visibleElapsedSeconds !== null ? String(visibleElapsedSeconds) : undefined}
       data-active-turn-disconnected={disconnectSeconds !== null ? "true" : undefined}
       data-active-turn-stalled={showStall ? "true" : undefined}
       data-companion-typing-status={companionMode ? "true" : undefined}>

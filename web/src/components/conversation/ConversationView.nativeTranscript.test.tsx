@@ -604,7 +604,9 @@ describe("ConversationView native Codex transcript surface", () => {
     }]);
     expect(html).not.toContain('data-codex-final-response="true"');
     expect(html.match(/data-codex-progress-cell="true"/g)).toHaveLength(2);
-    expect(html.match(/>处理中</g)).toHaveLength(1);
+    // Running status rail and the fallback live-activity line both name the stage.
+    expect(html.match(/>处理中</g)).toHaveLength(2);
+    expect(html).toContain('data-codex-process-live-activity="true"');
     expect(html).toContain("深度思考");
     expectNativeThoughts(html, ["thought"]);
     expect(html.indexOf(texts[0])).toBeLessThan(html.indexOf('data-conversation-part-key="tool"'));
@@ -901,17 +903,18 @@ describe("ConversationView native Codex transcript surface", () => {
     });
 
     const applied = html.indexOf("上下文已压缩");
-    const skipped = html.indexOf("压缩未应用 · 收益不足");
     const failed = html.indexOf("压缩失败 · 已保留原上下文");
     expect(applied).toBeGreaterThan(-1);
-    expect(skipped).toBeGreaterThan(applied);
-    expect(failed).toBeGreaterThan(skipped);
+    expect(failed).toBeGreaterThan(applied);
+    // Low-savings skips stay hidden instead of adding a visible timeline row.
+    expect(html).not.toContain("压缩未应用 · 收益不足");
+    expect(html).toContain('data-conversation-compression-divider="skipped_low_savings"');
     expect(html).not.toContain("context_compression_applied");
     expect(html).not.toContain("context_compression_skipped_low_savings");
     expect(html).not.toContain("context_compression_failed_preserved");
   });
 
-  it("renders compression checkpoints as hairline dividers without token numbers", () => {
+  it("renders compression checkpoints as quiet inline chips without token numbers", () => {
     const marker = (
       turnId: string,
       code: string,
@@ -956,12 +959,14 @@ describe("ConversationView native Codex transcript surface", () => {
       },
     });
 
-    // One hairline divider row per checkpoint, toned by outcome.
+    // One checkpoint marker per outcome; skipped is a hidden zero-height placeholder.
     expect(html.match(/data-conversation-compression-divider="applied"/g)?.length).toBe(1);
     expect(html.match(/data-conversation-compression-divider="skipped_low_savings"/g)?.length).toBe(1);
     expect(html.match(/data-conversation-compression-divider="failed_preserved"/g)?.length).toBe(1);
-    // Divider chrome: flanking hairline rules plus a centered icon.
-    expect(html.match(/turnDividerRule/g)?.length).toBeGreaterThanOrEqual(6);
+    // Quiet chip chrome: no full-width hairline rules.
+    expect(html).toContain("compressionChip");
+    expect(html).not.toContain("turnDividerRule");
+    expect(html).not.toContain("压缩未应用 · 收益不足");
     expect(html).toContain('data-conversation-compression-divider="failed_preserved"');
     // The token-saving numbers are timeline bookkeeping, never transcript copy.
     expect(html).not.toContain("节省 5,800 tokens");
@@ -970,6 +975,41 @@ describe("ConversationView native Codex transcript surface", () => {
     expect(html).not.toContain("data-active-turn-stage=");
     // Generic status-cell chrome no longer applies to checkpoints.
     expect(html).not.toContain(">状态</span>");
+  });
+
+  it("leaves no empty avatar or status row for a marker-only skipped compression", () => {
+    const html = renderConversation([{
+      id: "assistant-skipped-only",
+      role: "assistant",
+      timestamp: "2026-08-13T18:00:00Z",
+      turnId: "turn-skipped-only",
+      status: "completed",
+      turnItems: [{
+        id: "skipped-only-marker:0",
+        itemId: "skipped-only-marker",
+        version: 3,
+        sessionId: "session-1",
+        turnId: "turn-skipped-only",
+        type: "status",
+        code: "context_compression_skipped_low_savings",
+        title: "checkpoint bookkeeping",
+        text: "保留原上下文",
+        status: "completed",
+        revision: 0,
+        sequence: 1,
+        terminal: true,
+        diagnosticSummary: { kind: "context_compression_marker", status: "skipped_low_savings" },
+      }],
+    }], "trace", false, {}, {
+      zh: { compressionDividerSkipped: "压缩未应用 · 收益不足" },
+      en: { compressionDividerSkipped: "Compaction skipped · low savings" },
+    });
+
+    expect(html).not.toContain("<article");
+    expect(html).not.toContain("data-agent-message-id=");
+    expect(html).not.toContain("压缩未应用");
+    expect(html).not.toContain("checkpoint bookkeeping");
+    expect(html).toMatch(/<span hidden=""[^>]*data-conversation-compression-divider="skipped_low_savings"/);
   });
 
   it("reads compression checkpoints from metadata projections too", () => {

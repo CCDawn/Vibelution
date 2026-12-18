@@ -80,7 +80,7 @@ it("restores focus to the matching guidance segment when a live flow becomes col
   }
 });
 
-it("keeps one counter-free thinking label through stage switches and removes it at settle", async () => {
+it("shows the elapsed timer on the thinking label and removes it at settle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-10-20T04:00:10Z"));
   const host = document.createElement("div");
@@ -95,16 +95,101 @@ it("keeps one counter-free thinking label through stage switches and removes it 
   try {
     await act(async () => render("model_thinking"));
     expect(host.querySelector("summary")?.textContent).toContain("思考中");
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector("summary")?.textContent).toContain("思考中 · 1 秒");
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")?.getAttribute("data-codex-process-elapsed-seconds")).toBe("1");
     await act(async () => render("tool_running"));
-    expect(host.querySelector("summary")?.textContent).toContain("思考中");
+    expect(host.querySelector("summary")?.textContent).toContain("思考中 · 1 秒");
     await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.querySelector("summary")?.textContent).toContain("思考中 · 2 秒");
     await act(async () => render("responding", false));
     expect(host.querySelector("summary")?.textContent).toContain("已工作 12 秒");
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")).toBeNull();
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(host.querySelector("summary")?.textContent).toContain("已工作 12 秒");
   } finally {
     await act(async () => root.unmount());
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the collapsed flow live activity visible outside hidden work with ticking seconds and tool count", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-10-20T04:00:00Z"));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const runningTool: CodexTranscriptCell = {
+    id: "tool-running",
+    kind: "tool_call",
+    messageId: "m1",
+    status: "running",
+    tone: "running",
+    title: "read_file_tool",
+    toolArguments: { path: "src/components/conversation/ConversationProcessDisclosure.tsx" },
+    toolLifecycleModel: {
+      toolCalls: [{
+        toolCallId: "call-1",
+        rawOperationId: "op-1",
+        status: "running",
+        title: "read_file_tool",
+        rawToolName: "read_file_tool",
+        arguments: { path: "src/components/conversation/ConversationProcessDisclosure.tsx" },
+        runtimeKind: "tool",
+        timestamp: "2026-10-20T04:00:00Z",
+      }],
+      terminalOperations: [],
+      terminalSessions: [],
+      modelObservations: [],
+    },
+  };
+  const render = (streaming: boolean, cells: CodexTranscriptCell[]) => root.render(
+    <ConversationProcessDisclosure
+      cells={cells}
+      language="zh"
+      presentation="flow"
+      turnStreaming={streaming}
+      turnInProgress={streaming}
+      activeStage={streaming ? "model_thinking" : "responding"}
+      turnStartedAt="2026-10-20T04:00:00Z"
+    >
+      <button type="button" data-work-body>工作正文</button>
+    </ConversationProcessDisclosure>,
+  );
+  const liveActivity = () => host.querySelector<HTMLElement>('[data-codex-process-live-activity="true"]');
+  const statusText = () => host.querySelector('[data-codex-process-work-status="true"]')?.textContent ?? "";
+  try {
+    await act(async () => render(true, [runningTool]));
+    expect(host.querySelector('[data-codex-process-work-expanded="false"]')).not.toBeNull();
+    expect(host.querySelector("[data-work-body]")?.closest("[hidden][inert]")).not.toBeNull();
+    expect(liveActivity()).not.toBeNull();
+    expect(liveActivity()?.closest("[hidden], [inert]")).toBeNull();
+    expect(liveActivity()?.getAttribute("data-codex-process-live-activity-kind")).toBe("tool");
+    expect(liveActivity()?.textContent).toContain("读取文件");
+    expect(liveActivity()?.textContent).toContain("ConversationProcessDisclosure.tsx");
+    expect(liveActivity()?.querySelector(".animate-spin")).not.toBeNull();
+    expect(statusText()).toContain("思考中");
+    expect(statusText()).not.toContain("秒");
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")).toBeNull();
+    expect(host.querySelector("[data-codex-process-tool-count]")?.getAttribute("data-codex-process-tool-count")).toBe("1");
+    expect(statusText()).toContain("工具 1 次");
+
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(statusText()).toContain("思考中 · 1 秒");
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")?.getAttribute("data-codex-process-elapsed-seconds")).toBe("1");
+
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(statusText()).toContain("思考中 · 3 秒");
+
+    await act(async () => render(false, [{ ...runningTool, status: "completed", tone: "neutral" }]));
+    expect(liveActivity()).toBeNull();
+    expect(host.querySelector("[data-codex-process-elapsed-seconds]")).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(host.querySelector("[data-codex-process-live-activity]")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
     vi.useRealTimers();
   }
 });

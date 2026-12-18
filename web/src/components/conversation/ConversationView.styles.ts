@@ -309,6 +309,19 @@ backToBottomButton:
   turnDividerToneQuiet:
     "vui-components-conversationview turnDividerToneQuiet opacity-60",
   turnDividerToneWarning: `vui-components-conversationview turnDividerToneWarning ${vuiStateWarningSoftClass} text-[var(--state-warning)] [&_.turnDividerRule]:bg-[color-mix(in_srgb,var(--state-warning)_32%,transparent)] [&_.turnDividerIcon]:text-[var(--state-warning)] [&_.turnDividerLabel]:text-[var(--state-warning)]`,
+  // Context-compression checkpoints: a quiet inline chip instead of a
+  // full-width hairline; failure keeps the warning tone.
+  compressionChipRow:
+    `vui-components-conversationview compressionChipRow mx-auto flex w-full ${transcriptMeasure} min-w-0 items-center py-0.5 text-vui-xs leading-tight text-[var(--fg-tertiary)]`,
+  compressionChip:
+    "vui-components-conversationview compressionChip inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border border-[var(--vui-border-subtle)] bg-[var(--vui-control-muted)] px-2 py-0.5 text-[var(--fg-tertiary)]",
+  compressionChipIcon:
+    "vui-components-conversationview compressionChipIcon inline-grid shrink-0 place-items-center text-[var(--fg-tertiary)]",
+  compressionChipLabel:
+    "vui-components-conversationview compressionChipLabel min-w-0 max-w-full truncate text-vui-xs leading-tight text-[var(--fg-tertiary)]",
+  compressionChipToneApplied: "vui-components-conversationview compressionChipToneApplied opacity-80",
+  compressionChipToneWarning:
+    `vui-components-conversationview compressionChipToneWarning ${vuiStateWarningSoftClass} [&_.compressionChip]:border-[color-mix(in_srgb,var(--state-warning)_42%,transparent)] [&_.compressionChipIcon]:text-[var(--state-warning)] [&_.compressionChipLabel]:text-[var(--state-warning)]`,
   // ZCode thought-duration suffix: live counter and frozen settle label share
   // one quiet tabular slot after the thought title.
   thoughtDuration:

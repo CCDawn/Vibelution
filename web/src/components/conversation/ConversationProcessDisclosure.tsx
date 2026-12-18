@@ -1,4 +1,4 @@
-import { Brain, CheckCircle2, ChevronRight, CircleAlert } from "lucide-react";
+import { Brain, CheckCircle2, ChevronRight, CircleAlert, LoaderCircle } from "lucide-react";
 import React, {
   Children,
   type CSSProperties,
@@ -10,16 +10,29 @@ import React, {
   useState,
 } from "react";
 
+import type { SessionTurnItem } from "../../api/types";
 import type { CodexTranscriptCell } from "./codexTranscriptCells";
 import { VButton } from "../vui";
+import { useNowTick } from "../../app/useNowTick";
 import { conversationToolPresentationLabel } from "./conversationToolPresentation";
-import { activeTurnStageLabel } from "./conversationActiveTurnStatusPresentation";
+import {
+  activeTurnStageLabel,
+  formatActiveTurnStatusLine,
+} from "./conversationActiveTurnStatusPresentation";
 import {
   codexTranscriptToolDurationSeconds,
   codexTranscriptToolArguments,
   codexTranscriptToolRawName,
   formatCodexTranscriptDuration,
 } from "./conversationToolActivityModel";
+import {
+  isRetryTranscriptCell,
+  parseProcessTimestamp,
+  processToolCallCount,
+  resolveProcessLiveActivity,
+  resolveProcessRetryProgress,
+  resolveProcessToolGroupSummary,
+} from "./conversationProcessActivity";
 import {
   formatConversationTurnWorkBreakdown,
   formatConversationTurnWorkDuration,
@@ -58,6 +71,10 @@ type ConversationProcessDisclosureProps = {
   finalAnswerStarted?: boolean;
   /** Native turn execution owns activity; a stale tool or approval cannot keep it alive. */
   turnInProgress?: boolean;
+  /** Turn start for the live elapsed counter; falls back to local first-render time. */
+  turnStartedAt?: string | null;
+  /** Canonical turn items supply structured retry progress for the live status line. */
+  turnItems?: readonly SessionTurnItem[] | null;
   /**
    * Settled-turn work summary (ZCode AssistantHistoryStatus parity): supplies
    * the authoritative worked time and lets the same trigger degrade to 「已处理」
@@ -197,33 +214,6 @@ function collapsedToolGroups(segments: ConversationProcessDisclosureProps["segme
   return groups;
 }
 
-function toolSummary(tools: CodexTranscriptCell[], language: "zh" | "en") {
-  const active = tools.find(cell => cell.status === "running" || cell.status === "pending");
-  const current = active ?? tools.find(cell => cell.status === "failed") ?? tools[tools.length - 1];
-  const name = conversationToolPresentationLabel(codexTranscriptToolRawName(current) || current.title || "",
-    language, codexTranscriptToolArguments(current));
-  const zh = language === "zh";
-  const state = active ? (zh ? "进行中" : "Running")
-    : current.status === "failed" ? (zh ? "失败" : "Failed") : (zh ? "已完成" : "Done");
-  const count = tools.length > 1 ? (zh ? ` · 共 ${tools.length} 项` : ` · ${tools.length} actions`) : "";
-  return [name, state].filter(Boolean).join(" · ") + count;
-}
-
-function isRetryCell(cell: CodexTranscriptCell) {
-  const content = [
-    cell.title,
-    cell.summary,
-    cell.text,
-  ].map((value) => String(value ?? "").trim().toLowerCase()).filter(Boolean).join(" ");
-  return Boolean(
-    content.includes("model_retry")
-    || content.includes("retrying")
-    || content.includes("模型连接正在重试")
-    || content.includes("模型请求重试")
-    || content.includes("请求重试")
-  );
-}
-
 export function processLabel(
   cells: readonly CodexTranscriptCell[],
   language: "zh" | "en",
@@ -252,7 +242,7 @@ export function processLabel(
       : (duration === null ? "" : formatCodexTranscriptDuration(duration));
   // Codex shows model retries only as a live status heartbeat; the settled
   // process summary never carries a retry row or a retry note.
-  const retryFreeCells = cells.filter((cell) => !isRetryCell(cell));
+  const retryFreeCells = cells.filter((cell) => !isRetryTranscriptCell(cell));
   const traceLength = retryFreeCells.length;
   const headline = durationLabel
     ? state === "completed"
@@ -332,6 +322,8 @@ export function ConversationProcessDisclosure({
   activeStage,
   finalAnswerStarted = false,
   turnInProgress,
+  turnStartedAt,
+  turnItems,
   workSummary = null,
   segments,
 }: ConversationProcessDisclosureProps) {
@@ -342,7 +334,42 @@ export function ConversationProcessDisclosure({
   const workTriggerRef = useRef<HTMLButtonElement>(null);
   const workContentRef = useRef<HTMLDivElement>(null);
   const lastRecordFocusRef = useRef<EventTarget | null>(null);
+  const stopRequested = String(activeStage ?? "").trim().toLowerCase() === "stopping";
   const showThinking = running && !finalAnswerStarted;
+  // One shared per-second tick, wired only while the live status line owns a
+  // clock; settled/final-answer/stopping states run no timer.
+  const clockActive = showThinking && !stopRequested;
+  const nowMs = useNowTick(clockActive);
+  const localTurnStartRef = useRef<number | null>(null);
+  const parsedTurnStartedAtMs = parseProcessTimestamp(turnStartedAt);
+  if (showThinking && parsedTurnStartedAtMs === null && localTurnStartRef.current === null) {
+    localTurnStartRef.current = Date.now();
+  }
+  const turnStartedAtMs = parsedTurnStartedAtMs ?? (showThinking ? localTurnStartRef.current : null);
+  const elapsedSeconds = showThinking && turnStartedAtMs !== null
+    ? Math.max(0, Math.floor((nowMs - turnStartedAtMs) / 1000))
+    : null;
+  const displayElapsedSeconds = stopRequested ? null : elapsedSeconds;
+  const retryProgress = showThinking ? resolveProcessRetryProgress(cells, turnItems) : null;
+  const toolCallCount = processToolCallCount(cells);
+  const statusStage = stopRequested
+    ? "stopping"
+    : presentation === "flow" && activeStage
+      ? activeStage
+      : "thinking";
+  const statusLine = showThinking
+    ? formatActiveTurnStatusLine({
+      stage: statusStage,
+      elapsedSeconds: displayElapsedSeconds,
+      language,
+      retryProgress,
+      toolCallCount,
+    })
+    : null;
+  const liveActivity = showThinking
+    ? resolveProcessLiveActivity({ cells, language, stage: statusStage, retryProgress })
+    : null;
+  const showLiveActivity = Boolean(liveActivity) && !(stopRequested && liveActivity?.kind === "stage");
   const {
     expanded,
     handleContentTransitionEnd,
@@ -390,10 +417,17 @@ export function ConversationProcessDisclosure({
     }
   }, [expanded]);
   const activityLabel = language === "zh" ? "处理记录" : "Activity";
-  const label = running
-    ? finalAnswerStarted ? activityLabel : activeTurnStageLabel(presentation === "flow" && activeStage ? activeStage : "thinking", language)
-    : state === "running" ? activityLabel
-    : processLabel(cells, language, messageOrder, false, workSummary, presentation !== "flow");
+  const label = statusLine
+    ? statusLine.text
+    : running || state === "running"
+      ? activityLabel
+      : processLabel(cells, language, messageOrder, false, workSummary, presentation !== "flow");
+  const elapsedSecondsAttr = showThinking && displayElapsedSeconds !== null && displayElapsedSeconds >= 1
+    ? String(displayElapsedSeconds)
+    : undefined;
+  const toolCallCountAttr = showThinking && !stopRequested && toolCallCount > 0
+    ? String(toolCallCount)
+    : undefined;
   const toggleLabel = language === "zh"
     ? "展开或收起处理记录"
     : "Expand or collapse process details";
@@ -429,6 +463,8 @@ export function ConversationProcessDisclosure({
         data-codex-process-work-expanded={workExpanded ? "true" : "false"}
         data-codex-process-turn-streaming={turnStreaming ? "true" : undefined}
         data-active-turn-stage={turnStreaming ? activeStage : undefined}
+        data-codex-process-elapsed-seconds={elapsedSecondsAttr}
+        data-codex-process-tool-count={toolCallCountAttr}
         onFocusCapture={(event) => { lastRecordFocusRef.current = event.target; }}
         onBlurCapture={(event) => {
           if (event.relatedTarget && event.relatedTarget !== document.body
@@ -464,7 +500,19 @@ export function ConversationProcessDisclosure({
             }}
           >
             <StatusIcon size={15} className={styles.flowStatusIcon} aria-hidden="true" />
-            <span data-codex-process-work-status="true" role={showThinking ? "status" : undefined}>{label}</span>
+            <span data-codex-process-work-status="true">
+              {statusLine ? (
+                <>
+                  <span data-codex-process-stage-label="true">{statusLine.head}</span>
+                  {statusLine.duration ? (
+                    <span data-codex-process-duration-label="true"> · {statusLine.duration}</span>
+                  ) : null}
+                  {statusLine.toolCount ? (
+                    <span data-codex-process-tool-count-label="true"> · {statusLine.toolCount}</span>
+                  ) : null}
+                </>
+              ) : label}
+            </span>
             <ChevronRight
               className={[styles.chevron, workExpanded ? styles.chevronExpanded : ""].filter(Boolean).join(" ")}
               size={12}
@@ -472,6 +520,19 @@ export function ConversationProcessDisclosure({
             />
           </VButton>
         </div>
+        {showLiveActivity && liveActivity ? (
+          <div
+            className={styles.flowLiveActivity}
+            data-codex-process-live-activity="true"
+            data-codex-process-live-activity-kind={liveActivity.kind}
+            role="status"
+            aria-live="polite"
+            title={liveActivity.fullText || undefined}
+          >
+            <LoaderCircle className={styles.flowLiveActivitySpinner} size={12} aria-hidden="true" />
+            <span className={styles.flowLiveActivityText}>{liveActivity.text}</span>
+          </div>
+        ) : null}
         <div className={styles.flowWorkContent} ref={workContentRef} id={`${contentId}-work`}>
           {segments ? segments.map((segment) => (
             segment.kind === "answer" ? (
@@ -482,11 +543,32 @@ export function ConversationProcessDisclosure({
               </div>
             ) : (
               <React.Fragment key={segment.key}>
-                {toolGroups?.get(segment.key)?.map(tools => (
-                  <div key={tools[0].id} className={styles.toolSummary} data-codex-tool-summary="true">
-                    {toolSummary(tools, language)}
-                  </div>
-                ))}
+                {toolGroups?.get(segment.key)?.map((tools) => {
+                  const summary = resolveProcessToolGroupSummary(tools, language, nowMs);
+                  if (!summary) {
+                    return null;
+                  }
+                  return (
+                    <div
+                      key={tools[0].id}
+                      className={[
+                        styles.toolSummary,
+                        summary.state === "running" ? styles.toolSummaryRunning : "",
+                        summary.state === "failed" ? styles.toolSummaryFailed : "",
+                      ].filter(Boolean).join(" ")}
+                      data-codex-tool-summary="true"
+                      data-codex-tool-summary-state={summary.state}
+                      title={summary.text}
+                    >
+                      {summary.state === "running" ? (
+                        <LoaderCircle className={styles.toolSummarySpinner} size={12} aria-hidden="true" />
+                      ) : summary.state === "failed" ? (
+                        <CircleAlert className={styles.toolSummaryIcon} size={12} aria-hidden="true" />
+                      ) : null}
+                      <span className={styles.toolSummaryText}>{summary.text}</span>
+                    </div>
+                  );
+                })}
                 {shouldRenderFlowWork && (
                   <div className={styles.flowContent} hidden={!workExpanded} inert={!workExpanded} aria-hidden={!workExpanded}>
                     {segment.node}
@@ -512,7 +594,9 @@ export function ConversationProcessDisclosure({
       data-codex-process-expanded={expanded ? "true" : "false"}
       data-codex-process-turn-streaming={turnStreaming ? "true" : undefined}
       data-active-turn-stage={turnStreaming ? activeStage : undefined}
-      aria-live={showThinking ? "polite" : undefined}
+      data-codex-process-elapsed-seconds={elapsedSecondsAttr}
+      data-codex-process-tool-count={toolCallCountAttr}
+      aria-live={showThinking && !showLiveActivity ? "polite" : undefined}
       open={mounted || turnStreaming}
     >
       <summary
@@ -530,6 +614,19 @@ export function ConversationProcessDisclosure({
           aria-hidden="true"
         />
       </summary>
+      {showLiveActivity && liveActivity ? (
+        <div
+          className={styles.liveActivityRow}
+          data-codex-process-live-activity="true"
+          data-codex-process-live-activity-kind={liveActivity.kind}
+          role="status"
+          aria-live="polite"
+          title={liveActivity.fullText || undefined}
+        >
+          <LoaderCircle className={styles.flowLiveActivitySpinner} size={12} aria-hidden="true" />
+          <span className={styles.flowLiveActivityText}>{liveActivity.text}</span>
+        </div>
+      ) : null}
       {shouldRenderContent ? (
         <div
           ref={contentRef}

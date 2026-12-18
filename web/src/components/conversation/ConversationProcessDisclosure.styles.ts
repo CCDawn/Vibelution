@@ -6,7 +6,16 @@ function cx(key: string, ...classNames: string[]) {
 
 const styles = {
   flow: cx("flow", "grid min-w-0 content-start gap-2"),
-  toolSummary: cx("tool-summary", "min-w-0 truncate py-1 text-vui-xs text-[var(--fg-secondary)]"),
+  toolSummary: cx("tool-summary", "flex min-w-0 items-center gap-1.5 py-1 text-vui-xs text-[var(--fg-secondary)]"),
+  toolSummaryText: cx("tool-summary-text", "min-w-0 truncate"),
+  toolSummarySpinner: cx("tool-summary-spinner", "shrink-0 animate-spin text-[var(--fg-tertiary)]"),
+  toolSummaryIcon: cx("tool-summary-icon", "shrink-0"),
+  toolSummaryRunning: cx("tool-summary-running", "text-[var(--fg-secondary)]"),
+  toolSummaryFailed: cx("tool-summary-failed", "text-[var(--state-error)]"),
+  flowLiveActivity: cx("flow-live-activity", "flex min-w-0 items-center gap-2 pb-1 text-vui-xs leading-[1.4] text-[var(--fg-secondary)]"),
+  liveActivityRow: cx("live-activity-row", "flex min-w-0 items-center gap-2 pb-1 text-vui-xs leading-[1.4] text-[var(--fg-secondary)]"),
+  flowLiveActivitySpinner: cx("flow-live-activity-spinner", "shrink-0 animate-spin text-[var(--fg-tertiary)]"),
+  flowLiveActivityText: cx("flow-live-activity-text", "min-w-0 truncate"),
   flowContent: cx("flow-content", "grid min-w-0 content-start gap-1"),
   flowWorkContent: cx("flow-work-content", "min-w-0"),
   // ZCode parity: the work-status line heads the block it summarizes; a bottom

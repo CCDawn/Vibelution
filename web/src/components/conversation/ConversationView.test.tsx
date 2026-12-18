@@ -333,7 +333,8 @@ describe("ConversationView active-turn responding stage (defect 7b)", () => {
       item.type === "agent_message" ? { ...item, phase: "commentary" } : item
     )) } as ConversationMessage;
     const progressHtml = renderConversation([], { activeTurnMessage: commentary });
-    expect(progressHtml.match(/>生成回答</g)).toHaveLength(1);
+    expect(progressHtml).toMatch(/data-codex-process-work-status="true"><span data-codex-process-stage-label="true">生成回答<\/span>/);
+    expect(progressHtml).toContain('data-codex-process-live-activity="true"');
     expect(progressHtml).toContain("流式中的回答");
     expect(progressHtml).toContain('data-codex-process-work-expanded="false"');
   });
