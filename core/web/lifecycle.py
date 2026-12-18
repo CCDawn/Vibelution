@@ -718,9 +718,12 @@ async def _preload_chat_imports(
             return await asyncio.to_thread(preload_agent_dependencies)
         return await startup_jobs.run_sync("agent-imports-worker", preload_agent_dependencies)
 
-    transport, agent = await asyncio.gather(
-        run_local("chat-imports-worker", preload_chat_dependencies), preload_agent(),
-    )
+    # Serialize the two import groups: both are CPU-heavy pure-Python imports
+    # sharing modules and the GIL, and the Agent group pulls in tools.Key_Tools
+    # for the static tool prewarm. Running them side by side only lengthens
+    # both and adds contention during the first-screen request window.
+    transport = await run_local("chat-imports-worker", preload_chat_dependencies)
+    agent = await preload_agent()
     return {**transport, **agent}
 
 
@@ -853,7 +856,10 @@ async def web_workbench_lifespan(app: FastAPI | None):
         "startup-cli-terminal-reconcile", _reconcile_cli_agent_terminal_states_on_startup
     )
     startup_cache_prewarm_task = startup_jobs.start_async(
-        "startup-ui-cache-prewarm", prewarm_ui_caches_on_startup(app=app, startup_jobs=startup_jobs)
+        "startup-ui-cache-prewarm",
+        prewarm_ui_caches_on_startup(
+            app=app, startup_jobs=startup_jobs, local_imports=startup_chat_imports,
+        ),
     )
     # Local imports overlap feature startup. Provider probes remain deferred.
     startup_llm_warmup_task = startup_jobs.start_async(
@@ -1804,7 +1810,8 @@ def _prewarm_web_search_availability() -> Any:
 
 
 async def prewarm_ui_caches_on_startup(
-    *, app: FastAPI | None = None, startup_jobs: StartupJobGroup | None = None
+    *, app: FastAPI | None = None, startup_jobs: StartupJobGroup | None = None,
+    local_imports: asyncio.Future[Any] | None = None,
 ) -> None:
     async def run(name: str, load: Callable[[], Any]) -> Any:
         if startup_jobs is None:
@@ -1817,6 +1824,15 @@ async def prewarm_ui_caches_on_startup(
     if defer_scans:
         bootstrap = getattr(app.state, "web_bootstrap_routes_ready_event", None)
         await _await_web_routes_ready_for_prewarm(app, ready_event=bootstrap)
+        if local_imports is not None:
+            # The Agent import group loads tools.Key_Tools, so trailing it
+            # turns this prewarm into the cheap definition build (~0.2s) and
+            # keeps only one heavy import thread in the first-screen window.
+            # A failed, cancelled or stalled import owner must never strand
+            # the static tool cache; fall through after the bounded wait.
+            await asyncio.wait(
+                {local_imports}, timeout=_DEFAULT_STARTUP_PREWARM_STAGGER_SECONDS,
+            )
     try:
         await run("startup-key-tools-prewarm", _prewarm_key_tool_definitions)
     except Exception:

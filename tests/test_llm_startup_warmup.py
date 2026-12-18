@@ -113,18 +113,19 @@ def test_llm_warmup_waits_for_routes_ready_and_runs_off_loop(monkeypatch):
     assert calls[0][1]["staggerMs"] == 0
 
 
-def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypatch):
+def test_local_imports_serialize_agent_after_transport_without_advancing_probes(monkeypatch):
     monkeypatch.setattr("core.web.services.session.directory_runtime.should_skip_directory_runtime_for_pytest", lambda: False)
     monkeypatch.setenv("VIBELUTION_STARTUP_PREWARM_STAGGER_SECONDS", "0.06")
     events = []
     imports = {"openai": {"ok": True, "ms": 1}}
     loaded = threading.Event()
+    release_transport = threading.Event()
     agent_ready = threading.Event()
 
     def preload():
         events.append("transport")
         loaded.set()
-        assert agent_ready.wait(3), "Agent imports waited for the whole SDK"
+        assert release_transport.wait(3), "Transport preload was not released"
         return imports
 
     def preload_agent():
@@ -141,10 +142,14 @@ def test_local_imports_overlap_feature_startup_without_advancing_probes(monkeypa
         app = FastAPI()
         app.state.web_routes_ready_event = asyncio.Event()
         app.state.web_bootstrap_routes_ready_event = asyncio.Event()
+        app.state.web_bootstrap_routes_ready_event.set()
         task = asyncio.create_task(lifecycle._run_llm_warmup_after_routes_ready(app, startup_jobs=StartupJobGroup()))
         assert await asyncio.to_thread(loaded.wait, 2)
+        # Bootstrap is ready, but the Agent group waits for the transport group
+        # instead of sharing the GIL with it.
+        await asyncio.sleep(0.06)
         assert events == ["transport"]
-        app.state.web_bootstrap_routes_ready_event.set()
+        release_transport.set()
         assert await asyncio.to_thread(agent_ready.wait, 2)
         assert events == ["transport", "agent"]
         start = asyncio.get_running_loop().time()
