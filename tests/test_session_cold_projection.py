@@ -409,6 +409,28 @@ def test_turn_item_event_fingerprint_tracks_content_and_metadata():
     )
 
 
+def test_window_normalization_skips_discarded_codex_transcript_builders(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _append_canonical_turn(tmp_path, 1)
+    raw = session_service._ledger_visible_messages_for_session(SESSION_ID)
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("window detail must not build a discarded codex transcript")
+
+    monkeypatch.setattr(session_service, "_build_codex_transcript_from_turn_items", unexpected)
+    monkeypatch.setattr(session_service, "_build_window_final_answer_transcript", unexpected)
+
+    messages = session_service._normalize_messages(
+        SESSION_ID,
+        raw,
+        transcript_scope="window",
+    )
+    assistant_messages = [message for message in messages if message.get("role") == "assistant"]
+    assert assistant_messages
+    assert any(message.get("turnItems") for message in assistant_messages)
+    assert all("codexTranscript" not in message for message in messages)
+
+
 def test_statistics_turn_projection_bypasses_turn_item_cache(monkeypatch):
     events = [
         TurnJournalEvent.from_dict(

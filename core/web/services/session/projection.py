@@ -21,6 +21,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -77,10 +78,24 @@ _LEDGER_PROJECTION_CACHE_LOCK = threading.Lock()
 _LEDGER_PROJECTION_CACHE: dict[str, dict[str, Any]] = {}
 # How long the previous snapshot may be served while a rebuild is pending.
 _LEDGER_PROJECTION_STALE_SERVE_SECONDS = 2.0
-# One serve-stale verdict per (session, captured signature): every detail
-# consumer of one request (messages / branch head / stat messages / timeline)
-# shares it instead of each field deciding on its own mid-request.
-_LEDGER_PROJECTION_SWR_DECISIONS: dict[str, tuple[tuple[Any, ...], bool, float]] = {}
+# Lightweight running detail readbacks (include_secondary=False) are frequent
+# polls while SSE / live overlay owns the in-flight turn. They may serve an
+# expired snapshot instead of blocking the request on a full replay: the miss
+# still queues one background rebuild, and the live overlay is appended fresh
+# outside the snapshot. Heavy reads and idle sessions keep the age window.
+_LEDGER_PROJECTION_LIGHTWEIGHT_READ: ContextVar[bool] = ContextVar(
+    "ledger_projection_lightweight_read",
+    default=False,
+)
+# One serve-stale verdict per (session, request mode, captured signature):
+# every detail consumer of one request (messages / branch head / stat messages
+# / timeline) shares it instead of each field deciding on its own mid-request.
+# The request mode is part of the key so a lightweight poll's expired-snapshot
+# verdict is never reused by a heavy read (or vice versa).
+_LEDGER_PROJECTION_SWR_DECISIONS: dict[
+    tuple[str, bool],
+    tuple[tuple[Any, ...], bool, float],
+] = {}
 # Single-flight rebuild bookkeeping: cache keys queued or running on the
 # rebuild executor. One submission per session regardless of poll pressure.
 _SWR_REBUILD_LOCK = threading.Lock()
@@ -109,17 +124,23 @@ def _in_projection_rebuild_thread() -> bool:
 def _ledger_projection_cache_entry(
     session_id: str,
     signature: tuple[Any, ...],
+    *,
+    lightweight_read: bool | None = None,
 ) -> dict[str, Any] | None:
     """Return the projection snapshot for one session read.
 
     Exact signature match returns the snapshot as-is. For a running session a
     miss turns into a stale-while-revalidate read: the previous snapshot is
     returned (never None mid-stale-window) and exactly one rebuild is queued
-    on the shared executor. The verdict is memoized per (session, signature)
-    so messages, branch head, stat messages and timeline within one request
-    all serve the same generation. Idle sessions and the rebuild thread
-    itself get ``None`` and rebuild synchronously — first-read semantics are
-    unchanged outside the live-session stale window.
+    on the shared executor. A running lightweight detail readback
+    (``include_secondary=False``) also tolerates an expired snapshot, since
+    SSE / live overlay carries the in-flight turn; it still queues the same
+    single-flight rebuild. The verdict is memoized per (session, request mode,
+    signature) so messages, branch head, stat messages and timeline within one
+    request all serve the same generation without leaking across request
+    modes. Idle sessions and the rebuild thread itself get ``None`` and
+    rebuild synchronously — first-read semantics are unchanged outside the
+    live-session stale window.
     """
 
     cache_key = _ledger_projection_cache_key(session_id)
@@ -129,7 +150,15 @@ def _ledger_projection_cache_entry(
         if entry is not None and tuple(entry.get("signature") or ()) == tuple(signature):
             entry["last_access"] = now
             return entry
-    return _ledger_projection_stale_serve_entry(session_id, signature, cache_key, now)
+    if lightweight_read is None:
+        lightweight_read = bool(_LEDGER_PROJECTION_LIGHTWEIGHT_READ.get())
+    return _ledger_projection_stale_serve_entry(
+        session_id,
+        signature,
+        cache_key,
+        now,
+        lightweight_read=lightweight_read,
+    )
 
 
 def _ledger_projection_stale_serve_entry(
@@ -137,6 +166,8 @@ def _ledger_projection_stale_serve_entry(
     signature: tuple[Any, ...],
     cache_key: str,
     now: float,
+    *,
+    lightweight_read: bool = False,
 ) -> dict[str, Any] | None:
     """Decide stale-serve vs synchronous rebuild for one signature miss."""
 
@@ -151,12 +182,13 @@ def _ledger_projection_stale_serve_entry(
         session_running = False
     if not session_running:
         return None
+    decision_key = (cache_key, bool(lightweight_read))
     with _SWR_REBUILD_LOCK:
         rebuild_in_flight = cache_key in _SWR_REBUILD_IN_FLIGHT
     with _LEDGER_PROJECTION_CACHE_LOCK:
         entry = _LEDGER_PROJECTION_CACHE.get(cache_key)
         has_snapshot = entry is not None and entry.get("messages") is not None
-        recorded = _LEDGER_PROJECTION_SWR_DECISIONS.get(cache_key)
+        recorded = _LEDGER_PROJECTION_SWR_DECISIONS.get(decision_key)
         decision_fresh = (
             recorded is not None
             and tuple(recorded[0] or ()) == tuple(signature)
@@ -172,9 +204,14 @@ def _ledger_projection_stale_serve_entry(
             # While a rebuild is queued/running, keep serving stale even past
             # the window: with several sessions serialized on one worker the
             # queue wait alone can exceed the window, and falling back to a
-            # synchronous rebuild per poll would bring the storm back.
-            serve_stale = has_snapshot and (age_ok or rebuild_in_flight)
-            _LEDGER_PROJECTION_SWR_DECISIONS[cache_key] = (
+            # synchronous rebuild per poll would bring the storm back. A
+            # running lightweight readback also accepts an expired snapshot so
+            # the user-facing poll never turns into a full replay; the miss
+            # still queues one rebuild and cold reads still build synchronously.
+            serve_stale = has_snapshot and (
+                age_ok or rebuild_in_flight or lightweight_read
+            )
+            _LEDGER_PROJECTION_SWR_DECISIONS[decision_key] = (
                 tuple(signature),
                 serve_stale,
                 now,
@@ -1520,17 +1557,25 @@ def _build_session_detail(
     reconcile_work_runs: bool = True,
 ) -> dict[str, Any]:
     s = _service()
-    summary = s._build_session_summary(conversation, reconcile_work_runs=reconcile_work_runs)
-    return s._build_session_detail_from_summary(
-        conversation,
-        summary,
-        hydrate_agent=True,
-        message_limit=message_limit,
-        before_message_index=before_message_index,
-        transcript_scope=transcript_scope,
-        include_secondary=include_secondary,
-        reconcile_work_runs=reconcile_work_runs,
-    )
+    # The summary and transcript projection below share one request-scoped
+    # mode: include_secondary=False is the high-frequency lightweight detail
+    # readback path, allowed to serve an expired snapshot while the single
+    # background rebuild catches up. Heavy reads stay on exact rebuild rules.
+    token = _LEDGER_PROJECTION_LIGHTWEIGHT_READ.set(not bool(include_secondary))
+    try:
+        summary = s._build_session_summary(conversation, reconcile_work_runs=reconcile_work_runs)
+        return s._build_session_detail_from_summary(
+            conversation,
+            summary,
+            hydrate_agent=True,
+            message_limit=message_limit,
+            before_message_index=before_message_index,
+            transcript_scope=transcript_scope,
+            include_secondary=include_secondary,
+            reconcile_work_runs=reconcile_work_runs,
+        )
+    finally:
+        _LEDGER_PROJECTION_LIGHTWEIGHT_READ.reset(token)
 
 
 _PENDING_RECEIPT_PROJECTION_LIMIT = 5
@@ -2894,48 +2939,11 @@ def _normalize_messages(
                             message_id=entry["id"],
                             error_item=terminal_error_item,
                         )
-            if (
-                codex_transcript
-                and normalized_transcript_scope == "window"
-                and not is_streaming_message
-            ):
-                codex_transcript = s._slim_codex_transcript_for_window_payload(codex_transcript)
-            # Prefer transcript derived from turnItems (single package → cells).
-            if (
-                role == "assistant"
-                and turn_items
-                and (
-                    not codex_transcript
-                    or (
-                        normalized_transcript_scope == "window"
-                        and not is_streaming_message
-                        and not is_terminal_error_message
-                    )
-                )
-            ):
-                derived = s._build_codex_transcript_from_turn_items(
-                    message_id=entry["id"],
-                    turn_items=turn_items,
-                    streaming=is_streaming_message,
-                    window_slimmed=normalized_transcript_scope == "window" and not is_streaming_message,
-                )
-                if derived:
-                    codex_transcript = derived
-            if (
-                role == "assistant"
-                and not codex_transcript
-                and content
-                and normalized_transcript_scope == "window"
-                and not is_streaming_message
-                and not is_terminal_error_message
-            ):
-                codex_transcript = s._build_window_final_answer_transcript(
-                    message_id=entry["id"],
-                    content=content,
-                )
             # `codex_transcript` is deliberately not serialized.  It used to be
             # a second assistant representation; the web renderer now derives
-            # cells locally from `turnItems`.
+            # cells locally from `turnItems`.  The derived window transcript
+            # that used to be built here had no consumer, so only the turn-item
+            # projection above is retained.
         if attachments:
             entry["attachments"] = attachments
         if references:

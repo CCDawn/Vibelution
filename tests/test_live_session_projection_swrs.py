@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,7 @@ from core.chat.conversation_ledger import (
 from core.chat.turn_journal import EVENT_ASSISTANT_ITEM_COMMITTED
 from core.web.services import session_service
 from core.web.services.session import projection, startup_recovery
+from tests.helpers.web_chat_state import _seed_chat_state
 from tests.test_agent_config_workspace_service import _use_tmp_project_root
 
 SESSION_ID = "session-live-swr"
@@ -120,6 +122,84 @@ def _instrument_rebuilds(monkeypatch: pytest.MonkeyPatch, *, block_until: thread
 
     monkeypatch.setattr(projection, "_run_ledger_projection_rebuild", _wrapped)
     return executions, started
+
+
+@contextmanager
+def _running_session(session_id: str = SESSION_ID, turn_id: str = "turn-live"):
+    with session_service._RUNNING_SESSIONS_LOCK:
+        session_service._RUNNING_SESSION_IDS.add(session_id)
+        session_service._SESSION_ACTIVE_TURN_IDS[session_id] = turn_id
+    try:
+        yield
+    finally:
+        with session_service._RUNNING_SESSIONS_LOCK:
+            session_service._RUNNING_SESSION_IDS.discard(session_id)
+            if session_service._SESSION_ACTIVE_TURN_IDS.get(session_id) == turn_id:
+                session_service._SESSION_ACTIVE_TURN_IDS.pop(session_id, None)
+
+
+def _seed_readback_session(root, session_id: str = SESSION_ID) -> None:
+    _seed_chat_state(
+        root,
+        conversations=[
+            {
+                "conversation_id": session_id,
+                "title": "回读会话",
+                "updated_at": "2026-12-18T00:00:00",
+                "last_turn_status": "ready",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "第一轮提问。",
+                        "timestamp": "2026-12-18T00:00:00Z",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": "第一轮回答。",
+                        "timestamp": "2026-12-18T00:00:01Z",
+                    },
+                ],
+            }
+        ],
+    )
+
+
+def _detail_readback(session_id: str = SESSION_ID, *, include_secondary: bool = False):
+    return session_service.get_session_detail(
+        session_id,
+        message_limit=10,
+        transcript_scope="window",
+        include_secondary=include_secondary,
+    )
+
+
+def _user_contents(detail) -> list[str]:
+    return [
+        str(message.get("content") or "")
+        for message in detail.get("messages") or []
+        if message.get("role") == "user"
+    ]
+
+
+def _expire_projection_snapshot(session_id: str = SESSION_ID) -> None:
+    cache_key = projection._ledger_projection_cache_key(session_id)
+    entry = projection._LEDGER_PROJECTION_CACHE.get(cache_key)
+    assert entry is not None
+    entry["built_at"] = time.perf_counter() - (
+        projection._LEDGER_PROJECTION_STALE_SERVE_SECONDS + 5.0
+    )
+
+
+def _count_schedules(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    scheduled: list[str] = []
+    original = projection._schedule_ledger_projection_rebuild
+
+    def _wrapped(session_id):
+        scheduled.append(str(session_id))
+        return original(session_id)
+
+    monkeypatch.setattr(projection, "_schedule_ledger_projection_rebuild", _wrapped)
+    return scheduled
 
 
 def test_stale_window_serves_previous_projection_without_sync_rebuild(tmp_path, monkeypatch, running_sessions):
@@ -345,6 +425,216 @@ def test_detail_consumers_share_one_stale_generation(tmp_path, monkeypatch, runn
     assert len(fresh) == 4
     fresh_timeline = session_service._assistant_timeline_events_by_turn(SESSION_ID)
     assert set(fresh_timeline) == {"turn-1", "turn-2"}
+
+
+def test_running_lightweight_detail_readback_serves_expired_snapshot_and_rebuilds_once(
+    tmp_path, monkeypatch
+):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_readback_session(tmp_path)
+
+    sync_calls = _count_sync_rebuilds(monkeypatch)
+    schedule_calls = _count_schedules(monkeypatch)
+
+    with _running_session():
+        warm = _detail_readback()
+        assert _user_contents(warm) == ["第一轮提问。"]
+        baseline_sync = len(sync_calls)
+        assert baseline_sync >= 1
+        assert schedule_calls == []
+
+        _expire_projection_snapshot()
+        projection._LEDGER_PROJECTION_SWR_DECISIONS.clear()
+        _append_turn(tmp_path, SESSION_ID, "turn-2", "第二轮提问。", "第二轮回答。")
+
+        release = threading.Event()
+        executions, _started = _instrument_rebuilds(monkeypatch, block_until=release)
+        try:
+            stale = _detail_readback()
+            assert _user_contents(stale) == ["第一轮提问。"], (
+                "an expired snapshot is served for running lightweight detail readback"
+            )
+            assert len(sync_calls) == baseline_sync, (
+                "the request thread must not replay the journal synchronously"
+            )
+            assert schedule_calls == [SESSION_ID], (
+                "exactly one background rebuild is scheduled for the miss"
+            )
+
+            again = _detail_readback()
+            assert _user_contents(again) == ["第一轮提问。"]
+            assert len(sync_calls) == baseline_sync
+            assert schedule_calls == [SESSION_ID], (
+                "the in-flight rebuild is shared by concurrent lightweight polls"
+            )
+        finally:
+            release.set()
+
+        _wait_rebuild_idle()
+        assert executions == [SESSION_ID], "one background rebuild for the session"
+        assert len(sync_calls) == baseline_sync + 1
+        assert schedule_calls == [SESSION_ID]
+
+        fresh = _detail_readback()
+        assert _user_contents(fresh) == ["第一轮提问。", "第二轮提问。"]
+        assert len(sync_calls) == baseline_sync + 1, (
+            "the fresh read hits the rebuilt snapshot without another rebuild"
+        )
+        assert schedule_calls == [SESSION_ID]
+
+
+def test_running_lightweight_stale_detail_keeps_fresh_live_overlay(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_readback_session(tmp_path)
+
+    with _running_session(turn_id="turn-2"):
+        warm = _detail_readback()
+        assert _user_contents(warm) == ["第一轮提问。"]
+
+        live_message = {
+            "id": f"{SESSION_ID}-message-live-turn-2",
+            "role": "assistant",
+            "timestamp": "2026-12-18T00:00:03Z",
+            "turnId": "turn-2",
+            "status": "running",
+            "turnItems": [],
+            "metadata": {
+                "kind": "session_live_overlay",
+                "turnId": "turn-2",
+                "ledgerSeq": 3,
+            },
+        }
+        monkeypatch.setattr(
+            session_service,
+            "_build_live_output_message",
+            lambda _session_id: dict(live_message),
+        )
+        _expire_projection_snapshot()
+        projection._LEDGER_PROJECTION_SWR_DECISIONS.clear()
+        _append_turn(tmp_path, SESSION_ID, "turn-2", "第二轮提问。", "第二轮回答。")
+
+        release = threading.Event()
+        executions, _started = _instrument_rebuilds(monkeypatch, block_until=release)
+        try:
+            stale = _detail_readback()
+            assert _user_contents(stale) == ["第一轮提问。"]
+            overlays = [
+                message
+                for message in stale["messages"]
+                if message.get("role") == "assistant"
+                and str((message.get("metadata") or {}).get("kind") or "")
+                == "session_live_overlay"
+            ]
+            assert len(overlays) == 1, "the live overlay is appended fresh on stale reads"
+            assert overlays[0].get("turnId") == "turn-2"
+        finally:
+            release.set()
+        _wait_rebuild_idle()
+        assert executions == [SESSION_ID]
+
+
+def test_running_lightweight_detail_cold_build_stays_synchronous(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_readback_session(tmp_path)
+    sync_calls = _count_sync_rebuilds(monkeypatch)
+    schedule_calls = _count_schedules(monkeypatch)
+    executions, _started = _instrument_rebuilds(monkeypatch)
+
+    with _running_session():
+        detail = _detail_readback()
+        assert _user_contents(detail) == ["第一轮提问。"]
+        assert len(sync_calls) == 1, "cold lightweight read builds synchronously"
+        assert schedule_calls == []
+        _wait_rebuild_idle()
+        assert executions == [], "cold synchronous build queues no background rebuild"
+        with projection._SWR_REBUILD_LOCK:
+            assert projection._SWR_REBUILD_IN_FLIGHT == set()
+
+
+def test_idle_lightweight_detail_readback_keeps_synchronous_rebuild(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_readback_session(tmp_path)
+    sync_calls = _count_sync_rebuilds(monkeypatch)
+    executions, _started = _instrument_rebuilds(monkeypatch)
+
+    warm = _detail_readback()
+    assert _user_contents(warm) == ["第一轮提问。"]
+    baseline_sync = len(sync_calls)
+
+    _expire_projection_snapshot()
+    projection._LEDGER_PROJECTION_SWR_DECISIONS.clear()
+    _append_turn(tmp_path, SESSION_ID, "turn-2", "第二轮提问。", "第二轮回答。")
+
+    detail = _detail_readback()
+    assert _user_contents(detail) == ["第一轮提问。", "第二轮提问。"]
+    assert len(sync_calls) == baseline_sync + 1, (
+        "idle sessions keep exact rebuild-on-miss semantics"
+    )
+    _wait_rebuild_idle()
+    assert executions == []
+
+
+def test_running_heavy_detail_readback_keeps_synchronous_rebuild(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_readback_session(tmp_path)
+    sync_calls = _count_sync_rebuilds(monkeypatch)
+    schedule_calls = _count_schedules(monkeypatch)
+    executions, _started = _instrument_rebuilds(monkeypatch)
+
+    with _running_session():
+        warm = _detail_readback(include_secondary=False)
+        assert _user_contents(warm) == ["第一轮提问。"]
+        baseline_sync = len(sync_calls)
+
+        _expire_projection_snapshot()
+        projection._LEDGER_PROJECTION_SWR_DECISIONS.clear()
+        _append_turn(tmp_path, SESSION_ID, "turn-2", "第二轮提问。", "第二轮回答。")
+
+        heavy = _detail_readback(include_secondary=True)
+        assert _user_contents(heavy) == ["第一轮提问。", "第二轮提问。"]
+        assert len(sync_calls) == baseline_sync + 1, (
+            "heavy detail reads rebuild synchronously on a miss"
+        )
+        assert schedule_calls == [], "heavy detail reads queue no background rebuild"
+        _wait_rebuild_idle()
+        assert executions == []
+
+
+def test_swr_decision_cache_separates_lightweight_and_heavy_modes(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    projection._store_ledger_projection_cache_entry(
+        SESSION_ID,
+        ("old", 0, 0, 0),
+        messages=({"role": "user", "content": "旧快照"},),
+    )
+    cache_key = projection._ledger_projection_cache_key(SESSION_ID)
+    entry = projection._LEDGER_PROJECTION_CACHE[cache_key]
+    entry["built_at"] = time.perf_counter() - 10.0
+    scheduled: list[str] = []
+    monkeypatch.setattr(
+        projection,
+        "_schedule_ledger_projection_rebuild",
+        lambda session_id: scheduled.append(str(session_id)),
+    )
+
+    with _running_session():
+        light = projection._ledger_projection_cache_entry(
+            SESSION_ID,
+            ("new", 0, 0, 0),
+            lightweight_read=True,
+        )
+        assert light is entry
+        assert scheduled == [SESSION_ID]
+
+        heavy = projection._ledger_projection_cache_entry(
+            SESSION_ID,
+            ("new", 0, 0, 0),
+            lightweight_read=False,
+        )
+        assert heavy is None, (
+            "heavy read must not reuse the lightweight expired-snapshot verdict"
+        )
+        assert scheduled == [SESSION_ID]
 
 
 def test_rebuild_bundle_fills_one_skeleton_under_drifting_signatures(
