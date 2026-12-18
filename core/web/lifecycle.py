@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from .server_shutdown import mark_server_shutdown_clean
 from .startup_jobs import StartupJobGroup, remaining_seconds, run_sync_bounded
+from . import startup_readiness
 
 logger = logging.getLogger(__name__)
 shutdown_logger = logging.getLogger("uvicorn.error")
@@ -795,6 +796,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
     loop = asyncio.get_running_loop()
     previous_handler = loop.get_exception_handler()
     lifespan_started = time.perf_counter()
+    startup_readiness.begin_startup(app, started_at=lifespan_started)
 
     def handle_loop_exception(current_loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
         if is_windows_proactor_disconnect_noise(context):
@@ -813,6 +815,9 @@ async def web_workbench_lifespan(app: FastAPI | None):
     # interactive requests depend on this task.
     startup_chat_imports = startup_jobs.start_async(
         "startup-chat-imports", _preload_chat_imports(app, startup_jobs),
+    )
+    startup_chat_imports.add_done_callback(
+        lambda task: startup_readiness.observe_local_imports_task(app, task)
     )
     startup_routes_task: asyncio.Task[Any] | None = None
     startup_scene_retention_task: asyncio.Task[Any] | None = None
@@ -1059,6 +1064,9 @@ async def web_workbench_lifespan(app: FastAPI | None):
     )
     startup_codebase_map_warmup_task.add_done_callback(
         lambda task: consume_startup_task_result(task, message="CODEBASE_MAP startup warmup failed during startup.")
+    )
+    startup_directory_task.add_done_callback(
+        lambda task: startup_readiness.observe_directory_startup_task(app, task)
     )
     startup_directory_task.add_done_callback(
         lambda task: consume_startup_task_result(
@@ -1813,6 +1821,8 @@ async def prewarm_ui_caches_on_startup(
         await run("startup-key-tools-prewarm", _prewarm_key_tool_definitions)
     except Exception:
         logger.exception("Static tool prewarm failed; first use will retry.")
+    else:
+        startup_readiness.mark_startup_point(app, "staticTools")
 
     gate_timings = {"waitedForRoutesMs": 0, "staggerMs": 0}
     if defer_scans:

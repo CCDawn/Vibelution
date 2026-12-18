@@ -7,6 +7,7 @@ it must never copy its defaults back over an existing Agent.
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any
 
 _BOOTSTRAP_LOCK = threading.RLock()
@@ -228,7 +229,10 @@ def initialize_builtin_agent_catalog() -> dict[str, Any]:
     # Isolated deployment tests call ensure_builtin_agents against their roots.
     if should_skip_directory_runtime_for_pytest():
         return {"skipped": "pytest"}
+    started_at = time.perf_counter()
+    wait_started_at = time.perf_counter()
     phase = wait_for_directory_startup()
+    directory_wait_ms = max(0, int(round((time.perf_counter() - wait_started_at) * 1000)))
     if phase not in {"idle", "ready", "degraded"}:
         raise RuntimeError("Session storage is not ready for bundled Agent initialization")
     result = ensure_builtin_agents()
@@ -238,4 +242,8 @@ def initialize_builtin_agent_catalog() -> dict[str, Any]:
     # Reuse the existing owner for other system Teams, rather than a second seed
     # catalog for their Agent configuration or a write through list/get APIs.
     team_service.request_system_team_bootstrap(reason="deployment_startup", allow_sync_check=False)
+    result["startupTiming"] = {
+        "directoryWaitMs": directory_wait_ms,
+        "durationMs": max(0, int(round((time.perf_counter() - started_at) * 1000))),
+    }
     return result

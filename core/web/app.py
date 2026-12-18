@@ -20,6 +20,7 @@ from .route_bootstrap import ensure_web_routes_registered
 from .router_registry import register_web_routers
 from .static_spa import web_index_response
 from .services.serving_version import build_serving_metadata
+from . import startup_readiness
 
 
 class UTF8JSONResponse(JSONResponse):
@@ -104,9 +105,13 @@ def create_app() -> FastAPI:
     app.state.web_feature_routes_requested_event = None
     app.state.web_routes_bootstrap = {}
     app.state.web_shell_ready = False
+    startup_readiness.initialize_app_state(app)
 
     @app.get("/api/health")
     def health() -> dict[str, object]:
+        # Keep health cheap: this records the first-200 timestamp and schedules
+        # the runtime-scene breakdown off-thread. It never raises or blocks.
+        startup_readiness.record_first_health_ok(app)
         routes_ready = bool(getattr(app.state, "web_routes_registered", False))
         serving_value = getattr(app.state, "serving_metadata", {})
         serving = serving_value if isinstance(serving_value, dict) else {}
@@ -156,6 +161,9 @@ def create_app() -> FastAPI:
             "servingFallbackReason": str(serving_frontend.get("fallbackReason") or ""),
             "backendStartedAt": str(backend_meta.get("startedAt") or ""),
             "backendCodeFingerprint": serving.get("backend") or {},
+            # Additive read-only readiness projection; existing fields above keep
+            # their original meaning and keys.
+            **startup_readiness.health_readiness_fields(app),
         }
 
     @app.get("/api/control-token")

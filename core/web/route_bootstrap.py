@@ -15,6 +15,7 @@ from starlette.routing import compile_path
 
 from .router_registry import import_web_route_modules, register_web_routers_from_modules
 from .static_spa import resolve_index_release_id, web_index_response, web_spa_fallback_response
+from . import startup_readiness
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -254,27 +255,49 @@ def repin_web_shell(app: FastAPI, web_dist: Path) -> dict[str, Any]:
 
 
 def _mark_routes_ready(app: FastAPI, *, error: str = "") -> None:
+    startup_readiness.clear_startup_warm_failure(app)
     app.state.web_routes_registered = True
     app.state.web_routes_error = str(error or "")
     event = getattr(app.state, "web_routes_ready_event", None)
     if event is not None and not event.is_set():
         event.set()
     _mark_startup_routes_ready(app)
+    startup_readiness.mark_startup_point(app, "fullRoutes")
 
 
 def _mark_startup_routes_ready(app: FastAPI) -> None:
+    startup_readiness.clear_startup_warm_failure(app)
     app.state.web_startup_routes_registered = True
     event = getattr(app.state, "web_startup_routes_ready_event", None)
     if event is not None:
         event.set()
     _mark_bootstrap_routes_ready(app)
+    startup_readiness.mark_startup_point(app, "startupRoutes")
 
 
 def _mark_bootstrap_routes_ready(app: FastAPI) -> None:
     app.state.web_bootstrap_routes_registered = True
+    startup_readiness.mark_startup_point(app, "bootstrapRoutes")
     event = getattr(app.state, "web_bootstrap_routes_ready_event", None)
     if event is not None:
         event.set()
+
+
+def _catalog_startup_timing(result: Any, fallback_duration_ms: int) -> tuple[int | None, int]:
+    """Read optional wait/duration timings from the catalog bootstrap result."""
+
+    wait_ms: int | None = None
+    duration_ms = fallback_duration_ms
+    if isinstance(result, dict):
+        timing = result.get("startupTiming")
+        if isinstance(timing, dict):
+            raw_wait = timing.get("directoryWaitMs")
+            if isinstance(raw_wait, (int, float)) and not isinstance(raw_wait, bool):
+                wait_ms = max(0, int(round(float(raw_wait))))
+            raw_duration = timing.get("durationMs")
+            if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+                duration_ms = max(0, int(round(float(raw_duration))))
+    return wait_ms, duration_ms
 
 
 def _new_module_timing_sink() -> tuple[list[dict[str, Any]], Any]:
@@ -448,13 +471,24 @@ def ensure_web_routes_registered(app: FastAPI, *, web_dist: Path | None = None) 
                 "alreadyReady": True,
                 "error": str(getattr(app.state, "web_routes_error", "") or ""),
             }
+        startup_readiness.clear_startup_warm_failure(app)
         started = time.perf_counter()
         module_imports, on_module_imported = _new_module_timing_sink()
         try:
             modules = import_web_route_modules(on_module_imported=on_module_imported)
             from .services.agent_directory.bootstrap import initialize_builtin_agent_catalog
 
-            initialize_builtin_agent_catalog()
+            catalog_started = time.perf_counter()
+            catalog_result = initialize_builtin_agent_catalog()
+            catalog_duration_ms = max(
+                0, int(round((time.perf_counter() - catalog_started) * 1000.0))
+            )
+            catalog_wait_ms, catalog_duration_ms = _catalog_startup_timing(
+                catalog_result, catalog_duration_ms,
+            )
+            startup_readiness.mark_catalog_ready(
+                app, wait_ms=catalog_wait_ms, duration_ms=catalog_duration_ms,
+            )
             import_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
             mount_started = time.perf_counter()
             register_web_routers_from_modules(app, modules)
@@ -477,6 +511,7 @@ def ensure_web_routes_registered(app: FastAPI, *, web_dist: Path | None = None) 
         except Exception as exc:
             # Leave unregistered so a later attempt can retry; expose error for middleware.
             app.state.web_routes_error = f"{type(exc).__name__}: {exc}"
+            startup_readiness.mark_startup_warm_failed(app, cancelled=False)
             raise
 
 
@@ -523,6 +558,7 @@ async def warm_web_routes_in_background(
             "error": str(getattr(app.state, "web_routes_error", "") or ""),
         }
 
+    startup_readiness.clear_startup_warm_failure(app)
     started = time.perf_counter()
     module_imports, on_module_imported = _new_module_timing_sink()
     app.state.web_routes_cancelled = False
@@ -556,10 +592,20 @@ async def warm_web_routes_in_background(
                 _mark_bootstrap_routes_ready(app)
         from .services.agent_directory.bootstrap import initialize_builtin_agent_catalog
 
+        catalog_started = time.perf_counter()
         if run_sync is None:
-            await asyncio.to_thread(initialize_builtin_agent_catalog)
+            catalog_result = await asyncio.to_thread(initialize_builtin_agent_catalog)
         else:
-            await run_sync("builtin-agent-bootstrap", initialize_builtin_agent_catalog)
+            catalog_result = await run_sync(
+                "builtin-agent-bootstrap", initialize_builtin_agent_catalog,
+            )
+        catalog_duration_ms = max(0, int(round((time.perf_counter() - catalog_started) * 1000.0)))
+        catalog_wait_ms, catalog_duration_ms = _catalog_startup_timing(
+            catalog_result, catalog_duration_ms,
+        )
+        startup_readiness.mark_catalog_ready(
+            app, wait_ms=catalog_wait_ms, duration_ms=catalog_duration_ms,
+        )
         with _REGISTER_LOCK:
             if not bool(getattr(app.state, "web_routes_registered", False)):
                 mount_started = time.perf_counter()
@@ -624,6 +670,9 @@ async def warm_web_routes_in_background(
     except (Exception, asyncio.CancelledError) as exc:
         app.state.web_routes_error = f"{type(exc).__name__}: {exc}"
         app.state.web_routes_cancelled = isinstance(exc, asyncio.CancelledError)
+        startup_readiness.mark_startup_warm_failed(
+            app, cancelled=isinstance(exc, asyncio.CancelledError),
+        )
         # Signal waiters so they can fall back / fail fast instead of hanging.
         for event_name in (
             "web_routes_ready_event", "web_startup_routes_ready_event", "web_bootstrap_routes_ready_event",

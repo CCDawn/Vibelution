@@ -1122,3 +1122,165 @@ def test_failed_or_error_marked_routes_do_not_start_financial_coordinator(monkey
     assert not hasattr(app.state, "financial_job_scheduler_task")
     assert not hasattr(app.state, "financial_backtest_worker_task")
     assert coordinator_calls == []
+
+
+def test_warm_routes_publishes_first_message_readiness_and_catalog_timing(monkeypatch):
+    from core.web import route_bootstrap, startup_readiness
+
+    app = FastAPI()
+    startup_readiness.initialize_app_state(app)
+    startup_readiness.begin_startup(app, started_at=time.perf_counter() - 0.01)
+    startup_readiness.mark_directory_ready(app)
+    monkeypatch.setattr(route_bootstrap, "register_spa_routes", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        route_bootstrap, "register_web_routers_from_modules", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(route_bootstrap, "_log_routes_bootstrap_summary", lambda payload: None)
+    for name in (
+        "_start_financial_team_coordinator",
+        "_start_financial_job_scheduler",
+        "_start_financial_backtest_worker",
+    ):
+        monkeypatch.setattr(route_bootstrap, name, lambda *args, **kwargs: None)
+    startup_module = SimpleNamespace(
+        __name__="core.web.routes.config", router=APIRouter()
+    )
+
+    async def run_sync(name, callback, *args, **kwargs):
+        if name == "web-route-import":
+            if kwargs.get("startup_only"):
+                return [startup_module]
+            return []
+        if name == "builtin-agent-bootstrap":
+            return {"startupTiming": {"directoryWaitMs": 35, "durationMs": 50}}
+        return callback(*args, **kwargs) if callback is not None else None
+
+    before = startup_readiness.health_readiness_fields(app)
+    assert before["firstMessageReady"] is False
+    assert before["dependencies"]["directory"] is True
+    assert before["dependencies"]["catalog"] is False
+    assert before["dependencies"]["startupRoutes"] is False
+
+    payload = asyncio.run(
+        route_bootstrap.warm_web_routes_in_background(app, run_sync=run_sync)
+    )
+    assert payload["registered"] is True
+    after = startup_readiness.health_readiness_fields(app)
+    assert after == {
+        "firstMessageReady": True,
+        "dependencies": {
+            "shell": False,
+            "bootstrapRoutes": True,
+            "directory": True,
+            "catalog": True,
+            "startupRoutes": True,
+            "fullRoutes": True,
+        },
+    }
+    fields = startup_readiness.breakdown_snapshot_fields(app)
+    assert fields["catalogWaitMs"] == 35
+    assert fields["catalogDurationMs"] == 50
+    for key in ("directoryReadyMs", "bootstrapRoutesMs", "catalogReadyMs", "startupRoutesMs", "fullRoutesMs"):
+        assert isinstance(fields[key], int) and fields[key] >= 0, key
+
+
+@pytest.mark.parametrize("stage", ["import", "catalog", "remaining"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_warm_failure_or_cancel_keeps_first_message_not_ready(monkeypatch, stage, cancel):
+    from core.web import route_bootstrap, startup_readiness
+
+    app = FastAPI()
+    startup_readiness.initialize_app_state(app)
+    startup_readiness.begin_startup(app)
+    startup_readiness.mark_directory_ready(app)
+    monkeypatch.setattr(route_bootstrap, "register_spa_routes", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        route_bootstrap, "register_web_routers_from_modules", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(route_bootstrap, "_log_routes_bootstrap_summary", lambda payload: None)
+    for name in (
+        "_start_financial_team_coordinator",
+        "_start_financial_job_scheduler",
+        "_start_financial_backtest_worker",
+    ):
+        monkeypatch.setattr(route_bootstrap, name, lambda *args, **kwargs: None)
+    startup_module = SimpleNamespace(
+        __name__="core.web.routes.config", router=APIRouter()
+    )
+
+    async def exercise():
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run_sync(name, callback, *args, **kwargs):
+            if name == "web-route-import":
+                current_stage = "import" if kwargs.get("startup_only") else "remaining"
+            elif name == "builtin-agent-bootstrap":
+                current_stage = "catalog"
+            else:
+                return callback(*args, **kwargs) if callback is not None else None
+            if current_stage == stage:
+                entered.set()
+                await release.wait()
+                raise RuntimeError("warm unavailable")
+            if current_stage == "import":
+                return [startup_module]
+            if current_stage == "catalog":
+                return {"startupTiming": {"directoryWaitMs": 5, "durationMs": 10}}
+            return []
+
+        warming = asyncio.create_task(
+            route_bootstrap.warm_web_routes_in_background(app, run_sync=run_sync)
+        )
+        try:
+            await asyncio.wait_for(entered.wait(), 1)
+            if cancel:
+                warming.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await warming
+            else:
+                release.set()
+                with pytest.raises(RuntimeError, match="warm unavailable"):
+                    await warming
+        finally:
+            release.set()
+            if not warming.done():
+                await asyncio.gather(warming, return_exceptions=True)
+
+    asyncio.run(exercise())
+    health = startup_readiness.health_readiness_fields(app)
+    assert health["firstMessageReady"] is False
+    dependencies = health["dependencies"]
+    assert dependencies["directory"] is True
+    assert dependencies["startupRoutes"] is False
+    assert dependencies["fullRoutes"] is False
+    assert dependencies["catalog"] is (stage == "remaining")
+
+
+def test_first_message_readiness_only_requires_hard_dependencies(monkeypatch):
+    from core.web import startup_readiness
+
+    app = FastAPI()
+    startup_readiness.initialize_app_state(app)
+    startup_readiness.begin_startup(app)
+    startup_readiness.mark_directory_ready(app)
+    assert startup_readiness.health_readiness_fields(app)["firstMessageReady"] is False
+    startup_readiness.mark_catalog_ready(app)
+    assert startup_readiness.health_readiness_fields(app)["firstMessageReady"] is False
+
+    app.state.web_startup_routes_registered = True
+    health = startup_readiness.health_readiness_fields(app)
+    assert health["firstMessageReady"] is True
+    assert health["dependencies"] == {
+        "shell": False,
+        "bootstrapRoutes": False,
+        "directory": True,
+        "catalog": True,
+        "startupRoutes": True,
+        "fullRoutes": False,
+    }
+
+    startup_readiness.mark_startup_warm_failed(app, cancelled=True)
+    health = startup_readiness.health_readiness_fields(app)
+    assert health["firstMessageReady"] is False
+    assert health["dependencies"]["startupRoutes"] is False

@@ -1405,3 +1405,354 @@ def test_route_bootstrap_payload_carries_per_module_import_timings(monkeypatch):
     assert payload["registered"] is True
     assert payload["routeModuleCount"] == 1
     assert payload["moduleImports"] == [{"module": "core.web.routes.demo", "importMs": 12.5}]
+
+
+def test_health_adds_first_message_readiness_without_changing_existing_fields():
+    from fastapi.testclient import TestClient
+
+    from core.web import startup_readiness
+    from core.web.app import create_app
+    from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
+
+    app = create_app()
+    client = TestClient(app, headers={CONTROL_TOKEN_HEADER: get_control_token()})
+    # Without entering lifespan, health still opens early and reports only
+    # read-only readiness state.
+    body = client.get("/api/health").json()
+    assert body["status"] == "ok"
+    assert body["routesReady"] is False
+    assert body["shellReady"] is False
+    assert body["pid"] == os.getpid()
+    assert body["firstMessageReady"] is False
+    assert body["dependencies"] == {
+        "shell": False,
+        "bootstrapRoutes": False,
+        "directory": False,
+        "catalog": False,
+        "startupRoutes": False,
+        "fullRoutes": False,
+    }
+    for key in (
+        "workspaceRoot", "storageWorkspaceRoot", "apiContractVersion", "serving",
+        "servingBuildKey", "servingRelease", "activeRelease", "releaseStale",
+        "servingSource", "servingFallbackReason", "backendStartedAt",
+        "backendCodeFingerprint",
+    ):
+        assert key in body
+
+    startup_readiness.mark_directory_ready(app)
+    startup_readiness.mark_catalog_ready(app, wait_ms=12, duration_ms=34)
+    body = client.get("/api/health").json()
+    assert body["firstMessageReady"] is False
+    assert body["dependencies"]["directory"] is True
+    assert body["dependencies"]["catalog"] is True
+
+    # Bootstrap routes, shell and full routes are observability only: the
+    # first session message only waits for startup routes after the directory
+    # and built-in Agent catalog have completed.
+    app.state.web_startup_routes_registered = True
+    body = client.get("/api/health").json()
+    assert body["firstMessageReady"] is True
+    assert body["dependencies"]["shell"] is False
+    assert body["dependencies"]["bootstrapRoutes"] is False
+    assert body["dependencies"]["fullRoutes"] is False
+
+    app.state.web_routes_registered = True
+    body = client.get("/api/health").json()
+    assert body["routesReady"] is True
+    assert body["dependencies"]["fullRoutes"] is True
+    assert body["firstMessageReady"] is True
+
+    # Failure/cancel fails closed without changing the legacy routesReady key.
+    startup_readiness.mark_startup_warm_failed(app, cancelled=True)
+    body = client.get("/api/health").json()
+    assert body["routesReady"] is True
+    assert body["firstMessageReady"] is False
+    assert body["dependencies"]["startupRoutes"] is False
+
+
+def test_startup_breakdown_event_fields_and_constant_schema(monkeypatch):
+    from core.web import route_bootstrap, startup_readiness
+
+    app = FastAPI()
+    clock = {"now": 100.0}
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: clock["now"])
+    recorded: list[tuple[str, dict[str, Any], str, str]] = []
+
+    def capture(event_code, fields, *, message, outcome):
+        recorded.append((event_code, dict(fields), message, outcome))
+
+    monkeypatch.setattr(startup_readiness, "_write_scene_event", capture)
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+
+    startup_readiness.begin_startup(app)
+    clock["now"] = 100.1
+    startup_readiness.mark_directory_ready(app)
+    clock["now"] = 100.2
+    route_bootstrap._mark_bootstrap_routes_ready(app)
+    clock["now"] = 100.3
+    startup_readiness.mark_catalog_ready(app, wait_ms=25, duration_ms=75)
+    clock["now"] = 100.4
+    startup_readiness.record_first_health_ok(app)
+    clock["now"] = 100.5
+    route_bootstrap._mark_startup_routes_ready(app)
+    clock["now"] = 100.6
+    route_bootstrap._mark_routes_ready(app)
+    clock["now"] = 100.7
+    startup_readiness.mark_startup_point(app, "staticTools")
+    clock["now"] = 100.8
+    startup_readiness.mark_startup_point(app, "localImports")
+
+    breakdowns = [
+        fields for code, fields, _message, _outcome in recorded
+        if code == startup_readiness.BREAKDOWN_EVENT_CODE
+    ]
+    assert breakdowns
+    expected_keys = set(startup_readiness.BREAKDOWN_FIELDS)
+    for fields in breakdowns:
+        assert set(fields) == expected_keys
+        for key, value in fields.items():
+            assert value is None or (
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            ), (key, value)
+    assert breakdowns[-1] == {
+        "lifespanStartMs": 0,
+        "bootstrapRoutesMs": 200,
+        "catalogReadyMs": 300,
+        "catalogWaitMs": 25,
+        "catalogDurationMs": 75,
+        "directoryReadyMs": 100,
+        "startupRoutesMs": 500,
+        "fullRoutesMs": 600,
+        "firstHealthMs": 400,
+        "staticToolsMs": 700,
+        "localImportsMs": 800,
+    }
+    assert all(outcome == "completed" for code, _fields, _message, outcome in recorded if code == startup_readiness.BREAKDOWN_EVENT_CODE)
+
+    # Repeated health probes are idempotent and do not rewrite the snapshot.
+    event_count = len(recorded)
+    clock["now"] = 100.9
+    startup_readiness.record_first_health_ok(app)
+    assert len(recorded) == event_count
+    assert startup_readiness.breakdown_snapshot_fields(app)["firstHealthMs"] == 400
+    assert startup_readiness.health_readiness_fields(app)["firstMessageReady"] is True
+
+
+def test_first_message_submit_event_is_idempotent_and_schema_stable(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from core.web import startup_readiness
+    from core.web.middleware.wait_for_routes import WaitForWebRoutesMiddleware
+
+    app = FastAPI()
+    clock = {"now": 200.0}
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: clock["now"])
+    recorded: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        startup_readiness,
+        "_write_scene_event",
+        lambda code, fields, **kwargs: recorded.append((code, dict(fields), kwargs)),
+    )
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+    startup_readiness.begin_startup(app)
+    app.state.web_startup_routes_registered = True
+    handled: list[str] = []
+
+    @app.post("/api/sessions/{session_id}/messages", status_code=202)
+    def submit_message(session_id: str):
+        handled.append(session_id)
+        clock["now"] = 200.5
+        return {"accepted": True}
+
+    app.add_middleware(WaitForWebRoutesMiddleware, timeout_seconds=0.5)
+    client = TestClient(app)
+
+    assert recorded == []
+    clock["now"] = 200.25
+    first = client.post("/api/sessions/chat-ready/messages", json={"content": "hello"})
+    assert first.status_code == 202
+    first_events = [
+        item for item in recorded if item[0] == startup_readiness.FIRST_MESSAGE_EVENT_CODE
+    ]
+    assert len(first_events) == 1
+    fields = first_events[0][1]
+    assert set(fields) == set(startup_readiness.FIRST_MESSAGE_FIELDS)
+    assert fields["arrivalMs"] == 250
+    assert isinstance(fields["admissionWaitMs"], int) and fields["admissionWaitMs"] >= 0
+    assert fields["acceptedMs"] == 500
+    assert fields["admissionReady"] is True
+    assert fields["statusCode"] == 202
+    assert first_events[0][2]["outcome"] == "accepted"
+
+    clock["now"] = 200.75
+    second = client.post("/api/sessions/chat-ready/messages", json={"content": "again"})
+    assert second.status_code == 202
+    assert handled == ["chat-ready", "chat-ready"]
+    assert len(
+        [item for item in recorded if item[0] == startup_readiness.FIRST_MESSAGE_EVENT_CODE]
+    ) == 1
+
+
+def test_first_message_event_records_denied_admission_without_second_event(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from core.web import startup_readiness
+    from core.web.middleware import wait_for_routes as middleware_module
+    from core.web.middleware.wait_for_routes import WaitForWebRoutesMiddleware
+
+    app = FastAPI()
+    clock = {"now": 300.0}
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: clock["now"])
+    recorded: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        startup_readiness,
+        "_write_scene_event",
+        lambda code, fields, **kwargs: recorded.append((code, dict(fields))),
+    )
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+    startup_readiness.begin_startup(app)
+
+    @app.post("/api/sessions/{session_id}/messages", status_code=202)
+    def submit_message(session_id: str):
+        return {"accepted": True}
+
+    async def never_ready(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(middleware_module, "wait_for_web_routes", never_ready)
+    app.add_middleware(WaitForWebRoutesMiddleware, timeout_seconds=0.5)
+    client = TestClient(app)
+
+    clock["now"] = 300.1
+    response = client.post("/api/sessions/chat-ready/messages", json={"content": "hello"})
+    assert response.status_code == 503
+    events = [fields for code, fields in recorded if code == startup_readiness.FIRST_MESSAGE_EVENT_CODE]
+    assert len(events) == 1
+    fields = events[0]
+    assert fields["arrivalMs"] == 100
+    assert isinstance(fields["admissionWaitMs"], int) and fields["admissionWaitMs"] >= 0
+    assert fields["acceptedMs"] is None
+    assert fields["admissionReady"] is False
+    assert fields["statusCode"] == 503
+
+    # A retry does not create another "first message" event.
+    again = client.post("/api/sessions/chat-ready/messages", json={"content": "hello"})
+    assert again.status_code == 503
+    assert len(
+        [code for code, _fields in recorded if code == startup_readiness.FIRST_MESSAGE_EVENT_CODE]
+    ) == 1
+
+
+@pytest.mark.parametrize(
+    "status,expected",
+    [
+        ("ready", True),
+        ("degraded", True),
+        ("skipped_pytest", True),
+        (None, True),
+        ("failed", False),
+        ("starting", False),
+        ("stopped", False),
+        ("superseded", False),
+    ],
+)
+def test_directory_startup_callback_marks_readiness(monkeypatch, status, expected):
+    from core.web import startup_readiness
+
+    app = FastAPI()
+    clock = {"now": 10.0}
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: clock["now"])
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+    monkeypatch.setattr(startup_readiness, "_write_scene_event", lambda *args, **kwargs: None)
+    startup_readiness.begin_startup(app)
+
+    class CompletedTask:
+        def cancelled(self) -> bool:
+            return False
+
+        def result(self):
+            return SimpleNamespace(status=status) if status is not None else None
+
+    clock["now"] = 10.25
+    startup_readiness.observe_directory_startup_task(app, CompletedTask())
+    readiness = startup_readiness.health_readiness_fields(app)
+    assert readiness["dependencies"]["directory"] is expected
+    assert readiness["firstMessageReady"] is False
+    assert startup_readiness.breakdown_snapshot_fields(app)["directoryReadyMs"] == (
+        250 if expected else None
+    )
+
+
+def test_directory_startup_callback_handles_cancel_and_error(monkeypatch):
+    from core.web import startup_readiness
+
+    app = FastAPI()
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+    monkeypatch.setattr(startup_readiness, "_write_scene_event", lambda *args, **kwargs: None)
+    startup_readiness.begin_startup(app)
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: 12.0)
+
+    class CancelledTask:
+        def cancelled(self) -> bool:
+            return True
+
+        def result(self):
+            raise AssertionError("cancelled tasks have no result")
+
+    class FailedTask:
+        def cancelled(self) -> bool:
+            return False
+
+        def result(self):
+            raise RuntimeError("directory failed")
+
+    startup_readiness.observe_directory_startup_task(app, CancelledTask())
+    assert startup_readiness.health_readiness_fields(app)["dependencies"]["directory"] is False
+    startup_readiness.observe_directory_startup_task(app, FailedTask())
+    assert startup_readiness.health_readiness_fields(app)["dependencies"]["directory"] is False
+    assert startup_readiness.breakdown_snapshot_fields(app)["directoryReadyMs"] is None
+
+
+def test_local_imports_mark_only_completed_imports(monkeypatch):
+    from core.web import startup_readiness
+
+    app = FastAPI()
+    clock = {"now": 40.0}
+    monkeypatch.setattr(startup_readiness, "_clock", lambda: clock["now"])
+    monkeypatch.setattr(
+        startup_readiness, "_spawn_background", lambda _name, callback: callback()
+    )
+    monkeypatch.setattr(startup_readiness, "_write_scene_event", lambda *args, **kwargs: None)
+    startup_readiness.begin_startup(app)
+
+    class Task:
+        def __init__(self, result=None, error=None):
+            self._result = result
+            self._error = error
+
+        def cancelled(self) -> bool:
+            return False
+
+        def result(self):
+            if self._error is not None:
+                raise self._error
+            return self._result
+
+    startup_readiness.observe_local_imports_task(app, Task(result=None))
+    assert startup_readiness.breakdown_snapshot_fields(app)["localImportsMs"] is None
+    startup_readiness.observe_local_imports_task(app, Task(error=RuntimeError("import failed")))
+    assert startup_readiness.breakdown_snapshot_fields(app)["localImportsMs"] is None
+    clock["now"] = 40.35
+    startup_readiness.observe_local_imports_task(app, Task(result={"chat": True}))
+    assert startup_readiness.breakdown_snapshot_fields(app)["localImportsMs"] == 350
