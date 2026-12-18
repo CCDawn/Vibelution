@@ -513,6 +513,12 @@ def _is_safe_usage_counter_key(normalized_key: str) -> bool:
         "cachereadinputtokens",
         "cachecreationinputtokens",
         "promptcachehittokens",
+        "estimatedtokens",
+        "thresholdtokens",
+        "contextestimatedtokens",
+        "contextcompressionthresholdtokens",
+        "effectivetokenlimit",
+        "limittokens",
     }
 
 

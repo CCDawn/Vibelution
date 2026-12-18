@@ -4,7 +4,7 @@ import { sessionOwnsExecution } from "../sessionActivityState";
  * useChatComposerTurnMutations calls this hook where the scheduler used to
  * live, so submit, edit-resubmit, and regenerate still share one readback.
  */
-import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { startTransition, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { queryKeys } from "../../api/queryKeys";
@@ -486,29 +486,35 @@ export function useAcceptedSubmitProjectionReadback({
         // Remove this task's observers before writing the canonical snapshot;
         // that write must settle the projection rather than cancel itself.
         retireAcceptedSubmitReadback(task, false);
-        syncSessionDetail(readback);
-        const canonicalDetail = queryClient.getQueryData<SessionDetail>(queryKeys.session(sessionId)) ?? readback;
-        const canonicalTurnId = exactSubmitTurnId(canonicalDetail, clientSubmissionId) || task.turnId;
-        postSubmitTelemetry(
-          "browser.chat_submit.accepted_projection_readback",
-          "One-shot canonical projection readback completed.",
-          sessionId,
-          {
+        // The canonical merge and layer reconcile can both be large while a
+        // turn is live. Run them as a transition so streaming frames and
+        // composer input keep priority; the HTTP receipt already established
+        // acceptance and this write still settles the projection.
+        startTransition(() => {
+          syncSessionDetail(readback);
+          const canonicalDetail = queryClient.getQueryData<SessionDetail>(queryKeys.session(sessionId)) ?? readback;
+          const canonicalTurnId = exactSubmitTurnId(canonicalDetail, clientSubmissionId) || task.turnId;
+          postSubmitTelemetry(
+            "browser.chat_submit.accepted_projection_readback",
+            "One-shot canonical projection readback completed.",
+            sessionId,
+            {
+              clientSubmissionId,
+              result: findSubmitAcceptanceEvidence(canonicalDetail, clientSubmissionId) ?? "missing_submission",
+              timeoutMs: SUBMIT_ACCEPTANCE_READBACK_TIMEOUT_MS,
+              durationMs: Math.max(0, chatStreamPerformanceNowMs() - readbackStartedAtMs),
+            },
+            "info",
+          );
+          setActiveTurnLayersBySession((current) => reconcileAcceptedSubmitActiveTurnLayer(current, {
+            sessionId,
             clientSubmissionId,
-            result: findSubmitAcceptanceEvidence(canonicalDetail, clientSubmissionId) ?? "missing_submission",
-            timeoutMs: SUBMIT_ACCEPTANCE_READBACK_TIMEOUT_MS,
-            durationMs: Math.max(0, chatStreamPerformanceNowMs() - readbackStartedAtMs),
-          },
-          "info",
-        );
-        setActiveTurnLayersBySession((current) => reconcileAcceptedSubmitActiveTurnLayer(current, {
-          sessionId,
-          clientSubmissionId,
-          turnId: canonicalTurnId,
-          queued: false,
-          detail: canonicalDetail,
-          updatedAt: readback.updatedAt,
-        }));
+            turnId: canonicalTurnId,
+            queued: false,
+            detail: canonicalDetail,
+            updatedAt: readback.updatedAt,
+          }));
+        });
       }).catch(() => {
         // The HTTP receipt already established acceptance. This is a single
         // best-effort projection readback, never a retry or a second submit.

@@ -354,6 +354,34 @@ def test_runtime_scene_tool_arguments_are_recursively_redacted() -> None:
     assert normalized["tool_args"]["nested"]["auth"]["token"] == "[redacted]"
 
 
+def test_runtime_scene_token_counter_fields_survive_redaction_while_secret_tokens_stay_redacted() -> None:
+    safe_counters = {
+        "estimatedTokens": 12000,
+        "thresholdTokens": 8000,
+        "contextEstimatedTokens": 12000,
+        "contextCompressionThresholdTokens": 8000,
+        "effectiveTokenLimit": 10000,
+        "limitTokens": 10000,
+    }
+    secret_fields = {
+        "apiKey": "sk-runtime-secret-value",
+        "token": "runtime-token-secret",
+        "accessToken": "access-token-secret",
+        "refreshToken": "refresh-token-secret",
+        "api_key": "snake-api-key-secret",
+    }
+
+    normalized = runtime_scene_record._normalize_telemetry_fields({**safe_counters, **secret_fields})
+
+    for key, value in safe_counters.items():
+        assert normalized[key] == value, key
+        assert runtime_scene_record._is_safe_usage_counter_key(key.strip().lower()), key
+    for key in secret_fields:
+        assert normalized[key] == "[redacted]", key
+        assert not runtime_scene_record._is_safe_usage_counter_key(key.strip().lower()), key
+        assert runtime_scene_record._is_sensitive_telemetry_key(key), key
+
+
 def test_runtime_scene_events_merge_current_trace_with_explicit_fields_winning(monkeypatch) -> None:
     captured: dict = {}
 

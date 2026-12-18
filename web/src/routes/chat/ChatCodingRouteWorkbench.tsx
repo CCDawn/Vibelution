@@ -107,6 +107,7 @@ import type { ConversationForkScope } from "../../components/conversation/conver
 import { shouldShowNextStateSignalInConversation } from "../../components/conversation/conversationNextStateSignal";
 import { VButton, VConfirmDialog, VContextualHint, VInput, VNativeInput, VStateSurface, VTooltip, type VButtonProps } from "../../components/vui";
 import { collectBrowserPageSnapshot, postBrowserTelemetry } from "../../app/browserTelemetry";
+import { createChatRouteLongTaskTelemetryLimiter } from "./chatRouteLongTaskTelemetry";
 import { getPageInstanceId } from "../../app/pageInstance";
 import { useBootStaggeredPollReady, usePageVisibility, useStartupWarmup } from "../../app/pollingPolicy";
 import type { TranslationKey } from "../../i18n/dictionary";
@@ -624,7 +625,6 @@ export function ChatCodingRouteWorkbench() {
   const chatRouteMountStartedAtRef = useRef(Date.now());
   const chatRouteShellMountedLoggedRef = useRef(false);
   const chatRouteStartupReadyLoggedRef = useRef(false);
-  const chatRouteLongTaskCountRef = useRef(0);
   const requestedSessionId = useMemo(() => {
     return new URLSearchParams(location.search).get("session") ?? "";
   }, [location.search]);
@@ -699,23 +699,20 @@ export function ChatCodingRouteWorkbench() {
     if (typeof PerformanceObserver === "undefined") {
       return undefined;
     }
-    const observer = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        if (chatRouteLongTaskCountRef.current >= 8) {
-          observer.disconnect();
-          return;
-        }
-        chatRouteLongTaskCountRef.current += 1;
+    const limiter = createChatRouteLongTaskTelemetryLimiter();
+    const postReports = (reports: ReturnType<typeof limiter.observe>) => {
+      for (const report of reports) {
         postBrowserTelemetry({
           phase: "navigation",
           eventCode: "browser.chat_route.long_task",
-          message: "Chat route long task observed.",
-          fields: {
-            durationMs: Math.round(entry.duration),
-            startTimeMs: Math.round(entry.startTime),
-            count: chatRouteLongTaskCountRef.current,
-          },
+          message: report.message,
+          fields: report.fields,
         });
+      }
+    };
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        postReports(limiter.observe({ duration: entry.duration, startTime: entry.startTime }));
       }
       return undefined;
     });
@@ -724,7 +721,10 @@ export function ChatCodingRouteWorkbench() {
     } catch {
       return undefined;
     }
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      postReports(limiter.flush());
+    };
   }, []);
   const pageVisible = usePageVisibility();
   const companionMode = Boolean(requestedCompanionId && requestedSessionId && !requestedRoomId);
