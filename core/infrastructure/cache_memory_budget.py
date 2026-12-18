@@ -22,12 +22,43 @@ import json
 from collections.abc import Callable, MutableMapping
 from typing import Any
 
+try:  # Optional encoder; avoids building a full Python str just to weigh a payload.
+    import orjson as _orjson
+except ImportError:  # pragma: no cover - environments without the extra
+    _orjson = None
+
 # Compact JSON is a lower bound for Python object memory; multiply generously.
 SERIALIZED_BYTES_MULTIPLIER = 2
 # Parsed journal events take roughly 2-5x the JSONL bytes on disk.
 EVENT_FILE_BYTES_MULTIPLIER = 4
 # Small fixed floor for entry metadata (signature, timestamps, dict slots).
 ENTRY_BASE_BYTES = 256
+
+# UTF-8 continuation bytes (10xxxxxx); stripping them leaves one byte per code point.
+_UTF8_CONTINUATION_BYTES = bytes(range(0x80, 0xC0))
+
+
+def _compact_json_length_fast(value: Any) -> int | None:
+    """Return compact JSON character length via orjson, or ``None`` to fall back.
+
+    ``orjson`` emits compact UTF-8 without spaces and accepts ``default=str``,
+    matching the reference encoder for JSON-native payloads and most objects.
+    Inputs it refuses (non-string dict keys, >64-bit ints, surrogates, deep or
+    cyclic graphs) return ``None`` so the caller reuses the original
+    ``json.dumps``/``repr`` path and its exact exception semantics.
+    """
+
+    if _orjson is None:
+        return None
+    try:
+        encoded = _orjson.dumps(value, default=str)
+    except Exception:  # noqa: BLE001 - fast path must fall back to the reference encoder
+        return None
+    if encoded.isascii():
+        return len(encoded)
+    # Removing continuation bytes leaves one byte per Unicode code point, which
+    # matches ``len(str)`` without paying the full UTF-8 decode cost.
+    return len(encoded.translate(None, _UTF8_CONTINUATION_BYTES))
 
 
 def estimate_serialized_bytes(
@@ -43,16 +74,19 @@ def estimate_serialized_bytes(
 
     if value is None:
         return 0
-    try:
-        serialized = json.dumps(
-            value,
-            ensure_ascii=False,
-            separators=(",", ":"),
-            default=str,
-        )
-    except (TypeError, ValueError, RecursionError):
-        serialized = repr(value)
-    return max(1, len(serialized) * max(1, int(multiplier)))
+    length = _compact_json_length_fast(value)
+    if length is None:
+        try:
+            serialized = json.dumps(
+                value,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                default=str,
+            )
+        except (TypeError, ValueError, RecursionError):
+            serialized = repr(value)
+        length = len(serialized)
+    return max(1, length * max(1, int(multiplier)))
 
 
 def estimate_event_file_bytes(
