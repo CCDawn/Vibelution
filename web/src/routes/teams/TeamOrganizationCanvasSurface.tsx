@@ -22,7 +22,7 @@ import {
   Trash2,
   Users,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
 import { Link } from "react-router-dom";
 
 import type {
@@ -51,14 +51,17 @@ function nodeSymbol(node: TeamCanvasNode) {
   if (node.status === "stale") return [Unplug, nodeStyles.fallback] as const;
   if (!node.agentId) return [Users, nodeStyles.fallback] as const;
   const role = (node.role || "").toLowerCase();
-  if (/规划|planner/.test(role)) return [ClipboardList, nodeStyles.warm] as const;
-  if (/开发|developer|engineer/.test(role)) return [CodeXml, nodeStyles.cool] as const;
-  if (/评审|reviewer|evaluator/.test(role)) return [ListChecks, nodeStyles.success] as const;
-  if (/search|finder/.test(role)) return [Search, nodeStyles.cool] as const;
-  if (/extractor/.test(role)) return [FileSearch, nodeStyles.cool] as const;
-  if (/knowledge/.test(role)) return [BookOpen, nodeStyles.success] as const;
-  if (/experiment/.test(role)) return [FlaskConical, nodeStyles.warm] as const;
-  if (/execution/.test(role)) return [Play, nodeStyles.warm] as const;
+  // Match whole role tokens so "research_owner" is not mistaken for "search".
+  const words = new Set(role.split(/[^a-z0-9]+/).filter(Boolean));
+  const has = (...tokens: string[]) => tokens.some((token) => words.has(token));
+  if (role.includes("规划") || has("planner")) return [ClipboardList, nodeStyles.warm] as const;
+  if (role.includes("开发") || has("developer", "engineer")) return [CodeXml, nodeStyles.cool] as const;
+  if (role.includes("评审") || has("reviewer", "evaluator")) return [ListChecks, nodeStyles.success] as const;
+  if (role.includes("搜索") || role.includes("检索") || has("search", "finder")) return [Search, nodeStyles.cool] as const;
+  if (has("extractor")) return [FileSearch, nodeStyles.cool] as const;
+  if (has("knowledge")) return [BookOpen, nodeStyles.success] as const;
+  if (has("experiment")) return [FlaskConical, nodeStyles.warm] as const;
+  if (has("execution")) return [Play, nodeStyles.warm] as const;
   return [Bot, nodeStyles.fallback] as const;
 }
 
@@ -231,6 +234,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
     const display = agent ? agentDisplay(agent, lang) : null;
     return [node.id, { title: canvasNodeTitle(node, display?.name), display }];
   }));
+  const edgeMarkerId = `team-edge-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const localFrameRef = useRef<HTMLDivElement | null>(null);
   const panRef = useRef<{ pointerId: number; x: number; y: number; style: CanvasViewportStyle } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -462,7 +466,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
             <svg className={styles.edges} width="100%" height="100%" data-testid="team-canvas-edges">
               <defs>
                 {["muted", "active"].map(tone => (
-                  <marker key={tone} id={`team-edge-arrow-${tone}`} viewBox="0 0 10 10"
+                  <marker key={tone} id={`${edgeMarkerId}-${tone}`} viewBox="0 0 10 10"
                     refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
                     <path d="M 0 0 L 10 5 L 0 10 z" fill={tone === "active" ? "var(--accent-cool)" : "var(--fg-tertiary)"} />
                   </marker>
@@ -484,7 +488,7 @@ export function TeamOrganizationCanvasSurface(props: TeamOrganizationCanvasSurfa
                       className={communication ? styles.edgeCommunication : styles.edgeOrganization}
                       d={line.path}
                       data-related={related || edgeSelected || undefined}
-                      markerEnd={communication ? undefined : `url(#team-edge-arrow-${related || edgeSelected ? "active" : "muted"})`}
+                      markerEnd={communication ? undefined : `url(#${edgeMarkerId}-${related || edgeSelected ? "active" : "muted"})`}
                       style={edgeSelected ? { strokeWidth: 3.25, opacity: 1 } : undefined}
                       data-edge-selected={edgeSelected ? "true" : undefined}
                     />

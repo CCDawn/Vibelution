@@ -120,7 +120,21 @@ describe("canvasGeometry", () => {
     expect(isCommunicationEdge({ type: "communication" })).toBe(true);
     const line = edgeLine({ id: "e1", source: "a", target: "b", type: "reports_to" }, nodes);
     expect(line).not.toBeNull();
+    expect(line?.path).toContain(`M ${line!.x1} ${line!.y1}`);
+    expect(Number.isFinite(line?.labelX)).toBe(true);
+    expect(Number.isFinite(line?.labelY)).toBe(true);
     expect(nextNodeId(nodes)).toMatch(/^node-/);
+  });
+
+  it("reserves vertical room for return links when fitting the viewport", () => {
+    const nodes = [node({ id: "a", x: 0, y: 0 }), node({ id: "b", x: 300, y: 1200 })];
+    const frame = { width: 400, height: 300 };
+    const boundsHeight = 1200 + NODE_HEIGHT;
+    const withoutLinks = canvasStyleScale(canvasViewStyle(nodes, frame));
+    const withLinks = canvasStyleScale(canvasViewStyle(nodes, frame, { includeReturnLinks: true }));
+    expect(withLinks).toBeLessThan(withoutLinks);
+    expect(withoutLinks).toBeCloseTo((frame.height - 88) / boundsHeight);
+    expect(withLinks).toBeCloseTo((frame.height - 88 - 72) / boundsHeight);
   });
 
   it("keeps the auto-layout row gap larger than the node card height", () => {

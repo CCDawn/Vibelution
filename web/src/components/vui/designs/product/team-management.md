@@ -332,7 +332,7 @@
 ## TeamCanvasNodeCard
 
 ### 功能
-组织画布节点卡（`TeamOrganizationCanvasSurface` 内联渲染模式），表达团队中的一个角色/Agent 分工：主标签、职能 badge、绑定 Agent 显示名与职责说明。组织边（reports_to 等）带方向箭头，通讯边双向语义不挂箭头。
+组织画布节点卡（`TeamOrganizationCanvasSurface` 内联渲染模式），表达团队中的一个角色/Agent 分工：角色图标、主标签、职能或绑定状态副标题，以及 Agent/职责补充行。组织边（reports_to 等）带方向箭头并按选中节点高亮关联边，通讯边双向语义不挂箭头；边标签贴在连线中点并带表面色描边。
 
 ### 适用范围
 - **适用**：teams 组织画布上的角色/Agent 节点卡。
@@ -346,18 +346,22 @@
 ### 使用方式
 ```tsx
 // 由 TeamOrganizationCanvasSurface 渲染，不单独导出；
-// 内容行自上而下：label（strong）→ 职能 badge → Agent 显示名 / 本地化绑定状态 → purpose（可选）
+// 内容行自上而下：角色图标底块 → label（strong）→ 职能或绑定状态副标题 → Agent · purpose 补充行（可选）
 ```
 
 | Prop | 说明 | 设计注意 |
 | --- | --- | --- |
-| label | 节点主名称 | 单行 truncate |
-| functionLabel | 职能 badge | 各角色 badge 前景用各自强调色；research 用 `--accent-warm` |
-| agentLine | 绑定 Agent 显示名（display name → agentName → agentCode），未绑定显示本地化状态 | 不直接显示英文机器 status |
-| purpose | 角色职责 | 可选行，tertiary 色，truncate；无 purpose 不渲染该行 |
+| label | 节点主名称 | 单行 truncate，`text-vui-md`；`agent-*` 生成名与 `challenge_cup_*` 名优先投影为绑定成员名，自定义标题保留 |
+| functionLabel / status | 职能或绑定状态副标题 | 未绑定或失效节点显示本地化状态；已绑定节点显示职能（已知角色按中英文映射，与标题相同则省略）；纯文本，不使用胶囊底色 |
+| agentLine / purpose | 绑定 Agent 显示名与职责说明 | 合并为一行 `Agent · purpose`，与标题/副标题重复的片段自动省略；可选行，`text-vui-xs`，truncate |
+| icon | 角色/状态图标 | 绑定节点按角色选择图标与色调（开发/搜索/提炼 cool，规划/实验/执行 warm，评审/知识 success，其余 fallback）；失效用 Unplug、未绑定用 Users |
+
+### 视觉与状态
+- 节点为 172×108 居中竖排卡片：`--vui-surface-chat` 面、圆角细边与 `shadow-sm`；hover/选中使用 accent 边框与选中 ring。32×32 图标底块承载角色色调，角色语义由图标而非文字胶囊表达。
+- 组织边使用 `edgeLine` 的 `path` / `labelX` / `labelY`；方向箭头按选中节点关联状态使用 `active`/`muted` 两种唯一 marker；通讯边为虚线无箭头。
 
 ### 反冗余
-- 不新增第二套画布节点卡；样式集中在 `TeamsRoute.styles.ts` 的 `node*` map，分类纯函数在 `teamCanvasNodePresentation.ts`。
+- 不新增第二套画布节点卡；容器布局样式集中在 `TeamsRoute.styles.ts` 的 `node*` map，节点排版、边标签与图标色调在 `TeamOrganizationCanvasSurface.styles.ts`，文本去重与角色分层纯函数在 `teamCanvasNodePresentation.ts`，角色/状态标签在 `teamRouteShellModel.ts`。
 
 ---
 

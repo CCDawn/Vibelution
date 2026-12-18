@@ -24,6 +24,10 @@ describe("teamRouteShellModel", () => {
     const node = { role: "research_ceo", purpose: "lead", agentId: "a1", status: "bound" } as TeamCanvasNode;
     expect(teamNodeFunctionLabel(node, undefined, "zh")).toBe("科研负责人");
     expect(teamNodeFunctionLabel({ ...node, role: "challenge_cup_execution_steward", purpose: "" }, undefined, "zh")).toBe("执行");
+    expect(teamNodeFunctionLabel({ ...node, role: "challenge_cup_execution_steward", purpose: "" }, undefined, "en")).toBe("Execution steward");
+    expect(teamNodeFunctionLabel({ ...node, role: "knowledge_steward", purpose: "" }, undefined, "zh")).toBe("知识管家");
+    expect(teamNodeFunctionLabel({ ...node, role: "knowledge_steward", purpose: "" }, undefined, "en")).toBe("Knowledge steward");
+    expect(teamNodeFunctionLabel({ ...node, role: "research_capability_steward", purpose: "" }, undefined, "en")).toBe("Capability steward");
     expect(canvasNodeStatusLabel(node, "zh")).toBe("已绑定");
     expect(canvasNodeStatusLabel(null, "en")).toBe("not selected");
 

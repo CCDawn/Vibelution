@@ -82,11 +82,35 @@ const NODE_ROLE_ZH: Record<string, string> = {
   package_builder: "结果打包",
 };
 
+const NODE_ROLE_EN: Record<string, string> = {
+  challenge_cup_coordinator: "Research coordinator",
+  challenge_cup_search: "Search",
+  challenge_cup_extractor: "Extraction",
+  challenge_cup_knowledge_manager: "Knowledge manager",
+  challenge_cup_execution_steward: "Execution steward",
+  challenge_cup_experiment_revision: "Experiment revision",
+  challenge_cup_evaluator: "Evaluator",
+  source_finder: "Source finder",
+  source_extractor: "Source extractor",
+  source_relation_mapper: "Source relation mapping",
+  source_ingestor: "Source ingestion",
+  experiment_planner: "Experiment planner",
+  experiment_ledger: "Experiment ledger",
+  iteration_planner: "Iteration planner",
+  iteration_versioning: "Versioning",
+  knowledge_steward: "Knowledge steward",
+  research_owner: "Research lead",
+  formal_runner: "Controlled run",
+  package_builder: "Result packaging",
+};
+
 export function teamNodeFunctionLabel(node: TeamCanvasNode, displayLabel: string | undefined, lang: "zh" | "en") {
   const role = String(node.role || "").trim();
   const purpose = String(node.purpose || "").trim();
+  const roleLabels = lang === "zh" ? NODE_ROLE_ZH : NODE_ROLE_EN;
   // A known role is more specific than a generic keyword such as "steward".
-  if (lang === "zh" && NODE_ROLE_ZH[role.toLowerCase()]) return NODE_ROLE_ZH[role.toLowerCase()];
+  const mappedRole = roleLabels[role.toLowerCase()];
+  if (mappedRole) return mappedRole;
   const key = `${role} ${purpose}`.toLowerCase();
   if (key.includes("ceo") || key.includes("lead") || key.includes("负责人")) {
     return lang === "zh" ? "科研负责人" : "Research lead";
@@ -97,10 +121,8 @@ export function teamNodeFunctionLabel(node: TeamCanvasNode, displayLabel: string
   if (key.includes("capability") || key.includes("steward") || key.includes("能力管家") || key.includes("管家")) {
     return lang === "zh" ? "能力管家" : "Capability steward";
   }
-  if (lang === "zh") {
-    const mapped = NODE_ROLE_ZH[purpose.toLowerCase()];
-    if (mapped) return mapped;
-  }
+  const mappedPurpose = roleLabels[purpose.toLowerCase()];
+  if (mappedPurpose) return mappedPurpose;
   if (purpose) {
     return purpose;
   }

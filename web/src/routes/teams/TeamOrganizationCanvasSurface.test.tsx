@@ -261,4 +261,51 @@ describe("TeamOrganizationCanvasSurface viewport", () => {
     expect(pointerDown).toHaveBeenCalledOnce();
     expect(pointerDown.mock.calls[0][1]).toEqual(nodes[0]);
   });
+
+  it("uses a search icon only for search and finder roles, not research roles", () => {
+    const cases: Array<[string, string, string]> = [
+      ["research_owner", "Research owner", "lucide-bot"],
+      ["research_ceo", "Research lead", "lucide-bot"],
+      ["source_finder", "Source finder", "lucide-search"],
+      ["challenge_cup_search", "Role search", "lucide-search"],
+      ["source_extractor", "Source extractor", "lucide-file-search"],
+      ["knowledge_steward", "Knowledge steward", "lucide-book-open"],
+      ["challenge_cup_execution_steward", "Execution steward", "lucide-play"],
+    ];
+    const roleNodes = cases.map(([role, label], index) => ({
+      ...nodes[0], id: `role-${index}`, label, role, agentId: `agent-${index}`,
+      agentCode: "", agentName: "", x: index * 220, y: 0, status: "bound",
+    })) as TeamCanvasNode[];
+    const element = mount(<TeamOrganizationCanvasSurface {...surfaceProps({
+      canvas: { ...canvas, nodes: roleNodes, edges: [] },
+      displayCanvasNodes: roleNodes, visibleEdges: [], organizationEdgeCount: 0,
+      selectedNodeId: roleNodes[0].id,
+    })} />);
+    const buttons = [...element.querySelectorAll<HTMLButtonElement>('[data-testid="team-canvas-world"] > button')];
+    expect(buttons).toHaveLength(cases.length);
+    for (const [role, label, icon] of cases) {
+      const button = buttons.find((item) => item.querySelector("strong")?.textContent === label);
+      expect(button, role).toBeTruthy();
+      const iconClassList = button!.querySelector('span[aria-hidden="true"] svg')?.classList;
+      expect(iconClassList?.contains(icon), `${role} -> ${icon}`).toBe(true);
+      expect(iconClassList?.contains("lucide-search")).toBe(icon === "lucide-search");
+    }
+  });
+
+  it("keeps SVG marker ids unique when multiple canvases mount together", () => {
+    const element = mount(<>
+      <TeamOrganizationCanvasSurface {...surfaceProps()} />
+      <TeamOrganizationCanvasSurface {...surfaceProps({ effectiveTeamId: "team-2" })} />
+    </>);
+    const markers = [...element.querySelectorAll("marker")];
+    expect(markers).toHaveLength(4);
+    expect(new Set(markers.map((marker) => marker.id)).size).toBe(markers.length);
+    for (const surface of element.querySelectorAll('[data-testid="team-canvas-frame"]')) {
+      const ownMarkers = new Set([...surface.querySelectorAll("marker")].map((marker) => marker.id));
+      for (const path of surface.querySelectorAll<SVGPathElement>("path[marker-end]")) {
+        const reference = path.getAttribute("marker-end")?.match(/^url\(#(.+)\)$/)?.[1];
+        expect(reference && ownMarkers.has(reference)).toBe(true);
+      }
+    }
+  });
 });

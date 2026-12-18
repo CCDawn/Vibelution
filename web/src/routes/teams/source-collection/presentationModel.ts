@@ -148,6 +148,7 @@ export function workflowIngestionStatusLabel(value: string, lang: "zh" | "en") {
     needs_plan: "needs plan",
     needs_revision: "revision",
     needs_evidence: "evidence",
+    queued: "queued",
     needs_review: "review",
     in_progress: "in progress",
     pending: "pending",
