@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- ci: 恢复推送与 PR 的 Vitest 与 bundle 预算门禁，并修正个人助理模型绑定样式的字号 token。
 
 ## 6.8.1 - 2026-12-18
 - fix: 迁移前端批次中非测试、非 design 文件的静态中文无障碍标签（aria-label / title / placeholder 及相邻 ariaLabel），英文界面不再暴露中文无障碍名称，并为受影响测试补充英文场景断言。
