@@ -609,7 +609,9 @@ def test_swr_decision_cache_separates_lightweight_and_heavy_modes(tmp_path, monk
     )
     cache_key = projection._ledger_projection_cache_key(SESSION_ID)
     entry = projection._LEDGER_PROJECTION_CACHE[cache_key]
-    entry["built_at"] = time.perf_counter() - 10.0
+    entry["built_at"] = time.perf_counter() - (
+        projection._LEDGER_PROJECTION_STALE_SERVE_SECONDS + 5.0
+    )
     scheduled: list[str] = []
     monkeypatch.setattr(
         projection,
