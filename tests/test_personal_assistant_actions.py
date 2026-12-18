@@ -122,6 +122,10 @@ def test_old_untouched_provisioning_upgrades_actions_but_preserves_user_edits(as
     old["preferredTools"] = list(service._PRE_ACTIONS_TOOLS)
     if not with_override:
         old.pop("approvalOverrides")
+    else:
+        # The _PRE_ACTIONS_TOOLS era only shipped the agent_message_tool override;
+        # later default overrides must not make the historical snapshot look user-edited.
+        old["approvalOverrides"] = {"agent_message_tool": "never"}
     directory.update_agent_instance(agent_id, tool_policy=old, task_profile=service._PRE_ACTIONS_TASK)
     assert service.get_personal_assistant()["assistant"]["setupStatus"] == "setup_required"
     service.create_personal_assistant()
