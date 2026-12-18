@@ -60,24 +60,37 @@ describe("resolveUpdateRestartTarget", () => {
     expect(updateRestartTarget({
       current: false,
       label: "frontend",
-      runningBuild: { id: "old-release", sourceCommit: "b".repeat(40) } as never,
-      availableBuild: { id: "new-release", sourceCommit: "b".repeat(40) } as never,
+      runningBuild: { kind: "unpackaged", id: "old-release", sourceCommit: "b".repeat(40) } as never,
+      availableBuild: { kind: "unpackaged", id: "new-release", sourceCommit: "b".repeat(40) } as never,
       availableBuildState: "ready",
       diskHeadCommit: "b".repeat(40),
       updateAvailable: true,
     })).toBe("workbench");
   });
 
-  it("keeps the shell path when the backend source is behind", () => {
+  it("keeps the shell path when the packaged backend source is behind", () => {
     expect(updateRestartTarget({
       current: false,
       label: "backend",
-      runningBuild: { id: "old-release", sourceCommit: "a".repeat(40) } as never,
-      availableBuild: { id: "new-release", sourceCommit: "b".repeat(40) } as never,
+      runningBuild: { kind: "packaged", id: "old-release", sourceCommit: "a".repeat(40) } as never,
+      availableBuild: { kind: "packaged", id: "new-release", sourceCommit: "b".repeat(40) } as never,
       availableBuildState: "ready",
       diskHeadCommit: "b".repeat(40),
       updateAvailable: true,
     })).toBe("shell");
+  });
+
+  it("keeps the workbench restart when an unpackaged shell provenance lags the checkout", () => {
+    expect(updateRestartTarget({
+      current: true,
+      label: "current",
+      shellStale: false,
+      runningBuild: { kind: "unpackaged", id: "dist-release", sourceCommit: "a".repeat(40) } as never,
+      availableBuild: { kind: "unpackaged", id: "dist-release", sourceCommit: "a".repeat(40) } as never,
+      availableBuildState: "ready",
+      diskHeadCommit: "b".repeat(40),
+      updateAvailable: false,
+    })).toBe("workbench");
   });
 });
 

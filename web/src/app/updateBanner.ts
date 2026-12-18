@@ -31,9 +31,14 @@ export function updateRestartTarget(freshness: LauncherFreshness | undefined | n
   if (freshness.shellStale === true) return "shell";
   const runningCommit = String(freshness.runningBuild?.sourceCommit ?? "").trim();
   const headCommit = String(freshness.diskHeadCommit ?? freshness.headCommit ?? "").trim();
-  const backendSourceBehind = Boolean(
-    runningCommit && headCommit && !headCommit.startsWith(runningCommit) && !runningCommit.startsWith(headCommit),
-  );
+  // Only a packaged shell freezes the backend source inside its archive, so only
+  // its provenance commit can lag the checkout. An unpackaged shell runs against
+  // the live working tree; its provenance keeps the commit from the last bundle
+  // rebuild, which falls behind on every later commit and must not demand a
+  // shell replacement (shellStale above already compares the electron tree
+  // content).
+  const backendSourceBehind = freshness.runningBuild?.kind === "packaged"
+    && Boolean(runningCommit && headCommit && !headCommit.startsWith(runningCommit) && !runningCommit.startsWith(headCommit));
   if (backendSourceBehind) return "shell";
   // Without commit evidence, a stale launcher stays on the conservative shell path.
   if (freshness.current === false && (!runningCommit || !headCommit)) return "shell";
