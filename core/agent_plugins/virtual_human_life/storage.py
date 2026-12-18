@@ -10,6 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from core.infrastructure.atomic_io import (
+    DEFAULT_RETRY_TIMEOUT_SECONDS,
+    _replace_with_retry,
+)
+
 _AGENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -70,7 +75,11 @@ class VirtualHumanLifeStore:
                 handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp_name, path)
+            _replace_with_retry(
+                path,
+                Path(temp_name),
+                timeout_seconds=DEFAULT_RETRY_TIMEOUT_SECONDS,
+            )
         finally:
             try:
                 if os.path.exists(temp_name):
@@ -117,7 +126,11 @@ class VirtualHumanLifeStore:
                     handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temp_name, path)
+            _replace_with_retry(
+                path,
+                Path(temp_name),
+                timeout_seconds=DEFAULT_RETRY_TIMEOUT_SECONDS,
+            )
         finally:
             try:
                 if os.path.exists(temp_name):
