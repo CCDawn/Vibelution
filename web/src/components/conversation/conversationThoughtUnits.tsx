@@ -1,15 +1,23 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   isThoughtScrollAtBottom,
   resolveThoughtStreamingSummary,
   type ThoughtStreamingSummary,
 } from "./conversationThoughtSummary";
+import { resolveThoughtBodyWindow } from "./conversationThoughtText";
+import { VButton } from "../vui";
 import styles from "./ConversationView.styles";
+import thoughtWindowStyles from "./conversationThoughtWindow.styles";
 
 /**
  * Height-capped thought body; sticks to bottom while streaming until the user
  * scrolls away from the bottom, then pauses follow until they return.
+ *
+ * While a unit is live the body mounts only a bounded tail window so a 900KB
+ * reasoning stream does not create thousands of line nodes every frame. Once
+ * the unit settles the full text is rendered; the reader can also explicitly
+ * pull the full text in while it is still streaming.
  */
 export function ThoughtScrollBody({
   text,
@@ -24,6 +32,11 @@ export function ThoughtScrollBody({
   // Starts true on every (re)mount so an expand or fresh stream follows the
   // newest content; onScroll flips it off as soon as the user leaves the bottom.
   const autoFollowBottomRef = useRef(true);
+  const [fullTextRequested, setFullTextRequested] = useState(false);
+  const visibleWindow = useMemo(
+    () => resolveThoughtBodyWindow(text, { streaming: streaming && !fullTextRequested }),
+    [fullTextRequested, streaming, text],
+  );
   const handleScroll = useCallback(() => {
     const node = scrollRef.current;
     if (!node) {
@@ -46,25 +59,43 @@ export function ThoughtScrollBody({
     if (autoFollowBottomRef.current) {
       node.scrollTop = node.scrollHeight;
     }
-  }, [streaming, text]);
+  }, [streaming, visibleWindow.text]);
+  const showTailHint = streaming && !fullTextRequested && visibleWindow.truncated;
   return (
-    <div
-      ref={scrollRef}
-      onScroll={handleScroll}
-      className={[styles.thoughtScrollBody, className].filter(Boolean).join(" ")}
-      data-thought-scroll-body="true"
-      data-thought-scroll-streaming={streaming ? "true" : undefined}
-    >
-      <div className={styles.thoughtBodyRail}>
-        <div className={styles.codexTranscriptReasoningText}>
-          {text.split("\n").map((line, index) => (
-            <span key={index} className={styles.thoughtLine}>
-              {renderThoughtLine(line, index)}
-            </span>
-          ))}
+    <>
+      <div
+        ref={scrollRef}
+        onScroll={handleScroll}
+        className={[styles.thoughtScrollBody, className].filter(Boolean).join(" ")}
+        data-thought-scroll-body="true"
+        data-thought-scroll-streaming={streaming ? "true" : undefined}
+        data-thought-body-truncated={visibleWindow.truncated ? "true" : undefined}
+      >
+        <div className={styles.thoughtBodyRail}>
+          <div className={styles.codexTranscriptReasoningText}>
+            {visibleWindow.lines.map((line) => (
+              <span key={line.key} className={styles.thoughtLine}>
+                {renderThoughtLine(line.text, line.key)}
+              </span>
+            ))}
+          </div>
         </div>
       </div>
-    </div>
+      {showTailHint ? (
+        <div className={thoughtWindowStyles.thoughtWindowHint} data-thought-body-tail-hint="true">
+          <span>…前文已折叠</span>
+          <VButton
+            type="button"
+            contentLayout="plain"
+            className={thoughtWindowStyles.thoughtWindowToggle}
+            data-thought-body-show-full="true"
+            onClick={() => setFullTextRequested(true)}
+          >
+            展开全文
+          </VButton>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -72,7 +103,7 @@ export function ThoughtScrollBody({
  * Inline code is the only rich text a reasoning unit gets: thinking is prose,
  * not a second markdown surface. Everything else stays literal.
  */
-function renderThoughtLine(line: string, lineIndex: number) {
+function renderThoughtLine(line: string, lineKey: string) {
   if (!line.includes("`")) {
     return line;
   }
@@ -85,7 +116,7 @@ function renderThoughtLine(line: string, lineIndex: number) {
       parts.push(line.slice(cursor, match.index));
     }
     parts.push(
-      <code key={`${lineIndex}-${match.index}`} className={styles.thoughtInlineCode}>
+      <code key={`${lineKey}-${match.index}`} className={styles.thoughtInlineCode}>
         {match[1]}
       </code>,
     );
@@ -100,36 +131,84 @@ function renderThoughtLine(line: string, lineIndex: number) {
 
 /**
  * Collapsed thought summary: the latest thought sentence in one nowrap line.
- * Overflow hides and the viewport is pushed to its end on every content or
- * width change, so the newest words stay pinned at the right edge while older
- * text rolls out to the left; a CSS mask fades both edges only once the line
- * actually overflows.
+ * Overflow hides and the viewport pins the newest words at the right edge;
+ * short summaries stay left-aligned (the inner span's min-width fills the
+ * viewport and flex-end only shifts real overflow). A CSS mask fades both
+ * edges only once the line actually overflows.
+ *
+ * The ResizeObserver is attached once per visible summary instead of being
+ * recreated on every streamed delta, and overflow is derived from observed
+ * widths rather than forcing layout reads on every frame.
  */
 export function ThoughtStreamingSummary({ text }: { text: string }) {
   const viewportRef = useRef<HTMLSpanElement | null>(null);
+  const contentRef = useRef<HTMLSpanElement | null>(null);
   const [overflowing, setOverflowing] = useState(false);
   const summary: ThoughtStreamingSummary | null = resolveThoughtStreamingSummary(text);
   const summaryText = summary?.text ?? "";
+  const hasSummary = Boolean(summary);
+
   useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !summaryText) {
+    if (!hasSummary) {
+      setOverflowing(false);
       return;
     }
-    const syncSummaryViewport = () => {
-      setOverflowing((current) => {
-        const next = viewport.scrollWidth > viewport.clientWidth + 1;
-        return current === next ? current : next;
-      });
-      viewport.scrollLeft = viewport.scrollWidth;
-    };
-    syncSummaryViewport();
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content) {
+      return;
+    }
     if (typeof ResizeObserver === "undefined") {
       return;
     }
-    const resizeObserver = new ResizeObserver(syncSummaryViewport);
+    const measuredWidths = new Map<Element, number>();
+    let disposed = false;
+    const applyWidths = () => {
+      if (disposed) {
+        return;
+      }
+      const contentWidth = measuredWidths.get(content) ?? content.scrollWidth;
+      const viewportWidth = measuredWidths.get(viewport) ?? viewport.clientWidth;
+      setOverflowing((current) => {
+        const next = contentWidth > viewportWidth + 1;
+        return current === next ? current : next;
+      });
+    };
+    const resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const width = entry.contentRect?.width;
+        if (typeof width === "number" && Number.isFinite(width)) {
+          measuredWidths.set(entry.target, width);
+        }
+      }
+      applyWidths();
+    });
     resizeObserver.observe(viewport);
-    return () => resizeObserver.disconnect();
-  }, [summaryText]);
+    resizeObserver.observe(content);
+    return () => {
+      disposed = true;
+      resizeObserver.disconnect();
+    };
+  }, [hasSummary]);
+
+  // Fallback for environments without ResizeObserver (SSR test DOMs, legacy
+  // engines): measure once when the viewport appears — never per streamed
+  // delta, which is what caused layout jitter on every frame.
+  useEffect(() => {
+    if (!hasSummary || typeof ResizeObserver !== "undefined") {
+      return;
+    }
+    const viewport = viewportRef.current;
+    const content = contentRef.current;
+    if (!viewport || !content) {
+      return;
+    }
+    const contentWidth = content.scrollWidth > 0 ? content.scrollWidth : content.clientWidth;
+    const viewportWidth = viewport.clientWidth;
+    const next = contentWidth > viewportWidth + 1;
+    setOverflowing((current) => (current === next ? current : next));
+  }, [hasSummary]);
+
   if (!summary) {
     return null;
   }
@@ -142,10 +221,17 @@ export function ThoughtStreamingSummary({ text }: { text: string }) {
           styles.thoughtStreamingSummary,
           overflowing ? styles.thoughtStreamingSummaryMasked : "",
         ].filter(Boolean).join(" ")}
+        style={{ display: "flex", justifyContent: "flex-end" }}
         data-thought-streaming-summary="true"
         data-thought-summary-mask={overflowing ? "both" : "none"}
       >
-        <span className={styles.thoughtStreamingSummaryText}>{summary.text}</span>
+        <span
+          ref={contentRef}
+          className={styles.thoughtStreamingSummaryText}
+          style={{ minWidth: "100%", flexShrink: 0 }}
+        >
+          {summary.text}
+        </span>
       </span>
     </>
   );

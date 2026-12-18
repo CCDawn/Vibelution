@@ -11,7 +11,7 @@
 import type { ConversationMessage, SessionTurnItem } from "../../api/types";
 import {
   consolidateSessionTurnItemsV2,
-  resolveAssistantTurnRenderSurface,
+  resolveAssistantTurnRenderProtocol,
   type ChatTurnRenderProtocol,
 } from "../../routes/chatTurnProtocol";
 import type { CodexTranscriptSurface } from "./codexNativeTranscriptSurface";
@@ -67,7 +67,7 @@ export function resolveAssistantDisplayPlan(input: {
   const turnItems = input.message.role === "assistant"
     ? consolidateSessionTurnItemsV2(input.message.turnItems)
     : [];
-  const protocolSurface = resolveAssistantTurnRenderSurface({ turnItems });
+  const protocol = resolveAssistantTurnRenderProtocol({ turnItems });
   const surface = input.surface;
   const hasVisiblePaint = hasAssistantVisiblePaint({ turnItems, surface });
   // Package ownership = visible paint only (status-only / empty shells are not a package).
@@ -77,7 +77,7 @@ export function resolveAssistantDisplayPlan(input: {
   const suppressProjectedError = Boolean(surface?.suppressProjectedError);
 
   return {
-    protocol: protocolSurface.protocol,
+    protocol,
     renderMode: hasTurnItemPackage ? "turn_items" : "empty",
     hasTurnItemPackage,
     answerOwner: hasTurnItemPackage ? "canonical_turn_items" : "none",

@@ -139,4 +139,56 @@ describe("codex transcript narration lanes", () => {
     expect(container.textContent).toContain("先看");
   });
 
+  it("mounts only the tail window of an expanded live thought and settles to full text", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const withExpansion = createCodexTranscriptCellRenderers({
+      lang: "zh",
+      t: (key: TranslationKey) => key,
+      getExpansionState: () => true,
+      toggleSection: () => undefined,
+    });
+    const lines = Array.from({ length: 300 }, (_, index) => `思考行 ${index}`);
+    const fullText = lines.join("\n");
+    const renderThought = async (status: "running" | "completed", text: string) => {
+      const node = withExpansion.renderCodexThoughtScrollCell("message-1", {
+        cellId: "cell-thought-long",
+        sectionId: "reasoning:cell-thought-long",
+        text,
+        status,
+        tone: "default",
+      });
+      await act(async () => {
+        root?.render(<VuiProvider>{node}</VuiProvider>);
+      });
+    };
+
+    await renderThought("running", fullText);
+    let scrollBody = container.querySelector<HTMLElement>('[data-thought-scroll-body="true"]');
+    expect(scrollBody).toBeTruthy();
+    expect(scrollBody?.getAttribute("data-thought-body-truncated")).toBe("true");
+    expect(scrollBody?.textContent).not.toContain("思考行 0");
+    expect(scrollBody?.textContent).toContain("思考行 299");
+    expect(scrollBody?.querySelectorAll("span").length).toBeLessThanOrEqual(80);
+    const showFull = container.querySelector<HTMLButtonElement>('[data-thought-body-show-full="true"]');
+    expect(showFull?.textContent).toContain("展开全文");
+
+    await act(async () => {
+      showFull?.click();
+    });
+    scrollBody = container.querySelector<HTMLElement>('[data-thought-scroll-body="true"]');
+    expect(scrollBody?.getAttribute("data-thought-body-truncated")).toBeNull();
+    expect(scrollBody?.textContent).toContain("思考行 0");
+    expect(scrollBody?.textContent).toContain("思考行 299");
+    expect(container.querySelector('[data-thought-body-tail-hint="true"]')).toBeNull();
+
+    await renderThought("completed", fullText);
+    scrollBody = container.querySelector<HTMLElement>('[data-thought-scroll-body="true"]');
+    expect(scrollBody?.getAttribute("data-thought-body-truncated")).toBeNull();
+    expect(scrollBody?.textContent).toContain("思考行 0");
+    expect(scrollBody?.textContent).toContain("思考行 299");
+    expect(scrollBody?.querySelectorAll("span").length).toBe(300);
+  });
+
 });

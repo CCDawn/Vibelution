@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { ConversationMessage, SessionTurnItem } from "../../api/types";
 import { resolveAssistantDisplayPlan } from "./assistantDisplayPlan";
+import assistantDisplayPlanSource from "./assistantDisplayPlan.ts?raw";
+import conversationTimelineRowsSource from "./conversationTimelineRows.tsx?raw";
 import type { CodexTranscriptSurface } from "./codexNativeTranscriptSurface";
 
 function assistantMessage(patch: Partial<ConversationMessage>): ConversationMessage {
@@ -161,5 +163,14 @@ describe("assistantDisplayPlan canonical ownership", () => {
       suppressProjectedResponse: true,
       shouldRenderCodexSurface: true,
     });
+  });
+
+  it("resolves the protocol through the lightweight protocol helper only", () => {
+    expect(assistantDisplayPlanSource).toContain("resolveAssistantTurnRenderProtocol");
+    expect(assistantDisplayPlanSource).not.toContain("resolveAssistantTurnRenderSurface");
+  });
+
+  it("resolves the display plan once per timeline row", () => {
+    expect((conversationTimelineRowsSource.match(/resolveAssistantDisplayPlan\(/g) ?? []).length).toBe(1);
   });
 });

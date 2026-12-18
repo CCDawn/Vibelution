@@ -703,12 +703,12 @@ export function createConversationTimelineRows({
               : agentCodexSurfacesByMessageId.get(agentMessage.id);
             const codexTranscriptCells = codexTranscriptSurface?.cells ?? [];
             // Phase C: display plan picks package_cells vs legacy; single track for final answer.
-            const displayPlanSeed = resolveAssistantDisplayPlan({
+            const displayPlan = resolveAssistantDisplayPlan({
               message,
               surface: codexTranscriptSurface,
             });
             const shouldRenderLegacyTurnError = Boolean(
-              turnErrorMessage && !displayPlanSeed.suppressProjectedError,
+              turnErrorMessage && !displayPlan.suppressProjectedError,
             );
             const iterationLimitNotice = shouldRenderLegacyTurnError ? resolveIterationLimitNotice(message.metadata, lang) : "";
             // Failure-turn presentation: human-readable errorType chip and a
@@ -737,10 +737,6 @@ export function createConversationTimelineRows({
               && !agentInboxMessage
               && !groupTranscriptMessage
               && agentMessageTimelineItems.length > 0;
-            const displayPlan = resolveAssistantDisplayPlan({
-              message,
-              surface: codexTranscriptSurface,
-            });
             const timelineRendersAssistantText = false;
             const showUserContent = agentSections.hasUserContent;
             const steerGuidanceMessage = isSteerGuidanceMessage(message);
