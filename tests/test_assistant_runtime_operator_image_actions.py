@@ -124,6 +124,7 @@ def test_select_requires_manage_governance_and_never_writes(operator, monkeypatc
         )
         assert result == {
             "ok": False, "status": "approval_required", "action": "operator_image_select",
+            "error": "native_approval_required", "nextAction": "operator_image_select",
             "tool": "personal_assistant_manage_tool",
             "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
         }

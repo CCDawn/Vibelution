@@ -52,6 +52,7 @@ def test_assistant_writes_require_manage_governance(monkeypatch, action, paramet
     for governed in (False, 1, "true"):
         assert actions.execute(action, parameters, {"agentId": "current"}, governed=governed) == {
             "ok": False, "status": "approval_required", "action": action,
+            "error": "native_approval_required", "nextAction": action,
             "tool": "personal_assistant_manage_tool",
             "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
         }

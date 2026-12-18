@@ -76,6 +76,7 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
         raise ValueError("未知的助理设置操作。")
     if contract[2] and governed is not True:
         return {"ok": False, "status": "approval_required", "action": action,
+                "error": "native_approval_required", "nextAction": action,
                 "tool": "personal_assistant_manage_tool",
                 "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。"}
     args = contract[0].model_validate(parameters)

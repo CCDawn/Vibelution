@@ -144,6 +144,7 @@ def test_sensitive_calls_keep_native_approval_guidance_and_never_run(monkeypatch
         result = local.execute(name, {"governed": True}, {}, governed=governed)
         assert result == {
             "ok": False, "status": "approval_required", "action": name,
+            "error": "native_approval_required", "nextAction": name,
             "tool": "personal_assistant_manage_tool",
             "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
         }
@@ -218,6 +219,7 @@ def test_platform_config_writes_require_manage_governance(monkeypatch, governed)
     ):
         assert local.execute(action, parameters, {}, governed=governed) == {
             "ok": False, "status": "approval_required", "action": action,
+            "error": "native_approval_required", "nextAction": action,
             "tool": "personal_assistant_manage_tool",
             "message": "使用 manage，action 保持不变，arguments_json 为这些参数的JSON；等待原生审批后执行。",
         }
