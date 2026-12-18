@@ -22,6 +22,7 @@ import {
   uploadComposerAttachmentsSettled,
 } from "./chatComposerSubmitModel";
 import { clearSessionDetailStopping } from "../chatSessionState";
+import { isTempSessionId } from "../sessionOptimisticIds";
 import { postSubmitTelemetry } from "./chatSubmitTelemetry";
 import type { DeferredStopIntent } from "./chatStopTurnModel";
 
@@ -399,6 +400,9 @@ export function useComposerAttachmentActions({
   setSessionImageAttachments,
   setSessionImageUploadPending,
 }: UseComposerAttachmentActionsInput) {
+  // 新会话在 temp-session-* 阶段被跳过的预上传 id 集合：这些附件在 rebase 出
+  // 真实 session id 后由下面的 deferred pre-upload effect 接手补传。
+  const deferredPreUploadIdsRef = useRef<Set<string>>(new Set());
   const handleAddComposerAttachments = useCallback((files: FileList | File[]) => {
     if (!activeSessionId) {
       return;
@@ -453,7 +457,12 @@ export function useComposerAttachmentActions({
       const added = mergePreview.attachments.filter(
         (attachment) => !existingAttachmentIds.has(attachment.id) && needsComposerAttachmentUpload(attachment),
       );
-      if (added.length) {
+      // temp-session-* 只是本地乐观壳，服务端没有对应的上传路由，预上传必然
+      // 404 把 chip 涂成“上传失败”；先记账，等 rebase 出真实 id 后补传。
+      if (added.length && isTempSessionId(activeSessionId)) {
+        added.forEach((attachment) => deferredPreUploadIdsRef.current.add(attachment.id));
+      }
+      if (added.length && !isTempSessionId(activeSessionId)) {
         void (async () => {
           setSessionImageAttachments((current) => ({
             ...current,
@@ -658,6 +667,55 @@ export function useComposerAttachmentActions({
     }
     void retryComposerAttachmentUploads(activeSessionId, attachmentId);
   }, [activeSessionId, retryComposerAttachmentUploads]);
+
+  // temp-session-* 阶段被跳过的预上传在这里补上：rebase 出真实 session id 后，
+  // 托盘里“未尝试”的附件（uploadStatus undefined）立刻开传；失败/上传中的
+  // chip 不在此列，仍走各自的失败重试入口。
+  useEffect(() => {
+    if (!activeSessionId || deferredPreUploadIdsRef.current.size === 0) {
+      return;
+    }
+    const uploadSessionId = resolveComposerSessionId(activeSessionId);
+    if (!uploadSessionId || isTempSessionId(uploadSessionId)) {
+      return;
+    }
+    const pending = activeImageAttachments.filter(
+      (attachment) =>
+        deferredPreUploadIdsRef.current.has(attachment.id) &&
+        attachment.uploadStatus === undefined &&
+        needsComposerAttachmentUpload(attachment),
+    );
+    if (!pending.length) {
+      return;
+    }
+    pending.forEach((attachment) => deferredPreUploadIdsRef.current.delete(attachment.id));
+    void (async () => {
+      setSessionImageAttachments((current) => ({
+        ...current,
+        [uploadSessionId]: markComposerAttachmentsUploading(
+          current[uploadSessionId] ?? [],
+          new Set(pending.map((attachment) => attachment.id)),
+        ),
+      }));
+      const settledOutcomes = await uploadComposerAttachmentsSettled(uploadSessionId, pending);
+      if (!isMountedRef.current) {
+        return;
+      }
+      const settledSessionId = resolveComposerSessionId(uploadSessionId);
+      const outcomes = retainOwnedComposerUploadOutcomes(settledSessionId, pending, settledOutcomes);
+      setSessionImageAttachments((current) => ({
+        ...current,
+        [settledSessionId]: applyComposerAttachmentUploadOutcomes(current[settledSessionId] ?? [], outcomes),
+      }));
+    })();
+  }, [
+    activeImageAttachments,
+    activeSessionId,
+    isMountedRef,
+    resolveComposerSessionId,
+    retainOwnedComposerUploadOutcomes,
+    setSessionImageAttachments,
+  ]);
 
   return {
     handleAddComposerAttachments,

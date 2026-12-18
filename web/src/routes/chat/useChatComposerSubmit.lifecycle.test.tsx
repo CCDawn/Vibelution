@@ -531,4 +531,43 @@ describe("useChatComposerSubmit object URL lifecycle", () => {
 
     await unmount(mounted.root, mounted.container);
   });
+
+  it("defers the paste pre-upload until the temp session rebases to a real id", async () => {
+    apiMocks.uploadSessionImageAttachment.mockResolvedValue({ artifactId: "artifact-deferred" });
+    const actionsRef = { current: null as UseChatComposerSubmitActionsResult | null };
+    const sessionControlsRef: NonNullable<HarnessProps["sessionControlsRef"]> = { current: null };
+    const mounted = mount(
+      <Harness
+        queryClient={new QueryClient()}
+        mutations={makeMutations()}
+        initialAttachments={{}}
+        actionsRef={actionsRef}
+        sessionControlsRef={sessionControlsRef}
+      />,
+    );
+
+    act(() => sessionControlsRef.current?.switchTo("temp-session-abc123"));
+    const image = new File(["image"], "deferred.png", { type: "image/png" });
+
+    act(() => actionsRef.current?.handleAddComposerAttachments([image]));
+    await flushMicrotasks();
+
+    // temp-session-* 还没有服务端上传路由：预上传必须先跳过，不能把 chip 涂成失败。
+    expect(apiMocks.uploadSessionImageAttachment).not.toHaveBeenCalled();
+    const trayBeforeRebase = mounted.container.querySelector('[data-testid="attachments"]')?.textContent ?? "";
+    expect(trayBeforeRebase).toContain('"filename":"deferred.png"');
+    expect(trayBeforeRebase).not.toContain('"uploadStatus":"failed"');
+
+    act(() => sessionControlsRef.current?.rebase("temp-session-abc123", "session-created"));
+    act(() => sessionControlsRef.current?.switchTo("session-created"));
+    await flushMicrotasks();
+
+    expect(apiMocks.uploadSessionImageAttachment).toHaveBeenCalledTimes(1);
+    const [rebasedSessionId] = apiMocks.uploadSessionImageAttachment.mock.calls[0]!;
+    expect(rebasedSessionId).toBe("session-created");
+    expect(mounted.container.querySelector('[data-testid="attachments"]')?.textContent)
+      .toContain('"uploadStatus":"uploaded"');
+
+    await unmount(mounted.root, mounted.container);
+  });
 });
