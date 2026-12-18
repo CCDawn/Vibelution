@@ -709,11 +709,97 @@ def _describe_contract(contract: dict) -> dict:
     return result
 
 
+_SCHEMA_FEEDBACK_MAX_ERRORS = 5
+_SCHEMA_FEEDBACK_MAX_FIELD_CHARS = 120
+_SCHEMA_FEEDBACK_MAX_MESSAGE_CHARS = 200
+_SCHEMA_FEEDBACK_MAX_TYPE_CHARS = 40
+_SCHEMA_FEEDBACK_MAX_TOTAL_CHARS = 800
+
+
+def _bounded_validation_text(value, limit: int) -> str:
+    if not isinstance(value, str):
+        value = "" if value is None else type(value).__name__
+    cleaned = " ".join("".join(ch if ch.isprintable() else " " for ch in value).split())
+    return cleaned if len(cleaned) <= limit else cleaned[:limit - 1] + "…"
+
+
+def _format_validation_field(loc) -> str:
+    if not isinstance(loc, (list, tuple)) or not loc:
+        return "parameters"
+    field = ""
+    for item in loc:
+        if isinstance(item, bool):
+            token = str(item).lower()
+            field += f".{token}" if field else token
+        elif isinstance(item, int):
+            field += f"[{item}]"
+        elif isinstance(item, str):
+            token = _bounded_validation_text(item, _SCHEMA_FEEDBACK_MAX_FIELD_CHARS)
+            field += f".{token}" if field else token
+        else:
+            token = type(item).__name__
+            field += f".{token}" if field else token
+        if len(field) > _SCHEMA_FEEDBACK_MAX_FIELD_CHARS:
+            return field[:_SCHEMA_FEEDBACK_MAX_FIELD_CHARS - 1] + "…"
+    return field or "parameters"
+
+
+def _validation_error_detail(exc: ValidationError) -> str:
+    """Field-level validation feedback without echoing input values or raw errors."""
+    try:
+        errors = exc.errors(include_url=False, include_input=False)
+        if not isinstance(errors, list) or not errors:
+            return ""
+        parts: list[str] = []
+        used = 0
+        total = len(errors)
+        shown = 0
+        for error in errors:
+            if shown >= _SCHEMA_FEEDBACK_MAX_ERRORS:
+                break
+            if not isinstance(error, dict):
+                continue
+            field = _format_validation_field(error.get("loc"))
+            message = _bounded_validation_text(error.get("msg"), _SCHEMA_FEEDBACK_MAX_MESSAGE_CHARS)
+            error_type = _bounded_validation_text(error.get("type"), _SCHEMA_FEEDBACK_MAX_TYPE_CHARS)
+            if not message and not error_type:
+                continue
+            detail = f"字段 {field}: {message}" if message else f"字段 {field}"
+            if error_type:
+                detail += f"（{error_type}）"
+            separator = 1 if parts else 0
+            if used + separator + len(detail) > _SCHEMA_FEEDBACK_MAX_TOTAL_CHARS:
+                available = _SCHEMA_FEEDBACK_MAX_TOTAL_CHARS - used - separator
+                if not parts and available > 1:
+                    detail = detail[:available - 1] + "…"
+                else:
+                    break
+            parts.append(detail)
+            used += separator + len(detail)
+            shown += 1
+        if not parts:
+            return ""
+        omitted = total - shown
+        if omitted > 0:
+            note = f"另有 {omitted} 项未列出"
+            if used + 1 + len(note) <= _SCHEMA_FEEDBACK_MAX_TOTAL_CHARS:
+                parts.append(note)
+        return "；".join(parts)[:_SCHEMA_FEEDBACK_MAX_TOTAL_CHARS]
+    except Exception:
+        return ""
+
+
+def _schema_validation_error_message(prefix: str, exc: ValidationError) -> str:
+    detail = _validation_error_detail(exc)
+    return f"{prefix}；{detail}" if detail else prefix
+
+
 def _index_page(parameters: dict, schemas: dict, local: dict, managed: dict) -> dict:
     try:
         query = ActionIndex.model_validate(parameters)
     except ValidationError as exc:
-        raise ValueError("Index parameters do not match describe(index) schema") from exc
+        raise ValueError(_schema_validation_error_message(
+            "Index parameters do not match describe(index) schema", exc)) from exc
     contracts = {key: {"action": key, "description": _HELP[key], "governed": False} for key in schemas}
     contracts.update(local)
     contracts.update({key: value[1] for key, value in managed.items()})
@@ -1218,7 +1304,8 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         args = schema.model_validate(parameters).model_dump(
             exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update", "dispatch_derived"} or action in _BROWSER_SCHEMAS)
     except ValidationError as exc:
-        raise ValueError("Action parameters do not match describe schema") from exc
+        raise ValueError(_schema_validation_error_message(
+            "Action parameters do not match describe schema", exc)) from exc
     if action in {"dispatch", "dispatch_write"} and args.get("retry_of") is None:
         args.pop("retry_of", None)
     if action in {"dispatch", "dispatch_write"} and not args.get("required_tools"):
