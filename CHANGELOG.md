@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- feat: Launcher 个人助理的 15 个开发/调试工具改为按需懒加载：默认模型请求不再携带它们的完整 schema，新增 Launcher 专用目录工具 `personal_assistant_dev_toolbox_tool`（index 查看目录、load 激活本轮子集）；未加载工具的猜测调用在 ToolExecutor 之前被拦截，加载仅对本轮后续模型迭代生效且不扩大授权，写入与执行仍走原生授权和审批。启用范围限定为 Launcher 个人助理进程，普通 Agent、默认会话 Agent、知识管理员与 Workbench 个人助理行为不变。
 
 ## 6.6.0 - 2026-12-18
 - 并入服务器 msa2/main 的四个修复：授权会话可越过验证继续自主执行并标记停滞轮次；个人助理可分页汇总跨项目运行巡检（include_overview）；修复服务商启用状态透传避免可用模型被隐藏；运行巡检修复同名运行翻页漏查与无效页面污染。
