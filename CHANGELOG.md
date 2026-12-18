@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- refactor: 收口无窗口子进程参数：公共策略新增分离进程参数与元数据 flag names 助手，Launcher 等待型调用与后台服务启动、CLI Agent 服务及终端 pipe 回退统一复用共享助手，删除各处手拼的隐藏 STARTUPINFO 与创建标志，保持原有无控制台和后台分离语义不变。
 
 ## 6.0.4 - 2026-12-17
 - perf: 思考/回答流式清洗改为冻结稳定前缀、仅清洗新增与未冻结尾部，消除每个 delta 对累计全文的重复平方级清洗，并跳过已清洗文本的 live-output 重复清洗。
