@@ -25,8 +25,8 @@ describe("ConversationForkSessionDialog", () => {
     expect(dialogSource).toContain("!pending");
   });
 
-  it("stays mounted from ConversationView with route-owned confirm flow", () => {
-    expect(conversationViewSource).toContain('from "./ConversationForkSessionDialog"');
+  it("stays wired from ConversationView behind a lazy dialog boundary with route-owned confirm flow", () => {
+    expect(conversationViewSource).toContain('import("./ConversationForkSessionDialog")');
     expect(conversationViewSource).toContain("<ConversationForkSessionDialog");
     expect(conversationViewSource).toContain("useConversationForkSession({");
     expect(conversationViewSource).toContain("onConfirm={confirmForkSession}");

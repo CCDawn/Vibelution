@@ -29,9 +29,8 @@ import { queryKeys } from "../../api/queryKeys";
 import { VScrollRegion, VStateSurface } from "../../components/vui";
 import { useAppI18n } from "../../i18n/useAppI18n";
 import type { ConversationImagePreviewRequest } from "./ConversationImagePreviewDialog";
-import { ConversationForkSessionDialog } from "./ConversationForkSessionDialog";
 import { ConversationTranscriptLoadingState } from "./ConversationTranscriptLoadingState";
-import { ConversationTurnNavigator } from "./ConversationTurnNavigator";
+import { CONVERSATION_TURN_NAV_MIN_TURNS } from "./conversationTurnNavigation";
 import { useConversationTurnNav } from "./useConversationTurnNav";
 import { buildConversationModelSwitchBoundaries } from "./conversationModelSwitch";
 import { ConversationTurnAvatarContent } from "./ConversationTurnAvatarContent";
@@ -42,6 +41,21 @@ import { type OperationDetailLabels } from "./ConversationOperationDetails";
 const ConversationImagePreviewDialog = React.lazy(() =>
   import("./ConversationImagePreviewDialog").then((module) => ({
     default: module.ConversationImagePreviewDialog,
+  })),
+);
+const ConversationForkSessionDialog = React.lazy(() =>
+  import("./ConversationForkSessionDialog").then((module) => ({
+    default: module.ConversationForkSessionDialog,
+  })),
+);
+const ConversationFindBar = React.lazy(() =>
+  import("./ConversationFindBar").then((module) => ({
+    default: module.ConversationFindBar,
+  })),
+);
+const ConversationTurnNavigator = React.lazy(() =>
+  import("./ConversationTurnNavigator").then((module) => ({
+    default: module.ConversationTurnNavigator,
   })),
 );
 import { buildAgentMessageRenderState, type AgentMessageRenderState } from "./agentMessageRenderState";
@@ -167,7 +181,6 @@ import {
   ThoughtScrollBody,
   ThoughtStreamingSummary,
 } from "./conversationThoughtUnits";
-import { ConversationFindBar } from "./ConversationFindBar";
 import { createCodexTranscriptCellRenderers } from "./conversationCodexTranscriptCells";
 import { createConversationAuxiliaryPanels } from "./conversationAuxiliaryPanels";
 import { createConversationCodexSurface } from "./conversationCodexSurface";
@@ -1817,26 +1830,32 @@ export const ConversationView = React.memo(function ConversationView({
       ) : null}
 
       {conversationFindOpen ? (
-        <ConversationFindBar
-          labels={conversationFindBarLabels}
-          inputRef={conversationFindInputRef}
-          value={conversationFindQuery}
-          onValueChange={setConversationFindQuery}
-          matchCount={conversationFindMatchCount}
-          activeIndex={conversationFindActiveIndex}
-          onPrevious={handleConversationFindPrevious}
-          onNext={handleConversationFindNext}
-          onClose={closeConversationFind}
-        />
+        <React.Suspense fallback={null}>
+          <ConversationFindBar
+            labels={conversationFindBarLabels}
+            inputRef={conversationFindInputRef}
+            value={conversationFindQuery}
+            onValueChange={setConversationFindQuery}
+            matchCount={conversationFindMatchCount}
+            activeIndex={conversationFindActiveIndex}
+            onPrevious={handleConversationFindPrevious}
+            onNext={handleConversationFindNext}
+            onClose={closeConversationFind}
+          />
+        </React.Suspense>
       ) : null}
 
-      <ConversationTurnNavigator
-        entries={timelineTurnNavEntries}
-        currentIndex={timelineTurnNavCurrentIndex}
-        ariaLabel={lang === "zh" ? "会话轮次导航" : "Turn navigation"}
-        onNavigate={handleTurnNavigate}
-        runningAssistantPreview={t("turnNavigatorRunningAssistant")}
-      />
+      {timelineTurnNavEntries.length >= CONVERSATION_TURN_NAV_MIN_TURNS ? (
+        <React.Suspense fallback={null}>
+          <ConversationTurnNavigator
+            entries={timelineTurnNavEntries}
+            currentIndex={timelineTurnNavCurrentIndex}
+            ariaLabel={lang === "zh" ? "会话轮次导航" : "Turn navigation"}
+            onNavigate={handleTurnNavigate}
+            runningAssistantPreview={t("turnNavigatorRunningAssistant")}
+          />
+        </React.Suspense>
+      ) : null}
       </div>
 
       {toolApproval && !toolApprovalConsumedRef.current ? (
@@ -1940,24 +1959,28 @@ export const ConversationView = React.memo(function ConversationView({
           <ConversationImagePreviewDialog image={previewImage} lang={lang} onClose={closeImagePreview} />
         </React.Suspense>
       ) : null}
-      <ConversationForkSessionDialog
-        open={Boolean(forkDialogMessage)}
-        scope={forkScope}
-        pending={forkPending}
-        labels={{
-          title: t("forkSessionDialogTitle"),
-          description: t("forkSessionDialogDescription"),
-          scopeLabel: t("forkSessionScopeLabel"),
-          scopeVisiblePath: t("forkSessionScopeVisiblePath"),
-          scopeWithBranches: t("forkSessionScopeWithBranches"),
-          confirm: t("forkSessionConfirm"),
-          pending: t("forkSessionPending"),
-          cancel: t("forkSessionCancel"),
-        }}
-        onScopeChange={setForkScope}
-        onConfirm={confirmForkSession}
-        onCancel={closeForkDialog}
-      />
+      {forkDialogMessage ? (
+        <React.Suspense fallback={null}>
+          <ConversationForkSessionDialog
+            open={Boolean(forkDialogMessage)}
+            scope={forkScope}
+            pending={forkPending}
+            labels={{
+              title: t("forkSessionDialogTitle"),
+              description: t("forkSessionDialogDescription"),
+              scopeLabel: t("forkSessionScopeLabel"),
+              scopeVisiblePath: t("forkSessionScopeVisiblePath"),
+              scopeWithBranches: t("forkSessionScopeWithBranches"),
+              confirm: t("forkSessionConfirm"),
+              pending: t("forkSessionPending"),
+              cancel: t("forkSessionCancel"),
+            }}
+            onScopeChange={setForkScope}
+            onConfirm={confirmForkSession}
+            onCancel={closeForkDialog}
+          />
+        </React.Suspense>
+      ) : null}
     </div>
   );
 }, conversationViewPropsAreEqual);

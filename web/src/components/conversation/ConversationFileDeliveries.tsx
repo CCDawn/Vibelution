@@ -7,12 +7,16 @@ import {
   type ConversationChangedFileSummary,
   type ConversationFileDeliveryView,
 } from "./conversationFileDeliveryModel";
-import { ConversationFileRewindDialog } from "./ConversationFileRewindDialog";
 import { ConversationPatchDiff } from "./ConversationPatchDiff";
 import { VButton, VDialog, VDropdownMenu, VSurface } from "../vui";
 import styles from "./ConversationFileDeliveries.styles";
 
 const FilePreview = lazy(() => import("../preview/FilePreview").then((module) => ({ default: module.FilePreview })));
+const ConversationFileRewindDialog = lazy(() =>
+  import("./ConversationFileRewindDialog").then((module) => ({
+    default: module.ConversationFileRewindDialog,
+  })),
+);
 
 const STATE_PRESENTATION: Record<string, { zh: string; en: string }> = {
   created: { zh: "新建", en: "New" },
@@ -138,14 +142,16 @@ export function ConversationFileDeliveries({ cells, language, onContinue, change
             : (zh ? `再显示 ${orderedFiles.length - 3} 个文件` : `Show ${orderedFiles.length - 3} more files`)}
         </VButton>
       ) : null}
-      {sessionId && turnId && changedFiles?.length ? (
-        <ConversationFileRewindDialog
-          open={rewindOpen}
-          sessionId={sessionId}
-          turnId={turnId}
-          language={language}
-          onOpenChange={setRewindOpen}
-        />
+      {sessionId && turnId && changedFiles?.length && rewindOpen ? (
+        <Suspense fallback={null}>
+          <ConversationFileRewindDialog
+            open
+            sessionId={sessionId}
+            turnId={turnId}
+            language={language}
+            onOpenChange={setRewindOpen}
+          />
+        </Suspense>
       ) : null}
       {file?.content !== undefined ? <VDialog data-vui="conversation-file-dialog" open onOpenChange={(open) => { if (!open) setSelected(null); }} title={file.path}
         description={zh ? "本轮写入内容；不代表磁盘上的最新文件。" : "Content written in this turn; not the latest file on disk."}

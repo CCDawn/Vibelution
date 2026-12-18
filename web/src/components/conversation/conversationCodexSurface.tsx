@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import { lazy, Suspense, type ReactNode, type RefObject } from "react";
 import { ChevronDown, LoaderCircle, TerminalSquare } from "lucide-react";
 
 import type { ConversationMessage, SessionTurnError } from "../../api/types";
@@ -17,7 +17,11 @@ import {
 import { isAgentInboxMessage, isGroupRoomTranscriptMessage, isTurnErrorMessage } from "./conversationMessagePredicates";
 import { resolveConversationTurnWorkSummary } from "./conversationTurnWorkStatus";
 import { resolveActiveTurnProgressStage } from "./conversationActiveTurnStatusPresentation";
-import { conversationChangedFilesFromMetadata, fileDeliveryFollowupDraft } from "./conversationFileDeliveryModel";
+import {
+  conversationChangedFilesFromMetadata,
+  fileDeliveryFollowupDraft,
+  mergeConversationFileDeliveries,
+} from "./conversationFileDeliveryModel";
 import { buildConversationToolActivityDetailRows } from "./conversationToolActivityDetail";
 import { conversationToolActivityNeedsAttention } from "./conversationToolActivityPresentation";
 import { buildTurnErrorDiagnosticRows, resolveIterationLimitNotice } from "./conversationTurnErrorPresentation";
@@ -27,13 +31,18 @@ import {
 } from "./conversationToolPresentation";
 import { ConversationToolActivity } from "./ConversationToolActivity";
 import { ConversationProcessDisclosure } from "./ConversationProcessDisclosure";
-import { ConversationFileDeliveries } from "./ConversationFileDeliveries";
 import type { ConversationToolApprovalSurface } from "./conversationViewTypes";
 import type { AgentMessageTimelineRowIdentity } from "./agentMessageTimelineRows";
 import type { createCodexTranscriptCellRenderers } from "./conversationCodexTranscriptCells";
 import type { createConversationCodexToolDetails } from "./conversationCodexToolDetails";
 import type { createConversationResponseBlocks } from "./conversationResponseBlocks";
 import styles from "./ConversationView.styles";
+
+const ConversationFileDeliveries = lazy(() =>
+  import("./ConversationFileDeliveries").then((module) => ({
+    default: module.ConversationFileDeliveries,
+  })),
+);
 
 type CodexCellRenderers = Pick<
   ReturnType<typeof createCodexTranscriptCellRenderers>,
@@ -476,6 +485,11 @@ export function createConversationCodexSurface({
       : null;
     const hasWorkDisclosure = processCells.length > 0 || Boolean(transcriptWorkSummary);
     const hasVisibleFinalAnswer = finalCells.some((cell) => Boolean(cell.text?.trim()));
+    const hasFileDeliveries = !isCompanionMode
+      && mergeConversationFileDeliveries(
+        cells,
+        conversationChangedFilesFromMetadata(message.metadata),
+      ).files.length > 0;
     // Process rows keep item order; the final answer owns its own block below.
     const processSegments: Array<{ key: string; kind: "work" | "narration"; cells: CodexTranscriptCell[] }> = [];
     for (const cell of hasWorkDisclosure && !isCompanionMode ? processCells : []) {
@@ -531,18 +545,20 @@ export function createConversationCodexSurface({
         {finalCells.length > 0 ? (
           <div data-codex-final-response="true">{renderTimelineNodes(finalCells, { attachToolApproval: false })}</div>
         ) : null}
-        {!isCompanionMode ? (
-          <ConversationFileDeliveries
-            cells={cells}
-            language={lang === "en" ? "en" : "zh"}
-            changedFiles={conversationChangedFilesFromMetadata(message.metadata)}
-            sessionId={sessionId}
-            turnId={message.role === "assistant" ? message.turnId : undefined}
-            onContinue={showComposer && !composerDisabled ? (path) => {
-              onComposerChange(fileDeliveryFollowupDraft(readComposerValue(), path, lang === "en" ? "en" : "zh"));
-              requestAnimationFrame(() => composerInputRef.current?.focus());
-            } : undefined}
-          />
+        {hasFileDeliveries ? (
+          <Suspense fallback={null}>
+            <ConversationFileDeliveries
+              cells={cells}
+              language={lang === "en" ? "en" : "zh"}
+              changedFiles={conversationChangedFilesFromMetadata(message.metadata)}
+              sessionId={sessionId}
+              turnId={message.role === "assistant" ? message.turnId : undefined}
+              onContinue={showComposer && !composerDisabled ? (path) => {
+                onComposerChange(fileDeliveryFollowupDraft(readComposerValue(), path, lang === "en" ? "en" : "zh"));
+                requestAnimationFrame(() => composerInputRef.current?.focus());
+              } : undefined}
+            />
+          </Suspense>
         ) : null}
       </div>
     );

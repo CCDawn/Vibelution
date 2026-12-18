@@ -2838,10 +2838,11 @@ describe("ConversationView historical failed turn retry", () => {
 });
 
 describe("conversation turn navigator contract", () => {
-  it("mounts the minimap rail with the six-turn gate and live-tail-aware navigation", () => {
+  it("mounts the minimap rail lazily with the six-turn gate and live-tail-aware navigation", () => {
     // ConversationView wires the navigator to the same row plan the
-    // virtualizer renders, and keeps the gate in the navigator module.
-    expect(conversationViewSource).toContain('from "./ConversationTurnNavigator"');
+    // virtualizer renders, and gates the lazy rail on the shared turn count.
+    expect(conversationViewSource).toContain('import("./ConversationTurnNavigator")');
+    expect(conversationViewSource).toContain("CONVERSATION_TURN_NAV_MIN_TURNS");
     expect(conversationViewSource).toContain("useConversationTurnNav({");
     expect(conversationTurnNavSource).toContain("buildConversationTurnNavDirectory");
     expect(conversationTurnNavSource).toContain("resolveConversationTurnNavCurrentIndex");

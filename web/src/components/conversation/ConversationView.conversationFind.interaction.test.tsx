@@ -103,6 +103,23 @@ async function flushDebounce() {
   });
 }
 
+async function waitForFindBar(rendered: HTMLElement) {
+  for (let attempt = 0; attempt < 200 && !findBar(rendered); attempt += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  expect(findBar(rendered)).not.toBeNull();
+}
+
+async function openFindBarWithShortcut(target: HTMLElement, rendered: HTMLElement) {
+  await act(async () => {
+    pressKey(target, "f", { ctrlKey: true });
+  });
+  // 查找条为按需加载，等待其 chunk 到达后再继续交互。
+  await waitForFindBar(rendered);
+}
+
 describe("ConversationView find-in-transcript interaction", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
@@ -187,9 +204,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     });
     const textarea = composerTextarea(rendered);
 
-    await act(async () => {
-      pressKey(textarea, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(textarea, rendered);
     expect(findBar(rendered)).not.toBeNull();
 
     await act(async () => {
@@ -206,9 +221,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     });
     const textarea = composerTextarea(rendered);
 
-    await act(async () => {
-      pressKey(textarea, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(textarea, rendered);
     await act(async () => {
       typeIntoInput(findInput(rendered), "不存在的词");
     });
@@ -223,9 +236,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     });
     const textarea = composerTextarea(rendered);
 
-    await act(async () => {
-      pressKey(textarea, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(textarea, rendered);
     await act(async () => {
       typeIntoInput(findInput(rendered), "needle");
     });
@@ -257,9 +268,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     });
     const textarea = composerTextarea(rendered);
 
-    await act(async () => {
-      pressKey(textarea, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(textarea, rendered);
     expect(findBar(rendered)).not.toBeNull();
 
     // Find 条打开时 Esc 只关查找条，绝不触发停止语义。
@@ -282,9 +291,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     });
     const textarea = composerTextarea(rendered);
 
-    await act(async () => {
-      pressKey(textarea, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(textarea, rendered);
     await act(async () => {
       typeIntoInput(findInput(rendered), "deploy");
     });
@@ -316,9 +323,7 @@ describe("ConversationView find-in-transcript interaction", () => {
     if (!surface) {
       throw new Error("conversation surface not mounted");
     }
-    await act(async () => {
-      pressKey(surface, "f", { ctrlKey: true });
-    });
+    await openFindBarWithShortcut(surface, rendered);
     expect(findBar(rendered)).not.toBeNull();
   });
 });
