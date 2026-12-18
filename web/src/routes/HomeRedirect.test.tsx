@@ -58,6 +58,26 @@ describe("HomeRedirect loading contract", () => {
     expect(markup).not.toContain("data-navigate-to");
   });
 
+  it("renders the error surface in English when the workbench document language is English", () => {
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { documentElement: { lang: "en" } },
+    });
+    try {
+      queryState.current = {
+        ...queryState.current,
+        isError: true,
+        isFetching: false,
+        isPending: false,
+        error: new Error("config unavailable"),
+      };
+      const markup = renderToStaticMarkup(<HomeRedirect />);
+      expect(markup).toContain("Failed to load workbench configuration");
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  });
+
   it("restores the last Agent through the validated bare chat entry before the default homepage", () => {
     queryState.current = { ...queryState.current, data: { defaultRoute: "/self-evolution" }, isPending: false, isFetching: false };
     vi.mocked(readCurrentChatSelectionPreference).mockReturnValue({ agentId: "last-agent", sessionId: "old-session" });

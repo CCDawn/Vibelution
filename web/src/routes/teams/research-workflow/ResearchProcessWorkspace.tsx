@@ -934,7 +934,8 @@ export function ResearchProcessWorkspace({
         inspector={archiveOpen ? null : (
           <ResearchCurrentTaskInspector
             context={workflowContext}
-            navigation={<div className={styles.detailNavigation} aria-label="详情范围">
+            lang={lang}
+            navigation={<div className={styles.detailNavigation} aria-label={isZh ? "详情范围" : "Detail scope"}>
               <VButton density="compact" variant="secondary" aria-pressed={location.panel === "node"} onClick={() => location.openPanel("node")}>节点详情</VButton>
               <VButton density="compact" variant="secondary" aria-pressed={location.panel === "evidence"} onClick={() => location.openPanel("evidence")}>题目证据</VButton>
               <VButton density="compact" variant="secondary" aria-pressed={location.panel === "timeline"} onClick={() => location.openPanel("timeline")}>运行记录</VButton>

@@ -24,6 +24,7 @@ import type {
   UserMarkdownSpaceSummary,
 } from "../api/types";
 import { VButton, VNativeButton, VNativeInput, VStateSurface, VStringSelect } from "../components/vui";
+import { useShellI18n } from "../i18n/useShellI18n";
 import styles from "./MemoryUserContentPanel.styles";
 import { ProgressiveRegionSkeleton } from "./shared/ProgressiveRegionSkeleton";
 
@@ -96,6 +97,8 @@ function sourceRefPreview(sourceRef?: Record<string, unknown>) {
 }
 
 export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUserContentPanelProps) {
+  const { lang } = useShellI18n();
+  const isZh = lang === "zh";
   const queryClient = useQueryClient();
   const userId = String(defaultUserId || "default").trim() || "default";
   const contentPanelId = useId();
@@ -256,7 +259,7 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
             </label>
             <label>
               <span>空间名</span>
-              <VNativeInput value={spaceName} onChange={(event) => setSpaceName(event.target.value)} placeholder="自动取目录名" />
+              <VNativeInput value={spaceName} onChange={(event) => setSpaceName(event.target.value)} placeholder={isZh ? "自动取目录名" : "Auto from folder name"} />
             </label>
             <div className={styles.actionRow}>
               <VButton
@@ -312,12 +315,12 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
           <div className={styles.formRow}>
             <label>
               <span>搜索</span>
-              <VNativeInput value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="标题、路径、正文检索" />
+              <VNativeInput value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={isZh ? "标题、路径、正文检索" : "Search title, path, or content"} />
             </label>
             <label>
               <span>标签</span>
               <VStringSelect
-                ariaLabel="标签筛选"
+                ariaLabel={isZh ? "标签筛选" : "Tag filter"}
                 value={tagFilter}
                 onValueChange={setTagFilter}
                 options={[
@@ -424,7 +427,7 @@ export function MemoryUserContentPanel({ defaultUserId = "default" }: MemoryUser
             ) : pageQuery.isFetching ? (
               <ProgressiveRegionSkeleton variant="detail" label="正在读取页面" />
             ) : (
-              <VStateSurface fill tone="empty" title="未选择页面">
+              <VStateSurface fill tone="empty" title={isZh ? "未选择页面" : "No page selected"}>
                 选择页面后会在这里显示托管副本正文。
               </VStateSurface>
             )}

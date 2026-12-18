@@ -57,3 +57,10 @@ it.each(["0", "100"])("accepts the supported threshold boundary %s", async value
   await click("保存判据");
   expect(api.createFinancialClaim).toHaveBeenCalledWith("a", expect.objectContaining({ thresholdPct: Number(value) }));
 });
+it("uses English accessibility labels for the claim form in English mode", async () => {
+  await act(async () => root.render(<QueryClientProvider client={client}><FinanceClaimRegistration agentId="a" sessionId="session" turnId="turn" zh={false} initialSymbol="sh600519" /></QueryClientProvider>));
+  await click("Track outcome");
+  for (const label of ["Outcome check symbol", "Outcome check deadline", "Outcome check direction", "Outcome check threshold", "Outcome check claim"]) {
+    expect(document.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+  }
+});

@@ -890,4 +890,57 @@ describe("WorkflowCanvasControls standalone (P1-1)", () => {
       container.remove();
     });
   });
+
+  it("uses English accessibility labels for canvas controls when lang is English", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+    const manualLayout = {
+      canUndo: true,
+      locked: false,
+      onAutoArrange: vi.fn(),
+      onUndo: vi.fn(),
+      onToggleLock: vi.fn(),
+    };
+    await act(async () => {
+      root.render(
+        <WorkflowCanvasControls
+          lang="en"
+          runtimeCurrentNodeIds={["source_extraction"]}
+          manualLayout={manualLayout}
+        />,
+      );
+    });
+    for (const label of [
+      "Zoom in canvas",
+      "Zoom out canvas",
+      "Fit all",
+      "Locate current work",
+      "Auto-arrange canvas",
+      "Undo layout change",
+      "Lock layout",
+    ]) {
+      expect(container.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    }
+    expect(container.querySelector('[title="Zoom in"]')).not.toBeNull();
+    expect(container.querySelector('[title="Fit all steps"]')).not.toBeNull();
+
+    await act(async () => {
+      root.render(
+        <WorkflowCanvasControls
+          lang="en"
+          runtimeCurrentNodeIds={["source_extraction"]}
+          manualLayoutPresentation="menu"
+          manualLayout={manualLayout}
+        />,
+      );
+    });
+    expect(container.querySelector('[aria-label="Layout actions"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Auto-arrange canvas"]')).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+      container.remove();
+    });
+  });
 });

@@ -27,10 +27,12 @@ export function HomeRedirect() {
   }
 
   if (presentation === "error-empty") {
+    const isEn = configQuery.data?.language === "en"
+      || (typeof document !== "undefined" && document.documentElement.lang.toLowerCase().startsWith("en"));
     return (
       <VStateSurface
         tone="error"
-        title="工作台配置读取失败"
+        title={isEn ? "Failed to load workbench configuration" : "工作台配置读取失败"}
         actions={<VButton type="button" onPress={() => void configQuery.refetch()}>重试</VButton>}
       >
         {configQuery.error instanceof Error ? configQuery.error.message : "无法确定默认工作台。"}

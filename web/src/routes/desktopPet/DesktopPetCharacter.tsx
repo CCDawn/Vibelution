@@ -51,7 +51,7 @@ function XiaoLuoCharacter({ animationState, name, tone }: XiaoLuoCharacterProps)
       <span className={styles.halo} aria-hidden="true" />
       <canvas ref={canvasRef} className={styles.canvas} aria-label={`${name} Live2D 个人助理`} />
       {status !== "ready" ? <span className={styles.message} role="status">{message}</span> : null}
-      <span className={styles.credit} title="小洛模型：火爆鸡王；洛天依：上海禾念。用户已确认取得使用许可。">小洛 · 火爆鸡王</span>
+      <span className={styles.credit} title={lang === "zh" ? "小洛模型：火爆鸡王；洛天依：上海禾念。用户已确认取得使用许可。" : "Xiao Luo model: Huobao Jiwang; Luo Tianyi: Shanghai Henian. Usage license confirmed."}>小洛 · 火爆鸡王</span>
     </span>
   );
 }

@@ -6,6 +6,8 @@ import type { Run } from "./workflowModel";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { createWorkflow, workflowTemplatePreviews } from "./workflowTemplates";
 
+const i18n = vi.hoisted(() => ({ lang: "zh" as "zh" | "en" }));
+vi.mock("../../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: i18n.lang }) }));
 vi.mock("./FlowEditor", () => ({ FlowEditor: () => <div aria-label="流程编辑器"/> }));
 vi.mock("../../../components/vui", () => {
   type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -36,7 +38,7 @@ vi.mock("../../../components/vui", () => {
 
 let host: HTMLDivElement;
 let root: Root;
-beforeEach(() => { host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
+beforeEach(() => { i18n.lang = "zh"; host = document.createElement("div"); document.body.append(host); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
 function shellProps(overrides: Partial<ComponentProps<typeof WorkbenchShell>> = {}): ComponentProps<typeof WorkbenchShell> {
@@ -187,4 +189,20 @@ it("filters members by responsibility and opens the selected person separately f
   expect(props.onMembers).toHaveBeenLastCalledWith("editor");
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="查看团队成员"]')!.click());
   expect(props.onMembers).toHaveBeenLastCalledWith();
+});
+
+it("uses English accessibility labels for shell navigation, member search and run panels", async () => {
+  i18n.lang = "en";
+  await render(shellProps());
+  expect(host.querySelector('[aria-label="Switch team"]')).not.toBeNull();
+  expect(host.querySelector('[role="tablist"][aria-label="Workspace navigation"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="View team members"]')).not.toBeNull();
+  await act(async () => button("成员")!.click());
+  const search = host.querySelector<HTMLInputElement>('[aria-label="Search team members"]');
+  expect(search).not.toBeNull();
+  expect(search?.getAttribute("placeholder")).toBe("Search name or role");
+
+  await render(shellProps({ flow, flows: [flow], mode: "run", run: run({ status: "completed" }) }));
+  expect(host.querySelector('[role="tablist"][aria-label="Work mode"]')).not.toBeNull();
+  expect(host.querySelector('[role="tablist"][aria-label="Run content"]')).not.toBeNull();
 });

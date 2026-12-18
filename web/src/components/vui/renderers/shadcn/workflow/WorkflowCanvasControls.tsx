@@ -17,7 +17,15 @@ export type WorkflowCanvasControlsProps = {
     onUndo: () => void;
     onToggleLock: () => void;
   };
+  /** Accessibility label language; falls back to the document language. */
+  lang?: "zh" | "en";
 };
+
+function resolveControlLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
 
 export function WorkflowCanvasControls({
   runtimeCurrentNodeIds = [],
@@ -26,7 +34,9 @@ export function WorkflowCanvasControls({
   onFocusCurrent,
   manualLayoutPresentation = "inline",
   manualLayout,
+  lang,
 }: WorkflowCanvasControlsProps) {
+  const isZh = resolveControlLang(lang) === "zh";
   const { zoomIn, zoomOut, fitView, setCenter, getNode } = useReactFlow();
 
   const fitAll = () => {
@@ -62,33 +72,33 @@ export function WorkflowCanvasControls({
       className="pointer-events-auto absolute bottom-3 left-3 z-10 flex gap-1 rounded-xl border border-[var(--vui-border-subtle)] bg-[color-mix(in_srgb,var(--vui-surface-panel)_84%,transparent)] p-1 shadow-sm backdrop-blur"
       data-vui="workflow-canvas-controls"
     >
-      <button type="button" className={btn} aria-label="放大画布" title="放大" onClick={() => void zoomIn({ duration: 120 })}>
+      <button type="button" className={btn} aria-label={isZh ? "放大画布" : "Zoom in canvas"} title={isZh ? "放大" : "Zoom in"} onClick={() => void zoomIn({ duration: 120 })}>
         <Plus className="h-4 w-4" aria-hidden />
       </button>
-      <button type="button" className={btn} aria-label="缩小画布" title="缩小" onClick={() => void zoomOut({ duration: 120 })}>
+      <button type="button" className={btn} aria-label={isZh ? "缩小画布" : "Zoom out canvas"} title={isZh ? "缩小" : "Zoom out"} onClick={() => void zoomOut({ duration: 120 })}>
         <Minus className="h-4 w-4" aria-hidden />
       </button>
-      <button type="button" className={btn} aria-label="适应全部" title="适应全部流程" onClick={fitAll}>
+      <button type="button" className={btn} aria-label={isZh ? "适应全部" : "Fit all"} title={isZh ? "适应全部流程" : "Fit all steps"} onClick={fitAll}>
         <Maximize2 className="h-4 w-4" aria-hidden />
       </button>
       <button
         type="button"
         className={btn}
-        aria-label="定位当前工作"
-        title="定位当前"
+        aria-label={isZh ? "定位当前工作" : "Locate current work"}
+        title={isZh ? "定位当前" : "Locate current"}
         onClick={focusCurrent}
         disabled={runtimeCurrentNodeIds.length === 0}
       >
         <Focus className="h-4 w-4" aria-hidden />
       </button>
-      {onFitStage ? <button type="button" className={btn} aria-label="聚焦阶段" title="聚焦所选节点所在阶段；未选择时聚焦当前工作阶段" onClick={onFitStage}>
+      {onFitStage ? <button type="button" className={btn} aria-label={isZh ? "聚焦阶段" : "Focus stage"} title={isZh ? "聚焦所选节点所在阶段；未选择时聚焦当前工作阶段" : "Focus the selected node's stage; defaults to the current work stage"} onClick={onFitStage}>
         <Layers className="h-4 w-4" aria-hidden />
       </button> : null}
       {manualLayout && manualLayoutPresentation === "menu" ? (
         <>
           <span className="mx-0.5 my-1 w-px bg-[var(--vui-border-subtle)]" aria-hidden />
           <ShadcnDropdownMenu
-            aria-label="布局操作"
+            aria-label={isZh ? "布局操作" : "Layout actions"}
             side="top"
             align="start"
             items={[
@@ -102,7 +112,7 @@ export function WorkflowCanvasControls({
               },
             ]}
             trigger={(
-              <button type="button" className={btn} aria-label="布局操作" title="布局">
+              <button type="button" className={btn} aria-label={isZh ? "布局操作" : "Layout actions"} title={isZh ? "布局" : "Layout"}>
                 <MoreHorizontal className="h-4 w-4" aria-hidden />
               </button>
             )}
@@ -114,8 +124,8 @@ export function WorkflowCanvasControls({
           <button
             type="button"
             className={btn}
-            aria-label="自动整理画布"
-            title="自动整理"
+            aria-label={isZh ? "自动整理画布" : "Auto-arrange canvas"}
+            title={isZh ? "自动整理" : "Auto-arrange"}
             onClick={manualLayout.onAutoArrange}
           >
             <LayoutDashboard className="h-4 w-4" aria-hidden />
@@ -123,8 +133,8 @@ export function WorkflowCanvasControls({
           <button
             type="button"
             className={btn}
-            aria-label="撤销布局调整"
-            title="撤销布局调整"
+            aria-label={isZh ? "撤销布局调整" : "Undo layout change"}
+            title={isZh ? "撤销布局调整" : "Undo layout change"}
             onClick={manualLayout.onUndo}
             disabled={!manualLayout.canUndo}
           >
@@ -133,9 +143,9 @@ export function WorkflowCanvasControls({
           <button
             type="button"
             className={btn}
-            aria-label={manualLayout.locked ? "解锁布局" : "锁定布局"}
+            aria-label={manualLayout.locked ? (isZh ? "解锁布局" : "Unlock layout") : (isZh ? "锁定布局" : "Lock layout")}
             aria-pressed={manualLayout.locked}
-            title={manualLayout.locked ? "解锁布局" : "锁定布局"}
+            title={manualLayout.locked ? (isZh ? "解锁布局" : "Unlock layout") : (isZh ? "锁定布局" : "Lock layout")}
             onClick={manualLayout.onToggleLock}
           >
             {manualLayout.locked ? <Lock className="h-4 w-4" aria-hidden /> : <Unlock className="h-4 w-4" aria-hidden />}

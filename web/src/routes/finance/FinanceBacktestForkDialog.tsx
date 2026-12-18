@@ -356,13 +356,13 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
           <>
             <label className={styles.field}>
               {zh ? "新策略指令" : "Strategy instruction"}
-              <VTextarea aria-label="对照回测策略指令" value={strategy} maxLength={4000} disabled={busy} onChange={(event) => editStrategy(event.target.value)} />
+              <VTextarea aria-label={zh ? "对照回测策略指令" : "Comparison backtest strategy instruction"} value={strategy} maxLength={4000} disabled={busy} onChange={(event) => editStrategy(event.target.value)} />
             </label>
             <div className={styles.row}>
               <label className={styles.field}>
                 {zh ? "执行模型" : "Execution model"}
                 <VSelect
-                  aria-label="对照回测模型"
+                  aria-label={zh ? "对照回测模型" : "Comparison backtest model"}
                   placeholder={zh ? "明确选择可用模型" : "Choose an available model"}
                   selectedKey={modelId}
                   isDisabled={busy || workspace.isPending || candidates.length === 0}
@@ -372,7 +372,7 @@ export function FinanceBacktestForkDialog({ agentId, source, open, disabled, zh,
               </label>
               <label className={styles.field}>
                 {zh ? "Token 预算" : "Token budget"}
-                <VInput aria-label="对照回测Token预算" type="number" min={1000} max={2_000_000} step={1000} value={String(maxTokens)} disabled={busy} onChange={(event) => editMaxTokens(Number(event.target.value))} />
+                <VInput aria-label={zh ? "对照回测Token预算" : "Comparison backtest token budget"} type="number" min={1000} max={2_000_000} step={1000} value={String(maxTokens)} disabled={busy} onChange={(event) => editMaxTokens(Number(event.target.value))} />
               </label>
             </div>
             {maxTokens !== source.maxTokens ? <VStateSurface tone="info" density="compact" title={zh ? "Token预算与源回测不同；共同参数校验会判为不可比。" : "A different token budget changes shared assumptions, so this run will not pass the same-parameter comparison check."} /> : null}

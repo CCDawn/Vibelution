@@ -92,3 +92,17 @@ it("uses safe Chinese fallbacks and preserves empty and long-content states", as
   try { expect(empty.host.textContent).toContain("当前范围没有可见节点"); }
   finally { await empty.close(); }
 });
+
+it("uses English accessibility labels for the relation graph when the shell language is English", async () => {
+  const view = await setup({ lang: "en" });
+  try {
+    await act(async () => resize(900));
+    expect(view.host.querySelector('[data-memory-graph-mode="relations"]')?.getAttribute("aria-label"))
+      .toBe("Directed knowledge relation graph");
+    expect(view.host.querySelector('[data-node-id="a"]')?.getAttribute("aria-label")).toBe("View 中文节点a");
+    expect(view.host.querySelector('[data-node-id="b"]')?.getAttribute("aria-label")).toBe("View 中文节点b");
+    await act(async () => resize(659));
+    expect(view.host.querySelector('[aria-label="Knowledge relations list"]')).not.toBeNull();
+    expect(view.host.querySelector('[aria-label="Node details"]')).not.toBeNull();
+  } finally { await view.close(); }
+});

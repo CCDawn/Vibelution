@@ -95,6 +95,25 @@ describe("AgentModelPicker", () => {
     expect(pickerStyles.dialogContent).toContain("100dvh");
   });
 
+  it("localizes the promote confirmation title for English mode", () => {
+    expect(pickerSource).toContain('title={lang === "zh" ? "添加并使用模型" : "Add and use model"}');
+    const html = renderToStaticMarkup(
+      <AgentModelPicker
+        lang="en"
+        candidates={candidates}
+        slot={{ slot: "dialogue", label: "dialogue", description: "", required: true }}
+        selectedModelRef="ai-pixel/gpt-5.6-sol"
+        disabled={false}
+        pendingModelRef=""
+        configDraftDirty={false}
+        agentDraftDirty={false}
+        onSelectPinned={() => undefined}
+        onPromote={() => undefined}
+      />,
+    );
+    expect(html).toContain('aria-label="Select dialogue"');
+  });
+
   it("groups one relay's models and keeps observed and incompatible rows visible in grouping", () => {
     const groups = groupAgentModelCandidates(candidates, "dialogue", "");
     expect(groups).toHaveLength(1);

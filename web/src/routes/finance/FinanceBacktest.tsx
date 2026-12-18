@@ -14,7 +14,7 @@ type BacktestProps = { agentId: string; stock: StockIdentity; zh: boolean; onRes
 export function FinanceBacktest(props: BacktestProps) {
   const [mode, setMode] = useState("ai");
   return <div className={styles.panel}>
-    <div className={styles.modeRow}><h3 className={styles.title}>{props.zh ? "历史回测" : "Backtest"}</h3><VSelect aria-label="回测模式" className={styles.modeSelect} selectedKey={mode} options={[{ id: "ai", label: props.zh ? "AI策略回测" : "AI strategy" }, { id: "ma", label: props.zh ? "均线策略对照" : "MA reference" }]} onSelectionChange={key => setMode(String(key))} /></div>
+    <div className={styles.modeRow}><h3 className={styles.title}>{props.zh ? "历史回测" : "Backtest"}</h3><VSelect aria-label={props.zh ? "回测模式" : "Backtest mode"} className={styles.modeSelect} selectedKey={mode} options={[{ id: "ai", label: props.zh ? "AI策略回测" : "AI strategy" }, { id: "ma", label: props.zh ? "均线策略对照" : "MA reference" }]} onSelectionChange={key => setMode(String(key))} /></div>
     {/* Native research readiness only gates the MA result's research action.
         AI backtests own their model/budget checks and do not submit a chat turn. */}
     {mode === "ai" ? <FinanceAIBacktest key={props.agentId} {...props} disabled={false} /> : <FinanceMABacktest key={`${props.agentId}:${props.stock.symbol}`} {...props} />}
@@ -57,11 +57,11 @@ export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabl
     <h3 className={styles.title}>{zh ? `历史策略回测 · ${stock.name} ${stock.ticker}` : `Historical strategy · ${stock.ticker}`}</h3>
     <p className={styles.note}>{zh ? "均线策略：收盘高于均线持有，否则持现金；下一交易日开盘成交。仅A股最近120根日线，前复权单位模拟，起点需足够预热。" : "MA strategy: hold above the moving average, otherwise cash; execute at the next open. CN only, latest 120 forward-adjusted daily bars with warm-up."}</p>
     <div className={styles.row}>
-      <label className={styles.field}>{zh ? "开始" : "From"}<VInput type="date" aria-label="回测开始日期" value={startDate} onChange={event => { datesEdited.current = true; setStartDate(event.target.value); }} /></label>
-      <label className={styles.field}>{zh ? "结束" : "To"}<VInput type="date" aria-label="回测结束日期" value={endDate} onChange={event => { datesEdited.current = true; setEndDate(event.target.value); }} /></label>
-      <label className={styles.field}>MA<VInput type="number" aria-label="均线窗口" min={5} max={60} value={window} onChange={event => setWindow(event.target.value)} /></label>
-      <label className={styles.field}>{zh ? "佣金 bps" : "Fee bps"}<VInput type="number" aria-label="回测佣金" min={0} max={100} value={commission} onChange={event => setCommission(event.target.value)} /></label>
-      <label className={styles.field}>{zh ? "滑点 bps" : "Slippage bps"}<VInput type="number" aria-label="回测滑点" min={0} max={100} value={slippage} onChange={event => setSlippage(event.target.value)} /></label>
+      <label className={styles.field}>{zh ? "开始" : "From"}<VInput type="date" aria-label={zh ? "回测开始日期" : "Backtest start date"} value={startDate} onChange={event => { datesEdited.current = true; setStartDate(event.target.value); }} /></label>
+      <label className={styles.field}>{zh ? "结束" : "To"}<VInput type="date" aria-label={zh ? "回测结束日期" : "Backtest end date"} value={endDate} onChange={event => { datesEdited.current = true; setEndDate(event.target.value); }} /></label>
+      <label className={styles.field}>MA<VInput type="number" aria-label={zh ? "均线窗口" : "Moving average window"} min={5} max={60} value={window} onChange={event => setWindow(event.target.value)} /></label>
+      <label className={styles.field}>{zh ? "佣金 bps" : "Fee bps"}<VInput type="number" aria-label={zh ? "回测佣金" : "Backtest commission"} min={0} max={100} value={commission} onChange={event => setCommission(event.target.value)} /></label>
+      <label className={styles.field}>{zh ? "滑点 bps" : "Slippage bps"}<VInput type="number" aria-label={zh ? "回测滑点" : "Backtest slippage"} min={0} max={100} value={slippage} onChange={event => setSlippage(event.target.value)} /></label>
       <VButton variant="primary" isPending={pending} isDisabled={pending || !startDate || !endDate || stock.symbol.startsWith("hk") || stock.symbol.startsWith("us")} onPress={() => void run()}>{zh ? "运行回测" : "Run backtest"}</VButton>
     </div>
     {error ? <VStateSurface tone="error" density="compact" title={error} /> : null}
@@ -70,7 +70,7 @@ export function FinanceMABacktest({ agentId, stock, zh, onResearchPrompt, disabl
       <div className={styles.row}><strong>{zh ? "策略" : "Strategy"} {pct(metrics.totalReturnPct)}</strong><span>{zh ? "持有基准" : "Buy and hold"} {pct(metrics.benchmarkReturnPct)}</span><span>{zh ? "超额" : "Excess"} {pct(metrics.excessReturnPct)}</span><span>{zh ? "最大回撤" : "Max drawdown"} {pct(metrics.maxDrawdownPct)}</span><span>{zh ? "成交" : "Trades"} {metrics.tradeCount}</span></div>
       <svg viewBox="0 0 600 170" className={styles.chart} role="img" aria-label={zh ? "策略净值与买入持有基准" : "Strategy equity and benchmark"}><polyline points={points("benchmarkEquity")} fill="none" stroke="currentColor" strokeDasharray="4 3" opacity="0.4" strokeWidth="2" /><polyline points={points("equity")} fill="none" stroke="currentColor" strokeWidth="2" /></svg>
       <p className={styles.note}>{shown.startDate} — {shown.endDate} · {zh ? "实线策略 / 虚线持有基准；初始100000，期末按收盘估值；费用" : "Solid strategy / dashed benchmark; initial 100000, marked to final close; fees"} {metrics.fees.toFixed(2)}</p>
-      <div className={styles.table}><VDenseTable ariaLabel="历史策略成交" rows={shown.trades} getRowKey={row => `${row.date}:${row.side}`} emptyText={zh ? "区间内没有成交" : "No trades"} columns={[
+      <div className={styles.table}><VDenseTable ariaLabel={zh ? "历史策略成交" : "Historical strategy trades"} rows={shown.trades} getRowKey={row => `${row.date}:${row.side}`} emptyText={zh ? "区间内没有成交" : "No trades"} columns={[
         { id: "signal", header: zh ? "信号日" : "Signal", render: row => row.signalDate }, { id: "date", header: zh ? "成交日" : "Execution", render: row => row.date },
         { id: "side", header: zh ? "方向" : "Side", render: row => row.side === "buy" ? (zh ? "买入" : "Buy") : (zh ? "卖出" : "Sell") },
         { id: "price", header: zh ? "成交价" : "Price", render: row => row.price.toFixed(3) }, { id: "fee", header: zh ? "费用" : "Fee", render: row => row.fee.toFixed(2) },

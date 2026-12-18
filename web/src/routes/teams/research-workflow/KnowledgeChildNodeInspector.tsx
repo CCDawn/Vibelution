@@ -191,16 +191,17 @@ export function KnowledgeChildReadPanel(props: {
           refetchGraph={() => missingLinks.refetch()}
         />
       </>
-    : <KnowledgeChildTimeline {...props} />;
+    : <KnowledgeChildTimeline {...props} lang={lang} />;
 }
 
-function KnowledgeChildTimeline(props: { teamId: string; runId: string; nodeId: string }) {
+function KnowledgeChildTimeline(props: { teamId: string; runId: string; nodeId: string; lang: "zh" | "en" }) {
+  const isZh = props.lang === "zh";
   const run = useResearchWorkflowRun(props.teamId, props.runId);
   const insights = useResearchWorkflowInsights(props.teamId, props.runId, "timeline");
-  if (run.error) return <VStateSurface tone="error" title="知识子流程记录读取失败">
+  if (run.error) return <VStateSurface tone="error" title={isZh ? "知识子流程记录读取失败" : "Failed to load knowledge subflow records"}>
     <VButton onClick={() => void run.refresh()}>重新读取记录</VButton>
   </VStateSurface>;
-  if (!run.run) return <VStateSurface tone="loading" title="读取知识子流程记录" />;
+  if (!run.run) return <VStateSurface tone="loading" title={isZh ? "读取知识子流程记录" : "Loading knowledge subflow records"} />;
   return <ResearchRunTimeline run={run.run} projection={run.projection} insights={insights} selectedNodeId={props.nodeId} />;
 }
 import { useQuery } from "@tanstack/react-query";

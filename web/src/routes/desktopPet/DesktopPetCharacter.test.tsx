@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Live2dModule, Live2dStatus } from "./live2dContract";
 import type { PetAnimationState } from "../../api/types/petActivity";
 import { DesktopPetCharacter } from "./DesktopPetCharacter";
-const mock = vi.hoisted(() => ({ load: vi.fn(), setState: vi.fn(), dispose: vi.fn(), create: vi.fn() }));
+const mock = vi.hoisted(() => ({ load: vi.fn(), setState: vi.fn(), dispose: vi.fn(), create: vi.fn(), lang: "zh" as "zh" | "en" }));
 vi.mock("./loadLive2d", () => ({ loadLive2d: mock.load }));
-vi.mock("../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: "zh" }) }));
+vi.mock("../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: mock.lang }) }));
 let root: Root, host: HTMLDivElement;
 let resolve: (module: Live2dModule) => void;
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  mock.lang = "zh";
   vi.clearAllMocks();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   mock.load.mockImplementation(() => new Promise<Live2dModule>(done => { resolve = done; }));
@@ -88,5 +89,11 @@ describe("Live2D desktop pet", () => {
     expect(host.textContent).not.toContain("Hello-Lv-tu");
     expect(host.querySelector("[data-character=dafeiyu]")?.getAttribute("data-asset-credit")).toContain("Hello-Lv-tu");
     expect(mock.load).not.toHaveBeenCalled();
+  });
+
+  it("localizes the character credit tooltip in English mode", async () => {
+    mock.lang = "en";
+    await render();
+    expect(host.querySelector("span[title]")?.getAttribute("title")).toContain("Xiao Luo model");
   });
 });

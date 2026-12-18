@@ -23,7 +23,15 @@ export type VMemoryGraphCanvasProps = {
   groupByTopic?: boolean;
   /** Approved deep-space presentation, scoped to opting-in knowledge views. */
   appearance?: "cosmos";
+  /** Accessibility label language; falls back to the document language. */
+  lang?: "zh" | "en";
 };
+
+function resolveCanvasLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
 
 const LazyShadcnMemoryGraphCanvas = lazy(async () => {
   const renderer = await import("../../renderers/shadcn/memory/ShadcnMemoryGraphCanvas");
@@ -40,10 +48,11 @@ const LazyShadcnMemoryRelationGraph = lazy(async () => {
  * controls stay behind the shadcn renderer's lazy boundary.
  */
 export function VMemoryGraphCanvas(props: VMemoryGraphCanvasProps) {
+  const lang = resolveCanvasLang(props.lang);
   return (
     <VSurface
       as="section"
-      aria-label="记忆知识图谱"
+      aria-label={lang === "zh" ? "记忆知识图谱" : "Memory knowledge graph"}
       data-vui="memory-graph-canvas"
       tone="workspace"
       elevation="flat"

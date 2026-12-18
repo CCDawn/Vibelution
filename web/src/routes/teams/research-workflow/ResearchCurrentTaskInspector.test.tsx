@@ -72,6 +72,21 @@ describe("ResearchCurrentTaskInspector", () => {
     expect(container.querySelector('[aria-label="处理建议"]')?.textContent).toContain("检查本轮有效候选");
     await act(async () => root.unmount());
   });
+  it("uses English accessibility labels for task actions and suggested actions", async () => {
+    const loading = context();
+    loading.currentTask = null;
+    loading.loadState = "loading";
+    const loadingView = await render(<ResearchCurrentTaskInspector context={loading} lang="en" />);
+    expect(loadingView.container.querySelector('section[aria-label="Current task actions"]')).not.toBeNull();
+    await act(async () => loadingView.root.unmount());
+
+    const blocked = context();
+    blocked.currentTask = { ...blocked.currentTask!, status: "blocked", detail: "knowledge_package_not_materialized;hypothesis_round_unconverged;template_baseline_missing" };
+    const blockedView = await render(<ResearchCurrentTaskInspector context={blocked} lang="en" />);
+    expect(blockedView.container.querySelectorAll('[aria-label="Suggested actions"] li')).toHaveLength(3);
+    expect(blockedView.container.querySelector('section[aria-label="Current task actions"]')).not.toBeNull();
+    await act(async () => blockedView.root.unmount());
+  });
   afterEach(() => {
     document.body.innerHTML = "";
   });

@@ -13,6 +13,7 @@ import {
   VStatusChip,
 } from "../../components/vui";
 import type { VStatusTone } from "../../components/vui";
+import { useShellI18n } from "../../i18n/useShellI18n";
 import css from "./TeamHypothesisRoundTimeline.styles";
 
 export type TeamHypothesisRoundTimelineProps = {
@@ -130,6 +131,8 @@ function RoundCard({ round, roundIndex }: { round: HypothesisRoundRecord; roundI
 }
 
 export function TeamHypothesisRoundTimeline({ teamId, questionId }: TeamHypothesisRoundTimelineProps) {
+  const { lang } = useShellI18n();
+  const isZh = lang === "zh";
   const roundsQuery = useQuery({
     queryKey: queryKeys.teamHypothesisRounds(teamId),
     queryFn: () => fetchHypothesisRounds(teamId),
@@ -138,11 +141,11 @@ export function TeamHypothesisRoundTimeline({ teamId, questionId }: TeamHypothes
   });
 
   if (roundsQuery.isPending) {
-    return <VStateSurface title="正在读取假说评审轮次" tone="loading" />;
+    return <VStateSurface title={isZh ? "正在读取假说评审轮次" : "Loading hypothesis review rounds"} tone="loading" />;
   }
   if (roundsQuery.isError || !roundsQuery.data) {
     return (
-      <VEmptyState title="假说评审轮次不可用">
+      <VEmptyState title={isZh ? "假说评审轮次不可用" : "Hypothesis review rounds unavailable"}>
         {roundsQuery.error instanceof Error ? <code>{roundsQuery.error.message}</code> : null}
       </VEmptyState>
     );

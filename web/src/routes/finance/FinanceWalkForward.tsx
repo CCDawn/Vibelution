@@ -37,16 +37,16 @@ export function FinanceWalkForward({ agentId, sourceRunId, zh, onSelectRun }: { 
     {open ? <VSurface tone="panel" padding="normal" className={styles.panel}>
       <p className={styles.note}>{zh ? "每轮先用训练区间比较 40% / 60% / 80% 仓位上限，再独立测试胜出参数。复用已选记录的冻结行情，每段重新调用模型。" : "Each fold selects a 40% / 60% / 80% position cap on training data, then tests the winner independently. Uses the selected run’s frozen prices with new model calls."}</p>
       <div className={styles.row}>
-        <label className={styles.field}>{zh ? "训练交易日" : "Train sessions"}<VInput type="number" aria-label="滚动训练交易日" min={2} max={2500} value={String(train)} disabled={pending} onChange={event => setTrain(Number(event.target.value))} /></label>
-        <label className={styles.field}>{zh ? "测试交易日" : "Test sessions"}<VInput type="number" aria-label="滚动测试交易日" min={2} max={1250} value={String(test)} disabled={pending} onChange={event => setTest(Number(event.target.value))} /></label>
-        <label className={styles.field}>{zh ? "总 Token 上限" : "Total token cap"}<VInput type="number" aria-label="滚动验证Token上限" min={512} max={2_000_000} value={String(budget)} disabled={pending} onChange={event => setBudget(Number(event.target.value))} /></label>
+        <label className={styles.field}>{zh ? "训练交易日" : "Train sessions"}<VInput type="number" aria-label={zh ? "滚动训练交易日" : "Walk-forward training sessions"} min={2} max={2500} value={String(train)} disabled={pending} onChange={event => setTrain(Number(event.target.value))} /></label>
+        <label className={styles.field}>{zh ? "测试交易日" : "Test sessions"}<VInput type="number" aria-label={zh ? "滚动测试交易日" : "Walk-forward test sessions"} min={2} max={1250} value={String(test)} disabled={pending} onChange={event => setTest(Number(event.target.value))} /></label>
+        <label className={styles.field}>{zh ? "总 Token 上限" : "Total token cap"}<VInput type="number" aria-label={zh ? "滚动验证Token上限" : "Walk-forward token cap"} min={512} max={2_000_000} value={String(budget)} disabled={pending} onChange={event => setBudget(Number(event.target.value))} /></label>
         <VButton isDisabled={pending || !sourceRunId || !valid} onPress={() => void perform(async () => { if (!sourceRunId) return; await accept(await previewWalkForward(agentId, sourceRunId, { trainSessions: train, testSessions: test, stepSessions: test, maxTokens: budget, candidates: [40, 60, 80].map(value => ({ candidateId: `cap-${value}`, maxPositionPct: value })) })); })}>{zh ? "预检滚动计划" : "Preview plan"}</VButton>
       </div>
       {!sourceRunId ? <p className={styles.note}>{zh ? "先选择一条已有回测，使用其冻结行情。" : "Select an existing run to reuse its frozen prices."}</p> : null}
       {error ? <VStateSurface tone="error" density="compact" title={error} actions={<VButton onPress={() => setError("")}>{zh ? "关闭提示" : "Dismiss"}</VButton>} /> : null}
       {workflows.isError ? <VStateSurface tone="error" density="compact" title={workflows.error?.message || (zh ? "读取失败" : "Unable to load workflows")} actions={<VButton isPending={workflows.isFetching} isDisabled={workflows.isFetching} onPress={() => void workflows.refetch()}>{zh ? "重新读取" : "Reload workflows"}</VButton>} /> : null}
       {workflows.isPending ? <VStateSurface tone="loading" busy density="compact" title={zh ? "读取滚动计划" : "Loading workflows"} /> : null}
-      {items.length > 1 ? <VSelect aria-label="滚动验证记录" selectedKey={shown?.workflowId} options={items.map(item => ({ id: item.workflowId, label: `${zh ? labels[item.status] : item.status} · ${new Date(item.createdAt).toLocaleString()}` }))} onSelectionChange={value => setSelectedId(String(value))} /> : null}
+      {items.length > 1 ? <VSelect aria-label={zh ? "滚动验证记录" : "Walk-forward validation records"} selectedKey={shown?.workflowId} options={items.map(item => ({ id: item.workflowId, label: `${zh ? labels[item.status] : item.status} · ${new Date(item.createdAt).toLocaleString()}` }))} onSelectionChange={value => setSelectedId(String(value))} /> : null}
       {shown ? <>
         <div className={styles.row}>
           <strong className={styles.status}>{zh ? labels[shown.status] : shown.status} · {shown.folds.length} {zh ? "轮" : "folds"}</strong>
@@ -57,7 +57,7 @@ export function FinanceWalkForward({ agentId, sourceRunId, zh, onSelectRun }: { 
           <VButton variant="ghost" icon={<Download size={14} />} isDisabled={pending} onPress={() => void perform(() => exportWalkForward(agentId, shown.workflowId))}>JSON</VButton>
         </div>
         {shown.terminalReason ? <VStateSurface tone="error" density="compact" title={shown.terminalReason} /> : null}
-        <div className={styles.table}><VDenseTable ariaLabel="滚动样本外验证各轮结果" rows={shown.folds} getRowKey={row => row.foldId} emptyText={zh ? "没有完整窗口" : "No complete folds"} columns={[
+        <div className={styles.table}><VDenseTable ariaLabel={zh ? "滚动样本外验证各轮结果" : "Walk-forward fold results"} rows={shown.folds} getRowKey={row => row.foldId} emptyText={zh ? "没有完整窗口" : "No complete folds"} columns={[
           { id: "train", header: zh ? "训练区间" : "Training", render: row => `${row.trainStart} — ${row.trainEnd}` },
           { id: "test", header: zh ? "测试区间" : "Test", render: row => `${row.testStart} — ${row.testEnd}` },
           { id: "candidate", header: zh ? "选定仓位上限" : "Selected cap", render: row => { const candidate = shown.candidates.find(item => item.candidateId === row.selectedCandidateId); return candidate ? `${candidate.maxPositionPct}%` : "—"; } },

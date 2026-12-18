@@ -169,6 +169,29 @@ describe("VCanvasWorkbenchPage responsive contract", () => {
     expect(drawer?.closest('[data-vui="dialog-content"]')?.className).toContain("!h-[64dvh]");
   });
 
+  it("uses an English accessible name for responsive canvas controls in English mode", () => {
+    setViewport(1000);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() => {
+      root?.render(
+        <VCanvasWorkbenchPage
+          lang="en"
+          title="Research canvas"
+          canvas={<div>Canvas</div>}
+          hideHeader
+          rail={<div>Rail</div>}
+          inspector={<div>Inspector</div>}
+          responsive={{ enabled: true, rail: { label: "Stages" }, inspector: { label: "Inspector" } }}
+        />,
+      );
+    });
+    expect(
+      host.querySelector('[data-vui="canvas-workbench-responsive-controls"]')?.getAttribute("aria-label"),
+    ).toBe("Canvas workspace panels");
+  });
+
   it("turns both side slots into independently toggled drawers below 900px", () => {
     const container = renderPage(800, true);
 

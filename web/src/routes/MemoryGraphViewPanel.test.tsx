@@ -3,7 +3,9 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { MemoryKnowledgeGraphEdge, MemoryKnowledgeGraphNode, MemoryKnowledgeGraphPayload } from "../api/types";
+import { queryKeys } from "../api/queryKeys";
 import { VuiProvider } from "../components/vui";
 import { MemoryGraphViewPanel, type MemoryGraphViewPanelCopy } from "./MemoryGraphViewPanel";
 
@@ -127,6 +129,7 @@ type HarnessOptions = {
   initialQuery?: string;
   onRetry?: () => void;
   withTeam?: boolean;
+  lang?: "zh" | "en";
   onActorChange?: (agentId: string) => void;
   onTeamChange?: (teamId: string) => void;
 };
@@ -192,11 +195,14 @@ let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
 async function renderPanel(options: HarnessOptions = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryDefaults(queryKeys.configPublic(), { staleTime: Number.POSITIVE_INFINITY });
+  client.setQueryData(queryKeys.configPublic(), { language: options.lang ?? "zh" });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<Harness {...options} />);
+    root!.render(<QueryClientProvider client={client}><Harness {...options} /></QueryClientProvider>);
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -353,5 +359,22 @@ describe("MemoryGraphViewPanel", () => {
     expect(staleView.querySelector('[data-testid="mock-graph-canvas"]')?.dataset.nodeIds).toBe("alpha,beta,gamma");
     await click(Array.from(staleView.querySelectorAll("button")).find(button => button.textContent?.includes("重试")) ?? null);
     expect(retryCount).toBe(2);
+  });
+
+  it("uses English accessibility labels for graph tools and the relation inspector", async () => {
+    const view = await renderPanel({ lang: "en", withTeam: true });
+    expect(view.querySelector('button[aria-label="Team scope"]')).not.toBeNull();
+    expect(view.querySelector('button[aria-label="Read as"]')).not.toBeNull();
+    expect(view.querySelector('button[aria-label="Reset view"]')).not.toBeNull();
+    expect(view.querySelector('button[aria-label="Node list"]')).not.toBeNull();
+
+    await click(view.querySelector('[data-testid="canvas-edge-alpha-beta"]'));
+    expect(view.querySelector('[aria-label="Relation and evidence"]')).not.toBeNull();
+    await click(view.querySelector('button[aria-label="Close details"]'));
+    expect(view.querySelector('[data-vui-region="memory-graph-inspector"]')).toBeNull();
+
+    await click(view.querySelector('[data-testid="canvas-node-alpha"]'));
+    await click(view.querySelector('button[aria-label="Close details"]'));
+    expect(view.querySelector('[data-vui-region="memory-graph-inspector"]')).toBeNull();
   });
 });

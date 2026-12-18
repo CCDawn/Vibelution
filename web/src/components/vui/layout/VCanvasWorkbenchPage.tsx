@@ -45,8 +45,10 @@ export type VCanvasWorkbenchResponsiveConfig = {
 
 export type VCanvasWorkbenchResponsiveMode = "wide" | "compact" | "narrow";
 
-export type VCanvasWorkbenchPageProps = Omit<ComponentPropsWithoutRef<"section">, "children"> & {
+export type VCanvasWorkbenchPageProps = Omit<ComponentPropsWithoutRef<"section">, "children" | "lang"> & {
   ariaLabel?: string;
+  /** Accessibility label language; falls back to the document language. */
+  lang?: "zh" | "en";
   eyebrow?: ReactNode;
   title: ReactNode;
   meta?: ReactNode;
@@ -83,6 +85,12 @@ export type VCanvasWorkbenchPageProps = Omit<ComponentPropsWithoutRef<"section">
 
 const RESPONSIVE_CONTROLS_CLASS =
   "relative z-30 flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] px-2 py-1.5 min-[1280px]:hidden";
+
+function resolveCanvasLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
 
 function viewportMode(): VCanvasWorkbenchResponsiveMode {
   if (typeof window === "undefined") return "wide";
@@ -232,6 +240,7 @@ function ResponsiveDrawerToggle({
  */
 export function VCanvasWorkbenchPage({
   ariaLabel,
+  lang,
   eyebrow,
   title,
   meta,
@@ -257,6 +266,7 @@ export function VCanvasWorkbenchPage({
   className,
   ...props
 }: VCanvasWorkbenchPageProps) {
+  const isZh = resolveCanvasLang(lang) === "zh";
   const resizeConfig = layoutId
     ? { layoutId, enabled: true as const, ...resize }
     : false;
@@ -307,7 +317,7 @@ export function VCanvasWorkbenchPage({
       <div data-vui="canvas-workbench-body" className={cn(VUI_PAGE_BODY_FILL_CLASS, "min-h-0 flex-1")}>
         {responsiveEnabled && (showRailToggle || showInspectorToggle) ? (
           <div
-            aria-label="画布工作区面板"
+            aria-label={isZh ? "画布工作区面板" : "Canvas workspace panels"}
             className={RESPONSIVE_CONTROLS_CLASS}
             data-vui="canvas-workbench-responsive-controls"
           >

@@ -12,7 +12,14 @@ const EMPTY_HIGHLIGHTS: string[] = [];
 
 type WebGlState = "pending" | "ready" | "failed";
 
+function resolveMemoryGraphLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
+
 export function ShadcnMemoryGraphCanvas(props: VMemoryGraphCanvasProps) {
+  const isZh = resolveMemoryGraphLang(props.lang) === "zh";
   const {
     nodes,
     edges,
@@ -196,7 +203,7 @@ export function ShadcnMemoryGraphCanvas(props: VMemoryGraphCanvasProps) {
       data-flat={flat ? "true" : "false"}
       data-zoom-level="overview"
       role="region"
-      aria-label="交互式记忆知识图谱"
+      aria-label={isZh ? "交互式记忆知识图谱" : "Interactive memory knowledge graph"}
       aria-busy={webglState === "pending"}
     >
       <div
@@ -209,13 +216,13 @@ export function ShadcnMemoryGraphCanvas(props: VMemoryGraphCanvasProps) {
         ref={labelLayerRef}
         className={styles.labels}
         role="group"
-        aria-label="图谱节点与关系"
+        aria-label={isZh ? "图谱节点与关系" : "Graph nodes and relations"}
         hidden={webglState === "failed"}
       />
       {appearance === "cosmos" && !flat && webglState === "ready" && <div className={styles.spatialControls}>
         <span className={styles.spatialHint}>拖动旋转 · 滚轮缩放</span>
-        <ShadcnButton variant="ghost" aria-label="从侧面查看三维图谱" onClick={() => engineRef.current?.setView("side")}>侧视</ShadcnButton>
-        <ShadcnButton variant="ghost" aria-label="从上方查看三维图谱" onClick={() => engineRef.current?.setView("top")}>俯视</ShadcnButton>
+        <ShadcnButton variant="ghost" aria-label={isZh ? "从侧面查看三维图谱" : "View 3D graph from the side"} onClick={() => engineRef.current?.setView("side")}>侧视</ShadcnButton>
+        <ShadcnButton variant="ghost" aria-label={isZh ? "从上方查看三维图谱" : "View 3D graph from above"} onClick={() => engineRef.current?.setView("top")}>俯视</ShadcnButton>
         <ShadcnButton variant="ghost" data-orbit-toggle aria-pressed={orbiting} onClick={() => engineRef.current?.setOrbit(!orbiting)}>
           {orbiting ? <Pause size={13} /> : <Play size={13} />}{orbiting ? "暂停环绕" : "自动环绕"}
         </ShadcnButton>
@@ -224,7 +231,7 @@ export function ShadcnMemoryGraphCanvas(props: VMemoryGraphCanvasProps) {
         <div className={styles.loading} role="status">正在渲染记忆图谱…</div>
       ) : null}
       {webglState === "failed" ? (
-        <div className={styles.fallback} role="region" aria-label="记忆图谱节点列表">
+        <div className={styles.fallback} role="region" aria-label={isZh ? "记忆图谱节点列表" : "Memory graph node list"}>
           <p className={styles.fallbackIntro} role="status">{fallbackText}</p>
           <ul className={styles.fallbackList}>
             {nodes.map((node) => (

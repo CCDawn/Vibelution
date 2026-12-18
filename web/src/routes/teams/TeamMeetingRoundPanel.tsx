@@ -12,6 +12,7 @@ import {
   VEmptyState,
   VStateSurface,
 } from "../../components/vui";
+import { useShellI18n } from "../../i18n/useShellI18n";
 import { MeetingRoundDisplay } from "./meetingRoundDisplay";
 import css from "./TeamMeetingRoundPanel.styles";
 
@@ -21,6 +22,8 @@ export type TeamMeetingRoundPanelProps = {
 };
 
 export function TeamMeetingRoundPanel({ teamId, questionId }: TeamMeetingRoundPanelProps) {
+  const { lang } = useShellI18n();
+  const isZh = lang === "zh";
   const contextQuery = useQuery({
     queryKey: queryKeys.hypothesisFirstSelectionContext(teamId, questionId),
     queryFn: () => fetchHypothesisSelectionContext(teamId, questionId),
@@ -64,14 +67,14 @@ export function TeamMeetingRoundPanel({ teamId, questionId }: TeamMeetingRoundPa
   if (contextQuery.isPending) {
     return (
       <section className={css.section} id="hypothesis-first-meeting">
-        <VStateSurface title="正在解析讨论入口" tone="loading" />
+        <VStateSurface title={isZh ? "正在解析讨论入口" : "Resolving discussion entry"} tone="loading" />
       </section>
     );
   }
   if (contextQuery.isError) {
     return (
       <section className={css.section} id="hypothesis-first-meeting">
-        <VEmptyState title="讨论入口读取失败">
+        <VEmptyState title={isZh ? "讨论入口读取失败" : "Failed to load discussion entry"}>
           <p className={css.hint}>请稍后重试。</p>
           <VButton variant="secondary" onClick={() => void contextQuery.refetch()}>
             重试
@@ -83,18 +86,18 @@ export function TeamMeetingRoundPanel({ teamId, questionId }: TeamMeetingRoundPa
   if (!meetingRoundId) {
     return (
       <section className={css.section} id="hypothesis-first-meeting">
-        <VEmptyState title="尚未开启讨论">
+        <VEmptyState title={isZh ? "尚未开启讨论" : "Discussion not started"}>
           <p className={css.hint}>候选生成或记录假说选择后，系统会开启对应讨论。</p>
         </VEmptyState>
       </section>
     );
   }
   if (roundQuery.isPending) {
-    return <VStateSurface title={`正在读取会议轮次 ${meetingRoundId}`} tone="loading" />;
+    return <VStateSurface title={isZh ? `正在读取会议轮次 ${meetingRoundId}` : `Loading meeting round ${meetingRoundId}`} tone="loading" />;
   }
   if (roundQuery.isError || !roundQuery.data) {
     return (
-      <VEmptyState title="会议轮次不可用">
+      <VEmptyState title={isZh ? "会议轮次不可用" : "Meeting rounds unavailable"}>
         {roundQuery.error instanceof Error ? <code>{roundQuery.error.message}</code> : null}
       </VEmptyState>
     );

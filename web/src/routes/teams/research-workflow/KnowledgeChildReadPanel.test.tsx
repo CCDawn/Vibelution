@@ -17,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   fetchLedger: vi.fn(),
   fetchMissingLinks: vi.fn(),
   waive: vi.fn(),
+  lang: "zh" as "zh" | "en",
+  run: vi.fn(),
 }));
 vi.mock("../../../api/research-workflow", () => ({
   fetchResearchWorkflowResearchLedger: mocks.fetchLedger,
@@ -26,7 +28,9 @@ vi.mock("../../../api/researchWorkflow", () => ({
   waiveEvidenceGraphMissingLink: mocks.waive,
   fetchResearchWorkflowHandoffs: vi.fn(),
 }));
-vi.mock("../../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: "zh" }) }));
+vi.mock("../../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: mocks.lang }) }));
+vi.mock("./useResearchWorkflowRun", () => ({ useResearchWorkflowRun: mocks.run }));
+vi.mock("./useResearchWorkflowInsights", () => ({ useResearchWorkflowInsights: () => ({}) }));
 
 import { KnowledgeChildReadPanel } from "./KnowledgeChildNodeInspector";
 
@@ -93,6 +97,8 @@ beforeEach(() => {
   mocks.fetchLedger.mockReset();
   mocks.fetchMissingLinks.mockReset();
   mocks.waive.mockReset();
+  mocks.run.mockReset();
+  mocks.lang = "zh";
   document.body.innerHTML = "";
 });
 
@@ -330,6 +336,28 @@ describe("KnowledgeChildReadPanel evidence waiver mount", () => {
       expect(mocks.waive).toHaveBeenCalledTimes(1);
       expect(mocks.waive.mock.calls[0][0]).toMatchObject({ runId: CHILD_RUN_ID, teamId: TEAM });
       expect(document.body.querySelector('[data-testid="graph-missing-link-waived"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      container.remove();
+    }
+  });
+
+  it("localizes the knowledge child timeline error surface in English", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    mocks.lang = "en";
+    mocks.run.mockReturnValue({ error: "boom", run: null, lastSequence: 0, refresh: vi.fn() });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      await act(async () => root.render(
+        <QueryClientProvider client={client}>
+          <KnowledgeChildReadPanel teamId={TEAM} runId={CHILD_RUN_ID} nodeId="source_finding" panel="timeline" />
+        </QueryClientProvider>,
+      ));
+      expect(container.textContent).toContain("Failed to load knowledge subflow records");
     } finally {
       await act(async () => root.unmount());
       client.clear();

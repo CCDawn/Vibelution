@@ -9,7 +9,7 @@ function LoadingText({ loading, children }: { loading: boolean; children: ReactN
   return loading ? <span className={styles.loadingText}><span className={styles.loadingMeasure}>{children}</span><VSkeleton className={styles.loadingBar}/></span> : children;
 }
 
-export function WorkflowStart({ onCreate, onTemplate, loading = false }: { onCreate: () => void; onTemplate: (id: string) => void; loading?: boolean }) {
+export function WorkflowStart({ onCreate, onTemplate, loading = false, lang = "zh" }: { onCreate: () => void; onTemplate: (id: string) => void; loading?: boolean; lang?: "zh" | "en" }) {
   const text = (children: ReactNode) => <LoadingText loading={loading}>{children}</LoadingText>;
   return <div data-team-workspace-start data-team-loading-content={loading || undefined} aria-hidden={loading || undefined} inert={loading || undefined} className={[styles.canvas, loading && styles.loadingIcons].filter(Boolean).join(" ")}>
     <section className={styles.content}>
@@ -18,7 +18,7 @@ export function WorkflowStart({ onCreate, onTemplate, loading = false }: { onCre
           <h2 className={styles.title}>{text("从一个流程开始协作")}</h2>
           <p className={styles.hint}>{text("选择模板后，可以调整步骤和负责人。")}</p>
         </div>
-        <VButton icon={<Plus size={15}/>} isDisabled={loading} onClick={onCreate} title="从空白开始">{text("创建流程")}</VButton>
+        <VButton icon={<Plus size={15}/>} isDisabled={loading} onClick={onCreate} title={lang === "zh" ? "从空白开始" : "Start from blank"}>{text("创建流程")}</VButton>
       </header>
       <h3 className={styles.srOnly}>流程模板</h3>
       <div className={styles.templates}>

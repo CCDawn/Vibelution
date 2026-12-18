@@ -311,7 +311,7 @@ export function AgentModelPicker({
             closePromoteConfirm();
           }
         }}
-        title="添加并使用模型"
+        title={lang === "zh" ? "添加并使用模型" : "Add and use model"}
         description="此操作将修改 模型库配置，并只更新当前 Agent 的模型绑定。"
         tone="neutral"
         confirmLabel="添加并使用"

@@ -140,3 +140,10 @@ it("keeps a list failure visible after dismissing a separate operation failure",
   expect(node.textContent).toContain("计划列表离线");
   expect(node.textContent).toContain("重新读取");
 });
+it("uses English accessibility labels for walk-forward fields in English mode", async () => {
+  await act(async () => root.render(<QueryClientProvider client={client}><FinanceWalkForward agentId="a" sourceRunId="source" zh={false} onSelectRun={vi.fn()} /></QueryClientProvider>));
+  await click("Walk-forward validation");
+  for (const label of ["Walk-forward training sessions", "Walk-forward test sessions", "Walk-forward token cap"]) {
+    expect(node.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+  }
+});

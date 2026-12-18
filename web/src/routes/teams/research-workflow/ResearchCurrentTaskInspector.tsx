@@ -31,6 +31,7 @@ export type ResearchCurrentTaskInspectorProps = {
   onRetryDispatch?: () => void;
   retryPending?: boolean;
   error?: string | null;
+  lang?: "zh" | "en";
 };
 
 export function ResearchCurrentTaskInspector({
@@ -42,7 +43,9 @@ export function ResearchCurrentTaskInspector({
   onRetryDispatch,
   retryPending = false,
   error,
+  lang = "zh",
 }: ResearchCurrentTaskInspectorProps) {
+  const isZh = lang === "zh";
   const task = context.currentTask;
   // Read panels never inherit a mutation belonging to the main task.
   const readPanel = context.view.panel === "evidence" || context.view.panel === "timeline";
@@ -63,7 +66,7 @@ export function ResearchCurrentTaskInspector({
         : "正在读取当前任务";
     return (
       <section
-        aria-label="当前任务操作"
+        aria-label={isZh ? "当前任务操作" : "Current task actions"}
         className={styles.root}
         data-vui="research-current-task-inspector"
         data-load-state={context.loadState}
@@ -92,7 +95,7 @@ export function ResearchCurrentTaskInspector({
   const taskError = presentResearchWorkflowError(task.detail);
   return (
     <section
-      aria-label={historyMode ? "所选节点详情" : "当前任务操作"}
+      aria-label={historyMode ? (isZh ? "所选节点详情" : "Selected node details") : (isZh ? "当前任务操作" : "Current task actions")}
       className={styles.root}
       data-vui="research-current-task-inspector"
       data-history-mode={historyMode ? "true" : "false"}
@@ -125,7 +128,7 @@ export function ResearchCurrentTaskInspector({
                 closeLabel="收起"
                 defaultOpen={false}
               />
-              <ul className={styles.errorSteps} aria-label="处理建议">
+              <ul className={styles.errorSteps} aria-label={isZh ? "处理建议" : "Suggested actions"}>
                 {taskError.bodyZh.split("；").filter(Boolean).map((step, index) => <li key={index}>{step}</li>)}
               </ul>
             </>

@@ -32,7 +32,14 @@ export type TeamsCanvasComposerProps = {
   hideInspector?: boolean;
   styles: Record<string, string>;
   validationValid?: boolean;
+  lang?: "zh" | "en";
 };
+
+function resolveLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
 
 export function TeamsCanvasComposer({
   className = "",
@@ -51,7 +58,10 @@ export function TeamsCanvasComposer({
   researchCanvasReadOnly = false,
   hideInspector = false,
   validationValid = true,
+  lang,
 }: TeamsCanvasComposerProps) {
+  const resolvedLang = resolveLang(lang);
+  const isZh = resolvedLang === "zh";
   const canvasBody = researchFlowSlot ? (
     <div
       className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
@@ -76,6 +86,7 @@ export function TeamsCanvasComposer({
       resize={resize}
       shellTestId="team-shell-workspace"
       shellMode="canvas"
+      lang={resolvedLang}
       ariaLabel={ariaLabel}
       title={title}
       responsive={{
@@ -89,7 +100,7 @@ export function TeamsCanvasComposer({
       toolbar={toolbar}
       canvas={canvasBody}
       inspectorTitle={inspectorTitle}
-      inspectorActions={!validationValid ? <AlertTriangle size={16} aria-label="画布校验异常" /> : researchCanvasReadOnly ? <Eye size={16} aria-label="只读画布" /> : undefined}
+      inspectorActions={!validationValid ? <AlertTriangle size={16} aria-label={isZh ? "画布校验异常" : "Canvas validation issue"} /> : researchCanvasReadOnly ? <Eye size={16} aria-label={isZh ? "只读画布" : "Read-only canvas"} /> : undefined}
       inspector={hideInspector ? undefined : <div data-vui-region="teams-inspector" data-composer="teams-canvas">{inspectorBody}</div>}
     />
   );

@@ -93,4 +93,12 @@ describe("financial PDF import and native review", () => {
     expect(button("提交本页审核").disabled).toBe(true);
     expect(stageFinancialPdf).not.toHaveBeenCalled();
   });
+
+  it("uses English accessibility labels for the filing import form", async () => {
+    await act(async () => root.render(<MemoryRouter><QueryClientProvider client={new QueryClient()}><FinanceEvidenceImport agentId="finance" knowledgeBaseId="agent:finance:kb-financial-reports" stock={{ symbol: "sh600519", ticker: "600519", name: "贵州茅台", market: "上交所" }} sourceUrl={url} zh={false} /></QueryClientProvider></MemoryRouter>));
+    await click("Import PDF");
+    for (const label of ["Official filing PDF URL", "Filing PDF file", "Filing company", "Filing CN ticker", "Filing period", "Filing published date"]) {
+      expect(document.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    }
+  });
 });

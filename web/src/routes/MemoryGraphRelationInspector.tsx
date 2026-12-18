@@ -5,16 +5,16 @@ import styles from "./MemoryGraphRelationInspector.styles";
 
 const sourceTypeLabels: Record<string, string> = { candidate: "已审核入库记录", review_record: "入库审核记录", source: "研究来源", source_artifact: "来源资料", paper_note: "论文笔记", mechanism: "机制记录", neuro_mechanism: "神经机制记录", mechanism_mapping: "机制映射记录", web: "网页来源", file: "文件来源" };
 
-export function MemoryGraphRelationInspector({ edge, nodes, onNavigate, onBack }: {
+export function MemoryGraphRelationInspector({ edge, nodes, onNavigate, onBack, lang = "zh" }: {
   edge: MemoryKnowledgeGraphEdge; nodes: MemoryKnowledgeGraphNode[];
-  onNavigate: (id: string) => void; onBack: () => void;
+  onNavigate: (id: string) => void; onBack: () => void; lang?: "zh" | "en";
 }) {
   const source = nodes.find(node => node.id === edge.source);
   const target = nodes.find(node => node.id === edge.target);
   const evidenceIds = Array.isArray(edge.metadata.evidenceNodeIds) ? edge.metadata.evidenceNodeIds.filter((id): id is string => typeof id === "string") : [];
   const evidence = nodes.filter(node => evidenceIds.includes(node.id) || ([source?.id, target?.id].includes(node.id) && ["source_artifact", "official_research_ref"].includes(node.type)));
   const reason = typeof edge.metadata.reason === "string" ? edge.metadata.reason : "关系名称与方向来自已有记录，不将相关性当作事实支持。";
-  return <section className={styles.panel} aria-label="关系与依据">
+  return <section className={styles.panel} aria-label={lang === "zh" ? "关系与依据" : "Relation and evidence"}>
     <VButton variant="ghost" icon={<ArrowLeft size={14} />} onClick={onBack}>返回节点</VButton>
     <h2 className={styles.title}>{edge.label || edge.type}</h2>
     <p className={styles.sourceEmpty}>{edge.metadata.status === "candidate" ? "待确认关联" : "已记录关系"}</p>

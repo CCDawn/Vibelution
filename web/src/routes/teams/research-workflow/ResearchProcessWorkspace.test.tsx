@@ -321,11 +321,11 @@ function blockedFormalStateV2(): Record<string, unknown> {
   });
 }
 
-async function renderWorkspace() {
+async function renderWorkspace(lang: "zh" | "en" = "zh") {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(queryKeys.configPublic(), { staleTime: Number.POSITIVE_INFINITY });
-  queryClient.setQueryData(queryKeys.configPublic(), { language: "zh" });
+  queryClient.setQueryData(queryKeys.configPublic(), { language: lang });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -333,7 +333,7 @@ async function renderWorkspace() {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <RouteProbe />
-        <ResearchProcessWorkspace teamId="research-team" lang="zh" />
+        <ResearchProcessWorkspace teamId="research-team" lang={lang} />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -377,6 +377,14 @@ describe("ResearchProcessWorkspace", () => {
     expect(button).toBeDefined();
     await act(async () => button?.click());
     expect(harness.location.openPanel).toHaveBeenCalledWith("team");
+  });
+
+  it("uses English accessibility labels for inspector navigation and the task region", async () => {
+    const rendered = await renderWorkspace("en");
+    root = rendered.root;
+    expect(rendered.container.querySelector('[aria-label="Detail scope"]')).not.toBeNull();
+    const inspector = rendered.container.querySelector('[data-vui="research-current-task-inspector"]');
+    expect(inspector?.getAttribute("aria-label")).toBe("Current task actions");
   });
 
   it("keeps the global progress surface available when a run cannot load", async () => {

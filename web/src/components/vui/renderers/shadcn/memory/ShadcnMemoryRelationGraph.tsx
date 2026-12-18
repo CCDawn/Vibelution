@@ -85,7 +85,14 @@ function relationLayout(nodes: MemoryKnowledgeGraphNode[], edges: MemoryKnowledg
   return { height, positions, relations };
 }
 
-export function ShadcnMemoryRelationGraph({ nodes, edges, selectedNodeId, selectedEdgeId, onSelectNode, onSelectEdge }: VMemoryGraphCanvasProps) {
+function resolveRelationLang(lang?: "zh" | "en"): "zh" | "en" {
+  if (lang) return lang;
+  if (typeof document === "undefined") return "zh";
+  return document.documentElement.lang.toLowerCase().startsWith("en") ? "en" : "zh";
+}
+
+export function ShadcnMemoryRelationGraph({ nodes, edges, selectedNodeId, selectedEdgeId, onSelectNode, onSelectEdge, lang }: VMemoryGraphCanvasProps) {
+  const isZh = resolveRelationLang(lang) === "zh";
   const hostRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const markerId = "memory-relation-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -119,12 +126,12 @@ export function ShadcnMemoryRelationGraph({ nodes, edges, selectedNodeId, select
   const candidate = (edge: MemoryKnowledgeGraphEdge) => edge.metadata.status === "candidate";
   return (
     <div ref={hostRef} className="relative h-full min-h-0 min-w-0 flex-1 overflow-auto" role="region"
-      aria-label="带方向和中文名称的知识关系图" data-memory-graph-mode="relations" data-relation-layout={geometry ? "graph" : "list"}>
+      aria-label={isZh ? "带方向和中文名称的知识关系图" : "Directed knowledge relation graph"} data-memory-graph-mode="relations" data-relation-layout={geometry ? "graph" : "list"}>
       {nodes.length === 0 ? <p className="p-4 text-vui-sm text-[var(--fg-tertiary)]" role="status">当前范围没有可见节点。</p> : !geometry ? (
         <div className="grid min-w-0 gap-4 p-4">
           <p className="text-vui-xs text-[var(--fg-tertiary)]">按关系阅读，点选查看解释与依据。</p>
           {visibleEdges.length === 0 ? <p role="status" className="text-vui-sm text-[var(--fg-secondary)]">当前范围没有可见关系，可阅读下方节点的标题和摘要。</p> : null}
-          <ul className="m-0 grid min-w-0 list-none gap-3 p-0" aria-label="知识关系列表">
+          <ul className="m-0 grid min-w-0 list-none gap-3 p-0" aria-label={isZh ? "知识关系列表" : "Knowledge relations list"}>
             {visibleEdges.map(edge => <li key={edge.id} className="min-w-0">
               <ShadcnButton className={`${buttonClass} w-full !justify-start ${candidate(edge) ? "!border-dashed" : ""}`} aria-label={relationName(edge)} aria-pressed={selectedEdgeId === edge.id}
                 data-relation-id={edge.id} data-candidate={candidate(edge)} isDisabled={!onSelectEdge} onClick={() => onSelectEdge?.(edge.id)}>
@@ -136,9 +143,9 @@ export function ShadcnMemoryRelationGraph({ nodes, edges, selectedNodeId, select
               </ShadcnButton>
             </li>)}
           </ul>
-          <div className="grid min-w-0 gap-2" role="group" aria-label="节点详情">
+          <div className="grid min-w-0 gap-2" role="group" aria-label={isZh ? "节点详情" : "Node details"}>
             {nodes.map(node => <ShadcnButton key={node.id} className={`${buttonClass} w-full !justify-start`}
-              aria-label={`查看${node.label}`} aria-pressed={selectedNodeId === node.id} data-node-id={node.id} onClick={() => onSelectNode(node.id)}><span className="block min-w-0"><small className="mb-1 block text-vui-xs text-[var(--fg-tertiary)]">{nodeKind(node)}</small><strong className="block font-medium">{node.label}</strong>{node.summary && <span className="mt-2 line-clamp-3 block text-vui-xs leading-relaxed text-[var(--fg-secondary)]">{node.summary}</span>}</span></ShadcnButton>)}
+              aria-label={isZh ? `查看${node.label}` : `View ${node.label}`} aria-pressed={selectedNodeId === node.id} data-node-id={node.id} onClick={() => onSelectNode(node.id)}><span className="block min-w-0"><small className="mb-1 block text-vui-xs text-[var(--fg-tertiary)]">{nodeKind(node)}</small><strong className="block font-medium">{node.label}</strong>{node.summary && <span className="mt-2 line-clamp-3 block text-vui-xs leading-relaxed text-[var(--fg-secondary)]">{node.summary}</span>}</span></ShadcnButton>)}
           </div>
         </div>
       ) : (
@@ -167,7 +174,7 @@ export function ShadcnMemoryRelationGraph({ nodes, edges, selectedNodeId, select
           {nodes.map(node => {
             const point = geometry.positions.get(node.id)!;
             return <ShadcnButton key={node.id} className={`${graphButtonClass} z-20 !w-[156px] !max-w-[156px] !h-[112px] !justify-start text-vui-sm`}
-              aria-label={`查看${node.label}`} aria-pressed={selectedNodeId === node.id} data-node-id={node.id}
+              aria-label={isZh ? `查看${node.label}` : `View ${node.label}`} aria-pressed={selectedNodeId === node.id} data-node-id={node.id}
               onClick={() => onSelectNode(node.id)} style={{ left: point.x, top: point.y }}>{node.label}</ShadcnButton>;
           })}
         </div>

@@ -33,4 +33,13 @@ describe("AgentTeamRelationsPanel", () => {
     expect(markup).not.toContain("可委派");
     expect(markup).not.toContain("人工门禁");
   });
+
+  it("uses English accessible names for the panel and empty state", () => {
+    const markup = renderToStaticMarkup(
+      <AgentTeamRelationsPanel relations={[]} onOpenTeam={() => undefined} lang="en" />,
+    );
+    expect(markup).toContain('aria-label="Team relations"');
+    expect(markup).toContain("Team relations");
+    expect(markup).toContain("This agent has not joined any visible team");
+  });
 });

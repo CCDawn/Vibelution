@@ -11,6 +11,7 @@ import { memoryGraphSlice } from "./memory/memoryGraphSlice";
 import { MemoryGraphRelationInspector } from "./MemoryGraphRelationInspector";
 import styles from "./MemoryGraphViewPanel.styles";
 import { PlatformKnowledgeGraphWorkbench } from "./memory/PlatformKnowledgeGraphWorkbench";
+import { useShellI18n } from "../i18n/useShellI18n";
 const MemoryGraphCanvas = lazy(() => import("./MemoryGraphCanvas").then(module => ({ default: module.MemoryGraphCanvas })));
 
 export type { MemoryGraphRelation } from "./MemoryGraphNodeInspectorPanel";
@@ -80,11 +81,13 @@ type MemoryGraphViewPanelProps = {
 
 export function MemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
   const [scope, setScope] = useState(props.initialScope ?? "platform");
-  return scope === "platform" ? <PlatformKnowledgeGraphWorkbench onAgentView={() => setScope("agent")} /> :
-    <div className={styles.scopeRoot}><div className={styles.scopeToolbar}><VButton variant="ghost" icon={<Layers3 size={14} />} onClick={() => setScope("platform")}>返回平台知识图谱</VButton></div><div className={styles.scopeContent}><AgentMemoryGraphViewPanel {...props} /></div></div>;
+  const { lang } = useShellI18n();
+  return scope === "platform" ? <PlatformKnowledgeGraphWorkbench onAgentView={() => setScope("agent")} lang={lang} /> :
+    <div className={styles.scopeRoot}><div className={styles.scopeToolbar}><VButton variant="ghost" icon={<Layers3 size={14} />} onClick={() => setScope("platform")}>返回平台知识图谱</VButton></div><div className={styles.scopeContent}><AgentMemoryGraphViewPanel {...props} lang={lang} /></div></div>;
 }
 
-function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
+function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps & { lang: "zh" | "en" }) {
+  const isZh = props.lang === "zh";
   const { copy, graphPayload, graphSearchText, activeGraphNodeType, graphTypeEntries, selectedGraphNode,
     onGraphSearchTextChange, onActiveGraphNodeTypeChange, onClearGraphFilters, onSelectGraphNode, onFocusGraphNode } = props;
   const [flat, setFlat] = useState(false);
@@ -140,14 +143,14 @@ function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
   const edge = graphPayload?.edges.find(item => item.id === edgeId);
   const inspector = (selectedGraphNode || edge) && detailOpen ? <div className={styles.atlasInspector} data-vui-region="memory-graph-inspector">
     <div className={styles.atlasDetailHeader}><span>{edge ? "关系与依据" : copy.graphSelectedNode}</span>
-      <VButton aria-label="关闭详情" onClick={close} icon={<X size={16} />} variant="ghost" /></div>
-    {edge ? <MemoryGraphRelationInspector edge={edge} nodes={graphPayload?.nodes ?? []} onNavigate={navigate} onBack={() => { if (!selectedGraphNode) navigate(edge.source); else setEdgeId(""); }} /> :
+      <VButton aria-label={isZh ? "关闭详情" : "Close details"} onClick={close} icon={<X size={16} />} variant="ghost" /></div>
+    {edge ? <MemoryGraphRelationInspector lang={props.lang} edge={edge} nodes={graphPayload?.nodes ?? []} onNavigate={navigate} onBack={() => { if (!selectedGraphNode) navigate(edge.source); else setEdgeId(""); }} /> :
       selectedGraphNode ? <MemoryGraphNodeInspectorPanel copy={copy} selectedGraphNode={selectedGraphNode}
         selectedGraphChildren={props.selectedGraphChildren} selectedGraphRelations={props.selectedGraphRelations}
         selectedGraphDetailItems={props.selectedGraphDetailItems} isGraphNodeDetailFetching={props.isGraphNodeDetailFetching}
         formatTimestamp={props.formatTimestamp} onFocusGraphNode={navigate} onSelectRelation={setEdgeId} /> : null}
   </div> : undefined;
-  return <VCanvasWorkbenchPage hideHeader title={copy.knowledgeGraph} ariaLabel={copy.knowledgeGraph}
+  return <VCanvasWorkbenchPage hideHeader lang={props.lang} title={copy.knowledgeGraph} ariaLabel={copy.knowledgeGraph}
     className={styles.graphWorkspace} domainRecipe="memory-knowledge-workbench" data-vui-recipe="memory-knowledge-workbench"
     data-vui-region="memory-graph-workspace" layoutId={WORKBENCH_LAYOUT_IDS.memory}
     resize={{ sidebar: { id: "filters", defaultWidth: 224, minWidth: 190, maxWidth: 340 }, aside: { id: "inspector", defaultWidth: 336, minWidth: 280, maxWidth: 440 } }}
@@ -157,7 +160,7 @@ function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
       <div><p className={styles.atlasEyebrow}>MEMORY ATLAS</p><h2 className={styles.railTitle}>{copy.knowledgeGraph}</h2></div>
       <label className={styles.atlasSearch}><Search size={16} /><VNativeInput aria-label={copy.graphSearchPlaceholder} placeholder={copy.graphSearchPlaceholder}
         value={graphSearchText} onChange={event => { onGraphSearchTextChange(event.target.value); clearSelection(); }} />
-        {graphSearchText && <VButton variant="ghost" aria-label="清空搜索" icon={<X size={14} />} onClick={() => { onGraphSearchTextChange(""); clearSelection(); }} />}</label>
+        {graphSearchText && <VButton variant="ghost" aria-label={isZh ? "清空搜索" : "Clear search"} icon={<X size={14} />} onClick={() => { onGraphSearchTextChange(""); clearSelection(); }} />}</label>
       <div><p className={styles.atlasEyebrow}>{copy.graphNodeTypes}</p><div className={styles.atlasFilters}>
         {graphTypeEntries.map(([type, count]) => <VButton key={type} variant="ghost" contentLayout="plain" aria-pressed={activeGraphNodeType === type}
           data-active={activeGraphNodeType === type} onClick={() => { onActiveGraphNodeTypeChange(activeGraphNodeType === type ? "" : type); clearSelection(); }}>
@@ -171,8 +174,8 @@ function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
     canvas={<div ref={registerGraphContainer} className={styles.atlasMain} style={graphPaneVariablesStyle} data-vui-region="memory-graph-canvas">
       <div className={styles.atlasHeading}><div><p className={styles.atlasEyebrow}>MEMORY ATLAS</p><h2 className={styles.canvasTitle}>{copy.knowledgeGraph}</h2><p className={styles.canvasHint}>从一个线索开始，沿着关系找到依据。</p></div>
         <div className={styles.scopeControls}>
-          {props.onGraphActorChange && <label className={styles.scopeField}>读取身份<VStringSelect ariaLabel="读取身份" className={styles.scopeSelect}
-            value={props.graphActorAgentId ?? ""} placeholder="选择 Agent"
+          {props.onGraphActorChange && <label className={styles.scopeField}>读取身份<VStringSelect ariaLabel={isZh ? "读取身份" : "Read as"} className={styles.scopeSelect}
+            value={props.graphActorAgentId ?? ""} placeholder={isZh ? "选择 Agent" : "Select Agent"}
             options={[
               ...(!props.graphActorAgentId ? [{ value: "", label: "选择 Agent" }] : []),
               ...(props.graphActorAgentId && !actorChoices.some(actor => actor.agentId === props.graphActorAgentId) ? [{ value: props.graphActorAgentId, label: props.graphActorAgentId }] : []),
@@ -180,8 +183,8 @@ function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
             ]}
             onValueChange={value => changeScope(() => props.onGraphActorChange?.(value))} />
           </label>}
-          {props.onGraphTeamChange && <label className={styles.scopeField}>团队范围<VStringSelect ariaLabel="团队范围" className={styles.scopeSelect}
-            value={props.graphTeamId ?? ""} placeholder="全部可访问团队"
+          {props.onGraphTeamChange && <label className={styles.scopeField}>团队范围<VStringSelect ariaLabel={isZh ? "团队范围" : "Team scope"} className={styles.scopeSelect}
+            value={props.graphTeamId ?? ""} placeholder={isZh ? "全部可访问团队" : "All accessible teams"}
             options={[
               { value: "", label: "全部可访问团队" },
               ...(props.graphTeamId && !teamChoices.some(team => String(team.metadata.teamId ?? "") === props.graphTeamId) ? [{ value: props.graphTeamId, label: props.graphTeamId }] : []),
@@ -196,16 +199,16 @@ function AgentMemoryGraphViewPanel(props: MemoryGraphViewPanelProps) {
       <div className={styles.atlasStage}>
         {!graphPayload && props.isGraphLoading ? <div role="status" className={styles.atlasEmpty}>{copy.loading}</div> : !graphPayload && props.graphError ? <div role="alert" className={styles.atlasEmpty}><strong>图谱加载失败</strong><p>{props.graphError}</p><VButton onClick={props.onRetryGraph}>重试</VButton></div> : slice.nodes.length ? <Suspense fallback={<div role="status" className={styles.atlasEmpty}>{copy.loading}</div>}>
           <MemoryGraphCanvas nodes={slice.nodes} edges={slice.edges} selectedNodeId={selectedId} onSelectNode={select}
-            fallbackText={copy.graphCanvasFallback} flat={flat} focusToken={focusToken} highlightIds={highlightIds}
+            lang={props.lang} fallbackText={copy.graphCanvasFallback} flat={flat} focusToken={focusToken} highlightIds={highlightIds}
             onSelectEdge={id => { setEdgeId(id); setDetailOpen(true); }} />
         </Suspense> : <div role="status" className={styles.atlasEmpty}><Network size={28} /><strong>{graphSearchText || activeGraphNodeType ? "没有找到相关内容" : "当前范围还没有可显示的图谱"}</strong><p>仅展示当前权限范围内已加载的节点。</p></div>}
         <div className={styles.atlasContext}>
           {graphSearchText && <div className={styles.atlasActionRow}><span>{slice.matches.length} 条匹配 · {Math.max(0, slice.nodes.length - slice.matches.length)} 条关联</span><VButton variant="ghost" aria-pressed={matchOnly} onClick={() => { setMatchOnly(value => !value); clearSelection(); }}>{matchOnly ? "恢复关联上下文" : "仅看匹配项"}</VButton></div>}
           {selectedGraphNode && <div className={styles.atlasActionRow}><span className={styles.selectedTitle}>{selectedGraphNode.label}</span><VButton variant="ghost" onClick={() => { setDepth(value => value ? 0 : 1); onClearGraphFilters(); }}>{depth ? "返回全部" : "只看相关"}</VButton>
             {depth === 1 && <VButton variant="ghost" onClick={() => setDepth(2)}>再展开一层</VButton>}{!detailOpen && <VButton variant="ghost" onClick={() => setDetailOpen(true)}>查看详情</VButton>}
-            <VButton variant="ghost" aria-label="取消选择" icon={<X size={14} />} onClick={clearSelection} /></div>}
+            <VButton variant="ghost" aria-label={isZh ? "取消选择" : "Clear selection"} icon={<X size={14} />} onClick={clearSelection} /></div>}
         </div>
-        <div className={styles.atlasTools}><VButton variant="ghost" aria-label="恢复全景" icon={<Maximize2 size={16} />} onClick={reset} /><VButton variant="ghost" aria-label="聚焦选中节点" isDisabled={!selectedId} icon={<Focus size={16} />} onClick={() => setFocusToken(value => value + 1)} /><VButton variant="ghost" aria-label="节点列表" aria-pressed={showList} icon={<List size={16} />} onClick={() => setShowList(value => !value)} /></div>
+        <div className={styles.atlasTools}><VButton variant="ghost" aria-label={isZh ? "恢复全景" : "Reset view"} icon={<Maximize2 size={16} />} onClick={reset} /><VButton variant="ghost" aria-label={isZh ? "聚焦选中节点" : "Focus selected node"} isDisabled={!selectedId} icon={<Focus size={16} />} onClick={() => setFocusToken(value => value + 1)} /><VButton variant="ghost" aria-label={isZh ? "节点列表" : "Node list"} aria-pressed={showList} icon={<List size={16} />} onClick={() => setShowList(value => !value)} /></div>
       </div>
       {graphPayload && props.graphError && <p role="alert" className={styles.refreshError}>刷新失败，当前显示上次加载的图谱。<VButton variant="ghost" onClick={props.onRetryGraph}>重试</VButton></p>}
       <div className={styles.atlasFooter}><span>{copy.graphVisibleNodes}: {slice.nodes.length} · {copy.graphVisibleEdges}: {slice.edges.length}{graphPayload?.summary.truncated ? " · 已达到加载上限" : ""}</span><span>{flat ? "拖动平移" : "360° 拖动环绕 · 右键平移"} · 滚轮缩放</span></div>

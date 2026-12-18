@@ -70,3 +70,18 @@ it("resets the orbit control when changed edges create a stopped replacement eng
     expect(host.querySelector('[data-orbit-toggle]')?.textContent).toContain("自动环绕");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+it("uses English accessibility labels for the memory graph region and spatial controls", async () => {
+  vi.clearAllMocks();
+  const nodes: MemoryKnowledgeGraphNode[] = [{ id: "record", type: "knowledge_item", label: "真实条目", summary: "", status: "active", createdAt: "", updatedAt: "", metadata: {}, visual: {}, responsibilityQuestion: "", childNodeIds: [], contentItems: [] }];
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ShadcnMemoryGraphCanvas nodes={nodes} edges={[]} appearance="cosmos" lang="en" selectedNodeId="" onSelectNode={() => {}} fallbackText="fallback" />));
+    await vi.waitFor(() => expect(host.querySelector('[data-webgl="ready"]')).not.toBeNull());
+    expect(host.querySelector('[data-webgl="ready"]')?.getAttribute("aria-label")).toBe("Interactive memory knowledge graph");
+    expect(host.querySelector('[role="group"]')?.getAttribute("aria-label")).toBe("Graph nodes and relations");
+    expect(host.querySelector('[aria-label="View 3D graph from the side"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="View 3D graph from above"]')).not.toBeNull();
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

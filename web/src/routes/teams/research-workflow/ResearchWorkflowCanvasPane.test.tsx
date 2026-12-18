@@ -66,6 +66,12 @@ describe("ResearchWorkflowCanvasPane", () => {
     expect(rendered.container.textContent).toContain("Loading workflow definition");
   });
 
+  it("labels the canvas view scope in English when the shell language is English", async () => {
+    const rendered = await renderPane({ graph: { stages: [], nodes: [], edges: [] }, language: "en" });
+    root = rendered.root;
+    expect(rendered.container.querySelector('[aria-label="Canvas view scope"]')).not.toBeNull();
+  });
+
   it("surfaces the workspace error inline with an alert role", async () => {
     const rendered = await renderPane({ graph: null, error: "快照加载失败，请重试" });
     root = rendered.root;
