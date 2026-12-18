@@ -36,7 +36,11 @@ export const ConversationModelControlTrigger = forwardRef<
     >
       <span className={styles.label}>{label}</span>
       {effort ? <span className={styles.effort} data-vui="conversation-model-control-effort">{effort}</span> : null}
-      <ChevronDown className={styles.chevron} size={12} aria-hidden="true" />
+      <ChevronDown
+        className={`${styles.chevron} ${open ? styles.chevronOpen : ""}`}
+        size={12}
+        aria-hidden="true"
+      />
     </VButton>
   );
 });

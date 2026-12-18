@@ -1203,24 +1203,31 @@ live 尾部段落（流式未落定的最后一段文本）经 `renderConversati
 
 ## LauncherAssistantModelControl
 
-模型连接页的「查看助理模型」复用本控件。分别显示当前绑定和默认模型，切换后用同一助理和会话回读核实。服务商草稿未保存或保存后尚待重启时锁定切换，仍允许查看。旧宿主缺少服务商启用状态时指引更新和重启。长目录在浮层内滚动。
+Launcher 个人助理的模型入口：按钮复用 `ConversationModelControlTrigger`，上方浮层使用统一 overlay 圆角、token 表面与阴影，并固定宽度 `min(340px, calc(100vw - 16px))`。浮层整体 `p-0` 且不滚动：搜索头部固定，候选列表内部最多滚动 340px，页脚固定。候选菜单本体唯一复用共享 `ConversationModelCandidateList` 的 `appearance="compact"`，不复制第二套列表实现。
 
 ### 功能
 
 - Launcher 对话继续完整复用 `ConversationView` 的消息渲染、Codex 输入框、附件预览及发送／停止／继续按钮；嵌入页面沿用标准对话密度，外壳和左栏不重画。
-- 模型入口位于输入框内部右下角、上下文用量环左侧，复用 `ConversationTurnModelControl.styles` 的紧凑模型按钮及上方悬浮面板。按钮显示可读模型名，长名截断，悬浮面板保留完整名称；不再使用框外通栏选择框。模型暴露思考强度档位时，按钮在模型名后显示当前档位短标签。
-- 面板内切换模型仍走 Launcher 原生 `setModel`，模型设置仍走原有 Launcher 设置入口。忙碌时锁定模型选择，但保留设置查看入口；配置请求中锁定整个入口。不可用模型禁选，当前模型不在目录中仍保留当前值。
+- 模型入口位于输入框内部右下角、上下文用量环左侧，复用共享 `ConversationModelControlTrigger` 的浅色圆角胶囊。按钮显示可读模型名，长名截断并保留完整 title；浮层展开时箭头旋转。模型暴露思考强度档位时，按钮在模型名后显示当前档位短标签。
+- 面板只列出已启用的服务商。当前绑定模型所在服务商分组置顶并默认展开，其余分组折叠；搜索时由共享列表自动展开匹配分组。服务商头部显示稳定 token 色的单字徽标（取首个拉丁字母大写，否则取首字符）、服务商名、模型数量与折叠箭头，不显示健康状态点。
+- 当前绑定模型的服务商被停用时，只保留一条不可切换的当前模型行并写明原因，隐藏其它停用服务商与模型；当前模型不在目录中时保留诚实的「当前模型」行。
+- 搜索框固定在顶部，左侧为 Search 图标，占位文案「搜索模型或服务商」，保留 `aria-label="搜索模型"`；有输入时显示清除按钮，清除后回焦搜索框。
+- 「最近使用」是静态小标题分组，不可折叠且始终展开，只列出非当前模型；没有可显示条目时整段隐藏。切换模型时同时记住新模型与原当前模型（去重、最多 5 项），沿用 `vibelution.launcherAssistant.recentModels` 的 JSON 字符串数组结构。
+- 切换锁定时在列表顶部显示带 Lock 图标的「模型切换已锁定」浅条；旧目录缺少服务商状态时提示更新并重启。不可用模型禁选并写明原因，当前模型不在目录中仍保留当前值。
+- 无启用服务时显示「还没有启用的模型服务」及在模型设置中启用服务并配置 API Key 的说明，不渲染空列表；搜索无结果时显示「没有匹配的模型」「换个关键词，或检查对应服务是否已经启用。」与「清除搜索」动作。
+- 提供 `onOpenSettings` 时浮层底部固定页脚：左侧按目录中已启用的服务商数量显示「N 个服务已启用」或「未启用服务」，右侧「模型设置」ghost 按钮调用原设置入口。锁定切换期间设置入口仍可点击，配置请求中禁用。
+- 面板内切换模型仍走 Launcher 原生 `setModel`，模型设置仍走原有 Launcher 设置入口。忙碌时锁定模型选择，但保留设置查看入口；配置请求中锁定整个入口。
 - 左下角直接复用 `ChatComposerPlusMenu`。Launcher 只接原生附件回调，显式关闭无原生接口的 references 和 capabilities；不传假保存回调、不调用平台普通 Session API。普通会话默认菜单内容与能力回调保持不变。
 - 待回答、原生审批、附件失败重试和草稿继续使用原有 Launcher 接线；不因视觉对齐改变发送或授权语义。`composerHidden` 默认为 false，只在 Launcher 的独立回答区占据底部时隐藏普通编辑器壳；`composerPrecedingContent` 保持可见，编辑器、草稿和附件保持挂载，不改变普通会话的提交行为。
 - 原生 `runtimeApi` 宿主不请求普通 Session 的开场示例或输入建议接口；继续使用本地默认文案，普通会话的默认建议读取不变。
 
 ### 适用范围
 
-Launcher 嵌入对话与浮窗的原生模型入口。普通平台会话继续使用 `ConversationTurnModelControl` 的 Agent 参数编辑契约。
+Launcher 嵌入对话、浮窗及模型连接页「查看助理模型」的原生模型入口。普通平台会话继续使用 `ConversationTurnModelControl` 的 Agent 参数编辑契约；Agent 管理页的槽位选择继续使用 `AgentModelPicker` 与共享列表的默认 appearance。
 
 ### 使用方式
 
-Launcher route 将此适配器传入 `ConversationView.composerModelControl`，注入真实模型目录、忙碌状态、原生切换与设置回调。样式模块直接重导出标准模型控件的 recipe，不另建视觉值。
+Launcher route 或 `LauncherAssistantBinding` 传入真实模型目录 `choices`、当前 `modelId/modelDisplay`、`pending`、`selectionDisabled`、`onModelChange` 以及可选的 `onOpenSettings`。host 只负责按已启用服务商过滤、排序与组装共享列表的分组和行；分组折叠、搜索展开、键盘遍历、禁用原因与行渲染全部交给 `ConversationModelCandidateList`。实现位于 `web/src/routes/desktopPet/LauncherAssistantModelControl.tsx` 与 `.styles.ts`；样式类由 `desktop-pet.tailwind.css` 和 `config.tailwind.css` 的 `@source` 显式收录。
 
 ## ConversationTurnModelControl
 
@@ -1351,13 +1358,13 @@ React Virtual 限制挂载数量；当前位置变化和容器恢复时滚动到
 ## ConversationModelControlTrigger
 
 ### 功能
-共用一个无图标、文字与下拉箭头组成的安静模型触发器。长模型名截断并保留完整 title，窄屏可收缩，键盘焦点及 aria-expanded 保留。当前模型暴露思考强度档位时，文字与箭头之间显示当前档位的短标签：provider 选项标签优先，其次 低／中／高 这类单字/短词映射，未知档位保留原始名称而不编造等级；无档位、加载中与错误状态不显示。
+共用一个浅色圆角胶囊模型触发器：文字、可选档位短标签与下拉箭头组成单个 `h-7` 胶囊，采用 token 边框/表面与 focus-visible 环。长模型名截断并保留完整 title，窄屏可收缩，键盘焦点及 aria-expanded 保留；浮层展开时箭头在 150ms 内旋转 180 度，并减少动态效果偏好下降级。当前模型暴露思考强度档位时，文字与箭头之间显示当前档位的短标签：provider 选项标签优先，其次 低／中／高 这类单字/短词映射，未知档位保留原始名称而不编造等级；无档位、加载中与错误状态不显示。
 
 ### 适用范围
-普通 Chat 与 Launcher 的真实模型入口。
+普通 Chat 与 Launcher 的真实模型入口。Agent 与 Launcher 共享同一 trigger className 和结构，不允许 host 自建第二套样式。
 
 ### 使用方式
-组合 VButton；两个 host 只提供真实模型名称、打开状态和动作，以及可选的 `effort` 档位短标签。普通 Agent 保留绑定模型参数弹层，Launcher 展开共享模型候选列表；不存在的推理参数不补造。不得新增 host 专属 trigger 样式。
+组合 VButton；两个 host 只提供真实模型名称、打开状态和动作，以及可选的 `effort` 档位短标签。普通 Agent 保留绑定模型参数弹层，Launcher 展开共享模型候选列表；不存在的推理参数不补造。不得新增 host 专属 trigger 样式。实现位于 `web/src/components/conversation/ConversationModelControlTrigger.tsx` 与 `.styles.ts`。
 
 Launcher 的模型设置通过页内导航进入 `/launcher/model-connection`，不等待工作台启动或网页加载回执。切换模型收到原生保存回执后即显示已确认的模型并解除操作锁，状态回读在后台继续；较早的轮询不得覆盖这份回执，回读失败仍保留真实错误提示。
 
@@ -1366,13 +1373,13 @@ Launcher 的模型设置通过页内导航进入 `/launcher/model-connection`，
 ## ConversationModelCandidateList
 
 ### 功能
-按服务商分组的模型候选菜单本体：搜索框、可展开/收起的服务商分组、每行模型名与完整身份、禁用原因、当前选中勾，以及 ArrowUp/ArrowDown/Home/End 键盘遍历。不可选行保留在列表里并写明原因（缺 API Key、服务通道异常、上游不可用、槽位不兼容、草稿未保存），不允许出现点了没反应的空灰行。
+按服务商分组的模型候选菜单本体，是 Agent 槽位选择器与 Launcher 个人助理模型切换共用的唯一列表实现：搜索框、可展开/收起的服务商分组、每行模型名与完整身份、禁用原因、当前选中勾，以及 ArrowUp/ArrowDown/Home/End 键盘遍历。不可选行保留在列表里并写明原因（缺 API Key、服务通道异常、上游不可用、槽位不兼容、草稿未保存），不允许出现点了没反应的空灰行。`appearance` 默认保持 Agent 的既有几何与行为；`appearance="compact"` 提供 Launcher 布局：固定搜索头（左侧 Search 图标、输入内容时显示清除按钮并回焦输入框）、单一内部滚动列表、带服务商徽标/名称/模型数/旋转箭头的紧凑分组头、静态小标题分组（`presentation="section"`，如「最近使用」，不可折叠且始终展开）、带服务商徽标与元信息的近期行，以及可选 `statusNotice`、`emptyDescription` 与 `emptyAction`。两种外观都保留 `aria-expanded` / `aria-controls` / `hidden` / `role="option"` / `aria-selected` 和搜索框的 `搜索模型` 语义。
 
 ### 适用范围
-所有让操作者挑选模型的产品入口：Agent 配置的模型槽位选择器与 Launcher 个人助理的模型切换。外壳（触发器、弹出层宽度与定位）仍归各 host，列表本体只有这一份实现。
+所有让操作者挑选模型的产品入口：Agent 配置的模型槽位选择器与 Launcher 个人助理的模型切换。外壳（触发器、弹出层宽度、定位与固定页脚）仍归各 host，列表本体只有这一份实现；启用服务商过滤、排序与「最近使用」数据由 host 提供。
 
 ### 使用方式
-host 把自家 choice DTO 映射成 `ConversationModelCandidateGroup` / `ConversationModelCandidateRow`（key、label、title、reason、action、pending），并自行持有搜索状态：输入变化后由 host 重新过滤并重新分组，再把结果传回组件。host 只处理选中动作（固定模型、切换助理模型、二次确认新增），不得在 host 内复制分组、折叠、键盘或禁用原因的渲染逻辑。`leadingOption` 只用于 Agent 槽位可留空时的“默认”行。
+host 把自家 choice DTO 映射成 `ConversationModelCandidateGroup` / `ConversationModelCandidateRow`（key、label、title、reason、action、pending；compact 下分组与行可选 `badge`、`accent` 与分组 `presentation`，近期行可选 `meta`），并自行持有搜索状态：输入变化后由 host 重新过滤并重新分组，再把结果传回组件。host 只处理选中动作（固定模型、切换助理模型、二次确认新增），不得在 host 内复制分组、折叠、键盘或禁用原因的渲染逻辑。采用 `appearance="compact"` 时，host 可传 `searchPlaceholder`、`emptyLabel`、`emptyDescription`、`emptyAction` 与 `statusNotice`；`section` 分组始终展开，非空查询时匹配分组自动展开，其余分组按 `defaultExpandedGroupKeys` / 手动折叠状态控制。`leadingOption` 只用于 Agent 槽位可留空时的“默认”行。
 
 ## ConversationComposerMetrics
 

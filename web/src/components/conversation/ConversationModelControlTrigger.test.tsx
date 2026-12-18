@@ -66,6 +66,9 @@ describe("shared host model trigger", () => {
     expect(document.querySelector('[role="combobox"]')).toBeNull();
     await act(async () => agent.click());
     await act(async () => native.click());
+    // The open host rotates the same shared chevron without changing the label.
+    expect(native.querySelector("svg")?.getAttribute("class")).toContain("rotate-180");
+    expect(agent.querySelector("svg")?.getAttribute("class") ?? "").not.toContain("rotate-180");
     // The Launcher host now renders the shared candidate list instead of a native
     // select, so it carries the same search box and provider-grouped options.
     expect(document.querySelector('input[aria-label="搜索模型"]')).toBeTruthy();

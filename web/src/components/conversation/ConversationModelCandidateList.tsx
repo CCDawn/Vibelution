@@ -1,6 +1,8 @@
-import { Check, ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, Search, X } from "lucide-react";
 import {
+  type CSSProperties,
   type KeyboardEvent,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
@@ -24,13 +26,33 @@ export type ConversationModelCandidateRow = {
   /** Right-aligned action copy such as "添加"; empty for selectable rows. */
   action?: string;
   pending?: boolean;
+  /** Compact appearance: provider monogram badge for cross-provider rows. */
+  badge?: string;
+  /** Compact appearance: token color (CSS value such as `var(--accent-cool)`). */
+  accent?: string;
+  /** Compact appearance: secondary provider label beside a badged row. */
+  meta?: string;
 };
+
+export type ConversationModelCandidateGroupPresentation = "provider" | "section";
 
 export type ConversationModelCandidateGroup = {
   groupKey: string;
   groupLabel: string;
   items: ConversationModelCandidateRow[];
+  /** Compact appearance: provider monogram badge. */
+  badge?: string;
+  /** Compact appearance: token color (CSS value such as `var(--accent-cool)`). */
+  accent?: string;
+  /**
+   * `provider` (default) is a collapsible disclosure group. `section` is a
+   * static small heading (for example "最近使用") that is always expanded and
+   * cannot be folded.
+   */
+  presentation?: ConversationModelCandidateGroupPresentation;
 };
+
+export type ConversationModelCandidateListAppearance = "default" | "compact";
 
 /** Optional standalone row above the groups (Agent "Default" binding). */
 export type ConversationModelCandidateLeadingOption = {
@@ -39,10 +61,26 @@ export type ConversationModelCandidateLeadingOption = {
   onSelect: () => void;
 };
 
+function isSectionModelCandidateGroup(
+  group: Pick<ConversationModelCandidateGroup, "presentation">,
+): boolean {
+  return group.presentation === "section";
+}
+
+function badgeAccentStyle(accent: string | undefined): CSSProperties | undefined {
+  if (!accent) return undefined;
+  return {
+    color: accent,
+    backgroundColor: `color-mix(in srgb, ${accent} 13%, transparent)`,
+    borderColor: `color-mix(in srgb, ${accent} 24%, transparent)`,
+  };
+}
+
 /**
  * Which provider groups are open for a given query. Plain search expands every
  * group except the ones the operator collapsed; a non-empty query inverts the
  * ownership so folding a group during search never outlives the query.
+ * Static section groups stay expanded regardless of search or folding.
  */
 export function expandedModelCandidateGroupKeys(
   groups: readonly ConversationModelCandidateGroup[],
@@ -53,9 +91,10 @@ export function expandedModelCandidateGroupKeys(
   const searching = Boolean(query.trim());
   return new Set(
     groups
-      .filter((group) => (searching
-        ? !searchCollapsedGroupKeys.has(group.groupKey)
-        : manuallyExpandedGroupKeys.has(group.groupKey)))
+      .filter((group) => isSectionModelCandidateGroup(group)
+        || (searching
+          ? !searchCollapsedGroupKeys.has(group.groupKey)
+          : manuallyExpandedGroupKeys.has(group.groupKey)))
       .map((group) => group.groupKey),
   );
 }
@@ -76,7 +115,17 @@ export type ConversationModelCandidateListProps = {
   /** Accessible name of the whole list. */
   listLabel: string;
   searchLabel?: string;
+  /**
+   * Visual layout. `default` keeps the Agent slot picker; `compact` adds the
+   * Launcher provider-picker layout (fixed search header, compact rows,
+   * section headings). Defaults to `default`.
+   */
+  appearance?: ConversationModelCandidateListAppearance;
+  searchPlaceholder?: string;
   emptyLabel?: string;
+  emptyDescription?: ReactNode;
+  emptyAction?: ReactNode;
+  statusNotice?: ReactNode;
   "data-testid"?: string;
 };
 
@@ -101,9 +150,15 @@ export function ConversationModelCandidateList({
   onSelect,
   listLabel,
   searchLabel,
+  appearance = "default",
+  searchPlaceholder,
   emptyLabel,
+  emptyDescription,
+  emptyAction,
+  statusNotice,
   "data-testid": dataTestId,
 }: ConversationModelCandidateListProps) {
+  const compact = appearance === "compact";
   const searchRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef(new Map<string, HTMLButtonElement>());
   const [activeKey, setActiveKey] = useState("");
@@ -173,6 +228,11 @@ export function ConversationModelCandidateList({
     setManuallyExpandedGroupKeys(update);
   }
 
+  function clearSearch() {
+    onQueryChange("");
+    requestAnimationFrame(() => searchRef.current?.focus());
+  }
+
   function handlePanelKeyDown(event: KeyboardEvent) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -185,17 +245,63 @@ export function ConversationModelCandidateList({
     }
   }
 
+  const resolvedSearchLabel = searchLabel ?? (lang === "zh" ? "搜索模型" : "Search models");
+  const resolvedSearchPlaceholder = searchPlaceholder ?? resolvedSearchLabel;
+  const showSearch = !compact || groups.length > 0 || Boolean(query);
+  const resolvedEmptyLabel = emptyLabel ?? (lang === "zh" ? "没有匹配的模型" : "No matching models");
+
   return (
-    <div className={styles.root} data-testid={dataTestId} data-vui="conversation-model-candidate-list">
-      <VNativeInput
-        ref={searchRef}
-        className={styles.search}
-        value={query}
-        aria-label={searchLabel ?? (lang === "zh" ? "搜索模型" : "Search models")}
-        placeholder={searchLabel ?? (lang === "zh" ? "搜索模型" : "Search models")}
-        onChange={(event) => onQueryChange(event.target.value)}
-      />
-      <div className={styles.list} aria-label={listLabel} onKeyDown={handlePanelKeyDown}>
+    <div
+      className={compact ? styles.compactRoot : styles.root}
+      data-testid={dataTestId}
+      data-vui="conversation-model-candidate-list"
+      data-appearance={appearance}
+    >
+      {showSearch ? (
+        compact ? (
+          <div className={styles.compactSearchHeader}>
+            <div className={styles.compactSearchWrap}>
+              <Search size={14} aria-hidden="true" className={styles.compactSearchIcon} />
+              <VNativeInput
+                ref={searchRef}
+                className={styles.compactSearch}
+                value={query}
+                aria-label={resolvedSearchLabel}
+                placeholder={resolvedSearchPlaceholder}
+                onChange={(event) => onQueryChange(event.target.value)}
+              />
+              {query ? (
+                <VButton
+                  type="button"
+                  variant="ghost"
+                  isIconOnly
+                  icon={<X size={13} aria-hidden="true" />}
+                  aria-label={lang === "zh" ? "清除搜索" : "Clear search"}
+                  className={styles.compactSearchClear}
+                  onPress={clearSearch}
+                />
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <VNativeInput
+            ref={searchRef}
+            className={styles.search}
+            value={query}
+            aria-label={resolvedSearchLabel}
+            placeholder={resolvedSearchPlaceholder}
+            onChange={(event) => onQueryChange(event.target.value)}
+          />
+        )
+      ) : null}
+      <div
+        className={compact ? styles.compactList : styles.list}
+        aria-label={listLabel}
+        onKeyDown={handlePanelKeyDown}
+      >
+        {compact && statusNotice ? (
+          <div className={styles.compactStatus}>{statusNotice}</div>
+        ) : null}
         {leadingOption ? (
           <VButton
             type="button"
@@ -217,29 +323,70 @@ export function ConversationModelCandidateList({
           </VButton>
         ) : null}
         {groups.map((group, groupIndex) => {
+          const sectionGroup = isSectionModelCandidateGroup(group);
           const groupExpanded = expandedGroupKeys.has(group.groupKey);
           const groupPanelId = `conversation-model-group-${groupIndex}-${group.groupKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
           return (
-            <section key={group.groupKey} className={styles.group} aria-label={group.groupLabel}>
-              <VButton
-                type="button"
-                contentLayout="plain"
-                className={styles.groupHeader}
-                aria-expanded={groupExpanded}
-                aria-controls={groupPanelId}
-                onPress={() => toggleGroup(group.groupKey)}
-              >
-                <span className={styles.groupTitle}>
-                  {groupExpanded
-                    ? <ChevronDown className={styles.groupChevron} size={14} aria-hidden="true" />
-                    : <ChevronRight className={styles.groupChevron} size={14} aria-hidden="true" />}
-                  <span>{group.groupLabel}</span>
-                </span>
-                <span className={styles.groupCount}>{providerModelCount(lang, group.items.length)}</span>
-              </VButton>
+            <section
+              key={group.groupKey}
+              className={compact
+                ? `${styles.compactGroup} ${sectionGroup ? styles.compactSection : ""}`
+                : styles.group}
+              aria-label={group.groupLabel}
+              data-presentation={group.presentation ?? "provider"}
+            >
+              {sectionGroup ? (
+                <div className={styles.compactSectionLabel}>{group.groupLabel}</div>
+              ) : (
+                <VButton
+                  type="button"
+                  contentLayout="plain"
+                  className={compact ? styles.compactGroupHeader : styles.groupHeader}
+                  aria-expanded={groupExpanded}
+                  aria-controls={groupPanelId}
+                  onPress={() => toggleGroup(group.groupKey)}
+                >
+                  {compact ? (
+                    <>
+                      <span className={styles.compactGroupTitle}>
+                        {group.badge ? (
+                          <span
+                            className={styles.badge}
+                            aria-hidden="true"
+                            style={badgeAccentStyle(group.accent)}
+                          >
+                            {group.badge}
+                          </span>
+                        ) : null}
+                        <span className={styles.compactGroupLabel}>{group.groupLabel}</span>
+                      </span>
+                      <span className={styles.compactGroupMeta}>
+                        <span className={styles.groupCount}>
+                          {providerModelCount(lang, group.items.length)}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          aria-hidden="true"
+                          className={`${styles.compactGroupChevron} ${groupExpanded ? "" : styles.groupChevronCollapsed}`}
+                        />
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className={styles.groupTitle}>
+                        {groupExpanded
+                          ? <ChevronDown className={styles.groupChevron} size={14} aria-hidden="true" />
+                          : <ChevronRight className={styles.groupChevron} size={14} aria-hidden="true" />}
+                        <span>{group.groupLabel}</span>
+                      </span>
+                      <span className={styles.groupCount}>{providerModelCount(lang, group.items.length)}</span>
+                    </>
+                  )}
+                </VButton>
+              )}
               <div
                 id={groupPanelId}
-                className={styles.groupItems}
+                className={compact ? styles.compactGroupItems : styles.groupItems}
                 role="listbox"
                 aria-label={`${group.groupLabel} ${listLabel}`}
                 hidden={!groupExpanded}
@@ -247,6 +394,24 @@ export function ConversationModelCandidateList({
                 {group.items.map((row) => {
                   const selectedRow = row.key === selectedKey;
                   const rowDisabled = disabled || Boolean(row.reason);
+                  const actionText = row.pending
+                    ? (lang === "zh" ? "处理中…" : "Pending…")
+                    : row.action ?? "";
+                  const rowCompactClass = [
+                    styles.optionCompact,
+                    row.badge ? styles.optionCompactRecentCols : styles.optionCompactCols,
+                    row.reason ? styles.optionCompactAutoHeight : styles.optionCompactFixedHeight,
+                    row.badge
+                      ? styles.optionCompactHover
+                      : selectedRow
+                        ? styles.optionCompactSelected
+                        : styles.optionCompactHover,
+                    row.badge
+                      ? ""
+                      : selectedRow
+                        ? styles.optionCompactSelectedDisabled
+                        : styles.optionCompactDisabledFade,
+                  ].filter(Boolean).join(" ");
                   return (
                     <VButton
                       key={row.key}
@@ -257,7 +422,7 @@ export function ConversationModelCandidateList({
                       type="button"
                       contentLayout="plain"
                       role="option"
-                      className={`${styles.option} ${selectedRow ? styles.optionSelected : ""} ${row.reason ? styles.optionDisabled : ""}`}
+                      className={appearance === "compact" ? rowCompactClass : `${styles.option} ${selectedRow ? styles.optionSelected : ""} ${row.reason ? styles.optionDisabled : ""}`}
                       isDisabled={rowDisabled}
                       aria-selected={selectedRow}
                       data-reason-code={row.reasonCode || undefined}
@@ -268,18 +433,51 @@ export function ConversationModelCandidateList({
                         onSelect(row.key);
                       }}
                     >
-                      <span className={styles.optionCopy}>
-                        <span className={styles.optionTitle}>
-                          <span>{row.label}</span>
-                          {selectedRow ? <Check className={styles.check} size={14} aria-hidden="true" /> : null}
-                        </span>
-                      </span>
-                      <span className={styles.action}>
-                        {row.pending
-                          ? (lang === "zh" ? "处理中…" : "Pending…")
-                          : row.action ?? ""}
-                      </span>
-                      {row.reason ? <span className={styles.reason}>{row.reason}</span> : null}
+                      {compact ? (
+                        row.badge ? (
+                          <>
+                            <span
+                              className={styles.badge}
+                              aria-hidden="true"
+                              style={badgeAccentStyle(row.accent)}
+                            >
+                              {row.badge}
+                            </span>
+                            <span className={`${styles.optionCompactLabel} ${selectedRow ? styles.optionCompactLabelSelected : ""}`}>
+                              {row.label}
+                            </span>
+                            <span className={styles.optionCompactMeta}>
+                              {row.meta ?? actionText}
+                            </span>
+                            {row.reason ? (
+                              <span className={styles.optionCompactReasonRecent}>{row.reason}</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <>
+                            <span className={`${styles.optionCompactLabel} ${selectedRow ? styles.optionCompactLabelSelected : ""}`}>
+                              {row.label}
+                            </span>
+                            <span className={styles.optionCompactCheck}>
+                              {selectedRow ? <Check className={styles.check} size={15} aria-hidden="true" /> : null}
+                            </span>
+                            {row.reason ? (
+                              <span className={styles.optionCompactReason}>{row.reason}</span>
+                            ) : null}
+                          </>
+                        )
+                      ) : (
+                        <>
+                          <span className={styles.optionCopy}>
+                            <span className={styles.optionTitle}>
+                              <span>{row.label}</span>
+                              {selectedRow ? <Check className={styles.check} size={14} aria-hidden="true" /> : null}
+                            </span>
+                          </span>
+                          <span className={styles.action}>{actionText}</span>
+                          {row.reason ? <span className={styles.reason}>{row.reason}</span> : null}
+                        </>
+                      )}
                     </VButton>
                   );
                 })}
@@ -287,9 +485,33 @@ export function ConversationModelCandidateList({
             </section>
           );
         })}
-        {!groups.length
-          ? <VStateSurface tone="empty" title={emptyLabel ?? (lang === "zh" ? "没有匹配的模型" : "No matching models")} />
-          : null}
+        {!groups.length ? (
+          compact ? (
+            <div className={styles.compactEmptyWrap}>
+              <VStateSurface
+                tone="empty"
+                density="compact"
+                icon={query.trim()
+                  ? <Search size={12} aria-hidden="true" />
+                  : <CircleAlert size={12} aria-hidden="true" />}
+                title={resolvedEmptyLabel}
+                className={styles.compactEmptyState}
+                actions={emptyAction ? (
+                  <span
+                    className={styles.compactEmptyActionWrap}
+                    onClickCapture={() => requestAnimationFrame(() => searchRef.current?.focus())}
+                  >
+                    {emptyAction}
+                  </span>
+                ) : undefined}
+              >
+                {emptyDescription}
+              </VStateSurface>
+            </div>
+          ) : (
+            <VStateSurface tone="empty" title={resolvedEmptyLabel} />
+          )
+        ) : null}
       </div>
     </div>
   );
