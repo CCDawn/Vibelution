@@ -60,7 +60,7 @@ Launcher 个人助理平台动作目录（`personal_assistant_action_tool` / `pe
 
 开关位置：活跃 operator config（`%USERPROFILE%\Documents\Vibelution\config\config.toml`）的 `[assistant] operator_tier_enabled`（bool，默认 `true`）。操作者可以手动关闭；任何助理动作面（`settings_update`、`config_update` 等）均不可写该键。开关关闭时，operator 档动作从 `index` 隐藏，`describe` 与两条执行路径统一返回 `operator_tier_disabled`（与「动作不存在」可区分）；开启后目录恢复完整现状。动作契约与原生审批语义在两档下完全一致，本门只做可见性/可达性过滤。
 
-模型配置体检动作属于默认档：`model_steward_status` 只读返回最近巡检报告（`governed=false`，零网络、零写入）；`model_steward_check` 需原生审批后执行有界真实探测与绑定修复（`governed=true`），指定 `provider_ids` 时为单服务复检并跳过全局 Agent 绑定修复（仅空 `provider_ids` 全量检查才运行绑定修复）。两者不新增独立页面，复用个人助理汇报与模型目录状态；动作契约真源为 `core/assistant_runtime/model_steward_actions.py`，后台巡检、配置/失败复检与状态存储真源为 `core/assistant_runtime/model_steward_loop.py`。
+模型配置体检动作属于默认档：`model_steward_status` 只读返回最近巡检报告（`governed=false`，零网络、零写入）；`model_steward_check` 由个人助理按需判断并经原生审批后执行有界真实探测与绑定修复（`governed=true`），指定 `provider_ids` 时为单服务复检并跳过全局 Agent 绑定修复（仅空 `provider_ids` 全量检查才运行绑定修复）。两者不新增独立页面，复用个人助理汇报与模型目录状态；不设后台定时巡检或调用失败自动复检。动作契约真源为 `core/assistant_runtime/model_steward_actions.py`，按需体检与状态存储真源为 `core/assistant_runtime/model_steward_loop.py`。
 
 ## 3. 检索知识卡片 Schema（Retrieval-Oriented）
 

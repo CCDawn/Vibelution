@@ -25,18 +25,21 @@ _APPROVAL_GUIDANCE = {
 }
 
 _STATUS_DESCRIPTION = (
-    "只读读取最近一次个人助理模型配置体检（后台巡检或手动检查）的安全报告："
-    "状态（ready/unavailable/never_run）、最近尝试时间、预算、下次检查时间、"
+    "只读读取最近一次个人助理模型配置体检（由个人助理按需发起）的安全报告："
+    "状态（ready/unavailable/never_run）、最近尝试时间、预算、"
     "已应用的安全变更摘要、未解决项、需用户确认的高风险提案与错误分类。"
-    "零网络请求、零写入；不返回密钥、授权头、完整 URL、响应体或完整配置。"
+    "系统不会后台定时巡检；由个人助理根据用户请求或上下文主动判断是否先读取状态、"
+    "是否需要发起检查。零网络请求、零写入；不返回密钥、授权头、完整 URL、响应体或完整配置。"
 )
 _CHECK_DESCRIPTION = (
-    "经原生审批立即执行一轮模型配置体检：对已配置模型服务发起有界真实调用"
+    "由个人助理根据用户请求或上下文主动判断后，经原生审批立即执行一轮模型配置体检："
+    "对已配置模型服务发起有界真实调用"
     "（单轮最多 20 次最小调用，单模型每轮最多 3 次探针，会消耗模型额度），检查可用性并按规则"
     "修复失效的 Agent 模型绑定。provider_ids 为空时执行全量到期检查并在 repair_bindings=true"
     "时修复 Agent 模型绑定；非空时只复检这些已配置服务（最多 16 个），并始终跳过全局 Agent "
     "模型绑定修复（返回 bindingRepair.skipped=true 与 reason=scoped_provider_recheck）。"
     "repair_bindings=false 时跳过绑定修复。"
+    "系统不会后台定时巡检，也不会因调用失败自动复检；只在个人助理判断需要时经审批执行。"
     "不会自动停用或删除失败服务、不会自动切换默认模型；高风险事项只列为待确认提案。"
 )
 
@@ -119,7 +122,7 @@ def model_steward_check_approval_summary(parameters: dict) -> dict[str, Any]:
         "repair_bindings": "true" if values["repair_bindings"] else "false",
         "round_budget": str(steward.MODEL_STEWARD_ROUND_BUDGET),
     }
-    description = "立即巡检已配置模型服务，单轮最多发出 20 次最小真实调用（单模型每轮最多 3 次）。"
+    description = "按个人助理请求立即巡检已配置模型服务，单轮最多发出 20 次最小真实调用（单模型每轮最多 3 次）。"
     if provider_ids:
         description += (
             f"仅复检指定 {len(provider_ids)} 个服务，不修复 Agent 绑定（跳过全局绑定修复）。"

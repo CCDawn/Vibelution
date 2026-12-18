@@ -111,6 +111,10 @@ def test_contracts_expose_strict_status_and_governed_check_actions():
     assert "不自动停用" in check["description"] or "不会自动停用" in check["description"]
     assert "scoped_provider_recheck" in check["description"]
     assert "全局" in check["description"]
+    assert "主动判断" in check["description"]
+    assert "不会后台定时巡检" in check["description"]
+    assert "不会后台定时巡检" in status["description"]
+    assert "按需" in status["description"]
 
     from core.assistant_runtime import actions, action_tiers
 

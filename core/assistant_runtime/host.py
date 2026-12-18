@@ -967,8 +967,6 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
     async def lifespan(app):
         task = None
         conversation_task = None
-        steward_task = None
-        steward_stop = threading.Event()
         conversations = None
         conversation_adapters = {}
         bound = False
@@ -979,7 +977,6 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
         app.state.patrol_status = None
         app.state.conversations = None
         app.state.conversation_status = None
-        app.state.model_steward_status = None
         app.state.conversations_stopping = False
         try:
             if dispatch is not None:
@@ -1063,16 +1060,6 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                     app.state.patrol_status = {"state": "unavailable", "deliveryStates": {}}
             if dispatch is not None:
                 task = asyncio.create_task(maintain_dispatches())
-            from .model_steward_loop import maintain_model_steward
-
-            def publish_model_steward_status(status):
-                app.state.model_steward_status = status
-
-            steward_task = asyncio.create_task(maintain_model_steward(
-                blocked=lambda: migration["gate"] or app.state.conversations_stopping or steward_stop.is_set(),
-                publish=publish_model_steward_status,
-                stop_event=steward_stop,
-            ))
             if running_code_snapshot is not None:
                 # Publish the code version this host is running before ready:
                 # main sees ready.json only after the fingerprint exists, so a
@@ -1104,11 +1091,6 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             yield
         finally:
             app.state.conversations_stopping = True
-            steward_stop.set()
-            if steward_task is not None:
-                steward_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await steward_task
             barrier_task = migration["task"]
             if barrier_task is not None and not barrier_task.done():
                 barrier_task.cancel()
