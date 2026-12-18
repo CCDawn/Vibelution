@@ -30,8 +30,11 @@ CleanupCategory = Literal[
     "project_snapshots",
     "hot_restart_failure_packages",
     "desktop_shell_packages",
+    "repo_desktop_staging",
     "deleted_session_residue",
     "dead_instance_storage",
+    "runtime_manager_results",
+    "terminal_work_runs",
     "quarantine_expired",
 ]
 
@@ -134,7 +137,9 @@ def contracts() -> dict[str, dict[str, Any]]:
             "governed": False,
             "description": (
                 "只读查看平台清理总览（按类别返回可清理/受保护数量与字节、策略、样本、最近清理记录、隔离区占用），"
-                "不删除、不接受路径；由个人助理根据用户请求或对话上下文主动使用"
+                "不删除、不接受路径；类别覆盖旧前端构建、运行现场日志、项目快照、热重启失败包、桌面壳旧包、"
+                "项目桌面壳暂存、已删除会话残留、已确证死亡实例存储、运行控制面旧回执、终态工作运行快照与到期隔离区；"
+                "由个人助理根据用户请求或对话上下文主动使用"
                 "（用户提到磁盘/卡顿/清理/旧文件/旧任务，或刚完成一批分支/任务/版本更新时），"
                 "系统没有后台定时巡检；用户目标及影响明确时沿用当前有效授权。"
             ),
@@ -146,8 +151,10 @@ def contracts() -> dict[str, dict[str, Any]]:
             "description": (
                 "只读制定一次平台清理计划（不删除），按已登记类别与条件"
                 "（older_than_days、keep_newest、item_ids、max_bytes）选择有界条目，"
+                "含项目桌面壳暂存、运行控制面旧回执、终态工作运行快照等新增类别；"
                 "返回 planId、fingerprint、30 分钟过期时间、预计释放/隔离摘要与规则统计；"
-                "不接受任意路径；归档/活跃会话、当前构建/运行现场、存活实例和隔离期内条目不会被选中；"
+                "不接受任意路径；归档/活跃会话、当前构建/运行现场、待处理队列引用或未终结的运行记录、"
+                "存活实例和隔离期内条目不会被选中；"
                 "由个人助理按需主动判断使用，没有后台定时巡检。"
             ),
             "parameters": PlatformCleanupPlan.model_json_schema(),
@@ -159,7 +166,8 @@ def contracts() -> dict[str, dict[str, Any]]:
                 "经原生审批策略执行一次性清理计划，只接受 plan_id 与 fingerprint"
                 "（来自当前有效 platform_cleanup_plan）；"
                 "执行前重验未过期/未使用/指纹一致并重扫每条是否仍可清理、未受保护且大小未明显变化；"
-                "按类别删除或移入同盘隔离区（项目快照 14 天、已删除会话残留 7 天，隔离区上限 8 GiB）；"
+                "按类别删除或移入同盘隔离区（隔离区仅用于项目快照 14 天、已删除会话残留 7 天，上限 8 GiB）；"
+                "项目桌面壳暂存、运行控制面旧回执与终态工作运行快照直接删除而不进入隔离区；"
                 "不能传任意路径，不清归档/活跃会话、当前活跃构建/运行现场、存活实例或隔离期内条目；"
                 "结果未知或已使用时不会重跑，应重新总览/制定计划；"
                 "没有后台定时巡检，由个人助理按用户请求或上下文主动判断后调用。"

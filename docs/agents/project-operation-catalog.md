@@ -62,7 +62,7 @@ Launcher 个人助理平台动作目录（`personal_assistant_action_tool` / `pe
 
 模型配置体检动作属于默认档：`model_steward_status` 只读返回最近巡检报告（`governed=false`，零网络、零写入）；`model_steward_check` 由个人助理按需判断并经原生审批后执行有界真实探测与绑定修复（`governed=true`），指定 `provider_ids` 时为单服务复检并跳过全局 Agent 绑定修复（仅空 `provider_ids` 全量检查才运行绑定修复）。两者不新增独立页面，复用个人助理汇报与模型目录状态；不设后台定时巡检或调用失败自动复检。动作契约真源为 `core/assistant_runtime/model_steward_actions.py`，按需体检与状态存储真源为 `core/assistant_runtime/model_steward_loop.py`。
 
-平台日常清理由个人助理按需负责，不设后台定时巡检或维护唤醒：`platform_cleanup_overview`（只读总览）和 `platform_cleanup_plan`（按类别与条件制定有界计划）属于默认档，`platform_cleanup_execute`（执行一次性计划）属于 operator 档且 `governed=true`，经原生管理审批策略执行。工具只接受已登记类别与条件，不接受任意路径；执行前重验计划有效期、指纹、条目仍可清理与占用/保护状态。归档会话是活的可恢复数据，活跃会话、当前构建/运行现场、存活实例与隔离期内条目一律不进入候选。动作与安全边界真源为 `core/web/services/local_assistant/platform_cleanup_actions.py` 和 `core/assistant_runtime/platform_cleanup*.py`。
+平台日常清理由个人助理按需负责，不设后台定时巡检或维护唤醒：`platform_cleanup_overview`（只读总览）和 `platform_cleanup_plan`（按类别与条件制定有界计划）属于默认档，`platform_cleanup_execute`（执行一次性计划）属于 operator 档且 `governed=true`，经原生管理审批策略执行。工具只接受已登记类别与条件，不接受任意路径；执行前重验计划有效期、指纹、条目仍可清理与占用/保护状态。归档会话是活的可恢复数据，活跃会话、当前构建/运行现场、存活实例与隔离期内条目一律不进入候选。类别除首期旧前端构建、运行现场日志、项目快照、热重启失败包、桌面壳旧包、已删除会话残留、已死亡实例存储与到期隔离区外，第二期新增项目桌面壳暂存、运行控制面旧回执和终态工作运行快照，这三类直接删除；隔离区仍只用于项目快照与已删除会话残留。动作与安全边界真源为 `core/web/services/local_assistant/platform_cleanup_actions.py` 和 `core/assistant_runtime/platform_cleanup*.py`。
 
 ## 3. 检索知识卡片 Schema（Retrieval-Oriented）
 

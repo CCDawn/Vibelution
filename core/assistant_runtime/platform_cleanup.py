@@ -103,6 +103,17 @@ CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "minKeepNewest": 0,
         "provider": "files",
     },
+    "repo_desktop_staging": {
+        "title": "项目桌面壳暂存",
+        "description": "清理项目 dist/desktop-staging 旧暂存构建与已放弃的 dist/.desktop-shell-build-* 残留目录。",
+        "risk": "regenerable",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 2,
+        "minOlderThanDays": 1,
+        "defaultKeepNewest": 0,
+        "minKeepNewest": 0,
+        "provider": "files",
+    },
     "deleted_session_residue": {
         "title": "已删除会话残留",
         "description": "清理带有效 .session_deleted 墓碑且不在活跃会话表中的已删除会话工作区残留；归档会话不清理。",
@@ -125,6 +136,28 @@ CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "defaultKeepNewest": 0,
         "minKeepNewest": 0,
         "provider": "instances",
+    },
+    "runtime_manager_results": {
+        "title": "运行控制面旧回执",
+        "description": "清理 runtime-manager/results 中不在待处理队列引用且超出保留窗口的旧命令终态回执。",
+        "risk": "runtime_history",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 30,
+        "minOlderThanDays": 7,
+        "defaultKeepNewest": 100,
+        "minKeepNewest": 10,
+        "provider": "runtime",
+    },
+    "terminal_work_runs": {
+        "title": "终态工作运行快照",
+        "description": "清理 runtime-manager/work_runs 中已终结且超出保留窗口的旧工作运行快照。",
+        "risk": "runtime_history",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 30,
+        "minOlderThanDays": 7,
+        "defaultKeepNewest": 20,
+        "minKeepNewest": 1,
+        "provider": "runtime",
     },
     "quarantine_expired": {
         "title": "隔离区到期条目",
@@ -150,11 +183,19 @@ _PROVIDER_MODULES = {
     "files": "core.assistant_runtime.platform_cleanup_files",
     "sessions": "core.assistant_runtime.platform_cleanup_sessions",
     "instances": "core.assistant_runtime.platform_cleanup_instances",
+    "runtime": "core.assistant_runtime.platform_cleanup_runtime",
 }
 _DATA_CATEGORIES = frozenset(
     {"project_snapshots", "deleted_session_residue", "dead_instance_storage", "quarantine_expired"}
 )
-_RUNTIME_CATEGORIES = frozenset({"runtime_scenes", "hot_restart_failure_packages"})
+_RUNTIME_CATEGORIES = frozenset(
+    {
+        "runtime_scenes",
+        "hot_restart_failure_packages",
+        "runtime_manager_results",
+        "terminal_work_runs",
+    }
+)
 _SAFE_UTIL_ERRORS = frozenset(
     {
         "unsafe_resource_link",

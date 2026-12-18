@@ -154,7 +154,7 @@ def test_overview_is_read_only_lists_categories_and_leaks_no_absolute_paths(proj
     assert result["generatedAt"] == _iso(NOW)
     assert result["projectId"] == "cleanup-test-project"
     assert [entry["category"] for entry in result["categories"]] == list(engine.CATEGORY_ORDER)
-    assert len(result["categories"]) == 8
+    assert len(result["categories"]) == 11
     assert "maxBytes" in result["quarantine"]
     assert result["quarantine"]["maxBytes"] == engine.MAX_QUARANTINE_BYTES
     assert set(result["totals"]) >= {

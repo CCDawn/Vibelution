@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import math
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ CATEGORIES = (
     "project_snapshots",
     "hot_restart_failure_packages",
     "desktop_shell_packages",
+    "repo_desktop_staging",
 )
 
 SNAPSHOT_QUARANTINE_RETENTION_DAYS = 14
@@ -1083,6 +1086,330 @@ def _execute_desktop_shell_package(root: Path, item: dict, *, now: float, contex
 
 
 # ---------------------------------------------------------------------------
+# repo_desktop_staging
+# ---------------------------------------------------------------------------
+
+_REPO_STAGING_NAME = "desktop-staging"
+_REPO_BUILD_PREFIX = ".desktop-shell-build-"
+_DESKTOP_SHELL_LOCK_NAMES = (
+    "desktop-shell-refresh.lock",
+    "desktop-shell-prebuild.lock",
+)
+_SAFE_CODE_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def _safe_failure_code(exc: BaseException, default: str = "execution_failed") -> str:
+    if isinstance(exc, ValueError):
+        text = str(exc).strip()
+        if text and _SAFE_CODE_RE.fullmatch(text):
+            return text
+    return default
+
+
+def _safe_staging_size(path: Path) -> tuple[int, str]:
+    try:
+        value = utils.path_size_bytes(path)
+    except ValueError as exc:
+        text = str(exc).strip()
+        if text in _SAFE_ERROR_CODES or (text and _SAFE_CODE_RE.fullmatch(text)):
+            return 0, text
+        return 0, "size_unavailable"
+    except OSError:
+        return 0, "size_unavailable"
+    except Exception:
+        return 0, "size_unavailable"
+    if type(value) is int and value >= 0:
+        return value, ""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return int(value), ""
+    return 0, "size_unavailable"
+
+
+def _desktop_shell_build_gate(root: Path, context: dict) -> tuple[bool, str, Any]:
+    """Return whether a live/pending desktop-shell build protects every target.
+
+    The third element is the imported ``desktop_shell`` module when available.
+    Missing imports, unreadable/reparse lock files and stale-check failures all
+    fail closed so no staging tree is removed while build state is unknown.
+    """
+    try:
+        from core.launcher import desktop_shell
+    except Exception:
+        return True, "desktop_shell_unavailable", None
+
+    lock_paths: list[Path] = []
+    seen: set[str] = set()
+
+    def add_lock(base: Path, name: str) -> None:
+        path = base / "launcher" / name
+        try:
+            key = os.path.normcase(os.path.abspath(str(path)))
+        except (OSError, ValueError):
+            key = str(path)
+        if key in seen:
+            return
+        seen.add(key)
+        lock_paths.append(path)
+
+    for name in _DESKTOP_SHELL_LOCK_NAMES:
+        add_lock(root / ".runtime", name)
+    runtime_raw = context.get("runtime") if isinstance(context, dict) else None
+    if runtime_raw is not None and str(runtime_raw).strip():
+        try:
+            runtime_path = Path(runtime_raw)
+        except (TypeError, ValueError, OSError):
+            return True, "build_lock_unreadable", desktop_shell
+        for name in _DESKTOP_SHELL_LOCK_NAMES:
+            add_lock(runtime_path, name)
+
+    for lock in lock_paths:
+        try:
+            if utils.is_reparse_point(lock):
+                return True, "build_lock_unreadable", desktop_shell
+            info = lock.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True, "build_lock_unreadable", desktop_shell
+        if utils.is_reparse_point(lock) or stat.S_ISLNK(info.st_mode):
+            return True, "build_lock_unreadable", desktop_shell
+        if not stat.S_ISREG(info.st_mode):
+            return True, "build_lock_unreadable", desktop_shell
+        try:
+            with lock.open("rb") as handle:
+                handle.read(1)
+        except OSError:
+            return True, "build_lock_unreadable", desktop_shell
+        try:
+            stale_check = getattr(desktop_shell, "_refresh_lock_is_stale")
+            stale = bool(stale_check(lock))
+        except Exception:
+            return True, "build_lock_unreadable", desktop_shell
+        if not stale:
+            return True, "build_lock_active", desktop_shell
+    return False, "", desktop_shell
+
+
+def _process_matches_staging_target(path: Path, process_paths: list[str]) -> bool:
+    target_text = os.path.normcase(str(path)).replace("\\", "/").rstrip("/").casefold()
+    name_text = os.path.normcase(path.name).replace("\\", "/").casefold()
+    for raw in process_paths:
+        if not isinstance(raw, str) or not raw:
+            continue
+        text = os.path.normcase(raw).replace("\\", "/").casefold()
+        if target_text and target_text in text:
+            return True
+        if name_text and name_text in text:
+            return True
+    return False
+
+
+def _scan_repo_desktop_staging(root: Path, *, now: float, criteria: dict, context: dict) -> dict:
+    older_days, keep_newest, item_ids = _criteria(criteria)
+    policy = (
+        f"仅清理项目根 dist/desktop-staging 与 dist/.desktop-shell-build-* 目录，保留最新 {keep_newest} 个；"
+        f"仅清理年龄不少于 {older_days} 天的目录；存在未完成桌面壳构建锁、待退役构建、运行中进程引用、"
+        "链接/重解析点或无法完整核对时保持保护，整树删除且不扫描其他 dist 内容。"
+    )
+    dist_dir = root / "dist"
+    try:
+        if utils.is_reparse_point(dist_dir):
+            return _scan_result([], policy, ok=False, error="unsafe_dist_directory")
+        dist_info = dist_dir.lstat()
+    except FileNotFoundError:
+        return _scan_result([], policy)
+    except OSError:
+        return _scan_result([], policy, ok=False, error="dist_directory_unreadable")
+    if utils.is_reparse_point(dist_dir) or stat.S_ISLNK(dist_info.st_mode):
+        return _scan_result([], policy, ok=False, error="unsafe_dist_directory")
+    if not stat.S_ISDIR(dist_info.st_mode):
+        return _scan_result([], policy, ok=False, error="dist_directory_unreadable")
+    try:
+        children = list(dist_dir.iterdir())
+    except OSError:
+        return _scan_result([], policy, ok=False, error="dist_directory_unreadable")
+
+    targets: list[Path] = []
+    for child in children:
+        name = child.name
+        if not (name == _REPO_STAGING_NAME or name.startswith(_REPO_BUILD_PREFIX)):
+            continue
+        if not _safe_component(name):
+            continue
+        targets.append(child)
+    if not targets:
+        return _scan_result([], policy)
+
+    lock_blocked, lock_reason, desktop_shell = _desktop_shell_build_gate(root, context)
+    process_paths = _running_process_paths()
+    process_unknown = process_paths is None
+    normalized_process_paths = [str(value) for value in process_paths] if process_paths else []
+
+    entries: list[dict[str, Any]] = []
+    for path in sorted(targets, key=lambda item: item.name):
+        name = path.name
+        item_id = f"repo-staging:{name}"
+        detail = {"kind": "staging" if name == _REPO_STAGING_NAME else "build_session"}
+        modified = 0.0
+        size = 0
+        reason = ""
+        if utils.is_reparse_point(path):
+            reason = "unsafe_target"
+        else:
+            try:
+                info = path.lstat()
+            except OSError:
+                reason = "stat_unavailable"
+            else:
+                if utils.is_reparse_point(path) or stat.S_ISLNK(info.st_mode):
+                    reason = "unsafe_target"
+                elif not stat.S_ISDIR(info.st_mode):
+                    reason = "unsafe_target"
+                    if stat.S_ISREG(info.st_mode):
+                        modified = float(info.st_mtime)
+                        size = int(info.st_size)
+                else:
+                    try:
+                        modified = float(info.st_mtime)
+                    except (TypeError, ValueError, OverflowError):
+                        modified = 0.0
+                    if not math.isfinite(modified):
+                        reason = "stat_unavailable"
+                    else:
+                        size, size_error = _safe_staging_size(path)
+                        if size_error:
+                            reason = size_error
+                        else:
+                            try:
+                                utils.safe_tree(path)
+                            except Exception:
+                                reason = "unsafe_tree"
+        if not reason:
+            if lock_blocked:
+                reason = lock_reason
+            elif process_unknown:
+                reason = "process_scan_unavailable"
+            elif _process_matches_staging_target(path, normalized_process_paths):
+                reason = "target_in_use"
+            elif desktop_shell is not None:
+                try:
+                    if desktop_shell._pending_build_retirement_for(root, cleanup_path=path):
+                        reason = "pending_build_retirement"
+                except Exception:
+                    reason = "pending_retirement_unknown"
+        entries.append(
+            {
+                "path": path,
+                "name": name,
+                "item_id": item_id,
+                "detail": detail,
+                "modified": modified,
+                "size": size,
+                "reason": reason,
+            }
+        )
+
+    ordered = sorted(entries, key=lambda entry: (-entry["modified"], entry["name"]))
+    keep_rank = {entry["name"]: index for index, entry in enumerate(ordered)}
+    items: list[dict] = []
+    for entry in entries:
+        reason = entry["reason"]
+        protected = bool(reason)
+        eligible = False
+        if not protected:
+            reason = _retention_reason(
+                item_id=entry["item_id"],
+                modified=entry["modified"],
+                now=now,
+                older_days=older_days,
+                keep_rank=keep_rank.get(entry["name"]),
+                keep_count=keep_newest,
+                item_ids=item_ids,
+            )
+            eligible = not reason
+            if eligible:
+                reason = "eligible"
+        items.append(
+            _item(
+                item_id=entry["item_id"],
+                name=entry["name"],
+                source=f"dist/{entry['name']}",
+                size=entry["size"],
+                modified=entry["modified"],
+                eligible=eligible,
+                protected=protected,
+                reason=reason,
+                detail=entry["detail"],
+                target=entry["path"],
+            )
+        )
+    return _scan_result(items, policy)
+
+
+def _execute_repo_desktop_staging(root: Path, item: dict, *, now: float, context: dict) -> dict:
+    item_id = str(item.get("id") or "")
+    prefix = "repo-staging:"
+    if not item_id.startswith(prefix):
+        return _exec_result("skipped", error="invalid_item")
+    name = item_id[len(prefix):]
+    if (
+        not _safe_component(name)
+        or not (name == _REPO_STAGING_NAME or name.startswith(_REPO_BUILD_PREFIX))
+    ):
+        return _exec_result("skipped", error="invalid_item")
+    if item.get("protected") is True:
+        return _exec_result("skipped", error="protected", detail=str(item.get("reason") or ""))
+    if item.get("eligible") is False:
+        return _exec_result(
+            "skipped", error="not_eligible_anymore", detail=str(item.get("reason") or "")
+        )
+    fresh, skip_error, detail = _recheck("repo_desktop_staging", root, context, now, item_id)
+    if skip_error:
+        return _exec_result("skipped", error=skip_error, detail=detail)
+    dist_dir = root / "dist"
+    target = fresh.get("target")
+    expected = dist_dir / name
+    try:
+        target_is_dir = isinstance(target, Path) and target.is_dir()
+    except OSError:
+        target_is_dir = False
+    if (
+        not isinstance(target, Path)
+        or target != expected
+        or target.parent != dist_dir
+        or target.name != name
+        or utils.is_reparse_point(target)
+        or not target_is_dir
+    ):
+        return _exec_result("skipped", error="unsafe_target")
+    provided_target = item.get("target")
+    if isinstance(provided_target, Path) and provided_target != expected:
+        return _exec_result("skipped", error="unsafe_target")
+    provided_size = item.get("sizeBytes")
+    fresh_size = fresh.get("sizeBytes")
+    if (
+        type(provided_size) is int
+        and provided_size >= 0
+        and type(fresh_size) is int
+        and fresh_size >= 0
+        and provided_size != fresh_size
+    ):
+        return _exec_result("skipped", error="size_changed")
+    try:
+        released = utils.remove_path_safely(target)
+    except ValueError as exc:
+        code = _safe_failure_code(exc)
+        if code in _SAFE_ERROR_CODES:
+            return _exec_result("skipped", error=code, detail="revalidate_failed")
+        return _exec_result("failed", error=code)
+    except OSError:
+        return _exec_result("failed", error="remove_failed")
+    except Exception:
+        return _exec_result("failed", error="execution_failed")
+    return _exec_result("deleted", released=released)
+
+
+# ---------------------------------------------------------------------------
 # Public provider interface
 # ---------------------------------------------------------------------------
 
@@ -1105,6 +1432,10 @@ def scan(root: Path, category: str, *, now: float, criteria: dict, context: dict
         )
     if category == "desktop_shell_packages":
         return _scan_desktop_shell_packages(root_path, now=now_value, criteria=criteria_dict, context=context_dict)
+    if category == "repo_desktop_staging":
+        return _scan_repo_desktop_staging(
+            root_path, now=now_value, criteria=criteria_dict, context=context_dict
+        )
     return {"ok": False, "error": "unknown_category", "items": [], "policy": ""}
 
 
@@ -1125,4 +1456,8 @@ def execute_item(root: Path, category: str, item: dict, *, now: float, context: 
         return _execute_failure_package(root_path, item, now=now_value, context=context_dict)
     if category == "desktop_shell_packages":
         return _execute_desktop_shell_package(root_path, item, now=now_value, context=context_dict)
+    if category == "repo_desktop_staging":
+        return _execute_repo_desktop_staging(
+            root_path, item, now=now_value, context=context_dict
+        )
     return _exec_result("failed", error="unknown_category")
