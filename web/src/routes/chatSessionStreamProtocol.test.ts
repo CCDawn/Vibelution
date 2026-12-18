@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import type { SessionStreamEvent } from "../api/types";
+import type { SessionStreamEvent, SessionTurnItem } from "../api/types";
+import * as chatTurnProtocol from "./chatTurnProtocol";
 import {
+  canonicalItemCounts,
   createSessionStreamAppendReassembler,
   routeSessionStreamEvent,
   sessionStreamProtocolTelemetryFields,
@@ -135,6 +137,101 @@ describe("resume protocol routes", () => {
     });
     const telemetry = sessionStreamProtocolTelemetryFields(routed.trace);
     expect(telemetry.streamSseEventId).toBe(7);
+  });
+});
+
+describe("session stream protocol trace cost", () => {
+  const base = { version: 3 as const, sessionId: "session-1", turnId: "turn-1" };
+
+  it("routes large assistant_delta payloads without projecting full text", () => {
+    const hugeThought = "思考链".repeat(160_000);
+    const turnItems: SessionTurnItem[] = [
+      { ...base, id: "answer-r1", itemId: "answer", type: "agent_message", phase: "final_answer", text: "旧", status: "running", revision: 1, sequence: 2 },
+      { ...base, id: "answer-r2", itemId: "answer", type: "agent_message", phase: "final_answer", text: "新", status: "running", revision: 2, sequence: 2 },
+      { ...base, id: "commentary", itemId: "commentary", type: "agent_message", phase: "commentary", text: "过程", status: "running", revision: 1, sequence: 3 },
+      { ...base, id: "tool", itemId: "tool", type: "tool_call", callId: "call-1", toolName: "read_file", status: "running", revision: 1, sequence: 4 },
+      { ...base, id: "error", itemId: "error", type: "error", text: "失败", status: "failed", terminal: true, revision: 1, sequence: 5 },
+      { ...base, id: "thought", itemId: "thought", type: "reasoning", text: hugeThought, status: "running", revision: 1, sequence: 1 },
+    ];
+    const trimSpy = vi.spyOn(String.prototype, "trim");
+    try {
+      const routed = routeSessionStreamEvent({
+        activeSessionId: "session-1",
+        expectedType: "assistant_delta",
+        rawData: raw(assistantDelta({ turnItems })),
+      });
+
+      expect(routed.accepted).toBe(true);
+      expect(trimSpy.mock.calls.some(([value]) => value === hugeThought)).toBe(false);
+      expect(routed.trace.turnItemCount).toBe(turnItems.length);
+      expect(routed.trace.turnRenderProtocol).toBe("turn_items");
+      expect(trimSpy.mock.calls.some(([value]) => value === hugeThought)).toBe(false);
+
+      const telemetry = sessionStreamProtocolTelemetryFields(routed.trace);
+      expect(telemetry).toMatchObject({
+        streamTurnItemCount: turnItems.length,
+        streamFinalAnswerItemCount: 1,
+        streamCommentaryItemCount: 1,
+        streamToolItemCount: 1,
+        streamTerminalErrorItemCount: 1,
+        turnRenderProtocol: "turn_items",
+      });
+      expect(trimSpy.mock.calls.some(([value]) => value === hugeThought)).toBe(false);
+    } finally {
+      trimSpy.mockRestore();
+    }
+  });
+
+  it("defers trace item counts and protocol resolution until fields are read", () => {
+    const consolidateSpy = vi.spyOn(chatTurnProtocol, "consolidateSessionTurnItemsV2");
+    const protocolSpy = vi.spyOn(chatTurnProtocol, "resolveAssistantTurnRenderProtocol");
+    try {
+      const routed = routeSessionStreamEvent({
+        activeSessionId: "session-1",
+        expectedType: "assistant_delta",
+        rawData: raw(assistantDelta({
+          turnItems: [
+            { ...base, id: "answer-r1", itemId: "answer", type: "agent_message", phase: "final_answer", text: "完成", status: "running", revision: 1, sequence: 1 },
+          ],
+        })),
+      });
+
+      expect(routed.accepted).toBe(true);
+      expect(consolidateSpy).not.toHaveBeenCalled();
+      expect(protocolSpy).not.toHaveBeenCalled();
+      expect(routed.trace.turnItemCount).toBe(1);
+      expect(routed.trace.itemId).toBe("answer");
+      expect(consolidateSpy).not.toHaveBeenCalled();
+      expect(protocolSpy).not.toHaveBeenCalled();
+
+      expect(routed.trace.finalAnswerItemCount).toBe(1);
+      expect(consolidateSpy).toHaveBeenCalledTimes(1);
+      expect(routed.trace.turnRenderProtocol).toBe("turn_items");
+      expect(protocolSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      consolidateSpy.mockRestore();
+      protocolSpy.mockRestore();
+    }
+  });
+
+  it("keeps canonical item counts aligned with renderable v3 items", () => {
+    expect(canonicalItemCounts(undefined)).toEqual({
+      finalAnswerItemCount: 0,
+      commentaryItemCount: 0,
+      toolItemCount: 0,
+      terminalErrorItemCount: 0,
+    });
+    const items: SessionTurnItem[] = [
+      { ...base, id: "a", itemId: "a", type: "agent_message", phase: "final_answer", text: "x", status: "running", revision: 1, sequence: 1 },
+      { ...base, id: "a2", itemId: "a", type: "agent_message", phase: "final_answer", text: "y", status: "running", revision: 2, sequence: 1 },
+      { ...base, id: "invalid", itemId: "invalid", type: "error", status: "failed", terminal: true, revision: 1, sequence: 1, version: 2 as unknown as 3 },
+    ];
+    expect(canonicalItemCounts(items)).toEqual({
+      finalAnswerItemCount: 1,
+      commentaryItemCount: 0,
+      toolItemCount: 0,
+      terminalErrorItemCount: 0,
+    });
   });
 });
 

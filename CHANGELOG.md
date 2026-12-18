@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 6.5.3 - 2026-12-18
+- perf(frontend): 回读消息合并改用结构化内容比较与弱引用投影缓存，按 item/cell 复用 transcript 与预览并限制预览/placeholder 全文扫描
+
+## 6.5.2 - 2026-12-18
+- perf(frontend): 思考摘要改尾部有界扫描并缓存，流式展开体只挂载尾窗并在结算或主动展开时显示全文，sanitize 结果按文本复用，展示计划改用轻量协议判断
+
+## 6.5.1 - 2026-12-18
+- perf(frontend): 延迟流式 trace 投影与文本长度统计，hidden/backlog 合并改为增量累计器并按最近 apply 耗时限制慢帧 catch-up，保留 final/stop/gap 语义
+
+## 6.5.0 - 2026-12-18
+- perf(assistant): Launcher 独立助理的 `personal_assistant_action_tool` / `personal_assistant_manage_tool` 描述压缩到模型实际可见的 1024 字符内并前置关键规则（只读恢复可省略 task、写派单仍需原任务全文、实时目录、原生审批、清理与换模 runbook），同时 `index` 行新增动作 parameters schema 顶层 `required` 字段，减少简单动作的 describe 往返。
+
+## 6.4.4 - 2026-12-18
+- perf(frontend): 扩展流式帧遥测为有界性能探针，采样堆内存、长任务与长动画帧窗口并集中预算/限流配置，不改变渲染与调度行为
+
 ## 6.4.3 - 2026-12-18
 - perf: 压缩检查点写入复用单次事件投影，并按角色/内容、摘要通知和工具标识建立匹配索引，减少重复全量投影与二次遍历；covered/retired 事件集合与旧算法保持一致。
 

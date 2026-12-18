@@ -795,13 +795,24 @@ def _schema_validation_error_message(prefix: str, exc: ValidationError) -> str:
     return f"{prefix}；{detail}" if detail else prefix
 
 
+def _top_level_required(parameters) -> list:
+    """Return only the top-level required names from an action parameters schema."""
+    if not isinstance(parameters, dict):
+        return []
+    required = parameters.get("required")
+    if not isinstance(required, list):
+        return []
+    return [name for name in required if isinstance(name, str)]
+
+
 def _index_page(parameters: dict, schemas: dict, local: dict, managed: dict) -> dict:
     try:
         query = ActionIndex.model_validate(parameters)
     except ValidationError as exc:
         raise ValueError(_schema_validation_error_message(
             "Index parameters do not match describe(index) schema", exc)) from exc
-    contracts = {key: {"action": key, "description": _HELP[key], "governed": False} for key in schemas}
+    schema_contracts = {key: {"action": key, "description": _HELP[key], "governed": False} for key in schemas}
+    contracts = dict(schema_contracts)
     contracts.update(local)
     contracts.update({key: value[1] for key, value in managed.items()})
     needle = query.query.strip().casefold()
@@ -809,11 +820,18 @@ def _index_page(parameters: dict, schemas: dict, local: dict, managed: dict) -> 
                if not needle or needle in (key + " " + contracts[key]["description"]).casefold()]
     rows = []
     for contract in matches[query.offset:query.offset + query.limit]:
+        name = contract["action"]
+        schema_model = schemas.get(name)
+        parameters = (schema_model.model_json_schema()
+                      if schema_model is not None and contracts.get(name) is schema_contracts.get(name)
+                      else contract.get("parameters"))
         description = contract["description"]
         # Navigation is a short excerpt; describe retains every execution rule.
         short = description.split("。", 1)[0] + ("。" if "。" in description else "")
-        row = {"action": contract["action"], "description": short if len(short) <= 64 else short[:63] + "…",
-               "governed": contract.get("governed", False), "available": contract.get("available", True),
+        row = {"action": name, "description": short if len(short) <= 64 else short[:63] + "…",
+               "governed": contract.get("governed", False),
+               "required": _top_level_required(parameters),
+               "available": contract.get("available", True),
                "unavailableReason": contract.get("unavailableReason", "")}
         if "scope" in contract:
             row["scope"] = contract["scope"]

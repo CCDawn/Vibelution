@@ -14,8 +14,6 @@ import {
 // Pure SSE router: keep parsing, session/type rejection, and protocol tracing out of React state code.
 export type SessionStreamEventType = SessionStreamEvent["type"];
 export type SessionStreamEventForType<T extends SessionStreamEventType> = Extract<SessionStreamEvent, { type: T }>;
-type SessionAssistantDeltaStreamPayload = SessionAssistantDeltaStreamEvent;
-
 export type SessionStreamProtocolEventRoute =
   | "session_detail"
   | "session_initial"
@@ -142,13 +140,7 @@ function acceptedTrace<T extends SessionStreamEventType>(
   input: RouteSessionStreamEventInput<T>,
   payload: SessionStreamEventForType<T>,
 ): SessionStreamProtocolTrace {
-  return {
-    ...baseTrace(input, payload, eventType(payload)),
-    eventRoute: payload.type,
-    turnRenderProtocol: payload.type === "assistant_delta"
-      ? resolveAssistantDeltaProtocol(payload as SessionAssistantDeltaStreamPayload)
-      : undefined,
-  };
+  return buildTrace(input, payload, eventType(payload), payload.type);
 }
 
 function rejectedTrace<T extends SessionStreamEventType>(
@@ -157,24 +149,39 @@ function rejectedTrace<T extends SessionStreamEventType>(
   rejectReason: SessionStreamProtocolRejectReason,
   actualType: SessionStreamProtocolTrace["actualType"],
 ): SessionStreamProtocolTrace {
-  return {
-    ...baseTrace(input, payload, actualType),
-    eventRoute: "rejected",
-    rejectReason,
-  };
+  return buildTrace(input, payload, actualType, "rejected", rejectReason);
 }
 
-function baseTrace<T extends SessionStreamEventType>(
+function buildTrace<T extends SessionStreamEventType>(
   input: RouteSessionStreamEventInput<T>,
   payload: SessionStreamEvent | undefined,
   actualType: SessionStreamProtocolTrace["actualType"],
-): Omit<SessionStreamProtocolTrace, "eventRoute"> {
+  eventRoute: SessionStreamProtocolEventRoute,
+  rejectReason?: SessionStreamProtocolRejectReason,
+): SessionStreamProtocolTrace {
   const assistantPayload = payload?.type === "assistant_delta" ? payload : undefined;
-  const itemCounts = canonicalItemCounts(assistantPayload?.turnItems);
+  const assistantTurnItems = assistantPayload?.turnItems;
   const seqCarrier = payload as { ledgerSeq?: number; seq?: number; toSeq?: number } | undefined;
-  return {
+  let itemCounts: ReturnType<typeof canonicalItemCounts> | undefined;
+  const readItemCounts = () => {
+    if (!itemCounts) {
+      itemCounts = canonicalItemCounts(assistantTurnItems);
+    }
+    return itemCounts;
+  };
+  let renderProtocol: ChatTurnRenderProtocol | undefined;
+  let renderProtocolResolved = false;
+  const readRenderProtocol = () => {
+    if (!renderProtocolResolved) {
+      renderProtocol = resolveAssistantTurnRenderProtocol({ turnItems: assistantTurnItems });
+      renderProtocolResolved = true;
+    }
+    return renderProtocol;
+  };
+  const trace: SessionStreamProtocolTrace = {
     expectedType: input.expectedType,
     actualType,
+    eventRoute,
     payloadLength: input.rawData.length,
     sessionId: String(payload?.sessionId ?? input.activeSessionId ?? ""),
     // assistant_delta carries ledgerSeq; journal replays carry seq; the resume
@@ -183,26 +190,68 @@ function baseTrace<T extends SessionStreamEventType>(
     deltaSeq: normalizedNumber(assistantPayload?.deltaSeq),
     sseEventId: normalizedNumber(input.eventId),
     turnId: String(assistantPayload?.turnId ?? ""),
-    itemId: String(assistantPayload?.turnItems?.[0]?.itemId ?? ""),
-    turnItemCount: Array.isArray(assistantPayload?.turnItems) ? assistantPayload.turnItems.length : 0,
+    itemId: String(assistantTurnItems?.[0]?.itemId ?? ""),
+    turnItemCount: Array.isArray(assistantTurnItems) ? assistantTurnItems.length : 0,
     turnItemAppendCount: Array.isArray(assistantPayload?.turnItemAppends) ? assistantPayload.turnItemAppends.length : 0,
-    ...itemCounts,
+    // Canonical counts and the render protocol walk every turn item and would
+    // run on every stream frame even though telemetry only reads them on sampled
+    // log lines. Resolve them lazily on first field access.
+    get finalAnswerItemCount() {
+      return readItemCounts().finalAnswerItemCount;
+    },
+    get commentaryItemCount() {
+      return readItemCounts().commentaryItemCount;
+    },
+    get toolItemCount() {
+      return readItemCounts().toolItemCount;
+    },
+    get terminalErrorItemCount() {
+      return readItemCounts().terminalErrorItemCount;
+    },
     stage: String(assistantPayload?.stage ?? ""),
     done: Boolean(assistantPayload?.done),
+    ...(rejectReason !== undefined ? { rejectReason } : {}),
   };
+  if (eventRoute === "assistant_delta") {
+    Object.defineProperty(trace, "turnRenderProtocol", {
+      enumerable: true,
+      configurable: true,
+      get: readRenderProtocol,
+    });
+  }
+  return trace;
 }
 
 export function canonicalItemCounts(items: SessionAssistantDeltaStreamEvent["turnItems"] | undefined) {
+  if (!Array.isArray(items) || items.length === 0) {
+    return {
+      finalAnswerItemCount: 0,
+      commentaryItemCount: 0,
+      toolItemCount: 0,
+      terminalErrorItemCount: 0,
+    };
+  }
   const canonical = consolidateSessionTurnItemsV2(items);
+  let finalAnswerItemCount = 0;
+  let commentaryItemCount = 0;
+  let toolItemCount = 0;
+  let terminalErrorItemCount = 0;
+  for (const item of canonical) {
+    if (item.type === "agent_message" && item.phase === "final_answer") {
+      finalAnswerItemCount += 1;
+    } else if (item.type === "agent_message" && item.phase === "commentary") {
+      commentaryItemCount += 1;
+    } else if (item.type === "tool_call") {
+      toolItemCount += 1;
+    } else if (item.type === "error" && item.terminal === true) {
+      terminalErrorItemCount += 1;
+    }
+  }
   return {
-    finalAnswerItemCount: canonical.filter(
-      (item) => item.type === "agent_message" && item.phase === "final_answer",
-    ).length,
-    commentaryItemCount: canonical.filter((item) => item.type === "agent_message" && item.phase === "commentary").length,
-    toolItemCount: canonical.filter((item) => item.type === "tool_call").length,
-    terminalErrorItemCount: canonical.filter(
-      (item) => item.type === "error" && item.terminal === true,
-    ).length,
+    finalAnswerItemCount,
+    commentaryItemCount,
+    toolItemCount,
+    terminalErrorItemCount,
   };
 }
 
@@ -215,12 +264,6 @@ function eventType(payload: SessionStreamEvent | undefined): SessionStreamProtoc
     || type === "stream_resume"
     ? type
     : "unknown";
-}
-
-function resolveAssistantDeltaProtocol(payload: SessionAssistantDeltaStreamPayload) {
-  return resolveAssistantTurnRenderProtocol({
-    turnItems: payload.turnItems,
-  });
 }
 
 function normalizedNumber(value: unknown) {

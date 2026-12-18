@@ -74,7 +74,20 @@ function normalizeTurnItemForRenderer(item: SessionTurnItem): SessionTurnItem {
   }
 }
 
+const rendererMessageCache = new WeakMap<ConversationMessage, ConversationMessage>();
+const settledAssistantEvidenceCache = new WeakMap<ConversationMessage, boolean>();
+
 function normalizeConversationMessageForRenderer(message: ConversationMessage): ConversationMessage {
+  const cached = rendererMessageCache.get(message);
+  if (cached) {
+    return cached;
+  }
+  const normalized = normalizeConversationMessageForRendererUncached(message);
+  rendererMessageCache.set(message, normalized);
+  return normalized;
+}
+
+function normalizeConversationMessageForRendererUncached(message: ConversationMessage): ConversationMessage {
   if (message.role === "user") {
     const content = typeof message.content === "string" ? message.content : String(message.content ?? "");
     return content === message.content ? message : { ...message, content };
@@ -84,6 +97,22 @@ function normalizeConversationMessageForRenderer(message: ConversationMessage): 
   const turnItems = sourceItems.map(normalizeTurnItemForRenderer);
   const itemsChanged = sourceItems !== message.turnItems || turnItems.some((item, index) => item !== sourceItems[index]);
   return itemsChanged ? { ...message, turnItems } : message;
+}
+
+/**
+ * Both W1 predicates consolidate every turn item. Projection asks the same
+ * question repeatedly per frame (overlay ranking, settlement, superseded
+ * companion rows); cache the answer by immutable message identity so unchanged
+ * history does not rebuild its item fold on every streamed revision.
+ */
+function assistantMessageHasSettledEvidence(message: ConversationMessage): boolean {
+  const cached = settledAssistantEvidenceCache.get(message);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const settled = hasTerminalCanonicalTurnOutcome(message) || hasCommittedAssistantProtocolAnswer(message);
+  settledAssistantEvidenceCache.set(message, settled);
+  return settled;
 }
 
 function messageTimestampEpoch(message: ConversationMessage) {
@@ -129,7 +158,7 @@ function suppressSupersededCompanionInFlightMessages(messages: ConversationMessa
   const terminalAssistants = messages.flatMap((message) => {
     if (
       message.role !== "assistant"
-      || (!hasTerminalCanonicalTurnOutcome(message) && !hasCommittedAssistantProtocolAnswer(message))
+      || !assistantMessageHasSettledEvidence(message)
     ) {
       return [];
     }
@@ -182,7 +211,7 @@ function assistantOverlayHasText(message: ConversationMessage): boolean {
 }
 
 function assistantTurnDuplicateRank(message: ConversationMessage): number {
-  if (hasTerminalCanonicalTurnOutcome(message) || hasCommittedAssistantProtocolAnswer(message)) {
+  if (assistantMessageHasSettledEvidence(message)) {
     return 4;
   }
   // `hasVisibleTurnData` treats an empty in-flight shell as visible, which would
@@ -297,7 +326,7 @@ function dedupeAssistantTurnOverlays(
       const durables = durablesByTurnId.get(turnId) ?? [];
       durables.push(message);
       durablesByTurnId.set(turnId, durables);
-      if (hasTerminalCanonicalTurnOutcome(message) || hasCommittedAssistantProtocolAnswer(message)) {
+      if (assistantMessageHasSettledEvidence(message)) {
         settledTurnIds.add(turnId);
       }
       continue;

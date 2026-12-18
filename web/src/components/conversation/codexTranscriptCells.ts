@@ -912,8 +912,19 @@ function isThoughtLikeTranscriptCell(cell: CodexTranscriptCell) {
   return isCommentaryTranscriptCell(cell);
 }
 
+const thoughtLikeCellTextCache = new WeakMap<CodexTranscriptCell, string>();
+
 function thoughtLikeCellText(cell: CodexTranscriptCell) {
-  return String(cell.text || cell.summary || "").replace(/\s+/g, " ").trim();
+  const cached = thoughtLikeCellTextCache.get(cell);
+  if (cached !== undefined) {
+    return cached;
+  }
+  // Cells are immutable render snapshots; cache the normalized thought/answer
+  // body by cell identity so streaming frames that reuse an unchanged thought
+  // (or answer) cell do not rerun the full-span whitespace regex.
+  const normalized = String(cell.text || cell.summary || "").replace(/\s+/g, " ").trim();
+  thoughtLikeCellTextCache.set(cell, normalized);
+  return normalized;
 }
 
 /**
@@ -997,7 +1008,7 @@ export function dedupeToolTranscriptCells(
 function isFinalAnswerTranscriptCell(cell: CodexTranscriptCell) {
   return cell.kind === "assistant_markdown"
     && !isCommentaryTranscriptCell(cell)
-    && Boolean(thoughtLikeCellText(cell));
+    && Boolean(String(cell.text || cell.summary || "").trim());
 }
 
 /** Only suppress a cached aggregate of multiple progress entries, or an
@@ -1102,7 +1113,7 @@ export function settleCodexTranscriptActiveStatuses(
   let latestSegmentIndex = -1;
   for (let index = cells.length - 1; index >= 0; index -= 1) {
     const cell = cells[index];
-    if (isFinalAnswerTranscriptCell(cell) && cell.terminal === false && narration.has(thoughtLikeCellText(cell))) {
+    if (narration.size > 0 && isFinalAnswerTranscriptCell(cell) && cell.terminal === false && narration.has(thoughtLikeCellText(cell))) {
       continue;
     }
     const kind = cells[index].kind;

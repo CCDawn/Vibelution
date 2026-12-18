@@ -805,6 +805,8 @@ export function useSessionDetailStream({
           ? { action: "drop-stale" }
           : sessionProjectionGate.decide(payload),
       });
+      const applyFinishedAtMs = decision.applied ? decision.lastAppliedAtMs : chatStreamPerformanceNowMs();
+      assistantDeltaScheduler.noteApplyElapsedMs(applyFinishedAtMs - applyStartedAtMs);
       sessionStreamApplyStatsRef.current[streamSessionId] = decision.stats;
       const drainHold = decision.hold;
       if (drainHold) {

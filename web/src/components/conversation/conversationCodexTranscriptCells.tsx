@@ -26,7 +26,10 @@ import {
 } from "./conversationThoughtUnits";
 import { ConversationLazyThoughtBody } from "./conversationLazyThoughtBody";
 import type { ThoughtBodyLoader } from "./conversationLazyThoughtBody";
-import { stripAnsiArtifacts } from "./conversationAnsiSanitize";
+import {
+  stripAnsiArtifactsCached,
+  stripAnsiArtifactsTrimmedCached,
+} from "./conversationSanitizedTextCache";
 import { SHORT_THOUGHT_MAX_CHARS } from "./thoughtExpansionPolicy";
 import styles from "./ConversationView.styles";
 import processStyles from "./ConversationProcessDisclosure.styles";
@@ -91,7 +94,7 @@ export function createCodexTranscriptCellRenderers({
   ) {
     // Narration lanes render plain text only: terminal SGR artifacts from
     // tool output or model prose are presentation noise, not content.
-    const fullText = stripAnsiArtifacts(input.text || "").trim();
+    const fullText = stripAnsiArtifactsTrimmedCached(input.text || "");
     if (!fullText) {
       return null;
     }
@@ -175,7 +178,7 @@ export function createCodexTranscriptCellRenderers({
     cell: CodexTranscriptCell,
     text: string,
   ) {
-    const cleanText = stripAnsiArtifacts(text);
+    const cleanText = stripAnsiArtifactsCached(text);
     const isLive = cell.status === "running" || cell.status === "pending";
     return (
       <section

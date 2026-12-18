@@ -568,18 +568,84 @@ function reconcileAuthoritativeTailMessages(
  * arrives as a brand new object. Comparing content lets the merge keep the
  * object that is already painted, which is the identity the transcript memo
  * compares - without it every row re-renders on every tick.
+ *
+ * Structural comparison keeps the JSON-object semantics while avoiding the
+ * allocation of serializing a 900KB thought body on every readback. Object
+ * keys whose values JSON would omit are ignored so an in-memory object with
+ * `key: undefined` still matches the parsed object that lacks the key.
  */
+function isJsonIgnoredValue(value: unknown): boolean {
+  return value === undefined || typeof value === "function" || typeof value === "symbol";
+}
+
+function sameMessageValue(left: unknown, right: unknown, depth: number): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left === null || right === null || typeof left !== typeof right) {
+    return false;
+  }
+  if (typeof left !== "object") {
+    return typeof left === "number" && Number.isNaN(left) && Number.isNaN(right);
+  }
+  // Local DTOs are acyclic JSON trees. A cycle is not equal to a poll snapshot
+  // (JSON.stringify would have thrown), so fail closed after a bounded walk.
+  if (depth > 32) {
+    return false;
+  }
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameMessageValue(left[index], right[index], depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  const leftPrototype = Object.getPrototypeOf(left);
+  if (leftPrototype !== Object.getPrototypeOf(right)) {
+    return false;
+  }
+  if (leftPrototype !== Object.prototype && leftPrototype !== null) {
+    // Message DTOs are plain JSON trees; exotic values (Date, Map, ...) keep
+    // their precise comparison instead of being mistaken for empty objects.
+    try {
+      return JSON.stringify(left) === JSON.stringify(right);
+    } catch {
+      return false;
+    }
+  }
+  const leftKeys = Object.keys(left as Record<string, unknown>).filter(
+    (key) => !isJsonIgnoredValue((left as Record<string, unknown>)[key]),
+  );
+  const rightKeys = Object.keys(right as Record<string, unknown>).filter(
+    (key) => !isJsonIgnoredValue((right as Record<string, unknown>)[key]),
+  );
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) {
+      return false;
+    }
+    if (!sameMessageValue(
+      (left as Record<string, unknown>)[key],
+      (right as Record<string, unknown>)[key],
+      depth + 1,
+    )) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function sameMessageContent(left: ConversationMessage, right: ConversationMessage): boolean {
   if (left === right) {
     return true;
   }
-  // Serialized comparison is the only shape-safe option here: the message
-  // union carries assistant turns in turnItems and user turns in content.
-  try {
-    return JSON.stringify(left) === JSON.stringify(right);
-  } catch {
-    return false;
-  }
+  return sameMessageValue(left, right, 0);
 }
 
 function tailAppendOnlyMerge(

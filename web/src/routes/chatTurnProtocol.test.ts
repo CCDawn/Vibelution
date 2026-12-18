@@ -1,13 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ConversationMessage, SessionTurnItem } from "../api/types";
 import {
+  activeTurnProtocolTextLength,
   assistantTurnIsInFlight,
   assistantTurnIsStreaming,
   codexTranscriptFromTurnItems,
   consolidateSessionTurnItemsV2,
+  createSessionTurnItemsAccumulator,
+  finalAnswerTextFromTurnItems,
   hasCommittedAssistantProtocolAnswer,
   projectConversationMessageFromTurnItemsV2,
+  reasoningTextFromTurnItems,
+  resolveAssistantTurnRenderProtocol,
 } from "./chatTurnProtocol";
 
 const base = { version: 3, sessionId: "session-1", turnId: "turn-1" } as const;
@@ -183,5 +188,74 @@ describe("canonical SessionTurnItem v3 rendering", () => {
         metadata: { executionStartedAtEpochMs: 1_786_294_806_000 },
       }),
     ]);
+  });
+
+  it("resolves the render protocol without projecting large turn-item text", () => {
+    const hugeThought = "长思考".repeat(200_000);
+    const trimSpy = vi.spyOn(String.prototype, "trim");
+    try {
+      const thought: SessionTurnItem = {
+        ...base, id: "thought-r1", itemId: "thought", type: "reasoning",
+        text: hugeThought, status: "running", revision: 1, sequence: 1,
+      };
+      expect(resolveAssistantTurnRenderProtocol({ turnItems: [thought] })).toBe("turn_items");
+      expect(trimSpy.mock.calls.some(([value]) => value === hugeThought)).toBe(false);
+      expect(resolveAssistantTurnRenderProtocol({ turnItems: [] })).toBe("empty");
+      expect(resolveAssistantTurnRenderProtocol({
+        turnItems: [{ ...thought, version: 2 } as unknown as SessionTurnItem],
+      })).toBe("empty");
+    } finally {
+      trimSpy.mockRestore();
+    }
+  });
+
+  it("computes active update text length without building transcript cells", () => {
+    let semanticStatusReads = 0;
+    const toolItem = {
+      ...base, id: "tool", itemId: "tool", type: "tool_call", callId: "call-1",
+      toolName: "read_file", status: "completed", revision: 1, sequence: 4,
+      get semanticStatus() {
+        semanticStatusReads += 1;
+        return "degraded";
+      },
+    } as unknown as SessionTurnItem;
+    const items: SessionTurnItem[] = [
+      { ...base, id: "a", itemId: "a", type: "agent_message", phase: "final_answer", text: "  完成  ", status: "running", revision: 1, sequence: 1 },
+      { ...base, id: "b", itemId: "b", type: "agent_message", phase: "final_answer", text: " 后续 ", status: "running", revision: 1, sequence: 2 },
+      { ...base, id: "c", itemId: "c", type: "reasoning", text: " 思考 ", status: "running", revision: 1, sequence: 0 },
+      { ...base, id: "d", itemId: "d", type: "reasoning", text: "   ", status: "running", revision: 1, sequence: 3 },
+      toolItem,
+    ];
+    const expected = finalAnswerTextFromTurnItems(items).length + reasoningTextFromTurnItems(items).length;
+    expect(activeTurnProtocolTextLength({ turnItems: items })).toBe(expected);
+    expect(semanticStatusReads).toBe(0);
+  });
+
+  it("keeps incremental accumulation byte-equivalent to full consolidation", () => {
+    const early: SessionTurnItem = {
+      ...base, id: "early-r2", itemId: "early", type: "reasoning", text: "updated",
+      status: "completed", revision: 2, sequence: 4, metadata: { orderSequence: 10 },
+    };
+    const later: SessionTurnItem = {
+      ...base, id: "later", itemId: "later", type: "reasoning", text: "later",
+      status: "completed", revision: 1, sequence: 2, metadata: { orderSequence: 20 },
+    };
+    const toolCached: SessionTurnItem = {
+      ...base, id: "tool-cached", itemId: "tool", type: "tool_call", callId: "call-1",
+      toolName: "grep_search_tool", status: "running", revision: 1, sequence: 8,
+    };
+    const toolExact: SessionTurnItem = {
+      ...toolCached, id: "tool-live", sequence: 7,
+      metadata: { executionStartedAtEpochMs: 1_786_294_806_000 },
+    };
+    const invalid = { ...base, id: "bad", itemId: "bad", type: "reasoning", text: "x", revision: 1, sequence: 1, version: 2 } as unknown as SessionTurnItem;
+    const accumulator = createSessionTurnItemsAccumulator();
+    accumulator.add([later, invalid]);
+    accumulator.add([early]);
+    accumulator.add([toolCached]);
+    accumulator.add([toolExact]);
+    expect(accumulator.toArray()).toEqual(
+      consolidateSessionTurnItemsV2([later, invalid], [early], [toolCached], [toolExact]),
+    );
   });
 });

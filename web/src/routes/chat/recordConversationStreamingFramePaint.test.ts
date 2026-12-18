@@ -3,6 +3,7 @@ import { postBrowserTelemetry } from "../../app/browserTelemetry";
 import { conversationStreamingFrameIdentity } from "../../components/conversation/conversationStreamingMetrics";
 import { activeTurnLayerToConversationMessage, bindActiveTurnLayerToTurnId, type ActiveTurnLayerState } from "../chatActiveTurnLayer";
 import { recordConversationStreamingFramePaint } from "./recordConversationStreamingFramePaint";
+import type { ConversationStreamingProbeSnapshot } from "./conversationStreamingProbe";
 
 vi.mock("../../app/browserTelemetry", () => ({ postBrowserTelemetry: vi.fn() }));
 beforeEach(() => vi.clearAllMocks());
@@ -85,4 +86,73 @@ it("reports the first paint once, including when the event was initially throttl
   recordConversationStreamingFramePaint(input);
   expect(fields()).toMatchObject({ applyToPaintObserved: false });
   expect(fields()).not.toHaveProperty("applyToPaintMs");
+});
+
+function probeSnapshot(
+  overrides: Partial<ConversationStreamingProbeSnapshot> = {},
+): ConversationStreamingProbeSnapshot {
+  return {
+    sampledAtMs: 300,
+    windowMs: 10_000,
+    memory: {
+      available: true,
+      usedJSHeapMB: 42.5,
+      jsHeapLimitMB: 2048,
+      heapUsedRatio: 0.02,
+    },
+    longTask: { supported: true, count: 2, maxDurationMs: 120 },
+    longAnimationFrame: { supported: true, count: 1, maxBlockingMs: 80 },
+    ...overrides,
+  };
+}
+
+it("merges bounded probe metrics while keeping existing frame paint fields", () => {
+  const { input } = frame();
+  input.streamingProbe = { sample: () => probeSnapshot() };
+  recordConversationStreamingFramePaint(input);
+  expect(fields()).toMatchObject({
+    turnId: "turn",
+    ledgerSeq: 10,
+    applyToPaintObserved: true,
+    applyToPaintMs: 25,
+    memorySampleAvailable: true,
+    usedJSHeapMB: 42.5,
+    jsHeapLimitMB: 2048,
+    heapUsedRatio: 0.02,
+    longTaskSupported: true,
+    longTaskWindowMs: 10_000,
+    longTaskWindowCount: 2,
+    longTaskWindowMaxDurationMs: 120,
+    longAnimationFrameSupported: true,
+    longAnimationFrameWindowCount: 1,
+    longAnimationFrameWindowMaxBlockingMs: 80,
+    performanceBudgetStatus: "exceeded",
+    performanceBudgetSignals: "long_task,long_animation_frame",
+  });
+});
+
+it("omits probe fields for legacy callers without a probe", () => {
+  const { input } = frame();
+  recordConversationStreamingFramePaint(input);
+  expect(fields()).toMatchObject({ turnId: "turn", applyToPaintMs: 25 });
+  expect(fields()).not.toHaveProperty("longTaskWindowCount");
+  expect(fields()).not.toHaveProperty("usedJSHeapMB");
+});
+
+it("keeps frame paint telemetry working when the probe fails or returns null", () => {
+  const throwing = frame();
+  throwing.input.streamingProbe = {
+    sample: () => {
+      throw new Error("probe failed");
+    },
+  };
+  expect(() => recordConversationStreamingFramePaint(throwing.input)).not.toThrow();
+  expect(fields()).toMatchObject({ turnId: "turn", applyToPaintMs: 25 });
+  expect(fields()).not.toHaveProperty("longTaskWindowCount");
+
+  const empty = frame();
+  empty.input.streamingProbe = { sample: () => null };
+  recordConversationStreamingFramePaint(empty.input);
+  expect(fields()).toMatchObject({ turnId: "turn", applyToPaintMs: 25 });
+  expect(fields()).not.toHaveProperty("longTaskWindowCount");
 });

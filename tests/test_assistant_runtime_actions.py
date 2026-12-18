@@ -291,6 +291,7 @@ async def test_launcher_index_remains_complete_json_through_native_budget():
     bind_actions(dispatch, asyncio.get_running_loop())
     try:
         page = await asyncio.to_thread(execute_action, "index", {})
+        assert all(type(row["required"]) is list for row in page["actions"])
         raw, outcome, facts, rendered = _through_native_model_budget(page)
         assert not facts.truncated, f"{len(page['actions'])} actions serialized to {len(raw)} chars"
         assert outcome is None and "truncated: false" in rendered
@@ -317,8 +318,10 @@ async def test_index_pages_cover_every_existing_contract_without_duplicate_or_sc
             assert page["total"] == len(expected) and page["offset"] == offset
             assert len(page["actions"]) <= 5
             for row in page["actions"]:
-                assert set(row) <= {"action", "description", "governed", "available", "unavailableReason", "scope"}
+                assert set(row) <= {"action", "description", "governed", "required", "available", "unavailableReason", "scope"}
                 assert "parameters" not in row and type(row["governed"]) is bool and type(row["available"]) is bool
+                assert type(row["required"]) is list and all(isinstance(name, str) for name in row["required"])
+                assert row["required"] == (raw_contracts[row["action"]].get("required") or [])
                 names.append(row["action"])
                 description = await asyncio.to_thread(execute_action, "describe", {"action": row["action"]})
                 assert description["parameters"]["additionalProperties"] is False
@@ -354,6 +357,34 @@ async def test_index_pages_cover_every_existing_contract_without_duplicate_or_sc
         assert actions.Dispatch.model_validate(valid).title == "kept business field"
         with pytest.raises(ValueError):
             actions.Dispatch.model_validate({**valid, "title": "x" * 121})
+    finally:
+        unbind_actions(dispatch)
+
+
+@pytest.mark.anyio
+async def test_index_rows_expose_top_level_required_parameters():
+    dispatch = Dispatch()
+    bind_actions(dispatch, asyncio.get_running_loop())
+    try:
+        async def row_for(action):
+            offset = 0
+            while True:
+                page = await asyncio.to_thread(execute_action, "index", {"query": action, "offset": offset})
+                row = next((row for row in page["actions"] if row["action"] == action), None)
+                if row is not None:
+                    detail = await asyncio.to_thread(execute_action, "describe", {"action": action})
+                    assert row["required"] == (detail["parameters"].get("required") or [])
+                    return row
+                offset = page["nextOffset"]
+                assert offset is not None, action
+
+        assert set((await row_for("agent_create"))["required"]) == {
+            "project_id", "request_id", "display_name", "model_id"}
+        dispatch_row = await row_for("dispatch")
+        assert {"project_id", "agent_id", "dispatch_id"} <= set(dispatch_row["required"])
+        assert "task" not in dispatch_row["required"]  # top-level only, not anyOf
+        assert (await row_for("receipt"))["required"] == ["dispatch_id"]
+        assert (await row_for("settings_catalog"))["required"] == []
     finally:
         unbind_actions(dispatch)
 

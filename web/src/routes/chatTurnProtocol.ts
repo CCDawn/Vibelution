@@ -68,6 +68,54 @@ export const isSessionTurnItemV2 = (item: SessionTurnItem): boolean => (
   && Boolean(item.turnId)
 );
 
+export type SessionTurnItemsAccumulator = {
+  add: (items: readonly SessionTurnItem[] | undefined) => void;
+  toArray: () => SessionTurnItem[];
+};
+
+/**
+ * Incremental canonical merge for long-lived coalescing (hidden pages and
+ * backlog tail-coalescing): each added group updates only the latest revision
+ * per identity instead of rebuilding and sorting the full canonical array on
+ * every stream frame. Call `toArray()` once when the merged payload is needed.
+ */
+export function createSessionTurnItemsAccumulator(): SessionTurnItemsAccumulator {
+  const byIdentity = new Map<string, { item: SessionTurnItem; firstIndex: number }>();
+  let nextIndex = 0;
+  return {
+    add(items) {
+      for (const item of items ?? []) {
+        if (!isSessionTurnItemV2(item)) {
+          continue;
+        }
+        const identity = canonicalItemIdentity(item);
+        const firstIndex = nextIndex;
+        nextIndex += 1;
+        const current = byIdentity.get(identity);
+        if (!current) {
+          byIdentity.set(identity, { item, firstIndex });
+          continue;
+        }
+        const replace = shouldReplaceCanonicalItem(current.item, item);
+        const selected = preserveExactToolStartMetadata(
+          replace ? item : current.item,
+          replace ? current.item : item,
+        );
+        byIdentity.set(identity, { item: selected, firstIndex: current.firstIndex });
+      }
+    },
+    toArray() {
+      return [...byIdentity.entries()]
+        .sort(([leftIdentity, left], [rightIdentity, right]) => (
+          sessionTurnItemOrderSequence(left.item) - sessionTurnItemOrderSequence(right.item)
+          || left.firstIndex - right.firstIndex
+          || leftIdentity.localeCompare(rightIdentity)
+        ))
+        .map(([, entry]) => entry.item);
+    },
+  };
+}
+
 /**
  * Merge stream frames by stable item identity.  A later revision replaces one
  * item only; no text field is concatenated outside the item that owns it.
@@ -75,28 +123,11 @@ export const isSessionTurnItemV2 = (item: SessionTurnItem): boolean => (
 export const consolidateSessionTurnItemsV2 = (
   ...groups: Array<readonly SessionTurnItem[] | undefined>
 ): SessionTurnItem[] => {
-  const byIdentity = new Map<string, { item: SessionTurnItem; firstIndex: number }>();
-  groups.flatMap((group) => group ?? []).filter(isSessionTurnItemV2).forEach((item, index) => {
-    const identity = canonicalItemIdentity(item);
-    const current = byIdentity.get(identity);
-    if (!current) {
-      byIdentity.set(identity, { item, firstIndex: index });
-      return;
-    }
-    const replace = shouldReplaceCanonicalItem(current.item, item);
-    const selected = preserveExactToolStartMetadata(
-      replace ? item : current.item,
-      replace ? current.item : item,
-    );
-    byIdentity.set(identity, { item: selected, firstIndex: current.firstIndex });
-  });
-  return [...byIdentity.entries()]
-    .sort(([leftIdentity, left], [rightIdentity, right]) => (
-      sessionTurnItemOrderSequence(left.item) - sessionTurnItemOrderSequence(right.item)
-      || left.firstIndex - right.firstIndex
-      || leftIdentity.localeCompare(rightIdentity)
-    ))
-    .map(([, entry]) => entry.item);
+  const accumulator = createSessionTurnItemsAccumulator();
+  for (const group of groups) {
+    accumulator.add(group);
+  }
+  return accumulator.toArray();
 };
 
 export const isFinalAnswerTurnItem = (
@@ -273,16 +304,38 @@ export const resolveAssistantTurnRenderSurface = (
 };
 
 export function resolveAssistantTurnRenderProtocol(surface: ChatTurnProtocolSurface): ChatTurnRenderProtocol {
-  return resolveAssistantTurnRenderSurface(surface).protocol;
+  // `consolidateSessionTurnItemsV2` filters with `isSessionTurnItemV2` and only
+  // deduplicates, so the canonical array is non-empty iff at least one valid
+  // item exists. Avoid building the full render surface (answer/thought joins
+  // and transcript cells) just to answer "turn_items" vs "empty".
+  return surface.turnItems?.some(isSessionTurnItemV2) ? "turn_items" : "empty";
 }
 
 export function activeTurnProtocolTextLength(surface: ChatTurnProtocolSurface) {
-  const resolved = resolveAssistantTurnRenderSurface(surface);
-  return resolved.answerContent.length + resolved.thoughtContent.length;
+  const turnItems = consolidateSessionTurnItemsV2(surface.turnItems);
+  return compactedTextGroupLength(turnItems, isFinalAnswerTurnItem)
+    + compactedTextGroupLength(turnItems, (item) => item.type === "reasoning");
+}
+
+function compactedTextGroupLength(
+  items: readonly SessionTurnItem[],
+  predicate: (item: SessionTurnItem) => boolean,
+) {
+  let total = 0;
+  let count = 0;
+  for (const item of items) {
+    if (!predicate(item)) continue;
+    const text = "text" in item ? compactText(item.text) : "";
+    if (!text) continue;
+    total += text.length;
+    count += 1;
+  }
+  // Matches finalAnswerTextFromTurnItems/reasoningTextFromTurnItems join("\n\n").
+  return count === 0 ? 0 : total + (count - 1) * 2;
 }
 
 export function hasVisibleActiveTurnProtocolContent(surface: ChatTurnProtocolSurface) {
-  return consolidateSessionTurnItemsV2(surface.turnItems).length > 0;
+  return Boolean(surface.turnItems?.some(isSessionTurnItemV2));
 }
 
 export function hasCommittedAssistantProtocolAnswer(message: ConversationMessage) {
