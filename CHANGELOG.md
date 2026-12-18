@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 个人助理运行巡检不再把 `session_turn` 的正常 `stopped`/`cancelled` 等非失败终态当成 `terminal` 异常唤醒，保留真实失败状态告警与非会话运行时既有终态通知。
 
 ## 6.3.2 - 2026-12-18
 - perf: 延迟合并提交验收回读并限流长任务遥测，减少活跃回合流式渲染阻塞；上下文压缩预检日志保留 token 计数与上限。
