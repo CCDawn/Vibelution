@@ -434,6 +434,9 @@ describe("VUI foundation primitives", () => {
     expect(minHitTargetPx(hintClassName, "h")).toBeGreaterThanOrEqual(32);
     expect(minHitTargetPx(hintClassName, "w", true)).toBeGreaterThanOrEqual(44);
     expect(minHitTargetPx(hintClassName, "h", true)).toBeGreaterThanOrEqual(44);
+    // Preserve the layout footprint with approved spacing tokens, not arbitrary values.
+    expect(hintClassName.split(/\s+/)).toEqual(expect.arrayContaining(["-m-1.5", "max-[720px]:-m-3"]));
+    expect(hintClassName).not.toMatch(/\bm-\[[0-9.]+(?:px|rem)\]/);
   });
 
   it("renders hover card trigger through the supported Radix/shadcn wrapper structure", () => {

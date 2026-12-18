@@ -147,7 +147,7 @@ const styles = {
   modelFilterButton:
     "vui-routes-configproviderregistrypanel modelFilterButton shrink-0 data-[active=true]:bg-vui-control-muted data-[active=true]:text-vui-fg-primary",
   termHelpButton:
-    "vui-routes-configproviderregistrypanel termHelpButton !h-8 !min-h-8 !w-8 !min-w-8 -m-[6px] !flex-none !px-0 align-middle text-vui-fg-tertiary hover:!text-vui-fg-secondary [&_svg]:shrink-0 max-[720px]:!h-11 max-[720px]:!min-h-11 max-[720px]:!w-11 max-[720px]:!min-w-11 max-[720px]:-m-[12px]",
+    "vui-routes-configproviderregistrypanel termHelpButton !h-8 !min-h-8 !w-8 !min-w-8 -m-1.5 !flex-none !px-0 align-middle text-vui-fg-tertiary hover:!text-vui-fg-secondary [&_svg]:shrink-0 max-[720px]:!h-11 max-[720px]:!min-h-11 max-[720px]:!w-11 max-[720px]:!min-w-11 max-[720px]:-m-3",
   modelChrome: "vui-routes-configproviderregistrypanel modelChrome shrink-0 min-w-0 px-6 pt-5 pb-2 [&[hidden]]:!hidden max-[720px]:px-4",
   modelToolbar:
     "vui-routes-configproviderregistrypanel modelToolbar flex min-w-0 flex-wrap items-center gap-3 [&>select]:w-auto [&>select]:min-w-28 [&>select]:max-w-40 max-[720px]:gap-2",

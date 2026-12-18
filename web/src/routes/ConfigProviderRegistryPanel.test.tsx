@@ -1447,6 +1447,10 @@ describe("ConfigProviderRegistryPanel", () => {
     expect(minHitTargetPx(className, "h", true)).toBeGreaterThanOrEqual(44);
     expect(providerPanelStyles.termHelpButton).toContain("!min-w-8");
     expect(providerPanelStyles.termHelpButton).toContain("max-[720px]:!min-w-11");
+    expect(providerPanelStyles.termHelpButton.split(/\s+/)).toEqual(
+      expect.arrayContaining(["-m-1.5", "max-[720px]:-m-3"]),
+    );
+    expect(providerPanelStyles.termHelpButton).not.toMatch(/\bm-\[[0-9.]+(?:px|rem)\]/);
   });
 
   it("stacks the model provider workspace without clipping at narrow widths", () => {
