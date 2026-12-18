@@ -3234,7 +3234,7 @@ def _build_key_tools() -> List[BaseTool]:
         派遣回执有modelRecovery时，默认在本轮自动换模恢复，无需用户另行指示。遵守用户明确限制和现有授权。仅处理当前失败，旧告警、未知状态、用户取消不重派。
         先用receipt查retryParameters.dispatch_id，已存在则沿用。仅明确不存在时查agent_config_get、model_options（本机目录，不传project_id），用provider_test_batch_plan和manage的provider_test_batch一次实测原型号及少量兼容备选，优先同档。原型号恢复就沿用。
         原型号确认不可用且备选verified时，用manage的agent_update传project_id、agent_id、新request_id、expected_config_revision、updates={"llmBindings":{"dialogue":{"modelId":"完整型号"}}}，只修改该普通Agent。读回确认，配置已变或结果未决先对账，不覆盖并发改动，不改全局默认或助理。
-        然后按modelRecovery.action恢复一次，在retryParameters基础上补回原任务全文task（逐字一致），只读任务拿不到原文就换新编号重新派遣；dispatch_write须本轮核实原任务未发生写入并补入原任务全文task，副作用不明则停止。查恢复回执并核验产物，报告原故障、实际型号和结果。恢复仍失败不循环，不自行换编号。
+        然后按modelRecovery.action恢复一次，在retryParameters基础上：只读可省略task，由系统从原会话记录核对恢复，失败再补回原任务全文task（逐字一致）或换新编号重新派遣；dispatch_write须本轮核实原任务未发生写入并补入原任务全文task，副作用不明则停止。查恢复回执并核验产物，报告原故障、实际型号和结果。恢复仍失败不循环，不自行换编号。
         自有资料按名称用manage的personal_knowledge_ensure建库或复用，按已有暂存来源入库，再用personal_knowledge_search检索引用。不将个人库当成项目库。
         用户提到已上传的附件或预览被截断时，先用attachment_list找本会话已有附件，再用attachment_read按源码行或next继续读取。
         只读派遣先调用projects，parameters={"include_agents":true}。直接用唯一项目的dispatchCandidates选人，无候选清单时再查agents({"project_id":"项目原ID"})。

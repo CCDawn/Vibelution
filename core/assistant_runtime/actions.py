@@ -320,7 +320,7 @@ class Dispatch(Project, RequiredTools):
     task: str | None = Field(default=None, min_length=1, max_length=64000)
     task_source: TaskSelector | None = None
     retry_of: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
-        description="仅使用原失败回执 modelRecovery.retryParameters；只读恢复在此基础上补回原任务全文 task（逐字一致），不传 task_source。")
+        description="仅使用原失败回执 modelRecovery.retryParameters；只读恢复可省略 task（系统会从原会话记录核对恢复，失败再补回原任务全文 task 逐字一致），不传 task_source。")
     dispatch_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$")
     title: str = Field(default="", max_length=120)
     wait_for_result_seconds: int = Field(default=0, ge=0, le=15,
@@ -440,7 +440,7 @@ def _management_contracts():
     })
     result["dispatch_write"] = (DispatchWrite, {
         "action": "dispatch_write", "governed": True,
-        "description": "按原生审批策略派遣单个已有 Agent 修改项目，仅申请 workspace_write，实际权限以目标项目回执为准。task 由你按用户目标自拟（保留用户给出的原始限制），本会话 24 小时内有用户本人消息即可派遣，本人发消息、点「继续」、巡检或系统续接的任何一轮都行；那条消息会自动记为派遣依据，不要求与用户原话逐字一致。先用dispatch_preflight检查同档工具，再将同一required_tools绑定派单；运行命令至少要求cli_tool，缺项不得自动扩权或换ID重派。过长时拆分或缩短任务描述。被拦时按结果的 nextStep 处理：缺本人消息就请用户发任意一句话后再派。你负责本轮按 nextAction 查询同一个 dispatch_id 到终态或明确受阻，并依据实际改动和测试结果向用户回报。",
+        "description": "按原生审批策略派遣单个已有 Agent 修改项目，仅申请 workspace_write，实际权限以目标项目回执为准。task 由你按用户目标自拟（保留用户给出的原始限制），本会话 24 小时内有用户本人消息即可派遣，本人发消息、点「继续」、巡检或系统续接的任何一轮都行；那条消息会自动记为派遣依据，不要求与用户原话逐字一致。先用dispatch_preflight检查同档工具，再将同一required_tools绑定派单；运行命令至少要求cli_tool，缺项不得自动扩权或换ID重派。过长时拆分或缩短任务描述。被拦时按结果的 nextStep 处理：缺本人消息就请用户发任意一句话后再派。你负责本轮按 nextAction 查询同一个 dispatch_id 到终态或明确受阻，并依据实际改动和测试结果向用户回报。模型失败只按 modelRecovery 恢复一次；写入恢复必须补回原任务全文 task（逐字一致），不会从会话记录自动补入，副作用不明则停止。",
         "parameters": DispatchWrite.model_json_schema(),
     })
     result["dispatch_cancel"] = (DispatchCancel, {
@@ -632,7 +632,7 @@ _HELP = {
     "agents": "查询直接派遣候选，完整目录用 agent_list。未指定人选时按任务能力和近期回执选人。recentDispatch 仅表示近24小时派遣回执或本助理当前会话中可核对的最近一次成功或失败，不代表实时模型可用性。同等条件下优先近期成功者，避开近期额度或认证失败者，不替换用户指定的执行者。Launcher本地scope=launcher_local_dispatchable、dispatchContext=launcher_local；第三方为externally_dispatchable、dispatchContext=external。catalogComplete=false；返回1项不能推断项目只有1个Agent，不会创建项目内个人助理。团队成员使用所属团队的team_get与flow_list/flow_start调度，虚拟人使用专属会话，不能当普通worker派遣。",
     "agent_list": "分页只读完整Agent目录（Agent catalog），含活跃、归档、系统、团队及hidden Agent，仅公开名称、状态、归属等目录元数据。ownership.teams仅含当前roster实证成员关系；recordedTeams是Agent元数据保留但未确认当前成员的团队引用，不证明当前归属，也不改变派遣。createdBy是公开创建来源，templateId是登记模板，未知为空；ownerAgentId/ownerAgentName仅展示显式宿主Agent引用及同一目录公开名称，不读取对方Session或配置；kind=unknown不表示丢失Agent。dispatchContext标明资格口径；Launcher本地为launcher_local，dispatchable/counts.dispatchable与本地agents及任务提交共用判定，不使用第三方gateway开关/allowlist。external仅表示第三方调用资格。dispatchable=false不等于不可管理：当前团队成员使用ownership.teams对应团队的team_get、flow_list/flow_start，只有recordedTeams时先核对当前团队归属，虚拟人使用专属会话；已归档或明确禁用按dispatchReason说明。不扩大执行权限。total是本次query匹配总量，registryTotal是登记总量，当前页行数不能称总量。默认及最多6项，单行query最多64字符且无控制字符。保持query，用offset=nextOffset、expected_revision=revision续页，直到nextOffset为空才查全；revision变化则从首页重查。需独立agents:directory:read，缺scope先查authorization_status，再用authorization_upgrade只显式增加所需scope。旧目标不支持时明确不可用，不能把不可用说成空目录。",
     "dispatch_preflight": "派单前只读核对已有Agent在所选任务权限档的当前工具；required_tools列出必需工具。read_only仅检索和读文件，不含命令执行；运行命令须经原生管理审批使用dispatch_write/workspace_write。ready只是当前工具快照，不能证明模型额度或上游服务正常，仍需参数级原生审批，不授予权限或创建任务。缺项时报告阻塞，不自动扩权。此查询不需要新增operations:read。",
-    "dispatch": "以稳定 dispatch_id 派遣只读任务，任何一轮都能派遣。task 由你按用户目标自拟，不要求与用户原话逐字一致；需要逐字引用用户原话时才用 task_source 的 start_after/end_before 唯一短锚点（都为空表示整条依据消息），锚点解不出时结果会带 sourceHint 提示已忽略并回退整条消息。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。模型失败仅按 modelRecovery.retryParameters 恢复一次；只读恢复在此基础上补回原任务全文 task（与原派遣逐字一致），拿不到原文就换新编号重新派遣，retry_of 不与 task_source 同带。被拦时按结果的 nextStep 处理，不要求用户重发整段任务。",
+    "dispatch": "以稳定 dispatch_id 派遣只读任务，任何一轮都能派遣。task 由你按用户目标自拟，不要求与用户原话逐字一致；需要逐字引用用户原话时才用 task_source 的 start_after/end_before 唯一短锚点（都为空表示整条依据消息），锚点解不出时结果会带 sourceHint 提示已忽略并回退整条消息。有必需工具时先用dispatch_preflight核对，并在派单中填写同一required_tools；无工具需求时直接派单。read_only不含cli_tool，需要运行命令应走经审批的dispatch_write。用户要求拿回结果时设 wait_for_result_seconds=15；任务仍在执行时用返回的 nextAction 调用 receipt 原样查询，直到拿到结果或遇到明确阻塞。始终沿用原编号。模型失败仅按 modelRecovery.retryParameters 恢复一次；只读恢复可省略 task，由系统从原会话记录核对恢复，核对不了再补回原任务全文 task（与原派遣逐字一致）或换新编号重新派遣；retry_of 不与 task_source 同带。被拦时按结果的 nextStep 处理，不要求用户重发整段任务。",
     "receipt": "查询派遣回执和最终结果（dispatch receipt），沿用原 dispatch_id。需要最终结果时设 wait_for_result_seconds=15；未完成时按 nextAction 继续核对原任务。非终态任务在进度可用时会附带 receipt.progress（包含当前阶段 phase、正在执行的工具名 activeToolName、已完成工具步数 completedToolCalls、最近活动时间 lastActivityAt 和是否等待审批 awaitingApproval），仅反映执行进展，不代表完成。succeeded 表示执行回合结束，以 receipt.resultSummary 的实际产出和验证证据判断用户目标是否达成。离线、超时和等待审批都不代表目标完成。",
     "agent_get": "读取目标项目普通 Agent 当前 configRevision、updatedAt、模型与头像，用于配置 CAS。可选 archiveEligibility 只读身份资格，不代表审批或空闲；eligible 对象用本次 configRevision 执行归档，blocked 说明阻止原因。",
     "agent_purge_preview": "只读预览永久删除已归档Agent，返回身份、名称、configRevision和固定删除影响，不执行删除。永久删除用agent_purge，必须沿用预览的agentId和configRevision；活跃或受保护对象拒绝。需agents:read。",
@@ -1198,7 +1198,7 @@ async def _active_operations(management, project_id, parameters):
 # plain-text ``nextStep`` field avoids the structured ``nextAction`` contract.
 _TASK_SOURCE_NEXT_STEPS = {
     "TASK_SOURCE_NO_OPERATOR_MESSAGE": "写入任务请用户在会话里发任意一句话（说「继续」也可以）后再派，或先做只读工作；只读任务可改用自拟的 task 直接派遣。",
-    "TASK_SOURCE_RETRY_NEEDS_TASK": "按 modelRecovery.retryParameters 原样恢复并补回原任务全文 task；只读任务拿不到原文就换新编号重新派遣。",
+    "TASK_SOURCE_RETRY_NEEDS_TASK": "按 modelRecovery.retryParameters 原样恢复；只读恢复可省略 task，由系统从原会话记录核对，失败再补回原任务全文 task（逐字一致），仍拿不到原文就换新编号重新派遣。",
     "TASK_SOURCE_BUSY": "稍后原样重试同一 dispatch_id。",
     "ASSISTANT_STOPPING": "等助理重启完成后再派遣。",
     "TASK_SOURCE_TURN_SETTLED": "等下一轮再派，不要在本轮重复派遣。",

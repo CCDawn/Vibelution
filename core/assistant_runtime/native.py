@@ -1181,6 +1181,104 @@ def read_task_source(runtime: dict, *, source_ref: dict | None = None, failed_di
                 "eventId": user.event_id, "content": content}
 
 
+_DISPATCH_TASK_CANDIDATE_LIMIT = 16
+
+
+def _dispatch_task_from_arguments(values: Any, dispatch_id: str) -> str | None:
+    if not isinstance(values, dict) or values.get("dispatch_id") != dispatch_id:
+        return None
+    task = values.get("task")
+    if not isinstance(task, str) or not task.strip() or len(task) > 64000:
+        return None
+    return task
+
+
+def _dispatch_task_from_tool_call(tool_call: Any, dispatch_id: str) -> str | None:
+    import json
+
+    if not isinstance(tool_call, dict):
+        return None
+    name = tool_call.get("name")
+    arguments = tool_call.get("arguments")
+    if not isinstance(name, str) or not isinstance(arguments, dict):
+        return None
+    if name == "personal_assistant_action_tool":
+        if arguments.get("action") != "dispatch":
+            return None
+        return _dispatch_task_from_arguments(arguments.get("parameters"), dispatch_id)
+    if name == "personal_assistant_manage_tool":
+        if arguments.get("action") != "dispatch_write":
+            return None
+        raw = arguments.get("arguments_json")
+        if not isinstance(raw, str) or not raw or len(raw) > 400000:
+            return None
+        try:
+            values = json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        return _dispatch_task_from_arguments(values, dispatch_id)
+    return None
+
+
+def read_dispatch_task_from_journal(runtime: dict, dispatch_id: str) -> list[str]:
+    """Read bounded original task candidates for one dispatch from this Session's Journal.
+
+    The fixed Journal's recorded tool-call arguments stay the only text
+    authority. Reads reuse the task-source identity gate and lock; bad shapes,
+    other Sessions and other actions are ignored, and only non-empty task
+    strings are returned (never results or user text). Callers must still
+    prove uniqueness against their stored request digest.
+    """
+    from core.chat.turn_journal import (
+        EVENT_TOOL_CALL_STARTED,
+        EVENT_TOOL_RESULT,
+        TERMINAL_EVENTS,
+        load_turn_events,
+    )
+
+    try:
+        root = assistant_native_root()
+    except RuntimeError:
+        raise AssistantSessionError("TASK_SOURCE_IDENTITY_INVALID") from None
+    with _source_command() as (sessions, session_id):
+        directory, _, _, directory_runtime = _services()
+        trusted = directory.current_agent_runtime()
+        if (not isinstance(runtime, dict) or not isinstance(trusted, dict)
+            or any(not isinstance(runtime.get(key), str) or not runtime[key] or runtime[key] != trusted.get(key)
+                   for key in ("agentId", "sessionId", "turnId"))
+            or runtime["agentId"] != _AGENT_ID or runtime["sessionId"] != session_id
+            or Path(sessions.PROJECT_ROOT).resolve() != root or Path(directory.PROJECT_ROOT).resolve() != root
+            or directory_runtime.directory_store_project_root() != root
+            or directory_runtime.get_open_directory_store() is None):
+            raise AssistantSessionError("TASK_SOURCE_IDENTITY_INVALID")
+        if (not isinstance(dispatch_id, str) or not dispatch_id
+                or dispatch_id != dispatch_id.strip() or len(dispatch_id) > 120):
+            return []
+        try:
+            events = load_turn_events(root, session_id)
+        except (OSError, ValueError, RuntimeError):
+            return []
+        if any(event.turn_id == runtime["turnId"] and event.event_type in TERMINAL_EVENTS for event in events):
+            raise AssistantSessionError("TASK_SOURCE_TURN_SETTLED")
+        candidates: list[str] = []
+        seen: set[str] = set()
+        for event in events:
+            if (event.session_id != session_id
+                    or event.event_type not in {EVENT_TOOL_CALL_STARTED, EVENT_TOOL_RESULT}):
+                continue
+            payload = event.payload
+            if not isinstance(payload, dict):
+                continue
+            task = _dispatch_task_from_tool_call(payload.get("toolCall"), dispatch_id)
+            if task is None or task in seen:
+                continue
+            seen.add(task)
+            candidates.append(task)
+            if len(candidates) >= _DISPATCH_TASK_CANDIDATE_LIMIT:
+                break
+        return candidates
+
+
 def stop(turn_id: str) -> dict[str, Any]:
     """Stop the selected native turn and freeze its queued rows, as Chat does."""
     if not isinstance(turn_id, str) or not turn_id.strip() or len(turn_id) > 160:

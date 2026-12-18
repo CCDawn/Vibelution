@@ -1492,6 +1492,39 @@ class DispatchService:
             **({"requiredTools": required} if required else {}),
         }, sort_keys=True, ensure_ascii=False))
 
+    async def _journal_recovery_task(self, *, runtime: dict, dispatch_id: str, project_id: str,
+                                     agent_id: str, title: str, permission_profile: str,
+                                     required: list[str], expected_digest: Any) -> str | None:
+        """Recover one read-only task from the fixed Journal with digest proof.
+
+        The Journal stays the only stored text authority; a candidate is
+        adopted only when exactly one distinct recorded task reproduces the
+        original request digest. Any read failure or ambiguity stays private
+        and falls back to the existing task-needed response.
+        """
+        from . import native
+
+        if not isinstance(expected_digest, str) or not expected_digest:
+            return None
+        try:
+            candidates = await asyncio.to_thread(
+                native.read_dispatch_task_from_journal, runtime, dispatch_id)
+        except Exception:  # noqa: BLE001 - unreadable Journal falls back to the task-needed error
+            return None
+        if not isinstance(candidates, (list, tuple)):
+            return None
+        matching: list[str] = []
+        seen: set[str] = set()
+        for candidate in candidates:
+            if (not isinstance(candidate, str) or not candidate.strip()
+                    or len(candidate) > 64000 or candidate in seen):
+                continue
+            seen.add(candidate)
+            if (self._request_digest(project_id, agent_id=agent_id, task=candidate, title=title,
+                    permission_profile=permission_profile, required=required) == expected_digest):
+                matching.append(candidate)
+        return matching[0] if len(matching) == 1 else None
+
     async def _dispatch(
         self,
         project_id: str,
@@ -1681,16 +1714,25 @@ class DispatchService:
                     source_ref=original["sourceRef"], failed_dispatch=retry_of)
                 # Predict the recovery digest before any record or client
                 # effect: a span-derived fallback cannot reproduce an
-                # assistant-authored task, so the retry must say so instead of
-                # surfacing a generic conflict.
+                # assistant-authored task, so a read-only retry may instead
+                # recover a unique task recorded in the fixed Journal's tool
+                # call arguments; otherwise say why a task is still needed.
                 if (self._request_digest(project_id, agent_id=agent_id, task=resolved, title=title,
                         permission_profile=permission_profile, required=required)
                         != original.get("requestDigest")):
-                    if task is None:
-                        raise DispatchError(
-                            "原任务全文已无法从派遣依据复现；请按 modelRecovery.retryParameters 原样恢复并补回原任务全文 task，"
-                            "只读任务拿不到原文就换新编号重新派遣。", code="TASK_SOURCE_RETRY_NEEDS_TASK")
-                    raise DispatchError("恢复请求与原任务不一致。", code="DISPATCH_CONFLICT")
+                    recovered = None
+                    if task is None and permission_profile == "read_only":
+                        recovered = await self._journal_recovery_task(
+                            runtime=runtime, dispatch_id=retry_of, project_id=project_id, agent_id=agent_id,
+                            title=title, permission_profile=permission_profile, required=required,
+                            expected_digest=original.get("requestDigest"))
+                    if recovered is None:
+                        if task is None:
+                            raise DispatchError(
+                                "原任务全文无法从派遣依据或本会话记录复现；请按 modelRecovery.retryParameters 原样恢复并补回原任务全文 task，"
+                                "只读任务拿不到原文就换新编号重新派遣。", code="TASK_SOURCE_RETRY_NEEDS_TASK")
+                        raise DispatchError("恢复请求与原任务不一致。", code="DISPATCH_CONFLICT")
+                    resolved = recovered
                 result = await self._dispatch(project_id, agent_id=agent_id, dispatch_id=dispatch_id, task=resolved,
                     title=title, permission_profile=permission_profile, source_ref=reference,
                     required_tools=required_tools, retry_record=original)
@@ -2648,7 +2690,7 @@ class DispatchService:
             params["wait_for_result_seconds"] = 15
         return {"action": "dispatch" if profile == "read_only" else "dispatch_write",
                 "retryParameters": params,
-                "instructions": "先查恢复编号的回执，已有则沿用。按换模指引实测、改绑并读回后再恢复。恢复时在 retryParameters 基础上补回原任务全文 task（逐字一致，取自当初派遣时的 task）；只读任务拿不到原文就换新编号重新派遣；写任务须本轮核实原任务未发生写入再补入，副作用不明则停止。"}
+                "instructions": "先查恢复编号的回执，已有则沿用。按换模指引实测、改绑并读回后再恢复。恢复时在 retryParameters 基础上：只读任务可省略 task，系统会从原会话记录核对恢复，失败再补回原任务全文 task（逐字一致，取自当初派遣时的 task）或换新编号重新派遣；写任务须本轮核实原任务未发生写入再补入原任务全文 task（逐字一致），副作用不明则停止。"}
 
     @staticmethod
     def _public(record: dict[str, Any]) -> dict[str, Any]:

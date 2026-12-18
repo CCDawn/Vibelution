@@ -2101,3 +2101,133 @@ def test_patrol_can_only_rehydrate_its_own_failed_dispatch(native_source, monkey
         env.native.read_task_source(env.runtime, source_ref=reference, failed_dispatch="different")
     assert env.native.read_task_source(env.runtime, source_ref=reference,
         failed_dispatch="failed-one")["eventId"] == "event-2"
+
+
+def test_dispatch_task_candidates_come_only_from_recorded_tool_call_arguments(native_source):
+    import json
+    from types import SimpleNamespace
+
+    env = native_source
+    started = {"action": "dispatch", "parameters": {
+        "project_id": "p", "agent_id": "coder", "dispatch_id": "target", "task": "只读检查任务"}}
+    manage_started = {"action": "dispatch_write", "arguments_json": json.dumps(
+        {"project_id": "p", "dispatch_id": "target", "task": "写入任务"}, ensure_ascii=False)}
+
+    def tool_event(kind, sequence, name, arguments, *, session_id="own-session", turn_id="turn-a", payload=None):
+        return SimpleNamespace(
+            event_type=kind, turn_id=turn_id, session_id=session_id,
+            event_id=f"event-{sequence}", sequence=sequence, source="session_ui_capture",
+            source_kind="", correlation_id="call-1", visible_in_model=True,
+            payload=payload if payload is not None else {"toolCall": {"name": name, "arguments": arguments}},
+        )
+
+    valid_start = tool_event("tool_call_started", 12, "personal_assistant_action_tool", started)
+    valid_start.payload["toolCall"]["result"] = "SECRET_TOOL_OUTPUT"
+    env.events[:] = [
+        tool_event("tool_call_started", 3, "personal_assistant_action_tool",
+                   {"action": "dispatch", "parameters": {"dispatch_id": "target", "task": "其他会话任务"}},
+                   session_id="other-session"),
+        tool_event("tool_call_started", 4, "personal_assistant_action_tool",
+                   {"action": "dispatch", "parameters": {"dispatch_id": "other", "task": "别的编号"}}),
+        tool_event("tool_call_started", 5, "personal_assistant_action_tool",
+                   {"action": "receipt", "parameters": {"dispatch_id": "target", "task": "别的动作"}}),
+        tool_event("tool_call_started", 6, "personal_assistant_action_tool",
+                   {"action": "dispatch_write", "parameters": {"dispatch_id": "target", "task": "错误工具形状"}}),
+        tool_event("tool_call_started", 7, "personal_assistant_action_tool",
+                   {"action": "dispatch", "parameters": {"dispatch_id": "target", "task": "   "}}),
+        tool_event("tool_call_started", 8, "personal_assistant_action_tool", None,
+                   payload={"toolCall": {"name": "personal_assistant_action_tool", "arguments": "{}"}}),
+        tool_event("tool_result", 9, "personal_assistant_action_tool", None, payload={"toolCall": "bad-shape"}),
+        tool_event("tool_call_started", 10, "personal_assistant_action_tool", None, payload={"toolCall": None}),
+        tool_event("tool_call_started", 11, "personal_assistant_manage_tool",
+                   {"action": "dispatch_write", "arguments_json": "{broken"}),
+        SimpleNamespace(event_type="user_message", turn_id="turn-a", session_id="own-session",
+                        event_id="event-13", sequence=13, source="submit_session_message", source_kind="",
+                        correlation_id="operator-1", visible_in_model=True,
+                        payload={"content": "SECRET_USER_TEXT"}),
+        valid_start,
+        tool_event("tool_result", 14, "personal_assistant_action_tool",
+                   {"action": "dispatch", "parameters": {
+                       "project_id": "p", "agent_id": "coder", "dispatch_id": "target", "task": "只读检查任务"}}),
+        tool_event("tool_call_started", 15, "personal_assistant_manage_tool", manage_started),
+        tool_event("tool_result", 16, "personal_assistant_manage_tool", manage_started),
+    ]
+    env.runtime["turnId"] = "turn-new"
+    candidates = env.native.read_dispatch_task_from_journal(dict(env.runtime), "target")
+    assert candidates == ["只读检查任务", "写入任务"]
+    encoded = json.dumps(candidates, ensure_ascii=False)
+    assert "SECRET" not in encoded and "其他会话任务" not in encoded and "别的编号" not in encoded
+
+
+def test_dispatch_task_candidates_reuse_source_identity_and_turn_gates(native_source, monkeypatch):
+    from types import SimpleNamespace
+
+    env = native_source
+    event = SimpleNamespace(
+        event_type="tool_call_started", turn_id="turn-a", session_id="own-session",
+        event_id="event-3", sequence=3, source="session_ui_capture", source_kind="",
+        correlation_id="call-1", visible_in_model=True,
+        payload={"toolCall": {"name": "personal_assistant_action_tool", "arguments": {
+            "action": "dispatch", "parameters": {"dispatch_id": "target", "task": "只读检查任务"}}}})
+    env.events[:] = [event]
+    env.runtime["turnId"] = "turn-new"
+    assert env.native.read_dispatch_task_from_journal(dict(env.runtime), "target") == ["只读检查任务"]
+    for bad_runtime in ({**env.runtime, "agentId": "other"}, {**env.runtime, "sessionId": "other"},
+                        {**env.runtime, "turnId": "other"}):
+        with pytest.raises(env.native.AssistantSessionError) as error:
+            env.native.read_dispatch_task_from_journal(bad_runtime, "target")
+        assert error.value.code == "TASK_SOURCE_IDENTITY_INVALID"
+    assert env.native.read_dispatch_task_from_journal(dict(env.runtime), "") == []
+    assert env.native.read_dispatch_task_from_journal(dict(env.runtime), "bad id") == []
+    monkeypatch.setattr(env.native, "assistant_native_root",
+                        lambda: (_ for _ in ()).throw(RuntimeError("not assistant")))
+    with pytest.raises(env.native.AssistantSessionError) as error:
+        env.native.read_dispatch_task_from_journal(dict(env.runtime), "target")
+    assert error.value.code == "TASK_SOURCE_IDENTITY_INVALID"
+    monkeypatch.setattr(env.native, "assistant_native_root", lambda: env.root)
+    env.events.append(env.event("turn_completed", 20, turn_id="turn-new"))
+    with pytest.raises(env.native.AssistantSessionError) as error:
+        env.native.read_dispatch_task_from_journal(dict(env.runtime), "target")
+    assert error.value.code == "TASK_SOURCE_TURN_SETTLED"
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_recovery_uses_real_fixed_journal_tool_arguments(native_source):
+    import json
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from tests.test_assistant_runtime_dispatch import ClientProbe, adapter
+
+    env = native_source
+    task = "整理一份只读检查报告"
+    env.events[1].timestamp = datetime.now(timezone.utc).isoformat()
+    tool_payload = {"toolCall": {"name": "personal_assistant_action_tool", "arguments": {
+        "action": "dispatch", "parameters": {
+            "project_id": "project-a", "agent_id": "coder", "dispatch_id": "journal-recovery", "task": task}}}}
+    for sequence, kind in ((3, "tool_call_started"), (4, "tool_result")):
+        env.events.append(SimpleNamespace(
+            event_type=kind, turn_id="turn-a", session_id="own-session",
+            event_id=f"event-{sequence}", sequence=sequence, source="session_ui_capture",
+            source_kind="", correlation_id="call-1", visible_in_model=True,
+            payload={**tool_payload, "toolCall": {**tool_payload["toolCall"], "result": "SECRET_RESULT"}}))
+    probe = ClientProbe()
+    service = adapter(env.root, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="journal-recovery",
+        runtime=dict(env.runtime), title="authored title", task=task)
+    assert task not in service._path("journal-recovery").read_text(encoding="utf-8")
+    row = service._read("journal-recovery")
+    assert row["sourceRef"]["turnId"] == env.runtime["turnId"]
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    assert "task" not in retry["retryParameters"]
+    args = dict(retry["retryParameters"], runtime=dict(env.runtime))
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(env.root, probe)
+    result = await restarted.dispatch_from_source(**args)
+    assert result["retryOf"] == "journal-recovery" and result["nativeTaskId"] == "eat-1"
+    starts = [body for name, body in probe.calls if name == "start"]
+    assert [body["task"] for body in starts] == [task, task]
+    assert task not in json.dumps(result, ensure_ascii=False)
+    assert task not in restarted._path("journal-recovery").read_text(encoding="utf-8")
+    assert "SECRET_RESULT" not in str(result)

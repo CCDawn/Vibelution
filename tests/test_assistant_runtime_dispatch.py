@@ -637,6 +637,7 @@ def journal_source(monkeypatch):
         return [row]
     monkeypatch.setattr(native, "read_task_source", read)
     monkeypatch.setattr(native, "read_recent_operator_messages", recent)
+    monkeypatch.setattr(native, "read_dispatch_task_from_journal", lambda caller, dispatch_id: [])
     return runtime, original, current
 
 
@@ -1744,6 +1745,7 @@ async def test_model_recovery_uses_original_span_one_successor_and_same_permissi
     service._save(row)
     retry = service._public(row)["modelRecovery"]
     assert retry["action"] == ("dispatch_write" if write else "dispatch")
+    assert "只读任务可省略 task" in retry["instructions"] and "写任务须" in retry["instructions"]
     args = dict(retry["retryParameters"], runtime=runtime)
     args.pop("wait_for_result_seconds", None)
     if write:
@@ -1771,7 +1773,8 @@ async def test_model_recovery_uses_original_span_one_successor_and_same_permissi
 
 
 @pytest.mark.anyio
-async def test_authored_read_only_model_recovery_retries_with_original_task_text(tmp_path, journal_source):
+async def test_authored_read_only_model_recovery_retries_with_original_task_text(tmp_path, journal_source, monkeypatch):
+    from core.assistant_runtime import native
     runtime, _, _ = journal_source
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
@@ -1783,6 +1786,11 @@ async def test_authored_read_only_model_recovery_retries_with_original_task_text
     service._save(row)
     retry = service._public(row)["modelRecovery"]
     assert retry["action"] == "dispatch"
+    assert "task" not in retry["retryParameters"]
+    # An explicit task keeps the existing digest-bound path without consulting
+    # the Journal.
+    monkeypatch.setattr(native, "read_dispatch_task_from_journal",
+        lambda *_args: pytest.fail("explicit task recovery read the Journal"))
     args = dict(retry["retryParameters"], runtime=runtime, task="整理一份只读检查报告")
     args.pop("wait_for_result_seconds", None)
     restarted = adapter(tmp_path, probe)
@@ -1792,6 +1800,52 @@ async def test_authored_read_only_model_recovery_retries_with_original_task_text
     replay = await restarted.dispatch_from_source(**args)
     assert replay["nativeTaskId"] == "eat-1"
     assert len([name for name, _ in probe.calls if name == "start"]) == 2
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_recovery_reads_task_from_fixed_journal_after_restart(tmp_path, journal_source, monkeypatch):
+    from core.assistant_runtime import native
+    runtime, _, _ = journal_source
+    task = "整理一份只读检查报告"
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="authored-journal",
+        runtime=runtime, title="authored title", task=task)
+    row = service._read("authored-journal")
+    assert task not in service._path("authored-journal").read_text(encoding="utf-8")
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    assert retry["action"] == "dispatch"
+    assert "task" not in retry["retryParameters"]
+    assert "省略 task" in retry["instructions"] and "原会话记录" in retry["instructions"]
+    runtime["turnId"] = "turn-new"
+    seen = []
+    def journal_tasks(caller, dispatch_id):
+        seen.append((caller.get("turnId"), dispatch_id))
+        return ["换一种说法的只读任务", task, task] if dispatch_id == "authored-journal" else []
+    monkeypatch.setattr(native, "read_dispatch_task_from_journal", journal_tasks)
+    args = dict(retry["retryParameters"], runtime=runtime)
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(tmp_path, probe)
+    result = await restarted.dispatch_from_source(**args)
+    assert result["retryOf"] == "authored-journal" and result["nativeTaskId"] == "eat-1"
+    assert seen == [("turn-new", "authored-journal")]
+    starts = [body for name, body in probe.calls if name == "start"]
+    assert [body["task"] for body in starts] == [task, task]
+    assert task not in json.dumps(result, ensure_ascii=False)
+    assert task not in restarted._path("authored-journal").read_text(encoding="utf-8")
+    replay = await restarted.dispatch_from_source(**args)
+    assert replay["nativeTaskId"] == "eat-1"
+    assert len([name for name, _ in probe.calls if name == "start"]) == 2
+    child = restarted._read(result["dispatchId"])
+    child["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    restarted._save(child)
+    assert "modelRecovery" not in restarted._public(child)
+    with pytest.raises(DispatchError) as second:
+        await restarted.dispatch_from_source("project-a", agent_id="coder", dispatch_id="model-retry-second",
+            runtime=runtime, retry_of=result["dispatchId"])
+    assert second.value.code == "DISPATCH_CONFLICT"
 
 
 @pytest.mark.anyio
@@ -1815,7 +1869,39 @@ async def test_authored_read_only_retry_without_task_reports_dedicated_code(tmp_
 
 
 @pytest.mark.anyio
-async def test_authored_read_only_retry_with_different_task_text_conflicts(tmp_path, journal_source):
+@pytest.mark.parametrize("outcome", ["empty", "mismatch", "unreadable"])
+async def test_authored_read_only_recovery_falls_back_without_unique_journal_digest(tmp_path, journal_source, monkeypatch, outcome):
+    from core.assistant_runtime import native
+    runtime, _, _ = journal_source
+    probe = ClientProbe()
+    service = adapter(tmp_path, probe)
+    await service.dispatch_from_source("project-a", agent_id="coder", dispatch_id="authored-unproven",
+        runtime=runtime, title="authored title", task="整理一份只读检查报告")
+    row = service._read("authored-unproven")
+    row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
+    service._save(row)
+    retry = service._public(row)["modelRecovery"]
+    if outcome == "unreadable":
+        def journal_tasks(caller, dispatch_id):
+            raise RuntimeError("private /journal/path secret")
+    else:
+        candidates = [] if outcome == "empty" else ["换一种说法的只读任务"]
+        def journal_tasks(caller, dispatch_id):
+            return candidates
+    monkeypatch.setattr(native, "read_dispatch_task_from_journal", journal_tasks)
+    args = dict(retry["retryParameters"], runtime=runtime)
+    args.pop("wait_for_result_seconds", None)
+    restarted = adapter(tmp_path, probe)
+    with pytest.raises(DispatchError) as denied:
+        await restarted.dispatch_from_source(**args)
+    assert denied.value.code == "TASK_SOURCE_RETRY_NEEDS_TASK"
+    assert "换一种说法" not in str(denied.value) and "/journal/path" not in str(denied.value)
+    assert len([name for name, _ in probe.calls if name == "start"]) == 1
+
+
+@pytest.mark.anyio
+async def test_authored_read_only_retry_with_different_task_text_conflicts(tmp_path, journal_source, monkeypatch):
+    from core.assistant_runtime import native
     runtime, _, _ = journal_source
     probe = ClientProbe()
     service = adapter(tmp_path, probe)
@@ -1825,6 +1911,8 @@ async def test_authored_read_only_retry_with_different_task_text_conflicts(tmp_p
     row["receipt"].update(status="failed", error={"code": "PROVIDER_QUOTA_EXHAUSTED"})
     service._save(row)
     retry = service._public(row)["modelRecovery"]
+    monkeypatch.setattr(native, "read_dispatch_task_from_journal",
+        lambda caller, dispatch_id: ["整理一份只读检查报告"])
     args = dict(retry["retryParameters"], runtime=runtime, task="换一种说法的只读任务")
     args.pop("wait_for_result_seconds", None)
     restarted = adapter(tmp_path, probe)

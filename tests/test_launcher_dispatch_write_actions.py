@@ -140,3 +140,24 @@ async def test_preview_and_governed_dispatch_share_complete_message(tmp_path, mo
         assert summary["assistantRequestedPermission"] == sent["permission_profile"] == "workspace_write"
     finally:
         actions.unbind_actions(service)
+
+
+@pytest.mark.anyio
+async def test_dispatch_write_schema_still_requires_task_for_retry():
+    from pydantic import ValidationError
+    from core.assistant_runtime.dispatch_approval import DispatchWrite
+
+    service = _Service()
+    runtime = {"agentId": "assistant", "sessionId": "session", "turnId": "turn"}
+    values = {"project_id": "project-a", "agent_id": "coder", "dispatch_id": "retry-a", "retry_of": "original"}
+    with pytest.raises(ValidationError):
+        DispatchWrite.model_validate(values)
+    actions.bind_actions(service, asyncio.get_running_loop())
+    try:
+        contract = await asyncio.to_thread(actions.execute_action, "describe", {"action": "dispatch_write"})
+        assert "task" in contract["parameters"]["required"]
+        with pytest.raises(ValueError, match="schema"):
+            await asyncio.to_thread(actions.execute_action, "dispatch_write", values, runtime=runtime, governed=True)
+        assert service.calls == []
+    finally:
+        actions.unbind_actions(service)
