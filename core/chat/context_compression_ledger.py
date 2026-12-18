@@ -254,18 +254,35 @@ def append_context_compression_checkpoint(
     ]
     retired_events: list[TurnJournalEvent] = []
     if replacement:
-        source_events = _summarized_checkpoint_events(coverable, source_messages, exact_boundary=True)
+        # One model replay serves source/retained/summarized matching below.
+        checkpoint_projection = _CheckpointProjectionCache(coverable)
+        source_events = _summarized_checkpoint_events(
+            coverable,
+            source_messages,
+            exact_boundary=True,
+            projection=checkpoint_projection,
+        )
         source_ids = {event.event_id for event in source_events}
         # Protect the kept window before assigning covered/retired events.
         # Ambiguous identical messages without identity remain replayable.
         retained_ids = {
             event.event_id
             for event in _summarized_checkpoint_events(
-                coverable, retained_messages, exact_boundary=True, protect_ambiguous=True,
+                coverable,
+                retained_messages,
+                exact_boundary=True,
+                protect_ambiguous=True,
+                projection=checkpoint_projection,
             )
         }
         covered_events = [
-            event for event in _summarized_checkpoint_events(coverable, summarized_messages or [], exact_boundary=True)
+            event
+            for event in _summarized_checkpoint_events(
+                coverable,
+                summarized_messages or [],
+                exact_boundary=True,
+                projection=checkpoint_projection,
+            )
             if event.event_id in source_ids and event.event_id not in retained_ids
         ]
         covered_ids = {event.event_id for event in covered_events}
@@ -630,12 +647,334 @@ def _is_coverable_by_checkpoint(event: TurnJournalEvent, *, current_turn_id: str
     return True
 
 
+_EXACT_CHECKPOINT_NOTICE_ROLES = frozenset({"system", "runtime", "runtime_context"})
+
+
+class _ProjectedCheckpointEntry:
+    __slots__ = (
+        "position",
+        "message",
+        "raw_event_id",
+        "event_id",
+        "role",
+        "content",
+        "tool_call_ids",
+        "tool_call_id",
+        "is_checkpoint",
+        "notice_texts",
+        "user_transformed",
+    )
+
+    def __init__(self, position: int, message: Mapping[str, Any]) -> None:
+        metadata = message.get("metadata")
+        metadata_is_mapping = isinstance(metadata, Mapping)
+        raw_event_id = str(metadata.get("eventId") or "") if metadata_is_mapping else ""
+        content = message.get("content")
+        role = str(message.get("role") or "").strip().lower()
+        self.position = position
+        self.message = message
+        self.raw_event_id = raw_event_id
+        self.event_id = raw_event_id.strip()
+        self.role = role
+        self.content = content
+        self.tool_call_ids = _projected_tool_call_ids(message)
+        self.tool_call_id = str(message.get("tool_call_id") or "").strip()
+        self.is_checkpoint = bool(
+            metadata_is_mapping and metadata.get("kind") == EVENT_COMPACTION_CHECKPOINT
+        )
+        self.user_transformed: str | None = None
+        if isinstance(content, str) and role == "user":
+            from core.infrastructure.runtime_input import build_chat_user_message
+
+            self.user_transformed = build_chat_user_message(content.strip())["content"]
+        if self.is_checkpoint:
+            summary_text = _strip_retention_contract_summary_header(str(content or "").strip())
+            notice_tail = f"历史摘要:\n{summary_text}"
+            from core.infrastructure.runtime_input import build_runtime_notice_message
+
+            accepted = {
+                summary_text,
+                notice_tail,
+                build_runtime_notice_message(notice_tail).content,
+            }
+            self.notice_texts: tuple[Any, ...] = tuple(accepted)
+        else:
+            self.notice_texts = ()
+
+
+class _ProjectedCheckpointIndex:
+    """Message-keyed views over one checkpoint projection.
+
+    The exact-boundary matcher and its ambiguity pre-scan both need the same
+    role/content/notice/tool-call groupings. Building them once per projection
+    keeps the three checkpoint match passes linear in candidates + messages
+    instead of quadratic full scans.
+    """
+
+    __slots__ = ("entries", "exact_by_role", "non_str_by_role", "notice_by_text")
+
+    def __init__(self, projected: Iterable[Any]) -> None:
+        self.entries: list[_ProjectedCheckpointEntry] = []
+        self.exact_by_role: dict[str, dict[str, list[_ProjectedCheckpointEntry]]] = {}
+        self.non_str_by_role: dict[str, list[_ProjectedCheckpointEntry]] = {}
+        self.notice_by_text: dict[Any, list[_ProjectedCheckpointEntry]] = {}
+        for message in projected:
+            if not isinstance(message, Mapping):
+                continue
+            entry = _ProjectedCheckpointEntry(len(self.entries), message)
+            self.entries.append(entry)
+            if isinstance(entry.content, str):
+                text = entry.content.strip()
+                bucket = self.exact_by_role.setdefault(entry.role, {})
+                bucket.setdefault(text, []).append(entry)
+                if entry.role == "user" and entry.user_transformed is not None:
+                    if entry.user_transformed != text:
+                        bucket.setdefault(entry.user_transformed, []).append(entry)
+            else:
+                self.non_str_by_role.setdefault(entry.role, []).append(entry)
+            if entry.is_checkpoint:
+                for text in set(entry.notice_texts):
+                    self.notice_by_text.setdefault(text, []).append(entry)
+
+
+class _CheckpointCandidateEntry:
+    __slots__ = (
+        "position",
+        "candidate",
+        "role",
+        "provenance",
+        "metadata_id",
+        "tool_call_id",
+        "tool_call_ids",
+        "content",
+        "content_is_str",
+        "text",
+        "has_identity",
+    )
+
+    def __init__(self, position: int, candidate: Any) -> None:
+        metadata = (
+            candidate.get("metadata") if isinstance(candidate, Mapping)
+            else getattr(candidate, "additional_kwargs", None)
+        )
+        provenance = _candidate_checkpoint_provenance(candidate)
+        tool_call_id = _candidate_tool_call_id(candidate)
+        tool_call_ids = _candidate_tool_call_ids(candidate)
+        content = _candidate_content_text(candidate)
+        self.position = position
+        self.candidate = candidate
+        self.role = _candidate_message_role(candidate)
+        self.provenance = provenance
+        self.metadata_id = (
+            str(metadata.get("eventId") or "") if isinstance(metadata, Mapping) else ""
+        )
+        self.tool_call_id = tool_call_id
+        self.tool_call_ids = tool_call_ids
+        self.content = content
+        self.content_is_str = isinstance(content, str)
+        self.text = str(content or "").strip()
+        self.has_identity = bool(
+            (isinstance(metadata, Mapping) and metadata.get("eventId"))
+            or provenance
+            or tool_call_id
+            or tool_call_ids
+        )
+
+
+class _CheckpointCandidateIndex:
+    """Lazy match-key buckets for the exact-boundary matching pass."""
+
+    __slots__ = (
+        "entries",
+        "prov_by_event",
+        "id_by_id",
+        "notice_by_text",
+        "content_by_role",
+        "non_str_by_role",
+        "general_by_role",
+        "calls_by_role_id",
+        "tool_call_id_by_id",
+    )
+
+    def __init__(self, candidates: list[Any]) -> None:
+        self.entries: list[_CheckpointCandidateEntry] = []
+        self.prov_by_event: dict[str, list[int]] = {}
+        self.id_by_id: dict[str, list[int]] = {}
+        self.notice_by_text: dict[str, list[int]] = {}
+        self.content_by_role: dict[str, dict[str, list[int]]] = {}
+        self.non_str_by_role: dict[str, list[int]] = {}
+        self.general_by_role: dict[str, list[int]] = {}
+        self.calls_by_role_id: dict[tuple[str, str], list[int]] = {}
+        self.tool_call_id_by_id: dict[str, list[int]] = {}
+        for position, candidate in enumerate(candidates):
+            entry = _CheckpointCandidateEntry(position, candidate)
+            self.entries.append(entry)
+            if entry.provenance:
+                self.prov_by_event.setdefault(str(entry.provenance["eventId"]), []).append(position)
+                continue
+            if entry.metadata_id:
+                self.id_by_id.setdefault(entry.metadata_id, []).append(position)
+                continue
+            self.general_by_role.setdefault(entry.role, []).append(position)
+            if entry.content_is_str:
+                self.content_by_role.setdefault(entry.role, {}).setdefault(
+                    entry.content.strip(), []
+                ).append(position)
+            else:
+                self.non_str_by_role.setdefault(entry.role, []).append(position)
+            if entry.role in _EXACT_CHECKPOINT_NOTICE_ROLES:
+                self.notice_by_text.setdefault(entry.text, []).append(position)
+            if entry.role == "tool":
+                if entry.tool_call_id:
+                    self.tool_call_id_by_id.setdefault(entry.tool_call_id, []).append(position)
+            else:
+                for call_id in entry.tool_call_ids:
+                    self.calls_by_role_id.setdefault((entry.role, call_id), []).append(position)
+
+
+class _CheckpointProjectionCache:
+    """Lazily project candidate events once for one checkpoint write."""
+
+    __slots__ = ("event_list", "event_by_id", "_projected", "_computed", "_failed", "_exact_index")
+
+    def __init__(self, event_list: list[TurnJournalEvent]) -> None:
+        self.event_list = event_list
+        self.event_by_id = {
+            str(event.event_id or "").strip(): event
+            for event in event_list
+            if str(event.event_id or "").strip()
+        }
+        self._projected: list[Any] | None = None
+        self._computed = False
+        self._failed = False
+        self._exact_index: _ProjectedCheckpointIndex | None = None
+
+    def projected(self) -> list[Any] | None:
+        if not self._computed:
+            self._computed = True
+            try:
+                self._projected = model_messages_from_events(self.event_list)
+            except Exception:
+                self._failed = True
+                self._projected = None
+        if self._failed:
+            return None
+        return self._projected
+
+    def exact_index(self) -> _ProjectedCheckpointIndex:
+        if self._exact_index is None:
+            self._exact_index = _ProjectedCheckpointIndex(self._projected or [])
+        return self._exact_index
+
+
+def _possible_projected_event_ids(
+    index: _ProjectedCheckpointIndex,
+    candidate: _CheckpointCandidateEntry,
+) -> set[str]:
+    """Candidate event ids that exact-match one identity-less candidate.
+
+    Mirrors the legacy full projected scan through the same role/content and
+    checkpoint-notice keys; the original predicate stays the final authority.
+    """
+
+    entries: list[_ProjectedCheckpointEntry] = []
+    seen: set[int] = set()
+
+    def add_rows(rows: Iterable[_ProjectedCheckpointEntry]) -> None:
+        for line in rows:
+            if line.position not in seen:
+                seen.add(line.position)
+                entries.append(line)
+
+    if candidate.role in _EXACT_CHECKPOINT_NOTICE_ROLES:
+        add_rows(index.notice_by_text.get(candidate.text, ()))
+    if candidate.content_is_str:
+        role_bucket = index.exact_by_role.get(candidate.role)
+        if role_bucket:
+            add_rows(role_bucket.get(candidate.content.strip(), ()))
+        add_rows(index.non_str_by_role.get(candidate.role, ()))
+    else:
+        add_rows(line for line in index.entries if line.role == candidate.role)
+    possible: set[str] = set()
+    for line in entries:
+        if _projects_to_summary_input(
+            line.message, candidate.candidate, exact_content=True,
+        ):
+            possible.add(line.raw_event_id)
+    possible.discard("")
+    return possible
+
+
+def _match_exact_checkpoint_candidates(
+    projection: _CheckpointProjectionCache,
+    candidates: list[Any],
+    *,
+    protect_ambiguous: bool,
+) -> set[str]:
+    projected_index = projection.exact_index()
+    candidate_index = _CheckpointCandidateIndex(candidates)
+    matched_ids: set[str] = set()
+    proven_positions: list[int] = []
+    for candidate in candidate_index.entries:
+        if candidate.has_identity:
+            proven_positions.append(candidate.position)
+            continue
+        possible_ids = _possible_projected_event_ids(projected_index, candidate)
+        if len(possible_ids) == 1:
+            proven_positions.append(candidate.position)
+        elif protect_ambiguous:
+            # Retaining too much is safe; treating an ambiguous kept message
+            # as absent would silently retire a live request.
+            matched_ids.update(possible_ids)
+    # Consume-on-match keeps the alignment monotonic: two history messages with
+    # identical content cannot both claim one folded candidate. The buckets
+    # only narrow the scan order; the original predicate is always verified.
+    unconsumed = set(proven_positions)
+    event_by_id = projection.event_by_id
+    for entry in projected_index.entries:
+        event_id = entry.event_id
+        if not event_id or event_id not in event_by_id:
+            continue
+        positions: set[int] = set()
+        if entry.is_checkpoint:
+            positions.update(candidate_index.prov_by_event.get(entry.raw_event_id, ()))
+            for text in entry.notice_texts:
+                positions.update(candidate_index.notice_by_text.get(text, ()))
+        positions.update(candidate_index.id_by_id.get(entry.raw_event_id, ()))
+        if isinstance(entry.content, str):
+            role_content = candidate_index.content_by_role.get(entry.role)
+            if role_content:
+                text = entry.content.strip()
+                positions.update(role_content.get(text, ()))
+                if entry.role == "user" and entry.user_transformed is not None:
+                    if entry.user_transformed != text:
+                        positions.update(role_content.get(entry.user_transformed, ()))
+            positions.update(candidate_index.non_str_by_role.get(entry.role, ()))
+        else:
+            positions.update(candidate_index.general_by_role.get(entry.role, ()))
+        if entry.role == "tool":
+            if entry.tool_call_id:
+                positions.update(candidate_index.tool_call_id_by_id.get(entry.tool_call_id, ()))
+        else:
+            for call_id in entry.tool_call_ids:
+                positions.update(candidate_index.calls_by_role_id.get((entry.role, call_id), ()))
+        for position in sorted(positions):
+            if position not in unconsumed:
+                continue
+            if _projects_to_summary_input(entry.message, candidates[position], exact_content=True):
+                unconsumed.remove(position)
+                matched_ids.add(event_id)
+                break
+    return matched_ids
+
+
 def _summarized_checkpoint_events(
     events: Iterable[TurnJournalEvent],
     summarized_messages: Iterable[Any],
     *,
     exact_boundary: bool = False,
     protect_ambiguous: bool = False,
+    projection: _CheckpointProjectionCache | None = None,
 ) -> list[TurnJournalEvent]:
     """Return the events whose projected model messages were folded into a summary.
 
@@ -649,59 +988,40 @@ def _summarized_checkpoint_events(
 
     candidates = list(summarized_messages or [])
     event_list = [event for event in list(events or []) if isinstance(event, TurnJournalEvent)]
+    if projection is not None:
+        event_list = projection.event_list
     if not candidates or not event_list:
         return []
-    try:
-        projected = model_messages_from_events(event_list)
-    except Exception:
+    if projection is None:
+        projection = _CheckpointProjectionCache(event_list)
+    projected = projection.projected()
+    if projected is None:
         return []
-    event_by_id = {
-        str(event.event_id or "").strip(): event
-        for event in event_list
-        if str(event.event_id or "").strip()
-    }
-    # Consume-on-match keeps the alignment monotonic: two history messages
-    # with identical content cannot both claim one folded candidate, so a
-    # kept-window twin can never be marked covered through its folded twin.
-    unconsumed = list(range(len(candidates)))
-    matched_ids: set[str] = set()
+    event_by_id = projection.event_by_id
     if exact_boundary:
-        # Without a durable event/tool identity, only an unambiguous complete
-        # content match proves a replacement boundary. In particular, SHORT
-        # must never claim SHORT WITH MORE CONTEXT or an identical older twin.
-        proven_positions: list[int] = []
-        for position in unconsumed:
-            candidate = candidates[position]
-            if _candidate_has_checkpoint_identity(candidate):
-                proven_positions.append(position)
-                continue
-            possible_ids = {
-                str(message.get("metadata", {}).get("eventId") or "")
-                for message in projected
-                if isinstance(message, Mapping)
-                and _projects_to_summary_input(message, candidate, exact_content=True)
-            } - {""}
-            if len(possible_ids) == 1:
-                proven_positions.append(position)
-            elif protect_ambiguous:
-                # Retaining too much is safe; treating an ambiguous kept
-                # message as absent would silently retire a live request.
-                matched_ids.update(possible_ids)
-        unconsumed = proven_positions
-    for message in projected:
-        if not isinstance(message, Mapping):
-            continue
-        metadata = message.get("metadata")
-        event_id = (
-            str(metadata.get("eventId") or "").strip() if isinstance(metadata, Mapping) else ""
+        matched_ids = _match_exact_checkpoint_candidates(
+            projection, candidates, protect_ambiguous=protect_ambiguous,
         )
-        if not event_id or event_id not in event_by_id:
-            continue
-        for position in list(unconsumed):
-            if _projects_to_summary_input(message, candidates[position], exact_content=exact_boundary):
-                unconsumed.remove(position)
-                matched_ids.add(event_id)
-                break
+    else:
+        # Consume-on-match keeps the alignment monotonic: two history messages
+        # with identical content cannot both claim one folded candidate, so a
+        # kept-window twin can never be marked covered through its folded twin.
+        unconsumed = list(range(len(candidates)))
+        matched_ids = set()
+        for message in projected:
+            if not isinstance(message, Mapping):
+                continue
+            metadata = message.get("metadata")
+            event_id = (
+                str(metadata.get("eventId") or "").strip() if isinstance(metadata, Mapping) else ""
+            )
+            if not event_id or event_id not in event_by_id:
+                continue
+            for position in list(unconsumed):
+                if _projects_to_summary_input(message, candidates[position], exact_content=False):
+                    unconsumed.remove(position)
+                    matched_ids.add(event_id)
+                    break
     matched_ids = _completed_tool_lifecycle_ids(event_list, matched_ids)
     return [event for event in event_list if str(event.event_id or "").strip() in matched_ids]
 
