@@ -110,6 +110,7 @@
 | `agent_config_workspace_service.py` | Read-only Agent configuration workspace aggregation. | — | `agents.py` | `test_agent_config_ssot_contract.py`, `test_team_service.py`, `test_tool_approval_flow.py` |
 | `agent_directory_service.py` | Persistent AgentInstance registry for chat-facing agents. | `agent_directory/` | `agents.py` | `test_agent_config_ssot_contract.py`, `test_agent_reset_direct_session_safety.py` |
 | `agent_mode_binding_service.py` | Mode-to-Agent binding store for configurable Agent runtimes. | — | `agents.py` | `test_agent_reset_direct_session_safety.py`, `test_team_service.py`, `test_self_evolution_control_service.py` |
+| `agent_model_binding_repair_service.py` | Repair unhealthy Agent LLM bindings against verified healthy candidates. | — | — | `test_agent_model_binding_repair_service.py` |
 | `agent_model_candidate_service.py` | Read-only projection of configured and observed Provider models for Agents. | — | — | `test_session_llm_selection.py`, `test_agent_model_candidate_service.py` |
 | `agent_model_promotion_service.py` | Atomic promotion of one observed Provider model into one Agent binding. | — | `agents.py` | `test_agent_config_workspace_routes.py`, `test_agent_model_promotion_service.py` |
 | `agent_operation_service.py` | Shared Agent catalog operations for HTTP routes and governed tools. | — | `agents.py` | `test_project_operation_tools.py` |
@@ -221,7 +222,9 @@
 | --- | --- | --- | --- | --- |
 | `avatar_image_service.py` | User avatar image storage helpers for the web workbench. | — | `config.py` | `test_web_config_routes.py` |
 | `config_service.py` | Config workspace helpers for the web workbench. | — | `config.py` | `test_config_editor_ssot.py`, `test_web_config_routes.py`, `test_provider_config_service.py` |
+| `model_capability_probe_service.py` | Bounded runtime capability probes for configured LLM models. | — | — | `test_model_capability_probe_service.py` |
 | `model_capability_service.py` | Shared model capability inference for web services. | — | — | — |
+| `model_config_steward_service.py` | Autonomous configuration steward for configured LLM providers and models. | — | — | `test_assistant_model_steward_loop.py`, `test_model_config_steward_service.py` |
 | `model_reference_service.py` | LLM model reference lifecycle helpers. | — | `config.py` | `test_web_config_routes.py`, `test_provider_config_service.py`, `test_model_reference_service.py` |
 | `provider_config_service.py` | Draft-only Provider registry orchestration for the config workbench. | — | `config.py` | `test_web_config_routes.py`, `test_provider_config_service.py`, `test_config_redaction.py` |
 | `chatgpt_subscription_service.py` | Safe ChatGPT plan account commands over the shared encrypted LLM credential owner. | `core/llm/chatgpt_subscription/README.md` | `chatgpt_subscription.py` | `test_web_chatgpt_subscription_routes.py`, `test_chatgpt_subscription_auth.py` |
