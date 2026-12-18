@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- feat: 新增轻量 VUI Toast 与共享剪贴板 helper，复制回答、选区、Markdown 代码与会话链接失败时显示可见错误提示，并补齐 Markdown 代码块控件中英文标签
 
 ## 6.7.1 - 2026-12-18
 - DeepSeek 官方预设的思考强度档位改为 low/high/max，与官方 Thinking Mode 文档一致（原先走协议族默认只剩 low/medium/high，且 medium 会被上游映射为 high）。
