@@ -37,6 +37,7 @@ base_url = "https://relay.example/v1"
 auth_kind = "none"
 credential_ref = "none"
 requires_credential = false
+enabled = true
 
 [llm.providers.ai-pixel.protocols]
 default = "responses"

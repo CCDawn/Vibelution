@@ -7,12 +7,20 @@ import unicodedata
 
 from pydantic import ValidationError
 
-PROVIDER_APPROVAL_ACTIONS = frozenset({"provider_model_resolve", "provider_test_batch"})
+PROVIDER_APPROVAL_ACTIONS = frozenset({
+    "provider_model_resolve",
+    "provider_test_batch",
+    "model_steward_check",
+})
 
 
 def provider_approval_summary(action: str, parameters: dict) -> dict:
     if action == "provider_model_resolve":
         return provider_model_resolve_approval_summary(parameters)
+    if action == "model_steward_check":
+        from .model_steward_actions import model_steward_check_approval_summary
+
+        return model_steward_check_approval_summary(parameters)
     from .provider_probe_actions import approval_targets
 
     plan_id, targets = approval_targets(parameters)

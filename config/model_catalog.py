@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import unicodedata
 from datetime import datetime, timezone
 from os import PathLike
@@ -56,6 +57,14 @@ _MAX_WARNING_KEYS = 20
 _REASONING_EFFORT_VALUES = {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 _REASONING_ADAPTERS = {"reasoning_object", "reasoning_effort", "thinking_toggle"}
 _REASONING_SOURCES = {"runtime_probe", "operator_override"}
+_CAPABILITY_FIELD_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_CAPABILITY_OPTIONAL_FIELDS = ("provider_fingerprint", "verification_status")
+_CONTEXT_WINDOW_SOURCES = {
+    "runtime_probe",
+    "config_declared",
+    "model_catalog",
+    "unknown",
+}
 
 
 def empty_model_catalog_state() -> dict[str, Any]:
@@ -165,13 +174,18 @@ def merge_capability_observations(observations: list[dict[str, Any]]) -> dict[st
             raise ValueError("invalid capability observation")
         current = merged.get(field)
         if current is None or CAPABILITY_SOURCE_PRIORITY[source] >= CAPABILITY_SOURCE_PRIORITY[current["source"]]:
-            merged[field] = {
+            record = {
                 "value": value,
                 "source": source,
                 "confidence": str(observation.get("confidence") or ""),
                 "checked_at": str(observation.get("checked_at") or ""),
                 "error": classify_capability_error(observation.get("error")),
             }
+            for optional_key in _CAPABILITY_OPTIONAL_FIELDS:
+                optional_value = str(observation.get(optional_key) or "").strip()
+                if optional_value:
+                    record[optional_key] = optional_value[:64]
+            merged[field] = record
     return merged
 
 
@@ -202,16 +216,19 @@ def _capability_observations(capabilities: Any, *, default_source: str) -> list[
         if isinstance(raw, dict):
             supports = raw.get("supports_image_input")
             fallback_value = "supported" if supports is True else "unsupported" if supports is False else "unknown"
-            observations.append(
-                {
-                    "field": str(field),
-                    "value": str(raw.get("value") or raw.get("capability_status") or fallback_value),
-                    "source": str(raw.get("source") or raw.get("capability_source") or default_source),
-                    "confidence": str(raw.get("confidence") or ""),
-                    "checked_at": str(raw.get("checked_at") or raw.get("capability_checked_at") or ""),
-                    "error": str(raw.get("error") or raw.get("capability_error") or ""),
-                }
-            )
+            observation = {
+                "field": str(field),
+                "value": str(raw.get("value") or raw.get("capability_status") or fallback_value),
+                "source": str(raw.get("source") or raw.get("capability_source") or default_source),
+                "confidence": str(raw.get("confidence") or ""),
+                "checked_at": str(raw.get("checked_at") or raw.get("capability_checked_at") or ""),
+                "error": str(raw.get("error") or raw.get("capability_error") or ""),
+            }
+            for optional_key in _CAPABILITY_OPTIONAL_FIELDS:
+                optional_value = str(raw.get(optional_key) or "").strip()
+                if optional_value:
+                    observation[optional_key] = optional_value[:64]
+            observations.append(observation)
         elif isinstance(raw, bool):
             observations.append(
                 {
@@ -558,6 +575,267 @@ def record_model_reasoning_contract(
     return updated
 
 
+def _ensure_catalog_model(
+    state: dict[str, Any],
+    *,
+    model_ref: str,
+    upstream_id: str = "",
+    label: str = "",
+) -> tuple[str, str, dict[str, Any], dict[str, Any]]:
+    """Create or reuse the provider/model record for targeted observation writes."""
+
+    provider_id, model_key = split_model_ref(model_ref)
+    providers = state.setdefault("providers", {})
+    provider = providers.setdefault(
+        provider_id,
+        {
+            "status": "not_discovered",
+            "catalogStale": False,
+            "lastAttemptAt": "",
+            "lastSuccessAt": "",
+            "lastErrorType": "",
+            "models": {},
+            "warnings": [],
+        },
+    )
+    if not isinstance(provider.get("models"), dict):
+        provider["models"] = {}
+    models = provider["models"]
+    model = models.get(model_key)
+    if not isinstance(model, dict):
+        model = {}
+        models[model_key] = model
+    model.setdefault("upstreamId", str(upstream_id or model_key))
+    model.setdefault("label", str(label or upstream_id or model_key))
+    model.setdefault("availability", "pinned")
+    if not isinstance(model.get("capabilities"), dict):
+        model["capabilities"] = {}
+    if upstream_id and not str(model.get("upstreamId") or "").strip():
+        model["upstreamId"] = str(upstream_id)
+    if label and not str(model.get("label") or "").strip():
+        model["label"] = str(label)
+    return provider_id, model_key, model, model["capabilities"]
+
+
+def _existing_capability_observation(
+    field: str,
+    record: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(record, dict):
+        return None
+    value = str(record.get("value") or "").strip().lower()
+    source = str(record.get("source") or "").strip()
+    if value not in CAPABILITY_VALUES or source not in CAPABILITY_SOURCE_PRIORITY:
+        return None
+    observation = {
+        "field": field,
+        "value": value,
+        "source": source,
+        "confidence": str(record.get("confidence") or ""),
+        "checked_at": str(record.get("checked_at") or ""),
+        "error": str(record.get("error") or ""),
+    }
+    for optional_key in _CAPABILITY_OPTIONAL_FIELDS:
+        optional_value = str(record.get(optional_key) or "").strip()
+        if optional_value:
+            observation[optional_key] = optional_value[:64]
+    return observation
+
+
+def record_model_capability_observation(
+    state: dict[str, Any],
+    *,
+    model_ref: str,
+    field: str,
+    value: str,
+    checked_at: str,
+    source: str = "runtime_probe",
+    provider_fingerprint: str = "",
+    confidence: str = "",
+    error: str = "",
+    verification_status: str = "",
+    force: bool = False,
+    upstream_id: str = "",
+    label: str = "",
+) -> dict[str, Any]:
+    """Record one capability observation in the derived model catalog.
+
+    Merges through ``merge_capability_observations`` so the existing source
+    priority ladder is preserved (operator override > runtime probe > endpoint
+    declaration > curated snapshot > driver default). A verified runtime probe
+    conclusion (supported/unsupported) supersedes any prior record; a weak
+    ``unknown`` observation never replaces an existing supported/unsupported
+    confirmation unless the caller explicitly forces it or the provider
+    fingerprint changed.
+    """
+
+    split_model_ref(model_ref)
+    _parse_utc(checked_at)
+    normalized_field = str(field or "").strip().lower()
+    if not _CAPABILITY_FIELD_PATTERN.fullmatch(normalized_field):
+        raise ValueError("invalid capability field")
+    normalized_value = str(value or "").strip().lower()
+    if normalized_value not in CAPABILITY_VALUES:
+        raise ValueError("invalid capability value")
+    normalized_source = str(source or "").strip()
+    if normalized_source not in CAPABILITY_SOURCE_PRIORITY:
+        raise ValueError("invalid capability source")
+    normalized_fingerprint = str(provider_fingerprint or "").strip()[:128]
+    normalized_confidence = " ".join(str(confidence or "").split())[:64]
+    normalized_verification = " ".join(str(verification_status or "").split())[:64]
+    error_category = classify_capability_error(error)
+
+    updated = copy.deepcopy(state)
+    _provider_id, _model_key, model, capabilities = _ensure_catalog_model(
+        updated,
+        model_ref=model_ref,
+        upstream_id=upstream_id,
+        label=label,
+    )
+    existing = capabilities.get(normalized_field)
+    existing_observation = _existing_capability_observation(normalized_field, existing)
+    existing_value = str((existing_observation or {}).get("value") or "")
+    existing_fingerprint = str((existing_observation or {}).get("provider_fingerprint") or "")
+    fingerprint_changed = bool(
+        existing_fingerprint
+        and normalized_fingerprint
+        and existing_fingerprint != normalized_fingerprint
+    )
+    if (
+        normalized_value == "unknown"
+        and existing_value in {"supported", "unsupported"}
+        and not force
+        and not fingerprint_changed
+    ):
+        # Weak evidence must not erase a prior explicit confirmation.
+        return updated
+
+    new_observation: dict[str, Any] = {
+        "field": normalized_field,
+        "value": normalized_value,
+        "source": normalized_source,
+        "confidence": normalized_confidence,
+        "checked_at": str(checked_at),
+        "error": error_category,
+    }
+    effective_fingerprint = normalized_fingerprint or existing_fingerprint
+    if effective_fingerprint:
+        new_observation["provider_fingerprint"] = effective_fingerprint
+    if normalized_verification:
+        new_observation["verification_status"] = normalized_verification
+
+    decisive_runtime_probe = (
+        normalized_source == "runtime_probe"
+        and normalized_verification == "verified"
+        and normalized_value in {"supported", "unsupported"}
+    )
+    if decisive_runtime_probe:
+        # A verified runtime probe conclusion is authoritative for capability
+        # state: it supersedes prior operator_override/config declaration
+        # mirrors in the derived catalog while keeping the legacy merge ladder
+        # unchanged for all other callers.
+        merged = merge_capability_observations([new_observation]).get(normalized_field)
+    else:
+        candidates: list[dict[str, Any]] = []
+        if existing_observation is not None:
+            candidates.append(existing_observation)
+        candidates.append(new_observation)
+        merged = merge_capability_observations(candidates).get(normalized_field)
+    if merged is not None:
+        capabilities[normalized_field] = merged
+    model["updatedAt"] = str(checked_at)
+    return updated
+
+
+def record_model_context_window_observation(
+    state: dict[str, Any],
+    *,
+    model_ref: str,
+    context_window: int | None,
+    source: str,
+    checked_at: str,
+    provider_fingerprint: str = "",
+    verification_status: str = "",
+    error: str = "",
+    force: bool = False,
+    upstream_id: str = "",
+    label: str = "",
+) -> dict[str, Any]:
+    """Record context-window provenance without performing any large request.
+
+    The numeric value lives in the existing ``limits.context_window`` slot so
+    discovery and candidate projections keep one source of truth; provenance
+    (source, checked time, provider fingerprint, verification status) is stored
+    in ``contextWindowObservation`` and never carries raw provider payloads.
+    """
+
+    split_model_ref(model_ref)
+    _parse_utc(checked_at)
+    if isinstance(context_window, bool):
+        raise ValueError("invalid context window")
+    normalized_window: int | None
+    if context_window is None:
+        normalized_window = None
+    else:
+        try:
+            normalized_window = int(context_window)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid context window") from exc
+        if normalized_window <= 0:
+            raise ValueError("invalid context window")
+    normalized_source = str(source or "").strip() or "unknown"
+    if normalized_source not in _CONTEXT_WINDOW_SOURCES:
+        raise ValueError("invalid context window source")
+    normalized_fingerprint = str(provider_fingerprint or "").strip()[:128]
+    normalized_verification = " ".join(str(verification_status or "").split())[:64]
+    error_category = classify_capability_error(error)
+
+    updated = copy.deepcopy(state)
+    _provider_id, _model_key, model, _capabilities = _ensure_catalog_model(
+        updated,
+        model_ref=model_ref,
+        upstream_id=upstream_id,
+        label=label,
+    )
+    existing = model.get("contextWindowObservation")
+    existing = existing if isinstance(existing, dict) else {}
+    existing_fingerprint = str(existing.get("providerFingerprint") or "").strip()
+    fingerprint_changed = bool(
+        existing_fingerprint
+        and normalized_fingerprint
+        and existing_fingerprint != normalized_fingerprint
+    )
+    if (
+        normalized_window is None
+        and isinstance(existing.get("value"), int)
+        and not isinstance(existing.get("value"), bool)
+        and int(existing.get("value")) > 0
+        and not force
+        and not fingerprint_changed
+    ):
+        return updated
+
+    observation: dict[str, Any] = {
+        "value": normalized_window,
+        "source": normalized_source,
+        "checkedAt": str(checked_at),
+        "providerFingerprint": normalized_fingerprint,
+        "verificationStatus": normalized_verification or (
+            "declared" if normalized_window is not None else "unknown"
+        ),
+        "error": error_category,
+    }
+    if normalized_window is not None:
+        limits = model.get("limits")
+        if not isinstance(limits, dict):
+            limits = {}
+            model["limits"] = limits
+        limits["context_window"] = normalized_window
+    model["contextWindowObservation"] = observation
+    model["updatedAt"] = str(checked_at)
+    return updated
+
+
 def prune_absent_provider_entries(
     state: dict[str, Any],
     *,
@@ -698,6 +976,8 @@ __all__ = [
     "provider_catalog_refresh_due",
     "record_discovery_failure",
     "record_discovery_success",
+    "record_model_capability_observation",
+    "record_model_context_window_observation",
     "record_model_reasoning_contract",
     "record_model_verification",
     "resolve_model_capabilities",

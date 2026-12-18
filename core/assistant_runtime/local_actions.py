@@ -33,6 +33,8 @@ def contracts() -> dict:
     result.update(pa_provider_onboarding.contracts())
     from . import provider_probe_actions
     result.update(provider_probe_actions.contracts())
+    from . import model_steward_actions
+    result.update(model_steward_actions.contracts())
     for names, source in (
         (_ASSISTANT_ACTIONS, pa_assistant_actions.contracts()),
         (_CONFIG_ACTIONS, pa_config_actions.contracts()),
@@ -90,6 +92,15 @@ def execute(action: str, parameters: dict, runtime: dict, *, governed: bool = Fa
     if action in {"provider_test_batch_plan", "provider_test_batch", "provider_test_batch_status"}:
         from . import provider_probe_actions
         return provider_probe_actions.execute(action, parameters, runtime, governed=governed, cancel_checker=cancel_checker)
+    if action in {"model_steward_status", "model_steward_check"}:
+        from . import model_steward_actions
+        return model_steward_actions.execute(
+            action,
+            parameters,
+            runtime,
+            governed=governed,
+            cancel_checker=cancel_checker,
+        )
     if action in {"provider_prepare", "provider_model_resolve"}:
         from tools import pa_provider_onboarding
         return pa_provider_onboarding.execute(action, parameters, runtime, governed=governed)

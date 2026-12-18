@@ -548,6 +548,13 @@ def _legacy_model_options(candidates: list[dict[str, Any]]) -> list[dict[str, An
     for candidate in candidates:
         if candidate.get("runtimeSelectable") is not True:
             continue
+        # Selection options follow the same enablement and health gates as the
+        # Agent picker; disabled or unhealthy providers stay visible only in
+        # the full candidate payload for diagnostics.
+        if candidate.get("providerEnabled") is not True:
+            continue
+        if candidate.get("providerHealthy") is not True:
+            continue
         provider = {
             "id": candidate["providerId"],
             "provider_id": candidate["providerId"],

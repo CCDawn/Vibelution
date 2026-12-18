@@ -15,6 +15,7 @@ CONFIG_HOME_ENV = "VIBELUTION_CONFIG_HOME"
 DATA_HOME_ENV = "VIBELUTION_DATA_HOME"
 CONFIG_FILENAME = "config.toml"
 MODEL_CATALOG_STATE_FILENAME = "model-catalog-state.json"
+MODEL_STEWARD_STATE_FILENAME = "model-steward-state.json"
 EXAMPLE_CONFIG_FILENAME = "config.example.toml"
 CONFIG_META_FILENAME = "config.meta.json"
 CONFIG_META_SCHEMA_VERSION = 3
@@ -81,6 +82,10 @@ def resolve_config_path(config_path: str | os.PathLike[str] | None = None) -> Pa
 
 def resolve_model_catalog_state_path(config_path: str | os.PathLike[str] | None = None) -> Path:
     return resolve_config_path(config_path).with_name(MODEL_CATALOG_STATE_FILENAME)
+
+
+def resolve_model_steward_state_path(config_path: str | os.PathLike[str] | None = None) -> Path:
+    return resolve_config_path(config_path).with_name(MODEL_STEWARD_STATE_FILENAME)
 
 
 def resolve_data_home(
@@ -355,6 +360,7 @@ __all__ = [
     "EXAMPLE_CONFIG_FILENAME",
     "EXAMPLE_CONFIG_STARTER_TEXT",
     "MODEL_CATALOG_STATE_FILENAME",
+    "MODEL_STEWARD_STATE_FILENAME",
     "PROJECT_ROOT",
     "default_config_home",
     "default_data_home",
@@ -364,6 +370,7 @@ __all__ = [
     "resolve_config_lock_path",
     "resolve_config_meta_path",
     "resolve_model_catalog_state_path",
+    "resolve_model_steward_state_path",
     "resolve_config_path",
     "resolve_configured_data_home",
     "resolve_data_backup_dir",

@@ -133,6 +133,8 @@ def _promotion_preflight(
     already_pinned = has_pinned_record and pinned_model.get("enabled", True) is not False
     if has_pinned_record and not already_pinned:
         raise AgentModelPromotionConflict("Pinned model is disabled.")
+    if provider.get("enabled") is not True:
+        raise AgentModelPromotionConflict("Model Provider is disabled.")
 
     if already_pinned:
         # Operator config is authoritative for an enabled pinned model. A
@@ -158,6 +160,10 @@ def _promotion_preflight(
     )
     if not candidate:
         raise AgentModelPromotionConflict("Model candidate is no longer available.")
+    if candidate.get("providerEnabled") is not True:
+        raise AgentModelPromotionConflict("Model Provider is disabled.")
+    if candidate.get("providerHealthy") is not True:
+        raise AgentModelPromotionConflict("Model Provider is unhealthy.")
 
     if not already_pinned:
         if candidate.get("catalogStale") is True:

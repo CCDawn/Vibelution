@@ -69,6 +69,48 @@ def _service():
     return session_service
 
 
+def _provider_failure_model_ref(
+    llm_usage: Any = None,
+    metadata: Any = None,
+    *,
+    context: Any = None,
+) -> str:
+    """Extract a canonical-looking model ref from bounded failure metadata."""
+    candidates: list[Any] = []
+    if isinstance(llm_usage, dict):
+        candidates.extend([llm_usage.get("llmModelId"), llm_usage.get("llm_model_id")])
+    if isinstance(metadata, dict):
+        candidates.extend([metadata.get("llmModelId"), metadata.get("llm_model_id")])
+    if isinstance(context, dict):
+        candidates.extend([context.get("llmModelId"), context.get("llm_model_id")])
+        context_metadata = context.get("message_metadata")
+        if isinstance(context_metadata, dict):
+            candidates.extend([
+                context_metadata.get("llmModelId"),
+                context_metadata.get("llm_model_id"),
+            ])
+        selection = context.get("model_selection")
+        if isinstance(selection, dict):
+            candidates.append(selection.get("modelRef"))
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()[:200]
+    return ""
+
+
+def _notify_model_steward_call_failure(model_ref: Any, *, error_type: str = "") -> None:
+    """Best-effort provider-failure recheck hook; never changes turn outcome."""
+    try:
+        raw = str(model_ref or "").strip()
+        if not raw:
+            return
+        from core.assistant_runtime import model_steward_loop
+
+        model_steward_loop.notify_model_call_failure(raw, error_type=error_type)
+    except Exception:
+        pass
+
+
 def _ensure_session_turn_terminal_fallback(
     session_id: str,
     turn_id: str,
@@ -730,6 +772,13 @@ def _persist_session_turn_result(
             raw_error=raw_error,
             related_event_code="conversation.turn_error",
         )
+        _notify_model_steward_call_failure(
+            _provider_failure_model_ref(
+                llm_usage,
+                result.get("metadata") if isinstance(result, dict) else None,
+            ),
+            error_type=error_type,
+        )
         if partial_entry:
             s._append_session_conversation_event(
                 session_id,
@@ -773,6 +822,7 @@ def _persist_session_turn_result(
         )
         return _terminal_receipt(committed_terminal, conversation["last_turn_terminal_reason"])
     if provider_failure_after_final_answer:
+        late_error_type = s._failure_error_type(s._provider_failure_raw_error(result))
         s._record_session_turn_lifecycle_event(
             session_id,
             "provider_failure_after_final_answer",
@@ -780,9 +830,16 @@ def _persist_session_turn_result(
             level="warning",
             outcome="ignored",
             fields={
-                "errorType": s._failure_error_type(s._provider_failure_raw_error(result)),
+                "errorType": late_error_type,
                 "hasCommittedFinalAnswer": True,
             },
+        )
+        _notify_model_steward_call_failure(
+            _provider_failure_model_ref(
+                llm_usage,
+                result.get("metadata") if isinstance(result, dict) else None,
+            ),
+            error_type=late_error_type,
         )
         result = {
             **(result if isinstance(result, dict) else {}),
@@ -1467,6 +1524,10 @@ def _persist_session_turn_failure(session_id: str, context: dict[str, Any], exc:
             error_type=error_type,
             raw_error=raw_error,
             related_event_code="conversation.turn_error",
+        )
+        _notify_model_steward_call_failure(
+            _provider_failure_model_ref(context=context),
+            error_type=error_type,
         )
         # Provider-failure error messages stay out of the journal
         # (see "Non-tool failures" note above); last_turn_error carries the

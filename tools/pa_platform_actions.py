@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -170,6 +171,75 @@ def _agent_receipt(agent: dict, *, reused: bool = False) -> dict:
             "modelId": directory.agent_dialogue_model_id(agent), "reused": reused}
 
 
+def _model_binding_failure(error: str, message: str) -> dict:
+    return {"ok": False, "status": "blocked", "error": error, "message": message}
+
+
+def _validate_target_llm_bindings(llm_bindings: Any) -> dict | None:
+    """Reject Agent bindings that the canonical candidate selection surface rejects.
+
+    Reuses the candidate projection for provider enablement/health, pinned-model
+    availability and slot compatibility so the update path shares one rule set
+    with the Agent picker and model-promotion preflight.
+    """
+    from config import public_config as public_config_module
+    from config.llm_identity import split_model_ref
+    from config.model_catalog import load_model_catalog_state
+    from config.paths import resolve_model_catalog_state_path
+    from config.public_config import load_public_config
+    from core.llm.agent_runtime import normalize_agent_llm_bindings
+    from core.web.services.agent_model_candidate_service import project_agent_model_candidates
+
+    normalized = normalize_agent_llm_bindings(llm_bindings)
+    if not normalized:
+        return None
+    try:
+        config_path = Path(public_config_module.CONFIG_PATH).expanduser().resolve()
+        public_config = load_public_config(config_path)
+        catalog_state = load_model_catalog_state(
+            resolve_model_catalog_state_path(config_path)
+        )
+        candidates = {
+            str(item.get("modelRef") or ""): item
+            for item in project_agent_model_candidates(public_config, catalog_state)
+        }
+    except Exception:
+        return _model_binding_failure(
+            "model_config_unavailable",
+            "无法读取当前模型配置，本次模型绑定未写入。",
+        )
+    for slot, binding in normalized.items():
+        model_id = str(binding.get("modelId") or "").strip()
+        try:
+            provider_id, model_key = split_model_ref(model_id)
+        except ValueError:
+            return _model_binding_failure(
+                "model_unavailable",
+                "目标模型引用无效，本次模型绑定未写入。",
+            )
+        candidate = candidates.get(f"{provider_id}/{model_key}")
+        if (
+            not isinstance(candidate, dict)
+            or candidate.get("providerEnabled") is not True
+            or candidate.get("providerHealthy") is not True
+            or candidate.get("runtimeSelectable") is not True
+        ):
+            return _model_binding_failure(
+                "model_unavailable",
+                "目标模型当前不可用：服务商或模型未启用、凭据缺失或通道异常，本次模型绑定未写入。",
+            )
+        compatibility = candidate.get("slotCompatibility")
+        decision = (
+            compatibility.get(slot) if isinstance(compatibility, dict) else None
+        )
+        if not isinstance(decision, dict) or decision.get("allowed") is not True:
+            return _model_binding_failure(
+                "slot_incompatible",
+                "目标模型与所选 Agent 槽位不兼容，本次模型绑定未写入。",
+            )
+    return None
+
+
 def _model_options(args: ModelOptions, runtime: dict) -> dict:
     from core.web.services.config_service import get_agent_model_options_workspace
 
@@ -305,6 +375,10 @@ def execute_action(action: str, parameters: dict, runtime: dict) -> dict:
             validated = AgentUpdatePayload.model_validate(args.updates).model_dump(exclude_unset=True)
             if any(value is None for value in validated.values()):
                 raise ValueError("普通更新不能使用 null 清除配置。")
+            if "llmBindings" in validated:
+                binding_failure = _validate_target_llm_bindings(validated["llmBindings"])
+                if binding_failure is not None:
+                    return binding_failure
             from core.web.services.agent_directory.profiles import AGENT_PERSONA_PROFILE_FIELDS, AGENT_TASK_PROFILE_FIELDS
             for field, allowed in (("personaProfile", AGENT_PERSONA_PROFILE_FIELDS), ("taskProfile", AGENT_TASK_PROFILE_FIELDS)):
                 if field in validated:
