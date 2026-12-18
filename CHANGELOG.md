@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 个人助理动作与 index 参数 schema 校验失败时在保留原错误前缀的前提下追加有界字段级错误（字段路径、原因、类型，最多 5 条且不回显输入值），帮助模型直接修正参数而无需反复 describe 试错
 
 ## 6.3.3 - 2026-12-18
 - fix: 个人助理运行巡检不再把 `session_turn` 的正常 `stopped`/`cancelled` 等非失败终态当成 `terminal` 异常唤醒，保留真实失败状态告警与非会话运行时既有终态通知。
