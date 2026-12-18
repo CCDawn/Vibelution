@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 6.4.1 - 2026-12-18
 - perf: allow stale-serve while running for lightweight session detail readback (`include_secondary=false`) so an expired snapshot returns immediately and one background rebuild catches up instead of a synchronous full projection; heavy and idle reads keep exact rebuild semantics.
 
 ## 6.4.0 - 2026-12-18
