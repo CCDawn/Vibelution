@@ -35,7 +35,7 @@ export function VRouteHeader({
         hideIntro
           ? // Content-sized action chrome only — no full-width empty 1fr track.
             "flex w-fit max-w-full min-w-0 items-center justify-end gap-2 justify-self-end self-start"
-          : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2",
+          : "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 max-[720px]:grid-cols-1 max-[720px]:items-start",
         "vui-workbench-toolbar px-3 py-2",
         className,
       ]
@@ -64,9 +64,11 @@ export function VRouteHeader({
       {actions ? (
         <div
           className={[
-            "relative z-[1] flex min-w-0 max-w-full items-center justify-end gap-1",
+            "relative z-[1] flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1",
             // Shrink-wrap actions when intro is hidden so the header stays compact.
-            hideIntro ? "w-fit max-w-full shrink-0" : "justify-self-end",
+            hideIntro
+              ? "w-fit max-w-full shrink-0"
+              : "justify-self-end max-[720px]:w-full max-[720px]:justify-self-stretch max-[720px]:justify-start",
           ].join(" ")}
         >
           {actions}

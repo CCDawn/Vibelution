@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -210,6 +212,36 @@ describe("ConfigSettingsNavigation", () => {
     expect(styles.mobileCategory).toContain("max-[720px]:grid");
     expect(styles.pageTabs).toContain("overflow-x-auto");
     expect(componentSource).not.toContain(["@heroui", "react"].join("/"));
+  });
+
+  it("keeps the narrow sidebar search unclipped and the sidebar help target touch-sized", () => {
+    const groups = buildConfigSettingsGroups(sections, groupCopy, "zh");
+    const sidebarMarkup = renderToStaticMarkup(
+      <ConfigSettingsSidebar
+        language="zh"
+        title="设置"
+        subtitle="统一配置工作台"
+        subtitleHint="配置按使用场景分组，修改后统一保存"
+        statusLabel="已同步"
+        groups={groups}
+        activeGroupId="models-profiles"
+        activePageId="model-connection"
+        onSelectGroup={() => undefined}
+      />,
+    );
+    const cssSource = readFileSync(resolve(import.meta.dirname, "ConfigSettingsWorkbench.css"), "utf8");
+
+    expect(sidebarMarkup).toContain('type="search"');
+    expect(sidebarMarkup).toContain('aria-label="搜索设置"');
+    expect(sidebarMarkup).toContain('data-vui="contextual-hint"');
+    expect(sidebarMarkup).toMatch(/data-vui="contextual-hint"[^>]*class="[^"]*min-w-8/);
+    expect(sidebarMarkup).toContain("max-[720px]:min-w-11");
+    expect(cssSource).not.toContain(":not(.modelPage)");
+    expect(cssSource).toContain(".settingsSplit > [data-vui=\"split-sidebar\"]");
+    expect(cssSource).toContain(".settingsSplit > [data-vui=\"split-main\"]");
+    expect(cssSource).toContain("flex: 0 0 auto !important");
+    expect(cssSource).toContain(".searchStack { grid-column: 1 / -1; grid-row: 2; min-width: 0; }");
+    expect(cssSource).toContain("min-height: 44px; min-width: 44px;");
   });
 
   it("resolves legacy category URLs and section focus to the new owner", () => {

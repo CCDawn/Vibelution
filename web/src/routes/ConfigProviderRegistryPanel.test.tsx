@@ -13,7 +13,29 @@ import {
 } from "./ConfigProviderRegistryPanel";
 import panelSourceRaw from "./ConfigProviderRegistryPanel.tsx?raw";
 import configCopyRaw from "./config/configCopy.ts?raw";
+import providerPanelStyles from "./ConfigProviderRegistryPanel.styles";
 import { CONFIG_COPY } from "./config/configCopy";
+
+function minHitTargetPx(className: string, axis: "w" | "h", narrow = false): number {
+  let max = 0;
+  for (const raw of className.split(/\s+/).filter(Boolean)) {
+    if (raw.startsWith("max-[720px]:") !== narrow) continue;
+    const token = raw.replace(/^max-\[720px\]:/, "").replace(/^!/, "");
+    const match = token.match(/^(size|min-(w|h)|(w|h))-(.+)$/);
+    if (!match) continue;
+    if (match[1] !== "size" && match[2] !== axis && match[3] !== axis) continue;
+    const value = match[4];
+    let px = 0;
+    if (/^\d+(?:\.\d+)?$/.test(value)) {
+      px = Number(value) * 4;
+    } else {
+      const arbitrary = value.match(/^\[(\d+(?:\.\d+)?)(px|rem)\]$/);
+      if (arbitrary) px = arbitrary[2] === "rem" ? Number(arbitrary[1]) * 16 : Number(arbitrary[1]);
+    }
+    max = Math.max(max, px);
+  }
+  return max;
+}
 
 vi.mock("./config/ChatGPTSubscriptionPanel", () => ({
   ChatGPTSubscriptionPanel: () => <div data-testid="chatgpt-subscription-panel">Mock ChatGPT subscription setup</div>,
@@ -1409,6 +1431,35 @@ describe("ConfigProviderRegistryPanel", () => {
     expect(errorMarkup).toContain('role="alert"');
     expect(errorMarkup).toContain("API Key 更新失败");
   });
+  it("gives TermHelp buttons a 32px desktop and 44px narrow hit target around the small glyph", () => {
+    const markup = renderToStaticMarkup(
+      <ConfigProviderRegistryPanel {...panelProps([model("pinned", "pinned")])} />,
+    );
+    const termHelp = markup.match(/<button\b[^>]*data-term-help="true"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? "";
+    const opening = termHelp.match(/^<button\b[^>]*>/)?.[0] ?? "";
+    expect(termHelp).not.toBe("");
+    expect(opening).toContain("aria-label=");
+    expect(termHelp).toContain('width="12"');
+    const className = opening.match(/class="([^"]*)"/)?.[1] ?? "";
+    expect(minHitTargetPx(className, "w")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(className, "h")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(className, "w", true)).toBeGreaterThanOrEqual(44);
+    expect(minHitTargetPx(className, "h", true)).toBeGreaterThanOrEqual(44);
+    expect(providerPanelStyles.termHelpButton).toContain("!min-w-8");
+    expect(providerPanelStyles.termHelpButton).toContain("max-[720px]:!min-w-11");
+  });
+
+  it("stacks the model provider workspace without clipping at narrow widths", () => {
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:!h-auto");
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:!overflow-visible");
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:[&>[data-vui=split-main]]:!h-auto");
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:[&>[data-vui=split-main]]:!overflow-visible");
+    expect(providerPanelStyles.registryWorkspace).not.toContain("max-[720px]:[&>[data-vui=split-main]]:!overflow-hidden");
+    expect(providerPanelStyles.sectionSurface).toContain("max-[720px]:!h-auto");
+    expect(providerPanelStyles.mobileList).toContain("max-[720px]:[&>[data-vui=list-detail-body]]:!flex-none");
+    expect(providerPanelStyles.mobileDetail).toContain("max-[720px]:[&>[data-vui=list-detail-body]]:!flex-none");
+  });
+
   it("keeps the latest safe discovery failure on the selected Provider diagnostics", () => {
     expect(configCopyRaw).toContain("最近失败原因");
     expect(configCopyRaw).toContain("请求超时");

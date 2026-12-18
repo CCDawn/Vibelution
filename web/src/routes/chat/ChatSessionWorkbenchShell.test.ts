@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import styles from "../ChatCodingRoute.styles";
+import { ChatSessionWorkbenchShell } from "./ChatSessionWorkbenchShell";
 
 const chatDir = resolve(import.meta.dirname);
 
@@ -57,6 +60,31 @@ describe("ChatSessionWorkbenchShell geometry host", () => {
     expect(workbench).toContain("styles.sessionRowSpan");
     expect(workbench).toContain("hideTabList={sessionRowSpansRail}");
     expect(workbench).toContain("agentSessionTabs={stripSessions}");
+  });
+
+  it("renders one visually hidden route h1 before the workbench while keeping the conversation h2", () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(ChatSessionWorkbenchShell, {
+        layoutRef: { current: null },
+        className: "chat-layout",
+        responsiveMode: "wide",
+        statusRailCollapsed: true,
+        center: React.createElement("main", null, React.createElement("h2", null, "Session title")),
+      }),
+    );
+    expect(markup.match(/<h1\b/g)).toHaveLength(1);
+    expect(markup).toMatch(/<h1 class="sr-only">对话工作台<\/h1>/);
+    expect(markup.indexOf("<h1")).toBeLessThan(markup.indexOf("data-vui=\"chat-session-workbench-shell\""));
+    expect(markup).toContain("<h2>Session title</h2>");
+
+    const shell = readFileSync(resolve(chatDir, "ChatSessionWorkbenchShell.tsx"), "utf8");
+    expect(shell).toContain("heading = \"对话工作台\"");
+    expect(shell).toContain("<h1 className=\"sr-only\">");
+    const conversation = readFileSync(
+      resolve(chatDir, "../../components/conversation/ConversationView.tsx"),
+      "utf8",
+    );
+    expect(conversation).toContain("<h2 className={styles.title}>{title}</h2>");
   });
 
   it("joins the wide shared tab row and conversation body at the same leading edge", () => {

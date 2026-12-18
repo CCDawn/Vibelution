@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import routeSourceRaw from "./ConfigRoute.tsx?raw";
@@ -89,6 +91,34 @@ describe("ConfigRoute layout contract", () => {
     expect(styles.saveFooter).toContain("!justify-between");
     expect(settingsNavigationStyles.sidebar).toContain("max-[720px]:w-full");
   });
+  it("stacks the model settings workbench on narrow screens without clipping the sidebar search", () => {
+    const cssSource = readFileSync(resolve(import.meta.dirname, "ConfigSettingsWorkbench.css"), "utf8");
+
+    expect(cssSource).not.toContain(":not(.modelPage)");
+    expect(cssSource).toContain('[data-vui-recipe="config-settings-workbench"].page { height: auto !important; min-height: 0 !important; overflow: visible !important; }');
+    expect(cssSource).toContain(".settingsSplit[data-vui=\"split-workspace\"] { display: flex !important; flex-direction: column !important; height: auto !important; overflow: visible !important; }");
+    expect(cssSource).toContain("width: 100% !important; max-width: none !important; flex: 0 0 auto !important; flex-basis: auto !important; height: auto !important; min-height: 0 !important; overflow: visible !important;");
+    expect(cssSource).toContain(".searchStack { grid-column: 1 / -1; grid-row: 2; min-width: 0; }");
+
+    for (const key of ["modelPage", "modelContent", "modelViewport"] as const) {
+      expect(styles[key]).toContain("max-[720px]:!h-auto");
+      expect(styles[key]).toContain("max-[720px]:!overflow-visible");
+    }
+    expect(styles.modelSettingsSplit).toContain("max-[720px]:!overflow-visible");
+    expect(styles.modelSettingsSplit).toContain("max-[720px]:[&>[data-vui=split-sidebar]]:!h-auto");
+    expect(styles.modelSettingsSplit).toContain("max-[720px]:[&>[data-vui=split-main]]:!h-auto");
+    expect(styles.modelSettingsSplit).toContain("max-[720px]:[&>[data-vui=split-main]]:!overflow-visible");
+    expect(styles.modelSettingsSplit).not.toContain("max-[720px]:[&>[data-vui=split-main]]:!flex-1");
+    expect(styles.modelSettingsSplit).not.toContain("max-[720px]:[&>[data-vui=split-main]]:!overflow-hidden");
+    expect(styles.modelHeader).toContain("max-[720px]:[&>[data-vui=route-header]]:!flex-col");
+    expect(styles.modelHeader).toContain("max-[720px]:[&>[data-vui=route-header]]:!items-start");
+    expect(styles.modelHeader).not.toContain("!flex-row");
+    expect(styles.providerModelsLayout).toContain("max-[720px]:!h-auto");
+    expect(styles.providerModelsLayout).toContain("max-[720px]:!overflow-visible");
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:!h-auto");
+    expect(providerPanelStyles.registryWorkspace).toContain("max-[720px]:[&>[data-vui=split-main]]:!h-auto");
+  });
+
   it("keeps settings categories visible without floating rail collapse controls", () => {
     expect(routeSourceRaw).toContain('resize={false}');
     expect(routeSourceRaw).not.toContain('settingsNavCollapse');

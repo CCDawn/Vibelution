@@ -55,6 +55,13 @@ describe("LogsRoute layout contract", () => {
     expect(styles.rightRail).not.toMatch(/bg-|rounded-|border/);
   });
 
+  it("lets the logs header actions take a wrapping row on narrow screens", () => {
+    expect(routeSource).toContain("headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}");
+    expect(styles.headerMeta).toContain("flex-wrap");
+    expect(styles.headerMeta).toContain("max-[720px]:w-full");
+    expect(styles.headerMeta).toContain("max-[720px]:justify-start");
+  });
+
   it("keeps the raw file preview before the diagnostic summary in the main column", () => {
     const filePreviewIndex = routeSource.indexOf("<LazyFilePreview");
     const diagnosticsIndex = routeSource.indexOf("{renderDiagnosticsPanel(contentQuery.data.diagnostics, lang)}");

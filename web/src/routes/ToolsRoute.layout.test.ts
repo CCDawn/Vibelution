@@ -1,5 +1,8 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import { VContextualHint } from "../components/vui";
 import styles from "./ToolsRoute.styles";
 import agentScopeStyles from "./ToolsRouteAgentScopePanel.styles";
 import stylesModuleSource from "./ToolsRoute.styles.ts?raw";
@@ -46,6 +49,27 @@ function classTokens(className: string): string[] {
   return className.split(/\s+/).filter(Boolean);
 }
 
+function minHitTargetPx(className: string, axis: "w" | "h", narrow = false): number {
+  let max = 0;
+  for (const raw of classTokens(className)) {
+    if (raw.startsWith("max-[720px]:") !== narrow) continue;
+    const token = raw.replace(/^max-\[720px\]:/, "").replace(/^!/, "");
+    const match = token.match(/^(size|min-(w|h)|(w|h))-(.+)$/);
+    if (!match) continue;
+    if (match[1] !== "size" && match[2] !== axis && match[3] !== axis) continue;
+    const value = match[4];
+    let px = 0;
+    if (/^\d+(?:\.\d+)?$/.test(value)) {
+      px = Number(value) * 4;
+    } else {
+      const arbitrary = value.match(/^\[(\d+(?:\.\d+)?)(px|rem)\]$/);
+      if (arbitrary) px = arbitrary[2] === "rem" ? Number(arbitrary[1]) * 16 : Number(arbitrary[1]);
+    }
+    max = Math.max(max, px);
+  }
+  return max;
+}
+
 function expectNoRepeatedSurfaceTokens(className: string) {
   expect(className).not.toContain("border-[color-mix");
   expect(className).not.toContain("border-[color:color-mix");
@@ -85,6 +109,20 @@ describe("ToolsRoute layout contract", () => {
     expect(routeSource).not.toContain("title={group.description || group.label}");
     expect(routeSource).not.toContain('title={activeCanToggle ? undefined : activeTool.blockReason || t("toolsEnableBlocked")}');
     expect(routeSource).not.toContain('title={activeTool.deleteAllowed ? undefined : activeTool.blockReason || t("toolsBuiltInProtected")}');
+  });
+
+  it("keeps Tools contextual hints on the shared 32px minimum hit target", () => {
+    const markup = renderToStaticMarkup(
+      React.createElement(VContextualHint, { label: "Scope details", content: "Visible / callable / blocked" }),
+    );
+    const button = markup.match(/<button\b[^>]*data-vui="contextual-hint"[^>]*>/)?.[0] ?? "";
+    const className = button.match(/class="([^"]*)"/)?.[1] ?? "";
+    expect(minHitTargetPx(className, "w")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(className, "h")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(className, "w", true)).toBeGreaterThanOrEqual(44);
+    expect(minHitTargetPx(className, "h", true)).toBeGreaterThanOrEqual(44);
+    expect(agentScopePanelSource).toContain("<VContextualHint");
+    expect(agentScopeStyles.scopeStats).not.toMatch(/(?:min-)?[wh]-|size-/);
   });
 
   it("lives inside Agent management navigation with the shared module bar", () => {

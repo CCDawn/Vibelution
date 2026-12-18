@@ -22,6 +22,27 @@ import {
 } from "./index";
 import { VuiProvider } from "./VuiProvider";
 
+function minHitTargetPx(className: string, axis: "w" | "h", narrow = false): number {
+  let max = 0;
+  for (const raw of className.split(/\s+/).filter(Boolean)) {
+    if (raw.startsWith("max-[720px]:") !== narrow) continue;
+    const token = raw.replace(/^max-\[720px\]:/, "").replace(/^!/, "");
+    const match = token.match(/^(size|min-(w|h)|(w|h))-(.+)$/);
+    if (!match) continue;
+    if (match[1] !== "size" && match[2] !== axis && match[3] !== axis) continue;
+    const value = match[4];
+    let px = 0;
+    if (/^\d+(?:\.\d+)?$/.test(value)) {
+      px = Number(value) * 4;
+    } else {
+      const arbitrary = value.match(/^\[(\d+(?:\.\d+)?)(px|rem)\]$/);
+      if (arbitrary) px = arbitrary[2] === "rem" ? Number(arbitrary[1]) * 16 : Number(arbitrary[1]);
+    }
+    max = Math.max(max, px);
+  }
+  return max;
+}
+
 describe("VUI foundation primitives", () => {
   it("keeps VUI button hover behavior owned by shared semantic slots", () => {
     const sharedSlotsSource = readFileSync(
@@ -404,6 +425,15 @@ describe("VUI foundation primitives", () => {
     expect(hintMarkup).toContain("!rounded");
     expect(hintMarkup).toContain("border-0");
     expect(hintMarkup).toContain('stroke-width="1.4"');
+    const hintButton = hintMarkup.match(/<button\b[^>]*data-vui="contextual-hint"[^>]*>/)?.[0] ?? "";
+    const hintClassName = hintButton.match(/class="([^"]*)"/)?.[1] ?? "";
+    // Keep the 13px glyph while giving the button a real 32px hit box (44px on narrow/touch).
+    expect(hintMarkup).toContain('width="13"');
+    expect(hintMarkup).not.toContain("size-[18px]");
+    expect(minHitTargetPx(hintClassName, "w")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(hintClassName, "h")).toBeGreaterThanOrEqual(32);
+    expect(minHitTargetPx(hintClassName, "w", true)).toBeGreaterThanOrEqual(44);
+    expect(minHitTargetPx(hintClassName, "h", true)).toBeGreaterThanOrEqual(44);
   });
 
   it("renders hover card trigger through the supported Radix/shadcn wrapper structure", () => {

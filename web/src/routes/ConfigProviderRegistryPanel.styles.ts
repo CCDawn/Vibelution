@@ -9,8 +9,8 @@ const styles = {
   modelEditorHeader: "vui-routes-configproviderregistrypanel modelEditorHeader flex min-h-16 shrink-0 items-center gap-2 px-6 py-2 [&>h2]:min-w-0 [&>h2]:flex-1 [&>h2]:truncate [&>h2]:text-vui-base [&>h2]:font-medium max-[720px]:px-4",
   modelContext: "vui-routes-configproviderregistrypanel modelContext shrink-0 text-vui-xs font-normal text-vui-fg-tertiary",
   modelFacts: "vui-routes-configproviderregistrypanel modelFacts grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3 text-vui-xs text-vui-fg-secondary [&>span:nth-child(even)]:text-right [&>span:nth-child(even)]:[overflow-wrap:anywhere]",
-  mobileList: "vui-routes-configproviderregistrypanel mobileList h-full min-h-0 max-[720px]:[&_[data-vui=split-main]]:!hidden",
-  mobileDetail: "vui-routes-configproviderregistrypanel mobileDetail h-full min-h-0 max-[720px]:[&_[data-vui=split-sidebar]]:!hidden max-[720px]:[&_[role=separator]]:!hidden",
+  mobileList: "vui-routes-configproviderregistrypanel mobileList h-full min-h-0 max-[720px]:!h-auto max-[720px]:!overflow-visible max-[720px]:[&>[data-vui=list-detail-body]]:!flex-none max-[720px]:[&>[data-vui=list-detail-body]]:!overflow-visible max-[720px]:[&_[data-vui=split-main]]:!hidden",
+  mobileDetail: "vui-routes-configproviderregistrypanel mobileDetail h-full min-h-0 max-[720px]:!h-auto max-[720px]:!overflow-visible max-[720px]:[&>[data-vui=list-detail-body]]:!flex-none max-[720px]:[&>[data-vui=list-detail-body]]:!overflow-visible max-[720px]:[&_[data-vui=split-sidebar]]:!hidden max-[720px]:[&_[role=separator]]:!hidden",
   backProviders: "vui-routes-configproviderregistrypanel backProviders min-[721px]:!hidden max-[720px]:!inline-flex !h-10 !min-h-10 !w-10 !min-w-10 !p-0 shrink-0",
   backAction: "vui-routes-configproviderregistrypanel backAction !h-10 !min-h-10 !w-10 !min-w-10 !p-0 shrink-0",
   modelsDrilldown: "vui-routes-configproviderregistrypanel modelsDrilldown flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden [&_[hidden]]:!hidden",
@@ -26,7 +26,7 @@ const styles = {
   homeActions: "vui-routes-configproviderregistrypanel homeActions shrink-0 flex-wrap",
   homeDisabledManageAction: "vui-routes-configproviderregistrypanel homeDisabledManageAction !h-auto !min-h-8 !justify-start !px-1 !py-1 text-vui-xs !text-vui-fg-tertiary hover:!text-vui-fg-secondary",
   managementDialog: "vui-routes-configproviderregistrypanel managementDialog !w-[min(96vw,75rem)] h-[min(88dvh,52rem)]",
-  sectionSurface: "vui-routes-configproviderregistrypanel sectionSurface grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)] gap-3 overflow-hidden !border-0 !rounded-none !bg-transparent !shadow-none [&:has(>_.savePrompt)]:grid-rows-[auto_minmax(0,1fr)]",
+  sectionSurface: "vui-routes-configproviderregistrypanel sectionSurface grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)] gap-3 overflow-hidden !border-0 !rounded-none !bg-transparent !shadow-none [&:has(>_.savePrompt)]:grid-rows-[auto_minmax(0,1fr)] max-[720px]:!h-auto max-[720px]:!overflow-visible max-[720px]:[grid-template-rows:auto]",
   savePrompt:
     "vui-routes-configproviderregistrypanel savePrompt relative z-10 grid min-w-0 shrink-0 items-center gap-3 rounded-lg border border-[color-mix(in_srgb,var(--state-warning)_45%,var(--vui-border-subtle))] bg-[color-mix(in_srgb,var(--state-warning)_12%,var(--vui-surface-panel))] px-3 py-2.5 shadow-sm max-[720px]:grid-cols-1 [grid-template-columns:minmax(0,1fr)_auto]",
   savePromptCopy:
@@ -38,7 +38,7 @@ const styles = {
   providerAddRow:
     "vui-routes-configproviderregistrypanel providerAddRow !flex !h-auto !min-h-9 !w-full !items-center !justify-start gap-1.5 !border-0 !bg-transparent !shadow-none rounded-md border-t border-dashed border-vui-border-subtle px-2 py-1.5 text-vui-fg-tertiary [&_span]:[font-size:var(--vui-font-xs)] hover:!bg-vui-control-muted hover:!text-vui-fg-secondary",
   registryWorkspace:
-    "vui-routes-configproviderregistrypanel registryWorkspace h-full min-h-0 min-w-0 !gap-0 overflow-hidden max-[720px]:!flex-col max-[720px]:[&>[data-vui=split-sidebar]]:!w-full max-[720px]:[&>[data-vui=split-sidebar]]:!max-w-none max-[720px]:[&>[data-vui=split-sidebar]]:!basis-auto max-[720px]:[&>[data-vui=split-sidebar]]:!h-full max-[720px]:[&>[role=separator]]:!hidden max-[720px]:[&>[data-vui=split-main]]:!h-full max-[720px]:[&>[data-vui=split-main]]:!overflow-hidden",
+    "vui-routes-configproviderregistrypanel registryWorkspace h-full min-h-0 min-w-0 !gap-0 overflow-hidden max-[720px]:!flex-col max-[720px]:!h-auto max-[720px]:!overflow-visible max-[720px]:[&>[data-vui=split-sidebar]]:!w-full max-[720px]:[&>[data-vui=split-sidebar]]:!max-w-none max-[720px]:[&>[data-vui=split-sidebar]]:!basis-auto max-[720px]:[&>[data-vui=split-sidebar]]:!h-auto max-[720px]:[&>[data-vui=split-sidebar]]:!overflow-visible max-[720px]:[&>[role=separator]]:!hidden max-[720px]:[&>[data-vui=split-main]]:!h-auto max-[720px]:[&>[data-vui=split-main]]:!overflow-visible",
   registryWorkspaceMedium:
     "vui-routes-configproviderregistrypanel registryWorkspaceMedium min-[721px]:max-[1120px]:[&>[data-vui=split-sidebar]]:!max-w-48",
   providerRail: "vui-routes-configproviderregistrypanel providerRail min-[721px]:max-[1120px]:px-1.5 flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-r border-vui-border-subtle bg-vui-surface-panel px-3 pt-4 [&>input]:shrink-0 [&>input]:mb-2 [&>input]:w-full",
@@ -147,7 +147,7 @@ const styles = {
   modelFilterButton:
     "vui-routes-configproviderregistrypanel modelFilterButton shrink-0 data-[active=true]:bg-vui-control-muted data-[active=true]:text-vui-fg-primary",
   termHelpButton:
-    "vui-routes-configproviderregistrypanel termHelpButton !h-auto !min-h-5 !w-5 !flex-none !px-0 align-middle text-vui-fg-tertiary hover:!text-vui-fg-secondary [&_svg]:shrink-0",
+    "vui-routes-configproviderregistrypanel termHelpButton !h-8 !min-h-8 !w-8 !min-w-8 -m-[6px] !flex-none !px-0 align-middle text-vui-fg-tertiary hover:!text-vui-fg-secondary [&_svg]:shrink-0 max-[720px]:!h-11 max-[720px]:!min-h-11 max-[720px]:!w-11 max-[720px]:!min-w-11 max-[720px]:-m-[12px]",
   modelChrome: "vui-routes-configproviderregistrypanel modelChrome shrink-0 min-w-0 px-6 pt-5 pb-2 [&[hidden]]:!hidden max-[720px]:px-4",
   modelToolbar:
     "vui-routes-configproviderregistrypanel modelToolbar flex min-w-0 flex-wrap items-center gap-3 [&>select]:w-auto [&>select]:min-w-28 [&>select]:max-w-40 max-[720px]:gap-2",

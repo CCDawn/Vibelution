@@ -79,7 +79,7 @@ const styles = {
   header:
     "header min-w-0",
   headerMeta:
-    "headerMeta min-w-0 flex flex-wrap items-center gap-1.5",
+    "headerMeta min-w-0 max-w-full flex flex-wrap items-center gap-1.5 max-[720px]:w-full max-[720px]:justify-start",
   logPreviewStack:
     "logPreviewStack min-w-0 grid h-full min-h-0 grid-rows-[var(--pane-h-package-files,190px)_auto_minmax(0,1fr)_auto] content-stretch gap-y-1 font-mono [font-size:var(--vui-font-xs)]",
   metaPill:
