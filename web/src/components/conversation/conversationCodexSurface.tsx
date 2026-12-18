@@ -490,7 +490,17 @@ export function createConversationCodexSurface({
         cells,
         conversationChangedFilesFromMetadata(message.metadata),
       ).files.length > 0;
-    // Process rows keep item order; the final answer owns its own block below.
+    // Keep routine work quiet; preserve user choice and actionable diagnostics.
+    const workExpanded = getExpansionState(
+      message.id,
+      "work",
+      turnWorkForceExpand(message) || processCells.some(conversationToolActivityNeedsAttention),
+    );
+    // Keep a live or opened work record above the answer so reading order stays
+    // causal; once a settled turn is folded, the quiet summary sits under the
+    // final response instead of being pinned above it.
+    const workLeadsAnswer = workExpanded || turnStreaming || stopping;
+    // Process rows keep item order; the final answer owns its own block.
     const processSegments: Array<{ key: string; kind: "work" | "narration"; cells: CodexTranscriptCell[] }> = [];
     for (const cell of hasWorkDisclosure && !isCompanionMode ? processCells : []) {
       const kind = isCommentaryTranscriptCell(cell) ? "narration" : "work";
@@ -501,50 +511,62 @@ export function createConversationCodexSurface({
         processSegments.push({ key: `${kind}:${cell.id}`, kind, cells: [cell] });
       }
     }
+    const workBlock = hasWorkDisclosure ? (
+      <ConversationProcessDisclosure
+        key="work"
+        presentation="flow"
+        cells={processCells}
+        language={lang === "en" ? "en" : "zh"}
+        messageOrder={activeTimelineMessageOrder}
+        onUserToggle={handleProcessDisclosureUserToggle}
+        focusScope={`${sessionId}:${rowIdentity.processKey}`}
+        workExpanded={workExpanded}
+        onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
+        turnStreaming={turnStreaming || stopping}
+        finalAnswerStarted={hasVisibleFinalAnswer}
+        turnInProgress={assistantTurnIsInFlight(message)}
+        turnStartedAt={(message.role === "assistant" ? message.turnStartedAt : undefined)
+          || message.timestamp
+          || undefined}
+        turnItems={message.role === "assistant" ? message.turnItems : undefined}
+        activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
+        workSummary={transcriptWorkSummary}
+        segments={processSegments.map((segment) => ({
+          key: segment.key,
+          kind: segment.kind,
+          tools: segment.cells.filter(cell => cell.kind === "tool_call"),
+          node: renderTimelineNodes(segment.cells, {
+            // Approvals stay composer-adjacent only (toolApprovalFallback).
+            attachToolApproval: false,
+            reasoningPresentation: "flow",
+          }),
+        }))}
+      >
+        {null}
+      </ConversationProcessDisclosure>
+    ) : null;
+    const answerBlock = finalCells.length > 0 ? (
+      <div key="answer" data-codex-final-response="true">
+        {renderTimelineNodes(finalCells, { attachToolApproval: false })}
+      </div>
+    ) : null;
     const node = (
       <div
         className={styles.codexTranscriptSurface}
         data-codex-transcript-surface="true"
         data-conversation-part-key={`${rowIdentity.messageKey}:codex-transcript`}
       >
-        {hasWorkDisclosure ? (
-          <ConversationProcessDisclosure
-            presentation="flow"
-            cells={processCells}
-            language={lang === "en" ? "en" : "zh"}
-            messageOrder={activeTimelineMessageOrder}
-            onUserToggle={handleProcessDisclosureUserToggle}
-            focusScope={`${sessionId}:${rowIdentity.processKey}`}
-            // Keep routine work quiet; preserve user choice and actionable diagnostics.
-            workExpanded={getExpansionState(message.id, "work", turnWorkForceExpand(message)
-              || processCells.some(conversationToolActivityNeedsAttention))}
-            onWorkExpandedChange={(expanded) => setExpansionState(message.id, "work", expanded)}
-            turnStreaming={turnStreaming || stopping}
-            finalAnswerStarted={hasVisibleFinalAnswer}
-            turnInProgress={assistantTurnIsInFlight(message)}
-            turnStartedAt={(message.role === "assistant" ? message.turnStartedAt : undefined)
-              || message.timestamp
-              || undefined}
-            turnItems={message.role === "assistant" ? message.turnItems : undefined}
-            activeStage={stopping ? "stopping" : resolveActiveTurnProgressStage(message)}
-            workSummary={transcriptWorkSummary}
-            segments={processSegments.map((segment) => ({
-              key: segment.key,
-              kind: segment.kind,
-              tools: segment.cells.filter(cell => cell.kind === "tool_call"),
-              node: renderTimelineNodes(segment.cells, {
-                // Approvals stay composer-adjacent only (toolApprovalFallback).
-                attachToolApproval: false,
-                reasoningPresentation: "flow",
-              }),
-            }))}
-          >
-            {null}
-          </ConversationProcessDisclosure>
-        ) : null}
-        {finalCells.length > 0 ? (
-          <div data-codex-final-response="true">{renderTimelineNodes(finalCells, { attachToolApproval: false })}</div>
-        ) : null}
+        {workLeadsAnswer ? (
+          <>
+            {workBlock}
+            {answerBlock}
+          </>
+        ) : (
+          <>
+            {answerBlock}
+            {workBlock}
+          </>
+        )}
         {hasFileDeliveries ? (
           <Suspense fallback={null}>
             <ConversationFileDeliveries

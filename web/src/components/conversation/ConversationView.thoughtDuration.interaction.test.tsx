@@ -410,7 +410,12 @@ describe("thought duration client-clock label", () => {
       { ...thought, id: "duration-answer-r1", itemId: "duration-answer", sequence: 5,
         type: "agent_message", phase: "final_answer", status: "completed", terminal: true, text: answerText },
     ] }]));
-    expect(container?.querySelector('[data-codex-final-response="true"]')?.textContent).toBe(answerText);
+    const answerNode = container?.querySelector('[data-codex-final-response="true"]');
+    const disclosureNode = container?.querySelector('[data-codex-process-disclosure="true"]');
+    expect(answerNode?.textContent).toBe(answerText);
+    // The record was opened while live, so settlement keeps it above the answer.
+    expect(disclosureNode?.contains(answerNode!)).toBe(false);
+    expect(disclosureNode?.compareDocumentPosition(answerNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // An explicit open choice survives settlement; closing the record preserves
     // narration and restores focus without discarding the child choices.
     await act(async () => container?.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")?.click());
@@ -419,10 +424,17 @@ describe("thought duration client-clock label", () => {
     const workToggle = container?.querySelector<HTMLButtonElement>('[data-codex-process-work-toggle]')!;
     expect(workToggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(workToggle);
+    // Folding moves the same record under the answer instead of remounting it.
+    const collapsedAnswer = container?.querySelector('[data-codex-final-response="true"]');
+    const collapsedDisclosure = container?.querySelector('[data-codex-process-disclosure="true"]');
+    expect(collapsedAnswer).toBe(answerNode);
+    expect(collapsedDisclosure).toBe(disclosureNode);
+    expect(collapsedAnswer?.compareDocumentPosition(collapsedDisclosure!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // A trail the reader never opened is not mounted while it is collapsed, so a
     // settled turn drops its reasoning rows instead of keeping them in the DOM
     // behind hidden/inert. They come back, in order, on the first expand.
     await act(async () => workToggle.click());
+    expect(disclosureNode?.compareDocumentPosition(answerNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expectVisibleNarrationAndTool();
     expect(container?.querySelectorAll('[data-thought-section]')).toHaveLength(2);
     expectCollapsedThought(1);

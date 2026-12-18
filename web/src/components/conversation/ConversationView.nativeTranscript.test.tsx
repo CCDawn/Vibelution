@@ -1630,7 +1630,7 @@ describe("ConversationView native Codex transcript surface", () => {
     expect(html).not.toContain('data-codex-tool-activity-item="true"');
   });
 
-  it("keeps the final answer out of the process flow when the turn also has work and narration", () => {
+  it("folds the settled work summary under the final answer and keeps the answer out of the process flow", () => {
     const base = {
       version: 3 as const,
       sessionId: "session-1",
@@ -1651,13 +1651,99 @@ describe("ConversationView native Codex transcript surface", () => {
       ],
     }], "trace");
 
-    const disclosureAt = html.indexOf('data-codex-process-disclosure="true"');
-    const finalAt = html.indexOf('data-codex-final-response="true"');
-    expect(disclosureAt).toBeGreaterThanOrEqual(0);
-    expect(finalAt).toBeGreaterThan(disclosureAt);
-    const finalBlock = html.slice(finalAt);
-    expect(finalBlock).toContain("配置已经核对完成。");
-    expect(finalBlock).not.toContain("配置正在核对。");
-    expect(html).toContain('data-codex-progress-cell="true"');
+    const body = transcriptDom(html);
+    const disclosure = body.querySelector('[data-codex-process-disclosure="true"]');
+    const finalBlock = body.querySelector('[data-codex-final-response="true"]');
+    expect(disclosure).toBeTruthy();
+    expect(finalBlock).toBeTruthy();
+    expect(disclosure?.getAttribute("data-codex-process-work-expanded")).toBe("false");
+    expect(disclosure?.contains(finalBlock)).toBe(false);
+    expect(finalBlock?.textContent).toContain("配置已经核对完成。");
+    expect(finalBlock?.textContent).not.toContain("配置正在核对。");
+    expect(disclosure?.textContent).toContain("配置正在核对。");
+    expect(html.indexOf('data-codex-final-response="true"'))
+      .toBeLessThan(html.indexOf('data-codex-process-disclosure="true"'));
+    expect(body.querySelector('[data-codex-progress-cell="true"]')).toBeTruthy();
+  });
+
+  it("keeps live work above a streaming final answer, then folds it under the settled answer", () => {
+    const base = {
+      version: 3 as const,
+      sessionId: "session-1",
+      turnId: "turn-streaming-answer-order",
+      revision: 1,
+    };
+    const turnItems = (answerStatus: "running" | "completed") => [
+      { ...base, id: "thought", itemId: "thought", sequence: 1, type: "reasoning" as const, status: "completed" as const, terminal: true, text: "先确认配置。" },
+      { ...base, id: "commentary", itemId: "commentary", sequence: 2, type: "agent_message" as const, phase: "commentary" as const, status: "completed" as const, terminal: true, text: "配置正在核对。" },
+      { ...base, id: "tool", itemId: "tool", sequence: 3, type: "tool_call" as const, status: "completed" as const, terminal: true, callId: "call-1", toolName: "read_file_tool", output: "读取完成。" },
+      { ...base, id: "answer", itemId: "answer", sequence: 4, type: "agent_message" as const, phase: "final_answer" as const, status: answerStatus, terminal: answerStatus === "completed", text: "配置已经核对完成。" },
+    ];
+    const liveHtml = renderConversation([{
+      id: "assistant-streaming-answer-order",
+      role: "assistant",
+      timestamp: "2026-10-15T01:00:00Z",
+      turnId: base.turnId,
+      status: "running",
+      turnItems: turnItems("running"),
+    }], "trace");
+    const liveBody = transcriptDom(liveHtml);
+    const liveDisclosure = liveBody.querySelector('[data-codex-process-disclosure="true"]');
+    const liveFinal = liveBody.querySelector('[data-codex-final-response="true"]');
+    expect(liveDisclosure).toBeTruthy();
+    expect(liveFinal).toBeTruthy();
+    expect(liveDisclosure?.getAttribute("data-codex-process-turn-streaming")).toBe("true");
+    expect(liveDisclosure?.getAttribute("data-codex-process-work-expanded")).toBe("false");
+    expect(liveDisclosure?.contains(liveFinal)).toBe(false);
+    expect(liveFinal?.textContent).toContain("配置已经核对完成。");
+    expect(liveHtml.indexOf('data-codex-process-disclosure="true"'))
+      .toBeLessThan(liveHtml.indexOf('data-codex-final-response="true"'));
+    // The streaming final answer ends the thinking indicator without hiding the trail.
+    expect(liveDisclosure?.textContent).toContain("处理记录");
+    expect(liveHtml).not.toContain(">思考中<");
+
+    const settledHtml = renderConversation([{
+      id: "assistant-streaming-answer-order",
+      role: "assistant",
+      timestamp: "2026-10-15T01:00:00Z",
+      turnId: base.turnId,
+      status: "completed",
+      turnItems: turnItems("completed"),
+    }], "trace");
+    const settledBody = transcriptDom(settledHtml);
+    expect(settledBody.querySelector('[data-codex-process-work-expanded="false"]')).toBeTruthy();
+    expect(settledHtml.indexOf('data-codex-final-response="true"'))
+      .toBeLessThan(settledHtml.indexOf('data-codex-process-disclosure="true"'));
+  });
+
+  it("keeps attention work above the final answer while expanded", () => {
+    const base = {
+      version: 3 as const,
+      sessionId: "session-1",
+      turnId: "turn-expanded-work-order",
+      revision: 1,
+    };
+    const html = renderConversation([{
+      id: "assistant-expanded-work-order",
+      role: "assistant",
+      timestamp: "2026-10-15T01:00:00Z",
+      turnId: base.turnId,
+      status: "completed",
+      turnItems: [
+        { ...base, id: "tool", itemId: "tool", sequence: 1, type: "tool_call", status: "failed", terminal: true, callId: "call-1", toolName: "read_file_tool", output: "读取失败。" },
+        { ...base, id: "answer", itemId: "answer", sequence: 2, type: "agent_message", phase: "final_answer", status: "completed", terminal: true, text: "结论仍然给出。" },
+      ],
+    }], "trace");
+
+    const body = transcriptDom(html);
+    const disclosure = body.querySelector('[data-codex-process-disclosure="true"]');
+    const finalBlock = body.querySelector('[data-codex-final-response="true"]');
+    expect(disclosure).toBeTruthy();
+    expect(finalBlock).toBeTruthy();
+    expect(disclosure?.getAttribute("data-codex-process-work-expanded")).toBe("true");
+    expect(disclosure?.contains(finalBlock)).toBe(false);
+    expect(finalBlock?.textContent).toContain("结论仍然给出。");
+    expect(html.indexOf('data-codex-process-disclosure="true"'))
+      .toBeLessThan(html.indexOf('data-codex-final-response="true"'));
   });
 });
