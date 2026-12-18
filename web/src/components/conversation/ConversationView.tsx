@@ -89,7 +89,11 @@ import {
   compactCodexTranscriptCellsIncrementally,
   type CodexTranscriptCompactionCache,
 } from "./codexTranscriptCompactionCache";
-import { resolveCodexTranscriptSurface, type CodexTranscriptSurface } from "./codexNativeTranscriptSurface";
+import {
+  hasUsableNativeCodexTranscript,
+  resolveCodexTranscriptSurface,
+  type CodexTranscriptSurface,
+} from "./codexNativeTranscriptSurface";
 import { ConversationToolActivityPills } from "./ConversationToolActivityPills";
 import { type AgentMessageTimelineRowIdentity } from "./agentMessageTimelineRows";
 import { useAgentThread } from "./useAgentThread";
@@ -920,14 +924,19 @@ export const ConversationView = React.memo(function ConversationView({
   const agentCodexSurfacesByMessageId = useMemo(() => {
     const surfacesByMessageId = new Map<string, CodexTranscriptSurface>();
     for (const agentMessage of agentThread.messages) {
-      const projectedCells = buildCodexTranscriptCells(agentMessage, {
-        operations: agentOperationGroupsByMessageId.get(agentMessage.id)?.timeline,
-        timelineItems: agentTimelineItemsByMessageId.get(agentMessage.id),
-      });
       const sourceMessage = activeConversationMessagesById.get(agentMessage.source.id);
       if (!sourceMessage) {
         continue;
       }
+      // Native turn items already own the surface; building the legacy cell
+      // projection here only to discard it re-scans every thought/answer on
+      // each streaming frame. Keep it for the empty/native-missing fallback.
+      const projectedCells = hasUsableNativeCodexTranscript(sourceMessage)
+        ? undefined
+        : buildCodexTranscriptCells(agentMessage, {
+          operations: agentOperationGroupsByMessageId.get(agentMessage.id)?.timeline,
+          timelineItems: agentTimelineItemsByMessageId.get(agentMessage.id),
+        });
       surfacesByMessageId.set(agentMessage.id, resolveCodexTranscriptSurface(sourceMessage, projectedCells));
     }
     transcriptCompactionCacheRef.current = compactCodexTranscriptCellsIncrementally(

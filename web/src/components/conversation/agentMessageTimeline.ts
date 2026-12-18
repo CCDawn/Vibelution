@@ -92,6 +92,11 @@ const agentTimelineItemsCache = new WeakMap<
   }
 >();
 
+const thoughtPreviewCache = new WeakMap<
+  AgentMessageOperation,
+  { text: string; preview: string }
+>();
+
 export function buildAgentMessageTimelineItems(
   message: AgentMessage,
   operations: AgentMessageOperation[],
@@ -134,7 +139,7 @@ function buildAgentMessageTimelineItemsUncached(
   return timelineItemsFromOperations(
     message.id,
     Boolean(message.streaming),
-    agentMessageAnswerText(message),
+    options.includeAssistantText === false ? "" : agentMessageAnswerText(message),
     operations,
     options,
   );
@@ -161,7 +166,7 @@ function timelineItemsFromOperations(
           kind: "thought",
           status: normalizeTimelineStatus(operation.status),
           text,
-          preview: firstParagraphPreview(text),
+          preview: thoughtOperationPreview(operation, text),
           defaultExpanded: isRunningStatus(operation.status),
           sourceOperationIds: [operation.id],
           settledDurationSeconds: operation.settledDurationSeconds,
@@ -558,8 +563,27 @@ function appendNaturalText(previous: string, next: string) {
   return `${left}\n\n${right}`;
 }
 
+const PARAGRAPH_PREVIEW_SCAN_LIMIT = 2048;
+
+function thoughtOperationPreview(operation: AgentMessageOperation, text: string): string {
+  const cached = thoughtPreviewCache.get(operation);
+  if (cached && cached.text === text) {
+    return cached.preview;
+  }
+  const preview = firstParagraphPreview(text);
+  thoughtPreviewCache.set(operation, { text, preview });
+  return preview;
+}
+
 function firstParagraphPreview(text: string) {
-  const paragraph = String(text || "")
+  const source = String(text || "");
+  // Only the first normalized paragraph is rendered (up to 140 chars). Bound
+  // the raw scan so a 900KB thought never runs split(/\n\s*\n/) over its body;
+  // short inputs still take the exact legacy path.
+  const sample = source.length > PARAGRAPH_PREVIEW_SCAN_LIMIT
+    ? source.slice(0, PARAGRAPH_PREVIEW_SCAN_LIMIT)
+    : source;
+  const paragraph = sample
     .split(/\n\s*\n/)
     .map((item) => item.replace(/\s+/g, " ").trim())
     .find(Boolean) ?? "";

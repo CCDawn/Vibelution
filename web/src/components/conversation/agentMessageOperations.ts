@@ -86,6 +86,28 @@ const agentOperationGroupsCache = new WeakMap<
   { labels: AgentMessageOperationLabels; groups: AgentMessageOperationGroups }
 >();
 
+/**
+ * The adapter preserves part identities across streamed revisions of the same
+ * turn, even though the AgentMessage wrapper is new. Cache raw part conversion
+ * (including the bounded preview scan) by part reference; index is only part of
+ * the key when the part has no stable id for fallback operation ids.
+ */
+const agentPartOperationCache = new WeakMap<
+  AgentMessagePart,
+  {
+    streaming: boolean;
+    labels: AgentMessageOperationLabels;
+    index: number | null;
+    operation: AgentMessageOperation | null;
+  }
+>();
+
+/** Context-free label/status normalization can share the operation object. */
+const normalizedOperationDisplayCache = new WeakMap<
+  AgentMessageOperation,
+  AgentMessageOperation
+>();
+
 export function buildAgentMessageOperations(
   message: AgentMessage,
   labels: AgentMessageOperationLabels,
@@ -94,9 +116,13 @@ export function buildAgentMessageOperations(
     return [];
   }
   const processParts = agentMessageProcessSections(message).flatMap((section) => section.parts);
-  const operations = processParts
-    .map((part, index) => agentMessagePartToOperation(message, part, index, labels))
-    .filter((operation): operation is AgentMessageOperation => operation !== null);
+  const operations: AgentMessageOperation[] = [];
+  for (let index = 0; index < processParts.length; index += 1) {
+    const operation = agentMessagePartToOperation(message, processParts[index], index, labels);
+    if (operation) {
+      operations.push(operation);
+    }
+  }
   return normalizeTimelineOperations(operations, message.streaming);
 }
 
@@ -121,6 +147,32 @@ export function buildAgentMessageOperationGroups(
 }
 
 function agentMessagePartToOperation(
+  message: AgentMessage,
+  part: AgentMessagePart,
+  index: number,
+  labels: AgentMessageOperationLabels,
+): AgentMessageOperation | null {
+  const stableId = Boolean(part.id);
+  const cached = agentPartOperationCache.get(part);
+  if (
+    cached
+    && cached.streaming === message.streaming
+    && cached.labels === labels
+    && (stableId || cached.index === index)
+  ) {
+    return cached.operation;
+  }
+  const operation = buildAgentMessagePartOperation(message, part, index, labels);
+  agentPartOperationCache.set(part, {
+    streaming: message.streaming,
+    labels,
+    index: stableId ? null : index,
+    operation,
+  });
+  return operation;
+}
+
+function buildAgentMessagePartOperation(
   message: AgentMessage,
   part: AgentMessagePart,
   index: number,
@@ -687,8 +739,12 @@ function mergeThoughtOperation(
 }
 
 function normalizeOperationDisplay(operation: AgentMessageOperation): AgentMessageOperation {
+  const cached = normalizedOperationDisplayCache.get(operation);
+  if (cached) {
+    return cached;
+  }
   const rawStatus = operation.rawStatus ?? operation.status;
-  return {
+  const normalized: AgentMessageOperation = {
     ...operation,
     rawStatus,
     status: normalizeDisplayStatus(operation.status),
@@ -700,6 +756,8 @@ function normalizeOperationDisplay(operation: AgentMessageOperation): AgentMessa
         })
       : operation.label,
   };
+  normalizedOperationDisplayCache.set(operation, normalized);
+  return normalized;
 }
 
 function normalizeDisplayStatus(status: string) {
@@ -818,15 +876,29 @@ function coerceAgentToolDurationSeconds(toolCall: AgentToolCallPart) {
   return durationMs === null ? null : durationMs / 1000;
 }
 
+const PREVIEW_RAW_SCAN_FACTOR = 4;
+
 function compactPreview(value: string, maxLength = 180) {
-  const normalized = String(value ?? "").replace(/\s+/g, " ").trim();
+  const raw = String(value ?? "");
+  const safeMaxLength = Math.max(1, maxLength);
+  // Previews only need the first maxLength normalized characters. Normalize a
+  // bounded raw prefix so a 900KB thought is not scanned by /\s+/g every frame;
+  // short strings keep byte-for-byte the old result.
+  const scanLimit = safeMaxLength * PREVIEW_RAW_SCAN_FACTOR;
+  const leadingTrimmed = raw.length > scanLimit ? raw.trimStart() : raw;
+  const inputTruncated = leadingTrimmed.length > scanLimit;
+  const sample = inputTruncated ? leadingTrimmed.slice(0, scanLimit) : leadingTrimmed;
+  const normalized = sample.replace(/\s+/g, " ").trim();
   if (!normalized) {
     return "";
   }
-  if (normalized.length <= maxLength) {
+  if (!inputTruncated && normalized.length <= safeMaxLength) {
     return normalized;
   }
-  return `${normalized.slice(0, maxLength - 1).trimEnd()}...`;
+  const prefix = normalized.length > safeMaxLength - 1
+    ? normalized.slice(0, safeMaxLength - 1)
+    : normalized;
+  return `${prefix.trimEnd()}...`;
 }
 
 function numberOrNull(value: unknown) {
