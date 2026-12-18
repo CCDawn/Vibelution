@@ -83,4 +83,26 @@ const styles = {
   check: "shrink-0 text-[var(--accent-cool)]",
 } as const;
 
+export function compactOptionStyle(options: {
+  recent: boolean;
+  selected: boolean;
+  hasReason: boolean;
+}): string {
+  return [
+    styles.optionCompact,
+    options.recent ? styles.optionCompactRecentCols : styles.optionCompactCols,
+    options.hasReason ? styles.optionCompactAutoHeight : styles.optionCompactFixedHeight,
+    options.recent
+      ? styles.optionCompactHover
+      : options.selected
+        ? styles.optionCompactSelected
+        : styles.optionCompactHover,
+    options.recent
+      ? ""
+      : options.selected
+        ? styles.optionCompactSelectedDisabled
+        : styles.optionCompactDisabledFade,
+  ].filter(Boolean).join(" ");
+}
+
 export default styles;

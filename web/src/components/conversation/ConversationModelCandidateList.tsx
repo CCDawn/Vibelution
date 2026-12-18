@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { VButton, VNativeInput, VStateSurface } from "../vui";
-import styles from "./ConversationModelCandidateList.styles";
+import styles, { compactOptionStyle } from "./ConversationModelCandidateList.styles";
 
 /** One model row, already mapped from the host's own choice DTO. */
 export type ConversationModelCandidateRow = {
@@ -397,21 +397,11 @@ export function ConversationModelCandidateList({
                   const actionText = row.pending
                     ? (lang === "zh" ? "处理中…" : "Pending…")
                     : row.action ?? "";
-                  const rowCompactClass = [
-                    styles.optionCompact,
-                    row.badge ? styles.optionCompactRecentCols : styles.optionCompactCols,
-                    row.reason ? styles.optionCompactAutoHeight : styles.optionCompactFixedHeight,
-                    row.badge
-                      ? styles.optionCompactHover
-                      : selectedRow
-                        ? styles.optionCompactSelected
-                        : styles.optionCompactHover,
-                    row.badge
-                      ? ""
-                      : selectedRow
-                        ? styles.optionCompactSelectedDisabled
-                        : styles.optionCompactDisabledFade,
-                  ].filter(Boolean).join(" ");
+                  const compactOption = compactOptionStyle({
+                    recent: Boolean(row.badge),
+                    selected: selectedRow,
+                    hasReason: Boolean(row.reason),
+                  });
                   return (
                     <VButton
                       key={row.key}
@@ -422,7 +412,7 @@ export function ConversationModelCandidateList({
                       type="button"
                       contentLayout="plain"
                       role="option"
-                      className={appearance === "compact" ? rowCompactClass : `${styles.option} ${selectedRow ? styles.optionSelected : ""} ${row.reason ? styles.optionDisabled : ""}`}
+                      className={appearance === "compact" ? compactOption : `${styles.option} ${selectedRow ? styles.optionSelected : ""} ${row.reason ? styles.optionDisabled : ""}`}
                       isDisabled={rowDisabled}
                       aria-selected={selectedRow}
                       data-reason-code={row.reasonCode || undefined}
