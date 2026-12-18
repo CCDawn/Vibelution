@@ -247,6 +247,7 @@ def test_real_external_approval_binds_preview_decision_and_executed_arguments(mo
     try:
         thread.start()
         pending = _wait_for_pending()
+        assert pending.get("externalTaskApproval") is True
         identity = dict(task_id="task-a", session_id="session-a", agent_id="agent-a",
                         turn_id="turn-a", request_id=pending["requestId"])
         preview = tool_approvals.preview_external_task_approval(**identity)
@@ -368,6 +369,27 @@ def test_task_service_registers_before_submit_and_requires_owner_bound_native_de
             thread.join(timeout=3)
         if "task_id" in locals():
             unregister_external_session(task_id=task_id, session_id="session-1", agent_id="coder")
+
+
+def test_nonexternal_pending_projection_omits_external_task_flag(monkeypatch):
+    _runtime(monkeypatch)
+    outcome = {}
+    thread = threading.Thread(target=lambda: outcome.setdefault("value", tool_approvals.authorize_or_wait(
+        session_id="session-a", turn_id="turn-a", agent_id="agent-a", call_id="call-plain",
+        tool_name="exec_command", tool_args={"cmd": "echo ready"}, approval="always", risk="execute",
+        decision_fingerprint="decision-a", config_revision=3, config_hash="config-hash-a",
+        permission_preset="request_approval", timeout_seconds=3)))
+    try:
+        thread.start()
+        pending = _wait_for_pending()
+        assert "externalTaskApproval" not in pending
+        tool_approvals.resolve_tool_approval_request("session-a", pending["requestId"], decision="decline")
+        thread.join(timeout=3)
+        assert not thread.is_alive()
+        assert outcome["value"].code == "approval_declined"
+    finally:
+        tool_approvals.reset_tool_approval_state(clear_durable=False)
+        thread.join(timeout=3)
 
 
 def test_expired_native_request_cannot_be_accepted_before_waiter_observes_timeout():

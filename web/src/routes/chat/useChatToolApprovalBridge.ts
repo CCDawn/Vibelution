@@ -74,6 +74,13 @@ export function useChatToolApprovalBridge({
     [sessionToolApprovals],
   );
 
+  const externalTaskApproval = pendingSessionToolApproval?.externalTaskApproval === true;
+  const externalTaskApprovalNotice = externalTaskApproval
+    ? (lang === "zh"
+      ? "这是个人助理派遣任务产生的审批。工作台会话不能直接批准；请到个人助理的审批卡中处理，或在这里拒绝。"
+      : "This approval comes from a task dispatched by the personal assistant. Approve it in the personal assistant's approval card, or decline it here.")
+    : undefined;
+
   const sessionIdsNeedingApproval = useMemo(
     () => (
       activeSessionId
@@ -123,6 +130,9 @@ export function useChatToolApprovalBridge({
   );
 
   const handleApproveToolApproval = useCallback(() => {
+    if (externalTaskApproval) {
+      return;
+    }
     if (pendingSessionToolApproval) {
       resolveSessionToolApprovalMutation.mutate({
         request: pendingSessionToolApproval,
@@ -134,12 +144,13 @@ export function useChatToolApprovalBridge({
       return;
     }
     resolveToolApprovalMutation.mutate({ request: pendingToolGovernanceApproval, decision: "approve" });
-  }, [pendingSessionToolApproval, pendingToolGovernanceApproval, resolveSessionToolApprovalMutation, resolveToolApprovalMutation]);
+  }, [externalTaskApproval, pendingSessionToolApproval, pendingToolGovernanceApproval, resolveSessionToolApprovalMutation, resolveToolApprovalMutation]);
 
   /** A2b: the "A" button copy says session-scoped — make the decision match. */
   const handleApproveToolForSession = useMemo(() => {
     if (
       !pendingSessionToolApproval
+      || externalTaskApproval
       || pendingSessionToolApproval.approval === "always"
     ) {
       return undefined;
@@ -184,7 +195,7 @@ export function useChatToolApprovalBridge({
         decision,
       });
     };
-  }, [pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
 
   /**
    * b1: coarser opt-in tier — every call of this tool for the rest of the
@@ -194,6 +205,7 @@ export function useChatToolApprovalBridge({
   const handleApproveToolForSessionTool = useMemo(() => {
     if (
       !pendingSessionToolApproval
+      || externalTaskApproval
       || approvalGrantMapsToSessionTool(pendingSessionToolApproval.toolName)
       || !pendingSessionToolApproval.availableDecisions.includes("acceptForSessionTool")
     ) {
@@ -205,7 +217,7 @@ export function useChatToolApprovalBridge({
         decision: "acceptForSessionTool",
       });
     };
-  }, [pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
 
   /**
    * b3: one click trusts every execute/write development tool for this
@@ -216,6 +228,7 @@ export function useChatToolApprovalBridge({
   const handleApproveDevelopmentBundle = useMemo(() => {
     if (
       !pendingSessionToolApproval
+      || externalTaskApproval
       || pendingSessionToolApproval.approval === "always"
       || !APPROVAL_DEV_TOOL_BUNDLE_TOOLS.has(pendingSessionToolApproval.toolName)
       || !pendingSessionToolApproval.availableDecisions.includes("acceptForSessionTool")
@@ -228,12 +241,13 @@ export function useChatToolApprovalBridge({
         requestId: pendingSessionToolApproval.requestId,
       });
     };
-  }, [pendingSessionToolApproval, trustDevelopmentToolsMutation]);
+  }, [externalTaskApproval, pendingSessionToolApproval, trustDevelopmentToolsMutation]);
 
   /** b3: time-boxed delegation for low-risk assistant manage actions. */
   const handleApproveWithActionWindow = useMemo(() => {
     if (
       !pendingSessionToolApproval
+      || externalTaskApproval
       || !pendingSessionToolApproval.availableDecisions.includes("acceptWithActionWindow")
       || pendingSessionToolApproval.assistantActionWindow?.eligible !== true
     ) {
@@ -245,7 +259,7 @@ export function useChatToolApprovalBridge({
         decision: "acceptWithActionWindow",
       });
     };
-  }, [pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
 
   const handleRejectToolApproval = useCallback(() => {
     if (pendingSessionToolApproval) {
@@ -293,6 +307,8 @@ export function useChatToolApprovalBridge({
         : pendingSessionToolApproval?.sessionGrantScope,
       toolName: pendingSessionToolApproval?.toolName || pendingToolApprovalLabels[0]?.id,
       assistantActionWindow: pendingSessionToolApproval?.assistantActionWindow,
+      approveDisabled: externalTaskApproval,
+      approvalNotice: externalTaskApproval ? externalTaskApprovalNotice : undefined,
       onApprove: handleApproveToolApproval,
       onApproveForSession: handleApproveToolForSession,
       onApproveForSessionTool: handleApproveToolForSessionTool,
@@ -301,6 +317,8 @@ export function useChatToolApprovalBridge({
       onReject: handleRejectToolApproval,
     };
   }, [
+    externalTaskApproval,
+    externalTaskApprovalNotice,
     handleApproveDevelopmentBundle,
     handleApproveToolApproval,
     handleApproveToolForSession,

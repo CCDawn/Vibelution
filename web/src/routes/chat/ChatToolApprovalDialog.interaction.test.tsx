@@ -129,6 +129,15 @@ describe("ChatToolApprovalDialog interactions", () => {
     expect(dialog.querySelector("details")?.textContent).toContain(preview);
   });
 
+  it("uses the loading title override for a composer card while the preview is pending", async () => {
+    await act(async () => root!.render(<ChatToolApprovalDialog lang="zh" variant="composer" pending={false} approveDisabled
+      titleOverride="  正在读取完整操作…  "
+      rawTitle="read_file_tool" riskLabel="审批" scopeLabel="目标任务 · 仅本次" toolLabels={[{ id: "read_file_tool", label: "读取文件" }]}
+      actionPreview={"项目: project-a\n目标动作摘要（不完整）:\n{}"} onApprove={() => {}} onReject={() => {}} />));
+    const dialog = container!.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("正在读取完整操作…");
+  });
+
   it("disables rejection button and shortcuts when its identity cannot be bound", async () => {
     const onReject = vi.fn();
     await act(async () => root!.render(<ChatToolApprovalDialog lang="zh" pending={false} approveDisabled rejectDisabled

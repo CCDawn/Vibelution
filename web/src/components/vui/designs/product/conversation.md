@@ -269,6 +269,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 - 卡片继续固定在 composer 附近；当前待审批 `requestId` 与 transcript 的 `toolCallId`/`operationId` 没有可靠映射，不以工具名猜测精确关联。
 - 保留一次、始终授权、拒绝的操作按钮及可用快捷键提示。对 shell/文件开发工具（cli_tool、exec_command、write_stdin、apply_diff_edit_tool、apply_patch_tool、write_file_tool）额外提供一键「本会话信任开发操作」：服务端对包内工具逐个落既有工具级会话授权（当前请求按 acceptForSessionTool 终态化），不新增授权机制；仅在这些工具且服务端投影出 `acceptForSessionTool` 可用时显示。CUA、network/destructive 红线工具永远不出现该按钮；此时该工具的「始终」退回同范围较窄授权（acceptForSession）。
 - 工具级「本会话此工具」独立按钮在「始终」已承载同一动作（shell/文件开发工具）时不重复展示，避免同义双按钮。
+- 外部任务绑定审批（服务端投影 `externalTaskApproval`）在工作台会话审批卡中保留拒绝、禁用全部批准档位，并提示到个人助理审批卡处理；Launcher 派遣审批在完整操作预览加载中显示「正在读取完整操作…」，不再显示「本次操作暂不能批准」。
 
 ## VComposerApprovalCard
 

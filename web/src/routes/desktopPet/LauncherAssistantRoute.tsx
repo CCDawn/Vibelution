@@ -1708,6 +1708,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       onApprove={() => void decide(approval, "accept")} onReject={() => void decide(approval, "decline")} /> : null}
     {dispatchApproval ? <ChatToolApprovalDialog lang={lang} variant="composer"
       pending={approvalPending}
+      titleOverride={!activeDispatchPreview && !activePreviewError ? (lang === "zh" ? "正在读取完整操作…" : "Reading the complete action…") : undefined}
       approveDisabled={!activeDispatchPreview || decidedDispatchKey === dispatchPreviewKey || !dispatchApproval.request.availableDecisions.includes("accept")}
       rejectDisabled={(!activeDispatchPreview && !canDeclineSummary) || decidedDispatchKey === dispatchPreviewKey || !dispatchApproval.request.availableDecisions.includes("decline")} rawTitle={dispatchApproval.request.toolName}
       riskLabel={toolApprovalRiskLabel(activeDispatchPreview?.risk || dispatchApproval.request.risk, lang)}

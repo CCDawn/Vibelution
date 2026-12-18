@@ -57,6 +57,10 @@ type ChatToolApprovalDialogProps = {
   approveDisabled?: boolean;
   /** Prevent rejection when the caller cannot bind the decision safely. */
   rejectDisabled?: boolean;
+  /** Banner/inline guidance, e.g. approvals that must be handled in their owning card. */
+  approvalNotice?: string;
+  /** Composer title override, e.g. while the complete action preview is loading. */
+  titleOverride?: string;
   rawTitle: string;
   riskLabel: string;
   scopeLabel: string;
@@ -101,6 +105,8 @@ export function ChatToolApprovalDialog({
   pending,
   approveDisabled = false,
   rejectDisabled = false,
+  approvalNotice,
+  titleOverride,
   rawTitle,
   riskLabel,
   scopeLabel,
@@ -128,7 +134,9 @@ export function ChatToolApprovalDialog({
   const previewId = `${dialogId}-preview`;
   const grantId = `${dialogId}-grant`;
   const windowId = `${dialogId}-window`;
-  const descriptionIds = `${riskId} ${scopeId} ${toolListId} ${previewId} ${grantId} ${windowId}`;
+  const noticeId = `${dialogId}-notice`;
+  const noticeText = String(approvalNotice || "").trim();
+  const descriptionIds = `${noticeText ? `${noticeId} ` : ""}${riskId} ${scopeId} ${toolListId} ${previewId} ${grantId} ${windowId}`;
   const buttons = toolApprovalCodexButtonLabels(lang);
   const primaryToolName = toolName || toolLabels[0]?.id || "";
   const displayName = toolLabels.find((item) => item.id === primaryToolName)?.label || toolApprovalDisplayName(primaryToolName, lang);
@@ -183,8 +191,9 @@ export function ChatToolApprovalDialog({
     const lines = preview.split("\n");
     const firstLineIsFact = /^(?:项目|Project|Agent|来源项目|Source project):/i.test(lines[0] || "");
     const actionTitle = firstLineIsFact ? displayName : (lines.shift()?.trim() || displayName);
-    const title = approveDisabled ? (lang === "zh" ? "本次操作暂不能批准" : "This action cannot be approved yet")
-      : lang === "zh" ? `允许${actionTitle}吗？` : `Allow ${actionTitle}?`;
+    const overrideTitle = String(titleOverride || "").trim();
+    const title = overrideTitle || (approveDisabled ? (lang === "zh" ? "本次操作暂不能批准" : "This action cannot be approved yet")
+      : lang === "zh" ? `允许${actionTitle}吗？` : `Allow ${actionTitle}?`);
     // Keep machine identifiers and dispatch argument blocks in the frozen details.
     const technicalFact = /^(?:页面 ID|快照 ID|元素引用|Page ID|Snapshot ID|Element reference|原操作 ID|原同步 ID|当前来源快照摘要|原授权 head|Original operation ID|Original sync ID|Current source snapshot digest|Previous authorization head|请求 ID|派遣 ID|任务 ID|审批 ID|轮次|调用|Request ID|Dispatch ID|Task ID|Approval ID|Turn|Call):/;
     let bodyLines = lines;
@@ -226,6 +235,11 @@ export function ChatToolApprovalDialog({
             {scopeText ? <span className={styles.scopeBadge} id={scopeId}>{scopeText}</span> : <span id={scopeId} className="sr-only" />}
             {displayName ? <span className={styles.scopeBadge}>{displayName}</span> : null}
           </div>
+          {noticeText ? (
+            <p id={noticeId} className={styles.grantDescription} data-chat-approval-notice="true">
+              {noticeText}
+            </p>
+          ) : null}
           {governanceFacts ? (
             <div className={styles.grantDescription} data-chat-approval-governance="true">
               {governanceFacts.targetAgentLabel ? (

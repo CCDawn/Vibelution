@@ -132,6 +132,8 @@ class _ApprovalRequest:
         action_window = _assistant_action_window_projection(self)
         if action_window is not None:
             projection["assistantActionWindow"] = action_window
+        if self.external_task_id:
+            projection["externalTaskApproval"] = True
         return projection
 
 

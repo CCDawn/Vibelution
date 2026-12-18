@@ -155,4 +155,38 @@ describe("useChatToolApprovalBridge always-tier mapping (A2b/b3)", () => {
     expect(bridge.toolApproval?.onApproveForDevelopmentBundle).toBeUndefined();
     expect(recorded.sessionDecisions).toEqual([]);
   });
+
+  it("disables every approval tier and guides external-task approvals to the personal assistant", () => {
+    const request = approvalRequest({
+      approval: "on_request",
+      externalTaskApproval: true,
+      availableDecisions: [
+        "accept",
+        "acceptForSession",
+        "acceptForSessionTool",
+        "acceptWithActionWindow",
+        "acceptAlways",
+        "decline",
+        "cancel",
+      ],
+      assistantActionWindow: {
+        eligible: true,
+        remainingSeconds: 0,
+        durationSeconds: 14400,
+        activeWindows: [],
+      },
+    });
+    const { bridge, recorded } = mountBridge(request);
+    const approval = bridge.toolApproval!;
+    expect(approval.approveDisabled).toBe(true);
+    expect(approval.approvalNotice).toContain("个人助理");
+    expect(approval.onApproveForSession).toBeUndefined();
+    expect(approval.onApproveForSessionTool).toBeUndefined();
+    expect(approval.onApproveForDevelopmentBundle).toBeUndefined();
+    expect(approval.onApproveWithActionWindow).toBeUndefined();
+    act(() => approval.onApprove());
+    expect(recorded.sessionDecisions).toEqual([]);
+    act(() => approval.onReject());
+    expect(recorded.sessionDecisions).toEqual([{ requestId: "req-1", decision: "decline" }]);
+  });
 });

@@ -1064,6 +1064,8 @@ export type SessionToolApprovalRequest = {
     | "cancel"
     | string
   >;
+  /** Approval belongs to an external/system task; accept requires its owner's bound preview flow. */
+  externalTaskApproval?: boolean;
   /** Assistant manage action-window projection; present on manage-tool requests only. */
   assistantActionWindow?: {
     eligible: boolean;

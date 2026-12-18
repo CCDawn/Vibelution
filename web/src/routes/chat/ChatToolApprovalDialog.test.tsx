@@ -183,6 +183,35 @@ describe("ChatToolApprovalDialog", () => {
     expect(markup).toContain("停止会话任务：授权剩余 2 小时 3 分");
   });
 
+  it("shows the external-task approval notice and disables approval while keeping decline enabled", () => {
+    const notice = "这是个人助理派遣任务产生的审批。工作台会话不能直接批准；请到个人助理的审批卡中处理，或在这里拒绝。";
+    const markup = renderToStaticMarkup(createElement(ChatToolApprovalDialog, {
+      lang: "zh",
+      pending: false,
+      approveDisabled: true,
+      approvalNotice: `  ${notice}  `,
+      rawTitle: "exec_command",
+      riskLabel: "需要审批",
+      scopeLabel: "本次调用",
+      toolName: "exec_command",
+      toolLabels: [{ id: "exec_command", label: "exec_command" }],
+      onApprove: () => undefined,
+      onReject: () => undefined,
+    }));
+
+    expect(markup).toContain('data-chat-approval-notice="true"');
+    expect(markup).toContain(notice);
+    const noticeId = markup.match(/<p id="([^"]+)"[^>]*data-chat-approval-notice="true"/)?.[1] || "";
+    expect(noticeId).not.toBe("");
+    const describedBy = markup.match(/aria-describedby="([^"]+)"/)?.[1] || "";
+    expect(describedBy.split(" ")).toContain(noticeId);
+    const buttons = markup.split("<button").slice(1);
+    const approveButton = buttons.find((button) => button.includes(">是<"));
+    const rejectButton = buttons.find((button) => button.includes(">否<"));
+    expect(approveButton).toContain('disabled=""');
+    expect(rejectButton).not.toContain('disabled=""');
+  });
+
   it("omits the action-window surface without the handler or active windows", () => {
     const markup = renderToStaticMarkup(createElement(ChatToolApprovalDialog, {
       lang: "zh",

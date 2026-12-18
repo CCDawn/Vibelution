@@ -96,6 +96,8 @@ export type ChatSessionWorkspaceToolApproval = {
   sessionGrantScope?: Record<string, unknown>;
   toolName?: string;
   assistantActionWindow?: SessionToolApprovalRequest["assistantActionWindow"];
+  approveDisabled?: boolean;
+  approvalNotice?: string;
   onApprove: () => void;
   onApproveForSession?: () => void;
   onApproveForSessionTool?: () => void;
@@ -176,6 +178,8 @@ export function ChatSessionWorkspacePanel({
             sessionGrantScope={toolApproval.sessionGrantScope}
             toolName={toolApproval.toolName}
             assistantActionWindow={toolApproval.assistantActionWindow}
+            approveDisabled={toolApproval.approveDisabled}
+            approvalNotice={toolApproval.approvalNotice}
             variant="banner"
             onApprove={toolApproval.onApprove}
             onApproveForSession={toolApproval.onApproveForSession}

@@ -120,6 +120,18 @@ describe("Launcher task approval handoff through the real Shell and Route", () =
     expect(dialog?.textContent).not.toContain("approval-A");
   });
 
+  it("shows the loading title while the dispatch approval preview is pending", async () => {
+    rows = [dispatch("A")];
+    const fallback = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async request => request.operation === "previewDispatchApproval"
+      ? new Promise(() => {}) : fallback(request));
+    await mount();
+    const dialog = document.querySelector('[data-chat-tool-approval-variant="composer"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.querySelector("h2")?.textContent).toBe("正在读取完整操作…");
+    expect(dialog?.textContent).not.toContain("本次操作暂不能批准");
+  });
+
   it("keeps a vanished B target unavailable without silently switching to A", async () => {
     rows = [dispatch("A"), dispatch("B")]; await mount(true);
     routeRows = [dispatch("A")]; await selectB();
