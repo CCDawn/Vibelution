@@ -50,6 +50,16 @@ describe("unified chat index search", () => {
     expect(props.onOpenSession).toHaveBeenCalledWith("s");
     expect(props.onOpenChange).toHaveBeenCalledWith(false);
   });
+  it("clamps the displayed total to the loaded session hits", async () => {
+    const sessions = Array.from({ length: 51 }, (_, index) => ({
+      ...session, id: `session-${index}`, title: `接口梳理 ${index}`,
+    }));
+    queryMock.mockReturnValue({...queryMock(), sessions, totalEstimate: 50});
+    await mount();
+    await selectScope("会话");
+    expect(document.body.textContent).toContain("已加载 51 / 51 个结果");
+    expect(document.body.textContent).not.toContain("51 / 50");
+  });
   it("uses directory-only scopes without sending session queries and opens the correct owner", async () => {
     const props=await mount();
     await selectScope("Agent");

@@ -170,6 +170,7 @@ def query_session_summaries(
         }
     items: list[dict[str, Any]] = []
     next_cursor = ""
+    known_total = 0
     page: dict[str, Any] = {"total": 0}
     for _ in range(_QUERY_VISIBLE_PAGE_ATTEMPTS):
         page = store.repository.list_directory_page(
@@ -183,6 +184,7 @@ def query_session_summaries(
             limit=normalized_limit,
             before=before,
         )
+        known_total = max(known_total, int(page.get("total") or 0))
         rows = list(page.get("rows") or [])
         if not rows:
             next_cursor = ""
@@ -212,7 +214,9 @@ def query_session_summaries(
         if before is None:
             next_cursor = ""
             break
+    added_stub_count = 0
     if started_at_head:
+        loaded_before_stubs = len(items)
         items = _merge_agent_directory_stub_summaries(
             items,
             agent_by_id=agent_by_id,
@@ -223,10 +227,14 @@ def query_session_summaries(
             runtime_statuses=runtime_statuses,
             agent_inbox_pending_count_cache=agent_inbox_pending_count_cache,
         )
+        added_stub_count = max(0, len(items) - loaded_before_stubs)
+    # The store COUNT excludes Agent-direct stubs merged into the head page,
+    # and an empty/stale page must not erase a total already reported.
+    total_estimate = max(known_total + added_stub_count, len(items))
     return {
         "items": _with_terminal_states(items, store=store),
         "nextCursor": next_cursor if len(items) >= normalized_limit else "",
-        "totalEstimate": int(page.get("total") or 0) if items or next_cursor else 0,
+        "totalEstimate": total_estimate,
     }
 
 

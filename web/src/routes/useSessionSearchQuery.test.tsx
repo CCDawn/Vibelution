@@ -183,6 +183,33 @@ describe("useSessionSearchQuery", () => {
     expect(querySessionsMock.mock.calls.map(([params]) => params?.cursor)).toEqual(["", "next", "next"]);
   });
 
+  it("keeps the known total estimate when a trailing page reports zero", async () => {
+    querySessionsMock
+      .mockResolvedValueOnce(page([{ id: "first-hit" }], "next", 50))
+      .mockResolvedValueOnce(page([], "", 0));
+    const { probe } = renderProbe({ queryText: "pages" });
+    await vi.waitFor(() => expect(probe.totalEstimate).toBe(50));
+    await act(async () => { probe.loadMore(); });
+    await vi.waitFor(() => {
+      expect(querySessionsMock).toHaveBeenCalledTimes(2);
+      expect(probe.hasMore).toBe(false);
+      expect(probe.totalEstimate).toBe(50);
+    });
+  });
+
+  it("never reports a total below the loaded rows across pages", async () => {
+    querySessionsMock
+      .mockResolvedValueOnce(page([{ id: "a" }, { id: "b" }], "next", 1))
+      .mockResolvedValueOnce(page([{ id: "c" }], "", 0));
+    const { probe } = renderProbe({ queryText: "clamp" });
+    await vi.waitFor(() => expect(probe.totalEstimate).toBe(2));
+    await act(async () => { probe.loadMore(); });
+    await vi.waitFor(() => {
+      expect(probe.sessions.map((session) => session.id)).toEqual(["a", "b", "c"]);
+      expect(probe.totalEstimate).toBe(3);
+    });
+  });
+
   it("forwards agent and team scope filters to the session query", async () => {
     querySessionsMock.mockResolvedValue(page([], "", 0));
     renderProbe({ queryText: "", filters: { agentId: "agent-9", teamId: "team-1" } });

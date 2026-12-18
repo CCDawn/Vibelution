@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/cn";
 import { VInput } from "../../forms/VInput";
@@ -121,6 +121,13 @@ export function VSessionSearchDialog({
   const [activeIndex, setActiveIndex] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
 
+  // Radix owns role="dialog" and the modal focus trap, but does not emit
+  // aria-modal itself; mark the rendered dialog node as soon as it mounts
+  // (the portal subtree mounts after the first render).
+  const markDialogRef = useCallback((node: HTMLDivElement | null) => {
+    node?.closest<HTMLElement>('[role="dialog"]')?.setAttribute("aria-modal", "true");
+  }, []);
+
   useEffect(() => {
     setActiveIndex(0);
   }, [query, open, items.length]);
@@ -164,8 +171,11 @@ export function VSessionSearchDialog({
     }
   };
 
+  // Never show fewer total results than rows already loaded: server totals can
+  // lag the merged directory page (e.g. Agent-direct stubs) or arrive as 0 on
+  // a trailing empty page.
   const summary = labels.resultSummary && typeof totalEstimate === "number"
-    ? labels.resultSummary(items.length, totalEstimate)
+    ? labels.resultSummary(items.length, Math.max(totalEstimate, items.length))
     : "";
 
   return (
@@ -178,7 +188,7 @@ export function VSessionSearchDialog({
       className={cn("w-[min(640px,92vw)]", className)}
       data-vui={dataVui}
     >
-      <div className="flex min-h-0 flex-col" onKeyDown={onKeyDown} data-testid="vui-session-search-dialog">
+      <div ref={markDialogRef} className="flex min-h-0 flex-col" onKeyDown={onKeyDown} data-testid="vui-session-search-dialog">
         <VInput
           type="search"
           value={query}

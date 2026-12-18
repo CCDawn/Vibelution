@@ -6,14 +6,15 @@ import { GlobalCommandSurfaces } from "./GlobalCommandSurfaces";
 import { SESSION_INDEX_SEARCH_EVENT } from "../shortcuts/sessionSearchDispatch";
 import { writeStoredShortcutOverrides } from "../shortcuts/shortcutOverrides";
 
+const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({data:{}}) }));
-vi.mock("react-router-dom", () => ({ useNavigate: () => () => {} }));
+vi.mock("react-router-dom", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../i18n/useShellI18n", () => ({useShellI18n: () => ({lang:"zh", t:(key:string)=>key})}));
 vi.mock("../routes/useSessionSearchQuery", () => ({useSessionSearchQuery: () => ({sessions:[],isLoading:false,
   hasMore:false,isLoadingMore:false,isFetching:false,debouncedQueryText:"",retrySearch:()=>{},loadMore:()=>{}})}));
 let root: Root;
 let host: HTMLDivElement;
-beforeEach(() => { localStorage.clear(); writeStoredShortcutOverrides({}); });
+beforeEach(() => { localStorage.clear(); writeStoredShortcutOverrides({}); navigateMock.mockReset(); });
 afterEach(async () => {if(root)await act(async () => root.unmount());host?.remove();localStorage.clear();});
 function ChatSearchHarness() {
   const [opens,setOpens]=useState(0);
@@ -28,6 +29,16 @@ async function mount(chat: boolean) {
 }
 async function key(letter:string) {await act(async()=>window.dispatchEvent(new KeyboardEvent("keydown",{
   key:letter,code:`Key${letter.toUpperCase()}`,ctrlKey:true,bubbles:true,cancelable:true})));}
+function paletteInput() { return document.querySelector<HTMLInputElement>('input[aria-label="搜索命令或导航…"]'); }
+function paletteRows() { return [...document.querySelectorAll<HTMLButtonElement>('button[data-index]')]; }
+async function searchPalette(text: string) {
+  const input = paletteInput();
+  expect(input).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
 describe("global shortcut handoff to mounted Chat search",()=>{
   it("routes default Ctrl+K and session-search Ctrl+P to one Chat surface",async()=>{
     await mount(true);await key("k");await key("p");
@@ -45,5 +56,46 @@ describe("global shortcut handoff to mounted Chat search",()=>{
     expect(host.querySelector('[data-testid="chat-search"]')?.textContent).toBe("0");
     await key("j");expect(document.querySelector('input[aria-label="搜索命令或导航…"]')).not.toBeNull();
     await key("x");expect(host.querySelector('[data-testid="chat-search"]')?.textContent).toBe("1");
+  });
+});
+describe("command palette navigation routes",()=>{
+  const routes = [
+    ["navPrompts", "/agents/prompts"],
+    ["navTools", "/agents/tools"],
+    ["navSkills", "/agents/skills"],
+    ["navLogs", "/logs"],
+    ["navUsage", "/usage"],
+    ["navGit", "/git"],
+  ] as const;
+  it("lists and navigates to the existing workbench routes while recording MRU",async()=>{
+    await mount(false);await key("k");
+    for (const [label] of routes) {
+      expect(paletteRows().some((row) => row.textContent?.includes(label))).toBe(true);
+    }
+    for (const [label, target] of routes) {
+      if (!paletteInput()) await key("k");
+      const row = paletteRows().find((candidate) => candidate.textContent?.includes(label));
+      expect(row).toBeDefined();
+      await act(async () => row!.click());
+      expect(navigateMock).toHaveBeenLastCalledWith(target);
+      expect(paletteInput()).toBeNull();
+    }
+    const recent = JSON.parse(localStorage.getItem("vibelution.commandPalette.recent.v1") ?? "[]") as string[];
+    expect(recent).toEqual(expect.arrayContaining(routes.map(([, target]) => `nav:${target}`)));
+  });
+  it("keeps the new routes searchable and filtered out of > command scope",async()=>{
+    await mount(false);await key("k");
+    await searchPalette("日志");
+    expect(paletteRows()).toHaveLength(1);
+    expect(paletteRows()[0].textContent).toContain("navLogs");
+    await act(async () => paletteRows()[0].click());
+    expect(navigateMock).toHaveBeenCalledWith("/logs");
+    await key("k");
+    await searchPalette(">");
+    expect(paletteRows()).toHaveLength(1);
+    expect(paletteRows()[0].textContent).toContain("搜索全部会话");
+    for (const [label] of routes) {
+      expect(paletteRows().some((row) => row.textContent?.includes(label))).toBe(false);
+    }
   });
 });

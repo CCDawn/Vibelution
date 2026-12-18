@@ -61,8 +61,15 @@ export function useSessionSearchQuery({
     ),
     [query.data],
   );
-  const lastPage = query.data?.pages.at(-1);
-  const totalEstimate = typeof lastPage?.totalEstimate === "number" ? lastPage.totalEstimate : undefined;
+  // A trailing page can report 0 (empty overflow page) or a Store COUNT that
+  // excludes merged Agent-direct stubs; keep the strongest known estimate and
+  // never report less than the rows already loaded.
+  const totalEstimates = (query.data?.pages ?? [])
+    .map((page) => page.totalEstimate)
+    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const totalEstimate = totalEstimates.length === 0
+    ? undefined
+    : Math.max(Math.max(...totalEstimates), sessions?.length ?? 0);
 
   return {
     ...query,

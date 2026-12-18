@@ -164,6 +164,12 @@ export function GlobalCommandSurfaces() {
       { to: "/kernel", label: "Kernel", keywords: "kernel 内核 任务" },
       { to: "/memory", label: t("navMemory"), keywords: "memory 记忆" },
       { to: "/agents", label: t("navAgents"), keywords: "agents 智能体 助手 prompts skills tools" },
+      { to: "/agents/prompts", label: t("navPrompts"), keywords: "prompts 提示词 提示模板 templates" },
+      { to: "/agents/tools", label: t("navTools"), keywords: "tools 工具" },
+      { to: "/agents/skills", label: t("navSkills"), keywords: "skills 技能" },
+      { to: "/logs", label: t("navLogs"), keywords: "logs 日志" },
+      { to: "/usage", label: t("navUsage"), keywords: "usage 用量 统计" },
+      { to: "/git", label: t("navGit"), keywords: "git 版本 提交 变更" },
       // 设置页导航：落地位置由 settingsNavigation 统一裁决（意图 > 上次停留 > 默认）。
       { to: "/config", label: t("navConfig"), keywords: "config settings 配置 设置 偏好 preferences" },
     ];

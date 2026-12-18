@@ -168,6 +168,98 @@ def test_query_session_summaries_proceeds_past_gate_once_startup_resolves(monkey
     assert degraded_sources == ["session query"]
 
 
+def _patch_directory_query_paths(monkeypatch, page, *, stub_summaries=()):
+    """Fake the default paginated query path around the real accounting."""
+
+    store = SimpleNamespace(
+        repository=SimpleNamespace(
+            list_directory_page=lambda **_kwargs: dict(page),
+        ),
+    )
+    monkeypatch.setattr(
+        directory_bridge.directory_runtime,
+        "wait_for_directory_startup",
+        lambda *, timeout: "ready",
+    )
+    monkeypatch.setattr(
+        directory_bridge.directory_runtime,
+        "get_open_directory_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(directory_bridge, "_chat_state_directory_overlay", lambda: ("", {}))
+    monkeypatch.setattr(directory_bridge, "_session_runtime_status_snapshot", lambda: {})
+    monkeypatch.setattr(
+        directory_bridge, "_summary_from_directory_row", _fake_summary_from_directory_row
+    )
+    monkeypatch.setattr(
+        directory_bridge, "_with_terminal_states", lambda items, *, store: items
+    )
+    stubs = list(stub_summaries)
+    monkeypatch.setattr(
+        directory_bridge,
+        "_merge_agent_directory_stub_summaries",
+        lambda summaries, **_kwargs: [*summaries, *stubs],
+    )
+    monkeypatch.setattr(session_service, "_agent_lookup_for_conversations", lambda: {})
+    monkeypatch.setattr(
+        session_service, "_session_agent_visible_in_indexes", lambda _summary: True
+    )
+
+
+def test_query_session_summaries_counts_stub_rows_beyond_page_total(monkeypatch):
+    """Merged Agent-direct stubs must be reflected in totalEstimate (51/50)."""
+
+    rows = [
+        {"sessionId": f"session-{index:02d}", "recencyAtMs": 1000 - index}
+        for index in range(50)
+    ]
+    page = {"rows": rows, "nextCursor": "951:session-49", "total": 50}
+    _patch_directory_query_paths(
+        monkeypatch,
+        page,
+        stub_summaries=[{"id": "stub-direct-session"}],
+    )
+
+    payload = directory_bridge.query_session_summaries(limit=50)
+
+    assert payload is not None
+    assert len(payload["items"]) == 51
+    assert payload["items"][-1]["id"] == "stub-direct-session"
+    assert payload["totalEstimate"] == 51
+
+
+def test_query_session_summaries_preserves_total_on_empty_page(monkeypatch):
+    """An empty page keeps the store's known total instead of reporting 0."""
+
+    _patch_directory_query_paths(
+        monkeypatch,
+        {"rows": [], "nextCursor": "", "total": 42},
+    )
+
+    payload = directory_bridge.query_session_summaries(limit=50)
+
+    assert payload is not None
+    assert payload["items"] == []
+    assert payload["nextCursor"] == ""
+    assert payload["totalEstimate"] == 42
+
+
+def test_query_session_summaries_counts_stub_rows_when_store_page_is_empty(monkeypatch):
+    """Total estimate matches merged stub rows even when the store page is empty."""
+
+    _patch_directory_query_paths(
+        monkeypatch,
+        {"rows": [], "nextCursor": "", "total": 0},
+        stub_summaries=[{"id": "stub-direct-session"}],
+    )
+
+    payload = directory_bridge.query_session_summaries(limit=50)
+
+    assert payload is not None
+    assert [item["id"] for item in payload["items"]] == ["stub-direct-session"]
+    assert payload["totalEstimate"] == 1
+
+
 def test_pure_read_chain_leaves_directory_recency_untouched(tmp_path, monkeypatch):
     """ISS-059 regression: a pure read must not reorder the session list.
 

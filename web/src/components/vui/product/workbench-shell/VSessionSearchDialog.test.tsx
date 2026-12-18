@@ -72,6 +72,51 @@ describe("VSessionSearchDialog", () => {
     expect(marks.map((mark) => mark.textContent)).toEqual(["重构"]);
   });
 
+  it("never reports a total below the loaded row count", async () => {
+    const items = Array.from({ length: 51 }, (_, index) =>
+      item({ id: `session-${index}`, title: `会话 ${index}` }),
+    );
+    act(() => {
+      root.render(
+        <VSessionSearchDialog
+          open
+          onOpenChange={() => {}}
+          query=""
+          onQueryChange={() => {}}
+          items={items}
+          totalEstimate={50}
+          hasMore={false}
+          labels={labels}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("已加载 51 / 51 个会话");
+    });
+    expect(document.body.textContent).not.toContain("51 / 50");
+  });
+
+  it("marks the modal dialog content as aria-modal and keeps the search surface inside it", async () => {
+    act(() => {
+      root.render(
+        <VSessionSearchDialog
+          open
+          onOpenChange={() => {}}
+          query=""
+          onQueryChange={() => {}}
+          items={[item()]}
+          totalEstimate={1}
+          labels={labels}
+        />,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.getAttribute("aria-modal")).toBe("true");
+    });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.contains(document.querySelector('input[type="search"]'))).toBe(true);
+  });
+
   it("offers load-more while more pages remain and forwards the click", async () => {
     const onLoadMore = vi.fn();
     act(() => {

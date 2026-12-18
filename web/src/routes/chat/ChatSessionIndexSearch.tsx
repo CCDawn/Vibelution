@@ -69,6 +69,15 @@ export function ChatSessionIndexSearch({ open, onOpenChange, lang, agentsById, t
         formatChatClockTime(session.updatedAt || session.lastActive || "", timeFormat)].filter(Boolean).join(" · "),
       active: session.id === activeSessionId, onOpen: () => onOpenSession(session.id) };
   }) : [];
+  const loadedResultCount = directoryItems.length + sessionItems.length;
+  const rawTotalEstimate = includesSessions
+    ? search.totalEstimate === undefined
+      ? undefined
+      : search.totalEstimate + directoryItems.length + visibleSessionHits.length - search.sessions.length
+    : directoryItems.length;
+  const totalEstimate = rawTotalEstimate === undefined
+    ? undefined
+    : Math.max(rawTotalEstimate, loadedResultCount);
   return <VSessionSearchDialog open={open} onOpenChange={onOpenChange} query={query} onQueryChange={setQuery}
     items={!needle && scope === "all" ? [...sessionItems, ...directoryItems] : [...directoryItems, ...sessionItems]} filters={<>
       <VTabs aria-label={zh ? "搜索范围" : "Search scope"} value={scope} onValueChange={value => setScope(value as SearchScope)}
@@ -84,7 +93,7 @@ export function ChatSessionIndexSearch({ open, onOpenChange, lang, agentsById, t
     onRetry={() => void search.retrySearch()} retrying={includesSessions && search.isFetching}
     hasMore={includesSessions && search.hasMore} loadingMore={includesSessions && search.isLoadingMore}
     onLoadMore={() => void search.loadMore()}
-    totalEstimate={includesSessions ? search.totalEstimate === undefined ? undefined : search.totalEstimate + directoryItems.length + visibleSessionHits.length - search.sessions.length : directoryItems.length}
+    totalEstimate={totalEstimate}
     labels={{ searchPlaceholder: zh ? "搜索会话、Agent 或团队" : "Search chats, Agents or teams",
       emptyTitle: zh ? "没有匹配结果" : "No matching results", emptyHint: zh ? "换个关键词，或调整搜索范围" : "Try another keyword or scope",
       loadMore: zh ? "加载更多会话" : "Load more chats", loadingMore: zh ? "加载中…" : "Loading…",
