@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: 实时思考反馈归一化保留有界尾部窗口与原始长度，turnItem 下发最多 1200 字符的尾部正文并在截断时携带 `contentTruncated`/`contentLength`，展开不再冻结在前两行摘要。
 
 ## 6.6.2 - 2026-12-18
 - fix: 个人助理配置与设置写操作统一纳入原生审批：用户名、壁纸、助理/对话偏好、模型新增与修改、头像/背景图片选择和 Launcher 主题设置经 manage 执行，action_tool 直接写被拦截；审批摘要与助理指引同步更新。
