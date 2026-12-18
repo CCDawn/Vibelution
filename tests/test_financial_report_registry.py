@@ -216,6 +216,7 @@ def registry_items(monkeypatch):
         "Any": object,
         "metadata_for_tool": tool_catalog.metadata_for_tool,
         "bundle_ids_for_tool": tool_catalog.bundle_ids_for_tool,
+        "list_tool_bundles": tool_catalog.list_tool_bundles,
         "_description_for_tool": lambda t: t.description,
         "_args_schema_for_tool": lambda t: t.args_schema.model_json_schema(),
         "_builtin_test_policy": lambda _: {},
