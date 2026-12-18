@@ -241,6 +241,12 @@ class _PersonalAssistantComputerActionArgs(BaseModel):
     y: int | None = None
 
 
+class _PersonalAssistantDevToolboxArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["index", "load"] = "index"
+    tools: list[str] = Field(default_factory=list)
+
+
 def _shell_dialect_block(*, compact: bool = True) -> str:
     from tools.shell_tools import shell_command_dialect_guidance
 
@@ -3331,6 +3337,23 @@ def _build_key_tools() -> List[BaseTool]:
         return _personal_assistant_computer_action_impl(action, observation_id, element_id, text, window,
                                                         target, x, y, _cancel_checker)
 
+    @tool(args_schema=_PersonalAssistantDevToolboxArgs)
+    def personal_assistant_dev_toolbox_tool(action: str = "index", tools: list[str] | None = None) -> str:
+        """【个人助理开发工具目录】按需发现并加载本轮开发/调试工具，不授予或扩大权限。
+
+        默认只暴露本目录工具，15 个开发/调试工具在 load 前不会出现在工具 schema 中。
+        action=index：返回名称、分组、一句用途与风险（read/write/execute），不含完整参数 schema。
+        action=load：tools 传要激活的工具名数组；仅能激活当前轮仍可执行的已授权工具，其余列入 rejected。
+        加载只在本轮后续模型迭代生效，下一轮自动失效；加载后仍走原 ToolExecutor、授权与原生审批，
+        写入和执行不会因加载而免审批；未加载的工具调用会被拒绝，不要猜测工具名。
+        """
+        from core.orchestration.dev_tool_lazy_loading import execute_dev_toolbox_tool
+
+        return json.dumps(
+            execute_dev_toolbox_tool(action=action, tools=tools),
+            ensure_ascii=False,
+        )
+
     @tool
     def personal_assistant_git_tool(action: str = "status", args_json: str = "") -> str:
         """【个人助理 Git 救援】在当前项目 checkout 内执行受限 Git 读写动作。
@@ -4062,6 +4085,9 @@ def _build_key_tools() -> List[BaseTool]:
         """
         return _compress_context_impl(reason=reason)
 
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+    launcher_only_tools = [personal_assistant_dev_toolbox_tool] if is_launcher_assistant_process() else []
+
     return [
         # SOUL.md 核心
         commit_compressed_memory_tool,
@@ -4181,6 +4207,7 @@ def _build_key_tools() -> List[BaseTool]:
         personal_assistant_desktop_action_tool,
         personal_assistant_computer_observe_tool,
         personal_assistant_computer_action_tool,
+        *launcher_only_tools,
         personal_assistant_git_tool,
         personal_assistant_startup_diagnosis_tool,
         financial_market_snapshot_tool,

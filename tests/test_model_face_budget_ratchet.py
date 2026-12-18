@@ -112,6 +112,10 @@ DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP = 47_700
 # knowledge_steward 绑定面 = ROLE_TOOL_PROFILES["knowledge_steward"]["allowedTools"]
 # ∩ Key_Tools，实测 19 个工具、28844 chars；×1.05=30286.2 → 30300。
 KNOWLEDGE_STEWARD_TOOL_SCHEMA_CHARS_CAP = 30_300
+# Launcher personal-assistant initial bound surface = 9 base tools + loader
+# (the 15 DEV_TOOLS stay in policy/authorization but are lazily loaded), measured
+# 10 tools / 10740 chars; ×1.05=11277 → 11300.
+LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP = 11_300
 
 
 def _build_default_role_face() -> str:
@@ -276,6 +280,38 @@ def test_knowledge_steward_tool_surface_within_budget() -> None:
     )
 
 
+def test_launcher_initial_tool_surface_within_budget() -> None:
+    """Launcher 初始工具面棘轮：默认 bind 只含 9 个基础工具 + 目录工具，15 个 DEV_TOOLS 延迟加载。"""
+    from core.assistant_runtime import native as launcher_native
+    from core.infrastructure import native_runtime
+    from core.orchestration import dev_tool_lazy_loading as lazy
+    import tools.Key_Tools as key_tools
+
+    original = native_runtime.is_launcher_assistant_process
+    native_runtime.is_launcher_assistant_process = lambda: True
+    key_tools._cached_key_tools.cache_clear()
+    try:
+        policy_tools = tuple(launcher_native._initial_tools())
+        assert lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME in policy_tools
+        assert set(lazy.LAZY_DEV_TOOL_NAMES) <= set(policy_tools)
+        visible = tuple(name for name in policy_tools if name not in lazy.LAZY_DEV_TOOL_NAME_SET)
+        assert len(visible) == 10, visible
+        resolved, total_chars = _bound_tools_schema_chars(
+            visible,
+            profile_label="launcher_personal_assistant_initial",
+        )
+        assert resolved == 10
+        assert total_chars <= LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP, (
+            f"launcher initial tool surface grew to {total_chars} schema chars "
+            f"({resolved} tools; cap {LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP}, "
+            "measured baseline 10740). Raise LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP "
+            "in the same PR with the new measurement."
+        )
+    finally:
+        native_runtime.is_launcher_assistant_process = original
+        key_tools._cached_key_tools.cache_clear()
+
+
 # --- 反噬守卫（anti-misuse guard）---------------------------------------
 # 本文件的预算常量是 CI 层的测量基准，不是运行时限制。若有产品代码引用
 # 这些常量（或 import tests 包）去截断/砍除/门控模型可见内容，就是
@@ -288,6 +324,7 @@ _BUDGET_CAP_NAMES = (
     "KNOWLEDGE_STEWARD_ROLE_TOTAL_TOKEN_CAP",
     "DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP",
     "KNOWLEDGE_STEWARD_TOOL_SCHEMA_CHARS_CAP",
+    "LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP",
 )
 
 

@@ -341,6 +341,7 @@ from core.orchestration.tool_authorization_binding import (
     resolve_turn_authorization,
     restart_allowed_tool_names,
 )
+from core.orchestration import dev_tool_lazy_loading
 from core.orchestration.turn_message_assembly import (
     TurnJournalReplayError,
     assemble_prepared_turn_messages,
@@ -455,6 +456,14 @@ class AgentRuntime:
             tool.name: tool for tool in self.key_tools if getattr(tool, "name", "")
         }
         _record_agent_tool_surface_event(sorted(self.key_tool_maps))
+        # Only the Launcher personal assistant delays DEV_TOOLS schemas, and only
+        # when the loader tool is actually authorized. Ordinary agents,
+        # session agents, knowledge stewards and Workbench assistants keep the
+        # exact prior binding behavior.
+        self._lazy_dev_tools_enabled = bool(
+            dev_tool_lazy_loading.lazy_dev_tool_loading_enabled()
+            and dev_tool_lazy_loading.LAUNCHER_DEV_TOOLBOX_TOOL_NAME in self.key_tool_maps
+        )
         self._bound_llm_cache: Dict[str, Any] = {}
         self._context_compression_policy: Dict[str, Any] = {}
         self._compression_strategy: Optional[CompressionStrategy] = None
@@ -1458,7 +1467,14 @@ class AgentRuntime:
         )
         self._base_llm_client_cache_key = key
         self._base_llm = llm
-        self.llm_with_tools = llm.bind_tools(self.key_tools)
+        initial_tools = list(self.key_tools)
+        if self._dev_tool_lazy_loading_active():
+            # The default bind never carries delayed DEV_TOOLS schemas; loaded
+            # subsets are rebound per active set in _resolve_llm_for_current_mode.
+            initial_tools = dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                initial_tools, ("", "", "")
+            )
+        self.llm_with_tools = llm.bind_tools(initial_tools)
         self._bound_llm_cache = {"default": self.llm_with_tools}
 
     @staticmethod
@@ -1657,10 +1673,33 @@ class AgentRuntime:
         # Removal: keep while tests call AgentRuntime._materialize_authorized_tools.
         return materialize_authorized_tools(registered_tools, authorization_report)
 
+    def _dev_tool_lazy_loading_active(self) -> bool:
+        return bool(getattr(self, "_lazy_dev_tools_enabled", False))
+
+    def _lazy_dev_tool_identity(self) -> tuple[str, str, str]:
+        binding = getattr(self, "runtime_agent_binding", {}) or {}
+        return dev_tool_lazy_loading.resolve_active_turn_identity(
+            fallback_agent_id=str(binding.get("agentId") or "").strip(),
+            fallback_session_id=str(binding.get("directSessionId") or "").strip(),
+            fallback_turn_id=str(getattr(self, "_active_turn_identity", "") or "").strip(),
+        )
+
+    def _active_lazy_dev_tool_names(self) -> frozenset[str]:
+        if not self._dev_tool_lazy_loading_active():
+            return frozenset()
+        return dev_tool_lazy_loading.active_dev_tool_names(self._lazy_dev_tool_identity())
+
     def _is_tool_visible_to_current_agent(self, tool_name: str) -> bool:
         # Removal: keep while tests patch this method on the agent instance.
         if not is_tool_visible_to_agent(tool_name, getattr(self, "key_tool_maps", set())):
             return False
+        if self._dev_tool_lazy_loading_active():
+            name = str(tool_name or "").strip()
+            if (
+                name in dev_tool_lazy_loading.LAZY_DEV_TOOL_NAME_SET
+                and name not in self._active_lazy_dev_tool_names()
+            ):
+                return False
         turn_allowed = getattr(self, "_turn_allowed_tool_names", None)
         return turn_allowed is None or str(tool_name or "").strip() in turn_allowed
 
@@ -1756,9 +1795,19 @@ class AgentRuntime:
                 for name in sorted(turn_allowed)
                 if name in self._key_tool_map
             ]
-            if not allowed_tools:
-                return base_llm
-            cache_key = "turn_allowed:" + ",".join(sorted(turn_allowed))
+            if self._dev_tool_lazy_loading_active():
+                allowed_tools = dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                    allowed_tools, self._lazy_dev_tool_identity()
+                )
+                if not allowed_tools:
+                    return base_llm
+                cache_key = "turn_allowed:lazy:" + ",".join(
+                    sorted(str(getattr(tool, "name", "") or "") for tool in allowed_tools)
+                )
+            else:
+                if not allowed_tools:
+                    return base_llm
+                cache_key = "turn_allowed:" + ",".join(sorted(turn_allowed))
             if base_llm is getattr(self, "_base_llm", None):
                 cached = self._bound_llm_cache.get(cache_key)
                 if cached is not None:
@@ -1770,6 +1819,35 @@ class AgentRuntime:
         if not self._is_restart_focus_mode():
             if not hasattr(self, "_base_llm"):
                 return self.llm_with_tools
+            if self._dev_tool_lazy_loading_active():
+                identity = self._lazy_dev_tool_identity()
+                active = dev_tool_lazy_loading.active_dev_tool_names(identity)
+                relevant_active = tuple(
+                    sorted(
+                        active.intersection(
+                            dev_tool_lazy_loading.LAZY_DEV_TOOL_NAME_SET.intersection(self._key_tool_map)
+                        )
+                    )
+                )
+                if base_llm is getattr(self, "_base_llm", None):
+                    if not relevant_active:
+                        return self.llm_with_tools
+                    cache_key = "default:lazy:" + ",".join(relevant_active)
+                    cached = self._bound_llm_cache.get(cache_key)
+                    if cached is not None:
+                        return cached
+                    rebound = base_llm.bind_tools(
+                        dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                            list(self.key_tools), identity
+                        )
+                    )
+                    self._bound_llm_cache[cache_key] = rebound
+                    return rebound
+                return base_llm.bind_tools(
+                    dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                        list(self.key_tools), identity
+                    )
+                )
             if base_llm is getattr(self, "_base_llm", None):
                 return self.llm_with_tools
             return base_llm.bind_tools(self.key_tools)
@@ -1780,8 +1858,21 @@ class AgentRuntime:
                 for name in self._restart_allowed_tool_names()
                 if name in self._key_tool_map
             ]
+            if self._dev_tool_lazy_loading_active():
+                allowed_tools = dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                    allowed_tools, self._lazy_dev_tool_identity()
+                )
             return base_llm.bind_tools(allowed_tools) if allowed_tools else base_llm
-        cached = self._bound_llm_cache.get("restart_focus")
+        restart_cache_key = "restart_focus"
+        if self._dev_tool_lazy_loading_active():
+            restart_identity = self._lazy_dev_tool_identity()
+            restart_cache_key = "restart_focus:lazy:" + ",".join(
+                sorted(
+                    dev_tool_lazy_loading.active_dev_tool_names(restart_identity)
+                    & dev_tool_lazy_loading.LAZY_DEV_TOOL_NAME_SET
+                )
+            )
+        cached = self._bound_llm_cache.get(restart_cache_key)
         if cached is not None:
             return cached
 
@@ -1790,11 +1881,15 @@ class AgentRuntime:
             for name in self._restart_allowed_tool_names()
             if name in self._key_tool_map
         ]
+        if self._dev_tool_lazy_loading_active():
+            allowed_tools = dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                allowed_tools, self._lazy_dev_tool_identity()
+            )
         if not allowed_tools:
             return self._base_llm
 
         rebound = self._base_llm.bind_tools(allowed_tools)
-        self._bound_llm_cache["restart_focus"] = rebound
+        self._bound_llm_cache[restart_cache_key] = rebound
         return rebound
 
     def _get_llm_for_agent_slot(
@@ -1828,6 +1923,12 @@ class AgentRuntime:
             )
             if disable_tools:
                 return llm
+            if self._dev_tool_lazy_loading_active():
+                return llm.bind_tools(
+                    dev_tool_lazy_loading.filter_inactive_lazy_dev_tools(
+                        list(self.key_tools), self._lazy_dev_tool_identity()
+                    )
+                )
             return llm.bind_tools(self.key_tools)
         except Exception:
             return None
@@ -5067,8 +5168,15 @@ class AgentRuntime:
     def _guard_tool_execution(self, tool_name: str, tool_args: Dict[str, Any]) -> Optional[str]:
         # Removal: keep while ToolLifecycleBridge is constructed with this bound method.
         del tool_args
+        name = str(tool_name or "").strip()
+        if (
+            self._dev_tool_lazy_loading_active()
+            and name in dev_tool_lazy_loading.LAZY_DEV_TOOL_NAME_SET
+            and name not in self._active_lazy_dev_tool_names()
+        ):
+            return hidden_tool_call_message(name)
         return guard_restart_focus_tool(
-            tool_name,
+            name,
             restart_focus=self._is_restart_focus_mode(),
         )
 

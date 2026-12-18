@@ -1748,3 +1748,47 @@ def test_declined_approval_does_not_burn_call_budget(monkeypatch, _agent_directo
     assert calls == []
     # 两次被拒的调用都退了款
     assert result_box["context"].call_count == 0
+
+
+def test_loaded_lazy_write_file_tool_still_requires_approval(monkeypatch, _agent_directory_state):
+    from core.orchestration import dev_tool_lazy_loading as lazy
+
+    lazy.reset_lazy_dev_tool_state()
+    try:
+        _runtime(monkeypatch, permission_preset="request_approval")
+        _install(("write_file_tool", "on_request", "write"))
+        calls = []
+        executor = ToolExecutor()
+        executor.register_tool(
+            "write_file_tool",
+            lambda **kwargs: calls.append(kwargs) or "saved",
+        )
+        result_box = {}
+
+        def worker():
+            _install(("write_file_tool", "on_request", "write"))
+            loaded = lazy.execute_dev_toolbox_tool("load", ["write_file_tool"])
+            assert loaded["ok"] is True and loaded["loaded"] == ["write_file_tool"]
+            assert lazy.is_lazy_dev_tool_loaded(
+                "write_file_tool", ("agent-a", "session-a", "turn-a")
+            )
+            result_box["value"] = executor.execute(
+                "write_file_tool",
+                {"file_path": "note.txt", "content": "x"},
+                tool_call_id="call-loaded-write",
+            )
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        request = _wait_for_pending()
+        assert request["toolName"] == "write_file_tool"
+        assert calls == []
+        tool_approvals.resolve_tool_approval_request(
+            "session-a", request["requestId"], decision="accept"
+        )
+        thread.join(timeout=2)
+
+        assert result_box["value"] == ("saved", None)
+        assert calls == [{"file_path": "note.txt", "content": "x"}]
+    finally:
+        lazy.reset_lazy_dev_tool_state()

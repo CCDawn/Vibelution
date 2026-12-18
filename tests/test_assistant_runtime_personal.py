@@ -46,9 +46,11 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
         try:
             identity = native.bootstrap(root)['assistant']
             aid, sid = identity['agentId'], identity['directSessionId']
+            loader = {'personal_assistant_dev_toolbox_tool'}
             tools = {tool.name: tool for tool in create_key_tools()}
             assert expected <= tools.keys()
-            assert set(directory.get_agent(aid)['toolPolicy']['allowedTools']) == expected | set(DEV_TOOLS)
+            assert loader <= tools.keys()
+            assert set(directory.get_agent(aid)['toolPolicy']['allowedTools']) == expected | set(DEV_TOOLS) | loader
             # These are the canonical descriptors, not same-named Launcher actions.
             assert tools['personal_affairs_tool'].func.__module__ == 'tools.personal_affairs_tools'
             assert set(tools['compress_context_tool'].args) == {'reason'}

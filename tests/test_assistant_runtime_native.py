@@ -241,7 +241,8 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
             'personal_affairs_tool', 'append_personal_memory_tool', 'supersede_personal_memory_tool',
             'search_agent_private_memory_tool', 'compress_context_tool']
         expected_tools = [*legacy_tools, 'personal_assistant_computer_observe_tool',
-            'personal_assistant_computer_action_tool', *DEV_TOOLS]
+            'personal_assistant_computer_action_tool', *DEV_TOOLS,
+            'personal_assistant_dev_toolbox_tool']
         original_create = directory.create_agent_instance
         def checked_create(**kwargs):
             assert kwargs['initial_tool_policy']['allowedTools'] == expected_tools

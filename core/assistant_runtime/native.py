@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from core.infrastructure.native_runtime import assistant_native_root
+from core.orchestration.dev_tool_lazy_loading import LAUNCHER_DEV_TOOLBOX_TOOL_NAME
 
 _LOGGER = logging.getLogger(__name__)
 _LOCK = threading.RLock()
@@ -163,6 +164,7 @@ def _initial_tools() -> tuple[str, ...]:
         "personal_assistant_computer_observe_tool",
         "personal_assistant_computer_action_tool",
         *personal.DEV_TOOLS,
+        LAUNCHER_DEV_TOOLBOX_TOOL_NAME,
     )
 
 
@@ -301,6 +303,9 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         "私人偏好和事实用 append_personal_memory_tool 记录、supersede_personal_memory_tool 更新；"
                         "自己的私有正式知识用 search_agent_private_memory_tool 查询；"
                         "上下文需要整理时用 compress_context_tool，不删除或改写原生历史。"
+                        "开发与调试工具默认只提供目录：先用 personal_assistant_dev_toolbox_tool 的 index 查看，"
+                        "再用 load 激活本轮要用的工具子集；加载只让工具对本轮模型可见，不扩大授权，"
+                        "写入与执行仍按原生审批策略逐次确认。"
                         "电脑窗口操作使用原生电脑工具，只能操作用户已选择并授权的窗口。"
                         "网页任务先用 browser_state 获取当前页签；已有目标用 browser_select 或 browser_ensure 复用，"
                         "用 browser_show 显示现有工作区，并用 browser_read 重新观察后判断结果。"
@@ -348,16 +353,29 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     pre_dev = (*_LEGACY_LAUNCHER_TOOLS, "personal_assistant_computer_observe_tool",
                                "personal_assistant_computer_action_tool")
                     pre_rescue = (*pre_dev, *(name for name in personal.DEV_TOOLS if name not in _OPTIONAL_RESCUE_TOOLS))
+                    # The previous default shipped the 24 dev/computer tools directly
+                    # with no lazy toolbox. Recognize its touchpoints (empty overrides,
+                    # current overrides, and the older agent_message_tool-only override)
+                    # so untouched Launcher defaults gain the loader on upgrade while
+                    # user-edited policies never match and stay intact.
+                    pre_lazy_dev = (*pre_dev, *personal.DEV_TOOLS)
                     legacy_defaults = (
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset), "approvalOverrides": {}}
-                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, tuple(target_tools))
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue,
+                                            pre_lazy_dev, tuple(target_tools))
                         ),
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset)}
-                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue)
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, pre_lazy_dev)
+                        ),
+                        *(
+                            {**personal.current_policy(), "allowedTools": list(toolset),
+                             "preferredTools": list(toolset),
+                             "approvalOverrides": {"agent_message_tool": "never"}}
+                            for toolset in (pre_lazy_dev,)
                         ),
                     )
                     matches_legacy = any(
