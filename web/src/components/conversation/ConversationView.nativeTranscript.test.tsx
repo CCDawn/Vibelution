@@ -604,9 +604,8 @@ describe("ConversationView native Codex transcript surface", () => {
     }]);
     expect(html).not.toContain('data-codex-final-response="true"');
     expect(html.match(/data-codex-progress-cell="true"/g)).toHaveLength(2);
-    // Running status rail and the fallback live-activity line both name the stage.
-    expect(html.match(/>处理中</g)).toHaveLength(2);
-    expect(html).toContain('data-codex-process-live-activity="true"');
+    expect(html.match(/>处理中</g)).toHaveLength(1);
+    expect(html).not.toContain('data-codex-process-live-activity="true"');
     expect(html).toContain("深度思考");
     expectNativeThoughts(html, ["thought"]);
     expect(html.indexOf(texts[0])).toBeLessThan(html.indexOf('data-conversation-part-key="tool"'));

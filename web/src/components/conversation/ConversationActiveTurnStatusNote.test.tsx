@@ -1,6 +1,8 @@
-import React from "react";
+// @vitest-environment happy-dom
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import {
@@ -62,6 +64,48 @@ describe("ConversationActiveTurnStatusNote canonical turn items", () => {
       expect(html).toContain('data-active-turn-elapsed-seconds="65"');
     },
   );
+
+  it("keeps elapsed time growing when the overlay frame timestamp changes every delta", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-20T04:00:00Z"));
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const render = (timestamp: string) => root.render(
+      <ConversationActiveTurnStatusNote
+        lang="zh"
+        statusLabel="状态"
+        message={{
+          timestamp,
+          turnStartedAt: "2026-10-20T04:00:00Z",
+          status: "running",
+          metadata: { processStage: "model_thinking" },
+        }}
+      />,
+    );
+    try {
+      await act(async () => render("2026-10-20T04:00:00Z"));
+      expect(host.textContent).toContain("思考中");
+      expect(host.querySelector("[data-active-turn-elapsed-seconds]")).toBeNull();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(host.textContent).toContain("思考中 · 2 秒");
+      expect(host.querySelector("[data-active-turn-elapsed-seconds]")?.getAttribute("data-active-turn-elapsed-seconds"))
+        .toBe("2");
+
+      // A fresh delta timestamp is not the turn start; the fixed start keeps ticking.
+      await act(async () => render("2026-10-20T04:00:02.000Z"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(host.textContent).toContain("思考中 · 3 秒");
+      expect(host.querySelector("[data-active-turn-elapsed-seconds]")?.getAttribute("data-active-turn-elapsed-seconds"))
+        .toBe("3");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      vi.useRealTimers();
+    }
+  });
 
   it("yields routine thinking to the work disclosure without dropping disconnect feedback", () => {
     const message = { timestamp: new Date().toISOString(), status: "running", metadata: { processStage: "model_thinking" } };

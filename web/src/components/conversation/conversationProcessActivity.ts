@@ -1,7 +1,6 @@
 import type { SessionTurnItem } from "../../api/types";
 import type { CodexTranscriptCell } from "./codexTranscriptCells";
 import {
-  activeTurnStageLabel,
   resolveActiveTurnReasoningSummary,
   resolveActiveTurnRetryProgress,
   visibleActiveTurnRetryProgress,
@@ -185,7 +184,7 @@ export function resolveProcessRetryProgress(
   return null;
 }
 
-export type ProcessLiveActivityKind = "tool" | "reasoning" | "retry" | "stage";
+export type ProcessLiveActivityKind = "tool" | "reasoning" | "retry";
 
 export type ProcessLiveActivity = {
   kind: ProcessLiveActivityKind;
@@ -195,16 +194,17 @@ export type ProcessLiveActivity = {
 };
 
 /**
- * One visible line describing what the current turn is doing right now.
- * Tool > live reasoning > visible retry > stage label, in that order.
+ * One visible line describing incremental activity right now.
+ * Tool > live reasoning > visible retry, in that order. With none of those,
+ * returns null: the stage line already carries the turn state and must not be
+ * repeated as a second activity row.
  */
 export function resolveProcessLiveActivity(input: {
   cells: readonly CodexTranscriptCell[];
   language: "zh" | "en";
-  stage: string;
   retryProgress?: ActiveTurnRetryProgress | null;
-}): ProcessLiveActivity {
-  const { cells, language, stage } = input;
+}): ProcessLiveActivity | null {
+  const { cells, language } = input;
   for (let index = cells.length - 1; index >= 0; index -= 1) {
     const cell = cells[index];
     if (!cell || cell.kind !== "tool_call") {
@@ -248,7 +248,7 @@ export function resolveProcessLiveActivity(input: {
         : `Retrying (attempt ${visibleRetry.attempt}/${maxAttempts})`,
     };
   }
-  return { kind: "stage", text: activeTurnStageLabel(stage, language) };
+  return null;
 }
 
 export type ProcessToolGroupState = "running" | "failed" | "completed";

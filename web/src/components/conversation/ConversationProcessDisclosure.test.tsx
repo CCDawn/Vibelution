@@ -362,6 +362,27 @@ describe("ConversationProcessDisclosure", () => {
 });
 
 describe("ConversationProcessDisclosure live progress", () => {
+  it("does not repeat the stage as a live activity row when no tool, reasoning, or retry is active", () => {
+    const flowHtml = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[]} language="zh" presentation="flow"
+        turnStreaming activeStage="model_request" turnStartedAt="2026-10-20T04:00:00Z">
+        <span>折叠工作正文</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(flowHtml).toContain('data-codex-process-stage-label="true">请求模型</span>');
+    expect(flowHtml).not.toContain('data-codex-process-live-activity="true"');
+    expect(flowHtml.match(/>请求模型</g)).toHaveLength(1);
+
+    const railHtml = renderToStaticMarkup(
+      <ConversationProcessDisclosure cells={[]} language="zh"
+        turnStreaming activeStage="model_request" turnStartedAt="2026-10-20T04:00:00Z">
+        <span>工作正文</span>
+      </ConversationProcessDisclosure>,
+    );
+    expect(railHtml).not.toContain('data-codex-process-live-activity="true"');
+    expect(railHtml.match(/>[^<]*思考中[^<]*</g)).toHaveLength(1);
+  });
+
   it("shows the newest live reasoning line in the collapsed flow without exposing hidden work", () => {
     const reasoning: CodexTranscriptCell = {
       id: "thought-1",

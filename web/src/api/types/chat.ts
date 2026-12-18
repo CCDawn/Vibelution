@@ -804,6 +804,8 @@ export type SessionTurnUsageStats = {
 export type AssistantConversationTurn = ConversationMessageBase & {
   role: "assistant";
   turnId: string;
+  /** Durable turn header start; live overlay messages also preserve their start here. */
+  turnStartedAt?: string;
   status: SessionTurnItemStatus;
   turnItems: SessionTurnItem[];
   usageStats?: SessionTurnUsageStats;

@@ -8,6 +8,7 @@ import {
   type ActiveTurnAuthority,
   activeTurnLayerTextLength,
   activeTurnTerminalRefreshKey,
+  bindActiveTurnLayerToTurnId,
   createOptimisticActiveTurnLayer,
   projectActiveTurnLayerMessage,
   reconcileActiveTurnLayerItemsWithMessages,
@@ -41,6 +42,10 @@ function assistantDelta(
     done: false,
     ...patch,
   };
+}
+
+function messageTurnStartedAt(message: ConversationMessage | undefined) {
+  return message?.role === "assistant" ? message.turnStartedAt : undefined;
 }
 
 describe("chat active turn layer", () => {
@@ -469,6 +474,58 @@ describe("chat active turn layer", () => {
 
     expect(activeTurnTerminalRefreshKey(layer, detail)).toBe("turn-1:detail:10");
     expect(activeTurnTerminalRefreshKey({ ...layer!, status: "completed" }, detail)).toBe("turn-1:detail:10");
+  });
+
+  it("keeps the active turn start stable across streaming delta frames", () => {
+    const start = "2026-08-10T00:00:00.000Z";
+    const optimistic = createOptimisticActiveTurnLayer({
+      sessionId: "session-1",
+      turnId: "optimistic-submit",
+      clientSubmissionId: "submission-1",
+      updatedAt: start,
+    });
+    expect(optimistic?.startedAt).toBe(start);
+    const bound = bindActiveTurnLayerToTurnId(optimistic, "turn-1");
+    expect(bound?.startedAt).toBe(start);
+    expect(messageTurnStartedAt(activeTurnLayerToConversationMessage(bound))).toBe(start);
+
+    const first = mergeAssistantDeltaIntoActiveTurnLayer(
+      bound,
+      assistantDelta({ turnId: "turn-1", ledgerSeq: 1, updatedAt: "2026-08-10T00:00:02.000Z", stage: "model_thinking" }),
+    );
+    const second = mergeAssistantDeltaIntoActiveTurnLayer(
+      first,
+      assistantDelta({ turnId: "turn-1", ledgerSeq: 2, updatedAt: "2026-08-10T00:00:09.000Z", stage: "responding" }),
+    );
+    expect(first?.startedAt).toBe(start);
+    expect(second?.startedAt).toBe(start);
+    expect(second?.updatedAt).toBe("2026-08-10T00:00:09.000Z");
+    expect(messageTurnStartedAt(activeTurnLayerToConversationMessage(second))).toBe(start);
+  });
+
+  it("preserves the optimistic submission start when the first delta binds a canonical turn", () => {
+    const start = "2026-08-10T00:00:00.000Z";
+    const optimistic = createOptimisticActiveTurnLayer({
+      sessionId: "session-1",
+      turnId: "optimistic-submit",
+      updatedAt: start,
+    });
+    const merged = mergeAssistantDeltaIntoActiveTurnLayer(
+      optimistic,
+      assistantDelta({ turnId: "turn-accepted", ledgerSeq: 1, updatedAt: "2026-08-10T00:00:03.000Z" }),
+    );
+    expect(merged?.startedAt).toBe(start);
+    expect(messageTurnStartedAt(activeTurnLayerToConversationMessage(merged))).toBe(start);
+  });
+
+  it("starts a layer from its first frame timestamp when no previous layer exists", () => {
+    const frameAt = "2026-08-10T00:00:04.000Z";
+    const layer = mergeAssistantDeltaIntoActiveTurnLayer(
+      undefined,
+      assistantDelta({ updatedAt: frameAt }),
+    );
+    expect(layer?.startedAt).toBe(frameAt);
+    expect(messageTurnStartedAt(activeTurnLayerToConversationMessage(layer))).toBe(frameAt);
   });
 
   it("keeps clientSubmissionId when an optimistic layer binds to a canonical turn", () => {

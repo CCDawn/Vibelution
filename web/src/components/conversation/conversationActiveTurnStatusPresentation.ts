@@ -18,6 +18,8 @@ export const ACTIVE_TURN_STAGE_BAR_PHASES: readonly ActiveTurnStageBarPhase[] = 
 export type ActiveTurnStatusMessageLike = {
   turnItems?: readonly SessionTurnItem[] | null;
   status?: string | null;
+  /** Durable turn start or the live overlay's stable turn start. */
+  turnStartedAt?: string | null;
   metadata?: {
     processStage?: unknown;
   } | null;

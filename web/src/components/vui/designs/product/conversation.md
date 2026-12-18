@@ -166,7 +166,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 ### 功能
 活跃回合（`turnStreaming` / `turnInProgress`）且最终回答尚未开始时，flow 过程区表头常驻阶段文案、每秒更新的已用时长和本次回合去重后的工具调用次数，例如「思考中 · 18 秒 · 工具 12 次」。计时起点优先取回合的 `turnStartedAt`，其次取消息时间戳；两者都不可用时以组件首次运行渲染的本地时间为起点；已用时长只在满 1 秒后出现。停止中显示「正在停止」，不显示计时。重试沿用既有可见阈值（第 3 次起显示「第 X/Y 次重试」），前两次保持普通阶段文案。
 
-过程区折叠时仍显示一行可更新的活动行（位于 `hidden/inert` 工作正文之外）：优先当前运行/等待工具的语义标签与参数目标摘要（路径、命令、查询、模式、URL、动作等第一个有意义值，压缩空白并截到约 60 字符，不倾倒 JSON）；否则显示实时思考正文最后一行（截到约 100 字符）；否则显示可见的重试；最后回退当前阶段标签。活动行使用 `role="status"` / `aria-live="polite"`，表头按钮不再重复播报；超长内容用 CSS truncate，完整文本保留在 title。
+过程区折叠时仍显示一行可更新的活动行（位于 `hidden/inert` 工作正文之外）：优先当前运行/等待工具的语义标签与参数目标摘要（路径、命令、查询、模式、URL、动作等第一个有意义值，压缩空白并截到约 60 字符，不倾倒 JSON）；否则显示实时思考正文最后一行（截到约 100 字符）；否则显示可见的重试；三者都没有时活动行不渲染，阶段只由表头状态条承载，避免重复。活动行使用 `role="status"` / `aria-live="polite"`，表头按钮不再重复播报；超长内容用 CSS truncate，完整文本保留在 title。
 
 折叠工具组保留既有聚合与失败自动展开：运行组显示 spinner、语义工具名、目标摘要、进行中及可解析的工具已用时（随同一秒级 tick 更新，解析失败静默降级）；完成组显示代表工具名、已完成、共 N 项与可得的合计耗时；失败组保留警告标识。工作区默认不展开。已有用户展开选择、焦点返回、`hidden/inert` 与注意力展开行为不变。
 
@@ -174,7 +174,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 直连会话时间线的 `ConversationProcessDisclosure`（`presentation="flow"` 的原生过程流）与非 flow 的 disclosure 摘要；Companion 行为不变。计时只在运行中接线，settled / 最终回答开始 / 停止中不创建定时器。
 
 ### 使用方式
-`conversationCodexSurface.tsx` 传入 `turnStartedAt`（优先回合记录的 `turnStartedAt`，否则 `message.timestamp`）和 `turnItems`；计时复用 `useNowTick`，文案复用 `conversationActiveTurnStatusPresentation` 的阶段、重试与时长 helper，纯展示派生位于 `conversationProcessActivity.ts`。验收属性：`data-codex-process-elapsed-seconds`（仅 >=1 秒出现）、`data-codex-process-tool-count`、`data-codex-process-live-activity` 与 `data-codex-process-live-activity-kind`、`data-codex-tool-summary-state`。
+`conversationCodexSurface.tsx` 传入 `turnStartedAt`（优先回合记录的 `turnStartedAt`，否则 `message.timestamp`）和 `turnItems`；流式 live overlay 在消息顶层保留稳定的回合起点 `turnStartedAt`，不随每帧 `timestamp` 刷新。`ConversationActiveTurnStatusNote` 同样优先读取 `message.turnStartedAt`，再回退 `message.timestamp`。计时复用 `useNowTick`，文案复用 `conversationActiveTurnStatusPresentation` 的阶段、重试与时长 helper，纯展示派生位于 `conversationProcessActivity.ts`。验收属性：`data-codex-process-elapsed-seconds`（仅 >=1 秒出现）、`data-codex-process-tool-count`、`data-codex-process-live-activity` 与 `data-codex-process-live-activity-kind`、`data-codex-tool-summary-state`。
 
 ### 非职责与边界
 只呈现既有回合/工具状态，不修改后端投影、Journal、SSE 或工具执行；不展示后台逐条阶段日志或 token 数字。不新增 VUI primitive，复用 `VButton`、现有 lucide 图标与样式模块。
@@ -209,7 +209,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 | Prop / 槽位 | 说明 | 设计注意 |
 | --- | --- | --- |
-| message | 活跃回合消息（turnItems/timestamp） | 提供阶段、回合计时起点、结构化重试进度与异常判定；不逐条展示后台阶段 |
+| message | 活跃回合消息（turnItems/turnStartedAt/timestamp） | 提供阶段、回合计时起点（优先 turnStartedAt）、结构化重试进度与异常判定；不逐条展示后台阶段 |
 | advisoriesOnly | 已有过程摘要或最终回答时仅显示异常反馈 | 无提示时不渲染空占位；不改变 Companion typing 语义 |
 | lang | 语言 | 新文案一律走 `dictionaryChat`，禁止内联三目 |
 | streamState（context） | `streamConnected` 三态 + 断连起点 + 最近 delta 时间 + `reconnectSessionStream` 回调 | 不是第二套状态通道，只是 `useSessionDetailStream` 状态的跨层投影 |
@@ -220,7 +220,7 @@ ConversationView 的运行中引导（普通 Chat 与 Launcher 个人助理共�
 
 ### 视觉与状态
 - 提示条用 `VStatusChip`（warning=断连/停滞），紧跟心跳行，非模态。
-- 心跳行显示阶段/可见重试文案与自第 1 秒起的已用时长（`data-active-turn-elapsed-seconds` 作验收锚点），每分钟进位；停止中不显示时长，Companion 仍只显示 typing/stopping。
+- 心跳行显示阶段/可见重试文案与自第 1 秒起的已用时长（起点优先 `turnStartedAt`，否则 `timestamp`；`data-active-turn-elapsed-seconds` 作验收锚点），每分钟进位；停止中不显示时长，Companion 仍只显示 typing/stopping。
 - 停滞阈值 `ACTIVE_TURN_NO_DELTA_STALL_AFTER_MS = 90s`（模块常量，覆盖长工具/思考静默）。
 - 重连成功提示条自动消失；断连与停滞可同时显示。
 - 重连按钮：`VButton variant=ghost density=compact` + RotateCw 图标，仅断流且有 `reconnectSessionStream` 回调时渲染（陪伴/无守卫流面板无回调即无按钮）；点击后冷却 `ACTIVE_TURN_RECONNECT_ACTION_COOLDOWN_MS = 2s` 防连点。

@@ -16,6 +16,8 @@ export type ActiveTurnLayerState = {
   clientSubmissionId?: string;
   sessionId: string;
   turnId: string;
+  /** First observed start of this turn; preserved across assistant delta frames. */
+  startedAt?: string;
   updatedAt: string;
   status: "pending" | "running" | "completed" | "failed";
   processStage?: string;
@@ -41,6 +43,14 @@ export type OptimisticActiveTurnLayerInput = {
 
 function compactText(value: unknown) {
   return String(value ?? "").trim();
+}
+
+function deltaTurnStartedAt(payload: AssistantDeltaEvent) {
+  return compactText((payload as AssistantDeltaEvent & { turnStartedAt?: unknown }).turnStartedAt);
+}
+
+function isOptimisticTurnId(turnId: string) {
+  return turnId === "optimistic" || turnId.startsWith("optimistic-");
 }
 
 function normalizedLedgerSeq(value: unknown): number {
@@ -71,6 +81,7 @@ export function createOptimisticActiveTurnLayer(
     clientSubmissionId: compactText(input.clientSubmissionId) || undefined,
     sessionId,
     turnId,
+    startedAt: updatedAt,
     updatedAt,
     status: "pending",
     processStage: input.accepted === false ? "sending" : "user_submit",
@@ -135,6 +146,16 @@ export function mergeAssistantDeltaIntoActiveTurnLayer(
   const sameTurn = previous?.turnId === turnId;
   const base = sameTurn ? previous : undefined;
   const updatedAt = compactText(payload.updatedAt) || new Date().toISOString();
+  // Binding an optimistic shell to its canonical turn is still the same logical
+  // turn, so keep the submission clock; a real different turn starts fresh.
+  const optimisticBase = !base && previous && previous.ledgerSeq === 0
+    && isOptimisticTurnId(previous.turnId)
+    ? previous
+    : undefined;
+  const startedAt = compactText(base?.startedAt)
+    || deltaTurnStartedAt(payload)
+    || compactText(optimisticBase?.startedAt)
+    || updatedAt;
   const stage = compactText(payload.stage) || base?.processStage || "running";
   const status: ActiveTurnLayerState["status"] = payload.done ? "completed" : "running";
   const turnItems = consolidateSessionTurnItemsV2(base?.turnItems, payload.turnItems);
@@ -157,6 +178,7 @@ export function mergeAssistantDeltaIntoActiveTurnLayer(
       clientSubmissionId: base.clientSubmissionId,
       sessionId,
       turnId,
+      startedAt,
       updatedAt,
       // Stay in-flight: the empty-shell projection gate renders only in-flight
       // rows, and stream-level done is not authoritative until the canonical
@@ -173,6 +195,7 @@ export function mergeAssistantDeltaIntoActiveTurnLayer(
     clientSubmissionId: previous?.clientSubmissionId,
     sessionId,
     turnId,
+    startedAt,
     updatedAt,
     status,
     processStage: stage,
@@ -189,6 +212,7 @@ export function activeTurnLayerToConversationMessage(
     id: layer.id,
     role: "assistant",
     timestamp: layer.updatedAt,
+    turnStartedAt: layer.startedAt || layer.updatedAt,
     turnId: layer.turnId,
     status: layer.status,
     turnItems: layer.turnItems,

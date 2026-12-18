@@ -48,9 +48,10 @@ export function ConversationActiveTurnStatusNote({
   const langKey = lang === "en" ? "en" : "zh";
   const companionStopping = companionMode && phase === "stopping";
   const retryProgress = companionMode ? null : resolveActiveTurnRetryProgress(message);
+  const turnStartedAt = message.turnStartedAt || message.timestamp;
   const elapsedSeconds = companionMode || stoppingStage
     ? null
-    : activeTurnElapsedSeconds(message.timestamp, nowMs);
+    : activeTurnElapsedSeconds(turnStartedAt, nowMs);
   const statusLine = formatActiveTurnStatusLine({
     stage,
     elapsedSeconds,
@@ -70,7 +71,7 @@ export function ConversationActiveTurnStatusNote({
     streamState.lastAssistantDeltaAtMs ?? 0) || null;
   const stallSeconds = companionMode || !shouldShowNoOutputStall(stage) ? null
     : resolveActiveTurnStallSeconds({ lastAssistantDeltaAtMs: lastActivity,
-      turnStartedAt: message.timestamp, nowMs });
+      turnStartedAt, nowMs });
   const showStall = stallSeconds !== null;
   const [reconnectPending, setReconnectPending] = useState(false);
   const cooldownRef = useRef<number | null>(null);

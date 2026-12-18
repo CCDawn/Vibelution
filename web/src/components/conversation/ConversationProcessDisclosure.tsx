@@ -367,9 +367,9 @@ export function ConversationProcessDisclosure({
     })
     : null;
   const liveActivity = showThinking
-    ? resolveProcessLiveActivity({ cells, language, stage: statusStage, retryProgress })
+    ? resolveProcessLiveActivity({ cells, language, retryProgress })
     : null;
-  const showLiveActivity = Boolean(liveActivity) && !(stopRequested && liveActivity?.kind === "stage");
+  const showLiveActivity = Boolean(liveActivity);
   const {
     expanded,
     handleContentTransitionEnd,
