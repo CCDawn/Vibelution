@@ -165,3 +165,74 @@ it("drops the previous conversation's pending viewport work when the session swi
     timeline.remove();
   }
 });
+
+it("retries a streaming follow request that landed inside the content-width settle window", async () => {
+  const host = document.createElement("div");
+  const timeline = document.createElement("div");
+  document.body.append(host, timeline);
+  Object.defineProperties(timeline, {
+    scrollHeight: { value: 1000, configurable: true },
+    clientHeight: { value: 400, configurable: true },
+  });
+  const contentWidthChangingUntilRef = { current: performance.now() + 40 };
+  const input: UseConversationTimelineFollowInput = {
+    timelineFollowApiRef: { current: null },
+    sessionId: "width-settle-retry-test",
+    timelineRef: { current: timeline },
+    timelineContentRef: { current: null },
+    readingViewportAnchorRef: { current: null },
+    historyScrollAnchorRef: { current: null },
+    historyAnchorCorrectingRef: { current: null },
+    followLatestRef: { current: false },
+    atBottomRef: { current: true },
+    userScrollIntentRef: { current: "none" },
+    userScrollIntentAtRef: { current: 0 },
+    ignoreNextProgrammaticFollowRef: { current: false },
+    lastTimelineScrollTopRef: { current: 0 },
+    lastTimelineContentWidthRef: { current: 0 },
+    contentWidthChangingUntilRef,
+    streamingScrollFrameRef: { current: null },
+    autoScrollToLatestRef: { current: true },
+    initializedSessionRef: { current: "width-settle-retry-test" },
+    pinnedLatestUserMessageIdRef: { current: "user" },
+    setIsAtBottom: vi.fn(),
+    autoScrollToLatest: true,
+    latestUserMessageId: "user",
+    timelineScrollSignal: "unchanged-answer",
+    streamingTimelineScrollSignal: "",
+    narrowTimelineViewport: false,
+    activeTimelineMessages: [],
+    displayMessages: [],
+    earlierMessagesLoading: false,
+    hasEarlierMessages: false,
+    hiddenHistorySignalCount: 0,
+    visibleMessageCount: 0,
+    timelineLiveTailStartIndex: 0,
+    timelineVirtualizer: {} as UseConversationTimelineFollowInput["timelineVirtualizer"],
+    preserveCurrentExpansionDefaults: vi.fn(),
+  };
+  function Harness({ signal }: { signal: string }) {
+    useConversationTimelineFollow({ ...input, streamingTimelineScrollSignal: signal });
+    return null;
+  }
+  const root = createRoot(host);
+  vi.stubGlobal("ResizeObserver", undefined);
+  try {
+    await act(async () => root.render(<Harness signal="" />));
+    // Start following while the width-settle window is still open.
+    input.followLatestRef.current = true;
+    await act(async () => root.render(<Harness signal="frame-1" />));
+    // The request must be deferred, not silently dropped.
+    expect(timeline.scrollTop).toBe(0);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 160));
+    });
+    expect(timeline.scrollTop).toBe(1000);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    host.remove();
+    timeline.remove();
+  }
+});

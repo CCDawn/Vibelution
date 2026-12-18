@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 
 import {
@@ -139,6 +139,9 @@ export function useConversationTimelineFollow({
   timelineVirtualizer,
   preserveCurrentExpansionDefaults,
 }: UseConversationTimelineFollowInput) {
+  /** Retry timer for follow requests that arrive inside a content-width settle window. */
+  const contentWidthSettleRetryRef = useRef<number | null>(null);
+
   function rememberUserScrollIntent(intent: TimelineUserScrollIntent) {
     if (intent === "none") {
       return;
@@ -216,9 +219,27 @@ export function useConversationTimelineFollow({
     }
   }
 
+  function scheduleTimerAfterContentWidthSettle() {
+    if (contentWidthSettleRetryRef.current !== null) {
+      return;
+    }
+    const remainingMs = Math.max(
+      0,
+      contentWidthChangingUntilRef.current - performance.now(),
+    );
+    contentWidthSettleRetryRef.current = window.setTimeout(() => {
+      contentWidthSettleRetryRef.current = null;
+      scheduleTimelineScrollToBottom();
+    }, remainingMs + 16);
+  }
+
   function scheduleTimelineScrollToBottom() {
     const timeline = timelineRef.current;
     if (contentWidthIsChanging()) {
+      // Width settle remeasures rows across frames. Dropping the request here
+      // left streaming stalled mid-list until the next unrelated signal;
+      // retrying once the window closes keeps the tail followed.
+      scheduleTimerAfterContentWidthSettle();
       return;
     }
     if (timeline && !reconcileFollowBeforeStick(timeline)) {
@@ -286,11 +307,19 @@ export function useConversationTimelineFollow({
     }
     const observer = new ResizeObserver(() => {
       noteTimelineContentWidth(timeline.clientWidth);
-      if (shouldStickTimelineToBottomOnContentResize({
-        autoScrollToLatest: autoScrollToLatestRef.current,
-        followingLatest: followLatestRef.current,
-        contentWidthChanging: contentWidthIsChanging(),
-      })) {
+      const contentWidthChanging = contentWidthIsChanging();
+      if (
+        shouldStickTimelineToBottomOnContentResize({
+          autoScrollToLatest: autoScrollToLatestRef.current,
+          followingLatest: followLatestRef.current,
+          contentWidthChanging,
+        })
+        || (
+          contentWidthChanging
+          && autoScrollToLatestRef.current
+          && followLatestRef.current
+        )
+      ) {
         scheduleTimelineScrollToBottom();
       }
     });
@@ -404,6 +433,10 @@ export function useConversationTimelineFollow({
     }
     if (initializedSessionRef.current !== sessionId) {
       initializedSessionRef.current = sessionId;
+      if (contentWidthSettleRetryRef.current !== null) {
+        window.clearTimeout(contentWidthSettleRetryRef.current);
+        contentWidthSettleRetryRef.current = null;
+      }
       pinnedLatestUserMessageIdRef.current = latestUserMessageId;
       // A switch abandons the previous conversation's pending viewport work: its
       // anchor-correction frames, reading anchor and width-settle window all
@@ -505,6 +538,10 @@ export function useConversationTimelineFollow({
     if (streamingScrollFrameRef.current !== null) {
       window.cancelAnimationFrame(streamingScrollFrameRef.current);
       streamingScrollFrameRef.current = null;
+    }
+    if (contentWidthSettleRetryRef.current !== null) {
+      window.clearTimeout(contentWidthSettleRetryRef.current);
+      contentWidthSettleRetryRef.current = null;
     }
     // Capture leave-viewport scroll even when scroll listener already detached.
     rememberSessionTimelineScroll(sessionId, {
