@@ -12,6 +12,8 @@ import {
   prefetchSessionDetailWindow,
   resolveNeighborSessionIdsForPrefetch,
   resolveSessionDetailPlaceholder,
+  sessionDetailHasPendingToolApproval,
+  sessionDetailPollingFingerprint,
   sessionDetailSnapshotKey,
   shouldShowSessionTranscriptPending,
 } from "./chatSessionDetailHelpers";
@@ -344,5 +346,49 @@ describe("chatSessionDetailHelpers", () => {
     expect(isSessionDeleteTombstoned("ghost")).toBe(true);
     spy.mockRestore();
     resetSessionDeleteTombstonesForTests();
+  });
+
+  it("detects pending tool approvals that pin session detail polling", () => {
+    const pending = {
+      id: "session-approval",
+      pendingToolGovernanceRequests: [{ requestId: "gov-1", status: "pending_review" }],
+    } as SessionDetail;
+    const settled = {
+      id: "session-approval",
+      pendingToolGovernanceRequests: [{ requestId: "gov-1", status: "applied" }],
+    } as SessionDetail;
+    expect(sessionDetailHasPendingToolApproval(pending)).toBe(true);
+    expect(sessionDetailHasPendingToolApproval(settled)).toBe(false);
+    expect(sessionDetailHasPendingToolApproval({ id: "session-empty" } as SessionDetail)).toBe(false);
+  });
+
+  it("fingerprints last-message and approval changes without touching earlier transcripts", () => {
+    const base = {
+      id: "session-fingerprint",
+      messages: [{
+        id: "msg-1",
+        timestamp: "2026-12-18T00:00:00Z",
+        role: "user",
+        content: "hello",
+      }],
+      pendingToolGovernanceRequests: [{ requestId: "gov-1", status: "pending_review" }],
+    } as SessionDetail;
+    const rebuiltSame = {
+      ...base,
+      messages: [{ ...base.messages[0] }],
+    } as SessionDetail;
+    expect(sessionDetailPollingFingerprint(rebuiltSame)).toBe(sessionDetailPollingFingerprint(base));
+
+    const changedMessage = {
+      ...base,
+      messages: [{ ...(base.messages[0] as { content: string }), content: "hello world" }],
+    } as SessionDetail;
+    expect(sessionDetailPollingFingerprint(changedMessage)).not.toBe(sessionDetailPollingFingerprint(base));
+
+    const approved = {
+      ...base,
+      pendingToolGovernanceRequests: [{ requestId: "gov-1", status: "applied" }],
+    } as SessionDetail;
+    expect(sessionDetailPollingFingerprint(approved)).not.toBe(sessionDetailPollingFingerprint(base));
   });
 });

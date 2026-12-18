@@ -1,6 +1,7 @@
 import { useInfiniteQuery, type InfiniteData, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import type { PollingInterval, PollingIntervalResolver } from "../app/pollingPolicy";
 import { querySessions } from "../api/chat";
 import { queryKeys } from "../api/queryKeys";
 import type {
@@ -22,7 +23,7 @@ type UseSessionIndexQueryOptions = {
   queryClient: QueryClient;
   queryText: string;
   enabled: boolean;
-  refetchInterval: false | number;
+  refetchInterval: PollingInterval | PollingIntervalResolver;
   refetchIntervalInBackground: boolean;
   /** Backend sort value (e.g. updatedAt_desc); empty keeps the server default. */
   sort?: string;

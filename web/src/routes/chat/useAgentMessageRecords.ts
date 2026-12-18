@@ -5,6 +5,7 @@ import { getKernelTaskTimeline, listKernelTasks } from "../../api/kernel";
 import { listProjectAgentBusTimeline } from "../../api/projectAgentBus";
 import { queryKeys } from "../../api/queryKeys";
 import type { AgentInstance, KernelTaskTimelinePayload, SessionDetail } from "../../api/types";
+import { useAdaptivePollingResolver, usePageVisibility } from "../../app/pollingPolicy";
 import { mergeSessionDetailMessageWindowWithOutcome } from "../chatSessionState";
 import { isTempSessionId } from "../sessionOptimisticIds";
 import { busMessageRecord, kernelMessageRecord, mergeAgentMessageRecords, messageObject, sessionMessageRecords } from "./agentMessageRecords";
@@ -43,6 +44,12 @@ export function useAgentMessageRecords(options: { enabled?: boolean; sessionId?:
   const { enabled = true, sessionId = "", agentsById } = options;
   const client = useQueryClient(), cache = client.getQueryCache();
   const limit = useAgentMessageHistoryLimit(), selection = useAgentMessageSelection();
+  const pageVisible = usePageVisibility();
+  const recordsRefetchInterval = useAdaptivePollingResolver({
+    foregroundMs: enabled ? 15_000 : false,
+    backgroundMs: false,
+    pageVisible,
+  });
   const subscribe = useCallback((listener: () => void) => {
     let queued = false, mounted = true;
     const unsubscribe = cache.subscribe((event) => {
@@ -58,11 +65,11 @@ export function useAgentMessageRecords(options: { enabled?: boolean; sessionId?:
   const cacheVersion = useSyncExternalStore(subscribe, snapshot, () => "");
   const directory = useQuery({
     queryKey: queryKeys.agentMessageDirectory(limit), queryFn: ({ signal }) => readAgentMessageDirectory(client, limit, signal),
-    enabled, staleTime: 15_000, refetchInterval: enabled ? 15_000 : false, refetchIntervalInBackground: false,
+    enabled, staleTime: 15_000, refetchInterval: recordsRefetchInterval, refetchIntervalInBackground: false,
   });
   const bus = useQuery({
     queryKey: queryKeys.projectAgentBus(), queryFn: ({ signal }) => listProjectAgentBusTimeline(undefined, { signal }),
-    enabled, staleTime: 15_000, refetchInterval: enabled ? 15_000 : false, refetchIntervalInBackground: false,
+    enabled, staleTime: 15_000, refetchInterval: recordsRefetchInterval, refetchIntervalInBackground: false,
   });
   const cached = useMemo(() => {
     const sessions = new Map<string, SessionDetail>(), agents = new Map(agentsById);
@@ -99,7 +106,7 @@ export function useAgentMessageRecords(options: { enabled?: boolean; sessionId?:
     queryKey: queryKeys.agentMessageSourceHistory(sourceSessionId),
     queryFn: ({ signal }) => fetchSessionDetail(sourceSessionId, { messageLimit: 200, includeSecondary: false, signal }),
     enabled: enabled && Boolean(sourceSessionId) && !isTempSessionId(sourceSessionId), staleTime: 15_000,
-    refetchInterval: enabled && sourceSessionId ? 15_000 : false, refetchIntervalInBackground: false,
+    refetchInterval: recordsRefetchInterval, refetchIntervalInBackground: false,
   });
   const failures = [directory, bus, source].filter((query) => query.isError);
   const error = failures.length ? failures.map((query) => query.error instanceof Error ? query.error.message : "消息来源读取失败").join("；")

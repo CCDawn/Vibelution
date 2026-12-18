@@ -3,12 +3,19 @@ import { useEffect, useMemo, useState } from "react";
 
 import { querySessions } from "../../api/chat";
 import type { AgentInstance, SessionQueryResponse, SessionSummary } from "../../api/types";
+import { useAdaptivePollingResolver, usePageVisibility, type PollingQuery } from "../../app/pollingPolicy";
 import { isRepresentedInAgentSessionTabs } from "../conversationIndexModel";
 import { mergePreservedCreatedSessions } from "../sessionCreatePreserve";
 import { filterOutTombstonedSessions } from "../sessionDeleteTombstone";
 import { markSessionActivitySnapshotsSeen } from "../sessionActivityIndicator";
+import { sessionOwnsExecution } from "../sessionActivityState";
 import { recoveredSessionSummariesForAgent } from "./chatSessionCreateRecovery";
 import { buildAgentSessionTabs } from "./chatSessionSurfaceModel";
+
+function selectedAgentSessionsQueryPinned(query: PollingQuery): boolean {
+  const data = query.state.data as SessionQueryResponse | undefined;
+  return (data?.items ?? []).some((session) => sessionOwnsExecution(session));
+}
 
 export function mergeAgentSessionTabSources(
   agentItems: readonly SessionSummary[] | null | undefined,
@@ -49,6 +56,14 @@ export function useChatAgentSessionTabs({
   directRefetchIntervalInBackground,
 }: UseChatAgentSessionTabsInput): UseChatAgentSessionTabsResult {
   const [, setSessionActivitySeenEpoch] = useState(0);
+  const pageVisible = usePageVisibility();
+  const adaptiveSessionsRefetchInterval = useAdaptivePollingResolver({
+    foregroundMs: sessionsRefetchInterval,
+    backgroundMs: sessionsRefetchInterval,
+    pageVisible,
+    pinned: directRefetchIntervalInBackground,
+    pinnedForQuery: selectedAgentSessionsQueryPinned,
+  });
 
   const selectedAgentSessionsQuery = useQuery({
     queryKey: ["sessions", "agent", selectedChatAgentId],
@@ -75,7 +90,7 @@ export function useChatAgentSessionTabs({
       };
     },
     enabled: secondaryChatDataEnabled && Boolean(selectedChatAgentId),
-    refetchInterval: sessionsRefetchInterval,
+    refetchInterval: adaptiveSessionsRefetchInterval,
     refetchIntervalInBackground: directRefetchIntervalInBackground,
   });
 

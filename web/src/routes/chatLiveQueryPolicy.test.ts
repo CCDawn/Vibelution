@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { createAdaptivePollingResolver } from "../app/pollingPolicy";
 import {
   ACTIVE_BACKGROUND_SYNC_POLL_MS,
   ACTIVE_INDEX_POLL_MS,
@@ -34,6 +35,9 @@ describe("resolveChatLiveQueryPolicy", () => {
     expect(policy.conversationsRefetchInterval).toBe(false);
     expect(policy.sessionDetailRefetchInterval).toBe(false);
     expect(policy.childSessionsRefetchInterval).toBe(false);
+    expect(policy.sessionsPolling).toEqual({ foregroundMs: false, backgroundMs: false });
+    expect(policy.sessionDetailPolling).toEqual({ foregroundMs: false, backgroundMs: false });
+    expect(policy.childSessionsPolling).toEqual({ foregroundMs: false, backgroundMs: false });
   });
 
   it("keeps polling while stream should connect but is not open yet", () => {
@@ -45,6 +49,11 @@ describe("resolveChatLiveQueryPolicy", () => {
     expect(policy.directSessionStreamOwnsLiveQueries).toBe(false);
     expect(policy.sessionsRefetchInterval).toBe(ACTIVE_INDEX_POLL_MS);
     expect(policy.sessionDetailRefetchInterval).toBe(ACTIVE_SESSION_DETAIL_POLL_MS);
+    expect(policy.sessionsPolling).toEqual({ foregroundMs: ACTIVE_INDEX_POLL_MS, backgroundMs: false });
+    expect(policy.sessionDetailPolling).toEqual({
+      foregroundMs: ACTIVE_SESSION_DETAIL_POLL_MS,
+      backgroundMs: false,
+    });
   });
 
   it("falls back to foreground polling when direct stream cannot own the query", () => {
@@ -60,6 +69,19 @@ describe("resolveChatLiveQueryPolicy", () => {
     expect(policy.conversationsRefetchInterval).toBe(CONVERSATIONS_CATALOG_POLL_MS);
     expect(policy.sessionDetailRefetchInterval).toBe(ACTIVE_SESSION_DETAIL_POLL_MS);
     expect(policy.childSessionsRefetchInterval).toBe(ACTIVE_INDEX_POLL_MS);
+    expect(policy.sessionsPolling).toEqual({ foregroundMs: ACTIVE_INDEX_POLL_MS, backgroundMs: false });
+    expect(policy.conversationsPolling).toEqual({
+      foregroundMs: CONVERSATIONS_CATALOG_POLL_MS,
+      backgroundMs: false,
+    });
+    expect(policy.sessionDetailPolling).toEqual({
+      foregroundMs: ACTIVE_SESSION_DETAIL_POLL_MS,
+      backgroundMs: false,
+    });
+    expect(policy.childSessionsPolling).toEqual({
+      foregroundMs: ACTIVE_INDEX_POLL_MS,
+      backgroundMs: false,
+    });
   });
 
   it("uses background sync intervals when the page is hidden and no stream owns the query", () => {
@@ -76,7 +98,25 @@ describe("resolveChatLiveQueryPolicy", () => {
     expect(policy.conversationsRefetchInterval).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
     expect(policy.sessionDetailRefetchInterval).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
     expect(policy.childSessionsRefetchInterval).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
+    expect(policy.sessionsPolling.backgroundMs).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
+    expect(policy.conversationsPolling.backgroundMs).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
+    expect(policy.sessionDetailPolling.backgroundMs).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
+    expect(policy.childSessionsPolling.backgroundMs).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
     expect(policy.directRefetchIntervalInBackground).toBe(true);
+
+    const query = {
+      state: { data: [], dataUpdatedAt: 1, dataUpdateCount: 1, isInvalidated: false, status: "success" },
+    } as never;
+    const hidden = createAdaptivePollingResolver({
+      ...policy.sessionsPolling,
+      pageVisible: false,
+    });
+    expect(hidden(query)).toBe(ACTIVE_BACKGROUND_SYNC_POLL_MS);
+    const visible = createAdaptivePollingResolver({
+      ...policy.sessionsPolling,
+      pageVisible: true,
+    });
+    expect(visible(query)).toBe(ACTIVE_INDEX_POLL_MS);
   });
 
   it("lets open group streams suppress the shared conversation index without suppressing direct sessions", () => {
@@ -95,6 +135,7 @@ describe("resolveChatLiveQueryPolicy", () => {
     expect(policy.sessionsRefetchInterval).toBe(ACTIVE_INDEX_POLL_MS);
     expect(policy.conversationsRefetchInterval).toBe(false);
     expect(policy.sessionDetailRefetchInterval).toBe(ACTIVE_SESSION_DETAIL_POLL_MS);
+    expect(policy.conversationsPolling.foregroundMs).toBe(false);
   });
 
   it("does not treat a group stream intent as ownership until the socket is open", () => {

@@ -10,9 +10,10 @@ import {
   fetchSessionBudgetParameters, fetchSessionLlmOptions, fetchSessionSecondaryLists, listSessionChildSessions,
 } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
-import type { ChatRoomDetail, SessionDetail, SessionSummary } from "../../api/types";
+import type { ChatRoomDetail, RuntimeSummary, SessionDetail, SessionSummary } from "../../api/types";
 import { postBrowserTelemetry } from "../../app/browserTelemetry";
 import { chatStartupCorrelationFields, recordChatStartupMilestone } from "../../app/chatStartupMetrics";
+import { useAdaptivePollingResolver, type PollingQuery } from "../../app/pollingPolicy";
 import { isVisibleDirectSession, rootSessionIdFor } from "../conversationIndexModel";
 import { isTempSessionId } from "../sessionOptimisticIds";
 import { isSessionDeleteTombstoned } from "../sessionDeleteTombstone";
@@ -26,13 +27,34 @@ import {
   SESSION_DETAIL_SWITCH_STALE_MS,
   fetchSessionDetailWindow,
   isProvisionalSessionTranscript,
-} from "./chatSessionDetailHelpers";import {
+  sessionDetailHasPendingToolApproval,
+  sessionDetailPollingFingerprint,
+} from "./chatSessionDetailHelpers";
+import {
   sessionDetailStructuralSharing,
   useStableSessionDetailPlaceholder,
 } from "./chatSessionQuerySeams";
 import type { SessionStreamDecisionSnapshot } from "./chatSessionStreamConnect";
 import { sessionOwnsExecution } from "../sessionActivityState";
+import { runtimeHasChatTurnForSession } from "./chatRuntimeWorkRuns";
 import { canLoadSessionParameters } from "./chatSessionSurfaceModel";
+
+function sessionDetailQueryPinned(query: PollingQuery): boolean {
+  const detail = query.state.data as SessionDetail | undefined;
+  if (!detail) {
+    return false;
+  }
+  return sessionOwnsExecution(detail) || sessionDetailHasPendingToolApproval(detail);
+}
+
+function sessionDetailQueryFingerprint(data: unknown): string {
+  return sessionDetailPollingFingerprint(data as SessionDetail | undefined);
+}
+
+function childSessionsQueryPinned(query: PollingQuery): boolean {
+  const sessions = query.state.data as SessionSummary[] | undefined;
+  return Array.isArray(sessions) && sessions.some((session) => sessionOwnsExecution(session));
+}
 
 /** Wait for the same visible directory used by bare-route canonicalization. */
 export function shouldWaitForChatStartupRestore(options: {
@@ -111,6 +133,22 @@ export function useChatSessionDetailQueries({
   // the tombstone before the route handoff lands, so an enabled query would
   // GET the removed id, surface a 404, and paint a blocking error for one frame.
   const activeSessionDeleted = activeSessionId ? isSessionDeleteTombstoned(activeSessionId) : false;
+  const detailPollingSettled = startupDetailSettledSessionId === activeSessionId;
+  const detailPollingTarget = chatLiveQueryPolicy.sessionDetailPolling;
+  const detailPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: detailPollingSettled
+      ? (detailPollingTarget?.foregroundMs ?? chatLiveQueryPolicy.sessionDetailRefetchInterval ?? false)
+      : false,
+    backgroundMs: detailPollingSettled
+      ? (detailPollingTarget?.backgroundMs ?? chatLiveQueryPolicy.sessionDetailRefetchInterval ?? false)
+      : false,
+    pageVisible: chatLiveQueryPolicyInput.chatPollingVisible,
+    pinned: chatLiveQueryPolicyInput.chatStartupWarmupActive
+      || runtimeHasChatTurnForSession(runtime as RuntimeSummary | null | undefined, activeSessionId)
+      || sessionOwnsExecution(directSessionActiveSummary),
+    fingerprint: sessionDetailQueryFingerprint,
+    pinnedForQuery: sessionDetailQueryPinned,
+  });
   const sessionDetailQuery = useQuery<SessionDetail>({
     queryKey: queryKeys.session(activeSessionId ?? "none"),
     // Temp create shells are local-only; never GET/stream them until rebased.
@@ -133,9 +171,7 @@ export function useChatSessionDetailQueries({
       return sessionOwnsExecution(cached);
     },    structuralSharing: sessionDetailStructuralSharing,
     placeholderData: sessionDetailPlaceholder,
-    refetchInterval: startupDetailSettledSessionId === activeSessionId
-      ? chatLiveQueryPolicy.sessionDetailRefetchInterval
-      : false,
+    refetchInterval: detailPollingResolver,
     refetchIntervalInBackground: chatLiveQueryPolicy.directRefetchIntervalInBackground,
   });
   // Trailing secondary hydration: first paint stays light, side lists land one
@@ -210,11 +246,21 @@ export function useChatSessionDetailQueries({
     ...chatLiveQueryPolicyInput,
     activeRootSessionId: activeRootSessionId || "",
   });
+  const childPollingTarget = childSessionLiveQueryPolicy.childSessionsPolling;
+  const childSessionsPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: childPollingTarget?.foregroundMs ?? childSessionLiveQueryPolicy.childSessionsRefetchInterval ?? false,
+    backgroundMs: childPollingTarget?.backgroundMs ?? childSessionLiveQueryPolicy.childSessionsRefetchInterval ?? false,
+    pageVisible: chatLiveQueryPolicyInput.chatPollingVisible,
+    pinned: chatLiveQueryPolicyInput.chatStartupWarmupActive
+      || runtimeHasChatTurnForSession(runtime as RuntimeSummary | null | undefined, activeSessionId)
+      || sessionOwnsExecution(directSessionActiveSummary),
+    pinnedForQuery: childSessionsQueryPinned,
+  });
   const childSessionsQuery = useQuery({
     queryKey: queryKeys.sessionChildSessions(activeRootSessionId || "none"),
     queryFn: () => listSessionChildSessions(activeRootSessionId),
     enabled: secondaryChatDataEnabled && Boolean(activeRootSessionId) && directSessionPanelActive,
-    refetchInterval: childSessionLiveQueryPolicy.childSessionsRefetchInterval,
+    refetchInterval: childSessionsPollingResolver,
     refetchIntervalInBackground: childSessionLiveQueryPolicy.directRefetchIntervalInBackground,
   });
   useEffect(() => {

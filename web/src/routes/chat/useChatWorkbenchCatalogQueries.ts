@@ -21,8 +21,15 @@ import { listArchivedChatSessions } from "../../api/sessionArchive";
 import { fetchSkillLibrary } from "../../api/skills";
 import { listTeams } from "../../api/teams";
 import { queryKeys } from "../../api/queryKeys";
-import type { ConversationQueryResponse } from "../../api/types";
-import { resolvePollingInterval } from "../../app/pollingPolicy";
+import type {
+  ChatRoomDetail,
+  ConversationQueryResponse,
+  ConversationSummary,
+  RuntimeSummary,
+  SessionDetail,
+  SessionSummary,
+} from "../../api/types";
+import { useAdaptivePollingResolver, type PollingQuery } from "../../app/pollingPolicy";
 import { shareRuntimeSummaryIfOnlyVolatileChanged } from "../../app/runtimeSummaryQueryShare";
 import {
   ACTIVE_BACKGROUND_SYNC_POLL_MS,
@@ -33,12 +40,72 @@ import { useSessionIndexQuery } from "../chatSessionIndexQuery";
 import { shouldEnableSessionIndexQuery } from "../chatSessionStartupGate";
 import { isVisibleDirectSession } from "../conversationIndexModel";
 import { filterOutTombstonedConversations } from "../sessionDeleteTombstone";
-import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
+import { chatTurnSessionIdsFromRuntime, runtimeHasChatTurnForSession } from "./chatRuntimeWorkRuns";
+import { sessionOwnsExecution } from "../sessionActivityState";
+import { workRunHasExecution } from "../workRunActivityState";
+import { isBusyPhase } from "./chatCodingRouteViewModel";
+import { fetchSessionDetailWindow, sessionDetailHasPendingToolApproval } from "./chatSessionDetailHelpers";
 import { useChatStartupSessionPrefetch } from "./useChatStartupSessionPrefetch";
 import { chatWorkbenchBootstrapQueryOptions, CONVERSATIONS_CATALOG_PAGE_SIZE } from "./chatWorkbenchBootstrapQuery";
 
 /** Bound both the first bootstrap and a directory store that stays unready. */
 const DIRECTORY_READY_WAIT_TIMEOUT_MS = 20_000;
+
+function infiniteQueryRows(data: unknown): unknown[] {
+  if (Array.isArray(data)) {
+    return data;
+  }
+  const pages = (data as { pages?: unknown[] } | undefined)?.pages;
+  if (!Array.isArray(pages)) {
+    return [];
+  }
+  return pages.flatMap((page) => {
+    const items = (page as { items?: unknown } | undefined)?.items;
+    return Array.isArray(items) ? items : [];
+  });
+}
+
+function runtimeSummaryQueryPinned(query: PollingQuery): boolean {
+  const runtime = query.state.data as RuntimeSummary | undefined;
+  if (!runtime) {
+    return false;
+  }
+  if (runtime.sessionNeedsResponse === true || chatTurnSessionIdsFromRuntime(runtime).length > 0) {
+    return true;
+  }
+  const activeItems = runtime.workRuns?.activeItems;
+  if (!activeItems) {
+    return false;
+  }
+  return Object.values(activeItems).some((items) => (
+    Array.isArray(items) && items.some((item) => workRunHasExecution(item))
+  ));
+}
+
+function sessionIndexQueryPinned(query: PollingQuery): boolean {
+  return infiniteQueryRows(query.state.data)
+    .some((session) => sessionOwnsExecution(session as SessionSummary));
+}
+
+function conversationCatalogQueryPinned(query: PollingQuery): boolean {
+  return infiniteQueryRows(query.state.data).some((conversation) => (
+    isBusyPhase(String((conversation as ConversationSummary | undefined)?.status ?? ""))
+  ));
+}
+
+function groupPollingDetailPinned(query: PollingQuery): boolean {
+  const data = query.state.data as SessionDetail | ChatRoomDetail | undefined;
+  if (!data) {
+    return false;
+  }
+  if (isBusyPhase(String(data.status ?? ""))) {
+    return true;
+  }
+  if ("pendingToolGovernanceRequests" in data && sessionDetailHasPendingToolApproval(data as SessionDetail)) {
+    return true;
+  }
+  return sessionOwnsExecution(data as SessionDetail);
+}
 
 export type ChatWorkbenchCatalogQueriesInput = {
   queryClient: QueryClient;
@@ -96,13 +163,84 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     requestedSessionId: input.requestedSessionId,
   });
 
+  const runtimeStatusPolling = chatSecondaryPollPolicy.runtimeStatusPolling;
+  const runtimePollingResolver = useAdaptivePollingResolver({
+    foregroundMs: runtimeStatusPolling?.foregroundMs
+      ?? chatSecondaryPollPolicy.runtimeStatusRefetchInterval
+      ?? false,
+    backgroundMs: runtimeStatusPolling?.backgroundMs ?? false,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive,
+    pinnedForQuery: runtimeSummaryQueryPinned,
+  });
+  const teamsPolling = chatSecondaryPollPolicy.teamsPolling;
+  const teamsPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: teamsPolling?.foregroundMs
+      ?? chatSecondaryPollPolicy.teamsRefetchInterval
+      ?? false,
+    backgroundMs: teamsPolling?.backgroundMs ?? false,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive,
+  });
+  const projectBusPolling = chatSecondaryPollPolicy.projectBusPolling;
+  const projectBusPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: projectBusPolling?.foregroundMs
+      ?? chatSecondaryPollPolicy.projectBusRefetchInterval
+      ?? false,
+    backgroundMs: projectBusPolling?.backgroundMs ?? false,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive,
+  });
+  const conversationsPolling = chatLiveQueryPolicy.conversationsPolling;
+  const conversationsPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: conversationsPolling?.foregroundMs
+      ?? chatLiveQueryPolicy.conversationsRefetchInterval
+      ?? false,
+    backgroundMs: conversationsPolling?.backgroundMs
+      ?? chatLiveQueryPolicy.conversationsRefetchInterval
+      ?? false,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive
+      || groupBackgroundSyncActive
+      || chatLiveQueryPolicy.directRefetchIntervalInBackground === true,
+    pinnedForQuery: conversationCatalogQueryPinned,
+  });
+  const groupPollingForegroundMs = standardGroupRoomActive
+    ? (groupStreamConnected ? false : 3_000)
+    : false;
+  const groupPollingBackgroundMs = standardGroupRoomActive
+    && groupBackgroundSyncActive
+    && !groupStreamConnected
+    ? ACTIVE_BACKGROUND_SYNC_POLL_MS
+    : false;
+  const groupDetailPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: groupPollingForegroundMs,
+    backgroundMs: groupPollingBackgroundMs,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive || groupBackgroundSyncActive,
+    pinnedForQuery: groupPollingDetailPinned,
+  });
+
   const runtimeQuery = useQuery({
     queryKey: queryKeys.runtimeSummary(),
     queryFn: ({ signal }) => fetchRuntimeSummary({ signal }),
     enabled: runtimeStatusPollingEnabled,
-    refetchInterval: chatSecondaryPollPolicy.runtimeStatusRefetchInterval,
+    refetchInterval: runtimePollingResolver,
     refetchIntervalInBackground: chatSecondaryPollPolicy.secondaryRefetchIntervalInBackground,
     structuralSharing: shareRuntimeSummaryIfOnlyVolatileChanged,
+  });
+  const sessionsPolling = chatLiveQueryPolicy.sessionsPolling;
+  const sessionsPollingResolver = useAdaptivePollingResolver({
+    foregroundMs: sessionsPolling?.foregroundMs
+      ?? chatLiveQueryPolicy.sessionsRefetchInterval
+      ?? false,
+    backgroundMs: sessionsPolling?.backgroundMs
+      ?? chatLiveQueryPolicy.sessionsRefetchInterval
+      ?? false,
+    pageVisible: chatPollingVisible,
+    pinned: chatStartupWarmupActive
+      || runtimeHasChatTurnForSession(runtimeQuery.data, activeSessionId),
+    pinnedForQuery: sessionIndexQueryPinned,
   });
   const configSummaryQuery = useQuery({
     queryKey: queryKeys.configPublic(),
@@ -168,7 +306,7 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     queryClient,
     queryText: sessionQueryText,
     enabled: sessionIndexQueryEnabled,
-    refetchInterval: chatLiveQueryPolicy.sessionsRefetchInterval,
+    refetchInterval: sessionsPollingResolver,
     refetchIntervalInBackground: chatLiveQueryPolicy.directRefetchIntervalInBackground,
     sort: sessionListSort,
   });
@@ -194,7 +332,7 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     initialPageParam: "",
     enabled: sessionDirectoryEnabled && secondaryChatDataEnabled && bootstrapSettled,
     staleTime: 5_000,
-    refetchInterval: chatLiveQueryPolicy.conversationsRefetchInterval,
+    refetchInterval: conversationsPollingResolver,
     refetchIntervalInBackground: chatLiveQueryPolicy.sharedRefetchIntervalInBackground,
     queryFn: async ({ pageParam, signal }) => {
       const payload = await queryConversations({
@@ -247,7 +385,7 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     // Restore the current transcript first. The rail still hydrates its team
     // grouping afterward; explicit group entry needs the catalog immediately.
     enabled: sessionDirectoryEnabled && (secondaryChatDataEnabled || groupComposerOpen || standardGroupRoomActive),
-    refetchInterval: chatSecondaryPollPolicy.teamsRefetchInterval,
+    refetchInterval: teamsPollingResolver,
     refetchIntervalInBackground: chatSecondaryPollPolicy.secondaryRefetchIntervalInBackground,
   });
   const agentsQuery = useQuery({
@@ -289,20 +427,14 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     queryKey: queryKeys.chatRoom(activeGroupRoomId || "none"),
     queryFn: ({ signal }) => fetchChatRoomDetail(activeGroupRoomId, { signal }),
     enabled: standardGroupRoomActive,
-    refetchInterval: standardGroupRoomActive
-      ? resolvePollingInterval(
-          chatPollingVisible,
-          groupStreamConnected ? false : 3_000,
-          { backgroundMs: groupBackgroundSyncActive && !groupStreamConnected ? ACTIVE_BACKGROUND_SYNC_POLL_MS : false },
-        )
-      : false,
+    refetchInterval: standardGroupRoomActive ? groupDetailPollingResolver : false,
     refetchIntervalInBackground: chatStartupWarmupActive || groupBackgroundSyncActive,
   });
   const projectAgentBusQuery = useQuery({
     queryKey: queryKeys.projectAgentBus(),
     queryFn: ({ signal }) => listProjectAgentBusTimeline(undefined, { signal }),
     enabled: projectBusActive,
-    refetchInterval: chatSecondaryPollPolicy.projectBusRefetchInterval,
+    refetchInterval: projectBusPollingResolver,
     refetchIntervalInBackground: chatSecondaryPollPolicy.secondaryRefetchIntervalInBackground,
   });
   const expandedGroupAgentDetailQueries = useQueries({
@@ -311,13 +443,7 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
       queryFn: ({ signal }: { signal: AbortSignal }) => fetchSessionDetailWindow(sessionId, { messageLimit: 20, signal }),
       enabled: standardGroupRoomActive && Boolean(sessionId),
       // Match group room detail: only poll while SSE is not open (F2).
-      refetchInterval: standardGroupRoomActive && sessionId
-        ? resolvePollingInterval(
-            chatPollingVisible,
-            groupStreamConnected ? false : 3_000,
-            { backgroundMs: groupBackgroundSyncActive && !groupStreamConnected ? ACTIVE_BACKGROUND_SYNC_POLL_MS : false },
-          )
-        : false,
+      refetchInterval: standardGroupRoomActive && sessionId ? groupDetailPollingResolver : false,
       refetchIntervalInBackground: chatStartupWarmupActive || groupBackgroundSyncActive,
     })),
   });

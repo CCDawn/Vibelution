@@ -2,7 +2,11 @@
  * Secondary Chat chrome polls (runtime / pet / teams / project bus).
  * Not owned by session/group SSE — keep intervals long and intent-gated (R1).
  */
-import { resolvePollingInterval, type PollingInterval } from "../app/pollingPolicy";
+import {
+  resolvePollingInterval,
+  type AdaptivePollingTarget,
+  type PollingInterval,
+} from "../app/pollingPolicy";
 
 export const CHAT_SECONDARY_RUNTIME_POLL_MS = 20_000;
 /** Running-session chrome cannot wait for the 20s secondary beat. */
@@ -30,6 +34,12 @@ export type ChatSecondaryPollPolicy = {
   petRefetchInterval: PollingInterval;
   teamsRefetchInterval: PollingInterval;
   projectBusRefetchInterval: PollingInterval;
+  /** Foreground inputs for adaptive polling; secondary lanes have no background cadence. */
+  runtimePolling: AdaptivePollingTarget;
+  runtimeStatusPolling: AdaptivePollingTarget;
+  petPolling: AdaptivePollingTarget;
+  teamsPolling: AdaptivePollingTarget;
+  projectBusPolling: AdaptivePollingTarget;
   secondaryRefetchIntervalInBackground: boolean;
 };
 
@@ -37,28 +47,37 @@ export function resolveChatSecondaryPollPolicy(input: ChatSecondaryPollPolicyInp
   const secondaryEnabled = input.secondaryChatDataEnabled;
   const runtimeStatusEnabled = input.runtimeStatusPollingEnabled ?? secondaryEnabled;
   const background = input.chatStartupWarmupActive;
+  const runtimePolling: AdaptivePollingTarget = {
+    foregroundMs: secondaryEnabled ? CHAT_SECONDARY_RUNTIME_POLL_MS : false,
+  };
+  const runtimeStatusPolling: AdaptivePollingTarget = {
+    foregroundMs: runtimeStatusEnabled ? CHAT_RUNTIME_STATUS_POLL_MS : false,
+  };
+  const petPolling: AdaptivePollingTarget = {
+    foregroundMs: secondaryEnabled ? CHAT_SECONDARY_PET_POLL_MS : false,
+  };
+  // Left-rail agent directory needs teams for membership partitioning; group picker
+  // needs fresher data. Always poll (slower) when secondary chat data is on.
+  const teamsPolling: AdaptivePollingTarget = {
+    foregroundMs: secondaryEnabled
+      ? (input.teamsPickerNeeded ? CHAT_SECONDARY_TEAMS_POLL_MS : CHAT_SECONDARY_TEAMS_POLL_MS * 2)
+      : false,
+  };
+  const projectBusPolling: AdaptivePollingTarget = {
+    foregroundMs: input.projectBusActive ? CHAT_SECONDARY_PROJECT_BUS_POLL_MS : false,
+  };
 
   return {
-    runtimeRefetchInterval: secondaryEnabled
-      ? resolvePollingInterval(input.chatPollingVisible, CHAT_SECONDARY_RUNTIME_POLL_MS)
-      : false,
-    runtimeStatusRefetchInterval: runtimeStatusEnabled
-      ? resolvePollingInterval(input.chatPollingVisible, CHAT_RUNTIME_STATUS_POLL_MS)
-      : false,
-    petRefetchInterval: secondaryEnabled
-      ? resolvePollingInterval(input.chatPollingVisible, CHAT_SECONDARY_PET_POLL_MS)
-      : false,
-    // Left-rail agent directory needs teams for membership partitioning; group picker
-    // needs fresher data. Always poll (slower) when secondary chat data is on.
-    teamsRefetchInterval: secondaryEnabled
-      ? resolvePollingInterval(
-          input.chatPollingVisible,
-          input.teamsPickerNeeded ? CHAT_SECONDARY_TEAMS_POLL_MS : CHAT_SECONDARY_TEAMS_POLL_MS * 2,
-        )
-      : false,
-    projectBusRefetchInterval: input.projectBusActive
-      ? resolvePollingInterval(input.chatPollingVisible, CHAT_SECONDARY_PROJECT_BUS_POLL_MS)
-      : false,
+    runtimeRefetchInterval: resolvePollingInterval(input.chatPollingVisible, runtimePolling.foregroundMs),
+    runtimeStatusRefetchInterval: resolvePollingInterval(input.chatPollingVisible, runtimeStatusPolling.foregroundMs),
+    petRefetchInterval: resolvePollingInterval(input.chatPollingVisible, petPolling.foregroundMs),
+    teamsRefetchInterval: resolvePollingInterval(input.chatPollingVisible, teamsPolling.foregroundMs),
+    projectBusRefetchInterval: resolvePollingInterval(input.chatPollingVisible, projectBusPolling.foregroundMs),
+    runtimePolling,
+    runtimeStatusPolling,
+    petPolling,
+    teamsPolling,
+    projectBusPolling,
     secondaryRefetchIntervalInBackground: background,
   };
 }

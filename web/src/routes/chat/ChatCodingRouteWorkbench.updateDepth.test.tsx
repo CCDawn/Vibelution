@@ -499,6 +499,24 @@ describe("sessionToolApprovals refetchInterval stability", () => {
     expect(intervalFor(inactive, [pendingApproval])).toBe(false);
     expect(intervalFor(inactive, undefined)).toBe(false);
   });
+
+  it("keeps pending 750ms, busy 2s and idle 12s fast lanes stable across repeated evaluations", () => {
+    mountInterval(idleInput);
+    const idleResolver = intervalSnapshots.at(-1)!.refetchInterval;
+    for (let index = 0; index < 5; index += 1) {
+      expect(intervalFor({ refetchInterval: idleResolver }, [pendingApproval])).toBe(750);
+      expect(intervalFor({ refetchInterval: idleResolver }, [])).toBe(12_000);
+      expect(intervalFor({ refetchInterval: idleResolver }, undefined)).toBe(12_000);
+    }
+
+    rerenderInterval({ ...idleInput, runtimeActive: true });
+    const busyResolver = intervalSnapshots.at(-1)!.refetchInterval;
+    for (let index = 0; index < 5; index += 1) {
+      expect(intervalFor({ refetchInterval: busyResolver }, [pendingApproval])).toBe(750);
+      expect(intervalFor({ refetchInterval: busyResolver }, [])).toBe(2_000);
+      expect(intervalFor({ refetchInterval: busyResolver }, undefined)).toBe(2_000);
+    }
+  });
 });
 
 describe("useStableSessionDetailPaint sticky-paint stability", () => {

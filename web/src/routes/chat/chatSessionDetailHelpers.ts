@@ -58,6 +58,128 @@ export function fetchSessionDetailWindow(
   });
 }
 
+/** True while the detail payload still carries tool-governance work for the user. */
+export function sessionDetailHasPendingToolApproval(
+  detail: SessionDetail | null | undefined,
+): boolean {
+  return (detail?.pendingToolGovernanceRequests ?? []).some((request) => {
+    const status = String(request?.status ?? "").trim().toLowerCase();
+    return status === "pending_review" || status === "pending";
+  });
+}
+
+function conversationMessagePollingFingerprint(message: ConversationMessage | undefined): string {
+  if (!message) {
+    return "";
+  }
+  const base = [
+    message.id ?? "",
+    message.role ?? "",
+    message.timestamp ?? "",
+    message.nodeId ?? "",
+  ];
+  if (message.role === "user") {
+    return [...base, message.content ?? ""].join(":");
+  }
+  const items = Array.isArray(message.turnItems) ? message.turnItems : [];
+  const itemKeys = items.map((item) => {
+    let bodyLength = 0;
+    if (item.type === "agent_message" || item.type === "reasoning" || item.type === "status" || item.type === "error") {
+      bodyLength = item.text?.length ?? 0;
+    } else if (item.type === "tool_call") {
+      bodyLength = (item.toolName?.length ?? 0) + (item.input?.length ?? 0) + (item.output?.length ?? 0);
+    } else if (item.type === "retry") {
+      bodyLength = item.reason?.length ?? 0;
+    }
+    return [
+      item.id ?? "",
+      item.status ?? "",
+      item.revision ?? 0,
+      item.updatedAt ?? "",
+      item.contentLength ?? 0,
+      bodyLength,
+    ].join(":");
+  }).join(",");
+  return [
+    ...base,
+    message.turnId ?? "",
+    message.status ?? "",
+    message.usageStats?.recordedAt ?? "",
+    message.usageStats?.totalTokens ?? 0,
+    items.length,
+    itemKeys,
+  ].join(":");
+}
+
+/**
+ * Cheap polling fingerprint for the session detail query. Its custom structural
+ * sharing always rebuilds an object, so reference identity alone would never
+ * back off; this projection tracks the fields that visibly move on polls
+ * without serializing/deep-comparing the whole transcript.
+ */
+export function sessionDetailPollingFingerprint(detail: SessionDetail | undefined): string {
+  if (!detail) {
+    return "";
+  }
+  const messages = Array.isArray(detail.messages) ? detail.messages : [];
+  const lastMessage = messages[messages.length - 1];
+  const window = detail.messageWindow;
+  const pending = Array.isArray(detail.pendingToolGovernanceRequests)
+    ? detail.pendingToolGovernanceRequests
+    : [];
+  const queued = Array.isArray(detail.queuedTurns) ? detail.queuedTurns : [];
+  const pendingQuestion = detail.pendingQuestion;
+  const activeTask = detail.activeTask;
+  const resultCard = detail.resultCard;
+  return [
+    detail.id ?? "",
+    detail.title ?? "",
+    detail.status ?? "",
+    detail.currentPhase ?? "",
+    detail.childStatus ?? "",
+    detail.sessionKind ?? "",
+    detail.activeTurnId ?? "",
+    detail.lastTurnTerminalTurnId ?? "",
+    detail.terminalReason ?? "",
+    detail.ledgerSeq ?? 0,
+    detail.updatedAt ?? "",
+    detail.lastActive ?? "",
+    detail.stopRequested ? "stop" : "",
+    detail.stopRequestedAt ?? "",
+    detail.taskSummary ?? "",
+    detail.selectedLightweight ? "light" : "",
+    detail.secondaryHydrated === false ? "unhydrated" : "",
+    messages.length,
+    conversationMessagePollingFingerprint(lastMessage),
+    window?.mode ?? "",
+    window?.totalMessages ?? 0,
+    window?.returnedMessages ?? 0,
+    window?.oldestMessageIndex ?? 0,
+    window?.newestMessageIndex ?? 0,
+    window?.hasEarlier ? "earlier" : "",
+    window?.hasLater ? "later" : "",
+    pendingQuestion?.id ?? "",
+    pendingQuestion?.turnId ?? "",
+    pending.map((request) => `${request.requestId ?? ""}:${request.status ?? ""}`).join(","),
+    queued.map((turn) => `${turn.id ?? ""}:${turn.status ?? ""}`).join(","),
+    activeTask?.taskId ?? "",
+    activeTask?.status ?? "",
+    activeTask?.updatedAt ?? "",
+    resultCard?.status ?? "",
+    resultCard?.updatedAt ?? "",
+    detail.agentInboxPendingCount ?? 0,
+    detail.agentInboxMessages?.length ?? 0,
+    detail.runtimeNotices?.length ?? 0,
+    detail.nextStateSignals?.length ?? 0,
+    detail.groupContextEvents?.length ?? 0,
+    detail.contextUsage?.used ?? 0,
+    detail.cacheUsage?.updatedAt ?? "",
+    detail.llmUsage?.source ?? "",
+    detail.llmUsage?.recordedAt ?? "",
+    detail.llmUsage?.totalTokens ?? 0,
+  ].join("|");
+}
+
 /**
  * Warm a session detail window into React Query so switching chats reuses cache
  * (Cursor hover/open prefetch pattern). Deduped by query key with the live query.

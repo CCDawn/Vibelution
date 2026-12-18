@@ -18,6 +18,7 @@ import {
   VTextarea,
 } from "../../components/vui";
 import { assistantTurnIsInFlight } from "../chatTurnProtocol";
+import { useAdaptivePollingResolver, usePageVisibility, type PollingQuery } from "../../app/pollingPolicy";
 import { resolveSessionActivity, sessionActivityStatusLabel, sessionOwnsExecution } from "../sessionActivityState";
 import { SESSION_DETAIL_INITIAL_MESSAGE_LIMIT } from "./chatSessionDetailHelpers";
 import { ChatChangeRail } from "./ChatChangeRail";import type { CliAgentRunView, CliAgentTerminalSession } from "./cliAgentRunModel";
@@ -496,6 +497,11 @@ function directoryRows(sessions: SessionSummary[]): DirectoryRow[] {
   });
 }
 
+function rightRailDirectoryQueryPinned(query: PollingQuery): boolean {
+  const rows = query.state.data as SessionSummary[] | undefined;
+  return Array.isArray(rows) && rows.some((row) => sessionOwnsExecution(row));
+}
+
 function ChatRightRailDirectoryBody({
   sessionId,
   live,
@@ -518,11 +524,18 @@ function ChatRightRailDirectoryBody({
   };
   onOpenItem: (item: DirectoryRow) => void;
 }) {
+  const pageVisible = usePageVisibility();
+  const directoryRefetchInterval = useAdaptivePollingResolver({
+    foregroundMs: live ? 3_000 : false,
+    backgroundMs: false,
+    pageVisible,
+    pinnedForQuery: rightRailDirectoryQueryPinned,
+  });
   const directoryQuery = useQuery({
     queryKey: queryKeys.sessionChildSessions(sessionId || "none"),
     queryFn: () => listSessionChildSessions(sessionId),
     enabled: Boolean(sessionId),
-    refetchInterval: live ? 3_000 : false,
+    refetchInterval: directoryRefetchInterval,
     refetchIntervalInBackground: false,
   });
   const rows = directoryRows(directoryQuery.data ?? []);

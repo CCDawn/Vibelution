@@ -10,6 +10,7 @@ import {
 } from "../../api/projectAgentBus";
 import type { ProjectAgentBusEvent, ProjectAgentBusTimeline } from "../../api/types";
 import { agentBroadcastEventTimeMs } from "../../app/agentBroadcastBadge";
+import { useAdaptivePollingResolver, usePageVisibility } from "../../app/pollingPolicy";
 import { VButton, VDialog, VEmptyState, VPanelHeader, VStateSurface, VTextarea } from "../../components/vui";
 import { CHAT_SECONDARY_PROJECT_BUS_POLL_MS } from "../chatSecondaryPollPolicy";
 import styles from "./ProjectNotificationsPanel.styles";
@@ -167,10 +168,16 @@ export function ProjectNotificationsPanel({
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const lastReportedMsRef = useRef(0);
+  const pageVisible = usePageVisibility();
+  const timelineRefetchInterval = useAdaptivePollingResolver({
+    foregroundMs: CHAT_SECONDARY_PROJECT_BUS_POLL_MS,
+    backgroundMs: false,
+    pageVisible,
+  });
   const timelineQuery = useQuery({
     queryKey: queryKeys.projectAgentBus(),
     queryFn: ({ signal }) => listProjectAgentBusTimeline(undefined, { signal }),
-    refetchInterval: CHAT_SECONDARY_PROJECT_BUS_POLL_MS,
+    refetchInterval: timelineRefetchInterval,
   });
   const sendMutation = useMutation({
     mutationFn: ({ content }: { content: string }) => sendProjectAgentBusMessage({ content }),

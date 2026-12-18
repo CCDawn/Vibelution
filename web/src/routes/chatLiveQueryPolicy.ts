@@ -1,4 +1,8 @@
-import { resolvePollingInterval, type PollingInterval } from "../app/pollingPolicy";
+import {
+  resolvePollingInterval,
+  type AdaptivePollingTarget,
+  type PollingInterval,
+} from "../app/pollingPolicy";
 
 export const ACTIVE_INDEX_POLL_MS = 3_000;
 export const ACTIVE_BACKGROUND_SYNC_POLL_MS = 5_000;
@@ -44,6 +48,11 @@ export type ChatLiveQueryPolicy = {
   conversationsRefetchInterval: PollingInterval;
   sessionDetailRefetchInterval: PollingInterval;
   childSessionsRefetchInterval: PollingInterval;
+  /** Foreground/background inputs for adaptive polling; resolved values stay below. */
+  sessionsPolling: AdaptivePollingTarget;
+  conversationsPolling: AdaptivePollingTarget;
+  sessionDetailPolling: AdaptivePollingTarget;
+  childSessionsPolling: AdaptivePollingTarget;
   directRefetchIntervalInBackground: boolean;
   sharedRefetchIntervalInBackground: boolean;
 };
@@ -79,34 +88,58 @@ export function resolveChatLiveQueryPolicy(input: ChatLiveQueryPolicyInput): Cha
       ? ACTIVE_BACKGROUND_SYNC_POLL_MS
       : false;
   const sharedBackgroundMs = directBackgroundMs || groupBackgroundMs ? ACTIVE_BACKGROUND_SYNC_POLL_MS : false;
+  const sessionsPolling: AdaptivePollingTarget = {
+    foregroundMs: sessionIndexRailOwnsIndexQuery ? false : ACTIVE_INDEX_POLL_MS,
+    backgroundMs: directBackgroundMs,
+  };
+  const conversationsPolling: AdaptivePollingTarget = {
+    foregroundMs: directSessionStreamOwnsLiveQueries || groupStreamOwnsLiveQueries ? false : CONVERSATIONS_CATALOG_POLL_MS,
+    backgroundMs: sharedBackgroundMs,
+  };
+  const sessionDetailPolling: AdaptivePollingTarget = input.activeSessionId
+    ? {
+        foregroundMs: directSessionStreamOwnsLiveQueries ? false : ACTIVE_SESSION_DETAIL_POLL_MS,
+        backgroundMs: directBackgroundMs,
+      }
+    : { foregroundMs: false, backgroundMs: false };
+  const childSessionsPolling: AdaptivePollingTarget = input.activeRootSessionId
+    ? {
+        foregroundMs: directSessionStreamOwnsLiveQueries ? false : ACTIVE_INDEX_POLL_MS,
+        backgroundMs: directBackgroundMs,
+      }
+    : { foregroundMs: false, backgroundMs: false };
 
   return {
     directSessionStreamOwnsLiveQueries,
     groupStreamOwnsLiveQueries,
     sessionsRefetchInterval: resolvePollingInterval(
       input.chatPollingVisible,
-      sessionIndexRailOwnsIndexQuery ? false : ACTIVE_INDEX_POLL_MS,
-      { backgroundMs: directBackgroundMs },
+      sessionsPolling.foregroundMs,
+      { backgroundMs: sessionsPolling.backgroundMs },
     ),
     conversationsRefetchInterval: resolvePollingInterval(
       input.chatPollingVisible,
-      directSessionStreamOwnsLiveQueries || groupStreamOwnsLiveQueries ? false : CONVERSATIONS_CATALOG_POLL_MS,
-      { backgroundMs: sharedBackgroundMs },
+      conversationsPolling.foregroundMs,
+      { backgroundMs: conversationsPolling.backgroundMs },
     ),
     sessionDetailRefetchInterval: input.activeSessionId
       ? resolvePollingInterval(
           input.chatPollingVisible,
-          directSessionStreamOwnsLiveQueries ? false : ACTIVE_SESSION_DETAIL_POLL_MS,
-          { backgroundMs: directBackgroundMs },
+          sessionDetailPolling.foregroundMs,
+          { backgroundMs: sessionDetailPolling.backgroundMs },
         )
       : false,
     childSessionsRefetchInterval: input.activeRootSessionId
       ? resolvePollingInterval(
           input.chatPollingVisible,
-          directSessionStreamOwnsLiveQueries ? false : ACTIVE_INDEX_POLL_MS,
-          { backgroundMs: directBackgroundMs },
+          childSessionsPolling.foregroundMs,
+          { backgroundMs: childSessionsPolling.backgroundMs },
         )
       : false,
+    sessionsPolling,
+    conversationsPolling,
+    sessionDetailPolling,
+    childSessionsPolling,
     directRefetchIntervalInBackground: input.chatStartupWarmupActive || input.directSessionBackgroundSyncActive,
     sharedRefetchIntervalInBackground:
       input.chatStartupWarmupActive || input.directSessionBackgroundSyncActive || input.groupBackgroundSyncActive,
