@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- perf(frontend): 回读消息合并改用结构化内容比较与弱引用投影缓存，按 item/cell 复用 transcript 与预览并限制预览/placeholder 全文扫描
 
 ## 6.5.2 - 2026-12-18
 - perf(frontend): 思考摘要改尾部有界扫描并缓存，流式展开体只挂载尾窗并在结算或主动展开时显示全文，sanitize 结果按文本复用，展示计划改用轻量协议判断
