@@ -132,8 +132,8 @@ def _stub_fresh_start(launcher, monkeypatch, tmp_path, *, call_order):
     })
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: {})
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
-    monkeypatch.setattr(launcher, "_windows_creation_flags", lambda *, detach=False: 0)
-    monkeypatch.setattr(launcher, "_hidden_startup_info", lambda: None)
+    monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: {})
+    monkeypatch.setattr(launcher, "detached_process_kwargs", lambda **kwargs: {})
     monkeypatch.setattr(launcher, "_append_frontend_build_log", lambda payload: None)
     monkeypatch.setattr(launcher, "_remember_project_backend_port", lambda port, *, reason="": None)
     monkeypatch.setattr(launcher, "_write_state", lambda state: None)
@@ -832,14 +832,14 @@ def test_python_launcher_start_launches_backend_with_project_venv_python(monkeyp
     monkeypatch.setattr(launcher, "_remember_project_backend_port", lambda port, *, reason="": None)
     monkeypatch.setattr(launcher, "_append_frontend_build_log", lambda payload: None)
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
-    creation_flag_requests: list[bool] = []
+    detached_requests: list[bool] = []
+    detached_startupinfo = object()
 
-    def fake_windows_creation_flags(*, detach: bool = False) -> int:
-        creation_flag_requests.append(detach)
-        return 0
+    def fake_detached_process_kwargs(*, break_away_from_job: bool = True):
+        detached_requests.append(break_away_from_job)
+        return {"creationflags": 0x00000208, "startupinfo": detached_startupinfo}
 
-    monkeypatch.setattr(launcher, "_windows_creation_flags", fake_windows_creation_flags)
-    monkeypatch.setattr(launcher, "_hidden_startup_info", lambda: None)
+    monkeypatch.setattr(launcher, "detached_process_kwargs", fake_detached_process_kwargs)
     written: list[dict] = []
     monkeypatch.setattr(launcher, "_write_state", lambda state: written.append(state))
     runtime_dir.mkdir(parents=True, exist_ok=True)
@@ -847,6 +847,7 @@ def test_python_launcher_start_launches_backend_with_project_venv_python(monkeyp
     (runtime_dir / "backend.stderr.log").write_bytes(b"")
 
     popen_args: list[list[str]] = []
+    popen_kwargs: list[dict[str, object]] = []
 
     class FakeProcess:
         pid = 12345
@@ -857,6 +858,7 @@ def test_python_launcher_start_launches_backend_with_project_venv_python(monkeyp
 
     def fake_popen(args, **kwargs):
         popen_args.append(list(args))
+        popen_kwargs.append(kwargs)
         return FakeProcess()
 
     monkeypatch.setattr(launcher.subprocess, "Popen", fake_popen)
@@ -869,7 +871,14 @@ def test_python_launcher_start_launches_backend_with_project_venv_python(monkeyp
     assert state["pythonExecutable"] == str(venv_python)
     assert state["lastReason"] == "python_launcher_fresh_start"
     assert written[-1]["pythonExecutable"] == str(venv_python)
-    assert creation_flag_requests == [True]
+    assert detached_requests == [False]
+    assert popen_kwargs[0]["creationflags"] == 0x00000208
+    assert popen_kwargs[0]["startupinfo"] is detached_startupinfo
+    assert popen_kwargs[0]["stdin"] is subprocess.DEVNULL
+    assert popen_kwargs[0]["stdout"] is not None
+    assert popen_kwargs[0]["stderr"] is not None
+    assert popen_kwargs[0]["cwd"] == str(project_dir)
+    assert "start_new_session" not in popen_kwargs[0]
 
 
 def test_python_launcher_selects_venv_pythonw_on_windows(monkeypatch, tmp_path):
@@ -889,6 +898,88 @@ def test_python_launcher_selects_venv_pythonw_on_windows(monkeypatch, tmp_path):
     assert result["consoleFallbackReason"] == ""
     assert result["consoleWindowSuppressed"] is True
     assert result["creationFlagNames"] == ["DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"]
+
+
+def test_python_launcher_background_metadata_uses_shared_flag_names_without_breakaway(monkeypatch, tmp_path):
+    launcher = _load_python_launcher()
+    calls: list[bool] = []
+
+    def fake_flag_names(*, break_away_from_job: bool = True):
+        calls.append(break_away_from_job)
+        return ("DETACHED_PROCESS",)
+
+    monkeypatch.setattr(launcher, "detached_process_flag_names", fake_flag_names)
+
+    result = launcher._select_background_python(str(tmp_path / "python.exe"))
+
+    assert calls == [False]
+    assert result["creationFlagNames"] == ["DETACHED_PROCESS"]
+
+
+def test_python_launcher_waiting_commands_receive_shared_windowless_kwargs(monkeypatch, tmp_path):
+    launcher = _load_python_launcher()
+    sentinel = {"creationflags": 0x08000000, "startupinfo": object()}
+    calls: list[dict[str, object]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: dict(sentinel))
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+    monkeypatch.setattr(launcher, "_append_frontend_build_log", lambda payload: None)
+
+    launcher._run_checked(["node", "tsc"], cwd=tmp_path, label="node tsc")
+    launcher._run_capture([str(tmp_path / "git"), "--version"], cwd=tmp_path, label="git")
+    launcher._probe_python_imports("python", ["sys"], timeout=1)
+    launcher._ensure_langgraph_checkpoint_sqlite_shim("python")
+
+    monkeypatch.setattr(launcher, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "VENV_DIR", tmp_path / ".venv")
+    monkeypatch.setattr(launcher, "_bootstrap_python_executable", lambda: "python")
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_bytes(b"")
+    monkeypatch.setattr(launcher, "_venv_python_executable", lambda: venv_python)
+    launcher._create_project_virtualenv()
+
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("", encoding="utf-8")
+    monkeypatch.setattr(launcher, "REQUIREMENTS_PATH", requirements)
+    monkeypatch.setattr(launcher, "_isolated_workspace", lambda: False)
+    launcher._install_project_dependencies("python")
+
+    assert len(calls) == 6
+    for kwargs in calls:
+        assert kwargs["creationflags"] == sentinel["creationflags"]
+        assert kwargs["startupinfo"] is sentinel["startupinfo"]
+
+
+def test_python_launcher_windows_netstat_uses_shared_windowless_kwargs(monkeypatch):
+    launcher = _load_python_launcher()
+    sentinel = {"creationflags": 0x08000000, "startupinfo": object()}
+    fake_psutil = types.SimpleNamespace(
+        net_connections=lambda **kwargs: (_ for _ in ()).throw(RuntimeError())
+    )
+    monkeypatch.setitem(sys.modules, "psutil", fake_psutil)
+    monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: dict(sentinel))
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    captured: dict[str, object] = {}
+
+    def fake_run(args, **kwargs):
+        captured["args"] = list(args)
+        captured["kwargs"] = kwargs
+        return types.SimpleNamespace(
+            stdout="  TCP    127.0.0.1:8000    0.0.0.0:0    LISTENING    4242\n"
+        )
+
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+
+    assert launcher._listening_pid_for_port(8000) == 4242
+    assert captured["args"] == ["netstat", "-ano", "-p", "tcp"]
+    kwargs = captured["kwargs"]
+    assert kwargs["creationflags"] == sentinel["creationflags"]
+    assert kwargs["startupinfo"] is sentinel["startupinfo"]
 
 
 def test_python_launcher_stop_reconciles_stale_state_with_real_project_port_owner(monkeypatch):
@@ -1156,8 +1247,8 @@ def test_python_launcher_start_retires_previous_handles_before_spawn(monkeypatch
     })
     monkeypatch.setattr(launcher, "_ensure_project_python_runtime", lambda: {})
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
-    monkeypatch.setattr(launcher, "_windows_creation_flags", lambda *, detach=False: 0)
-    monkeypatch.setattr(launcher, "_hidden_startup_info", lambda: None)
+    monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: {})
+    monkeypatch.setattr(launcher, "detached_process_kwargs", lambda **kwargs: {})
     monkeypatch.setattr(launcher, "_append_frontend_build_log", lambda payload: None)
     monkeypatch.setattr(launcher, "_remember_project_backend_port", lambda port, *, reason="": None)
     written: list[dict] = []
@@ -1300,8 +1391,8 @@ def test_python_launcher_start_backend_requires_current_frontend(monkeypatch, tm
     monkeypatch.setattr(launcher, "_remember_project_backend_port", lambda port, *, reason="": None)
     monkeypatch.setattr(launcher, "_append_frontend_build_log", lambda payload: None)
     monkeypatch.setattr(launcher, "_backend_environment", lambda host: {})
-    monkeypatch.setattr(launcher, "_windows_creation_flags", lambda *, detach=False: 0)
-    monkeypatch.setattr(launcher, "_hidden_startup_info", lambda: None)
+    monkeypatch.setattr(launcher, "no_window_subprocess_kwargs", lambda **kwargs: {})
+    monkeypatch.setattr(launcher, "detached_process_kwargs", lambda **kwargs: {})
     monkeypatch.setattr(launcher, "_write_state", lambda state: None)
     runtime_dir.mkdir(parents=True, exist_ok=True)
     (runtime_dir / "backend.stdout.log").write_bytes(b"")

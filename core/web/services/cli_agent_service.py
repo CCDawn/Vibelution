@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .runtime_scene_service import record_runtime_scene_event
+from scripts.windowless_subprocess import no_window_subprocess_kwargs
 from vibelution_storage import resolve_project_runtime_home
 
 
@@ -332,7 +333,7 @@ def run_cli_agent(
             errors="replace",
             timeout=timeout_seconds,
             env=_run_environment(),
-            **_subprocess_no_window_kwargs(),
+            **no_window_subprocess_kwargs(),
         )
         duration_ms = round((time.perf_counter() - started_at) * 1000, 3)
         stdout_preview = _clip(completed.stdout or "", max_output_chars)
@@ -763,32 +764,6 @@ def _build_command_args(
         return {"args": args, "preview": preview}
 
     raise ValueError(f"Unsupported adapter id: {adapter_id}")
-
-
-def _subprocess_no_window_kwargs() -> dict[str, Any]:
-    if not _is_windows_platform():
-        return {}
-    kwargs: dict[str, Any] = {}
-    flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if flags:
-        kwargs["creationflags"] = flags
-    startupinfo = _hidden_startup_info()
-    if startupinfo is not None:
-        kwargs["startupinfo"] = startupinfo
-    return kwargs
-
-
-def _hidden_startup_info() -> subprocess.STARTUPINFO | None:
-    if not _is_windows_platform() or not hasattr(subprocess, "STARTUPINFO"):
-        return None
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= int(getattr(subprocess, "STARTF_USESHOWWINDOW", 0))
-    startupinfo.wShowWindow = int(getattr(subprocess, "SW_HIDE", 0))
-    return startupinfo
-
-
-def _is_windows_platform() -> bool:
-    return os.name == "nt"
 
 
 def _run_environment() -> dict[str, str]:

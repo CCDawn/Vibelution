@@ -49,6 +49,27 @@ if str(SUPERVISOR_ROOT) not in sys.path:
 
 from vibelution_storage import resolve_active_project_storage_paths
 
+try:
+    from scripts.windowless_subprocess import (
+        detached_process_flag_names,
+        detached_process_kwargs,
+        no_window_subprocess_kwargs,
+    )
+except ModuleNotFoundError:  # Direct execution sets sys.path[0] to scripts/.
+    import importlib.util
+
+    _windowless_spec = importlib.util.spec_from_file_location(
+        "vibelution_windowless_subprocess",
+        Path(__file__).with_name("windowless_subprocess.py"),
+    )
+    if _windowless_spec is None or _windowless_spec.loader is None:
+        raise RuntimeError("Unable to load the windowless subprocess policy.")
+    _windowless_module = importlib.util.module_from_spec(_windowless_spec)
+    _windowless_spec.loader.exec_module(_windowless_module)
+    no_window_subprocess_kwargs = _windowless_module.no_window_subprocess_kwargs
+    detached_process_kwargs = _windowless_module.detached_process_kwargs
+    detached_process_flag_names = _windowless_module.detached_process_flag_names
+
 
 def _load_log_rotation_stdlib():
     """Load log_rotation.py without importing core.logging (pydantic / config)."""
@@ -387,9 +408,8 @@ def _listening_pid_for_port(port: int) -> int:
             capture_output=True,
             timeout=3,
             check=False,
-            creationflags=_windows_creation_flags(),
-            startupinfo=_hidden_startup_info(),
             **_subprocess_text_kwargs(),
+            **no_window_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return 0
@@ -716,35 +736,6 @@ def _wait_for_started_backend(process: subprocess.Popen[bytes], port: int, host:
     return 0
 
 
-def _windows_creation_flag_names(*, detach: bool = False) -> tuple[str, ...]:
-    if os.name != "nt":
-        return ()
-    # MSDN: CREATE_NO_WINDOW is ignored when combined with DETACHED_PROCESS.
-    # Waitable children (tsc/vite/npm-cli/git): CREATE_NO_WINDOW only.
-    # True background pythonw services: DETACHED + CREATE_NEW_PROCESS_GROUP.
-    if detach:
-        return ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP")
-    return ("CREATE_NO_WINDOW",)
-
-
-def _windows_creation_flags(*, detach: bool = False) -> int:
-    if os.name != "nt":
-        return 0
-    flags = 0
-    for name in _windows_creation_flag_names(detach=detach):
-        flags |= int(getattr(subprocess, name, 0))
-    return flags
-
-
-def _hidden_startup_info() -> subprocess.STARTUPINFO | None:
-    if os.name != "nt" or not hasattr(subprocess, "STARTUPINFO"):
-        return None
-    startupinfo = subprocess.STARTUPINFO()
-    startupinfo.dwFlags |= int(getattr(subprocess, "STARTF_USESHOWWINDOW", 0))
-    startupinfo.wShowWindow = int(getattr(subprocess, "SW_HIDE", 0))
-    return startupinfo
-
-
 def _process_output_tail(value: str, *, max_lines: int = 20, max_chars: int = 4000) -> str:
     lines = [line.rstrip() for line in str(value or "").splitlines() if line.strip()]
     text = "\n".join(lines[-max_lines:])
@@ -762,10 +753,9 @@ def _run_checked(args: list[str], *, cwd: Path, label: str) -> None:
             capture_output=True,
             timeout=FRONTEND_BUILD_TIMEOUT_SECONDS,
             # Waitable + no console: never DETACHED, never npm.cmd shell.
-            creationflags=_windows_creation_flags(detach=False),
-            startupinfo=_hidden_startup_info(),
             check=False,
             **_subprocess_text_kwargs(),
+            **no_window_subprocess_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
         _append_frontend_build_log(
@@ -831,10 +821,9 @@ def _run_capture(args: list[str], *, cwd: Path, label: str, timeout: float = 15.
         capture_output=True,
         timeout=timeout,
         env=env,
-        creationflags=_windows_creation_flags(),
-        startupinfo=_hidden_startup_info(),
         check=False,
         **_subprocess_text_kwargs(),
+        **no_window_subprocess_kwargs(),
     )
     if result.returncode != 0:
         detail = _process_output_tail(result.stderr or result.stdout, max_lines=8, max_chars=1200)
@@ -1803,10 +1792,9 @@ def _probe_python_imports(python_executable: str, modules: list[str], *, timeout
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=timeout,
-            creationflags=_windows_creation_flags(),
-            startupinfo=_hidden_startup_info(),
             check=False,
             **_subprocess_text_kwargs(),
+            **no_window_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -1878,10 +1866,9 @@ def _ensure_langgraph_checkpoint_sqlite_shim(python_executable: str) -> None:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=20.0,
-            creationflags=_windows_creation_flags(),
-            startupinfo=_hidden_startup_info(),
             check=False,
             **_subprocess_text_kwargs(),
+            **no_window_subprocess_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return
@@ -1912,10 +1899,9 @@ def _create_project_virtualenv() -> None:
         cwd=str(PROJECT_ROOT),
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        creationflags=_windows_creation_flags(),
-        startupinfo=_hidden_startup_info(),
         check=False,
         **_subprocess_text_kwargs(),
+        **no_window_subprocess_kwargs(),
     )
     if result.returncode != 0 or not _venv_python_executable().exists():
         detail = _process_output_tail(result.stderr or result.stdout, max_lines=15, max_chars=2000)
@@ -1943,10 +1929,9 @@ def _install_project_dependencies(python_executable: str) -> None:
         cwd=str(PROJECT_ROOT),
         stdin=subprocess.DEVNULL,
         capture_output=True,
-        creationflags=_windows_creation_flags(),
-        startupinfo=_hidden_startup_info(),
         check=False,
         **_subprocess_text_kwargs(),
+        **no_window_subprocess_kwargs(),
     )
     if result.returncode != 0:
         detail = _process_output_tail(result.stderr or result.stdout, max_lines=15, max_chars=2000)
@@ -2072,7 +2057,7 @@ def _ensure_project_python_runtime() -> str:
 
 def _select_background_python(executable: str) -> dict[str, object]:
     raw = str(executable or "").strip()
-    creation_flag_names = list(_windows_creation_flag_names(detach=True))
+    creation_flag_names = list(detached_process_flag_names(break_away_from_job=False))
     result: dict[str, object] = {
         "pythonExecutable": raw,
         "sourcePythonExecutable": raw,
@@ -2264,9 +2249,7 @@ def _start_backend(port: int, host: str, *, no_browser: bool) -> dict:
         stdin=subprocess.DEVNULL,
         stdout=stdout,
         stderr=stderr,
-        start_new_session=True,
-        creationflags=_windows_creation_flags(detach=True),
-        startupinfo=_hidden_startup_info(),
+        **detached_process_kwargs(break_away_from_job=False),
     )
     stdout.close()
     stderr.close()

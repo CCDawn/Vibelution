@@ -26,6 +26,7 @@ from . import cli_agent_task_kernel
 from . import cli_agent_protocols
 from .terminal_screen_buffer import TerminalScreenBuffer, TerminalScreenSnapshot
 from core.logging import debug as _debug_logger
+from scripts.windowless_subprocess import no_window_subprocess_kwargs
 from vibelution_storage import resolve_project_runtime_home
 
 try:  # pragma: no cover - availability is platform/package dependent
@@ -1744,7 +1745,7 @@ def _spawn_terminal_process(args: list[str], *, cwd: str, rows: int, cols: int) 
         errors="replace",
         bufsize=0,
         env=env,
-        **cli_agent_service._subprocess_no_window_kwargs(),
+        **no_window_subprocess_kwargs(),
     )
     process = owner.process
     process._vibelution_terminal_process_owner = owner

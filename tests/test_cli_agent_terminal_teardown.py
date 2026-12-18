@@ -263,10 +263,16 @@ def test_pipe_spawn_preserves_term_without_claiming_terminal_capabilities(monkey
         captured.append(kwargs)
         return SimpleNamespace(process=process)
 
+    startupinfo = object()
     monkeypatch.setattr(cli_agent_service, "_run_environment", lambda: dict(source_env))
     monkeypatch.setattr(terminal_service, "_is_windows_platform", lambda: windows)
     monkeypatch.setattr(terminal_service, "supports_posix_terminal", lambda: False)
     monkeypatch.setattr(terminal_service, "PtyProcess", None)
+    monkeypatch.setattr(
+        terminal_service,
+        "no_window_subprocess_kwargs",
+        lambda **kwargs: {"creationflags": 0x08000000, "startupinfo": startupinfo},
+    )
     monkeypatch.setattr(terminal_service, "OwnedProcess", SimpleNamespace(spawn=spawn))
 
     spawned, transport = terminal_service._spawn_terminal_process(["codex.exe"], cwd=".", rows=24, cols=80)
@@ -276,6 +282,12 @@ def test_pipe_spawn_preserves_term_without_claiming_terminal_capabilities(monkey
     assert captured[0]["env"] == source_env
     assert captured[0]["stdin"] == subprocess.PIPE
     assert captured[0]["stdout"] == subprocess.PIPE
+    assert captured[0]["stderr"] == subprocess.STDOUT
+    assert captured[0]["creationflags"] == 0x08000000
+    assert captured[0]["startupinfo"] is startupinfo
+    assert captured[0]["text"] is True
+    assert captured[0]["encoding"] == "utf-8"
+    assert captured[0]["bufsize"] == 0
 
 
 def test_failed_conpty_adoption_keeps_known_tree_for_shutdown_retry(

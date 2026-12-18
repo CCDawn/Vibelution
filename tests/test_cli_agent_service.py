@@ -752,22 +752,48 @@ def test_cli_agent_run_tool_does_not_reuse_stale_terminal_state(monkeypatch, tmp
     assert result.get("terminalReuse") is None
 
 
-def test_windows_subprocess_kwargs_hide_console(monkeypatch):
-    class StartupInfo:
-        def __init__(self):
-            self.dwFlags = 0
-            self.wShowWindow = 0
+def test_run_cli_agent_subprocess_uses_shared_windowless_kwargs(monkeypatch, tmp_path):
+    project_root = _configure_roots(monkeypatch, tmp_path)
+    adapters = service._load_adapter_definitions()
+    adapters["codex_code"]["terminal"] = {"enabled": False}
+    monkeypatch.setattr(service, "_load_adapter_definitions", lambda: adapters)
+    monkeypatch.setattr(
+        service.shutil,
+        "which",
+        lambda candidate: r"C:\tools\codex.exe" if candidate == "codex.exe" else "",
+    )
+    startupinfo = object()
+    monkeypatch.setattr(
+        service,
+        "no_window_subprocess_kwargs",
+        lambda **kwargs: {"creationflags": 0x08000000, "startupinfo": startupinfo},
+    )
+    captured = {}
 
-    monkeypatch.setattr(service, "_is_windows_platform", lambda: True)
-    monkeypatch.setattr(service.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr(service.subprocess, "STARTUPINFO", StartupInfo, raising=False)
-    monkeypatch.setattr(service.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
-    monkeypatch.setattr(service.subprocess, "SW_HIDE", 0, raising=False)
+    def fake_run(args, **kwargs):
+        captured["args"] = list(args)
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(args, 0, stdout="done", stderr="")
 
-    kwargs = service._subprocess_no_window_kwargs()
+    monkeypatch.setattr(service.subprocess, "run", fake_run)
 
-    assert kwargs["creationflags"] & 0x08000000
-    assert kwargs["startupinfo"].dwFlags & 1
+    result = service.run_cli_agent(
+        agent_type="codex_code",
+        task="检查代码",
+        cwd=str(project_root),
+        mode="readonly",
+        timeout=7,
+    )
+
+    assert result["status"] == "ok"
+    assert result["code"] == "COMPLETED"
+    assert captured["kwargs"]["creationflags"] == 0x08000000
+    assert captured["kwargs"]["startupinfo"] is startupinfo
+    assert captured["kwargs"]["capture_output"] is True
+    assert captured["kwargs"]["timeout"] == 7
+    assert captured["kwargs"]["cwd"] == str(project_root)
+    assert not hasattr(service, "_subprocess_no_window_kwargs")
+    assert not hasattr(service, "_hidden_startup_info")
 
 
 def test_list_cli_agent_adapters_reports_availability(monkeypatch, tmp_path):
