@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- 并入服务器 msa2/main 的四个修复：授权会话可越过验证继续自主执行并标记停滞轮次；个人助理可分页汇总跨项目运行巡检（include_overview）；修复服务商启用状态透传避免可用模型被隐藏；运行巡检修复同名运行翻页漏查与无效页面污染。
 
 ## 6.5.3 - 2026-12-18
 - perf(frontend): 回读消息合并改用结构化内容比较与弱引用投影缓存，按 item/cell 复用 transcript 与预览并限制预览/placeholder 全文扫描
