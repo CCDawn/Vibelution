@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 6.7.1 - 2026-12-18
 - DeepSeek 官方预设的思考强度档位改为 low/high/max，与官方 Thinking Mode 文档一致（原先走协议族默认只剩 low/medium/high，且 medium 会被上游映射为 high）。
 - 修复未打包（unpackaged）桌面壳下「重启更新」反复提示有更新的问题：桌面壳换版判定只在打包壳（壳内冻结后端源码）时比较构建 provenance commit，未打包壳改用 `shellStale` 内容哈希作为唯一依据，避免每次提交后 commit 指针滞后不断触发换壳。
 
