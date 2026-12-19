@@ -357,6 +357,36 @@ describe("composer attachment upload statuses", () => {
     expect(markComposerAttachmentsUploading(uploading, new Set(["x"]))[0]?.uploadStatus).toBe("uploading");
   });
 
+  it("never re-uploads privacy chips and counts them outside image/document capacity", async () => {
+    const secretChip: ComposerImageAttachment = {
+      id: "secret-1",
+      file: new File([], "隐私 · 中转站密钥", { type: "application/octet-stream" }),
+      filename: "隐私 · 中转站密钥",
+      previewUrl: "",
+      sizeBytes: 0,
+      contentType: "application/octet-stream",
+      kind: "secret",
+      uploadStatus: "uploaded",
+      artifactId: "sec_1234567890abcdef",
+    };
+    chatApiMocks.uploadSessionImageAttachment.mockReset();
+    expect(needsComposerAttachmentUpload(secretChip)).toBe(false);
+    // Even a malformed secret chip without upload status never reaches the ordinary endpoint.
+    expect(needsComposerAttachmentUpload({ ...secretChip, uploadStatus: undefined, artifactId: undefined })).toBe(false);
+    const outcomes = await uploadComposerAttachmentsSettled("session-1", [secretChip]);
+    expect(outcomes).toEqual([{ id: "secret-1", status: "uploaded", artifactId: "sec_1234567890abcdef" }]);
+    expect(chatApiMocks.uploadSessionImageAttachment).not.toHaveBeenCalled();
+    expect(markComposerAttachmentsUploading([secretChip])).toEqual([secretChip]);
+
+    const image = makeAttachment("img");
+    const merged = mergeComposerAttachmentsWithRejections(
+      [secretChip, { ...secretChip, id: "secret-2" }, { ...secretChip, id: "secret-3" }, { ...secretChip, id: "secret-4" }],
+      [image],
+    );
+    expect(merged.attachments.map((item) => item.id)).toEqual(["secret-1", "secret-2", "secret-3", "secret-4", "img"]);
+    expect(merged.rejected).toEqual([]);
+  });
+
   it("lists failed chips as the retry surface", () => {
     const tray = [
       makeAttachment("ok", { uploadStatus: "uploaded", artifactId: "art-1" }),

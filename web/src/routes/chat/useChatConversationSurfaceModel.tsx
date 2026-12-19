@@ -1,4 +1,4 @@
-import { useMemo, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import type { NavigateFunction } from "react-router-dom";
 
 import type {
@@ -22,8 +22,16 @@ import { teamWorkspaceRoute } from "../teams/researchWorkspaceModel";
 import {
   ChatComposerPlusMenu,
   type ChatComposerKnowledgeReferenceState,
+  type ChatComposerSecretAttachmentInput,
+  type ChatComposerSecretRequest,
   type ChatComposerSessionReferenceOption,
 } from "./ChatComposerPlusMenu";
+import {
+  isPersonalAssistantSession,
+  resolveAssistantSecretRequest,
+  resolveVisibleSecretRequest,
+} from "./assistantSecretRequest";
+import type { ComposerImageAttachment } from "./chatComposerSubmitModel";
 import type { ChatComposerBudgetControl } from "./ChatComposerBudgetPopover";
 import type {
   ChatConversationComposerBridge,
@@ -34,6 +42,7 @@ import type { ComposerCacheUsageModel } from "../../components/conversation/comp
 import type { UpdateAgentPermissionPresetInput } from "./useAgentPermissionPresetMutation";
 
 const EMPTY_SESSION_CHANGED_FILES: string[] = [];
+const EMPTY_COMPOSER_ATTACHMENTS: readonly ComposerImageAttachment[] = [];
 
 type ConversationBridgeProps = Omit<ComponentProps<typeof ChatConversationComposerBridge>, "fallback">;
 
@@ -149,6 +158,7 @@ export type ChatConversationSurfaceModelInput = {
   activeGroupRoom: { title: string } | null | undefined;
   activeGroupTeam: { teamId: string } | null | undefined;
   activeGroupTeamOwned: boolean;
+  activeImageAttachments?: readonly ComposerImageAttachment[];
   activePromptSuggestionEnabled: boolean;
   activeSessionAgent: AgentInstance | null | undefined;
   activeSessionId: string | null;
@@ -173,6 +183,7 @@ export type ChatConversationSurfaceModelInput = {
   financeSurface: boolean;
   handleAddComposerAttachments: NonNullable<ConversationViewProps["onAddComposerAttachments"]>;
   handleAddComposerReference: NonNullable<ConversationViewProps["onAddComposerReference"]>;
+  handleAddSecretAttachment?: (input: ChatComposerSecretAttachmentInput) => Promise<void>;
   handleCancelEditMessage: () => void;
   handleComposerChange: ConversationViewProps["onComposerChange"];
   handleConversationStreamingFramePaint: NonNullable<ConversationViewProps["onStreamingFramePaint"]>;
@@ -248,6 +259,7 @@ export function useChatConversationSurfaceModel({
   activeGroupRoom,
   activeGroupTeam,
   activeGroupTeamOwned,
+  activeImageAttachments,
   activePromptSuggestionEnabled,
   activeSessionAgent,
   activeSessionId,
@@ -268,6 +280,7 @@ export function useChatConversationSurfaceModel({
   financeSurface,
   handleAddComposerAttachments,
   handleAddComposerReference,
+  handleAddSecretAttachment,
   handleCancelEditMessage,
   handleComposerChange,
   handleConversationStreamingFramePaint,
@@ -328,6 +341,38 @@ export function useChatConversationSurfaceModel({
   turnModelControl,
   verifiedCompanionMode
 }: ChatConversationSurfaceModelInput): ChatConversationSurfaceModel | null {
+  const personalAssistantSession = isPersonalAssistantSession(detail, activeSessionAgent);
+  const resolvedSecretRequest = useMemo(
+    () => (personalAssistantSession ? resolveAssistantSecretRequest(detail) : null),
+    [detail, personalAssistantSession],
+  );
+  const [dismissedSecretRequestKeys, setDismissedSecretRequestKeys] = useState<string[]>([]);
+  useEffect(() => {
+    setDismissedSecretRequestKeys([]);
+  }, [activeSessionId]);
+  const dismissResolvedSecretRequest = useCallback(() => {
+    if (!resolvedSecretRequest) return;
+    setDismissedSecretRequestKeys((current) => (
+      current.includes(resolvedSecretRequest.key) ? current : [...current, resolvedSecretRequest.key]
+    ));
+  }, [resolvedSecretRequest]);
+  const handleComposerAttachSecret = useCallback(async (input: ChatComposerSecretAttachmentInput) => {
+    if (!handleAddSecretAttachment) return;
+    await handleAddSecretAttachment(input);
+    dismissResolvedSecretRequest();
+  }, [dismissResolvedSecretRequest, handleAddSecretAttachment]);
+  const secretAttachmentTray = activeImageAttachments ?? EMPTY_COMPOSER_ATTACHMENTS;
+  const visibleSecretRequest = personalAssistantSession
+    ? resolveVisibleSecretRequest(resolvedSecretRequest, dismissedSecretRequestKeys, secretAttachmentTray)
+    : null;
+  const composerSecretRequest = useMemo<ChatComposerSecretRequest | null>(() => (
+    visibleSecretRequest
+      ? {
+          purpose: visibleSecretRequest.purpose,
+          ...(visibleSecretRequest.label ? { label: visibleSecretRequest.label } : {}),
+        }
+      : null
+  ), [visibleSecretRequest]);
   // Conversation surface model, memoized so unrelated workbench renders (rails,
   // dialogs, composer state) do not re-render ConversationView: the memo gate
   // lives on ConversationView and needs stable prop references. The streaming
@@ -384,6 +429,11 @@ export function useChatConversationSurfaceModel({
           lang={lang}
           attachmentDisabled={companionConversationComposer.attachmentInputDisabled}
           onAddAttachments={handleAddComposerAttachments}
+          {...(personalAssistantSession && handleAddSecretAttachment ? {
+            onAttachSecret: handleComposerAttachSecret,
+            secretRequest: composerSecretRequest,
+            onSecretRequestDismiss: dismissResolvedSecretRequest,
+          } : {})}
           onConsolidateMemory={handleConsolidateMemory}
           sessionReferences={composerSessionReferenceOptions}
           onAddSessionReference={handleAddComposerReference}
@@ -542,9 +592,18 @@ export function useChatConversationSurfaceModel({
       activeGroupRoom,
       activeGroupTeam,
       activeGroupTeamOwned,
+      activeImageAttachments,
       activePromptSuggestionEnabled,
       activeSessionAgent,
       activeSessionId,
+      personalAssistantSession,
+      resolvedSecretRequest,
+      visibleSecretRequest,
+      composerSecretRequest,
+      dismissedSecretRequestKeys,
+      dismissResolvedSecretRequest,
+      handleComposerAttachSecret,
+      handleAddSecretAttachment,
       agentDirectSessionMismatch,
       agentPermissionPresetMutation,
       agentPrimaryDirectSessionId,

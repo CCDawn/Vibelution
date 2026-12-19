@@ -39,6 +39,21 @@ export function createSubmittedAttachmentPreviews(
   const urls: string[] = [];
   try {
     const previews = attachments.map((attachment): ConversationAttachment => {
+      if (attachment.kind === "secret") {
+        // Privacy chips are masked references only: never mint an object URL
+        // or preview URL for the staged `sec_` token.
+        return {
+          artifactId: attachment.artifactId || `local-${submissionId}-${attachment.id}`,
+          filename: attachment.filename,
+          url: "",
+          imageUrl: "",
+          downloadUrl: "",
+          contentType: attachment.contentType,
+          sizeBytes: attachment.sizeBytes,
+          kind: "user_secret",
+          status: "ready",
+        };
+      }
       const url = URL.createObjectURL(attachment.file);
       urls.push(url);
       return {

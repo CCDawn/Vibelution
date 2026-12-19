@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 from uuid import uuid4
@@ -45,6 +47,7 @@ from core.web.routes.session_turn_models import (
     SessionBudgetParametersResponse,
     SessionLlmOptionsResponse,
     SessionModelParametersPayload,
+    SessionSecretAttachmentResponse,
     SessionTurnCommandResponse,
 )
 from core.web.services.runtime_scene_service import record_runtime_scene_event
@@ -248,6 +251,97 @@ async def _read_session_attachment_registration(request: Request) -> dict:
             detail="Invalid JSON attachment registration payload.",
         )
     return payload
+
+
+_SESSION_SECRET_ATTACHMENT_MAX_BODY_BYTES = 64 * 1024
+
+
+def _session_secret_attachment_error(status_code: int, detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail=detail,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _session_agent_has_personal_assistant_profile(conversation: dict[str, Any]) -> bool:
+    agent_id = str(conversation.get("agent_id") or conversation.get("agentId") or "").strip()
+    if not agent_id:
+        return False
+    agent = session_service.get_agent(agent_id, include_archived=True, include_activity=False)
+    metadata = agent.get("metadata") if isinstance(agent, dict) else None
+    return isinstance(metadata, dict) and bool(metadata.get("personalAssistantProfile"))
+
+
+async def _read_bounded_session_secret_attachment_body(request: Request) -> bytes:
+    content_length = _content_length_from_request(request)
+    if content_length is not None and content_length > _SESSION_SECRET_ATTACHMENT_MAX_BODY_BYTES:
+        raise _session_secret_attachment_error(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            "Private attachment payload is too large.",
+        )
+    body = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(body) + len(chunk) > _SESSION_SECRET_ATTACHMENT_MAX_BODY_BYTES:
+            raise _session_secret_attachment_error(
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                "Private attachment payload is too large.",
+            )
+        body.extend(chunk)
+    return bytes(body)
+
+
+def _parse_session_secret_attachment_payload(body: bytes) -> tuple[str, str]:
+    """Strictly parse ``{value}`` / ``{value,label}`` without echoing the value.
+
+    Hand-rolled (no Pydantic field validation on the secret value) so no
+    validation error can embed the submitted plaintext in a 422 response.
+    """
+
+    from core.assistant_runtime import secret_attachments
+
+    def reject() -> HTTPException:
+        return _session_secret_attachment_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Invalid private attachment payload.",
+        )
+
+    def unique_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = value
+        return result
+
+    try:
+        payload = json.loads(body, object_pairs_hook=unique_object_pairs)
+    except (ValueError, UnicodeError, RecursionError):
+        raise reject() from None
+    if type(payload) is not dict:
+        raise reject()
+    if set(payload) not in ({"value"}, {"value", "label"}):
+        raise reject()
+    value = payload["value"]
+    if (
+        type(value) is not str
+        or not value.strip()
+        or len(value) > secret_attachments.SECRET_MAX_VALUE_CHARS
+    ):
+        raise reject()
+    label = ""
+    if "label" in payload:
+        raw_label = payload["label"]
+        if (
+            type(raw_label) is not str
+            or len(raw_label) > secret_attachments.SECRET_MAX_LABEL_CHARS
+            or any(unicodedata.category(char) == "Cc" for char in raw_label)
+        ):
+            raise reject()
+        label = raw_label
+    return value, label
 
 
 def _store_session_attachment_from_local_path(session_id: str, registration: dict) -> dict:
@@ -1093,6 +1187,59 @@ async def session_upload_attachment(session_id: str, request: Request) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/attachments/secret",
+    status_code=status.HTTP_201_CREATED,
+    response_model=SessionSecretAttachmentResponse,
+    response_model_exclude_unset=True,
+)
+async def session_upload_secret_attachment(
+    session_id: str,
+    request: Request,
+    response: Response,
+) -> dict:
+    """Stage one personal-assistant privacy attachment in process memory.
+
+    Only personal-assistant sessions may call this endpoint. The plaintext goes
+    straight into the in-process secret store and never appears in the response,
+    logs, events, errors, or session state; only the one-shot ``sec_`` token and
+    value-free metadata return.
+    """
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        conversation = session_service._ensure_session_mutable(session_id)
+    except SessionNotFoundError as exc:
+        raise _session_secret_attachment_error(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    except SessionValidationError as exc:
+        raise _session_secret_attachment_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            str(exc),
+        ) from exc
+    if not _session_agent_has_personal_assistant_profile(conversation):
+        raise _session_secret_attachment_error(
+            status.HTTP_403_FORBIDDEN,
+            "Private attachments are only available for personal assistant sessions.",
+        )
+    body = await _read_bounded_session_secret_attachment_body(request)
+    value, label = _parse_session_secret_attachment_payload(body)
+
+    from core.assistant_runtime import secret_attachments
+
+    try:
+        token = secret_attachments.issue_secret_attachment(value, "secret", label=label)
+    except ValueError:
+        raise _session_secret_attachment_error(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Invalid private attachment payload.",
+        ) from None
+    metadata = secret_attachments.secret_attachment_metadata(token) or {}
+    result: dict[str, str] = {"attachmentId": token, "kind": "user_secret"}
+    if metadata.get("label"):
+        result["label"] = metadata["label"]
+    return result
 
 
 @router.post(

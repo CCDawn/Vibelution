@@ -30,6 +30,7 @@ export const MENTAL_MODEL_TOGGLE_STORAGE_KEY = "vibelution.chat.mentalModelEnabl
 export const RUNTIME_STATUS_TOGGLE_STORAGE_KEY = "vibelution.chat.runtimeStatusEnabled";
 export const MAX_COMPOSER_IMAGE_ATTACHMENTS = 4;
 export const MAX_COMPOSER_DOCUMENT_ATTACHMENTS = 4;
+export const MAX_COMPOSER_SECRET_ATTACHMENTS = 4;
 export const MAX_COMPOSER_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_COMPOSER_DOCUMENT_BYTES = 2 * 1024 * 1024;
 export { COMPOSER_IMAGE_ACCEPT_TYPES, COMPOSER_DOCUMENT_ACCEPT_EXTENSIONS };
@@ -73,6 +74,10 @@ export type ComposerAttachmentUploadOutcome =
 
 /** An attachment still needs an upload unless a previous attempt produced its artifact. */
 export function needsComposerAttachmentUpload(attachment: ComposerImageAttachment): boolean {
+  if (attachment.kind === "secret") {
+    // Privacy chips always travel as their already-staged `sec_` reference.
+    return false;
+  }
   return !(attachment.uploadStatus === "uploaded" && Boolean(attachment.artifactId));
 }
 
@@ -115,9 +120,11 @@ export async function uploadComposerAttachmentsSettled(
   sessionId: string,
   attachments: readonly ComposerImageAttachment[],
 ): Promise<ComposerAttachmentUploadOutcome[]> {
-  const settled = await Promise.allSettled(
-    attachments.map((attachment) => uploadSessionImageAttachment(sessionId, attachment)),
-  );
+  const uploads: Array<Promise<{ artifactId: string }>> = attachments.map((attachment) =>
+    attachment.kind === "secret"
+      ? Promise.resolve({ artifactId: attachment.artifactId ?? "" })
+      : uploadSessionImageAttachment(sessionId, attachment));
+  const settled = await Promise.allSettled(uploads);
   return settled.map((result, index) => {
     const attachment = attachments[index];
     if (!attachment) {
@@ -182,7 +189,9 @@ export function clearSessionImageAttachments(
   sessionId: string,
 ) {
   const attachments = current[sessionId] ?? [];
-  attachments.forEach((attachment) => URL.revokeObjectURL(attachment.previewUrl));
+  attachments.forEach((attachment) => {
+    if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+  });
   const { [sessionId]: _removed, ...remaining } = current;
   return remaining;
 }
@@ -195,7 +204,9 @@ export function clearUnsupportedSessionImageAttachments(
   const attachments = current[sessionId] ?? [];
   const images = attachments.filter((attachment) => attachment.kind === "image");
   if (!images.length) return current;
-  images.forEach((attachment) => URL.revokeObjectURL(attachment.previewUrl));
+  images.forEach((attachment) => {
+    if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+  });
   const documents = attachments.filter((attachment) => attachment.kind !== "image");
   if (documents.length) {
     return { ...current, [sessionId]: documents };
@@ -352,7 +363,7 @@ export function removeSessionImageAttachment(
 ) {
   const attachments = current[sessionId] ?? [];
   const removed = attachments.find((attachment) => attachment.id === attachmentId);
-  if (removed) {
+  if (removed?.previewUrl) {
     URL.revokeObjectURL(removed.previewUrl);
   }
   return {
@@ -519,17 +530,29 @@ export function mergeComposerAttachmentsWithRejections(
     maxTotal?: number;
     maxImages?: number;
     maxDocuments?: number;
+    maxSecrets?: number;
   } = {},
 ) {
   const maxTotal = options.maxTotal ?? MAX_COMPOSER_IMAGE_ATTACHMENTS + MAX_COMPOSER_DOCUMENT_ATTACHMENTS;
   const maxImages = options.maxImages ?? MAX_COMPOSER_IMAGE_ATTACHMENTS;
   const maxDocuments = options.maxDocuments ?? MAX_COMPOSER_DOCUMENT_ATTACHMENTS;
+  const maxSecrets = options.maxSecrets ?? MAX_COMPOSER_SECRET_ATTACHMENTS;
   let imageCount = 0;
   let documentCount = 0;
+  let secretCount = 0;
   const rejected: ComposerImageAttachment[] = [];
   const kept: ComposerImageAttachment[] = [];
   for (const item of [...existing, ...incoming]) {
-    const atTotalLimit = kept.length >= maxTotal;
+    if (item.kind === "secret") {
+      if (secretCount >= maxSecrets) {
+        rejected.push(item);
+        continue;
+      }
+      kept.push(item);
+      secretCount += 1;
+      continue;
+    }
+    const atTotalLimit = imageCount + documentCount >= maxTotal;
     const atKindLimit = item.kind === "document" ? documentCount >= maxDocuments : imageCount >= maxImages;
     if (atTotalLimit || atKindLimit) {
       rejected.push(item);

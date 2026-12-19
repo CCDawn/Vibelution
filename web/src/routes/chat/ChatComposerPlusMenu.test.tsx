@@ -103,9 +103,17 @@ describe("ChatComposerPlusMenu contract", () => {
     expect(stylesSource).toContain("secretBody");
   });
 
-  it("never wires the private attachment entry into ordinary chat surfaces", () => {
-    // The shared chat surface model mounts the plus menu without the secret prop.
-    expect(chatSurfaceSource).not.toContain("onAttachSecret");
+  it("gates the private attachment entry to personal-assistant sessions in the shared chat surface", () => {
+    // Ordinary sessions never receive the secret props: resolution and prop
+    // wiring both sit behind the PA gate.
+    expect(chatSurfaceSource).toContain("isPersonalAssistantSession(detail, activeSessionAgent)");
+    expect(chatSurfaceSource).toContain("personalAssistantSession ? resolveAssistantSecretRequest(detail) : null");
+    expect(chatSurfaceSource).toContain("...(personalAssistantSession && handleAddSecretAttachment ? {");
+    expect(chatSurfaceSource).toContain("onAttachSecret: handleComposerAttachSecret");
+    expect(chatSurfaceSource).toContain("secretRequest: composerSecretRequest");
+    expect(chatSurfaceSource).toContain("onSecretRequestDismiss: dismissResolvedSecretRequest");
+    expect(chatSurfaceSource).toContain(": {})");
+    expect(chatSurfaceSource).not.toContain("onAttachSecret={");
   });
 });
 

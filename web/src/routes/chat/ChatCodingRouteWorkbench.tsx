@@ -185,6 +185,7 @@ import {
 import { useChatToolApprovalBridge } from "./useChatToolApprovalBridge";
 import { useChatComposerBridgeState } from "./useChatComposerBridgeState";
 import { useChatConversationSurfaceModel } from "./useChatConversationSurfaceModel";
+import { useWorkspaceSecretAttachmentAdd } from "./useWorkspaceSecretAttachment";
 import { useChatGroupRoomViewModel } from "./useChatGroupRoomViewModel";
 import { ChatSessionWorkspacePanel } from "./ChatSessionWorkspacePanel";
 import { ChatCodingStatusRail } from "./ChatCodingStatusRail";
@@ -2332,6 +2333,14 @@ export function ChatCodingRouteWorkbench() {
     isModelParametersSavePending: isModelParametersSavePendingNow,
   });
   rebaseComposerPreviewOwnersRef.current = rebaseComposerPreviewOwners;
+  const handleAddSecretAttachment = useWorkspaceSecretAttachmentAdd({
+    activeSessionId,
+    detail,
+    activeSessionAgent,
+    activeImageAttachments,
+    setSessionImageAttachments,
+    lang,
+  });
   const activePromptSuggestionEnabled = activeSessionId
     ? promptSuggestionEnabledBySession[activeSessionId] ?? readStoredPromptSuggestionToggle(activeSessionId)
     : false;
@@ -3268,6 +3277,7 @@ export function ChatCodingRouteWorkbench() {
     activeGroupRoom,
     activeGroupTeam,
     activeGroupTeamOwned,
+    activeImageAttachments,
     activePromptSuggestionEnabled,
     activeSessionAgent,
     activeSessionId,
@@ -3287,6 +3297,7 @@ export function ChatCodingRouteWorkbench() {
     financeSurface,
     handleAddComposerAttachments,
     handleAddComposerReference,
+    handleAddSecretAttachment,
     handleCancelEditMessage,
     handleComposerChange,
     handleConversationStreamingFramePaint,

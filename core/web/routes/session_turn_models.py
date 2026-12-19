@@ -8,7 +8,7 @@ absent instead of being filled with empty defaults.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -45,6 +45,21 @@ class SessionAttachmentResponse(BaseModel):
     sizeBytes: int = 0
     kind: str = ""
     status: str = ""
+
+
+class SessionSecretAttachmentResponse(BaseModel):
+    """Value-free receipt for a staged privacy attachment.
+
+    Only the one-shot ``sec_`` reference id, the channel kind, and the optional
+    normalized display label ever leave the server; the plaintext stays in the
+    in-process secret store.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    attachmentId: str
+    kind: Literal["user_secret"] = "user_secret"
+    label: str | None = None
 
 
 class SessionLlmOptionsResponse(BaseModel):

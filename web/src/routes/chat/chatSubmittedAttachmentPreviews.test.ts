@@ -23,4 +23,36 @@ describe("submitted attachment preview leases", () => {
     expect(revoke).toHaveBeenCalledExactlyOnceWith(attachments[0].url);
     client.clear();
   });
+
+  it("keeps privacy chips as masked references without minting object URLs", () => {
+    const client = new QueryClient();
+    client.setQueryData(queryKeys.session("s1"), { id: "s1", messages: [] });
+    const create = vi.spyOn(URL, "createObjectURL");
+    const token = `sec_${"a".repeat(24)}`;
+    const attachments = createSubmittedAttachmentPreviews(client, "s1", "submit-2", [{
+      id: "secret-1",
+      file: new File([], "隐私 · 中转站密钥", { type: "application/octet-stream" }),
+      filename: "隐私 · 中转站密钥",
+      previewUrl: "",
+      contentType: "application/octet-stream",
+      sizeBytes: 0,
+      kind: "secret",
+      uploadStatus: "uploaded",
+      artifactId: token,
+    }]);
+
+    expect(create).not.toHaveBeenCalled();
+    expect(attachments).toEqual([{
+      artifactId: token,
+      filename: "隐私 · 中转站密钥",
+      url: "",
+      imageUrl: "",
+      downloadUrl: "",
+      contentType: "application/octet-stream",
+      sizeBytes: 0,
+      kind: "user_secret",
+      status: "ready",
+    }]);
+    client.clear();
+  });
 });

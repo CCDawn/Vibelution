@@ -752,6 +752,101 @@ export function registerSessionImageAttachmentFromPath(
   );
 }
 
+const SESSION_SECRET_ATTACHMENT_ID_PATTERN = /^sec_[A-Za-z0-9_-]{16,64}$/;
+const SESSION_SECRET_VALUE_MAX_CHARS = 8192;
+const SESSION_SECRET_LABEL_MAX_CHARS = 120;
+const SESSION_SECRET_LABEL_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+
+export type SessionSecretAttachmentUpload = {
+  attachmentId: string;
+  kind: "user_secret";
+  label?: string;
+};
+
+function parseSessionSecretAttachmentUpload(result: unknown): SessionSecretAttachmentUpload {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error("隐私附件暂存响应无效。");
+  }
+  const record = result as Record<string, unknown>;
+  const keys = Object.keys(record);
+  const allowedKeySet = keys.length === 2
+    ? keys.every((key) => key === "attachmentId" || key === "kind")
+    : keys.length === 3
+      ? keys.every((key) => key === "attachmentId" || key === "kind" || key === "label")
+      : false;
+  if (
+    !allowedKeySet
+    || typeof record.attachmentId !== "string"
+    || !SESSION_SECRET_ATTACHMENT_ID_PATTERN.test(record.attachmentId)
+    || record.kind !== "user_secret"
+  ) {
+    throw new Error("隐私附件暂存响应无效。");
+  }
+  if (!Object.prototype.hasOwnProperty.call(record, "label")) {
+    return { attachmentId: record.attachmentId, kind: "user_secret" };
+  }
+  if (
+    typeof record.label !== "string"
+    || record.label.length > SESSION_SECRET_LABEL_MAX_CHARS
+    || SESSION_SECRET_LABEL_CONTROL_CHARS.test(record.label)
+  ) {
+    throw new Error("隐私附件暂存响应无效。");
+  }
+  return {
+    attachmentId: record.attachmentId,
+    kind: "user_secret",
+    label: record.label,
+  };
+}
+
+/**
+ * Stage one personal-assistant privacy attachment in process memory.
+ *
+ * The plaintext rides only the request body; the response is a value-free
+ * `sec_` receipt. Local and transport errors never echo the submitted value.
+ */
+export async function uploadSessionSecretAttachment(
+  sessionId: string,
+  value: string,
+  label?: string,
+): Promise<SessionSecretAttachmentUpload> {
+  const normalizedSessionId = String(sessionId ?? "").trim();
+  if (!normalizedSessionId) {
+    throw new Error("会话标识无效。");
+  }
+  const rawValue = String(value ?? "");
+  if (!rawValue.trim()) {
+    throw new Error("请粘贴隐私内容后再提交。");
+  }
+  if (rawValue.length > SESSION_SECRET_VALUE_MAX_CHARS) {
+    throw new Error("隐私内容过长。");
+  }
+  const normalizedLabel = String(label ?? "").trim();
+  if (
+    normalizedLabel.length > SESSION_SECRET_LABEL_MAX_CHARS
+    || SESSION_SECRET_LABEL_CONTROL_CHARS.test(normalizedLabel)
+  ) {
+    throw new Error("显示名无效。");
+  }
+  const payload = normalizedLabel
+    ? { value: rawValue, label: normalizedLabel }
+    : { value: rawValue };
+  let result: unknown;
+  try {
+    result = await fetchJson<unknown>(
+      `/api/sessions/${encodeURIComponent(normalizedSessionId)}/attachments/secret`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    );
+  } catch {
+    throw new Error("隐私附件暂存失败，请重试。");
+  }
+  return parseSessionSecretAttachmentUpload(result);
+}
+
 /** Exact native snapshot the operator chose to continue; stale clicks fail closed. */
 export type SessionContinuationExpectation = {
   turnId: string;

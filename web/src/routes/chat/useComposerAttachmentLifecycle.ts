@@ -131,6 +131,10 @@ export function useComposerAttachmentPreview({
     }
     let changed = false;
     const restored = attachments.map((attachment) => {
+      if (attachment.kind === "secret") {
+        // Privacy chips carry no preview bytes; never mint an object URL.
+        return attachment;
+      }
       let owned = owners!.get(attachment.id);
       if (!owned) {
         owned = { file: attachment.file, previewUrl: attachment.previewUrl };
