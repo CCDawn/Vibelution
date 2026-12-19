@@ -6,6 +6,8 @@ import {
   agentPurgePreviewIsValid,
   autonomyActionIsKnown,
   autonomyApprovalPreviewIsValid,
+  branchCleanupExecutePreviewIsValid,
+  platformCleanupExecutePreviewIsValid,
   platformManagementActionIsKnown,
   platformManagementPreviewIsValid,
   preferenceProposalPreviewIsValid,
@@ -973,5 +975,74 @@ describe("Conversation subscription acceptance criteria", () => {
       assistantTargets: { subscription_id: "watch-1", command: "pause" } };
     expect(conversationSubscriptionPreviewIsValid(control)).toBe(true);
     expect(conversationSubscriptionPreviewIsValid({ ...control, assistantTargets: { ...control.assistantTargets, acceptance_criteria: [criterion] } })).toBe(false);
+  });
+});
+
+describe("cleanup approvals", () => {
+  const planId = "pcp_" + "a".repeat(32);
+  const fingerprint = "b".repeat(64);
+  const platformSummary = {
+    argumentKeys: ["action", "arguments_json"],
+    assistantAction: "platform_cleanup_execute",
+    assistantTargets: { planId, fingerprint },
+    assistantOperationDescription: "执行个人助理制定的一次性平台清理计划。",
+  };
+  const branchSummary = {
+    argumentKeys: ["action", "arguments_json"],
+    assistantAction: "branch_cleanup_execute",
+    assistantTargets: { instanceIds: ["worktree:clean", "worktree:dirty"], allowUnmerged: true, allowDirty: false },
+    assistantOperationDescription: "删除选中的分支实例。",
+  };
+
+  it.each(["branch_cleanup_plan", "branch_cleanup_execute", "platform_cleanup_overview", "platform_cleanup_plan", "platform_cleanup_execute"])(
+    "registers the native cleanup action %s",
+    action => expect(managementApprovalActionIsKnown(action)).toBe(true),
+  );
+
+  it("renders complete platform cleanup approvals and blocks incomplete or forged scopes", () => {
+    expect(platformCleanupExecutePreviewIsValid(platformSummary)).toBe(true);
+    for (const lang of ["zh", "en"] as const) {
+      const text = toolApprovalActionPreview(platformSummary, "personal_assistant_manage_tool", lang);
+      expect(text).toContain(planId);
+      expect(text).toContain(fingerprint);
+      expect(text).not.toContain("无法核对");
+      expect(text).not.toContain("cannot be verified");
+    }
+    for (const invalid of [
+      { ...platformSummary, assistantTargets: { planId } },
+      { ...platformSummary, assistantTargets: { ...platformSummary.assistantTargets, fingerprint: "f".repeat(63) } },
+      { ...platformSummary, assistantTargets: { ...platformSummary.assistantTargets, extra: "x" } },
+      { ...platformSummary, assistantDetailsOmitted: true },
+      { ...platformSummary, assistantOperationDescription: "" },
+      { ...platformSummary, extra: "forged" },
+    ]) {
+      expect(platformCleanupExecutePreviewIsValid(invalid)).toBe(false);
+      expect(toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "zh")).toContain("参数无法核对");
+    }
+  });
+
+  it("renders every branch instance and both cleanup overrides", () => {
+    expect(branchCleanupExecutePreviewIsValid(branchSummary)).toBe(true);
+    const zh = toolApprovalActionPreview(branchSummary, "personal_assistant_manage_tool", "zh");
+    for (const value of ["worktree:clean", "worktree:dirty", "允许未合入 main: 是", "允许存在未提交改动: 否"]) expect(zh).toContain(value);
+    const en = toolApprovalActionPreview(branchSummary, "personal_assistant_manage_tool", "en");
+    expect(en).toContain("Allow unmerged: yes");
+    expect(en).toContain("Allow uncommitted changes: no");
+    for (const invalid of [
+      { ...branchSummary, assistantTargets: { ...branchSummary.assistantTargets, instanceIds: [] } },
+      { ...branchSummary, assistantTargets: { ...branchSummary.assistantTargets, allowUnmerged: "yes" } },
+      { ...branchSummary, assistantTargets: { ...branchSummary.assistantTargets, allowDirty: null } },
+      { ...branchSummary, assistantDetailsOmitted: true },
+    ]) {
+      expect(branchCleanupExecutePreviewIsValid(invalid)).toBe(false);
+      expect(toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "zh")).toContain("参数无法核对");
+    }
+  });
+
+  it("names an invalid cleanup plan action instead of showing the generic assistant label", () => {
+    const invalid = { argumentKeys: ["action", "arguments_json"], assistantAction: "platform_cleanup_plan", assistantArgumentsInvalid: true };
+    const text = toolApprovalActionPreview(invalid, "personal_assistant_manage_tool", "zh");
+    expect(text).toContain("制定平台清理计划");
+    expect(text).toContain("参数无法核对");
   });
 });

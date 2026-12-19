@@ -177,8 +177,6 @@ def resolve_tool_approval_request(
     *,
     decision: str,
 ) -> dict[str, Any]:
-    from core.assistant_runtime.provider_approval import PROVIDER_APPROVAL_ACTIONS
-
     normalized_decision = str(decision or "").strip()
     if normalized_decision not in _VALID_DECISIONS:
         raise ToolApprovalError(f"unsupported tool approval decision: {normalized_decision or '<empty>'}")
@@ -191,7 +189,6 @@ def resolve_tool_approval_request(
         if request.external_task_id and normalized_decision not in {"decline", "cancel"}:
             raise ToolApprovalConflictError("external task approvals require a bound preview")
         if (request.tool_name == "personal_assistant_manage_tool"
-                and request.argument_summary.get("assistantAction") in (PROVIDER_APPROVAL_ACTIONS | {"authorization_recover", "team_run"})
                 and request.argument_summary.get("assistantArgumentsInvalid") is True
                 and normalized_decision not in {"decline", "cancel"}):
             raise ToolApprovalConflictError("approval arguments cannot be verified")
@@ -1812,11 +1809,37 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             return {"assistantAction": action, "assistantTargets": validated.model_dump()}
         except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
             return {"assistantAction": action, "assistantArgumentsInvalid": True}
+    if isinstance(action, str) and action in {"branch_cleanup_plan", "platform_cleanup_overview", "platform_cleanup_plan"}:
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+        if not is_launcher_assistant_process():
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
+        try:
+            if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+                raise ValueError("Invalid cleanup plan arguments")
+            raw = args.get("arguments_json")
+            values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
+            if not isinstance(values, dict):
+                raise ValueError("Invalid cleanup plan arguments")
+            if action == "branch_cleanup_plan":
+                from core.web.services.local_assistant.branch_cleanup_actions import BranchCleanupPlan
+                BranchCleanupPlan.model_validate(values)
+                description = "只读查看分支实例清理计划，不删除或修改任何数据。"
+            else:
+                from core.web.services.local_assistant import platform_cleanup_actions as cleanup
+                model = cleanup.PlatformCleanupOverview if action == "platform_cleanup_overview" else cleanup.PlatformCleanupPlan
+                model.model_validate(values)
+                description = ("只读查看平台清理总览，不删除或修改任何数据。" if action == "platform_cleanup_overview"
+                               else "只读制定一次性平台清理计划，不删除或修改任何数据；计划 30 分钟内有效。")
+            return {"assistantAction": action, "assistantOperationDescription": description}
+        except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
     if action == "branch_cleanup_execute":
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         if not is_launcher_assistant_process():
-            return {"assistantArgumentsInvalid": True}
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
         try:
+            if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+                raise ValueError("Invalid branch cleanup arguments")
             raw = args.get("arguments_json")
             values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
             if not isinstance(values, dict):
@@ -1834,8 +1857,10 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
     if action == "platform_cleanup_execute":
         from core.infrastructure.native_runtime import is_launcher_assistant_process
         if not is_launcher_assistant_process():
-            return {"assistantArgumentsInvalid": True}
+            return {"assistantAction": action, "assistantArgumentsInvalid": True}
         try:
+            if set(args) - {"action", "arguments_json", "_cancel_checker"}:
+                raise ValueError("Invalid platform cleanup arguments")
             raw = args.get("arguments_json")
             values = json.loads(raw) if isinstance(raw, str) and len(raw) <= 16000 else None
             if not isinstance(values, dict):

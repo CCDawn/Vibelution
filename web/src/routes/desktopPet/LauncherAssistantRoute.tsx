@@ -48,7 +48,7 @@ import { DEFAULT_PET_PREFERENCES } from "./desktopPetPreferences";
 import { usePetCompletion } from "./usePetCompletion";
 import { ChatToolApprovalDialog } from "../chat/ChatToolApprovalDialog";
 import { toolApprovalRiskLabel } from "../chat/toolApprovalLabels";
-import { agentArchivePreviewIsValid, agentPurgePreviewIsValid, autonomyActionIsKnown, autonomyApprovalPreviewIsValid, authorizationRecoverPreviewIsValid, authorizationUpgradePreviewIsValid, browserInteractPreviewIsValid, conversationSubscriptionActionIsKnown, conversationSubscriptionPreviewIsValid, dispatchWritePreviewIsValid, launcherAgentCreatePreviewIsValid, operatorImageUploadPreviewIsValid, preferenceProposalPreviewIsValid, projectLifecyclePreviewIsValid, recoveryPreviewIsValid, managementApprovalActionIsKnown, platformManagementActionIsKnown, platformManagementPreviewIsValid, toolApprovalActionPreview, toolApprovalDisplayName, teamRunPreviewIsValid } from "../chat/toolApprovalPreview";
+import { agentArchivePreviewIsValid, agentPurgePreviewIsValid, autonomyActionIsKnown, autonomyApprovalPreviewIsValid, authorizationRecoverPreviewIsValid, authorizationUpgradePreviewIsValid, branchCleanupExecutePreviewIsValid, browserInteractPreviewIsValid, conversationSubscriptionActionIsKnown, conversationSubscriptionPreviewIsValid, dispatchWritePreviewIsValid, launcherAgentCreatePreviewIsValid, operatorImageUploadPreviewIsValid, preferenceProposalPreviewIsValid, projectLifecyclePreviewIsValid, recoveryPreviewIsValid, managementApprovalActionIsKnown, platformCleanupExecutePreviewIsValid, platformManagementActionIsKnown, platformManagementPreviewIsValid, toolApprovalActionPreview, toolApprovalDisplayName, teamRunPreviewIsValid } from "../chat/toolApprovalPreview";
 import { providerModelApprovalPreviewIsValid } from "../chat/providerApprovalPreview";
 import { agentConfigurationApprovalActionIsKnown, agentConfigurationApprovalPreviewIsValid } from "../chat/agentConfigurationApprovalPreview";
 import { launcherTeamActionIsKnown, launcherTeamPreviewIsValid, launcherTeamActionPreview, launcherTeamActionTitle } from "./teamManagementApprovalPreview";
@@ -146,6 +146,8 @@ function approvalAcceptDisabled(request: SessionToolApprovalRequest): boolean {
     || summary?.assistantAction === "authorization_recover" && !authorizationRecoverPreviewIsValid(summary)
     || summary?.assistantAction === "dispatch_write" && !dispatchWritePreviewIsValid(summary)
     || summary?.assistantAction === "project_lifecycle" && !projectLifecyclePreviewIsValid(summary)
+    || summary?.assistantAction === "platform_cleanup_execute" && !platformCleanupExecutePreviewIsValid(summary)
+    || summary?.assistantAction === "branch_cleanup_execute" && !branchCleanupExecutePreviewIsValid(summary)
     || summary?.assistantAction === "operator_image_upload" && !operatorImageUploadPreviewIsValid(summary)
     || summary?.assistantAction === "browser_interact" && !browserInteractPreviewIsValid(summary)
     || ["preference_proposal_accept", "preference_proposal_reject"].includes(String(summary?.assistantAction)) && !preferenceProposalPreviewIsValid(summary)

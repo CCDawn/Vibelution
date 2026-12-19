@@ -261,6 +261,36 @@ export function launcherAgentCreatePreviewIsValid(summary: Record<string, unknow
     && displayable(name, 120) && displayable(model, 200);
 }
 
+const CLEANUP_APPROVAL_FIELDS = new Set(["argumentKeys", "assistantAction", "assistantTargets", "assistantOperationDescription"]);
+
+function cleanupApprovalShapeIsValid(summary: Record<string, unknown> | null | undefined, action: string): summary is Record<string, unknown> {
+  if (!summary || summary.assistantAction !== action || summary.assistantArgumentsInvalid || summary.assistantDetailsOmitted) return false;
+  if (Object.keys(summary).some(key => !CLEANUP_APPROVAL_FIELDS.has(key))) return false;
+  if (summary.argumentKeys !== undefined && !previewArray(value => typeof value === "string" && value.length <= 160, 24)(summary.argumentKeys)) return false;
+  if (typeof summary.assistantOperationDescription !== "string" || !summary.assistantOperationDescription
+    || Array.from(summary.assistantOperationDescription).length > 512) return false;
+  try { return JSON.stringify(summary).length <= 16000; } catch { return false; }
+}
+
+/** Only a complete cleanup plan identity can make the destructive action approvable. */
+export function platformCleanupExecutePreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
+  if (!cleanupApprovalShapeIsValid(summary, "platform_cleanup_execute")) return false;
+  const targets = summary.assistantTargets;
+  return previewRecord(targets) && Object.keys(targets).length === 2
+    && typeof targets.planId === "string" && /^pcp_[0-9a-f]{32}(?![\s\S])/.test(targets.planId)
+    && typeof targets.fingerprint === "string" && /^[0-9a-f]{64}(?![\s\S])/.test(targets.fingerprint);
+}
+
+/** Branch cleanup must show every selected instance and both override flags. */
+export function branchCleanupExecutePreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
+  if (!cleanupApprovalShapeIsValid(summary, "branch_cleanup_execute")) return false;
+  const targets = summary.assistantTargets;
+  return previewRecord(targets) && Object.keys(targets).length === 3
+    && previewArray(value => previewText(value, 300), 50)(targets.instanceIds)
+    && (targets.instanceIds as unknown[]).length > 0
+    && previewOneOf(true, false)(targets.allowUnmerged) && previewOneOf(true, false)(targets.allowDirty);
+}
+
 /** Archive approval binds project, target, stable request and lossless CAS. */
 export function agentArchivePreviewIsValid(summary: Record<string, unknown> | null | undefined): boolean {
   if (!summary || summary.assistantAction !== "agent_archive" || summary.assistantArgumentsInvalid
@@ -767,6 +797,31 @@ export function toolApprovalActionPreview(
       return [title, `${lang === "zh" ? "项目" : "Project"}: ${identity.project_id}`,
         `${lang === "zh" ? "操作" : "Operation"}: ${operations[identity.operation][lang === "zh" ? 0 : 1]}`,
         `${lang === "zh" ? "请求 ID" : "Request ID"}: ${identity.request_id}`].join("\n");
+    }
+    if (action === "platform_cleanup_execute") {
+      if (!platformCleanupExecutePreviewIsValid(summary)) {
+        return `${title}\n${lang === "zh" ? "参数无法核对，请拒绝并重新发起。" : "Arguments cannot be verified. Decline and request again."}`;
+      }
+      const identity = targets as Record<string, string>;
+      return [title,
+        lang === "zh" ? "执行一次性平台清理计划；计划过期、指纹不符或条目已受保护时不会执行。" : "Run the one-shot platform cleanup plan; expired plans, mismatched fingerprints, or newly protected items are not cleaned.",
+        `${lang === "zh" ? "计划 ID" : "Plan ID"}: ${identity.planId}`,
+        `${lang === "zh" ? "计划指纹" : "Plan fingerprint"}: ${identity.fingerprint}`,
+        ...(summary.assistantOperationDescription ? [summary.assistantOperationDescription as string] : []),
+      ].join("\n");
+    }
+    if (action === "branch_cleanup_execute") {
+      if (!branchCleanupExecutePreviewIsValid(summary)) {
+        return `${title}\n${lang === "zh" ? "参数无法核对，请拒绝并重新发起。" : "Arguments cannot be verified. Decline and request again."}`;
+      }
+      const scope = targets as { instanceIds: string[]; allowUnmerged: boolean; allowDirty: boolean };
+      return [title,
+        ...(summary.assistantOperationDescription ? [summary.assistantOperationDescription as string] : []),
+        `${lang === "zh" ? "待清理实例" : "Instances to clean up"}:`,
+        ...scope.instanceIds.map(id => `- ${id}`),
+        `${lang === "zh" ? "允许未合入 main" : "Allow unmerged"}: ${scope.allowUnmerged ? (lang === "zh" ? "是" : "yes") : (lang === "zh" ? "否" : "no")}`,
+        `${lang === "zh" ? "允许存在未提交改动" : "Allow uncommitted changes"}: ${scope.allowDirty ? (lang === "zh" ? "是" : "yes") : (lang === "zh" ? "否" : "no")}`,
+      ].join("\n");
     }
     if (action === "dispatch_write") {
       if (!dispatchWritePreviewIsValid(summary)) {

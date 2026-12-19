@@ -201,6 +201,94 @@ def test_cleanup_execute_approval_summary_projects_plan_identity(monkeypatch):
     assert non_launcher.get("assistantArgumentsInvalid") is True
 
 
+def test_readonly_cleanup_approval_summaries_identify_action_and_reject_invalid(monkeypatch):
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
+    overview = tool_approvals._assistant_management_summary(
+        {"action": "platform_cleanup_overview", "arguments_json": "{}"}
+    )
+    assert overview["assistantAction"] == "platform_cleanup_overview"
+    assert "只读" in overview["assistantOperationDescription"]
+    assert "assistantArgumentsInvalid" not in overview
+    valid_plan = {"rules": [{"category": "frontend_builds", "older_than_days": 1}]}
+    plan = tool_approvals._assistant_management_summary(
+        {"action": "platform_cleanup_plan", "arguments_json": json.dumps(valid_plan)}
+    )
+    assert plan["assistantAction"] == "platform_cleanup_plan"
+    assert "只读" in plan["assistantOperationDescription"]
+    assert "assistantArgumentsInvalid" not in plan
+    invalid = tool_approvals._assistant_management_summary(
+        {"action": "platform_cleanup_plan",
+         "arguments_json": json.dumps({"rules": [{"category": "frontend_builds", "older_than_days": 0}]})}
+    )
+    assert invalid["assistantAction"] == "platform_cleanup_plan"
+    assert invalid["assistantArgumentsInvalid"] is True
+    extra = tool_approvals._assistant_management_summary(
+        {"action": "platform_cleanup_overview", "arguments_json": "{}", "extra": True}
+    )
+    assert extra == {"assistantAction": "platform_cleanup_overview", "assistantArgumentsInvalid": True}
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: False)
+    non_launcher = tool_approvals._assistant_management_summary(
+        {"action": "platform_cleanup_plan", "arguments_json": json.dumps(valid_plan)}
+    )
+    assert non_launcher == {"assistantAction": "platform_cleanup_plan", "assistantArgumentsInvalid": True}
+
+
+def test_invalid_cleanup_approval_cannot_be_accepted_through_resolution(monkeypatch):
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
+    outcomes = []
+    kwargs = dict(
+        session_id="cleanup-session",
+        turn_id="turn-a",
+        agent_id="assistant-a",
+        call_id="call-invalid-plan",
+        tool_name="personal_assistant_manage_tool",
+        tool_args={"action": "platform_cleanup_plan",
+                   "arguments_json": json.dumps({"rules": [{"category": "frontend_builds", "older_than_days": 0}]})},
+        approval="always",
+        risk="destructive",
+        decision_fingerprint="policy-a",
+        config_revision=1,
+        config_hash="config-a",
+        permission_preset="request_approval",
+        timeout_seconds=5,
+    )
+
+    def run():
+        outcomes.append(tool_approvals.authorize_or_wait(**kwargs))
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 3
+        request = None
+        while time.monotonic() < deadline:
+            pending = tool_approvals.list_tool_approval_requests("cleanup-session", status="pending")
+            if pending:
+                request = pending[0]
+                break
+            time.sleep(0.01)
+        assert request is not None
+        assert request["argumentSummary"]["assistantAction"] == "platform_cleanup_plan"
+        assert request["argumentSummary"]["assistantArgumentsInvalid"] is True
+        with pytest.raises(tool_approvals.ToolApprovalConflictError, match="cannot be verified"):
+            tool_approvals.resolve_tool_approval_request(
+                "cleanup-session", request["requestId"], decision="accept"
+            )
+        assert tool_approvals.get_tool_approval_request("cleanup-session", request["requestId"])["status"] == "pending"
+        tool_approvals.resolve_tool_approval_request(
+            "cleanup-session", request["requestId"], decision="decline"
+        )
+        worker.join(timeout=3)
+        assert not worker.is_alive()
+        assert outcomes and outcomes[0].allowed is False
+    finally:
+        for pending in tool_approvals.list_tool_approval_requests("cleanup-session", status="pending"):
+            tool_approvals.resolve_tool_approval_request(
+                "cleanup-session", pending["requestId"], decision="cancel"
+            )
+        worker.join(timeout=3)
+
+
 def test_cleanup_execute_action_routes_engine_and_requires_governance(monkeypatch, tmp_path):
     root = tmp_path / "root"
     monkeypatch.setattr(cleanup, "_resolve_project_root", lambda runtime: (root, None))

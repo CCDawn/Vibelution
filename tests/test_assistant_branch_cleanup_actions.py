@@ -370,6 +370,19 @@ def test_execute_approval_summary_projects_instance_list(monkeypatch):
         "action": "branch_cleanup_execute", "arguments_json": "{}"})["assistantArgumentsInvalid"] is True
 
 
+def test_plan_approval_summary_projects_readonly_action(monkeypatch):
+    monkeypatch.setattr("core.infrastructure.native_runtime.is_launcher_assistant_process",
+                        lambda: True)
+    summary = _assistant_management_summary({
+        "action": "branch_cleanup_plan", "arguments_json": "{}"})
+    assert summary["assistantAction"] == "branch_cleanup_plan"
+    assert "只读" in summary["assistantOperationDescription"]
+    assert "assistantArgumentsInvalid" not in summary
+    invalid = _assistant_management_summary({
+        "action": "branch_cleanup_plan", "arguments_json": json.dumps({"extra": True})})
+    assert invalid == {"assistantAction": "branch_cleanup_plan", "assistantArgumentsInvalid": True}
+
+
 class _StubHostService:
     """Minimal stand-in for the bound DispatchService facade."""
 

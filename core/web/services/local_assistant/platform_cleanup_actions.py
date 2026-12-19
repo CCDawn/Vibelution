@@ -74,7 +74,10 @@ class PlatformCleanupOverview(Arguments):
 
 class CleanupRule(Arguments):
     category: CleanupCategory
-    older_than_days: int | None = Field(default=None, ge=0, le=3650)
+    older_than_days: int | None = Field(
+        default=None, ge=0, le=3650,
+        description="整类保留最小龄期（天）：仅 quarantine_expired 可为 0，其他类别必须至少 1（null 表示使用默认保留策略）。",
+    )
     keep_newest: int | None = Field(default=None, ge=0, le=1000)
     item_ids: list[Annotated[str, Field(pattern=_ITEM_ID_PATTERN)]] | None = Field(
         default=None, min_length=1, max_length=_MAX_ITEM_IDS
@@ -158,7 +161,7 @@ def contracts() -> dict[str, dict[str, Any]]:
             "governed": False,
             "description": (
                 "只读制定一次平台清理计划（不删除），按已登记类别与条件"
-                "（older_than_days、keep_newest、item_ids、max_bytes）选择有界条目，"
+                "（older_than_days、keep_newest、item_ids、max_bytes；older_than_days 仅 quarantine_expired 可为 0，其余类别最小为 1）选择有界条目，"
                 "含已归档会话、失效会话目录记录、已归档 Agent、旧日志文件等新增类别；"
                 "返回 planId、fingerprint、30 分钟过期时间、预计释放/隔离摘要与规则统计；"
                 "不接受任意路径；活跃会话、Agent 直接绑定/任务引用/有子会话的会话、受保护或 active Agent、"

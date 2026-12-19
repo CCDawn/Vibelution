@@ -219,6 +219,37 @@ describe("Launcher permission composer toolbar integration", () => {
     expect(calls("resolveApproval")).toHaveLength(0);
   });
 
+  it("allows a complete platform cleanup execute approval and sends its original request ID once", async () => {
+    const planId = "pcp_" + "a".repeat(32);
+    const fingerprint = "b".repeat(64);
+    await renderRoute({ approval: true, summary: {
+      argumentKeys: ["action", "arguments_json"], assistantAction: "platform_cleanup_execute",
+      assistantTargets: { planId, fingerprint },
+      assistantOperationDescription: "执行个人助理制定的一次性平台清理计划。",
+    } });
+    const approval = container.querySelector<HTMLElement>('[data-chat-tool-approval-variant="composer"]')!;
+    expect(approval.textContent).toContain(planId);
+    expect(approval.textContent).toContain(fingerprint);
+    const accept = [...approval.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.includes("允许本次"))!;
+    expect(accept.disabled).toBe(false);
+    await act(async () => accept.click()); await settle();
+    expect(calls("resolveApproval").map(([request]) => request)).toEqual([{ operation: "resolveApproval", requestId: "original-approval", decision: "accept" }]);
+  });
+
+  it("keeps malformed cleanup approvals unapprovable", async () => {
+    await renderRoute({ approval: true, summary: {
+      argumentKeys: ["action", "arguments_json"], assistantAction: "platform_cleanup_execute",
+      assistantTargets: { planId: "pcp_" + "a".repeat(32) },
+      assistantOperationDescription: "执行个人助理制定的一次性平台清理计划。",
+    } });
+    const approval = container.querySelector<HTMLElement>('[data-chat-tool-approval-variant="composer"]')!;
+    expect(approval.textContent).toContain("参数无法核对");
+    const accept = [...approval.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent?.includes("允许本次"))!;
+    expect(accept.disabled).toBe(true);
+    await act(async () => accept.click()); await settle();
+    expect(calls("resolveApproval")).toHaveLength(0);
+  });
+
   it("shows an honest disabled control for a legacy host and keeps the existing model and plus controls", async () => {
     await renderRoute({ oldHost: true });
     const footer = container.querySelector('[data-launcher-management-permission]')!;
