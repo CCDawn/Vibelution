@@ -3422,7 +3422,7 @@ export function ChatCodingRouteWorkbench() {
   const cliAgentLaunchEnabled = chatRouteSelection.kind === "session"
     && ordinarySessionNotificationsEnabled && !embeddedSurface && !sessionBrowserVisible && !paneDock.showCenterPane
     && !tempSessionShell && Boolean(detail && detail.id === activeSessionId
-      && !detail.readOnly && !detail.externalTaskSession && !detail.teamId && !detail.hiddenFromIndex && !detail.parentSessionId
+      && !detail.readOnly && !detail.teamId && !detail.hiddenFromIndex && !detail.parentSessionId
       && (!detail.sessionKind || detail.sessionKind === "main")
       && (!detail.conversationIndexKind || ["user_chat", "personal_agent"].includes(detail.conversationIndexKind))
       && (!detail.conversationIndexVisibility || detail.conversationIndexVisibility === "user_visible")

@@ -39,9 +39,6 @@ export type ChatConversationComposerBridgeLabels = {
   sessionBusyQueuePlaceholder: string;
   /** ZCode followUpQueue state: items already queued, further input appends. */
   sessionBusyQueuedPlaceholder: string;
-  /** External-task session input placeholder / persistent notice. */
-  externalTaskSessionPlaceholder?: string;
-  externalTaskSessionNotice?: string;
 };
 
 export type ChatConversationComposerBridgeInput = {
@@ -55,7 +52,6 @@ export type ChatConversationComposerBridgeInput = {
   labels: ChatConversationComposerBridgeLabels;
   references: readonly SessionReferenceAttachment[];
   readOnly?: boolean;
-  externalTaskSession?: boolean;
   followupQueue?: ComposerQueueItem[];
   safeGuidancePending: boolean;
   sessionBusy: boolean;
@@ -76,7 +72,6 @@ export type ChatConversationComposerBridgeState = {
   attachmentInputDisabled: boolean;
   attachments: ConversationComposerAttachment[];
   disabled: boolean;
-  inputLocked?: boolean;
   editUserMessageDisabled: boolean;
   editingMessageId?: string;
   error: string;
@@ -102,7 +97,6 @@ type BridgeManagedConversationProps =
   | "composerAttachmentInputDisabled"
   | "composerAttachments"
   | "composerDisabled"
-  | "composerInputLocked"
   | "composerError"
   | "followupQueue"
   | "composerGuidance"
@@ -173,25 +167,18 @@ export function buildConversationComposerBridgeState(
 ): ChatConversationComposerBridgeState {
   const hasSession = Boolean(input.sessionId);
   const isEditingMessage = Boolean(input.editTargetMessageId);
-  const externalTaskSession = Boolean(input.externalTaskSession);
-  const inputLocked = externalTaskSession;
   // Submission acknowledgement and native execution are separate sources.
   const hasDraftContent = Boolean(input.value.trim());
   const hasAttachments = input.imageAttachments.length > 0;
   const hasReferences = input.references.length > 0;
-  const canContinue = input.continueAvailable && !input.readOnly && !inputLocked && !isEditingMessage && !hasDraftContent && !hasAttachments && !hasReferences
+  const canContinue = input.continueAvailable && !isEditingMessage && !hasDraftContent && !hasAttachments && !hasReferences
     && !input.followupQueue?.length;
   const stopPending = input.stopPending || input.sessionStopping;
   const actionMode = input.sessionBusy || input.submitPending || stopPending ? "stop" : canContinue ? "continue" : "send";
   const pending = input.submitPending || stopPending;
-  const disabled = Boolean(input.readOnly) || inputLocked || !hasSession
+  const disabled = Boolean(input.readOnly) || !hasSession
     || input.submitPending;
-  const externalTaskNotice = externalTaskSession
-    ? input.labels.externalTaskSessionNotice ?? input.labels.readOnlySession ?? input.labels.messageInputPlaceholder
-    : "";
-  const actionDisabled = inputLocked
-    ? (actionMode === "stop" ? input.submitPending || stopPending : true)
-    : Boolean(input.readOnly) || !hasSession || (
+  const actionDisabled = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
       ? input.submitPending || stopPending
       : input.submitPending || (actionMode !== "continue" && !hasDraftContent && !hasAttachments && !hasReferences)
@@ -199,9 +186,7 @@ export function buildConversationComposerBridgeState(
   // Structural lock only: an empty draft is never decided here. The island
   // reads the live draft, so a keystroke followed by Enter must not wait for
   // the debounced mirror that produces input.value.
-  const actionDisabledByState = inputLocked
-    ? (actionMode === "stop" ? input.submitPending || stopPending : true)
-    : Boolean(input.readOnly) || !hasSession || (
+  const actionDisabledByState = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
       ? input.submitPending || stopPending
       : input.submitPending
@@ -215,8 +200,6 @@ export function buildConversationComposerBridgeState(
   // each other above one input read as one broken state.
   const placeholder = input.readOnly
     ? input.labels.readOnlySession ?? input.labels.loadingSession
-    : externalTaskSession
-    ? input.labels.externalTaskSessionPlaceholder ?? input.labels.readOnlySession ?? input.labels.loadingSession
     : !hasSession
     ? input.labels.loadingSession
     : input.sessionBusy && !stopPending && !input.guidance
@@ -237,12 +220,11 @@ export function buildConversationComposerBridgeState(
     attachmentInputDisabled: disabled || Boolean(input.editTargetMessageId),
     attachments: mapChatComposerImageAttachments(input.imageAttachments),
     disabled,
-    inputLocked,
-    editUserMessageDisabled: Boolean(input.readOnly) || inputLocked || input.submitPending,
+    editUserMessageDisabled: Boolean(input.readOnly) || input.submitPending,
     editingMessageId: input.editTargetMessageId,
     error: input.error ?? "",
     followupQueue: [...(input.followupQueue ?? [])],
-    guidance: externalTaskNotice || input.guidance || "",
+    guidance: input.guidance ?? "",
     interruptGuidancePending: input.interruptGuidancePending,
     modeNotice: isEditingMessage ? input.labels.editMessageModeNotice : "",
     modeTargetPreview: isEditingMessage ? input.editTargetPreview?.trim() ?? "" : "",
@@ -290,7 +272,7 @@ export const ChatConversationComposerBridge = memo(function ChatConversationComp
   );
   useChatStartupPresentation({
     sessionId,
-    enabled: !props.companionMode && !composer.readOnly && !composer.inputLocked,
+    enabled: !props.companionMode && !composer.readOnly,
     transcriptPending: Boolean(props.transcriptPending),
   });
   const terminalActivityLoggedRef = useRef("");
@@ -346,7 +328,7 @@ export const ChatConversationComposerBridge = memo(function ChatConversationComp
     <LazyConversationView
       key={conversationViewKey}
       {...props}
-      turnModelControl={composer.readOnly || composer.inputLocked ? undefined : props.turnModelControl}
+      turnModelControl={composer.readOnly ? undefined : props.turnModelControl}
       sessionId={sessionId}
       messages={messages}
       activeTurnMessage={streamedActiveTurnMessage}
@@ -355,7 +337,6 @@ export const ChatConversationComposerBridge = memo(function ChatConversationComp
       composerDraftStore={draftStore}
       composerPlaceholder={composer.placeholder}
       composerDisabled={composer.disabled}
-      composerInputLocked={composer.inputLocked}
       regenerateDisabled={composer.disabled || props.regenerateDisabled}
       branchVersionSwitchDisabled={composer.disabled || props.branchVersionSwitchDisabled}
       composerActionDisabled={composer.actionDisabledByState}

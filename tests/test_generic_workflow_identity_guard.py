@@ -63,7 +63,12 @@ def test_incomplete_external_identity_remains_fail_closed(metadata):
     assert is_external_session(conversation)
     with pytest.raises(ApprovalBindingError):
         validate_external_session_submit(conversation=conversation, session_id="unknown-session",
-                                         message_source="raw", message_metadata={})
+                                         message_source="external_agent_task",
+                                         message_metadata={"source": "external_agent_task",
+                                                           "taskId": "eat-" + "a" * 32,
+                                                           "effectivePermissionProfile": "read_only"})
+    validate_external_session_submit(conversation=conversation, session_id="unknown-session",
+                                     message_source="raw", message_metadata={})
 
 
 def test_live_external_binding_overrides_generic_looking_metadata():

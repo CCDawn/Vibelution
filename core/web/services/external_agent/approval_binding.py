@@ -72,12 +72,12 @@ def is_external_session(conversation: Any) -> bool:
 
 def validate_external_session_submit(*, conversation: Any, session_id: str,
                                      message_source: str, message_metadata: Any) -> None:
-    """Permit only the registered native task to submit its own bound turn."""
-    marked = is_external_session(conversation)
-    if not marked and message_source != "external_agent_task":
-        return
-    metadata = conversation.get("metadata") if isinstance(conversation, dict) else None
+    """Bind external-task turns; ordinary workbench turns submit freely."""
     message = message_metadata if isinstance(message_metadata, dict) else {}
+    if message_source != "external_agent_task" and message.get("source") != "external_agent_task":
+        return
+    marked = is_external_session(conversation)
+    metadata = conversation.get("metadata") if isinstance(conversation, dict) else None
     if not marked or not isinstance(metadata, dict) or metadata.get("source") != "external_agent_task":
         raise ApprovalBindingError("external session identity unavailable")
     task_id = metadata.get("externalTaskId")

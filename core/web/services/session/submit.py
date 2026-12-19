@@ -2945,9 +2945,6 @@ def _resubmit_session_user_message(
     admit_lock = _session_submit_admit_lock(conversation_id)
     admit_lock.acquire()
     try:
-        from core.web.services.external_agent.approval_binding import is_external_session
-        if is_external_session(s.load_session_chat_state(s.PROJECT_ROOT, conversation_id)):
-            raise s.SessionValidationError("外部任务会话不能通过编辑或重试重新派遣。")
         with (s._CHAT_STATE_LOCK if _safe_retry_expected is not None else nullcontext()):
             if normalized_client_submission_id:
                 accepted_events = journal_bridge.load_session_conversation_events_by_correlation(

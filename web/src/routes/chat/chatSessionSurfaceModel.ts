@@ -488,5 +488,5 @@ export function buildAgentSessionTabs(options: {
 
 /** Parameter editors require this session's current, writable detail snapshot. */
 export function canLoadSessionParameters(sessionId: string | null, detail: SessionDetail | undefined): boolean {
-  return Boolean(sessionId && detail?.id === sessionId && !detail.provisionalTranscript && !detail.readOnly && !detail.externalTaskSession);
+  return Boolean(sessionId && detail?.id === sessionId && !detail.provisionalTranscript && !detail.readOnly);
 }

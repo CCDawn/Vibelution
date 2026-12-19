@@ -13,13 +13,14 @@ from core.web.services.session import queued_turns, worker
 from tests.test_external_agent_task_service import FakeRuntime, _service
 
 
-def test_external_persisted_queue_is_not_claimed_after_binding_loss(tmp_path, monkeypatch):
+def test_external_user_queue_drains_and_ordinary_submit_is_allowed(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "operator-data"))
     monkeypatch.setattr(developer_sandbox, "is_developer_mode_enabled", lambda: False)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", Path(tmp_path))
     monkeypatch.setattr(session_service, "_is_session_running", lambda *_: False)
     monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda *_: None)
     monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(queued_turns, "capture_accepted_prompt_config", lambda *a, **k: None)
     session_id = "external-queued-session"
     save_chat_state(tmp_path, {"version": 1, "active_conversation_id": session_id, "conversations": [{
         "conversation_id": session_id, "title": "external", "agent_id": "coder",
@@ -29,18 +30,46 @@ def test_external_persisted_queue_is_not_claimed_after_binding_loss(tmp_path, mo
         mental_model_enabled=None, runtime_status_enabled=None, turn_mode="", write_intent=False,
         client_submission_id="queue-id")
     submitted = []
-    real_submit = session_service.submit_session_message
+    monkeypatch.setattr(session_service, "submit_session_message",
+        lambda *a, **kw: submitted.append((a, kw)) or {"accepted": True})
+    assert queued_turns.drain_session_queued_turns(session_id) is True
+    rows = queued_turns.session_queued_turn_rows(load_session_chat_state(tmp_path, session_id))
+    assert rows == []
+    assert len(submitted) == 1
+    assert submitted[0][0][0] == session_id
+    assert submitted[0][0][1] == "queued"
+    assert submitted[0][1]["message_source"] == queued_turns.DRAINED_TURN_MESSAGE_SOURCE
+    conversation = load_session_chat_state(tmp_path, session_id)
+    validate_external_session_submit(conversation=conversation, session_id=session_id,
+        message_source="raw", message_metadata={})
+    with pytest.raises(ApprovalBindingError):
+        validate_external_session_submit(conversation=conversation, session_id=session_id,
+            message_source="external_agent_task",
+            message_metadata={"source": "external_agent_task", "taskId": "task-1",
+                              "effectivePermissionProfile": "read_only"})
+
+
+def test_external_machine_notice_queue_stays_blocked(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "operator-data"))
+    monkeypatch.setattr(developer_sandbox, "is_developer_mode_enabled", lambda: False)
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", Path(tmp_path))
+    monkeypatch.setattr(session_service, "_is_session_running", lambda *_: False)
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda *_: None)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *_args, **_kwargs: None)
+    session_id = "external-notice-session"
+    save_chat_state(tmp_path, {"version": 1, "active_conversation_id": session_id, "conversations": [{
+        "conversation_id": session_id, "title": "external", "agent_id": "coder",
+        "metadata": {"source": "external_agent_task", "externalTaskId": "task-1", "effectivePermissionProfile": "read_only"},
+    }]})
+    queued_turns.enqueue_session_runtime_notice(session_id, kind=queued_turns.KIND_TASK_NOTIFICATION,
+        content="notice", source_id="notice-1")
+    submitted = []
     monkeypatch.setattr(session_service, "submit_session_message", lambda *a, **kw: submitted.append((a, kw)))
     assert queued_turns.drain_session_queued_turns(session_id) is False
     rows = queued_turns.session_queued_turn_rows(load_session_chat_state(tmp_path, session_id))
-    assert len(rows) == 1 and rows[0]["status"] == "queued"
+    assert len(rows) == 1 and rows[0]["kind"] == queued_turns.KIND_TASK_NOTIFICATION
+    assert rows[0]["status"] == "queued"
     assert submitted == []
-    monkeypatch.setattr(session_service, "submit_session_message", real_submit)
-    with pytest.raises(session_service.SessionValidationError):
-        session_service.submit_session_message(session_id, "direct bypass")
-    with pytest.raises(session_service.SessionValidationError):
-        session_service.regenerate_session_message(session_id, "message-1")
-    assert len(queued_turns.session_queued_turn_rows(load_session_chat_state(tmp_path, session_id))) == 1
 
 
 def test_native_submit_requires_matching_live_identity_and_profile():

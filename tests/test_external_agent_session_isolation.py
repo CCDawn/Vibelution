@@ -90,3 +90,30 @@ def test_external_task_session_is_hidden_and_does_not_change_active_conversation
     visible_detail = session_service.get_session_detail(visible["id"])
     assert visible_detail is not None
     assert visible_detail["externalTaskSession"] is False
+    session_service._set_session_running(external["id"], False)
+    follow_up = session_service.submit_session_message(
+        external["id"], "Workbench follow-up", lightweight_response=True
+    )
+    assert follow_up["accepted"] is True
+    follow_up_detail = session_service.get_session_detail(external["id"])
+    assert follow_up_detail is not None
+    assert any(
+        str(message.get("content") or "") == "Workbench follow-up"
+        for message in list(follow_up_detail.get("messages") or [])
+    )
+    follow_up_message_id = next(
+        str(message.get("id") or "")
+        for message in reversed(list(follow_up_detail.get("messages") or []))
+        if str(message.get("role") or "") == "user"
+        and str(message.get("content") or "") == "Workbench follow-up"
+    )
+    session_service._set_session_running(external["id"], False)
+    session_service.edit_and_resubmit_session_message(
+        external["id"], follow_up_message_id, "Edited workbench follow-up"
+    )
+    edited_detail = session_service.get_session_detail(external["id"])
+    assert edited_detail is not None
+    assert any(
+        str(message.get("content") or "") == "Edited workbench follow-up"
+        for message in list(edited_detail.get("messages") or [])
+    )

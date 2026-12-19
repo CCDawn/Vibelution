@@ -80,13 +80,10 @@ export function resolveComposerPrimaryAction(input: {
   composerValue: string;
   hasAttachments: boolean;
   hasReferences: boolean;
-  inputLocked?: boolean;
 }): ComposerPrimaryAction {
   const hasDraft = Boolean(input.composerValue.trim()) || input.hasAttachments || input.hasReferences;
   if (input.actionMode === "stop") {
-    // A locked composer cannot queue or steer a draft; keep stop as the only
-    // primary action even when an old draft remains visible.
-    if (!hasDraft || input.inputLocked) return "stop";
+    if (!hasDraft) return "stop";
     // ZCode parity (default "queue" interaction behavior): the round primary
     // button queues the draft while a turn runs. Immediate steering stays on
     // Ctrl/Cmd+Enter and the queued row's steer action, never the primary.

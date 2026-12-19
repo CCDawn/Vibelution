@@ -77,7 +77,11 @@ def test_damaged_external_task_cannot_submit_with_native_source(tmp_path, monkey
     session = session_service.create_chat_session(title="Damaged", created_by=source, lightweight=True,
         session_metadata={"source": source, "externalTaskId": "eat-a12", "runtimeRevision": "a" * 40})
     with pytest.raises(session_service.SessionValidationError):
-        session_service.submit_session_message(session["id"], "must not run", lightweight_response=True)
+        session_service.submit_session_message(
+            session["id"], "must not run", message_source="external_agent_task",
+            message_metadata={"source": "external_agent_task", "taskId": "eat-a12",
+                              "effectivePermissionProfile": "read_only"},
+            lightweight_response=True)
 
 
 @pytest.mark.parametrize("metadata", [

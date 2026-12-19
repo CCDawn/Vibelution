@@ -50,8 +50,6 @@ export type SessionSummary = {
     [key: string]: unknown;
   };
   readOnly?: boolean;
-  /** Task session driven by an external task; the workbench cannot submit new turns. */
-  externalTaskSession?: boolean;
   lastTurnStatus?: string;
   lastTurnTerminalTurnId?: string;
   /** Canonical turn terminal reason: success | failed_runtime | needs_continue | ... */

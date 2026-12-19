@@ -35,43 +35,6 @@ describe("ChatConversationComposerBridge", () => {
     expect(state.editUserMessageDisabled).toBe(true);
   });
 
-  it("locks external-task session input with assistant guidance while keeping stop available", () => {
-    const externalLabels = {
-      ...labels,
-      externalTaskSessionPlaceholder: "请在个人助理中继续对话",
-      externalTaskSessionNotice: "这是个人助理派遣的任务会话，请到个人助理中继续对话。",
-    };
-    const idle = buildConversationComposerBridgeState({
-      ...emptyStateInput(),
-      labels: externalLabels,
-      externalTaskSession: true,
-      continueAvailable: true,
-      value: "draft",
-    });
-    expect(idle.disabled).toBe(true);
-    expect(idle.inputLocked).toBe(true);
-    expect(idle.actionMode).toBe("send");
-    expect(idle.actionDisabled).toBe(true);
-    expect(idle.actionDisabledByState).toBe(true);
-    expect(idle.attachmentInputDisabled).toBe(true);
-    expect(idle.editUserMessageDisabled).toBe(true);
-    expect(idle.placeholder).toBe("请在个人助理中继续对话");
-    expect(idle.guidance).toBe("这是个人助理派遣的任务会话，请到个人助理中继续对话。");
-
-    const running = buildConversationComposerBridgeState({
-      ...emptyStateInput(),
-      labels: externalLabels,
-      externalTaskSession: true,
-      sessionBusy: true,
-      value: "draft",
-    });
-    expect(running.disabled).toBe(true);
-    expect(running.inputLocked).toBe(true);
-    expect(running.actionMode).toBe("stop");
-    expect(running.actionDisabled).toBe(false);
-    expect(running.actionDisabledByState).toBe(false);
-  });
-
   it("keeps send disabled until text, image attachments, or references exist", () => {
     const emptyState = buildConversationComposerBridgeState({
       imageAttachments: [],
