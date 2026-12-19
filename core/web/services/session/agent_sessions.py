@@ -30,6 +30,407 @@ def _service():
     return session_service
 
 
+_PLATFORM_CLEANUP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}")
+_DIRECTORY_PURGE_TIMEOUT_SECONDS = 5.0
+
+
+class _SessionCleanupBlocked(Exception):
+    """Private cleanup gate refusal carrying a stable, model-safe reason code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(str(code or "validation_failed"))
+        self.code = str(code or "validation_failed")
+
+
+def _cleanup_result(ok: bool, status: str, **extra: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "schemaVersion": 1,
+        "ok": bool(ok),
+        "status": str(status),
+    }
+    for key, value in extra.items():
+        if value is not None:
+            result[key] = value
+    return result
+
+
+def _valid_cleanup_session_id(value: Any) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    return value if _PLATFORM_CLEANUP_ID_RE.fullmatch(value) else None
+
+
+def _cleanup_agent_for_direct_session(
+    s: Any,
+    session_id: str,
+    *,
+    agent_id: str = "",
+) -> dict[str, Any] | None:
+    """Return an Agent directly bound to ``session_id``, including archived ones.
+
+    Uses the native service lookup first and then the raw read-only registry
+    snapshot so archived Agents are covered without the ``get_agent`` read-repair
+    path. Test doubles without a directory reader fall back to ``get_agent``.
+    """
+
+    direct = getattr(s, "_agent_for_direct_session", None)
+    if callable(direct):
+        agent = direct(session_id)
+        if (
+            isinstance(agent, dict)
+            and str(agent.get("directSessionId") or "").strip() == session_id
+        ):
+            return dict(agent)
+    directory = getattr(s, "agent_directory_service", None)
+    load_records = getattr(directory, "load_agent_records", None)
+    if callable(load_records):
+        records = load_records(direct_session_ids=[session_id])
+        if not isinstance(records, (list, tuple)):
+            raise ValueError("agent_directory_snapshot_invalid")
+        for agent in records:
+            if (
+                isinstance(agent, dict)
+                and str(agent.get("directSessionId") or "").strip() == session_id
+            ):
+                return dict(agent)
+        return None
+    load_state = getattr(directory, "load_state", None)
+    if callable(load_state):
+        snapshot = load_state()
+        agents = snapshot.get("agents") if isinstance(snapshot, dict) else None
+        if not isinstance(agents, (list, tuple)):
+            raise ValueError("agent_directory_snapshot_invalid")
+        for agent in agents:
+            if (
+                isinstance(agent, dict)
+                and str(agent.get("directSessionId") or "").strip() == session_id
+            ):
+                return dict(agent)
+        return None
+    if agent_id:
+        get_agent = getattr(s, "get_agent", None)
+        if callable(get_agent):
+            agent = get_agent(agent_id, include_archived=True)
+            if (
+                isinstance(agent, dict)
+                and str(agent.get("directSessionId") or "").strip() == session_id
+            ):
+                return dict(agent)
+    return None
+
+
+def _session_task_reference_state(s: Any, session_id: str) -> str:
+    """Return "", "referenced" or "task_store_unreadable" for one session id.
+
+    Reads the raw task projections under the project runtime home. Missing
+    task directories mean there are no task references; unreadable, malformed
+    or reparse-point-backed task storage fails closed as "task_store_unreadable".
+    """
+
+    from core.infrastructure.branch_workspace import _is_reparse_point
+
+    try:
+        import vibelution_storage
+
+        runtime_home = Path(
+            vibelution_storage.resolve_project_runtime_home(s.PROJECT_ROOT)
+        ).resolve()
+    except Exception:
+        return "task_store_unreadable"
+    task_dirs = (
+        runtime_home / "local_assistant_tasks" / "tasks",
+        runtime_home / "external_agents" / "tasks",
+    )
+    for tasks_dir in task_dirs:
+        try:
+            if not tasks_dir.exists():
+                if tasks_dir.is_symlink() or _is_reparse_point(tasks_dir):
+                    return "task_store_unreadable"
+                continue
+            if _is_reparse_point(tasks_dir) or not tasks_dir.is_dir():
+                return "task_store_unreadable"
+            current = tasks_dir
+            while True:
+                if _is_reparse_point(current):
+                    return "task_store_unreadable"
+                if current == runtime_home or current.parent == current:
+                    break
+                current = current.parent
+            entries = list(tasks_dir.iterdir())
+        except OSError:
+            return "task_store_unreadable"
+        for entry in entries:
+            if entry.suffix.lower() != ".json":
+                continue
+            try:
+                if _is_reparse_point(entry) or not entry.is_file():
+                    return "task_store_unreadable"
+                payload = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                return "task_store_unreadable"
+            if not isinstance(payload, dict):
+                return "task_store_unreadable"
+            if "sessionId" not in payload:
+                continue
+            value = payload.get("sessionId")
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return "task_store_unreadable"
+            if value.strip() == session_id:
+                return "referenced"
+    return ""
+
+
+def _retired_session_workspace_candidates(s: Any, session_id: str) -> list[Path]:
+    token = s._safe_session_workspace_token(session_id)
+    if not token or token in {".", ".."} or "/" in token or "\\" in token:
+        raise ValueError("unsafe_session_workspace_token")
+    roots: list[Path] = []
+    for root in s._agent_session_workspace_roots():
+        resolved_root = Path(root).resolve()
+        if resolved_root not in roots:
+            roots.append(resolved_root)
+    if not roots:
+        raise ValueError("session_workspace_root_unavailable")
+    candidates: list[Path] = []
+    for root in roots:
+        candidate = root / token
+        if candidate.parent != root or candidate == root:
+            raise ValueError("session_workspace_outside_root")
+        if candidate not in candidates:
+            candidates.append(candidate)
+    return candidates
+
+
+def delete_archived_session_for_cleanup(session_id: str) -> dict[str, Any]:
+    """Delete one archived session through the native owner, without cascading.
+
+    The hard cleanup gate inside ``_delete_chat_session_state(cleanup_only=True)``
+    refuses unarchived sessions, Agent direct sessions and sessions with children.
+    Task-referenced sessions are refused before any native mutation.
+    """
+
+    s = _service()
+    normalized = _valid_cleanup_session_id(session_id)
+    if normalized is None:
+        return _cleanup_result(True, "blocked", reason="validation_failed")
+    try:
+        conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized)
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_delete_failed")
+    if conversation is None:
+        try:
+            tombstoned = bool(s._is_session_workspace_intentionally_deleted(normalized))
+        except Exception:
+            tombstoned = False
+        return _cleanup_result(
+            True, "already_deleted" if tombstoned else "not_found", sessionId=normalized
+        )
+    target_agent_id = (
+        str(conversation.get("agent_id") or conversation.get("agentId") or "").strip()
+        if isinstance(conversation, dict)
+        else ""
+    )
+    try:
+        direct_agent = _cleanup_agent_for_direct_session(
+            s, normalized, agent_id=target_agent_id
+        )
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_delete_failed")
+    if direct_agent is not None:
+        return _cleanup_result(
+            True, "blocked", reason="agent_direct_session", sessionId=normalized
+        )
+    reference_state = _session_task_reference_state(s, normalized)
+    if reference_state:
+        return _cleanup_result(
+            True,
+            "blocked",
+            reason=(
+                "task_bound_session"
+                if reference_state == "referenced"
+                else "task_store_unreadable"
+            ),
+            sessionId=normalized,
+        )
+    try:
+        s._delete_chat_session_state(normalized, cleanup_only=True)
+    except _SessionCleanupBlocked as exc:
+        return _cleanup_result(True, "blocked", reason=exc.code, sessionId=normalized)
+    except s.SessionBusyError:
+        return _cleanup_result(True, "busy", reason="busy", sessionId=normalized)
+    except s.SessionNotFoundError:
+        try:
+            tombstoned = bool(s._is_session_workspace_intentionally_deleted(normalized))
+        except Exception:
+            tombstoned = False
+        return _cleanup_result(
+            True, "already_deleted" if tombstoned else "not_found", sessionId=normalized
+        )
+    except s.SessionValidationError:
+        return _cleanup_result(
+            True, "blocked", reason="validation_failed", sessionId=normalized
+        )
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_delete_failed")
+    try:
+        from core.web.services.session import session_index_stream
+
+        session_index_stream.publish_session_index_change_safely(normalized, "remove")
+    except Exception:
+        pass
+    index_row_purged = False
+    try:
+        from core.web.services.session import directory_runtime
+
+        store = directory_runtime.get_open_directory_store()
+        repository = getattr(store, "repository", None) if store is not None else None
+        purge = getattr(repository, "purge_archived_directory_session", None)
+        if callable(purge):
+            outcome = purge(normalized)
+            if hasattr(outcome, "result"):
+                outcome = outcome.result(timeout=_DIRECTORY_PURGE_TIMEOUT_SECONDS)
+            index_row_purged = (
+                isinstance(outcome, dict) and outcome.get("status") == "purged"
+            )
+    except Exception:
+        index_row_purged = False
+    if index_row_purged:
+        try:
+            s._invalidate_session_list_cache()
+        except Exception:
+            pass
+    return _cleanup_result(
+        True, "deleted", sessionId=normalized, indexRowPurged=index_row_purged
+    )
+
+
+def purge_retired_session_record_for_cleanup(session_id: str) -> dict[str, Any]:
+    """Purge one archived/retired directory row only; never touch body or workspace."""
+
+    s = _service()
+    normalized = _valid_cleanup_session_id(session_id)
+    if normalized is None:
+        return _cleanup_result(True, "blocked", reason="validation_failed")
+    try:
+        runtime_state = s.load_session_chat_state(s.PROJECT_ROOT, normalized)
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_purge_failed")
+    if runtime_state is not None:
+        return _cleanup_result(
+            True, "blocked", reason="has_runtime_state", sessionId=normalized
+        )
+    try:
+        active_session_id = str(
+            s.load_active_conversation_id(s.PROJECT_ROOT) or ""
+        ).strip()
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_purge_failed")
+    if active_session_id == normalized:
+        return _cleanup_result(
+            True, "blocked", reason="active_session", sessionId=normalized
+        )
+    try:
+        direct_agent = _cleanup_agent_for_direct_session(s, normalized)
+    except Exception:
+        return _cleanup_result(False, "failed", error="session_purge_failed")
+    if direct_agent:
+        return _cleanup_result(
+            True, "blocked", reason="agent_direct_session", sessionId=normalized
+        )
+    reference_state = _session_task_reference_state(s, normalized)
+    if reference_state:
+        return _cleanup_result(
+            True,
+            "blocked",
+            reason=(
+                "task_bound_session"
+                if reference_state == "referenced"
+                else "task_store_unreadable"
+            ),
+            sessionId=normalized,
+        )
+    try:
+        candidates = _retired_session_workspace_candidates(s, normalized)
+    except Exception:
+        return _cleanup_result(
+            True, "blocked", reason="unsafe_workspace", sessionId=normalized
+        )
+    try:
+        for candidate in candidates:
+            if (
+                s._path_is_reparse_point(candidate.parent)
+                or s._path_is_reparse_point(candidate)
+            ):
+                return _cleanup_result(
+                    True, "blocked", reason="unsafe_workspace", sessionId=normalized
+                )
+            if s._path_is_reparse_point(candidate / ".session_deleted"):
+                return _cleanup_result(
+                    True, "blocked", reason="unsafe_workspace", sessionId=normalized
+                )
+            if candidate.exists():
+                if not s._is_session_workspace_intentionally_deleted(normalized):
+                    return _cleanup_result(
+                        True, "blocked", reason="workspace_activity", sessionId=normalized
+                    )
+    except Exception:
+        return _cleanup_result(
+            True, "blocked", reason="unsafe_workspace", sessionId=normalized
+        )
+    try:
+        from core.web.services.session import directory_runtime
+
+        store = directory_runtime.get_open_directory_store()
+        if store is None:
+            return _cleanup_result(
+                False, "failed", error="directory_store_unavailable"
+            )
+        open_root = directory_runtime.directory_store_project_root()
+        if open_root is not None:
+            if Path(open_root).resolve() != Path(s.PROJECT_ROOT).resolve():
+                return _cleanup_result(
+                    False, "failed", error="directory_store_unavailable"
+                )
+        purge = getattr(
+            getattr(store, "repository", None), "purge_archived_directory_session", None
+        )
+        if not callable(purge):
+            return _cleanup_result(
+                False, "failed", error="directory_store_unavailable"
+            )
+        outcome = purge(normalized)
+        if hasattr(outcome, "result"):
+            outcome = outcome.result(timeout=_DIRECTORY_PURGE_TIMEOUT_SECONDS)
+    except Exception:
+        return _cleanup_result(False, "failed", error="directory_purge_failed")
+    if not isinstance(outcome, dict):
+        return _cleanup_result(False, "failed", error="directory_purge_failed")
+    status = str(outcome.get("status") or "")
+    if status == "purged":
+        try:
+            s._invalidate_session_list_cache()
+        except Exception:
+            pass
+        try:
+            from core.web.services.session import session_index_stream
+
+            session_index_stream.publish_session_index_change_safely(normalized, "remove")
+        except Exception:
+            pass
+        return _cleanup_result(True, "purged", sessionId=normalized)
+    if status == "missing":
+        return _cleanup_result(True, "already_missing", sessionId=normalized)
+    if status == "not_archived":
+        return _cleanup_result(True, "not_archived", sessionId=normalized)
+    if status == "referenced":
+        return _cleanup_result(
+            True, "blocked", reason="has_dependent_rows", sessionId=normalized
+        )
+    return _cleanup_result(False, "failed", error="directory_purge_failed")
+
+
 def stage_agent_session_purge(
     agent_id: str,
     *,
@@ -4263,7 +4664,12 @@ def _next_active_session_id_from_remaining(
     return _conversation_row_id(latest)
 
 
-def _delete_chat_session_state(session_id: str, *, activate_replacement: bool = False) -> dict[str, str]:
+def _delete_chat_session_state(
+    session_id: str,
+    *,
+    activate_replacement: bool = False,
+    cleanup_only: bool = False,
+) -> dict[str, str]:
     """Delete one chat session and return ids needed by UI and Agent rebind callers."""
     s = _service()
 
@@ -4370,6 +4776,42 @@ def _delete_chat_session_state(session_id: str, *, activate_replacement: bool = 
             # guard below still refuses deletes of running/stopping turns.
             s._ensure_conversation_workspace_metadata(target_conversation)
             target_agent_id = str(target_conversation.get("agent_id") or target_conversation.get("agentId") or "").strip()
+            if cleanup_only:
+                archive_state = target_conversation.get("archive_state")
+                if not isinstance(archive_state, dict):
+                    archive_state = target_conversation.get("archiveState")
+                archive_status = (
+                    str(archive_state.get("status") or "").strip().lower()
+                    if isinstance(archive_state, dict)
+                    else ""
+                )
+                if archive_status != "archived":
+                    raise _SessionCleanupBlocked("not_archived")
+                try:
+                    cleanup_direct_agent = _cleanup_agent_for_direct_session(
+                        s, conversation_id, agent_id=target_agent_id
+                    )
+                except Exception:
+                    raise _SessionCleanupBlocked("validation_failed")
+                if cleanup_direct_agent is not None:
+                    raise _SessionCleanupBlocked("agent_direct_session")
+                for other_index, other in enumerate(conversations):
+                    if other_index == target_index or not isinstance(other, dict):
+                        continue
+                    if not _conversation_row_id(other):
+                        continue
+                    other_parent_id = str(
+                        other.get("parent_session_id")
+                        or other.get("parentSessionId")
+                        or ""
+                    ).strip()
+                    other_root_id = str(
+                        other.get("root_session_id")
+                        or other.get("rootSessionId")
+                        or ""
+                    ).strip()
+                    if other_parent_id == conversation_id or other_root_id == conversation_id:
+                        raise _SessionCleanupBlocked("has_child_sessions")
             target_agent = s.get_agent(target_agent_id, include_archived=False) if target_agent_id else None
             target_agent_direct_session_id = str((target_agent or {}).get("directSessionId") or "").strip()
 

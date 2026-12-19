@@ -154,7 +154,7 @@ def test_overview_is_read_only_lists_categories_and_leaks_no_absolute_paths(proj
     assert result["generatedAt"] == _iso(NOW)
     assert result["projectId"] == "cleanup-test-project"
     assert [entry["category"] for entry in result["categories"]] == list(engine.CATEGORY_ORDER)
-    assert len(result["categories"]) == 11
+    assert len(result["categories"]) == 15
     assert "maxBytes" in result["quarantine"]
     assert result["quarantine"]["maxBytes"] == engine.MAX_QUARANTINE_BYTES
     assert set(result["totals"]) >= {
@@ -614,7 +614,7 @@ def test_plan_empty_result_and_invalid_rules(project):
 def test_plan_constants_ttl_and_budget_deferral(project):
     assert engine.PLAN_TTL_SECONDS == 1800
     assert engine.MAX_PLAN_ITEMS == 200
-    assert engine.MAX_PLAN_RULES == 12
+    assert engine.MAX_PLAN_RULES == 15
     assert engine.DEFAULT_PLAN_MAX_BYTES == 4 * 1024 ** 3
     assert engine.MAX_PLAN_MAX_BYTES == 20 * 1024 ** 3
     assert engine.MAX_QUARANTINE_BYTES == 8 * 1024 ** 3

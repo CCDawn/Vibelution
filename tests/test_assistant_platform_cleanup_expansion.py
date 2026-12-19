@@ -25,6 +25,12 @@ DAY = 86400.0
 HOUR = 3600.0
 
 NEW_CATEGORIES = ("repo_desktop_staging", "runtime_manager_results", "terminal_work_runs")
+SESSION_AGENT_LOG_CATEGORIES = (
+    "archived_sessions",
+    "stale_session_records",
+    "archived_agents",
+    "log_files",
+)
 EXPECTED_CATEGORY_ORDER = (
     "frontend_builds",
     "runtime_scenes",
@@ -33,9 +39,13 @@ EXPECTED_CATEGORY_ORDER = (
     "desktop_shell_packages",
     "repo_desktop_staging",
     "deleted_session_residue",
+    "archived_sessions",
+    "stale_session_records",
+    "archived_agents",
     "dead_instance_storage",
     "runtime_manager_results",
     "terminal_work_runs",
+    "log_files",
     "quarantine_expired",
 )
 
@@ -171,7 +181,7 @@ def _item_for_token(items: list[dict], token: str) -> dict:
 
 def test_expansion_category_order_and_specs():
     assert engine.CATEGORY_ORDER == EXPECTED_CATEGORY_ORDER
-    assert len(engine.CATEGORY_ORDER) == 11
+    assert len(engine.CATEGORY_ORDER) == 15
     expected_specs = {
         "repo_desktop_staging": {
             "provider": "files",
@@ -211,15 +221,15 @@ def test_expansion_category_order_and_specs():
 
 
 def test_cleanup_rule_actions_and_contracts_accept_expansion_categories(tmp_path, monkeypatch):
-    for category in NEW_CATEGORIES:
+    for category in (*NEW_CATEGORIES, *SESSION_AGENT_LOG_CATEGORIES):
         rule = cleanup_actions.CleanupRule.model_validate({"category": category})
         assert rule.category == category
         assert rule.older_than_days is None and rule.keep_newest is None and rule.item_ids is None
 
     plan_model = cleanup_actions.PlatformCleanupPlan.model_validate(
-        {"rules": [{"category": category} for category in NEW_CATEGORIES]}
+        {"rules": [{"category": category} for category in (*NEW_CATEGORIES, *SESSION_AGENT_LOG_CATEGORIES)]}
     )
-    assert [rule.category for rule in plan_model.rules] == list(NEW_CATEGORIES)
+    assert [rule.category for rule in plan_model.rules] == [*NEW_CATEGORIES, *SESSION_AGENT_LOG_CATEGORIES]
     execute_model = cleanup_actions.PlatformCleanupExecute.model_validate(
         {"plan_id": "pcp_" + "a" * 32, "fingerprint": "b" * 64}
     )

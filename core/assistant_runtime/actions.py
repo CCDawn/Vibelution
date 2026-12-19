@@ -1149,6 +1149,34 @@ def _submit_on_host_loop(coroutine, loop, cancel_checker):
     return asyncio.run_coroutine_threadsafe(coroutine, loop)
 
 
+def call_platform_project_operation(project_id: str, operation: str, arguments: dict, *, timeout_seconds: float = 60.0) -> dict:
+    """Run one private native platform-cleanup RPC on the bound project backend."""
+    from .dispatch import DispatchError
+
+    if _binding is None:
+        raise DispatchError("Platform cleanup backend is unavailable.", code="NATIVE_OPERATION_UNAVAILABLE")
+    service, loop, _ = _binding
+    coroutine = service._call(
+        project_id,
+        lambda client: client.platform_cleanup_operation(operation, arguments),
+    )
+    future = _submit_on_host_loop(coroutine, loop, None)
+    try:
+        value = future.result(timeout=timeout_seconds)
+    except TimeoutError:
+        future.cancel()
+        raise DispatchError("Platform cleanup operation timed out.", code="NATIVE_OPERATION_TIMEOUT") from None
+    if (
+        not isinstance(value, dict)
+        or type(value.get("schemaVersion")) is not int
+        or value.get("schemaVersion") != 1
+        or type(value.get("ok")) is not bool
+        or type(value.get("status")) is not str
+    ):
+        raise DispatchError("Invalid platform cleanup response.", code="BACKEND_PROTOCOL_ERROR")
+    return value
+
+
 def execute_native_subscription(operation, target, *, receipt_id=None, message=None, origin=None, cancelled):
     """Private bridge for outbox workers, without a model-facing action or loop."""
     from . import native

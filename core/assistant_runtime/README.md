@@ -73,14 +73,20 @@ for source ownership and recovery rules.
 | Delegated goals and derived tasks | `delegation_goal_*`, `dispatch_derived`, `receipt` | Current native user source, finite target/permission/task/expiry envelope; every task retains native approval and target authorization |
 | Grant reduction and revocation | `authorization_status`, `authorization_reduce`, `authorization_revoke` | Current subject only, exact scope/revision CAS; revocation rejects business calls and permits only its original revoke receipt recovery |
 | Project and branch lifecycle | `project_status`, `project_lifecycle`, `project_lifecycle_receipt` | Registered physical root and native main queue or branch instance supervisor; no force, arbitrary path or alternate executor |
-| Platform cleanup | `platform_cleanup_overview`, `platform_cleanup_plan`, `platform_cleanup_execute` | Personal-assistant-driven on-demand cleanup over owned categories, including project desktop-shell staging, runtime-manager result receipts and terminal work-run snapshots; no background scheduler, arbitrary path or second transcript; 30-minute single-use fingerprinted plan, per-item revalidation and quarantine for user data |
+| Platform cleanup | `platform_cleanup_overview`, `platform_cleanup_plan`, `platform_cleanup_execute` | Personal-assistant-driven on-demand cleanup over owned categories, including project desktop-shell staging, runtime-manager result receipts, terminal work-run snapshots, archived sessions, stale session directory records, archived non-protected Agents and bounded log files; overview carries per-category analysis summaries; session/Agent execution reuses the project backend's native delete/purge through Launcher-local RPC callbacks; no background scheduler, arbitrary path or second transcript; 30-minute single-use fingerprinted plan, per-item revalidation, quarantine for archived session workspaces and native purge for archived Agents |
 
 An unavailable source is not an empty inventory, a zero-reference proof or a
 successful operation. Admission/receipt confirmation is distinct from business
 completion. Ordinary Session admission, Journal, worker, persistence and SSE
 remain native; these capabilities add no generic Session or HTTP authority.
-Source implementation and isolated regression evidence do not establish fresh
-packaged-Electron, real-provider or live-project acceptance of this combined set.
+Platform cleanup categories stay read-only during overview/plan; only the
+approved execute step forwards project-bound native operations. Active sessions,
+Agent-direct/task-bound/child sessions, protected or active Agents, active log
+streams, immutable ledger rows and stale session records with workspace activity
+remain protected. Test-like titles only contribute to analysis summaries and
+never make a session eligible. Source implementation and isolated regression
+evidence do not establish fresh packaged-Electron, real-provider or live-project
+acceptance of this combined set.
 
 Team member removal detaches membership while retaining the Agent and its Session
 history; it does not revoke explicit knowledge ACL grants. Team deletion follows

@@ -33,7 +33,7 @@ ENGINE_VERSION = 1
 PLAN_SCHEMA_VERSION = 1
 PLAN_TTL_SECONDS = 1800
 PLAN_RETENTION_SECONDS = 24 * 3600
-MAX_PLAN_RULES = 12
+MAX_PLAN_RULES = 15
 MAX_PLAN_ITEMS = 200
 MAX_ITEM_IDS = 200
 DEFAULT_PLAN_MAX_BYTES = 4 * 1024 ** 3
@@ -126,6 +126,40 @@ CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "minKeepNewest": 0,
         "provider": "sessions",
     },
+    "archived_sessions": {
+        "title": "已归档会话",
+        "description": "清理真正已归档且未受保护的旧会话：执行时经项目后端原生会话删除，再把会话工作区移入隔离区保留 7 天；活跃会话、Agent 直接绑定、任务引用、有子会话或运行中的会话保持保护。",
+        "risk": "user_data",
+        "cleanupMode": "quarantine",
+        "quarantineRetentionDays": 7,
+        "defaultOlderThanDays": 7,
+        "minOlderThanDays": 1,
+        "defaultKeepNewest": 0,
+        "minKeepNewest": 0,
+        "provider": "archived_sessions",
+    },
+    "stale_session_records": {
+        "title": "失效会话目录记录",
+        "description": "清理目录索引中已归档/退役、没有运行态正文且无受保护绑定、子会话、账本依赖或活动工作区的旧会话记录（含历史测试类隐藏记录）；只删目录记录，不动会话正文与工作区。",
+        "risk": "runtime_history",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 3,
+        "minOlderThanDays": 1,
+        "defaultKeepNewest": 0,
+        "minKeepNewest": 0,
+        "provider": "archived_sessions",
+    },
+    "archived_agents": {
+        "title": "已归档 Agent",
+        "description": "经原生审批彻底清除已归档且不受保护的旧 Agent（含其私有工作区及相关会话/绑定）；系统/受保护 Agent 与 active Agent 永不进入候选，执行不可恢复。",
+        "risk": "user_data",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 3,
+        "minOlderThanDays": 1,
+        "defaultKeepNewest": 0,
+        "minKeepNewest": 0,
+        "provider": "archived_agents",
+    },
     "dead_instance_storage": {
         "title": "已确证死亡的实例存储",
         "description": "清理已确证不再被任何活动实例使用的旧实例存储目录。",
@@ -159,6 +193,17 @@ CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "minKeepNewest": 1,
         "provider": "runtime",
     },
+    "log_files": {
+        "title": "旧日志文件",
+        "description": "分析并清理允许日志根内超出年龄与每组保留窗口的旧日志（轮转副本、旧会话日志与调试 payload、旧工作区转录、旧 runtime-manager 日志等）；正在写入的活动日志基名受保护，runtime_scenes 由专门类别管理不重复清理。",
+        "risk": "runtime_history",
+        "cleanupMode": "delete",
+        "defaultOlderThanDays": 7,
+        "minOlderThanDays": 1,
+        "defaultKeepNewest": 5,
+        "minKeepNewest": 0,
+        "provider": "logs",
+    },
     "quarantine_expired": {
         "title": "隔离区到期条目",
         "description": "清理隔离区中已超过保留期（expiresAt <= 当前时间）的条目。",
@@ -182,11 +227,22 @@ _SAFE_ERROR_RE = re.compile(r"^[a-z0-9_]+$")
 _PROVIDER_MODULES = {
     "files": "core.assistant_runtime.platform_cleanup_files",
     "sessions": "core.assistant_runtime.platform_cleanup_sessions",
+    "archived_sessions": "core.assistant_runtime.platform_cleanup_archived_sessions",
+    "archived_agents": "core.assistant_runtime.platform_cleanup_archived_agents",
+    "logs": "core.assistant_runtime.platform_cleanup_logs",
     "instances": "core.assistant_runtime.platform_cleanup_instances",
     "runtime": "core.assistant_runtime.platform_cleanup_runtime",
 }
 _DATA_CATEGORIES = frozenset(
-    {"project_snapshots", "deleted_session_residue", "dead_instance_storage", "quarantine_expired"}
+    {
+        "project_snapshots",
+        "deleted_session_residue",
+        "archived_sessions",
+        "stale_session_records",
+        "archived_agents",
+        "dead_instance_storage",
+        "quarantine_expired",
+    }
 )
 _RUNTIME_CATEGORIES = frozenset(
     {
@@ -194,6 +250,7 @@ _RUNTIME_CATEGORIES = frozenset(
         "hot_restart_failure_packages",
         "runtime_manager_results",
         "terminal_work_runs",
+        "log_files",
     }
 )
 _SAFE_UTIL_ERRORS = frozenset(
@@ -252,7 +309,14 @@ def _safe_error(error: BaseException) -> str:
 
 
 def _cleanup_root_error(errors: dict[str, str]) -> str:
-    for key in ("project_snapshots", "deleted_session_residue", "quarantine_expired"):
+    for key in (
+        "project_snapshots",
+        "deleted_session_residue",
+        "archived_sessions",
+        "stale_session_records",
+        "archived_agents",
+        "quarantine_expired",
+    ):
         value = errors.get(key)
         if value:
             return value
@@ -447,42 +511,48 @@ def _scan_category(
     errors: dict[str, str],
 ) -> dict:
     if errors.get(category):
-        return {"ok": False, "error": errors[category], "items": [], "policy": ""}
+        return {"ok": False, "error": errors[category], "items": [], "policy": "", "summary": {}}
     spec = CATEGORY_SPECS.get(category)
     if spec is None:
-        return {"ok": False, "error": "unknown_category", "items": [], "policy": ""}
+        return {"ok": False, "error": "unknown_category", "items": [], "policy": "", "summary": {}}
     provider = spec["provider"]
     if provider == "engine":
         try:
-            return _scan_quarantine_expired(
+            raw = _scan_quarantine_expired(
                 root=root, context=context, criteria=criteria, now=now
             )
         except Exception:
-            return {"ok": False, "error": "scan_failed", "items": [], "policy": ""}
+            return {"ok": False, "error": "scan_failed", "items": [], "policy": "", "summary": {}}
+        if isinstance(raw, dict):
+            summary = raw.get("summary")
+            raw["summary"] = summary if isinstance(summary, dict) else {}
+        return raw
     module_name = _PROVIDER_MODULES.get(provider)
     try:
         module = importlib.import_module(module_name) if module_name else None
     except Exception:
         module = None
     if module is None:
-        return {"ok": False, "error": "provider_unavailable", "items": [], "policy": ""}
+        return {"ok": False, "error": "provider_unavailable", "items": [], "policy": "", "summary": {}}
     try:
         raw = module.scan(root, category, now=now, criteria=criteria, context=context)
     except Exception:
-        return {"ok": False, "error": "scan_failed", "items": [], "policy": ""}
+        return {"ok": False, "error": "scan_failed", "items": [], "policy": "", "summary": {}}
     if not isinstance(raw, dict):
-        return {"ok": False, "error": "provider_contract_invalid", "items": [], "policy": ""}
+        return {"ok": False, "error": "provider_contract_invalid", "items": [], "policy": "", "summary": {}}
     ok = bool(raw.get("ok"))
     error = str(raw.get("error") or "")
     if not ok and not error:
         error = "unavailable"
     items = raw.get("items")
     policy = raw.get("policy")
+    summary = raw.get("summary")
     return {
         "ok": ok,
         "error": "" if ok else error,
         "items": items if isinstance(items, list) else [],
         "policy": policy if isinstance(policy, str) else "",
+        "summary": summary if ok and isinstance(summary, dict) else {},
     }
 
 
@@ -852,6 +922,11 @@ def overview(
                 "cleanupMode": spec["cleanupMode"],
                 "quarantineRetentionDays": spec.get("quarantineRetentionDays"),
                 "policy": scan.get("policy") if available and isinstance(scan.get("policy"), str) else "",
+                "summary": (
+                    scan.get("summary")
+                    if available and isinstance(scan.get("summary"), dict)
+                    else {}
+                ),
                 "available": available,
                 "error": error,
                 "totalCount": total_count,
@@ -1790,14 +1865,22 @@ def execute_cleanup(
     *,
     now: float | None = None,
     projects_home: Path | str | None = None,
+    project_ops: Any = None,
 ) -> dict:
-    """Execute one unexpired, untampered pending plan under an operation lock."""
+    """Execute one unexpired, untampered pending plan under an operation lock.
+
+    ``project_ops`` carries optional native project-backend callbacks for
+    categories that must reuse the project's own deletion/purge owners (for
+    example archived sessions and archived Agents). It is never persisted in
+    the plan and is only forwarded to provider ``execute_item`` calls.
+    """
     current_time = _now(now)
     if not isinstance(plan_id, str) or not _PLAN_ID_RE.fullmatch(plan_id):
         return _execute_blocked("invalid_input", "plan_id 格式无效。")
     if not isinstance(fingerprint, str) or not _FINGERPRINT_RE.fullmatch(fingerprint):
         return _execute_blocked("invalid_input", "fingerprint 格式无效。")
     root, context, errors = _build_context(project_root, projects_home)
+    context["project_ops"] = project_ops if isinstance(project_ops, dict) else None
     cleanup_root = context.get("cleanup_root")
     if cleanup_root is None:
         storage_error = _cleanup_root_error(errors)

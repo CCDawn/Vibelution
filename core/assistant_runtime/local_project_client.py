@@ -14,6 +14,12 @@ from core.infrastructure.launcher_assistant_authority import current_launcher_au
 
 _EXTERNAL_PREFIX = "/api/v1/external-agent/"
 _LOCAL_PREFIX = "/api/local-assistant/v1/external-agent/"
+_PLATFORM_CLEANUP_PREFIX = "/api/local-assistant/v1/platform-cleanup/"
+_PLATFORM_CLEANUP_PATHS = {
+    "delete_archived_session": _PLATFORM_CLEANUP_PREFIX + "sessions/archived/delete",
+    "purge_retired_session_record": _PLATFORM_CLEANUP_PREFIX + "sessions/retired/purge",
+    "purge_archived_agent": _PLATFORM_CLEANUP_PREFIX + "agents/archived/purge",
+}
 _RECOVERY_PREFIX = "/api/v1/launcher-assistant-management/subjects/recovery/"
 
 
@@ -374,6 +380,35 @@ class LocalAssistantBackendClient(ManagedAgentBackendClient):
     async def cleanup_task_session(self, task_id: str, session_id: str, revision: int, fingerprint: str) -> dict[str, Any]:
         return await self._request_cleanup(task_id, "session-cleanup",
             {"sessionId": session_id, "revision": revision, "fingerprint": fingerprint})
+
+    async def platform_cleanup_operation(
+        self, operation: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        if not self._launcher_capability:
+            raise BackendClientError("Launcher authority required.", code="LAUNCHER_AUTHORITY_REQUIRED")
+        path = _PLATFORM_CLEANUP_PATHS.get(operation) if isinstance(operation, str) else None
+        if path is None:
+            raise ValueError("Invalid platform cleanup operation.")
+        if not isinstance(arguments, dict):
+            raise ValueError("Platform cleanup arguments must be an object.")
+        value = await self._request_json(
+            "POST",
+            path,
+            management_auth=("launcher-local", self._launcher_capability),
+            json_payload=arguments,
+            max_response_bytes=64 * 1024,
+        )
+        if (
+            not isinstance(value, dict)
+            or type(value.get("schemaVersion")) is not int
+            or value.get("schemaVersion") != 1
+            or type(value.get("ok")) is not bool
+            or type(value.get("status")) is not str
+        ):
+            raise BackendClientError(
+                "Invalid platform cleanup response.", code="BACKEND_PROTOCOL_ERROR"
+            )
+        return value
 
     async def _request_json(
         self,

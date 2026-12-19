@@ -37,9 +37,9 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 
 ## 平台清理（个人助理按需负责）
 
-平台清理由个人助理在自身对话回合中根据用户请求或上下文主动判断并发起，不设后台定时器、巡检循环或维护事件唤醒。动作面固定为三个：`platform_cleanup_overview`（只读总览各类占用、可清理、受保护与隔离区状态）、`platform_cleanup_plan`（只读制定计划，按类别与条件选择条目并返回 planId、指纹与有效期）、`platform_cleanup_execute`（`governed=true`、operator 档破坏性执行，只接受 planId + fingerprint，经原生管理审批策略执行）。模型不能传任意路径；所有路径由引擎按项目根、存储解析器与登记所有者目录解析。个人助理不能以本工具合并已有专用清理入口：分支实例、已结束任务、任务独占会话、已归档 Agent、模型与 provider 仍走各自 `*_plan`/`*_preview` → `*_execute` 动作。
+平台清理由个人助理在自身对话回合中根据用户请求或上下文主动判断并发起，不设后台定时器、巡检循环或维护事件唤醒。动作面固定为三个：`platform_cleanup_overview`（只读总览各类占用、分析摘要、可清理、受保护与隔离区状态）、`platform_cleanup_plan`（只读制定计划，按类别与条件选择条目并返回 planId、指纹与有效期）、`platform_cleanup_execute`（`governed=true`、operator 档破坏性执行，只接受 planId + fingerprint，经原生管理审批策略执行）。模型不能传任意路径；所有路径由引擎按项目根、存储解析器与登记所有者目录解析。个人助理不能以本工具合并已有专用清理入口：分支实例、已结束任务、任务独占会话、模型与 provider 仍走各自 `*_plan`/`*_preview` → `*_execute` 动作；已归档 Agent 的单个显式 purge 仍保留原 `agent_purge_preview` → `agent_purge`，批量分析清理走本工具的 `archived_agents` 类别并复用同一原生 purge 链路。
 
-类别（含第二期新增三类；默认年龄/保留数可按类别规则收紧到下限）：
+类别（含会话/Agent/日志新增四类；默认年龄/保留数可按类别规则收紧到下限）：
 
 | 类别 | 内容 | 清理方式 | 默认保留 |
 | --- | --- | --- | --- |
@@ -50,14 +50,18 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 | `desktop_shell_packages` | 托管桌面壳旧包与残留 staging | 直接删除 | active 包、被运行进程引用、最新包 |
 | `repo_desktop_staging` | 项目 `dist/desktop-staging` 旧暂存与已放弃的 `dist/.desktop-shell-build-*` | 直接删除 | 默认超过 2 天；保留最新 0 个 |
 | `deleted_session_residue` | 仅带有效 `.session_deleted` 墓碑且不在活跃会话表里的已删除会话工作区 | 移入同盘隔离区 7 天 | 最新 0 个，默认已删除满 7 天 |
+| `archived_sessions` | 真正已归档且可打开、无 Agent 直接绑定/任务引用/子会话/账本依赖且未运行的旧会话 | 经项目后端原生删除后工作区移入同盘隔离区 7 天 | 最新 0 个，默认归档满 7 天 |
+| `stale_session_records` | 目录索引中已归档/退役、无运行态正文且无受保护绑定、子会话、账本依赖或活动工作区的旧会话目录记录（含历史测试类隐藏记录） | 只删目录记录（不删正文/工作区） | 最新 0 个，默认满 3 天；工作区有墓碑可由残留类别另行隔离 |
+| `archived_agents` | 已归档且不受保护/非个人助理的旧 Agent（含私有工作区与原生关联会话/绑定） | 经项目后端原生 purge 彻底删除，不可恢复 | 最新 0 个，默认归档满 3 天；系统/受保护/active Agent 永不进入 |
 | `dead_instance_storage` | 项目根已不存在、无注册表引用、无存活/未知进程的实例目录 | 直接删除 | 默认已死亡满 7 天；证据不足一律保留 |
 | `runtime_manager_results` | `runtime-manager/results` 中不在待处理队列引用且超出保留窗口的旧命令终态回执 | 直接删除 | 最新 100 个与最近 30 天；待处理队列引用始终保留 |
 | `terminal_work_runs` | `runtime-manager/work_runs` 中已终结且超出保留窗口的旧工作运行快照 | 直接删除 | 最新 20 个与最近 30 天；仅处理已终结运行 |
+| `log_files` | 允许日志根内旧轮转副本、旧会话日志/调试 payload、旧工作区转录与旧 runtime-manager 日志 | 直接删除 | 每日志组最新 5 个与最近 7 天；活动流基名与 `runtime_scenes` 跳过 |
 | `quarantine_expired` | 隔离区中 `expiresAt` 已到的条目 | 直接删除 | 只清到期条目 |
 
-第二期新增项目桌面壳暂存（`repo_desktop_staging`）、运行控制面旧回执（`runtime_manager_results`）和终态工作运行快照（`terminal_work_runs`）。这三类均为直接删除，不进入隔离区；隔离区仍只用于 `project_snapshots` 与 `deleted_session_residue`。
+第二期新增项目桌面壳暂存（`repo_desktop_staging`）、运行控制面旧回执（`runtime_manager_results`）和终态工作运行快照（`terminal_work_runs`），均直接删除；会话/Agent/日志阶段新增 `archived_sessions`（原生删除 + 工作区隔离 7 天）、`stale_session_records`（只删目录记录）、`archived_agents`（原生不可恢复 purge）和 `log_files`（直接删除）。隔离区仍只用于 `project_snapshots`（14 天）、`deleted_session_residue` 与 `archived_sessions`（7 天）。总览每个类别带 `summary` 分析摘要：会话给出归档/活跃/隐藏/测试类标题数、Agent 直接绑定与任务引用保护数、墓碑工作区与字节；Agent 给出 active/archived/受保护数与受管/未登记工作区占用；日志给出各日志组的文件数、字节与活动流保护量。
 
-硬门：归档会话并未删除、仍是活的可恢复数据，绝不作为垃圾清理；活跃会话、不存在有效删除墓碑的目录、当前运行场景与活跃构建、服务租约未知时的全部 release、当前项目与实例、注册表引用或进程状态不明的实例、链接/硬链接/重解析点一律保留或使该类 fail-closed。运行控制面旧回执仍被待处理队列引用的条目始终保留；终态工作运行快照仅处理已终结条目；存储迁移未完成或无效时，`runtime_scenes`、`runtime_manager_results`、`terminal_work_runs` 等运行时类别按类别 fail-closed。存储未迁移、数据库不可读、注册表损坏或扫描超预算时不猜测，按类别返回不可用/受保护并保留原数据。当前明确不纳入自动清理的范围：归档/活跃会话内容、全局 `tool-results`、GitHub 仓库克隆缓存、旧裁剪备份、项目根仍存在的实例存储，以及未做引用索引的删除（无法证明未被队列或持久记录引用的对象）等；这些范围不会被任何类别自动选中，需要用户明确确认或后续设计。每次计划 30 分钟有效且一次性，最多 200 项、默认预算 4 GiB（可显式指定 `max_bytes`，最高 20 GiB）；隔离区总量上限 8 GiB，超限条目跳过而不驱逐旧条目或直接删除兜底。执行前在进程锁内重查计划指纹、过期、已执行状态，并重新扫描确认每条仍可清理、未受保护且大小未明显变化，否则跳过该条并记录原因。执行结果写入项目数据目录下的清理账本（`.cleanup/ledger.jsonl`），总览读取最近记录；不使用任意删除命令或改写其他对象。
+硬门：活跃会话、Agent 直接绑定/任务引用/有子会话/有账本依赖/运行中的会话绝不进入候选；失效会话目录记录还要求工作区不存在或已有有效 `.session_deleted` 墓碑且无账本依赖；系统/受保护/active Agent 永不进入；活动日志流基名、`runtime_scenes`、当前运行场景与活跃构建、服务租约未知时的全部 release、当前项目与实例、注册表引用或进程状态不明的实例、链接/硬链接/重解析点一律保留或使该类 fail-closed。测试类标题只在分析摘要做统计提示，绝不自动判定可删；需要用户明确确认后经计划与审批清理。运行控制面旧回执仍被待处理队列引用的条目始终保留；终态工作运行快照仅处理已终结条目；存储迁移未完成或无效时，`runtime_scenes`、`runtime_manager_results`、`terminal_work_runs`、`log_files` 等运行时类别按类别 fail-closed。存储未迁移、数据库不可读、注册表损坏或扫描超预算时不猜测，按类别返回不可用/受保护并保留原数据。会话/Agent 执行需要项目后端在线，原生操作经 Launcher-local 私有 RPC 且只接受已计划条目；后端不可用或校验失败时该条失败/跳过而不退化为助手进程直接改库。当前明确不纳入自动清理的范围：活跃会话内容、任务独占会话内容、全局 `tool-results`、GitHub 仓库克隆缓存、旧裁剪备份、项目根仍存在的实例存储，以及未做引用索引的删除（无法证明未被队列或持久记录引用的对象）等；这些范围不会被任何类别自动选中，需要用户明确确认或后续设计。每次计划 30 分钟有效且一次性，最多 200 项、默认预算 4 GiB（可显式指定 `max_bytes`，最高 20 GiB）；隔离区总量上限 8 GiB，超限条目跳过而不驱逐旧条目或直接删除兜底。执行前在进程锁内重查计划指纹、过期、已执行状态，并重新扫描确认每条仍可清理、未受保护且大小未明显变化，否则跳过该条并记录原因。执行结果写入项目数据目录下的清理账本（`.cleanup/ledger.jsonl`），总览读取最近记录；不使用任意删除命令或改写其他对象。
 
 ## 运行巡检与未知操作
 

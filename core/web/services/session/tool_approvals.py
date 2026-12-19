@@ -1844,7 +1844,7 @@ def _assistant_management_summary(args: Mapping[str, Any]) -> dict[str, Any]:
             validated = PlatformCleanupExecute.model_validate(values)
             return {"assistantAction": action,
                     "assistantTargets": {"planId": validated.plan_id, "fingerprint": validated.fingerprint},
-                    "assistantOperationDescription": "执行个人助理制定的一次性平台清理计划：重验计划未过期、指纹一致，并重扫确认条目仍可清理且未受保护后逐项删除或移入隔离区；不清归档/活跃会话、当前活跃构建/运行现场、存活实例或隔离期内条目。"}
+                    "assistantOperationDescription": "执行个人助理制定的一次性平台清理计划：重验计划未过期、指纹一致，并重扫确认条目仍可清理且未受保护后逐项删除或移入隔离区；不清活跃或受绑定/任务引用/有子会话的会话、受保护或 active Agent、正在写入的活动日志、当前活跃构建/运行现场、存活实例或隔离期内条目；已归档会话工作区隔离 7 天，已归档 Agent 经原生 purge 不可恢复。"}
         except (ValueError, TypeError, KeyError, RuntimeError, RecursionError):
             return {"assistantAction": action, "assistantArgumentsInvalid": True}
     if action == "dispatch_write":

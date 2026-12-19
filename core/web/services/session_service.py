@@ -321,6 +321,8 @@ from core.web.services.session.agent_sessions import (
     create_supervised_agent_session,
     delete_chat_session,
     delete_chat_session_lightweight,
+    delete_archived_session_for_cleanup,
+    purge_retired_session_record_for_cleanup,
     reset_agent_direct_session_lightweight,
     mark_direct_session_agent_deleted,
     restore_direct_session_agent_deleted_tombstone,

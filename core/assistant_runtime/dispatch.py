@@ -979,6 +979,28 @@ class DispatchService:
                 roots.append(resolved)
         return tuple(roots)
 
+    def main_project_binding(self) -> tuple[str, Path] | None:
+        """Return the single main-line project binding, or None when ambiguous.
+
+        Fails closed when no registered project is a main-line checkout, when
+        multiple distinct main roots exist, or when multiple project IDs map to
+        the same main root.
+        """
+        from core.infrastructure.branch_workspace import resolve_branch_workspace
+
+        matches: list[tuple[str, Path]] = []
+        for project_id, path in self._projects.items():
+            try:
+                resolved = path.expanduser().resolve()
+                if resolve_branch_workspace(resolved).role != "main":
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            matches.append((str(project_id), resolved))
+        if len(matches) != 1:
+            return None
+        return matches[0]
+
     def record_restart_window(
         self, project_id: str, *, duration_seconds: float | None = None
     ) -> float:

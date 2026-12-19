@@ -565,6 +565,82 @@ class SessionDao:
             "pinnedAtMs": pinned_at,
         }
 
+    def purge_archived(self, session_id: str) -> dict[str, Any]:
+        """Permanently remove one archived directory row and its orphan debug snapshot.
+
+        Runs on the single writer connection so the archive/dependency checks
+        and the deletes share one transaction (no read-then-delete race). Any
+        dependent runtime, transcript, admission, lineage or child row refuses
+        the purge and leaves the directory row untouched.
+        """
+
+        normalized = str(session_id or "").strip()
+        if not normalized:
+            return {"status": "missing"}
+        row = self._connection.execute(
+            "SELECT session_id, archived_at_ms FROM sessions WHERE session_id=?",
+            (normalized,),
+        ).fetchone()
+        if row is None:
+            return {"status": "missing"}
+        if row["archived_at_ms"] is None:
+            return {"status": "not_archived"}
+        if self._has_purge_dependents(normalized):
+            return {"status": "referenced"}
+        debug_snapshots_deleted = 0
+        if _table_exists(self._connection, "session_debug_snapshots"):
+            self._connection.execute(
+                "DELETE FROM session_debug_snapshots WHERE session_id=?",
+                (normalized,),
+            )
+            debug_snapshots_deleted = _sqlite_changes(self._connection)
+        self._connection.execute(
+            "DELETE FROM sessions WHERE session_id=? AND archived_at_ms IS NOT NULL",
+            (normalized,),
+        )
+        if _sqlite_changes(self._connection) != 1:
+            remaining = self._connection.execute(
+                "SELECT 1 FROM sessions WHERE session_id=?",
+                (normalized,),
+            ).fetchone()
+            return {"status": "referenced" if remaining is not None else "missing"}
+        return {
+            "status": "purged",
+            "sessionId": normalized,
+            "debugSnapshotsDeleted": debug_snapshots_deleted,
+        }
+
+    def _has_purge_dependents(self, session_id: str) -> bool:
+        dependent_checks = (
+            ("session_runtime_state", "session_id"),
+            ("turns", "session_id"),
+            ("checkpoints", "session_id"),
+            ("session_projection_offsets", "session_id"),
+            ("session_admissions", "session_id"),
+        )
+        for table_name, column_name in dependent_checks:
+            if not _table_exists(self._connection, table_name):
+                continue
+            row = self._connection.execute(
+                f"SELECT 1 FROM {table_name} WHERE {column_name}=? LIMIT 1",
+                (session_id,),
+            ).fetchone()
+            if row is not None:
+                return True
+        if _table_exists(self._connection, "session_edges"):
+            row = self._connection.execute(
+                "SELECT 1 FROM session_edges "
+                "WHERE source_session_id=? OR target_session_id=? LIMIT 1",
+                (session_id, session_id),
+            ).fetchone()
+            if row is not None:
+                return True
+        row = self._connection.execute(
+            "SELECT 1 FROM sessions WHERE session_id<>? AND parent_session_id=? LIMIT 1",
+            (session_id, session_id),
+        ).fetchone()
+        return row is not None
+
     def mark_legacy_sessions_discarded(self) -> int:
         return _mark_legacy_sessions_discarded(self._connection)
 
@@ -1943,6 +2019,13 @@ class ConversationRepository:
             force_flush=True,
         )
 
+    def purge_archived_directory_session(self, session_id: str) -> Future[dict[str, Any]]:
+        normalized = str(session_id or "").strip()
+        return self._writer.submit(
+            lambda unit_of_work: unit_of_work.sessions.purge_archived(normalized),
+            force_flush=True,
+        )
+
     def set_session_pinned(
         self,
         session_id: str,
@@ -2363,6 +2446,19 @@ def _bounded_preview(value: str) -> str:
     if len(compact) <= LAST_PREVIEW_MAX_CHARS:
         return compact
     return compact[: LAST_PREVIEW_MAX_CHARS - 1].rstrip() + "…"
+
+
+def _table_exists(connection: Any, table_name: str) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _sqlite_changes(connection: Any) -> int:
+    row = connection.execute("SELECT changes()").fetchone()
+    return int(row[0] or 0) if row is not None else 0
 
 
 def _session_row(row: Any) -> dict[str, Any]:

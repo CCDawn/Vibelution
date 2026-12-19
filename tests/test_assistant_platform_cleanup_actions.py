@@ -216,7 +216,7 @@ def test_cleanup_execute_action_routes_engine_and_requires_governance(monkeypatc
         calls.append(("plan", project_root, rules, max_bytes))
         return {"ok": True, "status": "planned", "planId": PLAN_ID, "fingerprint": FINGERPRINT}
 
-    def fake_execute(project_root, plan_id, fingerprint):
+    def fake_execute(project_root, plan_id, fingerprint, *, project_ops=None):
         calls.append(("execute", project_root, plan_id, fingerprint))
         return {
             "ok": True,
@@ -447,7 +447,10 @@ def test_personal_assistant_cleanup_guidance_is_wired():
         "platform_cleanup_execute",
         "没有后台定时巡检",
         "隔离区",
-        "归档/活跃会话绝不清理",
+        "活跃/有绑定/有子会话的会话",
+        "受保护或active Agent",
+        "正在写入的日志",
+        "测试类标题只作分析提示",
     ):
         assert marker in guidance
     assert guidance in personal.PLATFORM_OPERATION_GUIDANCE
