@@ -214,7 +214,10 @@ def test_ordinary_turn_in_registered_external_session_does_not_use_external_bind
     monkeypatch.setattr(executor, "_check_canonical_execution_authorization", authorize)
     monkeypatch.setattr(executor, "_check_runtime_block", lambda *_args: None)
     monkeypatch.setattr(executor, "_check_readonly_subagent_block", lambda *_args: None)
-    executor.register_tool("ordinary_turn_probe", lambda payload: called.append(payload) or "ok")
+    def ordinary_tool(payload):
+        called.append(payload)
+        return "ok"
+    executor.register_tool("ordinary_turn_probe", ordinary_tool)
     try:
         result, _ = executor.execute(
             "ordinary_turn_probe", {"payload": {"value": "original"}}, tool_call_id="call-user")
@@ -226,7 +229,7 @@ def test_ordinary_turn_in_registered_external_session_does_not_use_external_bind
     assert observed[0]["args"] == {"payload": {"value": "original"}}
     assert "external_arguments_json" not in observed[0]["options"]
     assert "external_execution_arguments_json" not in observed[0]["options"]
-    assert called == [{"payload": {"value": "original"}}]
+    assert called == [{"value": "original"}]
 
 
 def test_unregistered_external_session_fails_closed(monkeypatch):

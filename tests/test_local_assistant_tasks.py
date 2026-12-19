@@ -299,7 +299,6 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
             "user_message_source": "external_agent_task", "message_metadata": {"source": "external_agent_task",
                 "taskId": "eat-local", "effectivePermissionProfile": profile or "workspace_write"}})
         bindings.clear()
-        prompts.clear()
         worker._run_session_turn_impl({"session_id": "session-1", "turn_id": "turn-2",
             "turn_control": session_service.SessionTurnControl(session_id="session-1", turn_id="turn-2"),
             "agent_id": "coder", "user_message": "ordinary follow-up",
