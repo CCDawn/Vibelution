@@ -6460,6 +6460,15 @@ def _conversation_phase(
             elif owner != conversation_id:
                 stale_work_run = None
         if isinstance(stale_work_run, dict) and work_run_has_execution(stale_work_run):
+            from core.web.services.session.admission_lock import (
+                session_active_work_run_owner_alive,
+            )
+            stale_run_id = str(stale_work_run.get("runId") or "").strip()
+            if session_active_work_run_owner_alive(s, conversation_id, stale_run_id):
+                # A live foreign backend still owns this turn. Process-local
+                # running state cannot see it, but the owner stamp proves the
+                # snapshot is not residue; projecting must not settle it.
+                return "running"
             finished_at = str(stale_work_run.get("updatedAt") or s._now_timestamp()).strip() or s._now_timestamp()
             s._release_stale_chat_turn_work_run(
                 session_id=conversation_id,
