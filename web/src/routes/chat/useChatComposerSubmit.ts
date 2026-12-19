@@ -833,7 +833,7 @@ export function useChatComposerSubmitActions({
     if (message.role !== "user") {
       return;
     }
-    if (!activeSessionId || sessionBusy) {
+    if (!activeSessionId || sessionBusy || Boolean(detail?.readOnly)) {
       return;
     }
     setSessionEditTargets((current) => ({
@@ -859,6 +859,7 @@ export function useChatComposerSubmitActions({
     }));
   }, [
     activeSessionId,
+    detail?.readOnly,
     sessionBusy,
     setSessionComposerErrors,
     setSessionDrafts,
@@ -930,7 +931,8 @@ export function useChatComposerSubmitActions({
   ]);
 
   const handleRegenerateAssistantMessage = useCallback((message: ConversationMessage) => {
-    if (message.role !== "assistant" || !activeSessionId || isModelParametersSavePendingNow() || sessionBusy) {
+    if (message.role !== "assistant" || !activeSessionId || isModelParametersSavePendingNow() || sessionBusy
+      || Boolean(detail?.readOnly)) {
       return;
     }
     const messages = detail?.messages ?? [];
@@ -982,7 +984,7 @@ export function useChatComposerSubmitActions({
   // A failed turn has no assistant answer to branch from: retry reruns the
   // latest user message through the same regenerate pipeline as the retry trail.
   const handleRetryFailedTurn = useCallback(() => {
-    if (!activeSessionId || isModelParametersSavePendingNow() || sessionBusy) {
+    if (!activeSessionId || isModelParametersSavePendingNow() || sessionBusy || Boolean(detail?.readOnly)) {
       return;
     }
     const messages = detail?.messages ?? [];
@@ -1028,7 +1030,7 @@ export function useChatComposerSubmitActions({
   // Head switching is a server-projected snapshot change: no local tree work,
   // the timeline is replaced by the returned detail.
   const handleSwitchMessageVersion = useCallback((message: ConversationMessage, targetNodeId: string) => {
-    if (!activeSessionId || sessionBusy) {
+    if (!activeSessionId || sessionBusy || Boolean(detail?.readOnly)) {
       return;
     }
     const nodeId = String(targetNodeId || "").trim();
@@ -1036,7 +1038,7 @@ export function useChatComposerSubmitActions({
       return;
     }
     switchHeadMutation.mutate({ sessionId: activeSessionId, nodeId });
-  }, [activeSessionId, sessionBusy, switchHeadMutation]);
+  }, [activeSessionId, detail?.readOnly, sessionBusy, switchHeadMutation]);
 
   const handleStopTurn = useCallback(() => {
     if (!activeSessionId || sessionStopping || pendingStopAfterAcceptRef.current.has(activeSessionId)

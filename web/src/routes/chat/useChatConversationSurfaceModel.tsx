@@ -501,19 +501,22 @@ export function useChatConversationSurfaceModel({
       onRegenerateAssistantMessage: handleRegenerateAssistantMessage,
       onSwitchMessageVersion: handleSwitchMessageVersion,
       onForkSessionFromNode: verifiedCompanionMode ? undefined : handleForkSessionFromNode,
+      // The backend marks only `detail.readOnly` as sealed; a user-archived
+      // (`session_archive`) session keeps `readOnly:false` and stays writable.
       branchVersionSwitchDisabled: (
-        sessionBusy
+        Boolean(detail?.readOnly)
+        || sessionBusy
         || (switchHeadMutation.isPending
           && switchHeadMutation.variables?.sessionId === activeSessionId)
       ),
       regenerableAssistantMessageId,
-      regenerateDisabled: sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
+      regenerateDisabled: Boolean(detail?.readOnly) || sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
       regeneratePending: (
         regenerateMutation.isPending
         && regenerateMutation.variables?.sessionId === activeSessionId
       ),
       onRetryTurn: handleRetryFailedTurn,
-      retryTurnDisabled: sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
+      retryTurnDisabled: Boolean(detail?.readOnly) || sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
       retryTurnPending: (
         regenerateMutation.isPending
         && regenerateMutation.variables?.sessionId === activeSessionId

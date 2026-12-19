@@ -7,8 +7,11 @@ export function resolveConversationContinuation(
   detail: SessionDetail | null | undefined,
   sessionId: string | null | undefined,
 ): SessionContinuationExpectation | null {
+  // User archive (session_archive) keeps readOnly:false and stays writable;
+  // manual read-only and agent_archive project detail.readOnly true and are
+  // rejected here (native admission revalidates mutability atomically).
   if (!detail || !sessionId || detail.id !== sessionId || detail.readOnly || detail.agentDirectSessionMismatch || detail.provisionalTranscript || detail.selectedLightweight
-    || detail.stopRequested || detail.archiveState?.status === "archived" || detail.queuedTurns?.length) return null;
+    || detail.stopRequested || detail.queuedTurns?.length) return null;
   const turnId = detail.lastTurnTerminalTurnId?.trim();
   const headId = detail.activeLeafId?.trim();
   const agentId = detail.agentId?.trim();

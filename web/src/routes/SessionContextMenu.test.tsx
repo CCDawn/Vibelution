@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import sessionContextMenuStyles from "./SessionContextMenu.styles";
-import { sessionContextMenuStyle } from "./SessionContextMenu";
+import { isSessionRenameDisabled, sessionContextMenuStyle } from "./SessionContextMenu";
 
 const menuSource = readFileSync(resolve(import.meta.dirname, "SessionContextMenu.tsx"), "utf8");
 
@@ -18,6 +18,19 @@ describe("SessionContextMenu", () => {
     expect(menuSource).toContain('t("renameSession")');
     expect(menuSource).toContain('t("deleteSession")');
     expect(menuSource).not.toContain('role="menuitem"');
+  });
+
+  it("disables rename for read-only sessions while keeping writable archived sessions renameable", () => {
+    expect(isSessionRenameDisabled({ readOnly: true })).toBe(true);
+    expect(isSessionRenameDisabled({ readOnly: false })).toBe(false);
+    expect(isSessionRenameDisabled({})).toBe(false);
+    expect(isSessionRenameDisabled({
+      readOnly: false,
+      archiveState: { status: "archived", source: "session_archive" },
+    })).toBe(false);
+    expect(menuSource).toContain("const renameDisabled = isSessionRenameDisabled(session)");
+    expect(menuSource).toContain("disabled: renameDisabled");
+    expect(menuSource).toContain("title: renameTitle");
   });
 
   it("offers a copy-link action and no Agent configuration action", () => {

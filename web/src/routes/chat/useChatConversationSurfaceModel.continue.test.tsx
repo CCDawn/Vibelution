@@ -51,4 +51,51 @@ describe("ordinary workbench continuation wiring", () => {
       host.remove();
     }
   });
+
+  it.each([
+    { readOnly: true, disabled: true },
+    { readOnly: false, disabled: false },
+    { readOnly: false, archiveState: { status: "archived", source: "session_archive" }, disabled: false },
+  ])("gates message rewriting actions on detail.readOnly", async ({ disabled, ...detailPatch }) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    let flags: {
+      branchVersionSwitchDisabled: boolean | undefined;
+      regenerateDisabled: boolean | undefined;
+      retryTurnDisabled: boolean | undefined;
+    } = { branchVersionSwitchDisabled: undefined, regenerateDisabled: undefined, retryTurnDisabled: undefined };
+    function Harness() {
+      const model = useChatConversationSurfaceModel({
+        activeSessionId: "session-a",
+        detail: { id: "session-a", title: "session", currentPhase: "ready", messages: [], ...detailPatch },
+        lang: "zh",
+        t: (key: string) => key,
+        loadEarlierSessionMessagesMutation: { isPending: false },
+        regenerateMutation: { isPending: false },
+        switchHeadMutation: { isPending: false },
+        composerFocusRequest: { sessionId: "session-a", signal: "" },
+        companionConversationComposer: { attachmentInputDisabled: false },
+        financeSurface: false,
+        verifiedCompanionMode: false,
+      } as unknown as ChatConversationSurfaceModelInput);
+      flags = {
+        branchVersionSwitchDisabled: model?.turnActions.branchVersionSwitchDisabled,
+        regenerateDisabled: model?.turnActions.regenerateDisabled,
+        retryTurnDisabled: model?.turnActions.retryTurnDisabled,
+      };
+      return null;
+    }
+    try {
+      await act(() => root.render(<Harness />));
+      expect(flags).toEqual({
+        branchVersionSwitchDisabled: disabled,
+        regenerateDisabled: disabled,
+        retryTurnDisabled: disabled,
+      });
+    } finally {
+      await act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

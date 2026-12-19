@@ -32,6 +32,13 @@ export function sessionContextMenuStyle(
   };
 }
 
+/** Backend rename mutability follows `readOnly`; user-archived rows stay writable. */
+export function isSessionRenameDisabled(
+  session: Pick<SessionSummary, "readOnly" | "archiveState"> | null | undefined,
+): boolean {
+  return Boolean(session?.readOnly);
+}
+
 type SessionContextMenuProps = {
   addToReviewDisabled: boolean;
   addToReviewPending: boolean;
@@ -86,6 +93,12 @@ export function SessionContextMenu({
   const busy = addToReviewPending || clearHistoryPending || archivePending || pinPending;
   const archived = String(session.archiveState?.status || "").trim().toLowerCase() === "archived";
   const pinned = Number(session.pinnedAtMs ?? 0) > 0;
+  const renameDisabled = isSessionRenameDisabled(session);
+  const renameTitle = renameDisabled
+    ? (session.archiveState?.source === "agent_archive"
+      ? (lang === "zh" ? "所属助手已归档，此会话仅供查看" : "The assistant is archived; this conversation is view-only")
+      : (lang === "zh" ? "此会话为只读，无法重命名" : "This session is read-only and cannot be renamed"))
+    : t("renameSession");
   const addToReviewTitle = addToReviewPending
     ? t("addingSessionToReview")
     : addToReviewDisabled
@@ -178,6 +191,8 @@ export function SessionContextMenu({
         {
           id: "rename",
           icon: <Pencil size={14} />,
+          disabled: renameDisabled,
+          title: renameTitle,
           label: t("renameSession"),
           onSelect: () => onRename(session),
         },

@@ -373,6 +373,7 @@ export type ConversationTimelineRowsDeps = {
   editUserMessageLabel?: string;
   editUserMessageDisabled?: boolean;
   composerPlaceholder: string;
+  readOnlyReason?: string;
   answerOnlyProcessMode: boolean;
   showMentalSnapshots: boolean;
   companionMode: boolean;
@@ -466,6 +467,7 @@ export function createConversationTimelineRows({
   editUserMessageLabel,
   editUserMessageDisabled,
   composerPlaceholder,
+  readOnlyReason,
   answerOnlyProcessMode,
   showMentalSnapshots,
   companionMode,
@@ -1129,7 +1131,7 @@ export function createConversationTimelineRows({
                           className={styles.turnIconButton}
                           onClick={() => onSwitchMessageVersion?.(message, previousSiblingNodeId)}
                           isDisabled={versionSwitchDisabled || !previousSiblingNodeId}
-                          title={t("switchBranchVersionPrevious")}
+                          title={versionSwitchDisabled && readOnlyReason ? readOnlyReason : t("switchBranchVersionPrevious")}
                           aria-label={t("switchBranchVersionPrevious")}
                           isIconOnly
                           icon={<ChevronLeft size={14}/>} />
@@ -1141,7 +1143,7 @@ export function createConversationTimelineRows({
                           className={styles.turnIconButton}
                           onClick={() => onSwitchMessageVersion?.(message, nextSiblingNodeId)}
                           isDisabled={versionSwitchDisabled || !nextSiblingNodeId}
-                          title={t("switchBranchVersionNext")}
+                          title={versionSwitchDisabled && readOnlyReason ? readOnlyReason : t("switchBranchVersionNext")}
                           aria-label={t("switchBranchVersionNext")}
                           isIconOnly
                           icon={<ChevronRight size={14}/>} />
@@ -1213,7 +1215,9 @@ export function createConversationTimelineRows({
                         onClick={() => onRegenerateAssistantMessage?.(sourceMessage)}
                         isDisabled={regenerateDisabled}
                         isPending={regeneratePending}
-                        title={regeneratePending ? t("regeneratePending") : t("regenerateAnswer")}
+                        title={regeneratePending
+                          ? t("regeneratePending")
+                          : regenerateDisabled && readOnlyReason ? readOnlyReason : t("regenerateAnswer")}
                         aria-label={regeneratePending ? t("regeneratePending") : t("regenerateAnswer")}
                         isIconOnly
                         icon={<RefreshCw size={14}/>} />
@@ -1374,7 +1378,9 @@ export function createConversationTimelineRows({
                               onClick={() => onRegenerateAssistantMessage?.(sourceMessage)}
                               isDisabled={regenerateDisabled}
                               isPending={regeneratePending}
-                              title={regeneratePending ? t("retryFailedTurnPending") : t("retryFailedTurn")}
+                              title={regeneratePending
+                                ? t("retryFailedTurnPending")
+                                : regenerateDisabled && readOnlyReason ? readOnlyReason : t("retryFailedTurn")}
                               aria-label={regeneratePending ? t("retryFailedTurnPending") : t("retryFailedTurn")}
                             >
                               <RefreshCw size={12}/>

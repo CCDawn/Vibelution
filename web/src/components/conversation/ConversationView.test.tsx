@@ -158,6 +158,9 @@ function renderConversation(
     onRegenerateAssistantMessage?: (message: ConversationMessage) => void;
     regenerateDisabled?: boolean;
     regeneratePending?: boolean;
+    onRetryTurn?: () => void;
+    retryTurnDisabled?: boolean;
+    readOnlyReason?: string;
     slashCommandSuggestions?: Array<{
       directoryName: string;
       name?: string;
@@ -205,6 +208,7 @@ function renderConversation(
         {...processDisplayProps}
         composerValue={options.composerValue ?? ""}
         composerPlaceholder={options.composerPlaceholder ?? "Type"}
+        readOnlyReason={options.readOnlyReason}
         composerDisabled={options.composerDisabled ?? false}
         composerActionMode={options.composerActionMode}
         composerActionDisabled={options.composerActionDisabled}
@@ -254,6 +258,8 @@ function renderConversation(
         onRegenerateAssistantMessage={options.onRegenerateAssistantMessage}
         regenerateDisabled={options.regenerateDisabled}
         regeneratePending={options.regeneratePending}
+        onRetryTurn={options.onRetryTurn}
+        retryTurnDisabled={options.retryTurnDisabled}
       />
     </QueryClientProvider>,
   );
@@ -2779,6 +2785,33 @@ describe("ConversationView historical failed turn retry", () => {
     );
     expect(conversationTimelineRowsSource).toContain("isDisabled={regenerateDisabled}\n                              isPending={regeneratePending}");
     expect(conversationTimelineRowsSource).not.toContain("isDisabled={regenerateDisabled}\n                              isPending={regeneratePending}\n                              title={t(\"regenerateAnswer\")}");
+  });
+
+  it("shows the read-only reason on disabled regenerate and turn retry actions", () => {
+    const { userMessage, failedAssistant } = historicalTurnMessages();
+    const readOnlyReason = "此会话为只读，无法发送消息";
+    const html = renderConversation([userMessage, failedAssistant], {
+      onRegenerateAssistantMessage: () => undefined,
+      regenerateDisabled: true,
+      readOnlyReason,
+    });
+    expect(html).toContain("turnErrorRetryButton");
+    expect(html).toContain(`title="${readOnlyReason}"`);
+
+    const turnErrorHtml = renderConversation([userMessage], {
+      turnError: {
+        message: "模型服务上游暂时失败，本轮没有完成。",
+        errorType: "provider_upstream_error",
+        recoverable: true,
+        timestamp: "2026-05-22T00:01:00Z",
+        turnId: "turn-1",
+      },
+      onRetryTurn: () => undefined,
+      retryTurnDisabled: true,
+      readOnlyReason: "所属助手已归档，此会话仅供查看",
+    });
+    expect(turnErrorHtml).toContain("重试这一轮");
+    expect(turnErrorHtml).toContain('title="所属助手已归档，此会话仅供查看"');
   });
 
   it("does not show the retry action on successful or streaming turns", () => {

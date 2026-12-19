@@ -376,6 +376,13 @@ describe("ChatConversationComposerBridge", () => {
     expect(readyState.actionDisabledByState).toBe(false);
   });
 
+  it("forwards the read-only disabled state to retry and version actions with its reason", () => {
+    expect(bridgeSource).toContain("regenerateDisabled={composer.disabled || props.regenerateDisabled}");
+    expect(bridgeSource).toContain("branchVersionSwitchDisabled={composer.disabled || props.branchVersionSwitchDisabled}");
+    expect(bridgeSource).toContain("retryTurnDisabled={composer.disabled || props.retryTurnDisabled}");
+    expect(bridgeSource).toContain("readOnlyReason={composer.readOnly ? composer.placeholder : undefined}");
+  });
+
   it("forwards the session workspace root through the props spread", () => {
     // sessionWorkspacePath rides the ConversationViewProps-derived spread into
     // LazyConversationView; listing it as bridge-managed would silently drop

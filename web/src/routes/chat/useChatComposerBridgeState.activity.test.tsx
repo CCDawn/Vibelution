@@ -38,6 +38,21 @@ describe("composer consumes the Session ownership contract", () => {
     expect(composer(snapshot).conversationComposer.actionMode).toBe("continue");
     expect(composer({ ...snapshot, status: "paused" }).conversationComposer.actionMode).toBe("stop");
   });
+  it("offers continuation for a writable user-archived session and withholds it from read-only archives", () => {
+    const snapshot = { agentId: "a", activeLeafId: "h", ledgerSeq: 10, lastTurnTerminalTurnId: "t", terminalReason: "needs_continue" };
+    const userArchived = {
+      ...snapshot,
+      readOnly: false,
+      archiveState: { status: "archived", source: "session_archive", previousConversationReadOnly: false },
+    };
+    expect(composer(userArchived).conversationComposer.actionMode).toBe("continue");
+    expect(composer({ ...userArchived, readOnly: true }).conversationComposer.actionMode).toBe("send");
+    expect(composer({
+      ...userArchived,
+      readOnly: true,
+      archiveState: { status: "archived", source: "agent_archive" },
+    }).conversationComposer.actionMode).toBe("send");
+  });
   it("keeps a draft editable and sending blocked while stop is acknowledged", () => {
     const state = composer({
       status: "running", currentPhase: "stopping", activeTurnId: "t", stopRequested: true,

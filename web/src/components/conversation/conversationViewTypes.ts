@@ -157,6 +157,8 @@ export type ConversationViewProps = {
   /** @deprecated Prefer composerDraftStore; kept for static fixtures. */
   composerValue?: string;
   composerPlaceholder: string;
+  /** Read-only reason shared by disabled message actions; same copy as the read-only composer placeholder. */
+  readOnlyReason?: string;
   composerDisabled: boolean;
   /** Per-session AI "next prompt" suggestion (Tab to complete) for the idle composer. */
   promptSuggestionEnabled?: boolean;

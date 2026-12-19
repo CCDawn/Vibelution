@@ -156,6 +156,31 @@ describe("ChatConversationComposerBridge active-turn store isolation", () => {
     expect(lazyViewProps[0].branchVersionSwitchDisabled).toBe(true);
   });
 
+  it("disables retry for a read-only composer and passes the read-only reason", () => {
+    const props = baseProps();
+    renderTree(<ChatConversationComposerBridge {...baseProps({
+      composer: {
+        ...props.composer,
+        readOnly: true,
+        disabled: true,
+        placeholder: "此会话为只读，无法发送消息",
+      },
+      retryTurnDisabled: false,
+    })} />);
+    expect(lazyViewProps[0].retryTurnDisabled).toBe(true);
+    expect(lazyViewProps[0].readOnlyReason).toBe("此会话为只读，无法发送消息");
+  });
+
+  it("keeps retry enabled for a writable session", () => {
+    const props = baseProps();
+    renderTree(<ChatConversationComposerBridge {...baseProps({
+      composer: { ...props.composer, readOnly: false, disabled: false },
+      retryTurnDisabled: false,
+    })} />);
+    expect(lazyViewProps[0].retryTurnDisabled).toBe(false);
+    expect(lazyViewProps[0].readOnlyReason).toBeUndefined();
+  });
+
   it("passes the activeTurnMessage prop through outside the provider", () => {
     const propMessage = { id: "prop-message", role: "assistant" } as unknown as ConversationMessage;
     renderTree(<ChatConversationComposerBridge {...baseProps({ activeTurnMessage: propMessage })} />);

@@ -32,4 +32,28 @@ describe("conversation continuation eligibility", () => {
     expect(resolveConversationContinuation(stopped, "session-b")).toBeNull();
     expect(resolveConversationContinuation(undefined, "session-a")).toBeNull();
   });
+  it("offers continuation for a user-archived session that is still writable", () => {
+    expect(resolveConversationContinuation({
+      ...stopped,
+      readOnly: false,
+      archiveState: {
+        status: "archived",
+        source: "session_archive",
+        previousConversationReadOnly: false,
+      },
+    }, "session-a")).toEqual({ turnId: "turn-a", headId: "head-a", ledgerSeq: 12, agentId: "agent-a" });
+  });
+  it.each([
+    { name: "manual read-only", patch: { readOnly: true } },
+    { name: "agent archive", patch: { readOnly: true, archiveState: { status: "archived", source: "agent_archive" } } },
+    {
+      name: "user archive previously read-only",
+      patch: {
+        readOnly: true,
+        archiveState: { status: "archived", source: "session_archive", previousConversationReadOnly: true },
+      },
+    },
+  ])("keeps a read-only archived session non-continuable ($name)", ({ patch }) => {
+    expect(resolveConversationContinuation({ ...stopped, ...patch } as SessionDetail, "session-a")).toBeNull();
+  });
 });

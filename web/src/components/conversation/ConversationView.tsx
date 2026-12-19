@@ -281,6 +281,7 @@ export const ConversationView = React.memo(function ConversationView({
   composerDraftStore,
   composerValue: composerValueProp,
   composerPlaceholder,
+  readOnlyReason,
   composerDisabled,
   promptSuggestionEnabled = false,
   composerFocusSignal = "",
@@ -1498,6 +1499,7 @@ export const ConversationView = React.memo(function ConversationView({
     editUserMessageLabel,
     editUserMessageDisabled,
     composerPlaceholder,
+    readOnlyReason,
     answerOnlyProcessMode,
     showMentalSnapshots,
     companionMode,
@@ -1794,7 +1796,9 @@ export const ConversationView = React.memo(function ConversationView({
                       onClick={onRetryTurn}
                       isDisabled={retryTurnDisabled}
                       isPending={retryTurnPending}
-                      title={lang === "zh" ? "重试这一轮" : "Retry this turn"}
+                      title={retryTurnDisabled && readOnlyReason
+                        ? readOnlyReason
+                        : (lang === "zh" ? "重试这一轮" : "Retry this turn")}
                       aria-label={lang === "zh" ? "重试这一轮" : "Retry this turn"}
                     >
                       <RefreshCw size={12}/>

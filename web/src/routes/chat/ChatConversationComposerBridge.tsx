@@ -112,6 +112,7 @@ type BridgeManagedConversationProps =
   | "composerValue"
   | "editingMessageId"
   | "editUserMessageDisabled"
+  | "readOnlyReason"
   | "submitLabel";
 
 type ChatConversationComposerBridgeProps = Omit<ConversationViewProps, BridgeManagedConversationProps> & {
@@ -339,6 +340,8 @@ export const ChatConversationComposerBridge = memo(function ChatConversationComp
       composerDisabled={composer.disabled}
       regenerateDisabled={composer.disabled || props.regenerateDisabled}
       branchVersionSwitchDisabled={composer.disabled || props.branchVersionSwitchDisabled}
+      retryTurnDisabled={composer.disabled || props.retryTurnDisabled}
+      readOnlyReason={composer.readOnly ? composer.placeholder : undefined}
       composerActionDisabled={composer.actionDisabledByState}
       composerActionMode={composer.actionMode}
       composerPending={composer.pending}
