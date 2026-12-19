@@ -387,7 +387,7 @@ def test_ordinary_personal_assistant_can_use_ordinary_retry(failed_session, tmp_
     next(a for a in payload["agents"] if a["agentId"] == request["expected_agent_id"]).setdefault("metadata", {})["personalAssistantProfile"] = pa_service.PROFILE
     path.write_text(json.dumps(payload), encoding="utf-8")
     result = _retry(sid, request)
-    assert result["accepted"] is True
+    assert result["retryReceipt"]["turnId"] == scheduled[0]["turn_id"]
     assert len(scheduled) == 1
 
 
