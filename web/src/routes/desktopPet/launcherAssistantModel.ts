@@ -126,6 +126,14 @@ export function launcherAssistantSendBusyCode(error: unknown): string {
   return LAUNCHER_ASSISTANT_RETRYABLE_BUSY_CODES.find(code => launcherAssistantSendBusyMatch(error, code)) ?? "";
 }
 
+/** The session is managed by a virtual person/companion and ordinary sends or
+ * continuations are refused before admission. This is an explicit rejection,
+ * not retryable busy, so it stays out of the busy-code list and keeps the
+ * same structural matching (bare code, name, or Electron IPC wrapper). */
+export function launcherAssistantSessionOwnerUnsupported(error: unknown): boolean {
+  return error instanceof Error && launcherAssistantSendBusyMatch(error, "ASSISTANT_SESSION_OWNER_UNSUPPORTED");
+}
+
 /** The desktop bridge folds AssistantHost.start() refusals into stable codes.
  * ASSISTANT_LIFECYCLE_CLOSING means the resident host is retiring behind a
  * shell exit — including an exit Main later cancelled while it resumes the

@@ -49,6 +49,14 @@ describe("operator continuation send", () => {
     await expect(sendLauncherAssistantMessage(LAUNCHER_ASSISTANT_CONTROL_CONTINUATION_MESSAGE, "original", [], [], expected)).rejects.toMatchObject({ name: "LauncherAssistantRejectedError" });
     await expect(sendLauncherAssistantMessage("normal send", "ordinary")).rejects.toMatchObject({ name: "Error", message });
   });
+  it.each(["ASSISTANT_SESSION_OWNER_UNSUPPORTED", "Error invoking remote method 'assistant:request': Error: ASSISTANT_SESSION_OWNER_UNSUPPORTED"])("propagates %s unchanged for explicit rejection handling", async message => {
+    const invoke = vi.fn().mockRejectedValue(new Error(message));
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    const expected = { agentId: "a", sessionId: "s", turnId: "t", headId: "h", ledgerSeq: 5 };
+    await expect(sendLauncherAssistantMessage(LAUNCHER_ASSISTANT_CONTROL_CONTINUATION_MESSAGE, "original", [], [], expected)).rejects.toMatchObject({ message });
+    await expect(sendLauncherAssistantMessage("normal send", "ordinary")).rejects.toMatchObject({ message });
+    await expect(continueLauncherAssistantTurn({ agentId: "a", turnId: "t", headId: "h", ledgerSeq: 5 }, "original")).rejects.toMatchObject({ message });
+  });
   it("preserves the exact native snapshot and rejects arbitrary content or attachments before IPC", async () => {
     const invoke = vi.fn().mockResolvedValue({ accepted: true, turnId: "next" });
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke });

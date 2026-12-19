@@ -259,6 +259,7 @@ function nativeError(error: unknown, send: boolean): RemoteError {
   const code = error instanceof Error ? error.message : "";
   if (code === "ASSISTANT_IDENTITY_INVALID") return new RemoteError(409, "assistant_identity_changed");
   if (code === "ASSISTANT_SESSION_CONFLICT") return new RemoteError(409, "assistant_session_conflict");
+  if (code === "ASSISTANT_SESSION_OWNER_UNSUPPORTED") return new RemoteError(409, "assistant_session_owner_unsupported");
   if (code === "ASSISTANT_REQUEST_INVALID" || code === "ASSISTANT_SESSION_INVALID") return invalid();
   return send ? new RemoteError(503, "assistant_submission_unconfirmed") : invalidNative();
 }

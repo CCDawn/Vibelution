@@ -201,6 +201,10 @@ describe("Launcher assistant remote capability", () => {
     expect(native).not.toHaveBeenCalled();
     native.mockRejectedValueOnce(new Error("ASSISTANT_IDENTITY_INVALID"));
     expect((await send({ ...payload, sessionId: "stale" })).json()).toEqual({ error: "assistant_identity_changed" });
+    native.mockRejectedValueOnce(new Error("ASSISTANT_SESSION_OWNER_UNSUPPORTED"));
+    const ownerUnsupported = await send(payload);
+    expect(ownerUnsupported.status).toBe(409);
+    expect(ownerUnsupported.json()).toEqual({ error: "assistant_session_owner_unsupported" });
     native.mockRejectedValueOnce(new Error("ASSISTANT_REQUEST_TIMEOUT"));
     expect((await send(payload)).json()).toEqual({ error: "assistant_submission_unconfirmed" });
     const receipt = { accepted: true, sessionId: expected.sessionId, clientSubmissionId: payload.requestId };

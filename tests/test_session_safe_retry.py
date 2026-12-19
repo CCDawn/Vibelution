@@ -375,6 +375,31 @@ def test_companion_cannot_use_ordinary_retry(failed_session, tmp_path):
     assert not scheduled
 
 
+def test_retry_http_owner_unsupported_conflict_exposes_error_code(failed_session, tmp_path):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core.web.routes.sessions import router
+    from core.web.services import agent_directory_service
+
+    sid, request, scheduled = failed_session
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in payload["agents"] if a["agentId"] == request["expected_agent_id"]).setdefault("metadata", {})["virtualHumanCompanion"] = True
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    body = dict(zip(["clientSubmissionId", "expectedTurnId", "expectedHeadId", "expectedLedgerSeq",
+                     "expectedAgentId", "baseMessageId"], request.values()))
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.post(f"/sessions/{sid}/messages/retry", json=body)
+    assert response.status_code == 409
+    assert response.headers["x-vibelution-error-code"] == "session_owner_unsupported"
+    assert response.json()["detail"] == "当前会话由虚拟人或陪伴功能托管，不支持普通重试，请在对应入口操作。"
+    assert not scheduled
+
+
 def test_ordinary_personal_assistant_can_use_ordinary_retry(failed_session, tmp_path):
     import json
     from core.web.services import agent_directory_service

@@ -169,4 +169,19 @@ describe("chat coding route view model", () => {
       dictionaryChat.zh.composerErrorRequestRejected.length + 1 + 200 + 1,
     );
   });
+
+  it("classifies a managed-session 409 as a request rejection with server detail", () => {
+    const t = (key: Parameters<typeof describeChatSubmitError>[1] extends (k: infer K) => string ? K : never) =>
+      (dictionaryChat.zh as Record<string, string>)[key] ?? `#${key}`;
+    const detail = "当前会话由虚拟人或陪伴功能托管，不支持普通继续，请在对应入口操作。";
+    const error = new FetchJsonHttpError(detail, {
+      status: 409,
+      code: "session_owner_unsupported",
+      details: { detail },
+    });
+    expect(classifyChatSubmitErrorKind(error)).toBe("request_rejected");
+    const copy = describeChatSubmitError(error, t, t("submitFailed"));
+    expect(copy).toBe(`${dictionaryChat.zh.composerErrorRequestRejected}：${detail}`);
+    expect(copy).not.toContain(dictionaryChat.zh.composerErrorTurnInProgress);
+  });
 });

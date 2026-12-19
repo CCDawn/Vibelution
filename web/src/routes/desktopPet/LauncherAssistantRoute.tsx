@@ -65,7 +65,7 @@ import {
   launcherAssistantActivity, launcherAssistantMessageOverLimit, launcherAssistantPollInterval, launcherAssistantSubmission,
   launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
   launcherAssistantLifecycleClosing, launcherAssistantSendBusyCode, launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
-  launcherAssistantSseHealthy,
+  launcherAssistantSessionOwnerUnsupported, launcherAssistantSseHealthy,
   launcherAssistantStatusDegradeTone, launcherAssistantWaitInterval, launcherAssistantContextRing, launcherAssistantModelDisplay,
   launcherAssistantEditBackfillDraft,
   type LauncherAssistantSubmission, type LauncherAssistantQueuedAcceptance, type LauncherAssistantQuestionDraft,
@@ -92,6 +92,9 @@ const COPY = {
     retry: "重试", refresh: "刷新", placeholder: "和个人助理聊一聊…", send: "发送", sending: "正在发送…",
     unknownSend: "尚未确认消息是否收到。输入已保留，重试会核对同一条消息。",
     sendRejected: "本次发送已被拒绝，未进入对话；请修改后重新发送。",
+    sessionOwnerUnsupportedSend: "当前会话由虚拟人或陪伴功能托管，不支持普通发送，请在对应入口操作。",
+    sessionOwnerUnsupportedControl: "当前会话由虚拟人或陪伴功能托管，不支持普通控制交回，请在对应入口操作。",
+    sessionOwnerUnsupportedContinue: "当前会话由虚拟人或陪伴功能托管，不支持普通继续，请在对应入口操作。",
     sendBusy: "助理正忙（如迁移、停止中或会话已切换），请稍后重试",
     tooLong: "消息超出 64,000 字上限，请精简后再发送。",
     imageUnsupported: "当前模型不支持图片输入，请移除图片附件后再发送。",
@@ -110,6 +113,9 @@ const COPY = {
     retry: "Retry", refresh: "Refresh", placeholder: "Chat with your assistant…", send: "Send", sending: "Sending…",
     unknownSend: "Delivery is unconfirmed. Your input is retained; retry checks the same message.",
     sendRejected: "This send was rejected and never entered the conversation; edit and send again.",
+    sessionOwnerUnsupportedSend: "This session is managed by a virtual person or companion; ordinary sends are not supported. Use the corresponding entry point.",
+    sessionOwnerUnsupportedControl: "This session is managed by a virtual person or companion; ordinary control hand-back is not supported. Use the corresponding entry point.",
+    sessionOwnerUnsupportedContinue: "This session is managed by a virtual person or companion; ordinary continuation is not supported. Use the corresponding entry point.",
     sendBusy: "Assistant is busy (migrating, stopping, or the session changed); try again shortly",
     tooLong: "Message exceeds the 64,000-character limit; shorten it before sending.",
     imageUnsupported: "The current model does not support image input; remove image attachments before sending.",
@@ -1164,7 +1170,19 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       void approvals.refetch();
     } catch (error) {
       if (mounted.current && requestEpoch === epochRef.current && sending.current === flight && outstanding.current === submission) {
-        if (!priorSubmission && launcherAssistantSendDefinitelyRejected(error)) {
+        if (launcherAssistantSessionOwnerUnsupported(error)) {
+          removeSessionSubmitPaint(client, detailKey, paint, { previous: beforeSubmitDetail, optimistic: paintedDetail });
+          setActiveLayer(sessionStream.rejectSubmission(submission.requestId));
+          // Native admission refused an ordinary send/control continuation on
+          // a companion-managed session before anything entered the
+          // conversation: clear the optimistic layer and never take the
+          // unconfirmed lock, including on a retry of the same request.
+          outstanding.current = null;
+          saveComposer({ outstanding: null });
+          setSendUnconfirmed(false);
+          setSendUnknownDetail("");
+          setFeedback(submission.controlContinuation ? copy.sessionOwnerUnsupportedControl : copy.sessionOwnerUnsupportedSend);
+        } else if (!priorSubmission && launcherAssistantSendDefinitelyRejected(error)) {
           removeSessionSubmitPaint(client, detailKey, paint, { previous: beforeSubmitDetail, optimistic: paintedDetail });
           setActiveLayer(sessionStream.rejectSubmission(submission.requestId));
           // A provable pre-admission refusal left nothing queued, so the
@@ -1321,8 +1339,16 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       if (mounted.current) setAcceptedTurnId(accepted.turnId);
     } catch (error) {
       if (mounted.current && sessionIdRef.current === sessionId) {
-        setContinuationUnconfirmed(true); setFeedback(errorMessage(error));
-        await readbackSubmitAcceptance(client, sessionId, attempt.requestId, submitReadbackRuntime);
+        if (launcherAssistantSessionOwnerUnsupported(error)) {
+          // An explicit pre-admission refusal for a companion-managed session:
+          // drop the attempt instead of locking continuation as unconfirmed.
+          saveComposer({ continuation: undefined });
+          setContinuationUnconfirmed(false);
+          setFeedback(copy.sessionOwnerUnsupportedContinue);
+        } else {
+          setContinuationUnconfirmed(true); setFeedback(errorMessage(error));
+          await readbackSubmitAcceptance(client, sessionId, attempt.requestId, submitReadbackRuntime);
+        }
       }
     } finally {
       controlGate.current = false;

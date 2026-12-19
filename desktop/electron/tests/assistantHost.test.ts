@@ -488,6 +488,7 @@ describe("AssistantHost", () => {
 
   it.each([
     ["native session conflict", 409, { detail: { code: "SESSION_CONFLICT" } }, "ASSISTANT_SESSION_CONFLICT"],
+    ["native session owner unsupported", 409, { detail: { code: "ASSISTANT_SESSION_OWNER_UNSUPPORTED" } }, "ASSISTANT_SESSION_OWNER_UNSUPPORTED"],
     ["retryable quiescing state", 503, { detail: { code: "ASSISTANT_QUIESCING" } }, "ASSISTANT_QUIESCING"],
     ["unrecognized migration wait", 503, { error: { code: "assistant_migration_wait" } }, "ASSISTANT_HTTP_FAILED"],
   ])("maps message submission failure %s from the structured error body", async (_label, status, body, expectedError) => {

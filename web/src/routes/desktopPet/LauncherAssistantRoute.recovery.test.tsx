@@ -390,6 +390,45 @@ describe("Launcher original request recovery with a fresh QueryClient", () => {
     expect(document.body.textContent).not.toContain("尚未确认继续请求");
   });
 
+  it("rejects a managed-session continuation explicitly without readback or an unconfirmed lock", async () => {
+    detail = { ...detail, activeLeafId: "head-1", ledgerSeq: 12, lastTurnTerminalTurnId: "turn-1", lastTurnStatus: "stopped_by_user",
+      terminalReason: "stopped_by_user", currentPhase: "ready", activeTurnId: "" } as SessionDetail;
+    const fallback = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async request => {
+      if (request.operation === "continue") throw new Error("Error invoking remote method 'assistant:request': Error: ASSISTANT_SESSION_OWNER_UNSUPPORTED");
+      return fallback(request);
+    });
+    await mount();
+    const detailReads = calls("detail").length;
+    await act(async () => surface.onContinueTurn!()); await settle();
+    expect(calls("continue")).toHaveLength(1);
+    expect(calls("detail").length - detailReads).toBe(1);
+    expect(document.body.textContent).not.toContain("尚未确认继续请求");
+    expect(document.body.textContent).toContain("当前会话由虚拟人或陪伴功能托管，不支持普通继续，请在对应入口操作。");
+    expect(surface.composerDisabled).toBe(false);
+    expect(surface.composerActionMode).toBe("continue");
+    expect(loadLauncherComposer("session", "embedded")?.continuation).toBeUndefined();
+  });
+
+  it("rejects a managed-session send explicitly without an unconfirmed lock", async () => {
+    const fallback = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async request => {
+      if (request.operation === "send") throw new Error("Error invoking remote method 'assistant:request': Error: ASSISTANT_SESSION_OWNER_UNSUPPORTED");
+      return fallback(request);
+    });
+    await mount();
+    await act(async () => surface.onComposerChange!("保留这条消息"));
+    await act(async () => surface.onSubmit()); await settle();
+    expect(calls("send")).toHaveLength(1);
+    expect(surface.composerValue).toBe("保留这条消息");
+    expect(surface.composerDisabled).toBe(false);
+    expect(surface.messages).toEqual([]);
+    expect(loadLauncherComposer("session", "embedded")?.outstanding).toBeNull();
+    expect(document.body.textContent).not.toContain("尚未确认消息是否收到");
+    expect(document.body.textContent).toContain("当前会话由虚拟人或陪伴功能托管，不支持普通发送，请在对应入口操作。");
+    expect(document.body.textContent).not.toContain("本次发送已被拒绝");
+  });
+
   it("reads native acceptance before an explicit send retry and never resends a received request", async () => {
     await mount(); await act(async () => surface.onComposerChange!("原消息"));
     await act(async () => surface.onSubmit()); await settle();

@@ -8,7 +8,7 @@ import type { ConversationMessage, SessionDetail, SessionReferenceAttachment, Se
 import type { LauncherAssistantSessionEvent } from "../../api/launcherAssistant";
 import {
   launcherAssistantActivity, launcherAssistantLifecycleClosing, launcherAssistantMessageOverLimit, launcherAssistantPollInterval, launcherAssistantSendBusyCode,
-  launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy, launcherAssistantSubmission,
+  launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy, launcherAssistantSessionOwnerUnsupported, launcherAssistantSubmission,
   launcherDispatchLabel, launcherDispatchReceiptLabel, launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
   launcherAssistantSessionEventRefreshesDetail, launcherAssistantSseHealthy, launcherAssistantWaitInterval,
   launcherAssistantStatusDegradeTone,
@@ -541,6 +541,30 @@ describe("Launcher assistant state", () => {
     ["undefined", undefined],
   ] as const)("keeps %s out of the lifecycle-closing classification", (_label, error) => {
     expect(launcherAssistantLifecycleClosing(error)).toBe(false);
+  });
+
+  it.each([
+    ["bare code", new Error("ASSISTANT_SESSION_OWNER_UNSUPPORTED")],
+    ["ipc wrap", new Error("Error invoking remote method 'assistant:request': Error: ASSISTANT_SESSION_OWNER_UNSUPPORTED")],
+    ["ipc wrap without second Error", new Error("Error invoking remote method 'assistant:request': ASSISTANT_SESSION_OWNER_UNSUPPORTED")],
+    ["error name", Object.assign(new Error("managed session refused"), { name: "ASSISTANT_SESSION_OWNER_UNSUPPORTED" })],
+  ] as const)("classifies a %s as an owner-unsupported refusal", (_label, error) => {
+    expect(launcherAssistantSessionOwnerUnsupported(error)).toBe(true);
+    // Explicit rejection of a managed session, never retryable busy or the
+    // generic pre-admission send-rejected classification.
+    expect(launcherAssistantSendRetryableBusy(error)).toBe(false);
+    expect(launcherAssistantSendBusyCode(error)).toBe("");
+    expect(launcherAssistantSendDefinitelyRejected(error)).toBe(false);
+  });
+
+  it.each([
+    ["prefix must not match", new Error("ASSISTANT_SESSION_OWNER_UNSUPPORTED_LATER")],
+    ["substring must not match", new Error("retry after ASSISTANT_SESSION_OWNER_UNSUPPORTED completed")],
+    ["other 409 conflict", new Error("ASSISTANT_SESSION_CONFLICT")],
+    ["non-error value", "ASSISTANT_SESSION_OWNER_UNSUPPORTED"],
+    ["undefined", undefined],
+  ] as const)("keeps %s out of the owner-unsupported classification", (_label, error) => {
+    expect(launcherAssistantSessionOwnerUnsupported(error)).toBe(false);
   });
 
   it("polls only a visible initial or active native session", () => {

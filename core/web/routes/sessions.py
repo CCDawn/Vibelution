@@ -132,6 +132,19 @@ from core.web.services.session_service import (
 )
 
 router = APIRouter(tags=["sessions"])
+
+
+def _session_busy_conflict(exc: SessionBusyError) -> HTTPException:
+    """Translate SessionBusyError to a 409 that carries the structured code."""
+    return HTTPException(
+        status_code=409,
+        detail=str(exc),
+        headers={
+            "X-Vibelution-Error-Code": getattr(exc, "code", "") or "session_turn_in_progress",
+        },
+    )
+
+
 # Initial session projection can perform filesystem work, so keep it off the
 # event loop. Long-lived queue waits use the async subscriber and never occupy
 # these workers.
@@ -1141,13 +1154,7 @@ def session_submit_message(session_id: str, payload: SessionMessagePayload, requ
         # llm-options list; distinct from the generic 422 payload shape error.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SessionBusyError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=str(exc),
-            headers={
-                "X-Vibelution-Error-Code": getattr(exc, "code", "") or "session_turn_in_progress",
-            },
-        ) from exc
+        raise _session_busy_conflict(exc) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1332,7 +1339,7 @@ def session_edit_resubmit_message(session_id: str, payload: SessionMessageEditPa
     except SessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except SessionBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _session_busy_conflict(exc) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1360,7 +1367,7 @@ def session_regenerate_message(session_id: str, payload: SessionMessageRegenerat
     except SessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except SessionBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _session_busy_conflict(exc) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1382,7 +1389,7 @@ def session_retry_message(session_id: str, payload: SessionMessageRetryPayload) 
     except SessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except SessionBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise _session_busy_conflict(exc) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

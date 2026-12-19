@@ -118,9 +118,13 @@ export function classifyChatSubmitErrorKind(error: unknown): ChatSubmitErrorKind
   if (isFetchJsonHttpError(error)) {
     const status = Number(error.status) || 0;
     if (status === 409) {
-      return error.code === "session_snapshot_stale"
-        ? "stale_snapshot"
-        : "turn_in_progress";
+      if (error.code === "session_snapshot_stale") {
+        return "stale_snapshot";
+      }
+      if (error.code === "session_owner_unsupported") {
+        return "request_rejected";
+      }
+      return "turn_in_progress";
     }
     if (status === 401 || status === 403) {
       return "auth_failed";

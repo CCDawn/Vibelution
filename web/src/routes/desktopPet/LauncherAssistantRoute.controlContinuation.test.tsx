@@ -70,6 +70,16 @@ describe("control continuation through native composer acceptance", () => {
     expect(surface.composerValue).toBe("keep draft"); expect(surface.composerDisabled).toBe(false);
     expect(loadLauncherComposer("s", "embedded")?.outstanding).toBeNull();
   });
+  it("clears an owner-unsupported control continuation without locking and shows the managed-session copy", async () => {
+    failure = "Error invoking remote method 'assistant:request': Error: ASSISTANT_SESSION_OWNER_UNSUPPORTED";
+    await act(async () => surface.onComposerChange?.("keep draft"));
+    await act(async () => control!.complete(control!.capture())); await settle();
+    expect(sends()).toHaveLength(1);
+    expect(surface.composerValue).toBe("keep draft"); expect(surface.composerDisabled).toBe(false);
+    expect(loadLauncherComposer("s", "embedded")?.outstanding).toBeNull();
+    expect(host.textContent).toContain("当前会话由虚拟人或陪伴功能托管，不支持普通控制交回，请在对应入口操作。");
+    expect(host.textContent).not.toContain("本次发送已被拒绝");
+  });
   it("retains an unknown outcome with its original snapshot and request ID", async () => {
     failure = "lost acknowledgement";
     await act(async () => control!.complete(control!.capture())); await settle();
