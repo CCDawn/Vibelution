@@ -41,7 +41,9 @@ def test_real_generic_native_session_submits_and_remains_recoverable(tmp_path, m
     monkeypatch.setattr(startup_recovery, "_resume_interrupted_turn", lambda *_args, **kw: resumes.append(kw["open_turn_id"]))
     summary = startup_recovery._new_summary()
     startup_recovery._recover_session_on_startup(session_service, attempt["sessionId"], companion_session_ids=set(), summary=summary)
-    assert drains == [attempt["sessionId"]]
+    # A resumed worker releases its own queue on settlement; startup must not
+    # start a competing drain before the interrupted turn resumes.
+    assert drains == []
     assert resumes == [attempt["turnId"]]
     drained = []
     monkeypatch.setattr(session_service, "submit_session_message", lambda *args, **kwargs: drained.append((args, kwargs)))
