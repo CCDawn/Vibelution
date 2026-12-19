@@ -298,6 +298,7 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
             "turn_control": control, "agent_id": "coder", "user_message": original,
             "user_message_source": "external_agent_task", "message_metadata": {"source": "external_agent_task",
                 "taskId": "eat-local", "effectivePermissionProfile": profile or "workspace_write"}})
+        external_binding = dict(bindings[-1])
         bindings.clear()
         worker._run_session_turn_impl({"session_id": "session-1", "turn_id": "turn-2",
             "turn_control": session_service.SessionTurnControl(session_id="session-1", turn_id="turn-2"),
@@ -310,9 +311,9 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
     assert original in prompts[0]
     assert (workspace in workspaces) is bool(profile)
     expected = f"launcher_assistant_task:{profile or 'inactive'}" if launcher_local else "external_agent_task:workspace_write"
-    assert bindings[-1]["runtime_tool_source"] == expected
-    assert bool(bindings[-1]["runtime_tool_grants"]) is bool(profile or not launcher_local)
-    assert ("record_local_reuse_evidence_tool" in bindings[-1]["runtime_tool_grants"]) is (profile == "workspace_write")
+    assert external_binding["runtime_tool_source"] == expected
+    assert bool(external_binding["runtime_tool_grants"]) is bool(profile or not launcher_local)
+    assert ("record_local_reuse_evidence_tool" in external_binding["runtime_tool_grants"]) is (profile == "workspace_write")
     assignment = next((block for block in seeds if "Launcher Task Assignment" in block), "")
     if not profile:
         assert assignment == ""

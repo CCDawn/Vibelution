@@ -1048,11 +1048,9 @@ def _session_context_internal_auto_continue_max_turns(context: dict[str, Any]) -
 
 
 def _is_external_agent_turn_context(context: dict[str, Any]) -> bool:
-    metadata = context.get("message_metadata") if isinstance(context.get("message_metadata"), dict) else {}
     return (
         str(context.get("user_message_source") or "").strip() == "external_agent_task"
         or str(context.get("raw_user_message_source") or "").strip() == "external_agent_task"
-        or str(metadata.get("source") or "").strip() == "external_agent_task"
     )
 
 
