@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ConversationTokenSpeedIndicator } from "../../components/conversation/ConversationTokenSpeedIndicator";
-import { estimateGeneratedTokens, tokenSpeedTextFromLayer, tokenSpeedValueAt, updateTokenSpeedTracker, type TokenSpeedTrackerState } from "../chatTokenSpeed";
+import {
+  estimateTokenSpeedOutputTokens,
+  tokenSpeedOutputContinues,
+  tokenSpeedTextFromLayer,
+  tokenSpeedValueAt,
+  updateTokenSpeedTracker,
+  type TokenSpeedTrackerState,
+} from "../chatTokenSpeed";
 import { useActiveTurnLayerForSession } from "./activeTurnLayersStore";
 
 export function ChatTokenSpeedIndicator({ sessionId, lang, disconnected = false }: {
@@ -32,10 +39,23 @@ export function ChatTokenSpeedIndicator({ sessionId, lang, disconnected = false 
     const previous = previousOutput.current;
     previousOutput.current = output;
     const timestampMs = performance.now();
-    setTracker(current => updateTokenSpeedTracker(
-      previous && output && output.key === previous.key && output.text.startsWith(previous.text) ? current : null,
-      output ? { sessionId, messageId: output.key, tokenCount: estimateGeneratedTokens(output.text), timestampMs } : null,
-    ));
+    setTracker(current => {
+      if (!output) {
+        return updateTokenSpeedTracker(null, null);
+      }
+      const base = tokenSpeedOutputContinues(previous, output) ? current : null;
+      const estimated = estimateTokenSpeedOutputTokens(output);
+      // Sliding-tail density can fluctuate by a token as new text enters the
+      // window. Never let that look like a rewrite / reset of the stream.
+      const tokenCount = base && output.contentTruncated && estimated < base.tokenCount
+        ? base.tokenCount : estimated;
+      return updateTokenSpeedTracker(base, {
+        sessionId,
+        messageId: output.key,
+        tokenCount,
+        timestampMs,
+      });
+    });
     setNow(timestampMs);
   }, [output, sessionId, disconnected, layer]);
 

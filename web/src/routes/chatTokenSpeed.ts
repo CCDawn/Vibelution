@@ -18,13 +18,20 @@ export type TokenSpeedTrackerState = TokenSpeedSample & {
   samples: TokenSpeedSample[];
 };
 
+export type TokenSpeedTextOutput = {
+  key: string;
+  text: string;
+  contentTruncated?: boolean;
+  contentLength?: number;
+};
+
 const CJK_CHARACTER_PATTERN = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/u;
 const MIN_SAMPLE_INTERVAL_MS = 250;
 const SAMPLE_WINDOW_MS = 2000;
 const STALE_AFTER_MS = 1500;
 
 /** Only live generated text; snapshots establish a baseline, never a burst. */
-export function tokenSpeedTextFromLayer(layer: ActiveTurnLayerState | undefined) {
+export function tokenSpeedTextFromLayer(layer: ActiveTurnLayerState | undefined): TokenSpeedTextOutput | null {
   if (!layer || layer.status !== "running") return null;
   let boundary = -1;
   let latest: Extract<ActiveTurnLayerState["turnItems"][number], { type: "reasoning" | "agent_message" }> | undefined;
@@ -34,9 +41,55 @@ export function tokenSpeedTextFromLayer(layer: ActiveTurnLayerState | undefined)
     if ((item.type === "reasoning" || item.type === "agent_message") && item.status !== "failed"
       && (!latest || item.sequence > latest.sequence)) latest = item;
   }
-  return latest && latest.sequence > boundary
-    ? { key: JSON.stringify([layer.turnId, latest.itemId]), text: latest.text }
-    : null;
+  if (!latest || latest.sequence <= boundary) {
+    return null;
+  }
+  const contentLength = typeof latest.contentLength === "number" && Number.isFinite(latest.contentLength)
+    ? latest.contentLength : undefined;
+  // Live reasoning is bounded to a sliding tail on the wire. Keep the full
+  // length so callers can keep tracking growth after the tail starts sliding;
+  // the prefix check alone resets the gauge on every frame past the cap.
+  const contentTruncated = latest.contentTruncated === true
+    && contentLength !== undefined && contentLength > latest.text.length;
+  return {
+    key: JSON.stringify([layer.turnId, latest.itemId]),
+    text: latest.text,
+    ...(contentTruncated ? { contentTruncated: true, contentLength } : {}),
+  };
+}
+
+/** Whether `next` continues the same live output even when its wire text is a sliding tail. */
+export function tokenSpeedOutputContinues(
+  previous: TokenSpeedTextOutput | null | undefined,
+  next: TokenSpeedTextOutput | null | undefined,
+): boolean {
+  if (!previous || !next || previous.key !== next.key) {
+    return false;
+  }
+  if (next.text.startsWith(previous.text)) {
+    return true;
+  }
+  if (!previous.contentTruncated && !next.contentTruncated) {
+    return false;
+  }
+  return (next.contentLength ?? next.text.length) >= (previous.contentLength ?? previous.text.length);
+}
+
+/** Estimate cumulative generated tokens from either the full text or a bounded tail. */
+export function estimateTokenSpeedOutputTokens(
+  output: Pick<TokenSpeedTextOutput, "text" | "contentTruncated" | "contentLength">,
+): number {
+  const text = String(output.text ?? "");
+  const visibleTokens = estimateGeneratedTokens(text);
+  if (
+    !output.contentTruncated
+    || !output.contentLength
+    || output.contentLength <= text.length
+    || text.length === 0
+  ) {
+    return visibleTokens;
+  }
+  return Math.max(visibleTokens, Math.round((visibleTokens * output.contentLength) / text.length));
 }
 
 export function tokenSpeedValueAt(tracker: TokenSpeedTrackerState | null, nowMs: number): number | null {

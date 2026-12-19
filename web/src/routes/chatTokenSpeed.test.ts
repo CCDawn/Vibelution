@@ -4,8 +4,10 @@ import type { ConversationMessage } from "../api/types";
 import type { ActiveTurnLayerState } from "./chatActiveTurnLayer";
 import {
   estimateGeneratedTokens,
+  estimateTokenSpeedOutputTokens,
   generatedTokenTextForMessage,
   latestStreamingAssistantMessage,
+  tokenSpeedOutputContinues,
   tokenSpeedSampleFromMessages,
   updateTokenSpeedTracker,
   tokenSpeedValueAt,
@@ -40,6 +42,25 @@ describe("chatTokenSpeed", () => {
     expect(tokenSpeedTextFromLayer(layer)?.text).toBe("新一段回复");
     expect(tokenSpeedTextFromLayer({ ...layer, status: "completed" })).toBeNull();
     expect(tokenSpeedTextFromLayer(undefined)).toBeNull();
+  });
+  it("keeps measuring a truncated live reasoning tail through its full content length", () => {
+    const fullLength = 5000;
+    const layer: ActiveTurnLayerState = { id: "l", sessionId: "s", turnId: "t", status: "running", updatedAt: "", ledgerSeq: 1,
+      turnItems: [{ id: "r", itemId: "r", version: 3, sessionId: "s", turnId: "t", sequence: 1, revision: 1,
+        type: "reasoning", status: "running", text: "a".repeat(1200), contentTruncated: true, contentLength: fullLength }] };
+    const first = tokenSpeedTextFromLayer(layer)!;
+    expect(first).toMatchObject({ text: "a".repeat(1200), contentTruncated: true, contentLength: fullLength });
+    expect(tokenSpeedOutputContinues(first, first)).toBe(true);
+    expect(tokenSpeedOutputContinues(first, {
+      ...first,
+      text: `${"a".repeat(1100)}${"b".repeat(100)}`,
+      contentLength: 5100,
+    })).toBe(true);
+    expect(tokenSpeedOutputContinues(first, { ...first, text: "rewritten", contentLength: 4900 })).toBe(false);
+    expect(tokenSpeedOutputContinues(first, { ...first, key: "other", contentLength: 5100 })).toBe(false);
+    expect(estimateTokenSpeedOutputTokens(first)).toBe(1250);
+    expect(estimateTokenSpeedOutputTokens({ ...first, contentLength: 5100 })).toBe(1275);
+    expect(estimateTokenSpeedOutputTokens({ key: "k", text: "可见" })).toBe(2);
   });
   it("bounds sample history and resets when the clock reverses", () => {
     let tracker = updateTokenSpeedTracker(null, { sessionId: "s", messageId: "m", timestampMs: 0, tokenCount: 0 });

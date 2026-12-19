@@ -23,7 +23,39 @@ function layer(text: string, status: ActiveTurnLayerState["status"] = "running")
   }] };
 }
 
+function truncatedReasoningLayer(text: string, contentLength: number): ActiveTurnLayerState {
+  return { id: "layer", sessionId: "s", turnId: "t", status: "running", updatedAt: "", ledgerSeq: 1, turnItems: [{
+    id: "i", itemId: "i", sessionId: "s", turnId: "t", version: 3, revision: 1, sequence: 1,
+    type: "reasoning", status: "running", text, contentTruncated: true, contentLength,
+  }] };
+}
+
 describe("live token gauge", () => {
+  it("keeps accelerating while a long reasoning item streams as a bounded sliding tail", async () => {
+    vi.useFakeTimers();
+    let time = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => time);
+    const store = createActiveTurnLayersStore();
+    store.setActiveTurnLayersBySession({ s: truncatedReasoningLayer("a".repeat(1200), 5000) });
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    const value = () => host!.querySelector('[data-testid="conversation-token-speed"]')!.textContent;
+    await act(async () => root!.render(<ActiveTurnLayersStoreProvider store={store}>
+      <ChatTokenSpeedIndicator sessionId="s" lang="zh" />
+    </ActiveTurnLayersStoreProvider>));
+    const push = async (next: ActiveTurnLayerState, at: number) => {
+      time = at;
+      await act(async () => store.setActiveTurnLayersBySession({ s: next }));
+    };
+    await push(truncatedReasoningLayer("a".repeat(1200), 5000), 500);
+    expect(value()).toContain("— tok/s");
+    // The tail slid by 100 chars (1200-char window), leaving a different prefix;
+    // contentLength grew by 100 chars → +25 estimated tokens in 500ms.
+    await push(truncatedReasoningLayer(`${"a".repeat(1100)}${"b".repeat(100)}`, 5100), 1000);
+    expect(value()).toContain("≈50.0 tok/s");
+    await push(truncatedReasoningLayer(`${"a".repeat(1000)}${"b".repeat(200)}`, 5200), 1500);
+    expect(value()).toContain("≈50.0 tok/s");
+  });
+
   it("baselines snapshots, measures append-only output and clears on stall, rewrite, tool, completion and disconnect", async () => {
     vi.useFakeTimers();
     let time = 0;
