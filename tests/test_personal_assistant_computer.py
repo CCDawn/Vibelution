@@ -296,6 +296,24 @@ def test_unsupported_action_input_is_refused(computer):
     assert computer["calls"] == []
 
 
+def test_slow_model_thinking_keeps_same_turn_observation_usable(computer):
+    observed = observe()
+    token = observed["observationId"]
+    with service._lock:
+        service._observations[token]["created"] -= 300
+    result = service.execute(OWNER, action="click", observation_id=token, element_id="0",
+                             cancel_checker=lambda: "")
+    assert result["ok"]
+
+    expired_observed = observe()
+    expired_token = expired_observed["observationId"]
+    with service._lock:
+        service._observations[expired_token]["created"] -= service.OBSERVATION_SECONDS + 1
+    expired = service.execute(OWNER, action="click", observation_id=expired_token, element_id="0",
+                              cancel_checker=lambda: "")
+    assert not expired["ok"]
+
+
 def test_fingerprint_change_between_observe_and_act_blocks_input(computer):
     token = observe()["observationId"]
     computer["snapshot"]["fingerprint"] = "human-changed"

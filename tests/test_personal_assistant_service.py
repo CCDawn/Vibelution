@@ -989,6 +989,35 @@ def test_pre_config_write_governance_task_upgrades_to_current_generation_task(
         assert "personal_assistant_manage_tool" in responsibilities
 
 
+def test_stale_computer_behavior_constraint_upgrades_without_touching_other_profile_text(
+    personal_env,
+):
+    row = service.create_personal_assistant()["assistant"]
+    current = directory.get_agent(row["agentId"])["taskProfile"]
+    legacy_constraints = (
+        "这是 Launcher 本地个人助理。项目操作显式使用目录中的 project_id，"
+        "不得把本地 native root 当成目标项目，不得创建或代理目标项目的个人助理。\n"
+        + current["constraints"].replace(
+            service._COMPUTER_OPERATION_CONSTRAINT,
+            "电脑操作只允许操作者在电脑操作栏明确选择的单个窗口，每次输入逐次确认；",
+        )
+    )
+    assert legacy_constraints != current["constraints"]
+    directory.update_agent_instance(
+        row["agentId"],
+        task_profile={
+            **current,
+            "mission": "用户自己的任务",
+            "constraints": legacy_constraints,
+        },
+    )
+    service.create_personal_assistant()
+    upgraded = directory.get_agent(row["agentId"])["taskProfile"]
+    assert upgraded["mission"] == "用户自己的任务"
+    assert service._COMPUTER_OPERATION_CONSTRAINT in upgraded["constraints"]
+    assert "电脑操作栏明确选择的单个窗口" not in upgraded["constraints"]
+
+
 def test_default_persona_upgrades_on_reprovision_and_user_persona_stays(personal_env):
     row = service.create_personal_assistant()["assistant"]
     directory.update_agent_instance(

@@ -37,7 +37,10 @@ _status = "idle"
 _message = ("助理可直接观察和操作窗口；也可在此预先授权默认目标窗口。",
             "The assistant can observe and control windows directly. You may still pre-authorize a default target window here.")
 GRANT_SECONDS = 1200
-OBSERVATION_SECONDS = 90
+# Tokens stay single-use and turn-bound; every action still rechecks the live
+# fingerprint, so a longer window covers slow model thinking without allowing
+# stale input.
+OBSERVATION_SECONDS = 600
 ACTIONS = {"observe", "click", "set_value", "type_text", "scroll", "click_at", "hotkey", "launch"}
 _ELEMENT_ACTIONS = {"click", "set_value", "type_text"}
 _OBSERVATION_ACTIONS = {"click", "set_value", "type_text", "scroll", "click_at"}
