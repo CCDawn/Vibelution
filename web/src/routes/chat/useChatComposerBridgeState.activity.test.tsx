@@ -49,6 +49,21 @@ describe("composer consumes the Session ownership contract", () => {
     expect(state.conversationComposer.actionDisabledByState).toBe(true);
     expect(state.conversationComposer.value).toBe("next draft");
   });
+  it("locks external-task sessions with assistant guidance while keeping stop available", () => {
+    const snapshot = { agentId: "a", activeLeafId: "h", ledgerSeq: 10, lastTurnTerminalTurnId: "t", terminalReason: "needs_continue" };
+    const idle = composer({ externalTaskSession: true, ...snapshot });
+    expect(idle.conversationComposer.disabled).toBe(true);
+    expect(idle.conversationComposer.inputLocked).toBe(true);
+    expect(idle.conversationComposer.actionMode).toBe("send");
+    expect(idle.conversationComposer.actionDisabledByState).toBe(true);
+    expect(idle.conversationComposer.placeholder).toContain("个人助理");
+    expect(idle.conversationComposer.guidance).toContain("个人助理派遣");
+    const running = composer({ externalTaskSession: true, status: "running", currentPhase: "ready" });
+    expect(running.conversationComposer.disabled).toBe(true);
+    expect(running.conversationComposer.inputLocked).toBe(true);
+    expect(running.conversationComposer.actionMode).toBe("stop");
+    expect(running.conversationComposer.actionDisabledByState).toBe(false);
+  });
   it("releases the exact committed owner and preserves a new owner", () => {
     const terminal = { activeTurnId: "t", lastTurnTerminalTurnId: "t", terminalReason: "stopped_by_user" };
     expect(composer(terminal, "next").conversationComposer.actionMode).toBe("send");

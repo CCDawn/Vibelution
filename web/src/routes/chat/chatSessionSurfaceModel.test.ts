@@ -64,6 +64,7 @@ describe("chatSessionSurfaceModel", () => {
     expect(canLoadSessionParameters("other", detail)).toBe(false);
     expect(canLoadSessionParameters("current", { ...detail, provisionalTranscript: true })).toBe(false);
     expect(canLoadSessionParameters("current", { ...detail, readOnly: true })).toBe(false);
+    expect(canLoadSessionParameters("current", { ...detail, externalTaskSession: true })).toBe(false);
     expect(canLoadSessionParameters("current", detail)).toBe(true);
     expect(canLoadSessionParameters("current", { ...detail, archiveState: { status: "archived", source: "session_archive" } })).toBe(true);
   });

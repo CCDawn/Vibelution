@@ -1269,6 +1269,9 @@ export function sessionSummaryFromDetail(detail: SessionDetail): SessionSummary 
   if (detail.readOnly !== undefined) {
     summary.readOnly = detail.readOnly;
   }
+  if (detail.externalTaskSession !== undefined) {
+    summary.externalTaskSession = detail.externalTaskSession;
+  }
   if (detail.hiddenFromIndex !== undefined) {
     summary.hiddenFromIndex = detail.hiddenFromIndex;
   }

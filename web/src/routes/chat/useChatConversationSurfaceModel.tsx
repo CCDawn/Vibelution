@@ -440,6 +440,7 @@ export function useChatConversationSurfaceModel({
         value: activeSessionAgent.permissionPreset || "request_approval",
         disabled: (
           agentPermissionPresetMutation.isPending
+          || Boolean(detail.externalTaskSession)
           || activeSessionAgent.configSchemaVersion < 2
           || activeSessionAgent.configRevision < 1
           || !activeSessionAgent.configHash
@@ -452,6 +453,7 @@ export function useChatConversationSurfaceModel({
         onChange: (permissionPreset: AgentPermissionPreset) => {
           if (
             !activeSessionId
+            || detail.externalTaskSession
             || agentPermissionPresetMutation.isPending
             || activeSessionAgent.configSchemaVersion < 2
             || activeSessionAgent.configRevision < 1

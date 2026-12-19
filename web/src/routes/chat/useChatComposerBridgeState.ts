@@ -145,6 +145,7 @@ export function useChatComposerBridgeState({
   stopTurnMutation,
   sessionGuidanceMutation,
 }: UseChatComposerBridgeStateParams): ChatComposerBridgeStateResult {
+  const externalTaskSession = Boolean(detail?.externalTaskSession);
   const activeDraft = activeSessionId ? sessionDrafts[activeSessionId] ?? "" : "";
   const activeFollowupQueue = activeSessionId ? sessionFollowupQueues[activeSessionId] ?? EMPTY_FOLLOWUP_QUEUE : EMPTY_FOLLOWUP_QUEUE;
   const activeComposerRawError = activeSessionId ? sessionComposerErrors[activeSessionId] ?? "" : "";
@@ -239,6 +240,12 @@ export function useChatComposerBridgeState({
       labels: {
         editMessageModeNotice: t("editMessageModeNotice"),
         editMessagePlaceholder: t("editMessagePlaceholder"),
+        externalTaskSessionNotice: lang === "zh"
+          ? "这是个人助理派遣的任务会话，请到个人助理中继续对话。"
+          : "This is a task session started by the Personal Assistant. Continue the conversation in Personal Assistant.",
+        externalTaskSessionPlaceholder: lang === "zh"
+          ? "请在个人助理中继续对话"
+          : "Continue in Personal Assistant",
         loadingSession: t("loadingSession"),
         messageInputPlaceholder: t("messageInputPlaceholder"),
         readOnlySession: detail?.archiveState?.source === "agent_archive"
@@ -253,6 +260,7 @@ export function useChatComposerBridgeState({
           : "Add a follow-up or press Enter on empty input to insert the first queued message.",
       },
       references: activeReferenceAttachments,
+      externalTaskSession,
       readOnly: Boolean(detail?.readOnly),
       safeGuidancePending: composerSafeGuidancePending,
       sessionBusy,
@@ -273,6 +281,7 @@ export function useChatComposerBridgeState({
       activeReferenceAttachments,
       activeSessionId,
       detail?.readOnly,
+      externalTaskSession,
       detail?.archiveState?.source,
       lang,
       resolvedEditTarget?.original,
