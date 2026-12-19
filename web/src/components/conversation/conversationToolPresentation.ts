@@ -3,7 +3,7 @@ import {
   patchTextFromArguments,
   type ConversationPatchRowSummary,
 } from "./conversationPatchModel";
-import { stripAnsiArtifacts } from "./conversationAnsiSanitize";
+import { stripAnsiArtifactsCached } from "./conversationSanitizedTextCache";
 import { assistantActionKindForTool, assistantActionLabelForTool } from "./assistantActionLabels";
 
 export type ConversationToolPresentationLanguage = "zh" | "en";
@@ -215,10 +215,25 @@ function isTerminalSandboxPayload(parsed: Record<string, unknown>) {
   return hasStatus && hasTerminalShape;
 }
 
+// Tool-row pills parse the same result previews repeatedly (status scan,
+// subject extraction, row render). Large sandbox payloads are expensive to
+// JSON.parse, so cache the outcome for recent payload strings within bounds.
+const parsedJsonObjectCache = new Map<string, Record<string, unknown> | null>();
+const PARSED_JSON_CACHE_LIMIT = 256;
+const PARSED_JSON_CACHE_MAX_CHARS = 8_000_000;
+let parsedJsonCachedChars = 0;
+
 function extractJsonObject(value: string): Record<string, unknown> | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return null;
+  }
+  if (parsedJsonObjectCache.has(trimmed)) {
+    const cached = parsedJsonObjectCache.get(trimmed) ?? null;
+    // Refresh LRU position.
+    parsedJsonObjectCache.delete(trimmed);
+    parsedJsonObjectCache.set(trimmed, cached);
+    return cached;
   }
   const tryParse = (text: string) => {
     try {
@@ -228,17 +243,29 @@ function extractJsonObject(value: string): Record<string, unknown> | null {
       return null;
     }
   };
-  const direct = tryParse(trimmed);
-  if (direct) {
-    return direct;
-  }
+  let result = tryParse(trimmed);
   // Human prefix before JSON: "执行失败 · {\"status\":...}" or search mashups.
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start >= 0 && end > start) {
-    return tryParse(trimmed.slice(start, end + 1));
+  if (!result) {
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      result = tryParse(trimmed.slice(start, end + 1));
+    }
   }
-  return null;
+  parsedJsonObjectCache.set(trimmed, result);
+  parsedJsonCachedChars += trimmed.length;
+  while (
+    parsedJsonObjectCache.size > PARSED_JSON_CACHE_LIMIT
+    || parsedJsonCachedChars > PARSED_JSON_CACHE_MAX_CHARS
+  ) {
+    const oldest = parsedJsonObjectCache.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    parsedJsonObjectCache.delete(oldest);
+    parsedJsonCachedChars -= oldest.length;
+  }
+  return result;
 }
 
 function firstTextLine(value: unknown, maxLen = 96) {
@@ -478,7 +505,7 @@ function compactToolPresentationCandidate(
 export function completedToolPresentationSummary(input: CompletedToolPresentationSummaryInput) {
   // Presentation boundary: terminal payload text carries SGR artifacts; strip
   // them here so every caller (pills, cells, summaries) stays clean.
-  return stripAnsiArtifacts(completedToolPresentationSummaryResolved(input));
+  return stripAnsiArtifactsCached(completedToolPresentationSummaryResolved(input));
 }
 
 function completedToolPresentationSummaryResolved({
@@ -823,10 +850,10 @@ export function buildCodexToolActivityPills(options: {
 }): CodexToolActivityPills {
   const cleanOptions = {
     ...options,
-    toolSummary: options.toolSummary === undefined ? undefined : stripAnsiArtifacts(options.toolSummary),
-    cellSummary: options.cellSummary === undefined ? undefined : stripAnsiArtifacts(options.cellSummary),
-    resultPreview: options.resultPreview === undefined ? undefined : stripAnsiArtifacts(options.resultPreview),
-    displayCommand: options.displayCommand === undefined ? undefined : stripAnsiArtifacts(options.displayCommand),
+    toolSummary: options.toolSummary === undefined ? undefined : stripAnsiArtifactsCached(options.toolSummary),
+    cellSummary: options.cellSummary === undefined ? undefined : stripAnsiArtifactsCached(options.cellSummary),
+    resultPreview: options.resultPreview === undefined ? undefined : stripAnsiArtifactsCached(options.resultPreview),
+    displayCommand: options.displayCommand === undefined ? undefined : stripAnsiArtifactsCached(options.displayCommand),
   };
   const pills = buildToolActivityPillsForStatus(cleanOptions);
   // The patch summary is orthogonal to status, so it is attached here rather

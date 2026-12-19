@@ -116,6 +116,22 @@ export function createSessionTurnItemsAccumulator(): SessionTurnItemsAccumulator
   };
 }
 
+// Single-group consolidation is called from every derived selector
+// (streaming/in-flight gates, status predicates, display plan, row render).
+// Messages carry immutable turnItems arrays, so memoizing by array identity
+// turns those repeated full-accumulator sorts into one pass per revision.
+const consolidatedSingleGroupCache = new WeakMap<readonly SessionTurnItem[], SessionTurnItem[]>();
+
+function consolidateSessionTurnItemsUncached(
+  groups: Array<readonly SessionTurnItem[] | undefined>,
+): SessionTurnItem[] {
+  const accumulator = createSessionTurnItemsAccumulator();
+  for (const group of groups) {
+    accumulator.add(group);
+  }
+  return accumulator.toArray();
+}
+
 /**
  * Merge stream frames by stable item identity.  A later revision replaces one
  * item only; no text field is concatenated outside the item that owns it.
@@ -123,11 +139,19 @@ export function createSessionTurnItemsAccumulator(): SessionTurnItemsAccumulator
 export const consolidateSessionTurnItemsV2 = (
   ...groups: Array<readonly SessionTurnItem[] | undefined>
 ): SessionTurnItem[] => {
-  const accumulator = createSessionTurnItemsAccumulator();
-  for (const group of groups) {
-    accumulator.add(group);
+  if (groups.length === 1) {
+    const group = groups[0];
+    if (group && typeof group === "object") {
+      const cached = consolidatedSingleGroupCache.get(group);
+      if (cached) {
+        return cached;
+      }
+      const consolidated = consolidateSessionTurnItemsUncached(groups);
+      consolidatedSingleGroupCache.set(group, consolidated);
+      return consolidated;
+    }
   }
-  return accumulator.toArray();
+  return consolidateSessionTurnItemsUncached(groups);
 };
 
 export const isFinalAnswerTurnItem = (
@@ -168,9 +192,27 @@ export const hasTerminalTurnOutcomeItems = (items: readonly SessionTurnItem[]) =
   ))
 );
 
-const assistantTurnHasTerminalItemOutcome = (message: ConversationMessage): boolean => (
-  hasTerminalTurnOutcomeItems(assistantTurnItemsForMessage(message))
-);
+const assistantTerminalOutcomeCache = new WeakMap<ConversationMessage, boolean>();
+const assistantFinalAnswerTextCache = new WeakMap<ConversationMessage, string>();
+const assistantReasoningTextCache = new WeakMap<ConversationMessage, string>();
+const assistantStatusTurnItemsCache = new WeakMap<
+  ConversationMessage,
+  Array<Extract<SessionTurnItem, { type: "status" | "retry" | "error" }>>
+>();
+const assistantToolCallTurnItemsCache = new WeakMap<
+  ConversationMessage,
+  Array<Extract<SessionTurnItem, { type: "tool_call" }>>
+>();
+
+const assistantTurnHasTerminalItemOutcome = (message: ConversationMessage): boolean => {
+  const cached = assistantTerminalOutcomeCache.get(message);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const outcome = hasTerminalTurnOutcomeItems(assistantTurnItemsForMessage(message));
+  assistantTerminalOutcomeCache.set(message, outcome);
+  return outcome;
+};
 
 /** Token-streaming behaviors: answer text is actively revising. */
 export const assistantTurnIsStreaming = (message: ConversationMessage): boolean => (
@@ -186,23 +228,59 @@ export const assistantTurnIsInFlight = (message: ConversationMessage): boolean =
   && !assistantTurnHasTerminalItemOutcome(message)
 );
 
-export const assistantFinalAnswerText = (message: ConversationMessage): string => (
-  message.role === "assistant" ? finalAnswerTextFromTurnItems(message.turnItems) : ""
-);
+export const assistantFinalAnswerText = (message: ConversationMessage): string => {
+  if (message.role !== "assistant") {
+    return "";
+  }
+  const cached = assistantFinalAnswerTextCache.get(message);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const text = finalAnswerTextFromTurnItems(message.turnItems);
+  assistantFinalAnswerTextCache.set(message, text);
+  return text;
+};
 
-export const assistantReasoningText = (message: ConversationMessage): string => (
-  message.role === "assistant" ? reasoningTextFromTurnItems(message.turnItems) : ""
-);
+export const assistantReasoningText = (message: ConversationMessage): string => {
+  if (message.role !== "assistant") {
+    return "";
+  }
+  const cached = assistantReasoningTextCache.get(message);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const text = reasoningTextFromTurnItems(message.turnItems);
+  assistantReasoningTextCache.set(message, text);
+  return text;
+};
 
-export const assistantStatusTurnItems = (message: ConversationMessage): Array<Extract<SessionTurnItem, { type: "status" | "retry" | "error" }>> => (
-  assistantTurnItemsForMessage(message).filter((item): item is Extract<SessionTurnItem, { type: "status" | "retry" | "error" }> => (
+export const assistantStatusTurnItems = (message: ConversationMessage): Array<Extract<SessionTurnItem, { type: "status" | "retry" | "error" }>> => {
+  if (message.role !== "assistant") {
+    return [];
+  }
+  const cached = assistantStatusTurnItemsCache.get(message);
+  if (cached) {
+    return cached;
+  }
+  const items = assistantTurnItemsForMessage(message).filter((item): item is Extract<SessionTurnItem, { type: "status" | "retry" | "error" }> => (
     item.type === "status" || item.type === "retry" || item.type === "error"
-  ))
-);
+  ));
+  assistantStatusTurnItemsCache.set(message, items);
+  return items;
+};
 
-export const assistantToolCallTurnItems = (message: ConversationMessage): Array<Extract<SessionTurnItem, { type: "tool_call" }>> => (
-  assistantTurnItemsForMessage(message).filter((item): item is Extract<SessionTurnItem, { type: "tool_call" }> => item.type === "tool_call")
-);
+export const assistantToolCallTurnItems = (message: ConversationMessage): Array<Extract<SessionTurnItem, { type: "tool_call" }>> => {
+  if (message.role !== "assistant") {
+    return [];
+  }
+  const cached = assistantToolCallTurnItemsCache.get(message);
+  if (cached) {
+    return cached;
+  }
+  const items = assistantTurnItemsForMessage(message).filter((item): item is Extract<SessionTurnItem, { type: "tool_call" }> => item.type === "tool_call");
+  assistantToolCallTurnItemsCache.set(message, items);
+  return items;
+};
 
 function cellTone(item: SessionTurnItem): "neutral" | "running" | "warning" | "error" {
   if (item.status === "failed" || item.type === "error") return "error";

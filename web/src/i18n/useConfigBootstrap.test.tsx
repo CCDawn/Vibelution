@@ -44,6 +44,31 @@ async function expectLanguages(language: "zh" | "en") {
 }
 
 describe("Bootstrap locale cache", () => {
+  it("keeps translation helpers referentially stable across route rerenders", async () => {
+    vi.mocked(fetchConfigBootstrap).mockResolvedValue({ language: "zh" } as Awaited<ReturnType<typeof fetchConfigBootstrap>>);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const seen: Array<{ t: unknown; statusLabel: unknown; ready: boolean }> = [];
+    function StableProbe({ tick }: { tick: number }) {
+      const app = useAppI18n({ domains: ["core"] });
+      seen.push({ t: app.t, statusLabel: app.statusLabel, ready: app.dictionaryReady });
+      return <output data-tick={tick} />;
+    }
+
+    await act(async () => root?.render(<QueryClientProvider client={client!}><StableProbe tick={0} /></QueryClientProvider>));
+    for (let attempt = 0; attempt < 100 && !seen.at(-1)?.ready; attempt += 1) {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    }
+    expect(seen.at(-1)?.ready).toBe(true);
+    const stableBefore = seen.at(-1)!;
+    await act(async () => root?.render(<QueryClientProvider client={client!}><StableProbe tick={1} /></QueryClientProvider>));
+    const stableAfter = seen.at(-1)!;
+    expect(stableAfter.t).toBe(stableBefore.t);
+    expect(stableAfter.statusLabel).toBe(stableBefore.statusLabel);
+  });
+
   it("shares the existing config key and refreshes both locales after a language save", async () => {
     vi.mocked(fetchConfigBootstrap)
       .mockResolvedValueOnce({ language: "en" } as Awaited<ReturnType<typeof fetchConfigBootstrap>>)

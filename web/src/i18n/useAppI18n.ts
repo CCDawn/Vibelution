@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { fetchConfigBootstrap } from "../api/config";
 import { queryKeys } from "../api/queryKeys";
@@ -152,49 +152,52 @@ export function useAppI18n(options?: UseAppI18nOptions) {
     ? dictionaryTableForLang(dictionaryQuery.data, lang)
     : EMPTY_TABLE;
 
-  function t(key: TranslationKey): string {
-    return table[key] ?? String(key);
-  }
+  // Stable function identities: routes pass `t`/`statusLabel` into memoized
+  // child models and memo comparators. Fresh closures on every route render
+  // invalidated those gates and re-rendered every transcript row on each
+  // streamed frame / poll. The table only changes when language or dictionary
+  // domains actually change.
+  const t = useCallback((key: TranslationKey): string => table[key] ?? String(key), [table]);
 
-  function statusLabel(status: string): string {
+  const statusLabel = useCallback((status: string): string => {
     const key = statusKeyMap[status];
     return key ? t(key) : status.replaceAll("_", " ");
-  }
+  }, [t]);
 
-  function intakeModeLabel(mode: string): string {
+  const intakeModeLabel = useCallback((mode: string): string => {
     const key = intakeModeKeyMap[mode];
     return key ? t(key) : mode.replaceAll("_", " ");
-  }
+  }, [t]);
 
-  function viewLabel(view: string): string {
+  const viewLabel = useCallback((view: string): string => {
     const key = viewKeyMap[view];
     return key ? t(key) : view;
-  }
+  }, [t]);
 
-  function decisionLabel(decision: string): string {
+  const decisionLabel = useCallback((decision: string): string => {
     const key = decisionKeyMap[String(decision || "").trim().toUpperCase()];
     return key ? t(key) : decision;
-  }
+  }, [t]);
 
-  function riskLabel(risk: string): string {
+  const riskLabel = useCallback((risk: string): string => {
     const key = riskKeyMap[String(risk || "").trim().toLowerCase()];
     return key ? t(key) : risk.replaceAll("_", " ");
-  }
+  }, [t]);
 
-  function workbenchSourceLabel(source: string): string {
+  const workbenchSourceLabel = useCallback((source: string): string => {
     const key = workbenchSourceKeyMap[String(source || "").trim().toLowerCase()];
     return key ? t(key) : source.replaceAll("_", " ");
-  }
+  }, [t]);
 
-  function proposalActionLabel(action: string): string {
+  const proposalActionLabel = useCallback((action: string): string => {
     const key = proposalActionKeyMap[String(action || "").trim().toLowerCase()];
     return key ? t(key) : action.replaceAll("_", " ");
-  }
+  }, [t]);
 
-  function sourceKindLabel(source: string): string {
+  const sourceKindLabel = useCallback((source: string): string => {
     const key = sourceKindKeyMap[String(source || "").trim().toLowerCase()];
     return key ? t(key) : source.replaceAll("_", " ");
-  }
+  }, [t]);
 
   return {
     lang,

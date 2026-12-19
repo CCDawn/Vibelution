@@ -21,20 +21,26 @@ export function isProviderFailureSummaryText(text: unknown) {
   ].some((marker) => value.includes(marker));
 }
 
+const turnErrorMessageCache = new WeakMap<ConversationMessage, boolean>();
+
 export function isTurnErrorMessage(message: ConversationMessage) {
   if (message.role !== "assistant") {
     return false;
   }
-  if (metadataString(message, "kind") === "turn_error") {
-    return true;
+  const cached = turnErrorMessageCache.get(message);
+  if (cached !== undefined) {
+    return cached;
   }
-  if (assistantStatusTurnItems(message).some((item) => (
-    item.type === "error" && isProviderFailureSummaryText(item.text)
-  ))) {
-    return true;
-  }
-  return metadataString(message, "kind") === "image2_generation"
-    && metadataString(message, "status") === "failed";
+  const result = metadataString(message, "kind") === "turn_error"
+    || assistantStatusTurnItems(message).some((item) => (
+      item.type === "error" && isProviderFailureSummaryText(item.text)
+    ))
+    || (
+      metadataString(message, "kind") === "image2_generation"
+      && metadataString(message, "status") === "failed"
+    );
+  turnErrorMessageCache.set(message, result);
+  return result;
 }
 
 export function isRuntimeNoticeText(text: unknown) {

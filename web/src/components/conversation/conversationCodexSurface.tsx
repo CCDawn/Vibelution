@@ -139,7 +139,7 @@ export function createConversationCodexSurface({
   function renderCodexTranscriptCell(
     message: ConversationMessage,
     cell: CodexTranscriptCell,
-    options?: { attachToolApproval?: boolean; reasoningPresentation?: "flow"; reasoningExpanded?: boolean },
+    options?: { attachToolApproval?: boolean; reasoningPresentation?: "flow"; reasoningExpanded?: boolean; turnFailed?: boolean },
   ) {
     if (cell.kind === "assistant_markdown") {
       const text = cell.text?.trim() ?? "";
@@ -332,7 +332,7 @@ export function createConversationCodexSurface({
           renderToolDetails={renderCodexTranscriptToolDetailContent}
           approvalSlot={attachApproval && toolApproval ? toolApproval.content : null}
           sessionId={sessionId}
-          turnFailed={turnWorkForceExpand(message)}
+          turnFailed={options?.turnFailed ?? turnWorkForceExpand(message)}
         />
       );
     }
@@ -377,6 +377,9 @@ export function createConversationCodexSurface({
   ) {
     const turnStreaming = assistantTurnIsStreaming(message);
     const stopping = phase === "stopping" && assistantTurnIsInFlight(message);
+    // Evaluate the forced-open predicate once per turn row; the previous
+    // per-tool-cell call re-consolidated every turn item for each tool row.
+    const turnFailed = turnWorkForceExpand(message);
     const visibleCells = projectVisibleTranscriptCells(cells, turnStreaming);
     const companionSpeech = isCompanionMode ? companionVisibleSpeech.trim() : "";
     const companionErrors = isCompanionMode
@@ -446,13 +449,14 @@ export function createConversationCodexSurface({
                 key={`reasoning:${node.cell.sourceItemId || node.cell.id}`}
                 data-codex-flow-thought="true"
               >
-                {renderCodexTranscriptCell(message, node.cell, options)}
+                {renderCodexTranscriptCell(message, node.cell, { ...options, turnFailed })}
               </div>
             );
           }
           return renderCodexTranscriptCell(message, node.cell, {
             attachToolApproval: false,
             reasoningPresentation: options?.reasoningPresentation,
+            turnFailed,
           });
         }
         const attachApproval = Boolean(canAttach && node.activity.id === matchedId);
@@ -469,7 +473,7 @@ export function createConversationCodexSurface({
             showAggregateSummary={options?.reasoningPresentation !== "flow"}
             approvalSlot={attachApproval && toolApproval ? toolApproval.content : null}
             sessionId={sessionId}
-            turnFailed={turnWorkForceExpand(message)}
+            turnFailed={turnFailed}
           />
         );
       });
@@ -494,7 +498,7 @@ export function createConversationCodexSurface({
     const workExpanded = getExpansionState(
       message.id,
       "work",
-      turnWorkForceExpand(message) || processCells.some(conversationToolActivityNeedsAttention),
+      turnFailed || processCells.some(conversationToolActivityNeedsAttention),
     );
     // Keep a live or opened work record above the answer so reading order stays
     // causal; once a settled turn is folded, the quiet summary sits under the

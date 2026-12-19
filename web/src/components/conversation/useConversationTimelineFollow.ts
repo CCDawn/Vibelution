@@ -234,7 +234,6 @@ export function useConversationTimelineFollow({
   }
 
   function scheduleTimelineScrollToBottom() {
-    const timeline = timelineRef.current;
     if (contentWidthIsChanging()) {
       // Width settle remeasures rows across frames. Dropping the request here
       // left streaming stalled mid-list until the next unrelated signal;
@@ -242,16 +241,25 @@ export function useConversationTimelineFollow({
       scheduleTimerAfterContentWidthSettle();
       return;
     }
-    if (timeline && !reconcileFollowBeforeStick(timeline)) {
-      return;
-    }
+    // Geometry reads force a synchronous layout after each committed stream
+    // frame. Keep them inside the coalesced animation frame instead of running
+    // them on every signal (multiple deltas per frame re-measured the 20k px
+    // transcript repeatedly and blocked the main thread). The pending-frame
+    // check must come first so a queued follow is not reconciled again.
     if (streamingScrollFrameRef.current !== null) {
       return;
     }
     streamingScrollFrameRef.current = window.requestAnimationFrame(() => {
       streamingScrollFrameRef.current = null;
       const timeline = timelineRef.current;
-      if (!timeline || !followLatestRef.current) {
+      if (!timeline) {
+        return;
+      }
+      if (contentWidthIsChanging()) {
+        scheduleTimerAfterContentWidthSettle();
+        return;
+      }
+      if (!reconcileFollowBeforeStick(timeline) || !followLatestRef.current) {
         return;
       }
       scrollTimelineToBottom(timeline);

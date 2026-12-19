@@ -40,6 +40,23 @@ describe("canonical SessionTurnItem v3 rendering", () => {
     expect(consolidateSessionTurnItemsV2([later, earlier]).map((item) => item.itemId)).toEqual(["early", "later"]);
   });
 
+  it("reuses the consolidated array for an unchanged single turn-items group", () => {
+    const items: SessionTurnItem[] = [
+      { ...base, id: "answer-r1", itemId: "answer", type: "agent_message", phase: "final_answer", text: "完成", status: "completed", revision: 1, sequence: 1 },
+      { ...base, id: "thought-r1", itemId: "thought", type: "reasoning", text: "思考", status: "completed", revision: 1, sequence: 2 },
+    ];
+    const first = consolidateSessionTurnItemsV2(items);
+    const second = consolidateSessionTurnItemsV2(items);
+    const nextRevision: SessionTurnItem[] = [
+      ...items,
+      { ...base, id: "answer-r2", itemId: "answer", type: "agent_message", phase: "final_answer", text: "完成（修订）", status: "completed", revision: 2, sequence: 1 },
+    ];
+    const revised = consolidateSessionTurnItemsV2(nextRevision);
+    expect(second).toBe(first);
+    expect(revised).not.toBe(first);
+    expect(revised.find((item) => item.itemId === "answer")).toMatchObject({ text: "完成（修订）" });
+  });
+
   it("projects one assistant turn without legacy top-level content", () => {
     const item: SessionTurnItem = {
       ...base, id: "answer-r1", itemId: "answer", type: "agent_message", phase: "final_answer",

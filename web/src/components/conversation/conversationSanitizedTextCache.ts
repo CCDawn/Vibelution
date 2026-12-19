@@ -15,8 +15,14 @@ type SanitizedCacheEntry = {
   trimmed?: string;
 };
 
-const SANITIZED_CACHE_LIMIT = 8;
+// A long transcript renders hundreds of distinct cells in one pass; an
+// 8-entry window thrashed on every row render and re-ran the global regexes on
+// unchanged 900KB thoughts. Keep a bounded count AND character budget so big
+// payloads stay capped while ordinary rows keep their sanitized result.
+const SANITIZED_CACHE_LIMIT = 192;
+const SANITIZED_CACHE_MAX_CHARS = 6_000_000;
 const entries: SanitizedCacheEntry[] = [];
+let cachedChars = 0;
 
 function findEntry(raw: string): SanitizedCacheEntry | undefined {
   for (let index = 0; index < entries.length; index += 1) {
@@ -42,8 +48,13 @@ function getOrCreateEntry(raw: string): SanitizedCacheEntry {
     clean: ansiSanitize.stripAnsiArtifacts(raw),
   };
   entries.unshift(entry);
-  if (entries.length > SANITIZED_CACHE_LIMIT) {
-    entries.length = SANITIZED_CACHE_LIMIT;
+  cachedChars += raw.length;
+  while (entries.length > SANITIZED_CACHE_LIMIT || cachedChars > SANITIZED_CACHE_MAX_CHARS) {
+    const evicted = entries.pop();
+    if (!evicted) {
+      break;
+    }
+    cachedChars -= evicted.raw.length;
   }
   return entry;
 }
@@ -63,4 +74,5 @@ export function stripAnsiArtifactsTrimmedCached(text: string): string {
 /** Test isolation helper: clears the module-level cache. */
 export function resetConversationSanitizedTextCacheForTests() {
   entries.length = 0;
+  cachedChars = 0;
 }
