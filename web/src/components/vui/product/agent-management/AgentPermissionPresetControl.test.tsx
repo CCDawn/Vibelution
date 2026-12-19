@@ -20,9 +20,9 @@ describe("AgentPermissionPresetControl", () => {
     expect(defaults[2].description).toContain("此电脑上的文件");
     const launcher = agentPermissionPresetOptions("zh", "launcher");
     expect(launcher.map(option => option.value)).toEqual(defaults.map(option => option.value));
-    expect(launcher[0].description).toContain("创建团队");
-    expect(launcher[1].description).toContain("高风险操作仍需确认");
-    expect(launcher[2].description).toContain("自动管理已连接项目，包括重启、永久删除 Agent 和修改关键配置");
+    expect(launcher[0].description).toContain("执行工具、访问本机文件和管理操作前由你确认");
+    expect(launcher[1].description).toContain("高风险或边界外操作仍需确认");
+    expect(launcher[2].description).toContain("不弹窗：自动执行助理的工具调用、本机文件访问和已连接项目管理");
     const html = renderToStaticMarkup(<AgentPermissionPresetControl value={null} context="launcher" lang="zh"
       surface="composer" disabled pending={false} onChange={() => undefined} />);
     expect(html).toContain("权限暂不可用");
