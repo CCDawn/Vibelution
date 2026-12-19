@@ -23,6 +23,7 @@ export function createAssistantProjectMainControl(options: {
   launch: DesktopLaunchSettingsInput;
   operatorConfigPath: string;
   runLifecycle?: (input: RunWorkbenchLifecycleInput) => Promise<WorkbenchLifecycleResult>;
+  listActiveWork?: RunWorkbenchLifecycleInput["listActiveWork"];
   readStatusSummary?: typeof readRuntimeManagerLauncherStatusSummary;
   branchOwner?: BranchLifecycleCommandOwner;
 }): (request: MainControlRequest) => Promise<unknown> {
@@ -75,6 +76,7 @@ export function createAssistantProjectMainControl(options: {
       return { state };
     },
     ...(options.runLifecycle ? { runLifecycle: options.runLifecycle } : {}),
+    ...(options.listActiveWork ? { listActiveWork: options.listActiveWork } : {}),
   });
   const branch = options.branchOwner ? createAssistantBranchLifecycle({ owner: options.branchOwner,
     getPermissionSnapshot: () => registry.snapshot(), admission: options.admission,

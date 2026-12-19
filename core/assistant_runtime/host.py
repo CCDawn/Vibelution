@@ -772,7 +772,8 @@ class NativeFacade:
 
 
 def create_app(*, native, token: str, dispatch=None, main_control=None, history_control=None, on_ready: Callable | None = None,
-               on_shutdown: Callable | None = None, running_code_snapshot: dict | None = None) -> FastAPI:
+               on_shutdown: Callable | None = None, running_code_snapshot: dict | None = None,
+               runtime_maintenance=None) -> FastAPI:
     if len(token) < 16:
         raise ValueError("Assistant host requires a private bearer credential")
     if main_control is not None and history_control is not None:
@@ -967,6 +968,9 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
     async def lifespan(app):
         task = None
         conversation_task = None
+        maintenance = runtime_maintenance
+        maintenance_task = None
+        app.state.runtime_maintenance = None
         conversations = None
         conversation_adapters = {}
         bound = False
@@ -1058,6 +1062,31 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                         await asyncio.to_thread(patrol.close)
                         patrol = None
                     app.state.patrol_status = {"state": "unavailable", "deliveryStates": {}}
+            if (
+                maintenance is None
+                and dispatch is not None
+                and main_control is not None
+                and isinstance(native, NativeFacade)
+            ):
+                try:
+                    agent_id = str(native.assistant.get("agentId") or "")
+                    if (
+                        agent_id
+                        and callable(getattr(dispatch, "runtime_maintenance_project_ids", None))
+                        and callable(getattr(dispatch, "probe_runtime_drift", None))
+                        and callable(getattr(main_control, "invoke", None))
+                    ):
+                        from .runtime_maintenance import RuntimeMaintenance
+
+                        maintenance = RuntimeMaintenance(dispatch, main_control, agent_id=agent_id)
+                except Exception:  # noqa: BLE001 - maintenance must not block chat startup.
+                    maintenance = None
+                    logging.getLogger(__name__).warning("assistant_runtime_maintenance_unavailable")
+            if maintenance is not None:
+                app.state.runtime_maintenance = maintenance
+                run_maintenance = getattr(maintenance, "run", None)
+                if callable(run_maintenance):
+                    maintenance_task = asyncio.create_task(run_maintenance())
             if dispatch is not None:
                 task = asyncio.create_task(maintain_dispatches())
             if running_code_snapshot is not None:
@@ -1100,6 +1129,10 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
                 await asyncio.to_thread(source_permits.close)
             if history_control is not None:
                 await asyncio.to_thread(history_control.close)
+            if maintenance_task is not None:
+                maintenance_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await maintenance_task
             # Release synchronous tool waiters before draining their native
             # worker; shutdown must never wait on its own main-control request.
             if main_control is not None:
@@ -1773,10 +1806,20 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             queue_supported = all(callable(getattr(native, operation, None)) for operation in (
                 "update_queued_turn", "remove_queued_turn", "send_now_queued_turn"))
             receipt_supported = callable(getattr(native, "get_submission_receipt", None))
+            runtime_maintenance_status = None
+            maintenance_owner = getattr(app.state, "runtime_maintenance", None)
+            if maintenance_owner is not None:
+                try:
+                    status = maintenance_owner.status
+                    runtime_maintenance_status = status if isinstance(status, dict) else {"state": "unavailable"}
+                except Exception:
+                    runtime_maintenance_status = {"state": "unavailable"}
             return {**result, **({"teamRunsVersion": 1} if supported else {}),
                     **({"followupQueueVersion": 1} if queue_supported else {}),
                     **({"nativeSubmissionReceiptVersion": 1} if receipt_supported else {}),
                     **({"patrol": patrol_status} if patrol_status is not None else {}),
+                    **({"runtimeMaintenance": runtime_maintenance_status}
+                       if runtime_maintenance_status is not None else {}),
                     **({"conversationSubscriptionsVersion": 1, "conversations": conversation_status}
                        if isinstance(native, NativeFacade) and dispatch is not None else {})}
         return result

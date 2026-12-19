@@ -13,6 +13,7 @@ with project transport decided by [ADR 0013](../../docs/adr/0013-launcher-assist
 | `host.py` | Narrow private HTTP transport; no public token, arbitrary Session or generic proxy |
 | `actions.py` | Bind the canonical assistant tool to the host's event loop and authorized project IDs |
 | `dispatch.py` | Native task associations and bounded receipts; separate native credentials per project |
+| `runtime_maintenance.py` | Host-owned deterministic runtime code drift probe and non-interrupting restart maintenance; no model wake or model tool surface |
 | `external_management` | Project-bound operator grants, native Agent/Team intents, and bounded reads and controls for Session-bound Codex terminals |
 | `conversations` | Fixed native/Codex chat subscriptions, bounded durable effects, guarded GUI adapters, and report references; no second transcript |
 
@@ -74,6 +75,17 @@ for source ownership and recovery rules.
 | Grant reduction and revocation | `authorization_status`, `authorization_reduce`, `authorization_revoke` | Current subject only, exact scope/revision CAS; revocation rejects business calls and permits only its original revoke receipt recovery |
 | Project and branch lifecycle | `project_status`, `project_lifecycle`, `project_lifecycle_receipt` | Registered physical root and native main queue or branch instance supervisor; no force, arbitrary path or alternate executor |
 | Platform cleanup | `platform_cleanup_overview`, `platform_cleanup_plan`, `platform_cleanup_execute` | Personal-assistant-driven on-demand cleanup over owned categories, including project desktop-shell staging, runtime-manager result receipts, terminal work-run snapshots, archived sessions, stale session directory records, archived non-protected Agents and bounded log files; overview carries per-category analysis summaries; session/Agent execution reuses the project backend's native delete/purge through Launcher-local RPC callbacks; no background scheduler, arbitrary path or second transcript; 30-minute single-use fingerprinted plan, per-item revalidation, quarantine for archived session workspaces and native purge for archived Agents |
+
+Runtime code drift maintenance is owned by the assistant host, not by a model
+turn or an Electron polling loop. `runtime_maintenance.py` probes registered
+main-line project backends through read-only identity diagnostics, and when a
+lagging checkout is observed with `full_access` management consent and an open
+operator tier, requests a non-interrupting `project_lifecycle` restart through
+the existing main-control channel. Deterministic request IDs, backoff and a
+bounded attempt count keep it idempotent; queued restarts wait for idle and
+active work is never interrupted. The host exposes the bounded observation in
+`GET /api/assistant` as `runtimeMaintenance`, and no model tool is added for
+this maintenance.
 
 An unavailable source is not an empty inventory, a zero-reference proof or a
 successful operation. Admission/receipt confirmation is distinct from business

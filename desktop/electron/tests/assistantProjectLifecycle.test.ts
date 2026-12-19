@@ -132,7 +132,15 @@ describe("registered project lifecycle facade", () => {
     const request = { projectId: A, operation: "restart" };
     const result = f.facade.dispatch(request); request.projectId = B; request.operation = "stop"; gate.resolve();
     expect((await result).accepted).toBe(true);
-    expect(f.run).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoot: f.a, pythonPath: f.runtime(f.a).pythonPath, operatorConfigPath: f.runtime(f.a).operatorConfigPath, operation: "restart", interruptActiveWork: false, queue: expect.any(Object) }));
+    expect(f.run).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoot: f.a, pythonPath: f.runtime(f.a).pythonPath, operatorConfigPath: f.runtime(f.a).operatorConfigPath, operation: "restart", interruptActiveWork: false, deferredRestartRequestedBy: "assistant", queue: expect.any(Object) }));
+  });
+
+  it("forwards the trusted active-work projection into the assistant runner", async () => {
+    const f = setup();
+    const listActiveWork = vi.fn(async () => [{ kind: "team_run", runId: "team-1", status: "running", sessionId: "s-1" }]);
+    f.options.listActiveWork = listActiveWork;
+    expect((await createAssistantProjectLifecycle(f.options).dispatch({ projectId: A, operation: "restart" })).accepted).toBe(true);
+    expect(f.run).toHaveBeenCalledWith(expect.objectContaining({ operation: "restart", deferredRestartRequestedBy: "assistant", listActiveWork }));
   });
 
   it("runs A/B concurrently with separate persistence and never lets a fenced stop interleave", async () => {

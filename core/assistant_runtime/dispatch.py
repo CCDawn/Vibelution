@@ -39,6 +39,10 @@ from core.infrastructure.atomic_io import atomic_write_json
 
 _PROJECT_DISCOVERY_SECONDS = 4.0
 _PROJECT_OVERVIEW_SECONDS = 8.0
+_RUNTIME_PROBE_SECONDS = 8.0
+_PROBE_CODE_RE = re.compile(r"[A-Z0-9_]{1,80}\Z")
+_PROBE_REASON_RE = re.compile(r"[a-z0-9_]{1,64}\Z")
+_SHORT_REVISION = re.compile(r"[A-Za-z0-9._:/-]{1,12}\Z")
 _RESTART_RECOVERY_WINDOW_SECONDS = 60.0
 _RECOVERY_WAIT_MAX_SECONDS = 10.0
 _RECOVERY_FAST_FAIL_MAX_SECONDS = 2.5
@@ -116,6 +120,35 @@ def _accepts_allow_revision_drift(fn: Any) -> bool:
 def can_retry_on_backend_recovery(operation: str | None) -> bool:
     """Return True only when ``operation`` is in the centralized read-only allowlist."""
     return isinstance(operation, str) and operation in READ_ONLY_RECOVERY_RETRY_OPERATIONS
+
+
+def _probe_code(value: Any) -> str:
+    """Normalize one backend/probe code to a bounded closed ASCII token."""
+    if isinstance(value, str):
+        cleaned = re.sub(r"[^A-Z0-9_]", "_", value.upper())[:80]
+        if _PROBE_CODE_RE.fullmatch(cleaned):
+            return cleaned
+    return "BACKEND_ERROR"
+
+
+def _probe_reason(value: Any) -> str:
+    return value if isinstance(value, str) and _PROBE_REASON_RE.fullmatch(value) else ""
+
+
+def _sanitize_probe_revision_drift(raw: Any) -> dict[str, str] | None:
+    """Accept only the three bounded short revisions produced by the client."""
+    if not isinstance(raw, dict):
+        return None
+    cleaned: dict[str, str] = {}
+    for key in ("checkout", "info", "launcher"):
+        value = raw.get(key)
+        if not isinstance(value, str):
+            return None
+        stripped = re.sub(r"[^A-Za-z0-9._:/-]", "", value.strip())[:12]
+        if not stripped or not _SHORT_REVISION.fullmatch(stripped):
+            return None
+        cleaned[key] = stripped
+    return cleaned
 
 
 @contextmanager
@@ -1000,6 +1033,87 @@ class DispatchService:
         if len(matches) != 1:
             return None
         return matches[0]
+
+    def runtime_maintenance_project_ids(self) -> tuple[str, ...]:
+        """Main-line registered IDs eligible for host runtime drift maintenance.
+
+        Branch worktrees and task/retired/unknown checkouts retain their own
+        lifecycle owners; only integration roots served through the main-line
+        project_lifecycle path participate.
+        """
+        try:
+            self._check_dispatch_unfenced()
+            self._admitted_projects()
+        except DispatchError:
+            return ()
+        from core.infrastructure.branch_workspace import resolve_branch_workspace
+
+        selected: list[str] = []
+        seen: set[Path] = set()
+        for project_id, path in self._projects.items():
+            try:
+                resolved = path.expanduser().resolve()
+                if resolve_branch_workspace(resolved).role != "main":
+                    continue
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            selected.append(str(project_id))
+        return tuple(sorted(selected))
+
+    async def probe_runtime_drift(self, project_id: str) -> dict[str, Any]:
+        """Host-only bounded identity probe for runtime drift maintenance.
+
+        Uses a fresh client through ``diagnostics(allow_revision_drift=True)``
+        and never initializes project access, mutates credentials or touches
+        the verified client cache. Results carry closed codes and bounded short
+        revisions only; raw transport/backend text and paths never leave here.
+        """
+        try:
+            self._check_dispatch_unfenced()
+            project_root = self._project(project_id)
+            state_path = self._credential_path(project_id, project_root)
+        except DispatchError as exc:
+            return {"state": "unavailable", "code": _probe_code(exc.code)}
+        try:
+            client = self._client_factory(project_root, state_path=state_path)
+            diagnostics = getattr(client, "diagnostics", None)
+            if not callable(diagnostics):
+                return {"state": "unavailable", "code": "DIAGNOSTICS_UNAVAILABLE"}
+            with anyio.fail_after(_RUNTIME_PROBE_SECONDS):
+                info = (
+                    await diagnostics(allow_revision_drift=True)
+                    if _accepts_allow_revision_drift(diagnostics)
+                    else await diagnostics()
+                )
+        except TimeoutError:
+            return {"state": "unavailable", "code": "PROBE_TIMEOUT"}
+        except BackendClientError as exc:
+            code = _probe_code(exc.code)
+            if code == "RUNTIME_IDENTITY_MISMATCH":
+                result: dict[str, Any] = {"state": "identity_mismatch", "code": code}
+                reason = _probe_reason(getattr(exc, "reason", ""))
+                if reason:
+                    result["reason"] = reason
+                return result
+            return {"state": "unavailable", "code": code}
+        except DispatchError as exc:
+            return {"state": "unavailable", "code": _probe_code(exc.code)}
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - probe failures stay closed and non-fatal.
+            return {"state": "unavailable", "code": "PROBE_FAILED"}
+        if not isinstance(info, dict):
+            return {"state": "unavailable", "code": "PROBE_INVALID"}
+        drift = info.get("revisionDrift")
+        if drift is None:
+            return {"state": "current"}
+        sanitized = _sanitize_probe_revision_drift(drift)
+        if sanitized is None:
+            return {"state": "unavailable", "code": "RUNTIME_DRIFT_INVALID"}
+        return {"state": "lagging", "revisionDrift": sanitized}
 
     def record_restart_window(
         self, project_id: str, *, duration_seconds: float | None = None

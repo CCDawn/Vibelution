@@ -203,6 +203,12 @@ export type ExecuteMainLineWorkbenchInput = {
    * duplicate; never accepted from renderer payloads.
    */
   deferredRestartIntentId?: string;
+  /**
+   * Trusted main-only requester tag for a restart bounced into a deferred
+   * intent. The assistant lifecycle sets "assistant" so fulfilment keeps its
+   * wait-for-idle promise; renderer payloads never reach this field.
+   */
+  deferredRestartRequestedBy?: "assistant";
   gracefulShutdown?: typeof requestGracefulWorkbenchShutdown;
   ownedDirectPids?: readonly number[];
   readDaemonPid?: (workspaceRoot: string) => number;
@@ -2747,7 +2753,7 @@ export async function executeMainLineWorkbench(
         : queueDeferredRestartIntent(input.workspaceRoot, {
           reason: decision.message || "",
           sourceCommandId: commandId,
-          requestedBy: "electron_main"
+          requestedBy: input.deferredRestartRequestedBy || "electron_main"
         });
       return {
         schemaVersion: 1,

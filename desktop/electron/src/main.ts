@@ -97,7 +97,7 @@ import {
   shouldNotifyForceStopControlFailure
 } from "./lifecycle/workbenchCloseFailOpen.js";
 import { appendSupervisorEventFallback } from "./lifecycle/supervisorEventFallback.js";
-import { fulfillDeferredRestartIntentOnce } from "./lifecycle/deferredRestartIntents.js";
+import { deferredRestartWaitsForIdle, fulfillDeferredRestartIntentOnce } from "./lifecycle/deferredRestartIntents.js";
 import { waitForWorkbenchBackendSettledForWindowClose } from "./lifecycle/workbenchBackendCloseReadiness.js";
 import type { WorkbenchCloseTiming } from "./process/fastWorkbenchClose.js";
 import { getBackgroundWorkbenchRetirement, hasBackgroundWorkbenchRetirement } from "./process/backgroundWorkbenchRetirement.js";
@@ -815,6 +815,7 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
       directory: join(paths.userDataRoot, "assistant", "lifecycle-requests"), registry: projectConnection,
       operatorConfigPath: desktopLaunchSettings().configPath,
       launch: { env: process.env, cliArgs: desktopCliArgs, resourcesRoot: process.resourcesPath, userDataRoot: app.getPath("userData") },
+      listActiveWork: listMainWorkbenchActiveWork,
       branchOwner: createBranchLifecycleCommandOwner({
         resolveTarget: async (root, integrationRoot) => {
           if (!integrationRoot) return null;
@@ -7546,9 +7547,9 @@ async function runDeferredRestartFulfillmentOnce(): Promise<void> {
         finalizeWorkRunsForStoppedBackend({ workspaceRoot: paths.workspaceRoot });
       },
       // A person asking for a restart outranks a running task: only the
-      // self-evolution supervisor keeps waiting for idle.
-      interruptActiveWorkFor: (intent) =>
-        String((intent as Record<string, unknown>).requestedBy || "").trim().toLowerCase() !== "self_evolution",
+      // self-evolution supervisor and assistant runtime maintenance keep
+      // waiting for idle.
+      interruptActiveWorkFor: (intent) => !deferredRestartWaitsForIdle(intent.requestedBy),
       submitRestart: async (interruptActiveWork, intentId) =>
         await orchestrateLauncherLifecycle("restart", { schemaVersion: 1, path: "restart" },
           interruptActiveWork ? "operator-restart" : "forwarded",

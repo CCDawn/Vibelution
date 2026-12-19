@@ -3831,6 +3831,26 @@ describe("restart bounce points back at the fulfilment pass's own intent (R2)", 
     }
   });
 
+  it("records the trusted assistant requester on a bounced restart intent", async () => {
+    const root = mkdtempSync(join(tmpdir(), "vibelution-restart-assistant-"));
+    try {
+      const result = await executeMainLineWorkbench({
+        ...bounceHarness(root),
+        deferredRestartRequestedBy: "assistant"
+      });
+      expect(result).toMatchObject({ accepted: true, code: "restart_queued" });
+      const intentId = String(result.restartIntentId || "");
+      expect(intentId).not.toBe("");
+      const intent = JSON.parse(readFileSync(
+        join(root, ".runtime", "runtime-manager", "restart-intents", `${intentId}.json`), "utf8"
+      )) as Record<string, unknown>;
+      expect(intent.requestedBy).toBe("assistant");
+      expect(intent.status).toBe("pending");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("queues a fresh intent when no bounce id is supplied", async () => {
     const root = mkdtempSync(join(tmpdir(), "vibelution-restart-queue-"));
     try {

@@ -34,6 +34,8 @@ export type AssistantProjectLifecycleOptions = {
   /** Read existing native status; a stopped backend must remain queryable. */
   readStatus: (target: AssistantProjectLifecycleTarget) => Promise<unknown>;
   runLifecycle?: (input: RunWorkbenchLifecycleInput) => Promise<WorkbenchLifecycleResult>;
+  /** Trusted main-owned canonical work projection; absent keeps the runner default. */
+  listActiveWork?: RunWorkbenchLifecycleInput["listActiveWork"];
   realPath?: (root: string) => string;
   /** Trusted main/test seam only. Production defaults to the native storage owner. */
   resolveNativeRuntimeManagerDir?: (workspaceRoot: string) => string;
@@ -251,7 +253,9 @@ export function createAssistantProjectLifecycle(options: AssistantProjectLifecyc
         admission?.check();
         const result = await runner({ workspaceRoot: context.workspaceRoot, pythonPath: context.pythonPath, operatorConfigPath: context.operatorConfigPath,
           ...(admission ? { beforeExecute: () => admission!.check(), beforeSpawn: () => admission!.check() } : {}),
-          operation: captured.operation, interruptActiveWork: false, targetEnvironment: context.environment, signal, queue: guardedQueue(context, expected, execution, admission) });
+          ...(options.listActiveWork ? { listActiveWork: options.listActiveWork } : {}),
+          operation: captured.operation, interruptActiveWork: false, deferredRestartRequestedBy: "assistant",
+          targetEnvironment: context.environment, signal, queue: guardedQueue(context, expected, execution, admission) });
         checkSignal(signal);
         if (!result || result.schemaVersion !== 1 || typeof result.accepted !== "boolean") fail("lifecycle_failed");
         // Never forward native message, commandId, work rows, arbitrary codes,

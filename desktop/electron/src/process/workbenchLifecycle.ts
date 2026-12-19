@@ -92,6 +92,11 @@ export type RunWorkbenchLifecycleInput = {
    * duplicate. Never accepted from renderer payloads.
    */
   deferredRestartIntentId?: string;
+  /**
+   * Trusted main-only requester tag carried into a bounced deferred restart.
+   * The assistant lifecycle marks its own non-interrupting maintenance.
+   */
+  deferredRestartRequestedBy?: "assistant";
   fastCloseTiming?: WorkbenchCloseTiming;
   controlToken?: string;
   spawnImpl?: WorkbenchBackendSpawn;
@@ -269,6 +274,7 @@ export async function runWorkbenchLifecycle(input: RunWorkbenchLifecycleInput): 
             interruptActiveWork: input.interruptActiveWork,
             operatorInitiated: input.operatorInitiated,
             deferredRestartIntentId: input.deferredRestartIntentId,
+            deferredRestartRequestedBy: input.deferredRestartRequestedBy,
             gracefulShutdown: input.gracefulShutdown,
             terminateProcessTree: input.terminateProcessTree,
             fastCloseTiming: input.fastCloseTiming,

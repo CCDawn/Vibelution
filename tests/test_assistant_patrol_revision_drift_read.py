@@ -687,3 +687,94 @@ def test_runtime_watch_passes_drift_flag_for_list_and_get_and_tracks_multiple_pr
     asyncio.run(observer.refresh(now=10010.0))
     assert observer.status["backendCodeLagging"] is False
     assert "revisionDrift" not in observer.status
+
+
+@pytest.mark.anyio
+async def test_dispatch_runtime_probe_reports_drift_current_and_hard_identity_without_cache_writes(
+    tmp_path: Path,
+) -> None:
+    profile_root = tmp_path / "profile"
+    project_root = tmp_path / "project-a"
+    profile_root.mkdir()
+    project_root.mkdir()
+
+    checkout_rev = "aaaa1111222233334444"
+    running_rev = "bbbb4444555566667777"
+    _write_runtime_state(project_root, checkout_rev=checkout_rev, launcher_rev=running_rev)
+    calls: list[httpx.Request] = []
+    backend_state: dict[str, Any] = {"info_rev": running_rev}
+    transport = _make_transport(project_root, calls, backend_state)
+
+    def client_factory(root: Path, *, state_path: Path | None = None) -> LocalAssistantBackendClient:
+        return LocalAssistantBackendClient(
+            root,
+            capability=_LAUNCHER_CAPABILITY,
+            state_path=state_path,
+            transport=transport,
+        )
+
+    dispatch = DispatchService(profile_root, {"project-a": project_root}, client_factory=client_factory)
+    credential_path = dispatch._credential_path("project-a", project_root)
+    _seed_management_state(credential_path, project_root)
+    credential_before = credential_path.read_bytes()
+
+    lagging = await dispatch.probe_runtime_drift("project-a")
+    assert lagging == {
+        "state": "lagging",
+        "revisionDrift": {
+            "checkout": "aaaa11112222",
+            "info": "bbbb44445555",
+            "launcher": "bbbb44445555",
+        },
+    }
+    assert dispatch._active_project_clients == {}
+    assert credential_path.read_bytes() == credential_before
+    assert all(req.method == "GET" for req in calls)
+
+    _write_runtime_state(project_root, checkout_rev=checkout_rev, launcher_rev=checkout_rev)
+    backend_state["info_rev"] = checkout_rev
+    assert await dispatch.probe_runtime_drift("project-a") == {"state": "current"}
+
+    backend_state["server_version"] = "0.2.0"
+    hard = await dispatch.probe_runtime_drift("project-a")
+    assert hard == {"state": "identity_mismatch", "code": "RUNTIME_IDENTITY_MISMATCH"}
+    assert credential_path.read_bytes() == credential_before
+
+    missing = await dispatch.probe_runtime_drift("missing")
+    assert missing == {"state": "unavailable", "code": "PROJECT_NOT_AUTHORIZED"}
+
+
+def test_runtime_maintenance_project_ids_keeps_distinct_main_line_roots_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from core.infrastructure import branch_workspace
+
+    main_root = tmp_path / "main"
+    branch_root = tmp_path / "branch"
+    retired_root = tmp_path / "retired"
+    for root in (main_root, branch_root, retired_root):
+        root.mkdir()
+    roles = {
+        main_root.resolve(): "main",
+        branch_root.resolve(): "branch",
+        retired_root.resolve(): "retired",
+    }
+    monkeypatch.setattr(
+        branch_workspace,
+        "resolve_branch_workspace",
+        lambda checkout: SimpleNamespace(role=roles[Path(checkout).resolve()]),
+    )
+    dispatch = DispatchService(
+        tmp_path / "profile",
+        {
+            "main-one": main_root,
+            "duplicate-main-root": main_root,
+            "branch-worktree": branch_root,
+            "retired-worktree": retired_root,
+        },
+    )
+    assert dispatch.runtime_maintenance_project_ids() == ("main-one",)
+    dispatch.suspend_projects()
+    assert dispatch.runtime_maintenance_project_ids() == ()
