@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- fix: align chat read-only gating, writable archive continuation, rename availability, and CLI launch visibility with backend session rules
 
 ## 7.4.0 - 2026-12-19
 - fix: 工作台外部任务审批先核对绑定预览与完整参数，再按已验证 revision 批准/拒绝/取消并落账任务记录；个人助理参数无法核对的审批保持禁用、只保留拒绝后重新发起。
