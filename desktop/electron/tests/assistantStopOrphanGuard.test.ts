@@ -65,6 +65,7 @@ function fixture() {
     createBranchLifecycleCommandOwner, ConfigurationReferenceLeaseBroker, isConfigurationReferenceRequest,
     createAssistantAppearanceMainControl: vi.fn(() => async () => ({ code: "unavailable" })),
     createAssistantProjectMainControl: vi.fn(() => async () => ({ state: "unknown" })),
+    listMainWorkbenchActiveWork: vi.fn(async () => ({ activeWorkRuns: [], recoverableChatTurnOwners: [] })),
     existingMainLineCommandQueueForProject: vi.fn(() => undefined),
     withProjectAdmission: async (_root: () => string, work: () => Promise<unknown>) => work(),
     resolveAssistantResources: vi.fn(async () => ({ sourceRoot: "sealed-source", pythonPath: "sealed-pythonw",
