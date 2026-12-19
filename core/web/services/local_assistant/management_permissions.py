@@ -1,7 +1,8 @@
-"""Launcher management approval settings, separate from native tool permissions.
+"""Launcher assistant permission preset, persisted as managed metadata.
 
 Only the trusted native host setter writes this metadata. Ordinary Agent
-permissionPreset, ToolPolicy and accepted Session configuration stay untouched.
+permissionPreset, ToolPolicy and accepted Session configuration stay untouched;
+the native Launcher assistant's own direct-session runtime follows this preset.
 """
 
 from __future__ import annotations

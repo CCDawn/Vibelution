@@ -131,6 +131,56 @@ def test_external_task_stays_pinned_while_launcher_task_follows_agent_preset() -
     )
 
 
+def test_launcher_assistant_own_turns_follow_launcher_mode(monkeypatch) -> None:
+    import core.assistant_runtime.native as native
+    import core.infrastructure.native_runtime as native_runtime
+
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: True)
+    monkeypatch.setattr(native, "_AGENT_ID", "assistant-agent")
+    snapshot = {
+        "agentId": "assistant-agent",
+        "metadata": {
+            "launcherManagementApproval": {"preset": "full_access", "revision": 1},
+        },
+    }
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="assistant-agent",
+        agent_snapshot=snapshot,
+    ) == "full_access"
+    snapshot["metadata"]["launcherManagementApproval"]["preset"] = "auto_review"
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="assistant-agent",
+        agent_snapshot=snapshot,
+    ) == "auto_review"
+    # The default management preset (no saved metadata) is full_access.
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="assistant-agent",
+        agent_snapshot={"agentId": "assistant-agent", "metadata": {}},
+    ) == "full_access"
+    # Foreign agents and task/external runtimes keep their own permissions.
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="other-agent",
+        agent_snapshot={**snapshot, "agentId": "other-agent"},
+    ) == "request_approval"
+    snapshot["metadata"]["launcherManagementApproval"]["preset"] = "full_access"
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="assistant-agent",
+        agent_snapshot=snapshot,
+        runtime_tool_source="launcher_assistant_task:workspace_write",
+    ) == "request_approval"
+    assert projections._launcher_autonomy_permission_preset(
+        "request_approval",
+        agent_id="assistant-agent",
+        agent_snapshot=snapshot,
+        runtime_tool_source="external_agent_task:workspace_write",
+    ) == "request_approval"
+
+
 def test_worker_only_accepts_external_profile_from_internal_external_source() -> None:
     trusted = {
         "user_message_source": "external_agent_task",

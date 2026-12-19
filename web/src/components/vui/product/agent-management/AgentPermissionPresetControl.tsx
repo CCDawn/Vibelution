@@ -32,7 +32,7 @@ export type AgentPermissionPresetControlProps = {
   disabled: boolean;
   pending: boolean;
   agentName?: string;
-  /** Launcher manages already-authorized projects; it never grants computer-wide access. */
+  /** Launcher controls the assistant's own tools and connected-project operations. */
   context?: "agent" | "launcher";
   side?: "top" | "bottom";
   align?: "start" | "end";
@@ -46,13 +46,13 @@ export function agentPermissionPresetOptions(
   if (context === "launcher") {
     const options = agentPermissionPresetOptions(lang);
     const descriptions = lang === "zh" ? [
-      "创建团队、调整成员、启动任务等管理操作，执行前由你确认。",
-      "常规管理自动继续；永久删除、扩大权限等高风险操作仍需确认。",
-      "自动管理已连接项目，包括重启、永久删除 Agent 和修改关键配置。",
+      "执行工具、访问本机文件和管理操作前由你确认。",
+      "工作区内低风险操作和常规管理自动继续；高风险或边界外操作仍需确认。",
+      "不弹窗：自动执行助理的工具调用、本机文件访问和已连接项目管理。",
     ] : [
-      "Ask before management actions such as creating teams, changing members, or starting tasks.",
-      "Continue routine management; ask before permanent deletion, permission expansion, or other high-risk actions.",
-      "Manage connected projects automatically, including restarts, permanent agent deletion and critical configuration changes.",
+      "Ask before tools, local file access, or management actions.",
+      "Continue low-risk workspace actions and routine management; ask before high-risk or out-of-boundary actions.",
+      "No prompts: run assistant tools, local file access, and connected-project management automatically.",
     ];
     const labels = lang === "zh" ? ["执行前询问", "常规自动", "自动执行"] : ["Ask first", "Automate routine actions", "Auto-execute"];
     return options.map((option, index) => ({ ...option, label: labels[index], description: descriptions[index] }));
@@ -120,7 +120,7 @@ export function AgentPermissionPresetControl({
   const CurrentIcon = known ? current.icon : ShieldQuestion;
   const label = known ? current.label : lang === "zh" ? "权限暂不可用" : "Permissions unavailable";
   const menuLabel = context === "launcher"
-    ? (lang === "zh" ? "选择助理操作权限" : "Select assistant management permissions")
+    ? (lang === "zh" ? "选择助理权限" : "Select assistant permissions")
     : (lang === "zh" ? "选择 Agent 工具权限" : "Select Agent tool permissions");
 
   useEffect(() => {
@@ -187,7 +187,7 @@ export function AgentPermissionPresetControl({
           }}
         >
           <div className={styles.menuHeader}>
-            <span>{context === "launcher" ? (lang === "zh" ? "助理操作权限" : "Assistant management permissions")
+            <span>{context === "launcher" ? (lang === "zh" ? "助理权限" : "Assistant permissions")
               : (lang === "zh" ? "应如何批准 Agent 操作？" : "How should Agent actions be approved?")}</span>
             {context === "launcher" ? <span>{lang === "zh" ? "仅 Launcher 助理" : "Launcher assistant only"}</span>
               : agentName ? <span title={agentName}>{agentName}</span> : null}

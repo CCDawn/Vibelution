@@ -14,7 +14,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1198,6 +1198,12 @@ def active_agent_runtime(
         agent_snapshot.get("permissionPreset") if agent_snapshot else "",
         runtime_tool_source=str(runtime_tool_source or "").strip(),
     )
+    permission_preset = _launcher_autonomy_permission_preset(
+        permission_preset,
+        agent_id=agent_id,
+        agent_snapshot=agent_snapshot,
+        runtime_tool_source=str(runtime_tool_source or "").strip(),
+    )
     externally_blocked_tools: list[str] = []
     if agent_id:
         from core.agent_plugins.runtime_extensions import (
@@ -1270,6 +1276,40 @@ def _runtime_permission_preset(
     if str(runtime_tool_source or "").strip().startswith("external_agent_task:"):
         return "request_approval"
     return normalize_permission_preset(value) if str(value or "").strip() else ""
+
+
+def _launcher_autonomy_permission_preset(
+    value: str,
+    *,
+    agent_id: str,
+    agent_snapshot: Mapping[str, Any] | None,
+    runtime_tool_source: str = "",
+) -> str:
+    """Make the Launcher's selected mode govern the assistant's own tool turns.
+
+    The Launcher composer exposes only the management permission selector, so
+    when it is set to full_access (auto-run) that level must also cover the
+    assistant's direct-session tools and sandbox. Task and external runtimes
+    keep their own pinned sources and never take this override.
+    """
+    if str(runtime_tool_source or "").strip():
+        return value
+    try:
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+        if not is_launcher_assistant_process():
+            return value
+        from core.assistant_runtime import native
+        if not native._AGENT_ID or str(agent_id or "").strip() != native._AGENT_ID:
+            return value
+        if not isinstance(agent_snapshot, Mapping) or not isinstance(
+            agent_snapshot.get("metadata"), Mapping
+        ):
+            return value
+        from core.web.services.local_assistant.management_permissions import projection
+        preset = str(projection(dict(agent_snapshot)).get("preset") or "").strip()
+        return normalize_permission_preset(preset) if preset else value
+    except Exception:
+        return value
 
 
 def _format_task_profile_context(profile: Any) -> list[str]:
