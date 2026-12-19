@@ -3,7 +3,8 @@
  */
 import type { ReactNode } from "react";
 
-import type { ConversationMessage } from "../../api/types";
+import type { ConversationMessage, SessionMessageCurationAction } from "../../api/types";
+import type { TranslationKey } from "../../i18n/dictionaryTypes";
 import type { AgentMessage } from "../../agent-thread/types";
 import type { AgentMessageRenderState } from "./agentMessageRenderState";
 import type { AgentMessageTimelineRowIdentity } from "./agentMessageTimelineRows";
@@ -49,6 +50,25 @@ export type ConversationTurnRowProps = {
     mental: string;
     status: string;
   };
+  t: (key: TranslationKey) => string;
+  phase: string;
+  companionMode: boolean;
+  minimalIdentity: boolean;
+  companionTyping: boolean;
+  messageCurationEnabled: boolean;
+  messageCurationDecision: SessionMessageCurationAction | null;
+  answerCopied: boolean;
+  curationFeedback: {
+    messageId: string;
+    action: SessionMessageCurationAction;
+    message: string;
+  } | null;
+  composerError?: string;
+  composerSubmitPending: boolean;
+  submitLabel?: string;
+  cancelComposerModeLabel?: string;
+  composerDisabled: boolean;
+  modelSwitchBoundaryKey: string;
   resolveTurnAvatar?: (message: ConversationMessage) => TurnAvatarResolution | undefined;
   onEditUserMessage?: (message: ConversationMessage) => void;
   onRegenerateAssistantMessage?: (message: ConversationMessage) => void;
@@ -101,6 +121,21 @@ export function conversationTurnRowPropsAreEqual(
     && previous.userAvatarLabel === next.userAvatarLabel
     && previous.userAvatarImageUrl === next.userAvatarImageUrl
     && previous.operationLabels === next.operationLabels
+    && previous.t === next.t
+    && previous.phase === next.phase
+    && previous.companionMode === next.companionMode
+    && previous.minimalIdentity === next.minimalIdentity
+    && previous.companionTyping === next.companionTyping
+    && previous.messageCurationEnabled === next.messageCurationEnabled
+    && previous.messageCurationDecision === next.messageCurationDecision
+    && previous.answerCopied === next.answerCopied
+    && previous.curationFeedback === next.curationFeedback
+    && previous.composerError === next.composerError
+    && previous.composerSubmitPending === next.composerSubmitPending
+    && previous.submitLabel === next.submitLabel
+    && previous.cancelComposerModeLabel === next.cancelComposerModeLabel
+    && previous.composerDisabled === next.composerDisabled
+    && previous.modelSwitchBoundaryKey === next.modelSwitchBoundaryKey
     && previous.resolveTurnAvatar === next.resolveTurnAvatar
     && previous.onEditUserMessage === next.onEditUserMessage
     && previous.onRegenerateAssistantMessage === next.onRegenerateAssistantMessage

@@ -574,6 +574,15 @@ export function createConversationTimelineRows({
               const message = conversationCompressionTurnBody(sourceMessage);
               const rowIdentity = activeTimelineRowIdentities[index];
               const rowKey = rowIdentity?.rowKey ?? message.id;
+              const modelSwitchBoundary = message.role === "user"
+                ? timelineModelSwitchBoundaries.get(message.id)
+                : undefined;
+              const modelSwitchBoundaryKey = modelSwitchBoundary
+                ? (modelSwitchBoundary.kind === "initial"
+                  ? `initial:${modelSwitchBoundary.toModelId}`
+                  : `switch:${modelSwitchBoundary.fromModelId}:${modelSwitchBoundary.toModelId}`)
+                : "";
+              const isEditingRow = editingMessageId === message.id;
               return (
               <div
                 key={rowKey}
@@ -624,6 +633,21 @@ export function createConversationTimelineRows({
                 userAvatarLabel={userAvatarLabel}
                 userAvatarImageUrl={userAvatarImageUrl}
                 operationLabels={operationLabels}
+                t={t}
+                phase={phase}
+                companionMode={companionMode}
+                minimalIdentity={minimalIdentity}
+                companionTyping={companionTypingMessage?.id === message.id}
+                messageCurationEnabled={messageCurationEnabled}
+                messageCurationDecision={resolveMessageCurationState(messageCurationMap, message.id)}
+                answerCopied={copiedAnswerMessageId === message.id}
+                curationFeedback={curationFeedback?.messageId === message.id ? curationFeedback : null}
+                composerError={isEditingRow ? composerError : undefined}
+                composerSubmitPending={isEditingRow ? composerSubmitPending : false}
+                submitLabel={isEditingRow ? submitLabel : undefined}
+                cancelComposerModeLabel={isEditingRow ? cancelComposerModeLabel : undefined}
+                composerDisabled={isEditingRow ? composerDisabled : false}
+                modelSwitchBoundaryKey={modelSwitchBoundaryKey}
                 resolveTurnAvatar={resolveTurnAvatar}
                 onEditUserMessage={onEditUserMessage}
                 onRegenerateAssistantMessage={onRegenerateAssistantMessage}
