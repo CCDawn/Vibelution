@@ -56,6 +56,167 @@ export type SessionToolApprovalDecision =
   | "acceptAlways"
   | "decline";
 
+export type SessionExternalToolApprovalDecision = "accept" | "decline" | "cancel";
+
+export type SessionExternalToolApprovalPreview = {
+  taskId: string;
+  sessionId: string;
+  agentId: string;
+  requestId: string;
+  turnId: string;
+  callId: string;
+  toolName: string;
+  revision: string;
+  approval: string;
+  risk: string;
+  permissionPreset: string;
+  decisionFingerprint: string;
+  configRevision: number;
+  configHash: string;
+  argumentsJson: string;
+  executionArgumentsJson: string;
+};
+
+const EXTERNAL_APPROVAL_PREVIEW_FIELDS = [
+  "taskId",
+  "sessionId",
+  "agentId",
+  "requestId",
+  "turnId",
+  "callId",
+  "toolName",
+  "revision",
+  "approval",
+  "risk",
+  "permissionPreset",
+  "decisionFingerprint",
+  "configRevision",
+  "configHash",
+  "argumentsJson",
+  "executionArgumentsJson",
+] as const;
+const EXTERNAL_APPROVAL_REVISION = /^[0-9a-f]{64}(?![\s\S])/;
+const EXTERNAL_APPROVAL_DECISIONS: readonly SessionExternalToolApprovalDecision[] = [
+  "accept",
+  "decline",
+  "cancel",
+];
+const EXTERNAL_APPROVAL_PREVIEW_INVALID =
+  "External task approval preview could not be verified. Refresh and try again.";
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseSessionExternalToolApprovalPreview(
+  value: unknown,
+  request: SessionToolApprovalRequest,
+): SessionExternalToolApprovalPreview {
+  if (!isRecord(value)) throw new Error(EXTERNAL_APPROVAL_PREVIEW_INVALID);
+  const row = value;
+  if (
+    Object.keys(row).length !== EXTERNAL_APPROVAL_PREVIEW_FIELDS.length
+    || !EXTERNAL_APPROVAL_PREVIEW_FIELDS.every((field) => Object.hasOwn(row, field))
+    || typeof row.revision !== "string"
+    || !EXTERNAL_APPROVAL_REVISION.test(row.revision)
+    || typeof row.configRevision !== "number"
+    || !Number.isSafeInteger(row.configRevision)
+    || row.configRevision < 1
+  ) {
+    throw new Error(EXTERNAL_APPROVAL_PREVIEW_INVALID);
+  }
+  for (const field of EXTERNAL_APPROVAL_PREVIEW_FIELDS) {
+    if (field === "configRevision" || field === "revision") continue;
+    const item = row[field];
+    if (typeof item !== "string" || item.length === 0) {
+      throw new Error(EXTERNAL_APPROVAL_PREVIEW_INVALID);
+    }
+  }
+  if (
+    row.sessionId !== request.sessionId
+    || row.requestId !== request.requestId
+    || row.agentId !== request.agentId
+    || row.turnId !== request.turnId
+    || row.callId !== request.callId
+    || row.toolName !== request.toolName
+    || row.approval !== request.approval
+    || row.risk !== request.risk
+    || row.permissionPreset !== request.permissionPreset
+    || row.decisionFingerprint !== request.decisionFingerprint
+    || row.configRevision !== request.configRevision
+    || row.configHash !== request.configHash
+  ) {
+    throw new Error(EXTERNAL_APPROVAL_PREVIEW_INVALID);
+  }
+  try {
+    for (const field of ["argumentsJson", "executionArgumentsJson"] as const) {
+      const parsed: unknown = JSON.parse(row[field] as string);
+      if (!isRecord(parsed)) throw new Error("not an object");
+    }
+  } catch {
+    throw new Error(EXTERNAL_APPROVAL_PREVIEW_INVALID);
+  }
+  return row as SessionExternalToolApprovalPreview;
+}
+
+export async function fetchSessionToolApprovalExternalPreview(
+  request: SessionToolApprovalRequest,
+): Promise<SessionExternalToolApprovalPreview> {
+  if (request.externalTaskApproval !== true) {
+    throw new Error("This is not an external task approval.");
+  }
+  const result: unknown = await fetchJson<unknown>(
+    `/api/sessions/${encodeURIComponent(request.sessionId)}/tool-approvals/${encodeURIComponent(request.requestId)}/external-preview`,
+  );
+  return parseSessionExternalToolApprovalPreview(result, request);
+}
+
+export async function resolveSessionToolApprovalExternalDecision(
+  request: SessionToolApprovalRequest,
+  decision: SessionExternalToolApprovalDecision,
+  expectedRevision: string,
+): Promise<SessionToolApprovalRequest> {
+  if (request.externalTaskApproval !== true) {
+    throw new Error("This is not an external task approval.");
+  }
+  if (!EXTERNAL_APPROVAL_DECISIONS.includes(decision)) {
+    throw new Error("External task approval decision is invalid.");
+  }
+  if (typeof expectedRevision !== "string" || !EXTERNAL_APPROVAL_REVISION.test(expectedRevision)) {
+    throw new Error("External task approval revision is invalid.");
+  }
+  const result: unknown = await fetchJson<unknown>(
+    `/api/sessions/${encodeURIComponent(request.sessionId)}/tool-approvals/${encodeURIComponent(request.requestId)}/external-decision`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ decision, expected_revision: expectedRevision }),
+    },
+  );
+  const expectedStatus = decision === "accept"
+    ? "accepted"
+    : decision === "decline"
+      ? "declined"
+      : "cancelled";
+  if (
+    !isRecord(result)
+    || result.requestId !== request.requestId
+    || result.sessionId !== request.sessionId
+    || result.agentId !== request.agentId
+    || result.turnId !== request.turnId
+    || result.callId !== request.callId
+    || result.toolName !== request.toolName
+    || result.externalTaskApproval !== true
+    || result.status !== expectedStatus
+    || result.decision !== decision
+  ) {
+    throw new Error("External task approval outcome could not be confirmed. Refresh and try again.");
+  }
+  return result as SessionToolApprovalRequest;
+}
+
 export function listPendingSessionToolApprovals(
   sessionId: string,
 ): Promise<SessionToolApprovalRequest[]> {

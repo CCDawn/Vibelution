@@ -28,6 +28,8 @@ TYPED_SIDE_ROUTES = {
     "session_set_message_curation",
     "session_tool_approvals",
     "session_resolve_tool_approval",
+    "session_external_tool_approval_preview",
+    "session_resolve_external_tool_approval",
     "session_create_chat_review_candidate",
 }
 
@@ -197,3 +199,104 @@ def test_session_side_response_models_keep_unknown_fields(monkeypatch) -> None:
     review_response = client.post("/api/sessions/session-live/chat-review-candidate")
     assert review_response.status_code == 201
     assert review_response.json() == expected_review
+
+
+def test_session_external_approval_preview_is_strict_and_no_store(monkeypatch):
+    expected = {
+        "taskId": "eat-task-1",
+        "sessionId": "session-live",
+        "agentId": "agent-a",
+        "requestId": "req-1",
+        "turnId": "turn-a",
+        "callId": "call-1",
+        "toolName": "exec_command",
+        "revision": "a" * 64,
+        "approval": "on_request",
+        "risk": "execute",
+        "permissionPreset": "request_approval",
+        "decisionFingerprint": "decision-a",
+        "configRevision": 3,
+        "configHash": "config-hash-a",
+        "argumentsJson": '{"command":"echo ready"}',
+        "executionArgumentsJson": '{"command":"echo ready","timeoutSeconds":30}',
+    }
+    observed = []
+
+    def preview(*, session_id, request_id):
+        observed.append((session_id, request_id))
+        return {**expected, "ownerSubjectHash": "secret-owner-hash"}
+
+    monkeypatch.setattr(session_routes, "preview_session_external_task_approval", preview)
+    response = client.get("/api/sessions/session-live/tool-approvals/req-1/external-preview")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == expected
+    assert "ownerSubjectHash" not in response.text
+    assert observed == [("session-live", "req-1")]
+
+    for error_type, status_code in (
+        (session_routes.ToolApprovalNotFoundError, 404),
+        (session_routes.ToolApprovalConflictError, 409),
+        (session_routes.ToolApprovalError, 422),
+    ):
+        def fail(*_args, _error_type=error_type, **_kwargs):
+            raise _error_type("unavailable")
+
+        monkeypatch.setattr(session_routes, "preview_session_external_task_approval", fail)
+        failed = client.get("/api/sessions/session-live/tool-approvals/req-1/external-preview")
+        assert failed.status_code == status_code
+
+
+def test_session_external_approval_decision_payload_and_errors(monkeypatch):
+    expected = {
+        "requestId": "req-1",
+        "sessionId": "session-live",
+        "status": "accepted",
+        "decision": "accept",
+        "externalTaskApproval": True,
+    }
+    observed = []
+
+    def decide(*, session_id, request_id, decision, expected_revision):
+        observed.append((session_id, request_id, decision, expected_revision))
+        return expected
+
+    monkeypatch.setattr(session_routes, "resolve_session_external_task_approval", decide)
+    ok = client.post(
+        "/api/sessions/session-live/tool-approvals/req-1/external-decision",
+        json={"decision": "accept", "expected_revision": "a" * 64},
+    )
+    assert ok.status_code == 200
+    assert ok.headers["cache-control"] == "no-store"
+    assert ok.json() == expected
+    assert observed == [("session-live", "req-1", "accept", "a" * 64)]
+
+    for payload in (
+        {"decision": "acceptForSession", "expected_revision": "a" * 64},
+        {"decision": "acceptAlways", "expected_revision": "a" * 64},
+        {"decision": "acceptWithActionWindow", "expected_revision": "a" * 64},
+        {"decision": "accept", "expected_revision": "a" * 63},
+        {"decision": "accept", "expected_revision": "A" * 64},
+        {"decision": "accept", "expected_revision": "a" * 64, "extra": True},
+        {"decision": "accept"},
+    ):
+        rejected = client.post(
+            "/api/sessions/session-live/tool-approvals/req-1/external-decision",
+            json=payload,
+        )
+        assert rejected.status_code == 422
+
+    for error_type, status_code in (
+        (session_routes.ToolApprovalNotFoundError, 404),
+        (session_routes.ToolApprovalConflictError, 409),
+        (session_routes.ToolApprovalError, 422),
+    ):
+        def fail(*_args, _error_type=error_type, **_kwargs):
+            raise _error_type("unavailable")
+
+        monkeypatch.setattr(session_routes, "resolve_session_external_task_approval", fail)
+        failed = client.post(
+            "/api/sessions/session-live/tool-approvals/req-1/external-decision",
+            json={"decision": "decline", "expected_revision": "a" * 64},
+        )
+        assert failed.status_code == status_code

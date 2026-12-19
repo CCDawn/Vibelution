@@ -5,10 +5,12 @@ import { resolveAgentToolGovernanceRequest } from "../../api/agents";
 import {
   isFetchJsonHttpError,
   resolveSessionToolApprovalDecision,
+  resolveSessionToolApprovalExternalDecision,
   trustSessionDevelopmentTools,
   updateSessionBudgetParameters,
   updateSessionModelParameters,
   type SessionDevelopmentTrustResult,
+  type SessionExternalToolApprovalDecision,
   type SessionToolApprovalDecision,
 } from "../../api/chat";
 import { postPetAction } from "../../api/pet";
@@ -70,6 +72,16 @@ export type UseChatSessionDetailMutationsResult = {
     SessionToolApprovalRequest,
     Error,
     { request: SessionToolApprovalRequest; decision: SessionToolApprovalDecision },
+    unknown
+  >;
+  resolveExternalSessionToolApprovalMutation: UseMutationResult<
+    SessionToolApprovalRequest,
+    Error,
+    {
+      request: SessionToolApprovalRequest;
+      decision: SessionExternalToolApprovalDecision;
+      expectedRevision: string;
+    },
     unknown
   >;
   trustDevelopmentToolsMutation: UseMutationResult<
@@ -284,6 +296,75 @@ export function useChatSessionDetailMutations({
     },
   });
 
+  const resolveExternalSessionToolApprovalMutation = useMutation({
+    mutationFn: (
+      { request, decision, expectedRevision }: {
+        request: SessionToolApprovalRequest;
+        decision: SessionExternalToolApprovalDecision;
+        expectedRevision: string;
+      },
+    ) =>
+      resolveSessionToolApprovalExternalDecision(request, decision, expectedRevision),
+    onMutate: async (variables) => {
+      const key = queryKeys.sessionToolApprovals(variables.request.sessionId);
+      const operationKey = JSON.stringify([variables.request.sessionId, variables.request.requestId]);
+      const operation = ++approvalOperationSequence.current;
+      approvalOperations.current.set(operationKey, operation);
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<SessionToolApprovalRequest[]>(key);
+      queryClient.setQueryData<SessionToolApprovalRequest[]>(
+        key,
+        (current) => (current ?? []).filter((item) => item.requestId !== variables.request.requestId),
+      );
+      return {
+        previousRequest: previous?.find((item) => item.requestId === variables.request.requestId),
+        sessionId: variables.request.sessionId,
+        operationKey,
+        operation,
+      };
+    },
+    onSuccess: (_payload, variables) => {
+      setSessionComposerErrors((current) => ({
+        ...current,
+        [variables.request.sessionId]: "",
+      }));
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionToolApprovals(variables.request.sessionId),
+      });
+      void Promise.resolve().then(() => {
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.session(variables.request.sessionId),
+        });
+        void chatWorkspaceCache.refreshSessionRuntime(variables.request.sessionId);
+      });
+    },
+    onError: (error, variables, context) => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionToolApprovals(variables.request.sessionId),
+      });
+      if (context && approvalOperations.current.get(context.operationKey) !== context.operation) return;
+      if (context?.previousRequest && approvalOperations.current.get(context.operationKey) === context.operation) {
+        queryClient.setQueryData<SessionToolApprovalRequest[]>(
+          queryKeys.sessionToolApprovals(context.sessionId),
+          (current) => (current ?? []).some((item) => item.requestId === variables.request.requestId)
+            ? current : [...(current ?? []), context.previousRequest!],
+        );
+      }
+      setSessionComposerErrors((current) => ({
+        ...current,
+        [variables.request.sessionId]: describeError(
+          error,
+          lang === "zh" ? "处理外部任务工具审批失败" : "Resolve external task tool approval failed",
+        ),
+      }));
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      if (context && approvalOperations.current.get(context.operationKey) === context.operation) {
+        approvalOperations.current.delete(context.operationKey);
+      }
+    },
+  });
+
   const trustDevelopmentToolsMutation = useMutation({
     mutationFn: ({ sessionId, requestId }: { sessionId: string; requestId: string }) =>
       trustSessionDevelopmentTools(sessionId, requestId),
@@ -349,6 +430,7 @@ export function useChatSessionDetailMutations({
     loadEarlierSessionMessagesMutation,
     resolveToolApprovalMutation,
     resolveSessionToolApprovalMutation,
+    resolveExternalSessionToolApprovalMutation,
     trustDevelopmentToolsMutation,
   };
 }

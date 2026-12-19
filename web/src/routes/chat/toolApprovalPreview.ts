@@ -1,4 +1,5 @@
-import { TOOL_APPROVAL_LABELS } from "./toolApprovalLabels";
+import type { SessionExternalToolApprovalPreview } from "../../api/chat";
+import { TOOL_APPROVAL_LABELS, toolApprovalRiskLabel } from "./toolApprovalLabels";
 import { ASSISTANT_ACTION_LABELS } from "../../components/conversation/assistantActionLabels";
 import { autonomyActionIsKnown, autonomyApprovalText, dispatchRequiredToolLines,
   dispatchRequiredToolsAreValid, dispatchTitleIsValid } from "./autonomyApprovalPreview";
@@ -951,6 +952,42 @@ export const APPROVAL_DEV_TOOL_BUNDLE_TOOLS: ReadonlySet<string> = new Set([
 
 export function approvalGrantMapsToSessionTool(toolName: string | null | undefined): boolean {
   return APPROVAL_DEV_TOOL_BUNDLE_TOOLS.has(String(toolName || "").trim());
+}
+
+// Decode only JSON string tokens: parsing and reserializing the whole object
+// would round large integers. Escape invisible direction controls for review.
+export function readableToolApprovalJson(source: string): string {
+  return source.replace(/"(?:\\.|[^"\\])*"/g, (token) => {
+    try {
+      return JSON.stringify(JSON.parse(token)).replace(
+        /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\u2028\u2029]/g,
+        (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+      );
+    } catch {
+      return token;
+    }
+  });
+}
+
+/** Full frozen original/execution arguments for a bound external-task approval. */
+export function externalToolApprovalPreviewText(
+  preview: SessionExternalToolApprovalPreview,
+  lang: "zh" | "en",
+): string {
+  const zh = lang === "zh";
+  return [
+    `${zh ? "任务 ID" : "Task ID"}: ${preview.taskId}`,
+    `Agent: ${preview.agentId}`,
+    `${zh ? "轮次" : "Turn"}: ${preview.turnId}`,
+    `${zh ? "调用" : "Call"}: ${preview.callId}`,
+    `${zh ? "权限模式" : "Permission preset"}: ${preview.permissionPreset}`,
+    `${zh ? "审批要求" : "Approval requirement"}: ${preview.approval}`,
+    `${zh ? "风险" : "Risk"}: ${toolApprovalRiskLabel(preview.risk, lang)}`,
+    zh ? "完整原始参数:" : "Complete original arguments:",
+    readableToolApprovalJson(preview.argumentsJson),
+    zh ? "完整执行参数（含默认值）:" : "Complete execution arguments (including defaults):",
+    readableToolApprovalJson(preview.executionArgumentsJson),
+  ].join("\n");
 }
 
 export function toolApprovalCodexTitle(lang: "zh" | "en") {

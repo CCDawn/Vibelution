@@ -93,6 +93,7 @@ export type ChatSessionWorkspaceToolApproval = {
   scopeLabel: string;
   toolLabels: ChatToolApprovalLabel[];
   actionPreview?: string;
+  fullActionPreview?: boolean;
   sessionGrantScope?: Record<string, unknown>;
   toolName?: string;
   assistantActionWindow?: SessionToolApprovalRequest["assistantActionWindow"];
@@ -175,6 +176,7 @@ export function ChatSessionWorkspacePanel({
             scopeLabel={toolApproval.scopeLabel}
             toolLabels={toolApproval.toolLabels}
             actionPreview={toolApproval.actionPreview}
+            fullActionPreview={toolApproval.fullActionPreview}
             sessionGrantScope={toolApproval.sessionGrantScope}
             toolName={toolApproval.toolName}
             assistantActionWindow={toolApproval.assistantActionWindow}

@@ -171,6 +171,28 @@ def get_tool_approval_request(session_id: str, request_id: str) -> dict[str, Any
     return request.public_projection()
 
 
+def get_external_task_approval_identity(session_id: str, request_id: str) -> dict[str, str]:
+    """Resolve the frozen owner/task identity of an external-task approval.
+
+    The session-level workbench endpoints use this only to locate the trusted
+    task record; task/lease/config/Team validation stays with the existing
+    bound preview and resolution chain.
+    """
+    with _LOCK:
+        request = _get_request(session_id, request_id)
+        if not request.external_task_id:
+            raise ToolApprovalConflictError(
+                "tool approval is not an external task approval"
+            )
+        return {
+            "task_id": request.external_task_id,
+            "session_id": request.session_id,
+            "agent_id": request.agent_id,
+            "turn_id": request.turn_id,
+            "request_id": request.request_id,
+        }
+
+
 def resolve_tool_approval_request(
     session_id: str,
     request_id: str,

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import StreamingResponse
@@ -32,6 +32,7 @@ from core.web.routes.session_rewind_models import (
 from core.web.routes.session_side_models import (
     SessionChatReviewCandidateResponse,
     SessionChildCreateResponse,
+    SessionExternalToolApprovalPreviewResponse,
     SessionMessageCurationPayload,
     SessionMessageCurationResponse,
     SessionMessageCurationStateResponse,
@@ -48,6 +49,10 @@ from core.web.routes.session_turn_models import (
 )
 from core.web.services.runtime_scene_service import record_runtime_scene_event
 from core.web.services import session_service
+from core.web.services.external_agent.session_approval import (
+    preview_session_external_task_approval,
+    resolve_session_external_task_approval,
+)
 from core.web.services.session.session_pin_ops import set_chat_session_pinned
 from core.web.services.session import document_attachments as session_document_attachments
 from core.web.services.session import session_index_stream
@@ -425,6 +430,17 @@ class SessionToolApprovalDecisionPayload(BaseModel):
         "decline",
         "cancel",
     ]
+
+
+class SessionExternalToolApprovalDecisionPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "decline", "cancel"]
+    expected_revision: str = Field(
+        min_length=64,
+        max_length=64,
+        pattern=r"^[0-9a-f]{64}$",
+    )
 
 
 class SessionPromptSuggestionPayload(BaseModel):
@@ -1513,6 +1529,57 @@ def session_resolve_tool_approval(
             session_id,
             request_id,
             decision=payload.decision,
+        )
+    except ToolApprovalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ToolApprovalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ToolApprovalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get(
+    "/sessions/{session_id}/tool-approvals/{request_id}/external-preview",
+    response_model=SessionExternalToolApprovalPreviewResponse,
+    response_model_exclude_unset=True,
+)
+def session_external_tool_approval_preview(
+    session_id: str,
+    request_id: str,
+    response: Response,
+) -> dict:
+    try:
+        response.headers["Cache-Control"] = "no-store"
+        return preview_session_external_task_approval(
+            session_id=session_id,
+            request_id=request_id,
+        )
+    except ToolApprovalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ToolApprovalConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ToolApprovalError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/sessions/{session_id}/tool-approvals/{request_id}/external-decision",
+    response_model=SessionToolApprovalItem,
+    response_model_exclude_unset=True,
+)
+def session_resolve_external_tool_approval(
+    session_id: str,
+    request_id: str,
+    payload: SessionExternalToolApprovalDecisionPayload,
+    response: Response,
+) -> dict:
+    try:
+        response.headers["Cache-Control"] = "no-store"
+        return resolve_session_external_task_approval(
+            session_id=session_id,
+            request_id=request_id,
+            decision=payload.decision,
+            expected_revision=payload.expected_revision,
         )
     except ToolApprovalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

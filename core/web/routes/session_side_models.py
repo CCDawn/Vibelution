@@ -10,7 +10,34 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class SessionExternalToolApprovalPreviewResponse(BaseModel):
+    """Bound preview for a session-owned external task approval.
+
+    Only the frozen, whitelisted approval facts cross to the workbench; task
+    capability/owner/lease fields stay on the backend.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+
+    taskId: str
+    sessionId: str
+    agentId: str
+    requestId: str
+    turnId: str
+    callId: str
+    toolName: str
+    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    approval: str
+    risk: str
+    permissionPreset: str
+    decisionFingerprint: str
+    configRevision: int
+    configHash: str
+    argumentsJson: str
+    executionArgumentsJson: str
 
 
 class SessionChildCreateResponse(BaseModel):

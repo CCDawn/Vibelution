@@ -56,6 +56,9 @@ class LocalAssistantTaskService(ExternalAgentTaskService):
         if not authority or not proofs or any(proof != authority for proof in proofs):
             raise ExternalAgentAccessError("Task does not belong to current Launcher", code="TASK_NOT_FOUND")
 
+    def _verify_session_approval_record(self, record):
+        self._require_cleanup_ownership(record)
+
     def _operator_agent_enabled(self, agent_id):
         return bool(agent_id and agent_id not in self.denied_agent_ids)
 

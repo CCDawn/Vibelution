@@ -1423,6 +1423,7 @@ export function ChatCodingRouteWorkbench() {
     loadEarlierSessionMessagesMutation,
     resolveToolApprovalMutation,
     resolveSessionToolApprovalMutation,
+    resolveExternalSessionToolApprovalMutation,
     trustDevelopmentToolsMutation,
   } = useChatSessionDetailMutations({
     queryClient,
@@ -2073,6 +2074,7 @@ export function ChatCodingRouteWorkbench() {
     activeSessionId,
     lang,
     resolveSessionToolApprovalMutation,
+    resolveExternalSessionToolApprovalMutation,
     resolveToolApprovalMutation,
     trustDevelopmentToolsMutation,
   });

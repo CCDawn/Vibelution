@@ -734,27 +734,136 @@ class ExternalAgentTaskService:
                 task_id=task_id, approval_id=approval_id, decision=decision,
                 expected_revision=expected_revision, reason=reason)
 
+    def _bound_approval_record_context(self, record: dict[str, Any], *, task_id: str,
+                                       approval_id: str):
+        self._require_gateway_enabled()
+        if not isinstance(record, dict) or record.get("taskId") != task_id:
+            raise ExternalAgentConflictError(
+                "external task identity changed", code="APPROVAL_CONFLICT"
+            )
+        if str(record.get("status") or "") not in {"running", "awaiting_approval"}:
+            raise ExternalAgentConflictError(
+                "task is not accepting approval decisions", code="APPROVAL_CONFLICT"
+            )
+        now = datetime.now(timezone.utc)
+        expiry = [
+            _parse_iso(str(record.get(key) or ""))
+            for key in ("leaseExpiresAt", "deadlineAt")
+        ]
+        if record.get("stopRequestedAt") or any(
+            value is None or value <= now for value in expiry
+        ):
+            raise ExternalAgentConflictError(
+                "task lease or deadline expired", code="APPROVAL_CONFLICT"
+            )
+        session_id, agent_id, turn_id = (
+            str(record.get(key) or "").strip()
+            for key in ("sessionId", "agentId", "turnId")
+        )
+        normalized_approval = str(approval_id or "").strip()
+        if not all((session_id, agent_id, turn_id, normalized_approval)):
+            raise ExternalAgentConflictError(
+                "approval identity is unavailable", code="APPROVAL_CONFLICT"
+            )
+        agent = self.dependencies.get_agent(agent_id, include_archived=False)
+        self._require_eligible(agent)
+        return record, agent, {
+            "task_id": task_id,
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "turn_id": turn_id,
+            "request_id": normalized_approval,
+        }
+
     def _bound_approval_context(self, owner_id: str, task_id: str, approval_id: str):
         self._require_gateway_enabled()
         record = self._owned_task(owner_id, task_id)
-        if str(record.get("status") or "") not in {"running", "awaiting_approval"}:
-            raise ExternalAgentConflictError("task is not accepting approval decisions", code="APPROVAL_CONFLICT")
-        now = datetime.now(timezone.utc)
-        expiry = [_parse_iso(str(record.get(key) or "")) for key in ("leaseExpiresAt", "deadlineAt")]
-        if record.get("stopRequestedAt") or any(value is None or value <= now for value in expiry):
-            raise ExternalAgentConflictError("task lease or deadline expired", code="APPROVAL_CONFLICT")
-        session_id, agent_id, turn_id = (str(record.get(key) or "").strip()
-                                         for key in ("sessionId", "agentId", "turnId"))
-        if not all((session_id, agent_id, turn_id, str(approval_id or "").strip())):
-            raise ExternalAgentConflictError("approval identity is unavailable", code="APPROVAL_CONFLICT")
-        agent = self.dependencies.get_agent(agent_id, include_archived=False)
-        self._require_eligible(agent)
-        return record, agent, {"task_id": task_id, "session_id": session_id, "agent_id": agent_id,
-                               "turn_id": turn_id, "request_id": approval_id}
+        return self._bound_approval_record_context(
+            record, task_id=task_id, approval_id=approval_id
+        )
+
+    def _verify_session_approval_record(self, record: dict[str, Any]) -> None:
+        """Lane-specific ownership proof when no task capability is presented.
+
+        The base external lane relies on gateway/agent eligibility checked by
+        the bound context; the local Launcher lane overrides this to require
+        the current Launcher authority fingerprint on the task record.
+        """
+        del record
+
+    def _session_bound_task_record(
+        self, *, task_id: str, session_id: str, agent_id: str, turn_id: str
+    ) -> dict[str, Any]:
+        self._require_gateway_enabled()
+        try:
+            record = self.store.get_task(task_id)
+        except ExternalAgentTaskNotFoundError as exc:
+            raise ExternalAgentConflictError(
+                "external task record is unavailable", code="APPROVAL_CONFLICT"
+            ) from exc
+        except Exception as exc:
+            raise ExternalAgentConflictError(
+                "external task record is unavailable", code="APPROVAL_CONFLICT"
+            ) from exc
+        if (
+            not isinstance(record, dict)
+            or record.get("taskId") != task_id
+            or record.get("sessionId") != session_id
+            or record.get("agentId") != agent_id
+            or record.get("turnId") != turn_id
+        ):
+            raise ExternalAgentConflictError(
+                "external task identity changed", code="APPROVAL_CONFLICT"
+            )
+        self._verify_session_approval_record(record)
+        return record
+
+    @staticmethod
+    def _approval_decision_entry(record: dict[str, Any], approval_id: str) -> dict[str, Any] | None:
+        decisions = record.get("approvalDecisions")
+        if decisions is None:
+            return None
+        if not isinstance(decisions, dict):
+            raise ExternalAgentConflictError(
+                "approval decision state is unavailable", code="APPROVAL_CONFLICT"
+            )
+        entry = decisions.get(approval_id)
+        if entry is None:
+            return None
+        if not isinstance(entry, dict):
+            raise ExternalAgentConflictError(
+                "approval decision state is unavailable", code="APPROVAL_CONFLICT"
+            )
+        return entry
 
     def preview_task_approval(self, *, owner_id: str, task_id: str, approval_id: str) -> dict[str, Any]:
         with self._task_lock(task_id):
             _, agent, identity = self._bound_approval_context(owner_id, task_id, approval_id)
+            if self.dependencies.preview_bound_approval is None:
+                raise ExternalAgentConflictError("approval preview is unavailable", code="APPROVAL_CONFLICT")
+            try:
+                preview = self.dependencies.preview_bound_approval(**identity)
+            except ValueError as exc:
+                raise ExternalAgentConflictError("approval changed or is unavailable", code="APPROVAL_CONFLICT") from exc
+            self._check_bound_approval_config(agent, preview)
+            return preview
+
+    def preview_session_task_approval(
+        self,
+        *,
+        task_id: str,
+        session_id: str,
+        agent_id: str,
+        turn_id: str,
+        approval_id: str,
+    ) -> dict[str, Any]:
+        with self._task_lock(task_id):
+            record = self._session_bound_task_record(
+                task_id=task_id, session_id=session_id, agent_id=agent_id, turn_id=turn_id
+            )
+            _, agent, identity = self._bound_approval_record_context(
+                record, task_id=task_id, approval_id=approval_id
+            )
             if self.dependencies.preview_bound_approval is None:
                 raise ExternalAgentConflictError("approval preview is unavailable", code="APPROVAL_CONFLICT")
             try:
@@ -772,45 +881,106 @@ class ExternalAgentTaskService:
                 or agent.get("configHash") != preview.get("configHash")):
             raise ExternalAgentConflictError("Agent configuration changed", code="APPROVAL_CONFLICT")
 
+    def _resolve_bound_approval_locked(
+        self,
+        record: dict[str, Any],
+        agent: dict[str, Any] | None,
+        identity: dict[str, str],
+        *,
+        approval_id: str,
+        decision: str,
+        expected_revision: str,
+    ) -> dict[str, Any]:
+        task_id = str(record.get("taskId") or "")
+        previous = self._approval_decision_entry(record, approval_id)
+        if previous is not None:
+            if previous.get("decision") != decision or previous.get("revision") != expected_revision:
+                raise ExternalAgentConflictError("approval decision conflict", code="APPROVAL_CONFLICT")
+            if previous:
+                return {"status": "ok", "taskId": task_id, "approvalId": approval_id,
+                        "decision": decision, "taskStatus": record.get("status", "")}
+            raise ExternalAgentConflictError(
+                "approval decision state is unavailable", code="APPROVAL_CONFLICT"
+            )
+        if self.dependencies.preview_bound_approval is None or self.dependencies.resolve_bound_approval is None:
+            raise ExternalAgentConflictError("approval resolution is unavailable", code="APPROVAL_CONFLICT")
+        try:
+            preview = self.dependencies.preview_bound_approval(**identity)
+        except ValueError as exc:
+            raise ExternalAgentConflictError("approval changed or is unavailable", code="APPROVAL_CONFLICT") from exc
+        self._check_bound_approval_config(agent, preview)
+        try:
+            self.dependencies.resolve_bound_approval(
+                **identity, decision=decision, expected_revision=expected_revision,
+                task_lease_expires_at=str(record.get("leaseExpiresAt") or ""),
+                task_deadline_at=str(record.get("deadlineAt") or ""),
+            )
+        except ValueError as exc:
+            raise ExternalAgentConflictError("approval changed or is unavailable", code="APPROVAL_CONFLICT") from exc
+        decisions = dict(record.get("approvalDecisions") or {})
+        decisions[approval_id] = {"decision": decision, "revision": expected_revision, "resolvedAt": _now_iso()}
+        try:
+            latest = self.store.get_task(task_id)
+            status = "running" if latest["status"] == "awaiting_approval" else latest["status"]
+            latest = self._transition(task_id, status=status, expected_revision=int(latest["revision"]),
+                                      reason_code="approval_resolved", fields={"approvalDecisions": decisions})
+            if decision == "cancel":
+                latest = self._request_cancel(latest, terminal_status="cancelled", reason_code="approval_cancelled")
+        except Exception as exc:
+            raise ExternalAgentConflictError("approval outcome is unconfirmed", code="APPROVAL_UNCONFIRMED") from exc
+        return {"status": "ok", "taskId": task_id, "approvalId": approval_id,
+                "decision": decision, "taskStatus": latest["status"]}
+
     def resolve_task_approval_bound(self, *, owner_id: str, task_id: str, approval_id: str,
                                     decision: str, expected_revision: str) -> dict[str, Any]:
         if decision not in {"accept", "decline", "cancel"} or not expected_revision:
             raise ExternalAgentConflictError("explicit approval revision and decision required", code="APPROVAL_CONFLICT")
         with self._task_lock(task_id):
             record, agent, identity = self._bound_approval_context(owner_id, task_id, approval_id)
-            previous = (record.get("approvalDecisions") or {}).get(approval_id)
-            if previous:
-                if previous.get("decision") != decision or previous.get("revision") != expected_revision:
+            return self._resolve_bound_approval_locked(
+                record, agent, identity, approval_id=approval_id,
+                decision=decision, expected_revision=expected_revision,
+            )
+
+    def resolve_session_task_approval_bound(
+        self,
+        *,
+        task_id: str,
+        session_id: str,
+        agent_id: str,
+        turn_id: str,
+        approval_id: str,
+        decision: str,
+        expected_revision: str,
+    ) -> dict[str, Any]:
+        normalized_decision = str(decision or "").strip()
+        if (normalized_decision not in {"accept", "decline", "cancel"}
+                or not isinstance(expected_revision, str) or not expected_revision):
+            raise ExternalAgentConflictError(
+                "explicit approval revision and decision required", code="APPROVAL_CONFLICT"
+            )
+        with self._task_lock(task_id):
+            record = self._session_bound_task_record(
+                task_id=task_id, session_id=session_id, agent_id=agent_id, turn_id=turn_id
+            )
+            previous = self._approval_decision_entry(record, approval_id)
+            if previous is not None:
+                if (previous.get("decision") != normalized_decision
+                        or previous.get("revision") != expected_revision):
                     raise ExternalAgentConflictError("approval decision conflict", code="APPROVAL_CONFLICT")
-                return {"status": "ok", "taskId": task_id, "approvalId": approval_id,
-                        "decision": decision, "taskStatus": record["status"]}
-            if self.dependencies.preview_bound_approval is None or self.dependencies.resolve_bound_approval is None:
-                raise ExternalAgentConflictError("approval resolution is unavailable", code="APPROVAL_CONFLICT")
-            try:
-                preview = self.dependencies.preview_bound_approval(**identity)
-            except ValueError as exc:
-                raise ExternalAgentConflictError("approval changed or is unavailable", code="APPROVAL_CONFLICT") from exc
-            self._check_bound_approval_config(agent, preview)
-            try:
-                self.dependencies.resolve_bound_approval(
-                    **identity, decision=decision, expected_revision=expected_revision,
-                    task_lease_expires_at=record["leaseExpiresAt"], task_deadline_at=record["deadlineAt"],
+                if previous:
+                    return {"status": "ok", "taskId": task_id, "approvalId": approval_id,
+                            "decision": normalized_decision, "taskStatus": record.get("status", "")}
+                raise ExternalAgentConflictError(
+                    "approval decision state is unavailable", code="APPROVAL_CONFLICT"
                 )
-            except ValueError as exc:
-                raise ExternalAgentConflictError("approval changed or is unavailable", code="APPROVAL_CONFLICT") from exc
-            decisions = dict(record.get("approvalDecisions") or {})
-            decisions[approval_id] = {"decision": decision, "revision": expected_revision, "resolvedAt": _now_iso()}
-            try:
-                latest = self.store.get_task(task_id)
-                status = "running" if latest["status"] == "awaiting_approval" else latest["status"]
-                latest = self._transition(task_id, status=status, expected_revision=int(latest["revision"]),
-                                          reason_code="approval_resolved", fields={"approvalDecisions": decisions})
-                if decision == "cancel":
-                    latest = self._request_cancel(latest, terminal_status="cancelled", reason_code="approval_cancelled")
-            except Exception as exc:
-                raise ExternalAgentConflictError("approval outcome is unconfirmed", code="APPROVAL_UNCONFIRMED") from exc
-            return {"status": "ok", "taskId": task_id, "approvalId": approval_id,
-                    "decision": decision, "taskStatus": latest["status"]}
+            _, agent, identity = self._bound_approval_record_context(
+                record, task_id=task_id, approval_id=approval_id
+            )
+            return self._resolve_bound_approval_locked(
+                record, agent, identity, approval_id=approval_id,
+                decision=normalized_decision, expected_revision=expected_revision,
+            )
 
     def _resolve_approval_locked(
         self,

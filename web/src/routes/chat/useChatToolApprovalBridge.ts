@@ -1,6 +1,11 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { SessionToolApprovalDecision } from "../../api/chat";
+import {
+  fetchSessionToolApprovalExternalPreview,
+  type SessionExternalToolApprovalDecision,
+  type SessionExternalToolApprovalPreview,
+  type SessionToolApprovalDecision,
+} from "../../api/chat";
 import type {
   AgentToolGovernanceRequest,
   SessionDetail,
@@ -14,10 +19,24 @@ import {
 import {
   APPROVAL_DEV_TOOL_BUNDLE_TOOLS,
   approvalGrantMapsToSessionTool,
+  externalToolApprovalPreviewText,
   toolApprovalActionPreview,
   toolApprovalDisplayName,
 } from "./toolApprovalPreview";
 import type { ChatSessionWorkspaceToolApproval } from "./ChatSessionWorkspacePanel";
+
+const EXTERNAL_PREVIEW_RETRY_MS = 1500;
+
+type ExternalPreviewState =
+  | { key: string; status: "loading" }
+  | { key: string; status: "ready"; preview: SessionExternalToolApprovalPreview }
+  | { key: string; status: "error"; message: string };
+
+function errorText(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const trimmed = message.trim();
+  return trimmed ? trimmed.slice(0, 300) : fallback;
+}
 
 export interface UseChatToolApprovalBridgeParams {
   detail: SessionDetail | null | undefined;
@@ -28,6 +47,20 @@ export interface UseChatToolApprovalBridgeParams {
     isPending: boolean;
     variables?: { request: SessionToolApprovalRequest; decision: SessionToolApprovalDecision };
     mutate: (variables: { request: SessionToolApprovalRequest; decision: SessionToolApprovalDecision }) => void;
+  };
+  resolveExternalSessionToolApprovalMutation: {
+    isPending: boolean;
+    error?: unknown;
+    variables?: {
+      request: SessionToolApprovalRequest;
+      decision: SessionExternalToolApprovalDecision;
+      expectedRevision: string;
+    };
+    mutate: (variables: {
+      request: SessionToolApprovalRequest;
+      decision: SessionExternalToolApprovalDecision;
+      expectedRevision: string;
+    }) => void;
   };
   resolveToolApprovalMutation: {
     isPending: boolean;
@@ -61,6 +94,7 @@ export function useChatToolApprovalBridge({
   activeSessionId,
   lang,
   resolveSessionToolApprovalMutation,
+  resolveExternalSessionToolApprovalMutation,
   resolveToolApprovalMutation,
   trustDevelopmentToolsMutation,
 }: UseChatToolApprovalBridgeParams): ChatToolApprovalBridgeState {
@@ -75,11 +109,153 @@ export function useChatToolApprovalBridge({
   );
 
   const externalTaskApproval = pendingSessionToolApproval?.externalTaskApproval === true;
+  const assistantArgumentsInvalid = pendingSessionToolApproval?.toolName === "personal_assistant_manage_tool"
+    && pendingSessionToolApproval.argumentSummary?.assistantArgumentsInvalid === true;
+
+  const externalApprovalKey = pendingSessionToolApproval && externalTaskApproval
+    ? JSON.stringify([
+      pendingSessionToolApproval.sessionId,
+      pendingSessionToolApproval.requestId,
+      pendingSessionToolApproval.turnId,
+      pendingSessionToolApproval.agentId,
+      pendingSessionToolApproval.callId,
+      pendingSessionToolApproval.toolName,
+      pendingSessionToolApproval.createdAt,
+      pendingSessionToolApproval.approval,
+      pendingSessionToolApproval.risk,
+      pendingSessionToolApproval.permissionPreset,
+      pendingSessionToolApproval.decisionFingerprint,
+      pendingSessionToolApproval.configRevision,
+      pendingSessionToolApproval.configHash,
+    ])
+    : "";
+
+  const [externalPreviewAttempt, setExternalPreviewAttempt] = useState(0);
+  const [externalPreviewState, setExternalPreviewState] = useState<ExternalPreviewState | null>(null);
+
+  useEffect(() => {
+    if (!pendingSessionToolApproval || !externalTaskApproval || !externalApprovalKey) {
+      setExternalPreviewState(null);
+      return;
+    }
+    const request = pendingSessionToolApproval;
+    let active = true;
+    let retryCount = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    setExternalPreviewState({ key: externalApprovalKey, status: "loading" });
+    const load = () => {
+      void fetchSessionToolApprovalExternalPreview(request)
+        .then((preview) => {
+          if (!active) return;
+          setExternalPreviewState((current) => (
+            current && current.key !== externalApprovalKey
+              ? current
+              : { key: externalApprovalKey, status: "ready", preview }
+          ));
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          const message = errorText(
+            error,
+            lang === "zh" ? "外部任务审批预览暂时不可用" : "External task approval preview is unavailable",
+          );
+          setExternalPreviewState((current) => (
+            current && current.key !== externalApprovalKey
+              ? current
+              : { key: externalApprovalKey, status: "error", message }
+          ));
+          if (retryCount >= 3) return;
+          retryCount += 1;
+          retryTimer = setTimeout(() => {
+            if (active) load();
+          }, EXTERNAL_PREVIEW_RETRY_MS);
+        });
+    };
+    load();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+    // The scalar key captures request identity without restarting on poll re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalApprovalKey, externalPreviewAttempt]);
+
+  const lastExternalDecisionErrorRef = useRef<{ key: string; error: unknown } | null>(null);
+  const externalDecisionError = resolveExternalSessionToolApprovalMutation.error;
+  const externalDecisionErrorIsCurrent = Boolean(
+    externalDecisionError
+    && pendingSessionToolApproval
+    && resolveExternalSessionToolApprovalMutation.variables?.request.requestId
+      === pendingSessionToolApproval.requestId
+    && resolveExternalSessionToolApprovalMutation.variables?.request.sessionId
+      === pendingSessionToolApproval.sessionId,
+  );
+  const currentExternalDecisionError = externalDecisionErrorIsCurrent ? externalDecisionError : null;
+  useEffect(() => {
+    if (!externalApprovalKey || !currentExternalDecisionError) {
+      lastExternalDecisionErrorRef.current = null;
+      return;
+    }
+    const previous = lastExternalDecisionErrorRef.current;
+    if (previous && previous.key === externalApprovalKey && previous.error === currentExternalDecisionError) {
+      return;
+    }
+    lastExternalDecisionErrorRef.current = { key: externalApprovalKey, error: currentExternalDecisionError };
+    setExternalPreviewAttempt((value) => value + 1);
+  }, [externalApprovalKey, currentExternalDecisionError]);
+
+  const externalPreviewReady = Boolean(
+    externalTaskApproval
+    && pendingSessionToolApproval
+    && externalPreviewState?.key === externalApprovalKey
+    && externalPreviewState.status === "ready",
+  );
+  const externalPreview = externalPreviewReady && externalPreviewState?.status === "ready"
+    ? externalPreviewState.preview
+    : null;
+  const externalPreviewLoading = Boolean(
+    externalTaskApproval
+    && (
+      !externalPreviewState
+      || externalPreviewState.key !== externalApprovalKey
+      || externalPreviewState.status === "loading"
+    ),
+  );
+  const externalPreviewError = externalTaskApproval
+    && externalPreviewState?.key === externalApprovalKey
+    && externalPreviewState.status === "error"
+    ? externalPreviewState.message
+    : "";
+
+  const zh = lang === "zh";
   const externalTaskApprovalNotice = externalTaskApproval
-    ? (lang === "zh"
-      ? "这是个人助理派遣任务产生的审批。工作台会话不能直接批准；请到个人助理的审批卡中处理，或在这里拒绝。"
-      : "This approval comes from a task dispatched by the personal assistant. Approve it in the personal assistant's approval card, or decline it here.")
+    ? (
+      externalPreviewLoading
+        ? (zh
+          ? "正在读取外部任务的完整操作预览，核对完成前不能批准；你仍可拒绝本次请求。"
+          : "Loading the complete action preview for this external task. Approval stays disabled until it matches; you may still decline this request.")
+        : externalPreviewError
+          ? (zh
+            ? `完整操作预览无法核对：${externalPreviewError}。批准保持禁用；你仍可拒绝本次请求。`
+            : `Complete action preview could not be verified: ${externalPreviewError}. Approval stays disabled; you may still decline this request.`)
+          : currentExternalDecisionError
+            ? (zh
+              ? `外部任务审批未完成：${errorText(currentExternalDecisionError, "请重试")}。已重新核对完整参数，请确认后重试或拒绝。`
+              : `External task approval was not completed: ${errorText(currentExternalDecisionError, "retry required")}. Complete arguments were re-verified; review and retry or decline.`)
+            : (zh
+              ? "这是外部任务发起的审批。已核对完整原始参数和执行参数；仅支持本次批准或拒绝，不能给予本会话或永久授权。"
+              : "This approval belongs to an external task. Complete original and execution arguments were verified; only one-time approval or decline is available—no session or durable grant.")
+    )
     : undefined;
+  const assistantArgumentsInvalidNotice = assistantArgumentsInvalid
+    ? (zh
+      ? "这次个人助理调用的参数无法核对，不能批准。请拒绝后重新发起。"
+      : "The arguments for this personal assistant call cannot be verified, so approval is disabled. Decline and request again.")
+    : undefined;
+  const approvalNotice = assistantArgumentsInvalid
+    ? assistantArgumentsInvalidNotice
+    : externalTaskApprovalNotice;
+  const approveDisabled = assistantArgumentsInvalid || (externalTaskApproval && !externalPreviewReady);
 
   const sessionIdsNeedingApproval = useMemo(
     () => (
@@ -104,11 +280,19 @@ export function useChatToolApprovalBridge({
   const pendingToolApprovalRawTitle = pendingToolApprovalLabels.map((item) => item.id).join("、");
 
   const pendingToolApprovalActionPreview = pendingSessionToolApproval
-    ? toolApprovalActionPreview(pendingSessionToolApproval.argumentSummary, pendingSessionToolApproval.toolName, lang)
+    ? (
+      externalTaskApproval && externalPreview
+        ? externalToolApprovalPreviewText(externalPreview, lang)
+        : toolApprovalActionPreview(pendingSessionToolApproval.argumentSummary, pendingSessionToolApproval.toolName, lang)
+    )
     : pendingToolApprovalLabels.map((item) => item.label).join(" · ");
 
   const pendingToolApprovalScope = pendingSessionToolApproval
-    ? (lang === "zh" ? "本次调用" : "this call")
+    ? (
+      externalTaskApproval
+        ? (zh ? "外部任务 · 仅本次" : "external task · this call")
+        : (zh ? "本次调用" : "this call")
+    )
     : toolApprovalScopeLabel(pendingToolGovernanceApproval?.grantScope, lang);
 
   const pendingToolApprovalRisk = toolApprovalRiskLabel(
@@ -116,11 +300,19 @@ export function useChatToolApprovalBridge({
     lang,
   );
 
+  const externalDecisionPending = Boolean(
+    pendingSessionToolApproval
+    && resolveExternalSessionToolApprovalMutation.isPending
+    && resolveExternalSessionToolApprovalMutation.variables?.request.requestId === pendingSessionToolApproval.requestId,
+  );
   const pendingToolApprovalPending = Boolean(
     pendingSessionToolApproval
       ? (
-        resolveSessionToolApprovalMutation.isPending
-        && resolveSessionToolApprovalMutation.variables?.request.requestId === pendingSessionToolApproval.requestId
+        externalDecisionPending
+        || (
+          resolveSessionToolApprovalMutation.isPending
+          && resolveSessionToolApprovalMutation.variables?.request.requestId === pendingSessionToolApproval.requestId
+        )
       )
       : (
         pendingToolGovernanceApproval
@@ -130,7 +322,22 @@ export function useChatToolApprovalBridge({
   );
 
   const handleApproveToolApproval = useCallback(() => {
+    if (assistantArgumentsInvalid) {
+      return;
+    }
     if (externalTaskApproval) {
+      if (
+        !pendingSessionToolApproval
+        || !externalPreviewReady
+        || !externalPreview
+      ) {
+        return;
+      }
+      resolveExternalSessionToolApprovalMutation.mutate({
+        request: pendingSessionToolApproval,
+        decision: "accept",
+        expectedRevision: externalPreview.revision,
+      });
       return;
     }
     if (pendingSessionToolApproval) {
@@ -144,13 +351,24 @@ export function useChatToolApprovalBridge({
       return;
     }
     resolveToolApprovalMutation.mutate({ request: pendingToolGovernanceApproval, decision: "approve" });
-  }, [externalTaskApproval, pendingSessionToolApproval, pendingToolGovernanceApproval, resolveSessionToolApprovalMutation, resolveToolApprovalMutation]);
+  }, [
+    assistantArgumentsInvalid,
+    externalPreview,
+    externalPreviewReady,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    pendingToolGovernanceApproval,
+    resolveExternalSessionToolApprovalMutation,
+    resolveSessionToolApprovalMutation,
+    resolveToolApprovalMutation,
+  ]);
 
   /** A2b: the "A" button copy says session-scoped — make the decision match. */
   const handleApproveToolForSession = useMemo(() => {
     if (
       !pendingSessionToolApproval
       || externalTaskApproval
+      || assistantArgumentsInvalid
       || pendingSessionToolApproval.approval === "always"
     ) {
       return undefined;
@@ -195,7 +413,12 @@ export function useChatToolApprovalBridge({
         decision,
       });
     };
-  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [
+    assistantArgumentsInvalid,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    resolveSessionToolApprovalMutation,
+  ]);
 
   /**
    * b1: coarser opt-in tier — every call of this tool for the rest of the
@@ -206,6 +429,7 @@ export function useChatToolApprovalBridge({
     if (
       !pendingSessionToolApproval
       || externalTaskApproval
+      || assistantArgumentsInvalid
       || approvalGrantMapsToSessionTool(pendingSessionToolApproval.toolName)
       || !pendingSessionToolApproval.availableDecisions.includes("acceptForSessionTool")
     ) {
@@ -217,7 +441,12 @@ export function useChatToolApprovalBridge({
         decision: "acceptForSessionTool",
       });
     };
-  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [
+    assistantArgumentsInvalid,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    resolveSessionToolApprovalMutation,
+  ]);
 
   /**
    * b3: one click trusts every execute/write development tool for this
@@ -229,6 +458,7 @@ export function useChatToolApprovalBridge({
     if (
       !pendingSessionToolApproval
       || externalTaskApproval
+      || assistantArgumentsInvalid
       || pendingSessionToolApproval.approval === "always"
       || !APPROVAL_DEV_TOOL_BUNDLE_TOOLS.has(pendingSessionToolApproval.toolName)
       || !pendingSessionToolApproval.availableDecisions.includes("acceptForSessionTool")
@@ -241,13 +471,19 @@ export function useChatToolApprovalBridge({
         requestId: pendingSessionToolApproval.requestId,
       });
     };
-  }, [externalTaskApproval, pendingSessionToolApproval, trustDevelopmentToolsMutation]);
+  }, [
+    assistantArgumentsInvalid,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    trustDevelopmentToolsMutation,
+  ]);
 
   /** b3: time-boxed delegation for low-risk assistant manage actions. */
   const handleApproveWithActionWindow = useMemo(() => {
     if (
       !pendingSessionToolApproval
       || externalTaskApproval
+      || assistantArgumentsInvalid
       || !pendingSessionToolApproval.availableDecisions.includes("acceptWithActionWindow")
       || pendingSessionToolApproval.assistantActionWindow?.eligible !== true
     ) {
@@ -259,10 +495,32 @@ export function useChatToolApprovalBridge({
         decision: "acceptWithActionWindow",
       });
     };
-  }, [externalTaskApproval, pendingSessionToolApproval, resolveSessionToolApprovalMutation]);
+  }, [
+    assistantArgumentsInvalid,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    resolveSessionToolApprovalMutation,
+  ]);
 
   const handleRejectToolApproval = useCallback(() => {
     if (pendingSessionToolApproval) {
+      if (externalTaskApproval) {
+        if (externalPreviewReady && externalPreview) {
+          resolveExternalSessionToolApprovalMutation.mutate({
+            request: pendingSessionToolApproval,
+            decision: "decline",
+            expectedRevision: externalPreview.revision,
+          });
+        } else {
+          // The bound preview is unavailable, but external requests always
+          // accept a generic decline so the operator is never trapped.
+          resolveSessionToolApprovalMutation.mutate({
+            request: pendingSessionToolApproval,
+            decision: "decline",
+          });
+        }
+        return;
+      }
       resolveSessionToolApprovalMutation.mutate({
         request: pendingSessionToolApproval,
         decision: "decline",
@@ -273,7 +531,16 @@ export function useChatToolApprovalBridge({
       return;
     }
     resolveToolApprovalMutation.mutate({ request: pendingToolGovernanceApproval, decision: "reject" });
-  }, [pendingSessionToolApproval, pendingToolGovernanceApproval, resolveSessionToolApprovalMutation, resolveToolApprovalMutation]);
+  }, [
+    externalPreview,
+    externalPreviewReady,
+    externalTaskApproval,
+    pendingSessionToolApproval,
+    pendingToolGovernanceApproval,
+    resolveExternalSessionToolApprovalMutation,
+    resolveSessionToolApprovalMutation,
+    resolveToolApprovalMutation,
+  ]);
 
   const toolApproval = useMemo(() => {
     if (!pendingSessionToolApproval && !pendingToolGovernanceApproval) {
@@ -289,6 +556,7 @@ export function useChatToolApprovalBridge({
       scopeLabel: pendingToolApprovalScope,
       toolLabels: pendingToolApprovalLabels,
       actionPreview: pendingToolApprovalActionPreview,
+      fullActionPreview: externalTaskApproval,
       sessionGrantScope: pendingToolGovernanceApproval
         ? {
           ...(pendingSessionToolApproval?.sessionGrantScope ?? {}),
@@ -307,8 +575,8 @@ export function useChatToolApprovalBridge({
         : pendingSessionToolApproval?.sessionGrantScope,
       toolName: pendingSessionToolApproval?.toolName || pendingToolApprovalLabels[0]?.id,
       assistantActionWindow: pendingSessionToolApproval?.assistantActionWindow,
-      approveDisabled: externalTaskApproval,
-      approvalNotice: externalTaskApproval ? externalTaskApprovalNotice : undefined,
+      approveDisabled,
+      approvalNotice,
       onApprove: handleApproveToolApproval,
       onApproveForSession: handleApproveToolForSession,
       onApproveForSessionTool: handleApproveToolForSessionTool,
@@ -317,8 +585,9 @@ export function useChatToolApprovalBridge({
       onReject: handleRejectToolApproval,
     };
   }, [
+    approvalNotice,
+    approveDisabled,
     externalTaskApproval,
-    externalTaskApprovalNotice,
     handleApproveDevelopmentBundle,
     handleApproveToolApproval,
     handleApproveToolForSession,
