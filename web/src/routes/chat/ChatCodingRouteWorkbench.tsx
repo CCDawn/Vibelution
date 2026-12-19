@@ -69,6 +69,7 @@ import { useChatComposerTransientState } from "./useChatComposerTransientState";
 import { useChatRailPreview } from "./useChatRailPreview";
 import { useChatPaneDock } from "./useChatPaneDock";
 import { dockedSessionTabId, sessionIdFromDockedTab } from "./chatPaneDock";
+import { isChatCliLaunchVisible } from "./chatCliLaunchVisibility";
 import { useChatSessionMutations } from "./useChatSessionMutations";
 import { createChatWorkspaceCache } from "../chatWorkspaceCache";
 import type { AgentArchiveResponse } from "../agentWorkspaceCache";
@@ -3423,12 +3424,7 @@ export function ChatCodingRouteWorkbench() {
 
   const cliAgentLaunchEnabled = chatRouteSelection.kind === "session"
     && ordinarySessionNotificationsEnabled && !embeddedSurface && !sessionBrowserVisible && !paneDock.showCenterPane
-    && !tempSessionShell && Boolean(detail && detail.id === activeSessionId
-      && !detail.readOnly && !detail.teamId && !detail.hiddenFromIndex && !detail.parentSessionId
-      && (!detail.sessionKind || detail.sessionKind === "main")
-      && (!detail.conversationIndexKind || ["user_chat", "personal_agent"].includes(detail.conversationIndexKind))
-      && (!detail.conversationIndexVisibility || detail.conversationIndexVisibility === "user_visible")
-      && !isSessionArchived(detail))
+    && !tempSessionShell && Boolean(detail && detail.id === activeSessionId && isChatCliLaunchVisible(detail, activeSessionAgent))
     && !sessionDetailErrorState.blockingError && !invalidChildSessionLinkMessage;
 
   async function openLaunchedCliAgent(sessionId: string, cliRunId: string) {
