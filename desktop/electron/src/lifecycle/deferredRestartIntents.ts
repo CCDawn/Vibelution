@@ -24,6 +24,17 @@ export const DEFERRED_RESTART_INTENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Bounced submissions (restart_queued) tolerated before the intent gives up. */
 export const DEFERRED_RESTART_MAX_BOUNCED_SUBMISSIONS = 3;
+
+/**
+ * Requesters whose restart is an "when idle" promise, never an operator
+ * interrupt. The assistant's host-owned runtime maintenance asks for the same
+ * non-interrupting restart that self-evolution already relied on.
+ */
+export function deferredRestartWaitsForIdle(requestedBy: unknown): boolean {
+  const value = String(requestedBy || "").trim().toLowerCase();
+  return value === "self_evolution" || value === "assistant";
+}
+
 /** Retry delay after the first bounce; doubled per further bounce (10s, 20s). */
 export const DEFERRED_RESTART_RETRY_BASE_DELAY_MS = 10_000;
 
@@ -32,8 +43,8 @@ export const DEFERRED_RESTART_RETRY_BASE_DELAY_MS = 10_000;
  * before settling) would otherwise stay claimed forever: neither the pending
  * scan nor the terminal prune touches it. Must stay above the main-line
  * command deadline (MAIN_LINE_COMMAND_DEADLINE_MS, 900s) so a live, slow
- * fulfilment command is never reclaimed mid-flight; self_evolution claims are
- * exempt because they legitimately wait for idle.
+ * fulfilment command is never reclaimed mid-flight; wait-for-idle claims
+ * (self_evolution and assistant) are exempt because they legitimately wait.
  */
 export const DEFERRED_RESTART_CLAIMED_STALE_MS = 20 * 60 * 1000;
 
@@ -248,8 +259,8 @@ function reclaimStaleClaimedDeferredRestartIntents(input: {
     if (intent.status !== "claimed" || !intentTargetMatches(intent)) {
       continue;
     }
-    // self_evolution claims legitimately wait for idle; never reclaim those.
-    if (String(intent.requestedBy || "").trim().toLowerCase() === "self_evolution") {
+    // self_evolution and assistant claims legitimately wait for idle.
+    if (deferredRestartWaitsForIdle(intent.requestedBy)) {
       continue;
     }
     const claimedAtMs = claimedIntentTimestampMs(intent);
@@ -294,14 +305,15 @@ export function upsertPendingDeferredRestartIntent(input: {
         && !pendingIntentIsExpired(intent, now())
     );
     if (existing) {
-      // Never downgrade an operator-originated request to self_evolution: an
-      // operator restart outranks running work while self_evolution waits for
-      // idle. Upgrading self_evolution -> electron_main stays allowed.
+      // Never downgrade an operator-originated request to a wait-for-idle
+      // requester: an operator restart outranks running work while
+      // self_evolution and assistant wait for idle. Upgrading either to
+      // electron_main stays allowed.
       const existingRequestedBy = String(existing.requestedBy || "").trim();
       const preserveExistingRequestedBy =
         Boolean(existingRequestedBy)
-        && existingRequestedBy.toLowerCase() !== "self_evolution"
-        && requestedBy.toLowerCase() === "self_evolution";
+        && !deferredRestartWaitsForIdle(existingRequestedBy)
+        && deferredRestartWaitsForIdle(requestedBy);
       const updated: DeferredRestartIntent = {
         ...existing,
         reason,

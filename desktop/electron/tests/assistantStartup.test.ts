@@ -92,6 +92,7 @@ function fixture() {
     desktopLaunchSettings: () => ({ configPath: "private-config" }),
     process: { env: {}, resourcesPath: "resources" },
     createAssistantProjectMainControl: vi.fn(() => async () => ({ state: "unknown" })),
+    listMainWorkbenchActiveWork: vi.fn(async () => ({ activeWorkRuns: [], recoverableChatTurnOwners: [] })),
     createBranchLifecycleCommandOwner, ConfigurationReferenceLeaseBroker, isConfigurationReferenceRequest,
     createAssistantAppearanceMainControl: vi.fn(() => async () => ({ code: "unavailable" })),
     existingMainLineCommandQueueForProject: vi.fn(() => undefined),

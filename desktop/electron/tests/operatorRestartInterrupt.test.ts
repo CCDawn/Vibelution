@@ -50,6 +50,17 @@ describe("operator restart interrupt intent", () => {
     expect(mainSource).toContain("operatorInitiated: true");
   });
 
+  it("wires assistant runtime maintenance restarts to wait for idle", () => {
+    const controlAnchor = mainSource.indexOf("const projectMainControl = createAssistantProjectMainControl(");
+    expect(controlAnchor).toBeGreaterThanOrEqual(0);
+    const controlBlock = mainSource.slice(controlAnchor, controlAnchor + 1000);
+    expect(controlBlock).toContain("operatorConfigPath: desktopLaunchSettings().configPath");
+    expect(controlBlock).toContain("listActiveWork: listMainWorkbenchActiveWork");
+    const fulfillAnchor = mainSource.indexOf("async function runDeferredRestartFulfillmentOnce");
+    const fulfillBody = mainSource.slice(fulfillAnchor, fulfillAnchor + 2500);
+    expect(fulfillBody).toContain("!deferredRestartWaitsForIdle(intent.requestedBy)");
+  });
+
   it("threads the deferred restart intent id from the fulfilment pass to the lifecycle queue", () => {
     const fulfillAnchor = mainSource.indexOf("async function runDeferredRestartFulfillmentOnce");
     expect(fulfillAnchor).toBeGreaterThanOrEqual(0);

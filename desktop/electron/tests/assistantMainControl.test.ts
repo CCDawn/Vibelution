@@ -34,8 +34,8 @@ async function setup() {
     execute: async command => { await waitForMainLineIntentPersistence(command); return { schemaVersion: 1, accepted: true, operation: command.operation, commandId: command.commandId }; } }));
   const launch = { env: { VIBELUTION_PORT: "19500", VIBELUTION_DATA_HOME: join(root, "other-project-data"), VIBELUTION_WEB_CONTROL_TOKEN: "synthetic-secret", PYTHON: "other-python" },
     cliArgs: parseDesktopCliArgs(["--assistant"]), userDataRoot: join(root, "user"), resourcesRoot: join(root, "resources"), readTextFile: () => null };
-  const create = () => createAssistantProjectMainControl({ directory: join(root, "requests"), registry, launch, operatorConfigPath: configPath,
-    runLifecycle: execute, readStatusSummary: () => ({ backendHealthy: false, backendPortListening: false, observedState: "closed", overallState: "idle", lifecycleConsistency: "aligned", phase: "idle", stateVersion: 1, lifecycleResults: [] }) });
+  const create = (overrides: { listActiveWork?: RunWorkbenchLifecycleInput["listActiveWork"] } = {}) => createAssistantProjectMainControl({ directory: join(root, "requests"), registry, launch, operatorConfigPath: configPath,
+    runLifecycle: execute, ...overrides, readStatusSummary: () => ({ backendHealthy: false, backendPortListening: false, observedState: "closed", overallState: "idle", lifecycleConsistency: "aligned", phase: "idle", stateVersion: 1, lifecycleResults: [] }) });
   const request = { deliveryId: "a".repeat(32), action: "project_lifecycle" as const, projectId: mainId, operation: "start" as const, requestId: "synthetic-request" };
   return { root, project, branch, registry, mainId, branchId, configPath, pythonPath, execute, create, request };
 }
@@ -104,6 +104,7 @@ describe("production main control composition", () => {
     const input = f.execute.mock.calls[0][0];
     expect(input.workspaceRoot).toBe(f.project); expect(input.pythonPath).toBe(f.pythonPath);
     expect(input.operatorConfigPath).toBe(f.configPath);
+    expect(input.deferredRestartRequestedBy).toBe("assistant");
     expect(input.targetEnvironment?.VIBELUTION_CONFIG_PATH).toBe(f.configPath);
     expect(input.targetEnvironment?.VIBELUTION_DATA_HOME).toBeUndefined();
     expect(input.targetEnvironment?.VIBELUTION_PORT).toBeUndefined();
@@ -111,6 +112,14 @@ describe("production main control composition", () => {
     expect(process.env.VIBELUTION_WORKSPACE_ROOT).toBe(before);
     expect(await f.create()(f.request)).toMatchObject({ state: "unknown" });
     expect(f.execute).toHaveBeenCalledTimes(1);
+  });
+  it("forwards the trusted active-work list with assistant restarts", async () => {
+    const f = await setup();
+    const listActiveWork = vi.fn(async () => []);
+    expect(await f.create({ listActiveWork })({ ...f.request, operation: "restart" })).toMatchObject({ state: "unknown", code: "receipt_unavailable" });
+    const input = f.execute.mock.calls[0][0];
+    expect(input.deferredRestartRequestedBy).toBe("assistant");
+    expect(input.listActiveWork).toBe(listActiveWork);
   });
   it("exposes the native queue's actual execution drain through the assistant guard", async () => {
     const f = await setup();

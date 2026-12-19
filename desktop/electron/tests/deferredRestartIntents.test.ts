@@ -8,6 +8,7 @@ import {
   DEFERRED_RESTART_INTENT_MAX_AGE_MS,
   DEFERRED_RESTART_MAX_BOUNCED_SUBMISSIONS,
   DEFERRED_RESTART_RETRY_BASE_DELAY_MS,
+  deferredRestartWaitsForIdle,
   fulfillDeferredRestartIntentOnce,
   findReusableDeferredRestartIntentById,
   listDeferredRestartIntents,
@@ -366,6 +367,26 @@ it("hands the interrupt decision and the claimed intent id to submitRestart", as
   }
 });
 
+it("waits for idle when assistant runtime maintenance owns the intent", async () => {
+  const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
+  try {
+    writeIntent(intentsDir, intentPayload({ requestedBy: "assistant" }));
+    const submitRestart = vi.fn().mockResolvedValue({ accepted: true });
+    const outcome = await fulfillDeferredRestartIntentOnce({
+      workspaceRoot: root,
+      runtimeManagerDir,
+      listActiveWork: async () => [{ kind: "chat_turn", runId: "run-1" }],
+      submitRestart,
+      interruptActiveWorkFor: intent => !deferredRestartWaitsForIdle(intent.requestedBy),
+      now: () => NOW_MS
+    });
+    expect(outcome).toEqual({ status: "blocked", activeWorkCount: 1 });
+    expect(submitRestart).not.toHaveBeenCalled();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("still waits for idle when the intent keeps its idle promise", async () => {
   const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
   try {
@@ -429,7 +450,69 @@ describe("single-pending coalescing (upsertPendingDeferredRestartIntent)", () =>
     }
   });
 
-  it("never downgrades requestedBy from electron_main to self_evolution while allowing upgrades", () => {
+  it("classifies only wait-for-idle requesters as non-interrupting", () => {
+  expect(deferredRestartWaitsForIdle("self_evolution")).toBe(true);
+  expect(deferredRestartWaitsForIdle("assistant")).toBe(true);
+  expect(deferredRestartWaitsForIdle("ASSISTANT")).toBe(true);
+  expect(deferredRestartWaitsForIdle("electron_main")).toBe(false);
+  expect(deferredRestartWaitsForIdle("")).toBe(false);
+});
+
+it("never downgrades requestedBy from electron_main to assistant while allowing the upgrade", () => {
+  const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
+  try {
+    const first = upsertPendingDeferredRestartIntent({
+      runtimeManagerDir,
+      reason: "operator queued",
+      sourceCommandId: "cmd-op",
+      requestedBy: "electron_main",
+      now: () => NOW_MS
+    });
+    expect(first).not.toBeNull();
+    const downgraded = upsertPendingDeferredRestartIntent({
+      runtimeManagerDir,
+      reason: "assistant maintenance queued",
+      sourceCommandId: "cmd-assistant",
+      requestedBy: "assistant",
+      now: () => NOW_MS + 2_000
+    });
+    expect(downgraded?.intentId).toBe(first?.intentId);
+    expect(readIntent(intentsDir, first!.intentId)).toMatchObject({
+      requestedBy: "electron_main",
+      reason: "assistant maintenance queued",
+      sourceCommandId: "cmd-assistant"
+    });
+
+    const assistantRoot = makeWorkspace();
+    try {
+      const assistantFirst = upsertPendingDeferredRestartIntent({
+        runtimeManagerDir: assistantRoot.runtimeManagerDir,
+        reason: "assistant maintenance queued",
+        sourceCommandId: "cmd-assistant-1",
+        requestedBy: "assistant",
+        now: () => NOW_MS
+      });
+      upsertPendingDeferredRestartIntent({
+        runtimeManagerDir: assistantRoot.runtimeManagerDir,
+        reason: "operator queued",
+        sourceCommandId: "cmd-op-2",
+        requestedBy: "electron_main",
+        now: () => NOW_MS + 3_000
+      });
+      expect(readIntent(assistantRoot.intentsDir, assistantFirst!.intentId)).toMatchObject({
+        requestedBy: "electron_main",
+        reason: "operator queued",
+        sourceCommandId: "cmd-op-2"
+      });
+    } finally {
+      rmSync(assistantRoot.root, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("never downgrades requestedBy from electron_main to self_evolution while allowing upgrades", () => {
     const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
     try {
       const first = upsertPendingDeferredRestartIntent({
@@ -735,6 +818,30 @@ describe("stale claim reclamation (R4b)", () => {
       });
       expect(outcome).toEqual({ status: "none" });
       expect(readIntent(intentsDir, "intent_fresh_claim").status).toBe("claimed");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("never reclaims an assistant claim, even a stale one", async () => {
+    const { root, runtimeManagerDir, intentsDir } = makeWorkspace();
+    try {
+      const claimedAt = new Date(NOW_MS - DEFERRED_RESTART_CLAIMED_STALE_MS - 60_000).toISOString();
+      writeIntent(intentsDir, intentPayload({
+        intentId: "intent_assistant_claim",
+        status: "claimed",
+        requestedBy: "assistant",
+        updatedAt: claimedAt
+      }));
+      const outcome = await fulfillDeferredRestartIntentOnce({
+        workspaceRoot: root,
+        runtimeManagerDir,
+        listActiveWork: () => [],
+        submitRestart: vi.fn(async () => ({ accepted: true })),
+        now: () => NOW_MS
+      });
+      expect(outcome).toEqual({ status: "none" });
+      expect(readIntent(intentsDir, "intent_assistant_claim").status).toBe("claimed");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

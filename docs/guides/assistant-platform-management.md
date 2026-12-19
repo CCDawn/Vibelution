@@ -14,6 +14,7 @@
 | 项目运行与管理 | 项目绑定的原生 SDK、当前 subject grant、业务 owner 与原始回执 | 助理巡检 checkpoint、缓存目录、外层管理意图状态 |
 | 主项目 / 分支生命周期 | Electron main queue 或 branch instance supervisor、绑定原生 command 的结果 | Python 新执行器、默认全局 queue、进程树猜测、HTTP 断连 |
 | 助理派遣 | 当前原生用户事件、有限目标授权、原生任务关联与 Session admission | 模型自述授权、目录 `active` 标记、旧事件文本 |
+| 运行时代码漂移维护 | 个人助理宿主确定性维护循环；Electron main 主队列与空闲预约重启守卫 | 模型回合自述、Electron 独立定时巡检、跳过 active work 的强杀 |
 
 项目 scope 与真实 operator 身份分别校验。全局引用保护内部检查未开放业务访问的登记项目，只输出覆盖与计数，不授予这些项目的正文、Prompt 或任务权限。
 
@@ -62,6 +63,14 @@ Launcher 的 `agent_list` 由客户端根据本地 authority 固定选择 `dispa
 第二期新增项目桌面壳暂存（`repo_desktop_staging`）、运行控制面旧回执（`runtime_manager_results`）和终态工作运行快照（`terminal_work_runs`），均直接删除；会话/Agent/日志阶段新增 `archived_sessions`（原生删除 + 工作区隔离 7 天）、`stale_session_records`（只删目录记录）、`archived_agents`（原生不可恢复 purge）和 `log_files`（直接删除）。隔离区仍只用于 `project_snapshots`（14 天）、`deleted_session_residue` 与 `archived_sessions`（7 天）。总览每个类别带 `summary` 分析摘要：会话给出归档/活跃/隐藏/测试类标题数、Agent 直接绑定与任务引用保护数、墓碑工作区与字节；Agent 给出 active/archived/受保护数与受管/未登记工作区占用；日志给出各日志组的文件数、字节与活动流保护量。
 
 硬门：活跃会话、Agent 直接绑定/任务引用/有子会话/有账本依赖/运行中的会话绝不进入候选；失效会话目录记录还要求工作区不存在或已有有效 `.session_deleted` 墓碑且无账本依赖；系统/受保护/active Agent 永不进入；活动日志流基名、`runtime_scenes`、当前运行场景与活跃构建、服务租约未知时的全部 release、当前项目与实例、注册表引用或进程状态不明的实例、链接/硬链接/重解析点一律保留或使该类 fail-closed。测试类标题只在分析摘要做统计提示，绝不自动判定可删；需要用户明确确认后经计划与审批清理。运行控制面旧回执仍被待处理队列引用的条目始终保留；终态工作运行快照仅处理已终结条目；存储迁移未完成或无效时，`runtime_scenes`、`runtime_manager_results`、`terminal_work_runs`、`log_files` 等运行时类别按类别 fail-closed。存储未迁移、数据库不可读、注册表损坏或扫描超预算时不猜测，按类别返回不可用/受保护并保留原数据。会话/Agent 执行需要项目后端在线，原生操作经 Launcher-local 私有 RPC 且只接受已计划条目；后端不可用或校验失败时该条失败/跳过而不退化为助手进程直接改库。当前明确不纳入自动清理的范围：活跃会话内容、任务独占会话内容、全局 `tool-results`、GitHub 仓库克隆缓存、旧裁剪备份、项目根仍存在的实例存储，以及未做引用索引的删除（无法证明未被队列或持久记录引用的对象）等；这些范围不会被任何类别自动选中，需要用户明确确认或后续设计。每次计划 30 分钟有效且一次性，最多 200 项、默认预算 4 GiB（可显式指定 `max_bytes`，最高 20 GiB）；隔离区总量上限 8 GiB，超限条目跳过而不驱逐旧条目或直接删除兜底。执行前在进程锁内重查计划指纹、过期、已执行状态，并重新扫描确认每条仍可清理、未受保护且大小未明显变化，否则跳过该条并记录原因。执行结果写入项目数据目录下的清理账本（`.cleanup/ledger.jsonl`），总览读取最近记录；不使用任意删除命令或改写其他对象。
+
+## 运行时漂移维护（个人助理宿主负责）
+
+主项目代码已更新而运行中后端仍是旧版本时，身份守卫会以 `RUNTIME_IDENTITY_MISMATCH` 阻挡普通读写。运行时代码漂移维护是个人助理宿主进程的确定性职责（`runtime_maintenance.py`），不唤醒模型、不新增模型工具，也不在 Electron 增加独立定时巡检；Electron main 只负责既有生命周期执行与空闲守卫。
+
+维护循环只探测已登记的 main-line 项目根：分支 worktree 仍归各自生命周期 owner。探测复用后端身份诊断的只读版本漂移容忍路径，只输出闭合状态与截短的三方 revision，不初始化项目访问、不改凭据或污染已验证客户端缓存。只有管理权限为 `full_access` 且 operator 档开启时才自动发起重启；更窄的权限档或关闭的 operator 档只记录阻断状态，不越过审批。
+
+重启沿用 `project_lifecycle` 主控通道，请求编号按项目、漂移三元组与尝试次数确定性生成；`queued` 等待后才会产生新尝试，`unknown` 只按原 request ID 查询回执，不换号重放；永久拒绝使该项目在该漂移下保持阻断，可重试拒绝按指数退避并限制尝试次数。漂移清除、新版本就位或漂移三元组改变后状态自动复位。助手触发的 `restart_queued` 在 Electron 延迟意图中标记为等待空闲，并携带完整主项目活跃任务列表；`pending` 意图合并时不允许把操作者请求降级为助手等待，兑现时也不会像操作者重启那样中断活动任务。状态通过 `GET /api/assistant` 的 `runtimeMaintenance` 字段可观测，仅含计数、闭合代码与短版本号。
 
 ## 运行巡检与未知操作
 
