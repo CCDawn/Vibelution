@@ -7,7 +7,7 @@ export function resolveConversationContinuation(
   detail: SessionDetail | null | undefined,
   sessionId: string | null | undefined,
 ): SessionContinuationExpectation | null {
-  if (!detail || !sessionId || detail.id !== sessionId || detail.readOnly || detail.agentDirectSessionMismatch || detail.provisionalTranscript || detail.selectedLightweight
+  if (!detail || !sessionId || detail.id !== sessionId || detail.readOnly || detail.externalTaskSession || detail.agentDirectSessionMismatch || detail.provisionalTranscript || detail.selectedLightweight
     || detail.stopRequested || detail.archiveState?.status === "archived" || detail.queuedTurns?.length) return null;
   const turnId = detail.lastTurnTerminalTurnId?.trim();
   const headId = detail.activeLeafId?.trim();

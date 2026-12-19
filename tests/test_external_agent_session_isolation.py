@@ -84,3 +84,9 @@ def test_external_task_session_is_hidden_and_does_not_change_active_conversation
         "externalTaskId": "eat-1",
         "effectivePermissionProfile": "read_only",
     }
+    external_detail = session_service.get_session_detail(external["id"])
+    assert external_detail is not None
+    assert external_detail["externalTaskSession"] is True
+    visible_detail = session_service.get_session_detail(visible["id"])
+    assert visible_detail is not None
+    assert visible_detail["externalTaskSession"] is False

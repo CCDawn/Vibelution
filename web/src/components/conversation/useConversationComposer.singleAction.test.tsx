@@ -142,6 +142,26 @@ describe("one composer action across native hosts", () => {
     expect(view.onSafeGuidance).not.toHaveBeenCalled();
     view.primary();
   });
+  it("locks external-task session input while keeping stop clickable", async () => {
+    const view = await composer({
+      composerActionMode: "stop",
+      composerActionDisabled: false,
+      composerDisabled: true,
+      composerGuidance: "这是个人助理派遣的任务会话，请到个人助理中继续对话。",
+      composerInputLocked: true,
+      composerPlaceholder: "请在个人助理中继续对话",
+      composerValue: "draft",
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea.disabled).toBe(true);
+    expect(view.primary().dataset.composerAction).toBe("stop");
+    expect(view.primary().disabled).toBe(false);
+    expect(container.textContent).toContain("这是个人助理派遣的任务会话");
+    await act(async () => view.primary().click());
+    expect(view.onStop).toHaveBeenCalledOnce();
+    expect(view.onSubmit).not.toHaveBeenCalled();
+  });
+
   it("queues the draft on Enter while the previous send still awaits acknowledgement", async () => {
     const view = await composer({ composerActionMode: "stop", composerPending: true, composerSubmitPending: true });
     await view.render({ composerValue: "second message" });

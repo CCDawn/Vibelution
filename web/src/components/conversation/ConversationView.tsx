@@ -301,6 +301,7 @@ export const ConversationView = React.memo(function ConversationView({
   slashSkillsCatalogState = "ready",
   composerReferenceOptions = [],
   composerAttachmentInputDisabled,
+  composerInputLocked = false,
   composerLeadingControl,
   composerModelControl,
   permissionControl,
@@ -1875,6 +1876,7 @@ export const ConversationView = React.memo(function ConversationView({
           composerVariant={composerVariant}
           composerPlaceholder={composerPlaceholder}
           composerDisabled={composerDisabled}
+          composerInputLocked={composerInputLocked}
           promptSuggestionEnabled={promptSuggestionEnabled && !runtimeApi}
           composerFocusSignal={composerFocusSignal}
           onComposerFocusRequestSettled={onComposerFocusRequestSettled}

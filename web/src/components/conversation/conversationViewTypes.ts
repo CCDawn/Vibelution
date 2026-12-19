@@ -190,6 +190,8 @@ export type ConversationViewProps = {
    */
   composerReferenceOptions?: ReferenceTypeaheadOption[];
   composerAttachmentInputDisabled?: boolean;
+  /** Keep the textarea locked even while a running turn still exposes stop. */
+  composerInputLocked?: boolean;
   /** Route-owned leading composer control, such as the formal Chat plus menu. */
   composerLeadingControl?: ReactNode;
   /** Host-owned model control in the same toolbar position as the Agent model.

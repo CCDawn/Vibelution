@@ -141,6 +141,7 @@ export type UseConversationComposerInput = {
   slashSkillsCatalogState: "ready" | "loading" | "error";
   composerReferenceOptions: ReferenceTypeaheadOption[];
   composerAttachmentInputDisabled?: boolean;
+  composerInputLocked?: boolean;
   composerLeadingControl?: ReactNode;
   composerModelControl?: ReactNode;
   composerExamplesEnabled?: boolean;
@@ -217,6 +218,7 @@ export function useConversationComposer({
   composerValue,
   composerPlaceholder,
   composerDisabled,
+  composerInputLocked = false,
   promptSuggestionEnabled,
   composerFocusSignal,
   onComposerFocusRequestSettled,
@@ -379,6 +381,7 @@ export function useConversationComposer({
     composerValue,
     hasAttachments: hasComposerAttachments,
     hasReferences: hasComposerReferences,
+    inputLocked: composerInputLocked,
   });
   const {
     guidanceActionDisabled,
@@ -404,7 +407,8 @@ export function useConversationComposer({
   const primaryPending = Boolean(composerPending || composerSubmitPending || composerStopPending
     || composerSafeGuidancePending || composerInterruptGuidancePending);
   // A stop holds the send action while the next draft stays editable.
-  const composerInputDisabled = (primaryPending && !composerSubmitPending && !composerStopPending)
+  const composerInputDisabled = composerInputLocked
+    || (primaryPending && !composerSubmitPending && !composerStopPending)
     || Boolean(composerStopPending && (composerSafeGuidancePending || composerInterruptGuidancePending))
     || (composerDisabled && (resolvedActionMode !== "stop" || Boolean(composerStopPending && !composerSubmitPending)));
   const primaryPendingLabel = composerStopPending ? (stopPendingLabel ?? activeTurnStageLabel("stopping", lang))

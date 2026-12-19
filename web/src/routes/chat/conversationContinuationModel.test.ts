@@ -20,7 +20,7 @@ describe("conversation continuation eligibility", () => {
     expect(resolveConversationContinuation({ ...detail, terminalReason: "success" }, "session-a")).toBeNull();
   });
   it.each([
-    { readOnly: true }, { agentDirectSessionMismatch: true }, { selectedLightweight: true }, { provisionalTranscript: true },
+    { readOnly: true }, { externalTaskSession: true }, { agentDirectSessionMismatch: true }, { selectedLightweight: true }, { provisionalTranscript: true },
     { activeTurnId: "new-turn" }, { stopRequested: true }, { currentPhase: "thinking" },
     { terminalReason: "success" }, { terminalReason: "failed_provider" }, { terminalReason: "failed_runtime" },
     { ledgerSeq: 0 }, { activeLeafId: "" }, { agentId: "" },

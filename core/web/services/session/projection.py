@@ -1909,6 +1909,15 @@ def get_session_turn_item(
             return dict(item)
     return None
 
+
+def _conversation_is_external_task_session(conversation: Any) -> bool:
+    """True when only the bound external task identity may submit new turns."""
+    if not isinstance(conversation, dict):
+        return False
+    from core.web.services.external_agent.approval_binding import is_external_session
+    return is_external_session(conversation)
+
+
 def _build_session_summary(
     conversation: dict[str, Any],
     *,
@@ -2060,6 +2069,10 @@ def _build_session_summary(
         "sessionKind": session_kind,
         "hiddenFromIndex": bool(conversation.get("hiddenFromIndex") or conversation.get("hidden_from_index")),
         "readOnly": bool(conversation.get("readOnly") or conversation.get("read_only")),
+        "externalTaskSession": (
+            bool(conversation.get("externalTaskSession"))
+            or _conversation_is_external_task_session(conversation)
+        ),
         "archiveState": dict(conversation.get("archiveState") or {})
         if isinstance(conversation.get("archiveState"), dict)
         else {},
@@ -2405,6 +2418,7 @@ def _normalize_conversation(
             hidden_team_member_agent_ids=hidden_team_member_agent_ids,
         ),
         "readOnly": s._conversation_is_read_only(raw),
+        "externalTaskSession": _conversation_is_external_task_session(raw),
         "archiveState": dict(archive_state),
         "conversationIndexVisibility": conversation_index_visibility,
         "conversationIndexKind": conversation_index_kind,
