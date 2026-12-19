@@ -771,6 +771,47 @@ def test_dead_instance_storage_scan_protection_rules(project, tmp_path):
     assert blocked["ok"] is False and blocked["error"] == "category_unavailable"
 
 
+def test_dead_instance_scan_skips_tree_metrics_for_protected_instances(
+    project, tmp_path, monkeypatch
+):
+    projects_home = project.projects_home
+    existing_root = tmp_path / "existing-fast-project"
+    existing_root.mkdir()
+    existing_id, _ = _dead_instance_dir(projects_home, "proj-existing", existing_root)
+    no_state_id = "no-state-fast"
+    _make_instance(
+        projects_home, "proj-nostate", no_state_id,
+        project_root=tmp_path / "missing-fast-root",
+        mtime=NOW - 30 * DAY, write_state=False,
+    )
+    dead_root = tmp_path / "gone-fast-project"
+    dead_id, dead_dir = _dead_instance_dir(projects_home, "deadproj", dead_root)
+
+    measured: list[str] = []
+    original = instances_provider._tree_metrics
+
+    def tracking_tree_metrics(instance_dir, utils, dir_stat):
+        measured.append(instance_dir.name)
+        return original(instance_dir, utils, dir_stat)
+
+    monkeypatch.setattr(instances_provider, "_tree_metrics", tracking_tree_metrics)
+    result = instances_provider.scan(
+        project.root, "dead_instance_storage", now=NOW,
+        criteria={"older_than_days": 7, "keep_newest": 0, "item_ids": None},
+        context=_context(project),
+    )
+    assert result["ok"] is True and result["error"] == ""
+    items = {item["id"]: item for item in result["items"]}
+    assert items[f"instance:proj-existing:{existing_id}"]["reason"] == "project_root_exists"
+    assert items[f"instance:proj-nostate:{no_state_id}"]["reason"] == "state_unproven"
+    dead = items[f"instance:deadproj:{dead_id}"]
+    assert dead["eligible"] is True and dead["reason"] == "proven_dead_instance"
+    assert dead["sizeBytes"] > 0
+    # Only the proven-dead candidate pays for the full tree walk.
+    assert measured == [dead_id]
+    assert dead_dir.exists()
+
+
 def test_dead_instance_storage_execute_deletes_proven_dead_only(project, tmp_path):
     projects_home = project.projects_home
     dead_root = tmp_path / "gone-dead-project"

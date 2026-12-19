@@ -740,17 +740,23 @@ def _classify_instance(
         instance_id=instance_id,
         instance_dir=instance_dir,
     )
-    tree_ok, size_ok, size_bytes, modified = _tree_metrics(
-        instance_dir, utils, instance_stat
-    )
+    try:
+        dir_mtime = float(instance_stat.st_mtime or 0.0)
+    except (TypeError, ValueError):
+        dir_mtime = 0.0
+    modified = dir_mtime if math.isfinite(dir_mtime) and dir_mtime > 0 else 0.0
+    size_bytes = 0
     project_root_normalized = ""
     reason = ""
 
     if is_current:
         reason = "current_instance"
-    elif not tree_ok:
-        reason = "unsafe_tree"
     else:
+        # Cheap proof gates run before the full-tree metrics. Most persisted
+        # instance directories are protected (live project root, missing
+        # state, registry reference, alive process); walking every protected
+        # tree three times made a 751-instance scan take ~94s and pushed the
+        # personal-assistant tool past its timeout.
         proof = _proven_dead_state(
             instance_dir,
             instance_id=instance_id,
@@ -784,8 +790,16 @@ def _classify_instance(
                     utils=utils,
                     extra_pids=list(proof.get("pids") or []),
                 )
-                if not reason and not size_ok:
-                    reason = "scan_budget_exceeded"
+                if not reason:
+                    tree_ok, size_ok, size_bytes, tree_modified = _tree_metrics(
+                        instance_dir, utils, instance_stat
+                    )
+                    if math.isfinite(tree_modified) and tree_modified > modified:
+                        modified = tree_modified
+                    if not tree_ok:
+                        reason = "unsafe_tree"
+                    elif not size_ok:
+                        reason = "scan_budget_exceeded"
 
     item = _make_item(
         project_id=project_id,

@@ -197,17 +197,26 @@ def bootstrap_for_offline_migration(root: Path | str) -> dict[str, Any]:
 
 
 def _configure_tool_budgets() -> None:
-    """The isolated Launcher process must outlive its 120s native chooser.
+    """Let the isolated Launcher process outlive slow native and cleanup work.
 
-    Register the canonical wrapper with the existing executor API. Ordinary
+    Register the canonical wrappers with the existing executor API. Ordinary
     project processes retain their own default budgets and tool functions.
+    The action tool's local platform-cleanup scan walks real storage trees and
+    can exceed the generic 30s tool budget on a machine with many instances.
     """
     from core.infrastructure.tool_executor import get_tool_executor
     from tools.Key_Tools import create_key_tools
     from .actions import configure_action_result_budget
 
-    tool = next(tool for tool in create_key_tools() if tool.name == "personal_assistant_manage_tool")
-    get_tool_executor().register_tool(tool.name, tool.func, timeout=130)
+    executor = get_tool_executor()
+    budgets = {
+        "personal_assistant_manage_tool": 130,
+        "personal_assistant_action_tool": 90,
+    }
+    for tool in create_key_tools():
+        timeout = budgets.get(tool.name)
+        if timeout is not None:
+            executor.register_tool(tool.name, tool.func, timeout=timeout)
     configure_action_result_budget()
 
 
