@@ -205,6 +205,30 @@ def test_rejects_external_sessions(tmp_path, monkeypatch):
     assert receipt["reason"] == "rejected_external_session"
 
 
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+])
+def test_native_blueprint_and_synthesis_sessions_are_not_external(
+    tmp_path, monkeypatch, metadata
+):
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(session_service, "_is_session_running", lambda sid: False)
+    _seed_conversation(tmp_path, metadata=metadata)
+    _append_user_event(
+        tmp_path,
+        source="agent_inbox",
+        metadata={"kind": "agent_inbox_message", "messageId": "msg-1"},
+    )
+    captured = _capture_managed_submit(monkeypatch)
+    receipt = managed_continuation.request_managed_continuation(
+        SESSION_ID, source="research_org", reason="阶段未完成"
+    )
+    assert receipt["accepted"] is True
+    assert len(captured) == 1
+    assert captured[0]["message_metadata"]["source"] == "research_org"
+
+
 def test_rejects_sessions_under_queue_hold(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(session_service, "_is_session_running", lambda sid: False)

@@ -23,8 +23,14 @@ def normalize_control_continuation(value: object) -> dict[str, Any]:
     return dict(value)
 
 
+CONTROL_CONTINUATION_CONFLICT_CODE = "session_control_continuation_conflict"
+
+
 def _conflict(s) -> None:
-    raise s.SessionBusyError("控制交回后会话已推进或仍在等待，请刷新后重试。")
+    raise s.SessionBusyError(
+        "控制交回后会话已推进或仍在等待，请刷新后重试。",
+        code=CONTROL_CONTINUATION_CONFLICT_CODE,
+    )
 
 
 def _accepted_request(s, events, request_id: str, expected: dict[str, Any]) -> bool:
@@ -116,7 +122,13 @@ def submit_control_continuation(s, session_id: str, message: str, request_id: st
         if not isinstance(conversation, dict):
             raise s.SessionNotFoundError("Session not found")
         s._ensure_session_mutable(session_id, conversation=conversation)
-        _ensure_ordinary_owner(s, conversation, expected)
+        _ensure_ordinary_owner(
+            s,
+            conversation,
+            expected,
+            conflict=lambda: _conflict(s),
+            operation="控制交回",
+        )
         events = journal_bridge.load_session_conversation_events_snapshot(session_id, project_root=s.PROJECT_ROOT)
         if not _accepted_request(s, events, request_id, expected):
             _validate_idle_snapshot(s, session_id, conversation, events, expected)

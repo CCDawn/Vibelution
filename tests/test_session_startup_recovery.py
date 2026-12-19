@@ -177,6 +177,9 @@ def _seed_interrupted_turn(
     prompt: str = ORIGINAL_PROMPT,
     with_partial: bool = False,
     attachments: list[dict[str, Any]] | None = None,
+    metadata: dict[str, Any] | None = None,
+    message_source: str = "submit",
+    payload_source: str = "",
 ) -> None:
     """An open (never-settled) turn: the crash-left-behind state the sweep owns."""
 
@@ -189,7 +192,9 @@ def _seed_interrupted_turn(
         payload={},
         source="submit",
     )
-    payload: dict[str, Any] = {"content": prompt, "metadata": {}}
+    payload: dict[str, Any] = {"content": prompt, "metadata": dict(metadata or {})}
+    if payload_source:
+        payload["source"] = payload_source
     if attachments is not None:
         payload["attachments"] = attachments
     append_turn_event(
@@ -198,7 +203,7 @@ def _seed_interrupted_turn(
         turn_id,
         EVENT_USER_MESSAGE,
         payload=payload,
-        source="submit",
+        source=message_source,
     )
     if with_partial:
         append_turn_event(
@@ -354,6 +359,14 @@ def test_only_owned_dispatch_source_skips_prompt_replay(
 @pytest.mark.parametrize("native_submission", [True, False])
 def test_preupgrade_replay_inherits_the_dispatch_fence(recovery_env, tmp_path, submit_calls, native_submission):
     _seed_conversation(tmp_path)
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_USER_MESSAGE,
+        payload={"content": ORIGINAL_PROMPT, "source": "raw", "metadata": {}},
+        source="submit_session_message",
+    )
     append_turn_event(tmp_path, SESSION_ID, RESUMED_TURN_ID, EVENT_TURN_STARTED, status="running")
     append_turn_event(tmp_path, SESSION_ID, RESUMED_TURN_ID, EVENT_USER_MESSAGE,
         correlation_id=f"resume:{ORIGINAL_TURN_ID}" if native_submission else "unrelated",
@@ -562,13 +575,314 @@ def test_idempotent_sweep_accepts_resume_once(
 ])
 def test_external_task_never_resumes_or_drains_after_restart(recovery_env, tmp_path, submit_calls, drain_calls, metadata):
     _seed_conversation(tmp_path, metadata=metadata, queued_turns=[{
-        "id": "queued-1", "content": "queued input", "status": "queued",
+        "id": "queued-1", "kind": "task_notification",
+        "content": "machine notice", "status": "queued",
     }])
-    _seed_interrupted_turn(tmp_path)
+    _seed_interrupted_turn(
+        tmp_path,
+        metadata={
+            "source": "external_agent_task",
+            "taskId": "task-1",
+            "effectivePermissionProfile": "read_only",
+        },
+        message_source="external_agent_task",
+        payload_source="external_agent_task",
+    )
     summary = startup_recovery.recover_interrupted_session_turns_on_startup()
     assert submit_calls == []
     assert drain_calls == []
     assert summary["externalTaskSkipCount"] == 1
+
+
+def test_external_session_ordinary_user_turn_resumes_after_restart(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+    )
+    _seed_interrupted_turn(
+        tmp_path,
+        message_source="submit_session_message",
+        payload_source="raw",
+    )
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 1
+    assert summary.get("externalTaskSkipCount", 0) == 0
+    assert len(submit_calls) == 1
+    call = submit_calls[0]
+    assert call["turn_mode"] == "hot_restart_resume"
+    assert call["message_source"] == "hot_restart_resume"
+    assert call["message_metadata"]["recoveredTurnId"] == ORIGINAL_TURN_ID
+
+
+def test_external_session_ordinary_resume_chain_traces_to_user_origin(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_USER_MESSAGE,
+        payload={"content": ORIGINAL_PROMPT, "source": "raw", "metadata": {}},
+        source="submit_session_message",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        RESUMED_TURN_ID,
+        EVENT_TURN_STARTED,
+        status="running",
+        payload={},
+        source="submit",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        RESUMED_TURN_ID,
+        EVENT_USER_MESSAGE,
+        correlation_id=f"resume:{ORIGINAL_TURN_ID}",
+        payload={
+            "content": ORIGINAL_PROMPT,
+            "source": "hot_restart_resume",
+            "metadata": {
+                "kind": "hot_restart_resume",
+                "recoverySource": "startup_sweep",
+                "recoveredTurnId": ORIGINAL_TURN_ID,
+            },
+        },
+        source="hot_restart_resume",
+    )
+    _seed_active_work_run(recovery_env, RESUMED_TURN_ID)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 1
+    assert len(submit_calls) == 1
+    assert submit_calls[0]["message_metadata"]["recoveredTurnId"] == RESUMED_TURN_ID
+
+
+def test_external_session_external_ancestor_is_not_resumed(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_USER_MESSAGE,
+        payload={
+            "content": ORIGINAL_PROMPT,
+            "source": "external_agent_task",
+            "metadata": {
+                "source": "external_agent_task",
+                "taskId": "task-1",
+                "effectivePermissionProfile": "read_only",
+            },
+        },
+        source="submit_session_message",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        RESUMED_TURN_ID,
+        EVENT_TURN_STARTED,
+        status="running",
+        payload={},
+        source="submit",
+    )
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        RESUMED_TURN_ID,
+        EVENT_USER_MESSAGE,
+        correlation_id=f"resume:{ORIGINAL_TURN_ID}",
+        payload={
+            "content": ORIGINAL_PROMPT,
+            "source": "hot_restart_resume",
+            "metadata": {
+                "kind": "hot_restart_resume",
+                "recoverySource": "startup_sweep",
+                "recoveredTurnId": ORIGINAL_TURN_ID,
+            },
+        },
+        source="hot_restart_resume",
+    )
+    _seed_active_work_run(recovery_env, RESUMED_TURN_ID)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert summary["externalTaskSkipCount"] == 1
+
+
+def test_external_session_user_queued_row_drains_while_machine_rows_stay_queued(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+        queued_turns=[
+            {
+                "id": "machine-1", "kind": "task_notification",
+                "content": "machine notice", "status": "queued",
+            },
+            {
+                "id": "user-1", "kind": "user", "content": "queued user input",
+                "status": "queued", "attachments": [], "references": [],
+            },
+        ],
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert drain_calls == [SESSION_ID]
+    assert summary["queuedDrainScheduledCount"] == 1
+    rows = session_service.load_session_chat_state(
+        session_service.PROJECT_ROOT, SESSION_ID
+    )["queued_turns"]
+    assert [row["id"] for row in rows] == ["machine-1", "user-1"]
+    assert all(row["status"] == "queued" for row in rows)
+
+
+def test_external_session_machine_notice_rows_are_not_drained(
+    recovery_env, tmp_path, submit_calls, drain_calls
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+        queued_turns=[
+            {"id": "notice", "kind": "task_notification", "content": "notice", "status": "queued"},
+            {"id": "subagent", "kind": "subagent_message", "content": "subagent", "status": "queued"},
+            {"id": "control", "kind": "control_notice", "content": "control", "status": "queued"},
+        ],
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert drain_calls == []
+    assert summary["queuedDrainScheduledCount"] == 0
+
+
+@pytest.mark.parametrize("case", ["missing_event", "unknown_event", "unknown_payload"])
+def test_turn_with_missing_or_unknown_origin_is_not_resumed(
+    recovery_env, tmp_path, submit_calls, case
+) -> None:
+    _seed_conversation(tmp_path)
+    append_turn_event(
+        tmp_path,
+        SESSION_ID,
+        ORIGINAL_TURN_ID,
+        EVENT_TURN_STARTED,
+        status="running",
+        payload={},
+        source="submit",
+    )
+    if case == "unknown_event":
+        append_turn_event(
+            tmp_path,
+            SESSION_ID,
+            ORIGINAL_TURN_ID,
+            EVENT_USER_MESSAGE,
+            payload={"content": ORIGINAL_PROMPT, "metadata": {}},
+            source="unknown_source",
+        )
+    elif case == "unknown_payload":
+        append_turn_event(
+            tmp_path,
+            SESSION_ID,
+            ORIGINAL_TURN_ID,
+            EVENT_USER_MESSAGE,
+            payload={
+                "content": ORIGINAL_PROMPT,
+                "source": "unknown_payload_source",
+                "metadata": {},
+            },
+            source="submit_session_message",
+        )
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert summary["externalTaskSkipCount"] == 1
+
+
+def test_non_external_session_task_marked_turn_is_not_resumed(
+    recovery_env, tmp_path, submit_calls
+) -> None:
+    """Session metadata alone cannot prove ordinary origin: the turn must too."""
+    _seed_conversation(tmp_path)
+    _seed_interrupted_turn(
+        tmp_path,
+        metadata={"source": "external_agent_task", "taskId": "task-1"},
+        message_source="submit_session_message",
+        payload_source="raw",
+    )
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert summary["externalTaskSkipCount"] == 1
+
+
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+])
+def test_native_blueprint_and_synthesis_ordinary_turn_resumes(
+    recovery_env, tmp_path, submit_calls, metadata
+) -> None:
+    _seed_conversation(tmp_path, metadata=metadata)
+    _seed_interrupted_turn(
+        tmp_path, message_source="submit_session_message", payload_source="raw"
+    )
+    _seed_active_work_run(recovery_env)
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["resumedCount"] == 1
+    assert len(submit_calls) == 1
+    assert summary.get("externalTaskSkipCount", 0) == 0
+
+
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+])
+def test_native_blueprint_and_synthesis_queued_row_drains(
+    recovery_env, tmp_path, submit_calls, drain_calls, metadata
+) -> None:
+    _seed_conversation(
+        tmp_path,
+        metadata=metadata,
+        queued_turns=[{
+            "id": "queued-1",
+            "content": "排队消息",
+            "status": "queued",
+            "attachments": [],
+            "references": [],
+        }],
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert submit_calls == []
+    assert drain_calls == [SESSION_ID]
+    assert summary["queuedDrainScheduledCount"] == 1
 
 
 def test_queued_session_schedules_drain(recovery_env, tmp_path, submit_calls, drain_calls) -> None:

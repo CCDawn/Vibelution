@@ -170,15 +170,27 @@ def _seed_queued_turn(session_id: str) -> dict[str, Any]:
     }
 
 
-def _seed_open_turn(tmp_path, session_id: str, turn_id: str, prompt: str = "继续帮我导出") -> None:
+def _seed_open_turn(
+    tmp_path,
+    session_id: str,
+    turn_id: str,
+    prompt: str = "继续帮我导出",
+    *,
+    metadata: dict[str, Any] | None = None,
+    message_source: str = "submit",
+    payload_source: str = "",
+) -> None:
     append_turn_event(tmp_path, session_id, turn_id, EVENT_TURN_STARTED, status="running", payload={}, source="submit")
+    payload: dict[str, Any] = {"content": prompt, "metadata": dict(metadata or {})}
+    if payload_source:
+        payload["source"] = payload_source
     append_turn_event(
         tmp_path,
         session_id,
         turn_id,
         EVENT_USER_MESSAGE,
-        payload={"content": prompt, "metadata": {}},
-        source="submit",
+        payload=payload,
+        source=message_source,
     )
 
 
@@ -569,4 +581,84 @@ def test_only_idle_session_with_queued_rows_schedules_drain(
     assert summary["screenSkipReasons"] == {}
     assert summary["queuedDrainScheduledCount"] == (0 if running else 1)
     assert drain_calls == ([] if running else ["running-session"])
+    assert submit_events == []
+
+
+def test_external_session_screen_recovers_ordinary_user_turn(
+    recovery_env, tmp_path, submit_events, work_run_store, monkeypatch
+):
+    session_id = "external-user"
+    monkeypatch.setattr(
+        session_service, "list_session_runtime_ids", lambda _root: [session_id]
+    )
+    _seed_conversations(
+        tmp_path,
+        [session_id],
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+    )
+    _seed_open_turn(
+        tmp_path,
+        session_id,
+        "turn-user",
+        message_source="submit_session_message",
+        payload_source="raw",
+    )
+    _seed_active_snapshot(work_run_store, session_id, "turn-user")
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["screenNeedsResumeCount"] == 1
+    assert summary["resumedCount"] == 1
+    assert len(submit_events) == 1
+    assert submit_events[0]["session_id"] == session_id
+    assert submit_events[0]["message_metadata"]["recoveredTurnId"] == "turn-user"
+
+
+def test_external_session_screen_drains_user_row_and_skips_machine_rows(
+    recovery_env, tmp_path, submit_events, drain_calls, monkeypatch
+):
+    session_id = "external-queue"
+    monkeypatch.setattr(
+        session_service, "list_session_runtime_ids", lambda _root: [session_id]
+    )
+    _seed_conversations(
+        tmp_path,
+        [session_id],
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+        queued_turns=[
+            {"id": "machine", "kind": "task_notification", "content": "notice", "status": "queued"},
+            {"id": "user", "kind": "user", "content": "queued input", "status": "queued"},
+        ],
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["screenNeedsDrainCount"] == 1
+    assert summary["queuedDrainScheduledCount"] == 1
+    assert drain_calls == [session_id]
+    assert submit_events == []
+
+
+def test_external_session_screen_ignores_machine_only_queue(
+    recovery_env, tmp_path, submit_events, drain_calls, monkeypatch
+):
+    session_id = "external-machine"
+    monkeypatch.setattr(
+        session_service, "list_session_runtime_ids", lambda _root: [session_id]
+    )
+    _seed_conversations(
+        tmp_path,
+        [session_id],
+        metadata={"source": "external_agent_task", "externalTaskId": "task-1"},
+        queued_turns=[
+            {"id": "notice", "kind": "task_notification", "content": "notice", "status": "queued"},
+            {"id": "control", "kind": "control_notice", "content": "control", "status": "queued"},
+        ],
+    )
+
+    summary = startup_recovery.recover_interrupted_session_turns_on_startup()
+
+    assert summary["screenNeedsDrainCount"] == 0
+    assert summary["queuedDrainScheduledCount"] == 0
+    assert drain_calls == []
     assert submit_events == []

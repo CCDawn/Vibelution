@@ -942,7 +942,9 @@ def _session_command(*, fixed_identity_only: bool = False, operation: str = "ses
             yield sessions, _SESSION_ID
         except sessions.SessionNotFoundError:
             raise AssistantSessionError("SESSION_NOT_FOUND") from None
-        except sessions.SessionBusyError:
+        except sessions.SessionBusyError as exc:
+            if getattr(exc, "code", "") == "session_owner_unsupported":
+                raise AssistantSessionError("ASSISTANT_SESSION_OWNER_UNSUPPORTED") from None
             raise AssistantSessionError("SESSION_CONFLICT") from None
         except sessions.SessionValidationError:
             raise AssistantSessionError("SESSION_INVALID") from None

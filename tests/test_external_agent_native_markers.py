@@ -55,8 +55,9 @@ def test_real_session_accepts_other_native_metadata(tmp_path, monkeypatch, sourc
     assert result["accepted"] is True
 
 
-@pytest.mark.parametrize("source", ["external_operator_management", "virtual_human_self_wake",
-    "virtual_human_life_steward", "self_evolution_candidate_review", "generic_team_workflow"])
+@pytest.mark.parametrize("source", ["external_operator_management", "external_team_blueprint",
+    "financial_team_synthesis", "virtual_human_self_wake", "virtual_human_life_steward",
+    "self_evolution_candidate_review", "generic_team_workflow"])
 def test_real_external_task_residue_cannot_use_native_source_exemption(source):
     state = {"conversation_id": "session-test", "metadata": {
         "source": source, "externalTaskId": "eat-" + "a" * 32,
@@ -67,8 +68,9 @@ def test_real_external_task_residue_cannot_use_native_source_exemption(source):
     assert is_external_session(state)
 
 
-@pytest.mark.parametrize("source", ["external_operator_management", "virtual_human_self_wake",
-    "virtual_human_life_steward", "self_evolution_candidate_review", "generic_team_workflow"])
+@pytest.mark.parametrize("source", ["external_operator_management", "external_team_blueprint",
+    "financial_team_synthesis", "virtual_human_self_wake", "virtual_human_life_steward",
+    "self_evolution_candidate_review", "generic_team_workflow"])
 def test_damaged_external_task_cannot_submit_with_native_source(tmp_path, monkeypatch, source):
     monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "operator-data"))
     for module in (session_service, agent_directory_service, developer_sandbox):
@@ -87,6 +89,11 @@ def test_damaged_external_task_cannot_submit_with_native_source(tmp_path, monkey
 @pytest.mark.parametrize("metadata", [
     {"runtimeRevision": "a" * 40},
     {"source": "external_operator_management", "externalTaskId": "bad-key"},
+    {"source": "external_team_blueprint", "externalTaskId": "bad-key"},
+    {"source": "external_team_blueprint", "externalTaskId": "A" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old binding"},
+    {"source": "financial_team_synthesis", "externalTaskId": "x" * 257},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding", "runtimeRevision": "a" * 40},
     {"source": "virtual_human_self_wake", "externalTaskId": "person", "runtimeRevision": "a" * 40},
     {"source": "self_evolution_candidate_review", "externalTaskId": "review-run"},
     {"source": "self_evolution_candidate_review", "externalTaskId": "review-run", "runtimeRevision": "bad"},

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from core.agent_plugins.virtual_human_life.storage import VirtualHumanLifeStore
@@ -43,15 +44,38 @@ def retry_session_message(
     )
 
 
-def _conflict(s):
-    raise s.SessionBusyError("会话已推进或当前状态不能安全重试，请刷新后重试。",
-                                 code="session_snapshot_stale")
+OWNER_UNSUPPORTED_CODE = "session_owner_unsupported"
 
 
-def _ensure_ordinary_owner(s, conversation: dict, expected: dict) -> None:
+def _conflict(s, *, message: str = "会话已推进或当前状态不能安全重试，请刷新后重试。",
+              code: str = "session_snapshot_stale") -> None:
+    raise s.SessionBusyError(message, code=code)
+
+
+def _raise_owner_unsupported(s, operation: str = "重试") -> None:
+    raise s.SessionBusyError(
+        f"当前会话由虚拟人或陪伴功能托管，不支持普通{operation}，请在对应入口操作。",
+        code=OWNER_UNSUPPORTED_CODE,
+    )
+
+
+def _ensure_ordinary_owner(
+    s,
+    conversation: dict,
+    expected: dict,
+    *,
+    conflict: Callable[[], None] | None = None,
+    operation: str = "重试",
+) -> None:
+    def _raise_conflict() -> None:
+        if conflict is None:
+            _conflict(s)
+        else:
+            conflict()
+
     owners = [conversation[key] for key in ("agent_id", "agentId") if conversation.get(key)]
     if not owners or any(owner != expected["agentId"] for owner in owners):
-        _conflict(s)
+        _raise_conflict()
     # Directory convenience APIs can repair state. Rejection must remain read-only.
     directory = s.agent_directory_service
     try:
@@ -60,7 +84,7 @@ def _ensure_ordinary_owner(s, conversation: dict, expected: dict) -> None:
             agents = json.loads(path.read_text(encoding="utf-8")).get("agents") or []
         matches = [agent for agent in agents if isinstance(agent, dict) and agent.get("agentId") == expected["agentId"]]
         if len(matches) != 1 or matches[0].get("status") == "archived":
-            _conflict(s)
+            _raise_conflict()
         metadata = matches[0].get("metadata") or {}
         plugin = VirtualHumanLifeStore(s.PROJECT_ROOT, plugin_root_resolver=lambda agent_id:
             developer_sandbox.route_workspace_path(s.PROJECT_ROOT, "agent_directory", "agents", agent_id,
@@ -68,7 +92,7 @@ def _ensure_ordinary_owner(s, conversation: dict, expected: dict) -> None:
         binding = plugin.read_json(expected["agentId"], "binding.json") or {}
         if (metadata.get("virtualHumanCompanion") is True or metadata.get("virtualHumanSelfWake") is True
                 or metadata.get("lifeStewardForAgentId") or binding.get("enabled") is True):
-            _conflict(s)
+            _raise_owner_unsupported(s, operation)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         raise s.SessionBusyError("无法确认普通Session身份，请刷新后重试。",
                                      code="session_snapshot_stale") from exc
@@ -77,7 +101,7 @@ def _ensure_ordinary_owner(s, conversation: dict, expected: dict) -> None:
 
 def validate_safe_retry(s, session_id: str, conversation: dict, expected: dict, base_message_id: str) -> None:
     """Caller holds admission then CHAT_STATE_LOCK through acceptance preparation."""
-    _ensure_ordinary_owner(s, conversation, expected)
+    _ensure_ordinary_owner(s, conversation, expected, operation="重试")
     events = journal_bridge.load_session_conversation_events_snapshot(session_id, project_root=s.PROJECT_ROOT)
     if (not events or events[-1].sequence != expected["ledgerSeq"]
             or s._is_session_running(session_id) or latest_open_turn_id(events)

@@ -50,7 +50,9 @@ def validate_continuation(s, session_id: str, expected: dict[str, Any]) -> None:
     if conversation is None:
         raise s.SessionNotFoundError("Session not found")
     s._ensure_session_mutable(session_id, conversation=conversation)
-    _ensure_ordinary_owner(s, conversation, expected)
+    _ensure_ordinary_owner(
+        s, conversation, expected, conflict=lambda: conflict(), operation="继续"
+    )
     events = journal_bridge.load_session_conversation_events_snapshot(session_id, project_root=s.PROJECT_ROOT)
     # ``ledgerSeq`` is the monotonic watermark the detail frame handed the
     # client; a rewrite (edit resubmit, transcript cleanup) can truncate events

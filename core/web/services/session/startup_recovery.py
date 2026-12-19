@@ -18,7 +18,11 @@ This sweep runs once after the workbench lifespan is ready and:
 - schedules the queued-turn drain for sessions with pending queue rows.
 
 Companion (virtual-human) sessions are skipped entirely — Companion chains
-keep their own delivery path and must never be touched by this sweep. The
+keep their own delivery path and must never be touched by this sweep.
+External task sessions are not skipped as a whole: only turns and queued rows
+that trace back to an ordinary user submission are recovered; the external
+task's own turns stay for the external agent owner's reconciliation, and
+missing/damaged/unknown turn origins fail closed. The
 runtime's own 120s stale-turn reconciliation path is left exactly as it was;
 this sweep covers turns whose chat_turn work-run snapshot is still active
 (status queued/running/stopping/paused with no finishedAt) at startup, which
@@ -71,6 +75,7 @@ from core.session_recovery_flags import (
     session_recovery_max_auto_retries,
 )
 from core.web.services.session.limits import recovery_worker_limit
+from core.web.services.session.recovery_turn_origin import classify_turn_origin
 from core.web.services.session.resume_step_summary import (
     build_resume_step_summary,
     resume_step_summary_enabled,
@@ -186,6 +191,7 @@ def _new_summary() -> dict[str, Any]:
         "companionSkipCount": 0,
         "noInterruptedTurnCount": 0,
         "externallyManagedTurnSkipCount": 0,
+        "externalTaskSkipCount": 0,
         "noActiveTurnSkipCount": 0,
         "journalInterruptResumeCount": 0,
         "continuableResumeCount": 0,
@@ -1200,10 +1206,10 @@ class _RecoveryScreenTarget(NamedTuple):
     ``actionable`` means the screen resolved an open/restart-interrupted turn
     that the acting pass may resume. ``skip_reason`` labels every other
     outcome for the phase-one skip accounting. ``queued_needs_drain`` is
-    recorded for every candidate past the external-task fence so a session
-    that only needs its queue drained still reaches the acting pass (a
-    running session must too: the drain trigger lives before the running
-    check in the original flow).
+    recorded when the candidate has drainable queue rows (for external task
+    sessions only ordinary user rows qualify) so a session that only needs its
+    queue drained still reaches the acting pass (a running session must too:
+    the drain trigger lives before the running check in the original flow).
     """
 
     actionable: bool = False
@@ -1248,23 +1254,41 @@ def _screen_session_recovery_target(
     if _shutdown_requested(should_stop):
         return _RecoveryScreenTarget(skip_reason="stopped")
     from core.web.services.external_agent.approval_binding import is_external_session
-    if is_external_session(conversation):
-        # External task authority and its approval bindings are process-local.
-        # Never drain or resume this Session as an ordinary chat after restart.
-        summary["externalTaskSkipCount"] = summary.get("externalTaskSkipCount", 0) + 1
-        return _RecoveryScreenTarget(skip_reason="external_task")
-    queued_needs_drain = False
+    external_session = is_external_session(conversation)
     queued_rows = s._session_queued_turn_rows(conversation)
-    if any(str(row.get("status") or "") in {"queued", "starting"} for row in queued_rows):
-        queued_needs_drain = True
-        if _shutdown_requested(should_stop):
-            return _RecoveryScreenTarget(
-                queued_needs_drain=True, skip_reason="stopped"
+    drainable_rows = [
+        row
+        for row in queued_rows
+        if str(row.get("status") or "") in {"queued", "starting"}
+    ]
+    if external_session:
+        # External task sessions can still carry ordinary workbench user rows;
+        # only those drain. Machine notifications/control rows stay untouched.
+        from core.web.services.session.queued_turns import KIND_USER
+
+        drainable_rows = [
+            row
+            for row in drainable_rows
+            if str(row.get("kind") or "").strip() == KIND_USER
+        ]
+    queued_needs_drain = bool(drainable_rows)
+
+    def _skip_target(skip_reason: str) -> _RecoveryScreenTarget:
+        if external_session:
+            # External task authority and its approval bindings are
+            # process-local. This session is skipped for this turn/queue
+            # action, never resumed as an external task after restart.
+            summary["externalTaskSkipCount"] = (
+                summary.get("externalTaskSkipCount", 0) + 1
             )
-    if s._is_session_running(session_id):
         return _RecoveryScreenTarget(
-            queued_needs_drain=queued_needs_drain, skip_reason="running"
+            queued_needs_drain=queued_needs_drain, skip_reason=skip_reason
         )
+
+    if queued_needs_drain and _shutdown_requested(should_stop):
+        return _RecoveryScreenTarget(queued_needs_drain=True, skip_reason="stopped")
+    if s._is_session_running(session_id):
+        return _skip_target("running")
     if _shutdown_requested(should_stop):
         return _RecoveryScreenTarget(
             queued_needs_drain=queued_needs_drain, skip_reason="stopped"
@@ -1282,9 +1306,7 @@ def _screen_session_recovery_target(
             summary["tailSkippedCount"] += 1
             summary["noInterruptedTurnCount"] += 1
             summary["noActiveTurnSkipCount"] += 1
-            return _RecoveryScreenTarget(
-                queued_needs_drain=queued_needs_drain, skip_reason="no_open_turn"
-            )
+            return _skip_target("no_open_turn")
         events = s._load_session_conversation_events_cached(session_id)
         open_turn_id = latest_open_turn_id(events)
         if not open_turn_id:
@@ -1312,9 +1334,7 @@ def _screen_session_recovery_target(
         if not open_turn_id:
             summary["noInterruptedTurnCount"] += 1
             summary["noActiveTurnSkipCount"] += 1
-            return _RecoveryScreenTarget(
-                queued_needs_drain=queued_needs_drain, skip_reason="no_open_turn"
-            )
+            return _skip_target("no_open_turn")
     else:
         marker_turn_ids = set((pending_session_turn_ids or {}).get(session_id) or ())
         if marker_turn_ids:
@@ -1326,20 +1346,14 @@ def _screen_session_recovery_target(
             open_turn_id = _latest_marker_turn_id(events, marker_turn_ids)
             if not open_turn_id:
                 summary["noInterruptedTurnCount"] += 1
-                return _RecoveryScreenTarget(
-                    queued_needs_drain=queued_needs_drain,
-                    skip_reason="no_open_turn",
-                )
+                return _skip_target("no_open_turn")
             summary["markerResumeCount"] += 1
         else:
             tail_decision, tail_resumed_skips = _tail_may_need_resume(s, session_id)
             summary["alreadyResumedSkipCount"] += tail_resumed_skips
             if tail_decision is False:
                 summary["tailSkippedCount"] += 1
-                return _RecoveryScreenTarget(
-                    queued_needs_drain=queued_needs_drain,
-                    skip_reason="no_open_turn",
-                )
+                return _skip_target("no_open_turn")
             events = s._load_session_conversation_events_cached(session_id)
             open_turn_id = latest_open_turn_id(events)
             if not open_turn_id:
@@ -1354,10 +1368,22 @@ def _screen_session_recovery_target(
                     journal_interrupt_evidence = True
                     summary["continuableResumeCount"] += 1
                 else:
-                    return _RecoveryScreenTarget(
-                        queued_needs_drain=queued_needs_drain,
-                        skip_reason="no_open_turn",
-                    )
+                    return _skip_target("no_open_turn")
+    origin = classify_turn_origin(
+        events, open_turn_id, external_session=external_session
+    )
+    if not origin.ordinary_user:
+        summary["externalTaskSkipCount"] = (
+            summary.get("externalTaskSkipCount", 0) + 1
+        )
+        return _RecoveryScreenTarget(
+            queued_needs_drain=queued_needs_drain,
+            skip_reason=(
+                "external_task"
+                if origin.reason == "external_task"
+                else "unknown_origin"
+            ),
+        )
     return _RecoveryScreenTarget(
         actionable=True,
         open_turn_id=open_turn_id,

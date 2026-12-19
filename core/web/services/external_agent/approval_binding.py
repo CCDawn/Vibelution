@@ -33,6 +33,17 @@ class _SessionTask:
 _TASKS: dict[str, _SessionTask] = {}
 
 
+def _is_safe_native_correlation_id(value: str) -> bool:
+    return (
+        isinstance(value, str)
+        and 0 < len(value) <= 256
+        and all(
+            ch.isprintable() and not ch.isspace() and ch not in "/\\"
+            for ch in value
+        )
+    )
+
+
 def is_external_session(conversation: Any) -> bool:
     if not isinstance(conversation, dict):
         return False
@@ -58,6 +69,10 @@ def is_external_session(conversation: Any) -> bool:
                 if source == "external_operator_management" and re.fullmatch(r"[0-9a-f]{64}", task_id):
                     return False
                 if source in {"virtual_human_self_wake", "virtual_human_life_steward"}:
+                    return False
+                if source == "external_team_blueprint" and re.fullmatch(r"[0-9a-f]{64}", task_id):
+                    return False
+                if source == "financial_team_synthesis" and _is_safe_native_correlation_id(task_id):
                     return False
             revision = metadata.get("runtimeRevision")
             if (source == "self_evolution_candidate_review"

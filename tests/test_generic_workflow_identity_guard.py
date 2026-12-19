@@ -1,7 +1,9 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from core.chat.turn_journal import EVENT_USER_MESSAGE
 from core.infrastructure import developer_sandbox
 from core.ui.chat_state import load_session_chat_state
 from core.web.services import agent_directory_service, session_service
@@ -36,7 +38,22 @@ def test_real_generic_native_session_submits_and_remains_recoverable(tmp_path, m
         mental_model_enabled=None, runtime_status_enabled=None, turn_mode="", write_intent=False, client_submission_id="q")
     drains.clear()
     monkeypatch.setattr(session_service, "_is_session_running", lambda _: False)
-    monkeypatch.setattr(session_service, "_load_session_conversation_events_cached", lambda _: [object()])
+    monkeypatch.setattr(
+        session_service,
+        "_load_session_conversation_events_cached",
+        lambda _: [
+            SimpleNamespace(
+                event_type=EVENT_USER_MESSAGE,
+                turn_id=attempt["turnId"],
+                source="submit_session_message",
+                payload={
+                    "content": "执行团队步骤",
+                    "source": "generic_team_workflow",
+                    "metadata": {},
+                },
+            )
+        ],
+    )
     monkeypatch.setattr(startup_recovery, "latest_open_turn_id", lambda _: attempt["turnId"])
     monkeypatch.setattr(startup_recovery, "_resume_interrupted_turn", lambda *_args, **kw: resumes.append(kw["open_turn_id"]))
     summary = startup_recovery._new_summary()
@@ -81,3 +98,86 @@ def test_live_external_binding_overrides_generic_looking_metadata():
         assert is_external_session(conversation)
     finally:
         unregister_external_session(task_id="task-a", session_id="bound-session", agent_id="agent-a")
+
+
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+    {
+        "source": "financial_team_synthesis",
+        "externalTaskId": "financial-team-direct-advisor-v1:" + "b" * 64,
+    },
+])
+def test_native_blueprint_and_financial_synthesis_metadata_are_not_external(metadata):
+    conversation = {"conversation_id": "native-session", "metadata": metadata}
+    assert not is_external_session(conversation)
+    validate_external_session_submit(
+        conversation=conversation,
+        session_id="native-session",
+        message_source="raw",
+        message_metadata={},
+    )
+    with pytest.raises(ApprovalBindingError):
+        validate_external_session_submit(
+            conversation=conversation,
+            session_id="native-session",
+            message_source="external_agent_task",
+            message_metadata={
+                "source": "external_agent_task",
+                "taskId": metadata["externalTaskId"],
+                "effectivePermissionProfile": "read_only",
+            },
+        )
+
+
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "A" * 64},
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 63},
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 65},
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64, "extra": True},
+    {
+        "source": "external_team_blueprint",
+        "externalTaskId": "a" * 64,
+        "effectivePermissionProfile": "read_only",
+    },
+    {"source": "external_team_blueprint", "externalTaskId": "eat-" + "a" * 32},
+    {
+        "source": "financial_team_synthesis",
+        "externalTaskId": "old-binding",
+        "effectivePermissionProfile": "read_only",
+    },
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding", "extra": True},
+    {"source": "financial_team_synthesis", "externalTaskId": "old binding"},
+    {"source": "financial_team_synthesis", "externalTaskId": "bad/key"},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding\n"},
+    {"source": "financial_team_synthesis", "externalTaskId": "old\x00binding"},
+    {"source": "financial_team_synthesis", "externalTaskId": "x" * 257},
+    {"source": "financial_team_synthesis", "externalTaskId": "eat-" + "a" * 32},
+    {"source": "financial_team_synthesis", "externalTaskId": ""},
+])
+def test_blueprint_and_synthesis_exemptions_remain_fail_closed(metadata):
+    assert is_external_session({"conversation_id": "session-test", "metadata": metadata})
+
+
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+])
+def test_registered_external_binding_overrides_native_exemptions(metadata):
+    conversation = {
+        "conversation_id": "bound-native",
+        "agent_id": "agent-a",
+        "metadata": metadata,
+    }
+    register_external_session(
+        task_id="task-live",
+        session_id="bound-native",
+        agent_id="agent-a",
+        launcher_local=True,
+    )
+    try:
+        assert is_external_session(conversation)
+    finally:
+        unregister_external_session(
+            task_id="task-live", session_id="bound-native", agent_id="agent-a"
+        )

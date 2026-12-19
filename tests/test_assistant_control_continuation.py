@@ -295,3 +295,55 @@ def test_old_queued_rpc_cannot_rebind_after_native_identity_migration(control_se
         identity.update(agentId="migrated-agent", directSessionId="migrated-session")
     thread.join(timeout=3)
     assert not thread.is_alive() and errors == ["ASSISTANT_IDENTITY_INVALID"] and not scheduled
+
+
+def test_companion_control_continuation_is_owner_unsupported(control_session, tmp_path):
+    import json
+
+    from core.web.services import agent_directory_service
+
+    native, sessions, sid, expected, scheduled, _ = control_session
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    directory = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in directory["agents"] if a["agentId"] == expected["agentId"]).setdefault("metadata", {})["virtualHumanCompanion"] = True
+    path.write_text(json.dumps(directory), encoding="utf-8")
+    with pytest.raises(native.AssistantSessionError) as denied:
+        send(control_session)
+    assert denied.value.code == "ASSISTANT_SESSION_OWNER_UNSUPPORTED"
+    assert not scheduled
+
+
+def test_control_continuation_stale_conflict_has_control_specific_code(control_session):
+    from core.assistant_runtime import control_continuation
+
+    _, sessions, sid, expected, scheduled, _ = control_session
+    with pytest.raises(sessions.SessionBusyError) as conflict:
+        control_continuation.submit_control_continuation(
+            sessions,
+            sid,
+            MESSAGE,
+            "control-stale",
+            {**expected, "headId": "different-head"},
+        )
+    assert conflict.value.code == "session_control_continuation_conflict"
+    assert "控制交回" in str(conflict.value)
+    assert "不能安全重试" not in str(conflict.value)
+    assert not scheduled
+
+
+def test_ordinary_personal_assistant_control_continuation_succeeds(control_session, tmp_path):
+    import json
+
+    from core.web.services import agent_directory_service
+    from core.web.services import personal_assistant_service as pa_service
+
+    native, sessions, sid, expected, scheduled, _ = control_session
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    directory = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in directory["agents"] if a["agentId"] == expected["agentId"]).setdefault("metadata", {})["personalAssistantProfile"] = pa_service.PROFILE
+    path.write_text(json.dumps(directory), encoding="utf-8")
+    result = send(control_session)
+    assert result["accepted"] is True
+    assert len(scheduled) == 1

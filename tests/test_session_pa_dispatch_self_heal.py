@@ -301,6 +301,26 @@ def test_stalled_dispatched_session_self_heals_once_with_progress(
     assert _self_heal_state(tmp_path)["consecutiveNoProgress"] == 0
 
 
+@pytest.mark.parametrize("metadata", [
+    {"source": "external_team_blueprint", "externalTaskId": "a" * 64},
+    {"source": "financial_team_synthesis", "externalTaskId": "old-binding"},
+])
+def test_native_blueprint_and_synthesis_sessions_self_heal(
+    personal_env, monkeypatch, metadata
+):
+    tmp_path = _seed_pa_dispatch_chain(personal_env, monkeypatch)
+    _seed_conversation(tmp_path, metadata=metadata)
+    submitted = _capture_managed_submit(monkeypatch)
+
+    receipt = managed_continuation.maybe_self_heal_pa_dispatched_session_after_release(
+        SESSION_ID
+    )
+
+    assert receipt["accepted"] is True
+    assert len(submitted) == 1
+    assert submitted[0]["message_metadata"]["source"] == "pa_dispatch_self_heal"
+
+
 # ---------------------------------------------------------------------------
 # ② revoked / unknown / missing-ledger envelope never continues
 # ---------------------------------------------------------------------------

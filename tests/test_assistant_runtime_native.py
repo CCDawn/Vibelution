@@ -1015,6 +1015,26 @@ def test_fixed_session_continue_rejects_stale_snapshot_without_journal_or_queue_
     assert not scheduled
 
 
+def test_fixed_session_continue_companion_uses_distinguishable_owner_code(assistant_command_session, tmp_path):
+    import json
+
+    from core.chat.conversation_ledger import load_conversation_events
+    from core.web.services import agent_directory_service
+
+    native, sessions, sid, expected, scheduled, _ = assistant_command_session
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    directory = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in directory["agents"] if a["agentId"] == expected["agentId"]).setdefault("metadata", {})["virtualHumanCompanion"] = True
+    path.write_text(json.dumps(directory), encoding="utf-8")
+    before = load_conversation_events(tmp_path, sid)
+    with pytest.raises(native.AssistantSessionError) as denied:
+        native.continue_turn("continue-companion", expected)
+    assert denied.value.code == "ASSISTANT_SESSION_OWNER_UNSUPPORTED"
+    assert load_conversation_events(tmp_path, sid) == before
+    assert not scheduled
+
+
 def test_fixed_session_stop_validates_turn_then_holds_queue_with_native_user_stop(assistant_command_session, tmp_path, monkeypatch):
     from core.web.services.session import control
 

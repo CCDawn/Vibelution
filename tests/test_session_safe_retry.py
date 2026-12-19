@@ -365,10 +365,30 @@ def test_companion_cannot_use_ordinary_retry(failed_session, tmp_path):
     next(a for a in payload["agents"] if a["agentId"] == request["expected_agent_id"]).setdefault("metadata", {})["virtualHumanCompanion"] = True
     path.write_text(json.dumps(payload), encoding="utf-8")
     before = load_conversation_events(tmp_path, sid)
-    with pytest.raises(session_service.SessionBusyError):
+    with pytest.raises(session_service.SessionBusyError) as denied:
         _retry(sid, request)
+    assert denied.value.code == "session_owner_unsupported"
+    assert "虚拟人" in str(denied.value) or "陪伴" in str(denied.value)
+    assert "会话已推进" not in str(denied.value)
+    assert "请刷新后重试" not in str(denied.value)
     assert load_conversation_events(tmp_path, sid) == before
     assert not scheduled
+
+
+def test_ordinary_personal_assistant_can_use_ordinary_retry(failed_session, tmp_path):
+    import json
+    from core.web.services import agent_directory_service
+    from core.web.services import personal_assistant_service as pa_service
+
+    sid, request, scheduled = failed_session
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in payload["agents"] if a["agentId"] == request["expected_agent_id"]).setdefault("metadata", {})["personalAssistantProfile"] = pa_service.PROFILE
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    result = _retry(sid, request)
+    assert result["accepted"] is True
+    assert len(scheduled) == 1
 
 
 @pytest.mark.parametrize("stage", ["branch", "user", "schedule"])

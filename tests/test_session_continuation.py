@@ -217,6 +217,53 @@ def test_continuation_rejection_never_repairs_or_writes(stopped_session, tmp_pat
     assert not scheduled
 
 
+def test_companion_continuation_uses_owner_unsupported_code_and_copy(stopped_session, tmp_path):
+    sid, expected, scheduled = stopped_session
+    from core.web.services import agent_directory_service
+
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    directory = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in directory["agents"] if a["agentId"] == expected["agentId"]).setdefault("metadata", {})["virtualHumanCompanion"] = True
+    path.write_text(json.dumps(directory), encoding="utf-8")
+    before = load_conversation_events(tmp_path, sid)
+    with pytest.raises(session_service.SessionBusyError) as denied:
+        _continue(sid, expected)
+    assert denied.value.code == "session_owner_unsupported"
+    assert "虚拟人" in str(denied.value) or "陪伴" in str(denied.value)
+    assert "会话已推进" not in str(denied.value)
+    assert "不能安全重试" not in str(denied.value)
+    assert "请刷新后重试" not in str(denied.value)
+    assert load_conversation_events(tmp_path, sid) == before
+    assert not scheduled
+
+
+def test_owner_mismatch_continuation_uses_continuation_conflict_copy(stopped_session, tmp_path):
+    sid, expected, scheduled = stopped_session
+    with pytest.raises(session_service.SessionBusyError) as stale:
+        _continue(sid, {**expected, "agentId": "other-agent"})
+    assert stale.value.code == "session_snapshot_stale"
+    assert "会话已推进" not in str(stale.value)
+    assert "不能安全重试" not in str(stale.value)
+    assert "会话状态已更新" in str(stale.value)
+    assert not scheduled
+
+
+def test_ordinary_personal_assistant_can_continue(stopped_session, tmp_path):
+    sid, expected, scheduled = stopped_session
+    from core.web.services import agent_directory_service
+    from core.web.services import personal_assistant_service as pa_service
+
+    with agent_directory_service.scoped_project_root(tmp_path):
+        path = agent_directory_service._workspace_path("agents", "agents.json", intent="state", seed=False)
+    directory = json.loads(path.read_text(encoding="utf-8"))
+    next(a for a in directory["agents"] if a["agentId"] == expected["agentId"]).setdefault("metadata", {})["personalAssistantProfile"] = pa_service.PROFILE
+    path.write_text(json.dumps(directory), encoding="utf-8")
+    result = _continue(sid, expected)
+    assert result["accepted"] is True
+    assert len(scheduled) == 1
+
+
 @pytest.mark.parametrize("kwargs", [{"queue_if_busy": True}, {"attachment_ids": ["image"]}, {"references": [{"id": "ref"}]}])
 def test_continuation_cannot_queue_or_attach(stopped_session, kwargs):
     sid, expected, scheduled = stopped_session
