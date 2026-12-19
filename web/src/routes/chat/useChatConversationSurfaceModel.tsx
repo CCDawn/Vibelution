@@ -510,13 +510,13 @@ export function useChatConversationSurfaceModel({
           && switchHeadMutation.variables?.sessionId === activeSessionId)
       ),
       regenerableAssistantMessageId,
-      regenerateDisabled: Boolean(detail?.readOnly) || sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
+      regenerateDisabled: Boolean(detail?.readOnly || sessionBusy || regenerateMutation.isPending || modelParametersSavePending),
       regeneratePending: (
         regenerateMutation.isPending
         && regenerateMutation.variables?.sessionId === activeSessionId
       ),
       onRetryTurn: handleRetryFailedTurn,
-      retryTurnDisabled: Boolean(detail?.readOnly) || sessionBusy || regenerateMutation.isPending || modelParametersSavePending,
+      retryTurnDisabled: Boolean(detail?.readOnly || sessionBusy || regenerateMutation.isPending || modelParametersSavePending),
       retryTurnPending: (
         regenerateMutation.isPending
         && regenerateMutation.variables?.sessionId === activeSessionId
