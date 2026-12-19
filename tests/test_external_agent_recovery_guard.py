@@ -72,6 +72,36 @@ def test_external_machine_notice_queue_stays_blocked(tmp_path, monkeypatch):
     assert submitted == []
 
 
+def test_external_user_queue_drains_past_machine_notice(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBELUTION_DATA_HOME", str(tmp_path / "operator-data"))
+    monkeypatch.setattr(developer_sandbox, "is_developer_mode_enabled", lambda: False)
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", Path(tmp_path))
+    monkeypatch.setattr(session_service, "_is_session_running", lambda *_: False)
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda *_: None)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(queued_turns, "capture_accepted_prompt_config", lambda *a, **k: None)
+    session_id = "external-mixed-queue"
+    save_chat_state(tmp_path, {"version": 1, "active_conversation_id": session_id, "conversations": [{
+        "conversation_id": session_id, "title": "external", "agent_id": "coder",
+        "metadata": {"source": "external_agent_task", "externalTaskId": "task-1", "effectivePermissionProfile": "read_only"},
+    }]})
+    queued_turns.enqueue_session_runtime_notice(session_id, kind=queued_turns.KIND_TASK_NOTIFICATION,
+        content="notice", source_id="notice-1")
+    queued_turns.enqueue_session_queued_turn(session_id, content="queued-by-user", attachments=[], references=[],
+        mental_model_enabled=None, runtime_status_enabled=None, turn_mode="", write_intent=False,
+        client_submission_id="queue-id")
+    submitted = []
+    monkeypatch.setattr(session_service, "submit_session_message",
+        lambda *a, **kw: submitted.append((a, kw)) or {"accepted": True})
+    assert queued_turns.drain_session_queued_turns(session_id) is True
+    rows = queued_turns.session_queued_turn_rows(load_session_chat_state(tmp_path, session_id))
+    assert len(rows) == 1 and rows[0]["kind"] == queued_turns.KIND_TASK_NOTIFICATION
+    assert rows[0]["status"] == "queued"
+    assert len(submitted) == 1
+    assert submitted[0][0][0] == session_id
+    assert submitted[0][0][1] == "queued-by-user"
+
+
 def test_native_submit_requires_matching_live_identity_and_profile():
     conversation = {"agent_id": "coder", "metadata": {"source": "external_agent_task",
         "externalTaskId": "task-1", "effectivePermissionProfile": "read_only"}}

@@ -261,7 +261,12 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
     monkeypatch.setattr(session_service, "_resolve_session_agent_llm", lambda *a, **kw: None)
     monkeypatch.setattr(session_service, "build_agent_context", lambda *a, **kw: None)
     task = {"taskId": "eat-local", "workspace": workspace, "profile": profile}
-    monkeypatch.setattr(runtime, "verified_task_runtime", lambda **kwargs: task if profile else None)
+    def verified_runtime(**kwargs):
+        metadata = kwargs.get("metadata")
+        if not isinstance(metadata, dict) or metadata.get("source") != "external_agent_task":
+            return None
+        return task if profile else None
+    monkeypatch.setattr(runtime, "verified_task_runtime", verified_runtime)
     from contextlib import nullcontext
     from types import SimpleNamespace
     bindings = []
@@ -287,11 +292,19 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
     control = session_service.SessionTurnControl(session_id="session-1", turn_id="turn-1")
     registration = {"task_id": "eat-local", "session_id": "session-1", "agent_id": "coder"}
     register_external_session(**registration, launcher_local=launcher_local)
+    ordinary_binding = {}
     try:
         worker._run_session_turn_impl({"session_id": "session-1", "turn_id": "turn-1",
             "turn_control": control, "agent_id": "coder", "user_message": original,
             "user_message_source": "external_agent_task", "message_metadata": {"source": "external_agent_task",
                 "taskId": "eat-local", "effectivePermissionProfile": profile or "workspace_write"}})
+        bindings.clear()
+        prompts.clear()
+        worker._run_session_turn_impl({"session_id": "session-1", "turn_id": "turn-2",
+            "turn_control": session_service.SessionTurnControl(session_id="session-1", turn_id="turn-2"),
+            "agent_id": "coder", "user_message": "ordinary follow-up",
+            "user_message_source": "raw", "raw_user_message_source": "raw", "message_metadata": {}})
+        ordinary_binding = dict(bindings[-1])
     finally:
         unregister_external_session(**registration)
     assert "continuation" in calls
@@ -313,6 +326,9 @@ def test_local_worker_preparation_preserves_launcher_boundary(monkeypatch, tmp_p
         assert ("Run real tests" in assignment) is (profile == "workspace_write")
         assert ("record_local_reuse_evidence_tool" in assignment) is (profile == "workspace_write")
         assert ("read-only assignment" in assignment) is (profile == "read_only")
+    assert ordinary_binding["runtime_tool_source"] == ""
+    assert ordinary_binding["runtime_tool_grants"] is None
+    assert ordinary_binding["turn_message_source"] == "raw"
 
 
 def test_expired_local_task_loses_execution_grant_and_is_stopped_by_reconcile(tmp_path):

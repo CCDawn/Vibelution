@@ -160,7 +160,7 @@ def test_continuation_lost_acceptance_never_redispatches_or_drops_binding(tmp_pa
 @pytest.mark.parametrize("mutate_at_freeze", [False, True])
 def test_external_tool_executes_frozen_arguments_even_if_event_listener_mutates_them(monkeypatch, runtime_source, mutate_at_freeze):
     runtime = {"sessionId": "snapshot-session", "agentId": "snapshot-agent", "turnId": "turn-1",
-               "runtimeToolSource": runtime_source}
+               "runtimeToolSource": runtime_source, "turnMessageSource": "external_agent_task"}
     monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda **_kwargs: runtime)
     register_external_session(task_id="task-1", session_id=runtime["sessionId"], agent_id=runtime["agentId"])
     if mutate_at_freeze:
@@ -198,6 +198,35 @@ def test_external_tool_executes_frozen_arguments_even_if_event_listener_mutates_
     assert result == "ok"
     assert observed == [{"payload": {"value": "original"}, "force": True}]
     assert called == [{"payload": {"value": "original"}, "timeout": 7}]
+
+
+def test_ordinary_turn_in_registered_external_session_does_not_use_external_binding(monkeypatch):
+    runtime = {"sessionId": "ordinary-session", "agentId": "ordinary-agent", "turnId": "turn-user",
+               "runtimeToolSource": "", "turnMessageSource": "raw"}
+    monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda **_kwargs: runtime)
+    register_external_session(task_id="task-ordinary", session_id=runtime["sessionId"],
+                              agent_id=runtime["agentId"])
+    executor = ToolExecutor()
+    observed, called = [], []
+    def authorize(_name, _call, args, **kwargs):
+        observed.append({"args": deepcopy(args), "options": deepcopy(kwargs)})
+        return SimpleNamespace(allowed=True, enforced=False)
+    monkeypatch.setattr(executor, "_check_canonical_execution_authorization", authorize)
+    monkeypatch.setattr(executor, "_check_runtime_block", lambda *_args: None)
+    monkeypatch.setattr(executor, "_check_readonly_subagent_block", lambda *_args: None)
+    executor.register_tool("ordinary_turn_probe", lambda payload: called.append(payload) or "ok")
+    try:
+        result, _ = executor.execute(
+            "ordinary_turn_probe", {"payload": {"value": "original"}}, tool_call_id="call-user")
+    finally:
+        unregister_external_session(task_id="task-ordinary", session_id=runtime["sessionId"],
+                                    agent_id=runtime["agentId"])
+    assert result == "ok"
+    assert len(observed) == 1
+    assert observed[0]["args"] == {"payload": {"value": "original"}}
+    assert "external_arguments_json" not in observed[0]["options"]
+    assert "external_execution_arguments_json" not in observed[0]["options"]
+    assert called == [{"payload": {"value": "original"}}]
 
 
 def test_unregistered_external_session_fails_closed(monkeypatch):

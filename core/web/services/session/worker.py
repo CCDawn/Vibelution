@@ -1047,9 +1047,17 @@ def _session_context_internal_auto_continue_max_turns(context: dict[str, Any]) -
     return s.INTERNAL_AUTO_CONTINUE_MAX_TURNS
 
 
+def _is_external_agent_turn_context(context: dict[str, Any]) -> bool:
+    metadata = context.get("message_metadata") if isinstance(context.get("message_metadata"), dict) else {}
+    return (
+        str(context.get("user_message_source") or "").strip() == "external_agent_task"
+        or str(context.get("raw_user_message_source") or "").strip() == "external_agent_task"
+        or str(metadata.get("source") or "").strip() == "external_agent_task"
+    )
+
+
 def _external_agent_runtime_permission_profile(context: dict[str, Any]) -> str:
-    if (str(context.get("user_message_source") or "").strip() != "external_agent_task"
-            and str(context.get("raw_user_message_source") or "").strip() != "external_agent_task"):
+    if not _is_external_agent_turn_context(context):
         return ""
     metadata = context.get("message_metadata") if isinstance(context.get("message_metadata"), dict) else {}
     if str(metadata.get("source") or "").strip() != "external_agent_task":
@@ -1520,7 +1528,13 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
         if supervised_runtime_tool_grants is not None
         else ""
     )
+    external_turn_context = _is_external_agent_turn_context(context)
     external_runtime_permission_profile = _external_agent_runtime_permission_profile(context)
+    normalized_turn_message_source = (
+        "external_agent_task"
+        if external_turn_context
+        else str(context.get("user_message_source") or context.get("raw_user_message_source") or "").strip()
+    )
     from core.web.services.external_agent.approval_binding import registered_launcher_session
     from core.web.services.local_assistant.runtime import task_assignment_context, verified_task_runtime
     local_assistant_task = verified_task_runtime(project_root=s.PROJECT_ROOT, session_id=session_id,
@@ -1534,11 +1548,12 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
         from core.web.services.local_assistant.policy import local_runtime_tool_grants, LOCAL_RUNTIME_SOURCE_PREFIX
         runtime_tool_grants = list(local_runtime_tool_grants(local_assistant_task["profile"]))
         runtime_tool_source = LOCAL_RUNTIME_SOURCE_PREFIX + local_assistant_task["profile"]
-    elif registered_launcher_session(session_id=session_id, agent_id=agent_id):
+    elif external_turn_context and registered_launcher_session(session_id=session_id, agent_id=agent_id):
         from core.web.services.local_assistant.policy import LOCAL_RUNTIME_SOURCE_PREFIX
 
         # The task's identity survives a revoked lease or missing workspace.
         # Never recover the wider third-party grant when that local check fails.
+        # Ordinary user turns in the same session keep the Agent's own policy.
         runtime_tool_grants = []
         runtime_tool_source = LOCAL_RUNTIME_SOURCE_PREFIX + "inactive"
     runtime_metadata: dict[str, Any] = {}
@@ -2102,6 +2117,7 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
                 supervised_role=supervised_runtime_role,
                 runtime_tool_grants=runtime_tool_grants,
                 runtime_tool_source=runtime_tool_source,
+                turn_message_source=normalized_turn_message_source,
                 runtime_metadata=runtime_metadata,
             ),
             s.mental_model_enabled_override(mental_model_enabled),

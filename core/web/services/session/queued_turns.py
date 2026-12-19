@@ -1357,7 +1357,13 @@ def _claim_drain_batch(session_id: str) -> list[dict[str, Any]]:
                 continue
             kept.append(row)
         rows = kept
-        index = next((i for i, row in enumerate(rows) if row["status"] == "queued"), -1)
+        from core.web.services.external_agent.approval_binding import is_external_session
+        external_session = is_external_session(conversation)
+        index = next((
+            i for i, row in enumerate(rows)
+            if row["status"] == "queued"
+            and (not external_session or _row_kind(row) == KIND_USER)
+        ), -1)
         if index >= 0:
             end = index + 1
             if _row_kind(rows[index]) in RUNTIME_NOTICE_KINDS:
@@ -1534,8 +1540,10 @@ def drain_session_queued_turns(session_id: str) -> bool:
             conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
             if is_external_session(conversation):
                 rows = session_queued_turn_rows(conversation)
-                next_row = next((row for row in rows if row.get("status") == "queued"), None)
-                if next_row is None or _row_kind(next_row) != KIND_USER:
+                if not any(
+                    row.get("status") == "queued" and _row_kind(row) == KIND_USER
+                    for row in rows
+                ):
                     # Machine queue sources lack the external task's permission
                     # profile. Leave those rows untouched for explicit recovery;
                     # ordinary user rows may drain normally.

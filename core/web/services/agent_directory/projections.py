@@ -1125,6 +1125,7 @@ def active_agent_runtime(
     supervised_role: str = "",
     runtime_tool_grants: Iterable[Any] | None = None,
     runtime_tool_source: str = "",
+    turn_message_source: str = "",
     runtime_metadata: dict[str, Any] | None = None,
 ):
     s = _service()
@@ -1224,6 +1225,7 @@ def active_agent_runtime(
             else None
         ),
         "runtimeToolSource": str(runtime_tool_source or "").strip(),
+        "turnMessageSource": str(turn_message_source or "").strip(),
         "runtimeMetadata": copy.deepcopy(runtime_metadata)
         if isinstance(runtime_metadata, dict)
         else {},

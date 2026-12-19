@@ -171,6 +171,31 @@ def test_missing_decision_in_agent_context_fails_closed(monkeypatch):
     assert calls == []
 
 
+def test_ordinary_turn_in_registered_external_session_uses_normal_authorization(monkeypatch):
+    from core.web.services.external_agent.approval_binding import (
+        register_external_session,
+        unregister_external_session,
+    )
+
+    _runtime(monkeypatch)
+    base_runtime = agent_directory_service.current_agent_runtime()
+    monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: {
+        **base_runtime,
+        "sessionId": "external-ordinary-session",
+        "turnMessageSource": "raw",
+        "runtimeToolSource": "",
+    })
+    tool_authorization_service.clear_execution_authorization()
+    register_external_session(task_id="task-ordinary", session_id="external-ordinary-session", agent_id="agent-a")
+    try:
+        result = tool_authorization_service.authorize_tool_execution(
+            tool_name="allowed_tool", tool_call_id="call-a", tool_args={})
+    finally:
+        unregister_external_session(task_id="task-ordinary", session_id="external-ordinary-session", agent_id="agent-a")
+        tool_authorization_service.clear_execution_authorization()
+    assert result.code == "missing_decision"
+
+
 def test_non_agent_system_execution_keeps_existing_executor_contract(monkeypatch):
     monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: {})
     tool_authorization_service.clear_execution_authorization()

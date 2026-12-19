@@ -959,12 +959,13 @@ class ToolExecutor:
         external_func = None
         from core.web.services.external_agent.approval_binding import (
             ApprovalBindingError, external_session_task, freeze_arguments, freeze_execution_arguments,
-            registered_external_task,
         )
         try:
-            registered_task = registered_external_task(session_id=runtime_identity.get("sessionId", ""),
-                                                       agent_id=runtime_identity.get("agentId", ""))
-            if registered_task or str(runtime.get("runtimeToolSource") or "").startswith("external_agent_task:"):
+            external_turn = (
+                str(runtime.get("turnMessageSource") or "").strip() == "external_agent_task"
+                or str(runtime.get("runtimeToolSource") or "").strip().startswith("external_agent_task:")
+            )
+            if external_turn:
                 external_session_task(session_id=runtime_identity.get("sessionId", ""),
                                       agent_id=runtime_identity.get("agentId", ""))
                 external_arguments_json = freeze_arguments(tool_args)

@@ -833,12 +833,14 @@ def authorize_tool_execution(
             reset_reminder_recovery_call()
     external_task_id = ""
     from core.web.services.external_agent.approval_binding import (
-        ApprovalBindingError, external_session_task, freeze_arguments, registered_external_task,
+        ApprovalBindingError, external_session_task, freeze_arguments,
     )
     try:
-        external_task_id = registered_external_task(session_id=str(runtime.get("sessionId") or ""),
-                                                    agent_id=runtime_agent_id)
-        if external_task_id or str(runtime.get("runtimeToolSource") or "").startswith("external_agent_task:"):
+        external_turn = (
+            str(runtime.get("turnMessageSource") or "").strip() == "external_agent_task"
+            or str(runtime.get("runtimeToolSource") or "").strip().startswith("external_agent_task:")
+        )
+        if external_turn:
             external_task_id = external_session_task(
                 session_id=str(runtime.get("sessionId") or ""), agent_id=runtime_agent_id,
             )
