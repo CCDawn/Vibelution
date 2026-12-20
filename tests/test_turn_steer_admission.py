@@ -62,7 +62,7 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
-    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id: {
+    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id, **_kwargs: {
         "messages": [{
             "role": "assistant",
             "turnId": turn_id,
@@ -154,13 +154,19 @@ def test_event_controller_signals_after_journal_before_detail_projection(
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
 
-    detail_calls: list[bool] = []
+    detail_calls: list[dict] = []
+    published_details: list[tuple[str, dict]] = []
+    original_publish = session_service._publish_session_detail_snapshot
+
+    def capture_publish(target: str, *, detail=None) -> None:
+        published_details.append((target, detail))
+        original_publish(target, detail=detail)
 
     def build_detail(_session_id: str, *_args, **_kwargs) -> dict:
         assert recorded_event.is_set(), "detail was built before the guide signal"
         assert EVENT_TURN_STEER in recorded_event.journal_events_at_signal
         assert EVENT_USER_MESSAGE in recorded_event.journal_events_at_signal
-        detail_calls.append(True)
+        detail_calls.append(dict(_kwargs))
         return {
             "id": session_id,
             "messages": [{
@@ -171,11 +177,15 @@ def test_event_controller_signals_after_journal_before_detail_projection(
         }
 
     monkeypatch.setattr(session_service, "get_session_detail", build_detail)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", capture_publish)
 
     result = submit.submit_session_guidance(session_id, guidance, mode="safe")
 
     assert result["guidanceDelivery"] == "guide"
-    assert detail_calls
+    assert detail_calls == [{"message_limit": 10, "transcript_scope": "window"}]
+    assert len(published_details) == 1
+    assert published_details[0][0] == session_id
+    assert published_details[0][1]["messages"] is result["messages"]
     events = load_conversation_events(tmp_path, session_id)
     steer_events = [event for event in events if event.event_type == EVENT_TURN_STEER]
     assert [(event.payload.get("delivery"), event.payload.get("disposition")) for event in steer_events] == [
@@ -188,6 +198,113 @@ def test_event_controller_signals_after_journal_before_detail_projection(
     ]
     assert len(user_copies) == 1
     assert "guidanceAnchor" not in user_copies[0].payload["metadata"]
+
+
+def test_guide_receipt_single_bounded_window_keeps_older_history(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from core.chat.conversation_ledger import (
+        EVENT_ASSISTANT_MESSAGE,
+        EVENT_TURN_STARTED,
+        append_conversation_event,
+    )
+
+    session_id = "session-guidance-window"
+    turn_id = "turn-guidance-window"
+    guidance = "show only the live window"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(session_service, "_schedule_session_queued_turn_drain", lambda _session_id: None)
+    _seed_submittable_sessions(tmp_path, [session_id])
+    for index in range(1, 8):
+        history_turn_id = f"turn-history-{index}"
+        append_conversation_event(
+            tmp_path,
+            session_id,
+            history_turn_id,
+            EVENT_USER_MESSAGE,
+            status="recorded",
+            payload={"content": f"history question {index}"},
+        )
+        append_conversation_event(
+            tmp_path,
+            session_id,
+            history_turn_id,
+            EVENT_ASSISTANT_MESSAGE,
+            status="completed",
+            payload={"content": f"history answer {index}"},
+        )
+    append_conversation_event(
+        tmp_path,
+        session_id,
+        turn_id,
+        EVENT_TURN_STARTED,
+        status="running",
+        visible_in_model=False,
+    )
+
+    class _OpenTurnControl:
+        turn_id = "turn-guidance-window"
+        guidance_event = threading.Event()
+
+        def snapshot(self) -> dict:
+            return {
+                "turnId": self.turn_id,
+                "releasedToUser": False,
+                "stopRequested": False,
+                "stopRequestedAt": "",
+                "stopReason": "",
+            }
+
+    monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
+
+    real_get_detail = session_service.get_session_detail
+    detail_calls: list[dict] = []
+
+    def tracking_get_detail(target: str, *args, **kwargs):
+        detail_calls.append({"target": target, **kwargs})
+        return real_get_detail(target, *args, **kwargs)
+
+    published_details: list[tuple[str, dict]] = []
+    real_publish = session_service._publish_session_detail_snapshot
+
+    def tracking_publish(target: str, *, detail=None) -> None:
+        published_details.append((target, detail))
+        real_publish(target, detail=detail)
+
+    monkeypatch.setattr(session_service, "get_session_detail", tracking_get_detail)
+    monkeypatch.setattr(session_service, "_publish_session_detail_snapshot", tracking_publish)
+
+    result = submit.submit_session_guidance(session_id, guidance, mode="safe")
+
+    assert result["guidanceDelivery"] == "guide"
+    assert str(result.get("id") or result.get("sessionId") or "") == session_id
+    assert detail_calls == [{
+        "target": session_id,
+        "message_limit": 10,
+        "transcript_scope": "window",
+    }]
+    assert len(published_details) == 1
+    assert published_details[0][0] == session_id
+    assert published_details[0][1]["messages"] is result["messages"]
+    assert len(result["messages"]) == 10
+
+    window = result["messageWindow"]
+    assert window["hasEarlier"] is True
+    assert window["oldestMessageIndex"] > 1
+    earlier = real_get_detail(
+        session_id,
+        message_limit=10,
+        before_message_index=window["oldestMessageIndex"],
+        transcript_scope="window",
+    )
+    assert earlier is not None
+    assert any(message.get("content") == "history question 1" for message in earlier["messages"])
+    assert any(
+        event.event_type == EVENT_USER_MESSAGE
+        and event.payload.get("content") == "history question 1"
+        for event in load_conversation_events(tmp_path, session_id)
+    )
 
 
 def test_busy_queue_admission_and_promotion_share_one_steer_id(tmp_path: Path, monkeypatch) -> None:
@@ -320,7 +437,7 @@ def test_guide_message_carries_delivery_metadata_and_injection_identity(tmp_path
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
     live_prefix = "旧流🌟"
-    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id: {
+    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id, **_kwargs: {
         "messages": [{
             "role": "assistant",
             "turnId": turn_id,

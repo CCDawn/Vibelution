@@ -1174,10 +1174,10 @@ def _submit_session_guidance_locked(
     if not conversation_id:
         raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
 
-    def session_detail() -> dict:
+    def session_detail(**kwargs: Any) -> dict:
         # Project the transcript only where it is consumed, after signalling
         # a live turn. The admission lock already protects the durable write.
-        detail = s.get_session_detail(conversation_id)
+        detail = s.get_session_detail(conversation_id, **kwargs)
         if detail is None:
             raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
         return detail
@@ -1511,11 +1511,14 @@ def _submit_session_guidance_locked(
             stopped["guidanceDelivery"] = "interrupt"
         return stopped
 
-    # Keep stream publication on its own bounded, busy-throttled hydration.
-    # Passing the full receipt detail would skip the pre-hydration throttle
-    # and send an unwindowed transcript to stream subscribers.
-    s._publish_session_detail_snapshot(conversation_id)
-    return {**session_detail(), "guidanceDelivery": guidance_delivery}
+    # Build the bounded receipt once after the durable write and guide signal,
+    # then reuse it for stream publication and the HTTP response.
+    detail = session_detail(
+        message_limit=s._SESSION_STREAM_DETAIL_MESSAGE_LIMIT,
+        transcript_scope=s._SESSION_STREAM_DETAIL_TRANSCRIPT_SCOPE,
+    )
+    s._publish_session_detail_snapshot(conversation_id, detail=detail)
+    return {**detail, "guidanceDelivery": guidance_delivery}
 
 
 def _settle_session_submit_admission_failure(

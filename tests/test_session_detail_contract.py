@@ -1220,7 +1220,7 @@ def test_session_detail_snapshot_publish_uses_windowed_detail_by_default(monkeyp
     assert captured_calls == [
         {
             "sessionId": "session-live",
-            "messageLimit": 40,
+            "messageLimit": 10,
             "beforeMessageIndex": None,
             "transcriptScope": "window",
         }

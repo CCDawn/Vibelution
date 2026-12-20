@@ -521,7 +521,7 @@ export function ConversationProcessDisclosure({
             />
           </VButton>
         </div>
-        {showLiveActivity && liveActivity ? (
+        {!workExpanded && showLiveActivity && liveActivity ? (
           <div
             className={styles.flowLiveActivity}
             data-codex-process-live-activity="true"

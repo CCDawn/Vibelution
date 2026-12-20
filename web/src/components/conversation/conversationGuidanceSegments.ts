@@ -198,7 +198,7 @@ export function projectGuidanceWorkSegments(messages: ConversationMessage[]): Co
   return messages.flatMap((message) => replacements.get(message) ?? (removed.has(message) ? [] : [message]));
 }
 
-/** Waiting guides share the live region so they cannot virtualize growing work. */
+/** Keep the trailing turn's contiguous work and inserted guidance live, even after settlement. */
 export function conversationLiveTailStartIndex(messages: ConversationMessage[]): number {
   let index = messages.length;
   let turnId = "";
@@ -206,8 +206,6 @@ export function conversationLiveTailStartIndex(messages: ConversationMessage[]):
   while (index > 0) {
     const message = messages[index - 1];
     if (isSteerGuidanceMessage(message)) {
-      // 尾部等待行和紧贴最后工作段之前的同轮插入行一起留在普通流；
-      // 更早的工作段仍是边界，避免把前面的历史段一起拉进 live 区。
       if (!turnId || turnId === guidanceTurnId(message)) {
         turnId = guidanceTurnId(message) || turnId;
         index -= 1;
@@ -215,12 +213,8 @@ export function conversationLiveTailStartIndex(messages: ConversationMessage[]):
       }
       break;
     }
-    const nextTurn = message.role === "assistant" ? message.turnId : "";
-    if (!nextTurn || (turnId && turnId !== nextTurn)) break;
-    // Keep the latest answer in normal flow on settlement. Moving it into
-    // the measured host here would remount the whole Markdown subtree.
-    if (!assistantTurnIsInFlight(message) && hasTailAssistant) break;
-    turnId = nextTurn;
+    if (message.role !== "assistant" || !message.turnId || (turnId && turnId !== message.turnId)) break;
+    turnId = message.turnId;
     hasTailAssistant = true;
     index -= 1;
   }

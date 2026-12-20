@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ConversationProcessDisclosure } from "./ConversationProcessDisclosure";
+import { ThoughtStreamingSummary } from "./conversationThoughtUnits";
 import type { CodexTranscriptCell } from "./codexTranscriptCells";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -191,6 +192,93 @@ it("keeps the collapsed flow live activity visible outside hidden work with tick
     await act(async () => root.unmount());
     host.remove();
     vi.useRealTimers();
+  }
+});
+
+it("shows a running thought only in the expanded timeline and keeps live progress when collapsed", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const liveThought = "The same English sentence";
+  const runningThought: CodexTranscriptCell = {
+    id: "thought-running",
+    kind: "reasoning_summary",
+    messageId: "m1",
+    status: "running",
+    tone: "running",
+    text: liveThought,
+  };
+  const completedTool: CodexTranscriptCell = {
+    id: "tool-completed",
+    kind: "tool_call",
+    messageId: "m1",
+    status: "completed",
+    tone: "neutral",
+    title: "read_file",
+    summary: "读取配置",
+    text: "读取配置",
+  };
+  const failedTool: CodexTranscriptCell = {
+    id: "tool-failed",
+    kind: "tool_call",
+    messageId: "m1",
+    status: "failed",
+    tone: "error",
+    title: "write_file",
+    summary: "写入失败",
+    text: "权限不足",
+  };
+  const cells = [completedTool, failedTool, runningThought];
+  const segments = [
+    {
+      key: "work:thought",
+      kind: "work" as const,
+      node: (
+        <section data-timeline-thought>
+          <span>深度思考</span>
+          <ThoughtStreamingSummary text={liveThought} />
+        </section>
+      ),
+    },
+    { key: "work:tool", kind: "work" as const, tools: [completedTool], node: <div data-timeline-tool>读取配置</div> },
+    { key: "work:error", kind: "work" as const, tools: [failedTool], node: <div data-timeline-error>执行失败</div> },
+    { key: "answer:final", kind: "answer" as const, node: <div data-codex-final-response>最终答复</div> },
+  ];
+  const render = (workExpanded: boolean) => root.render(
+    <ConversationProcessDisclosure
+      cells={cells}
+      language="zh"
+      presentation="flow"
+      turnStreaming
+      turnInProgress
+      activeStage="model_thinking"
+      workExpanded={workExpanded}
+      segments={segments}
+    >
+      {null}
+    </ConversationProcessDisclosure>,
+  );
+  const liveActivity = () => host.querySelector<HTMLElement>('[data-codex-process-live-activity="true"]');
+  try {
+    await act(async () => render(true));
+    expect(host.querySelector('[data-codex-process-work-expanded="true"]')).not.toBeNull();
+    expect(liveActivity()).toBeNull();
+    expect(host.textContent?.match(new RegExp(liveThought, "g"))).toHaveLength(1);
+    expect(host.querySelector("[data-timeline-thought]")?.closest("[hidden], [inert]")).toBeNull();
+    expect(host.querySelector("[data-timeline-tool]")?.textContent).toBe("读取配置");
+    expect(host.querySelector("[data-timeline-error]")?.textContent).toBe("执行失败");
+    expect(host.querySelector("[data-codex-final-response]")?.textContent).toBe("最终答复");
+
+    await act(async () => render(false));
+    expect(liveActivity()?.getAttribute("data-codex-process-live-activity-kind")).toBe("reasoning");
+    expect(liveActivity()?.textContent).toBe(liveThought);
+    expect(host.querySelector("[data-timeline-thought]")?.closest("[hidden][inert]")).not.toBeNull();
+    expect(host.querySelectorAll('[data-codex-tool-summary="true"]')).toHaveLength(2);
+    expect(host.querySelector('[data-codex-tool-summary-state="failed"]')).not.toBeNull();
+    expect(host.querySelector("[data-codex-final-response]")?.textContent).toBe("最终答复");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
   }
 });
 
