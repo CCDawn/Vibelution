@@ -52,7 +52,13 @@
         "todo_write",
         "intent_alignment_card",
         "intent_alignment_merge",
-        "read_file_tool"
+        "read_file_tool",
+        "agent_directory_tool",
+        "dispatch_task_tool",
+        "list_tasks_tool",
+        "wait_task_tool",
+        "cancel_task_tool",
+        "finish_task_tool"
       ],
       "expected_preferred_tools": [
         "exec_command",

@@ -24,6 +24,7 @@ from .self_evolution_candidate_target_contract import (
     validate_candidate_changes,
 )
 from .self_evolution_autonomous_loop_service import AutonomousLoopHooks
+from .supervised_runtime_contract import EVOLUTION_COMMUNICATION_TOOL_NAMES
 
 
 RuntimeCallable = Callable[[dict[str, Any]], dict[str, Any]]
@@ -39,6 +40,7 @@ EXECUTOR_VALIDATION_MAX_ITERATIONS = 8
 OBSERVER_RUNTIME_TOOLS = (
     "grep_search_tool",
     "code_symbol_tool",
+    *EVOLUTION_COMMUNICATION_TOOL_NAMES,
 )
 EXECUTOR_RUNTIME_TOOLS = (
     "open_evolution_transaction_tool",
@@ -47,15 +49,18 @@ EXECUTOR_RUNTIME_TOOLS = (
     "code_symbol_tool",
     "apply_patch_tool",
     "write_file_tool",
+    *EVOLUTION_COMMUNICATION_TOOL_NAMES,
 )
 EXECUTOR_MUTATION_TOOLS = (
     "apply_patch_tool",
     "write_file_tool",
+    *EVOLUTION_COMMUNICATION_TOOL_NAMES,
 )
 EXECUTOR_VALIDATION_TOOLS = (
     "close_evolution_transaction_tool",
     "cli_tool",
     "python_lint_tool",
+    *EVOLUTION_COMMUNICATION_TOOL_NAMES,
 )
 EXPLICIT_TARGET_SCOPE_CUES = (
     "必须且只能",

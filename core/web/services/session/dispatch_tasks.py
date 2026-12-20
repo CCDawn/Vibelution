@@ -182,6 +182,10 @@ def dispatch_task(source_session_id: str, *, instruction: str, agent_id: str = "
         else:
             receipt = s.submit_session_message(
                 target, instruction, client_submission_id=token, message_source="session_task_dispatch",
+                message_metadata={
+                    "sessionTaskId": task_id,
+                    "sessionTaskSourceSessionId": source,
+                },
                 include_started_turn_id=True, lightweight_response=True,
             )
             turn = receipt.get("startedTurnId") or receipt.get("turnId")

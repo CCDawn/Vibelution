@@ -1,11 +1,16 @@
-"""Runtime-only tool contract for supervised evolution roles."""
+"""Runtime-only tool contract for evolution roles."""
 
 from __future__ import annotations
 
 from typing import Any
 
 
-SUPERVISED_ROLE_CONTRACT_VERSION = 4
+SUPERVISED_ROLE_CONTRACT_VERSION = 5
+
+EVOLUTION_COMMUNICATION_TOOL_NAMES: tuple[str, ...] = (
+    "agent_message_tool",
+    "agent_directory_tool",
+)
 
 SUPERVISED_ROLE_RUNTIME_TOOLS: dict[str, tuple[str, ...]] = {
     "baseline": (
@@ -15,6 +20,7 @@ SUPERVISED_ROLE_RUNTIME_TOOLS: dict[str, tuple[str, ...]] = {
         "code_symbol_tool",
         "cli_tool",
         "python_lint_tool",
+        *EVOLUTION_COMMUNICATION_TOOL_NAMES,
     ),
     "candidate": (
         "open_evolution_transaction_tool",
@@ -26,6 +32,7 @@ SUPERVISED_ROLE_RUNTIME_TOOLS: dict[str, tuple[str, ...]] = {
         "read_file_tool",
         "cli_tool",
         "python_lint_tool",
+        *EVOLUTION_COMMUNICATION_TOOL_NAMES,
     ),
     "baseline_self_edit": (
         "open_evolution_transaction_tool",
@@ -36,10 +43,11 @@ SUPERVISED_ROLE_RUNTIME_TOOLS: dict[str, tuple[str, ...]] = {
         "read_file_tool",
         "cli_tool",
         "python_lint_tool",
+        *EVOLUTION_COMMUNICATION_TOOL_NAMES,
     ),
-    "reviewer": (),
-    "auditor": (),
-    "judge": (),
+    "reviewer": (*EVOLUTION_COMMUNICATION_TOOL_NAMES,),
+    "auditor": (*EVOLUTION_COMMUNICATION_TOOL_NAMES,),
+    "judge": (*EVOLUTION_COMMUNICATION_TOOL_NAMES,),
 }
 
 

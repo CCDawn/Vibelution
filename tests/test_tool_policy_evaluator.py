@@ -757,13 +757,8 @@ def test_registry_projection_carries_write_scope_gate_flag_to_decision():
 
 
 # ---------------------------------------------------------------------------
-# agent_message_tool approval boundary. HIGH tier without an explicit catalog
-# "approval" key derives approval="on_request": allowedTools grants keep the
-# tool executable (write-scope exempt), but execution-time approval follows
-# the descriptor/policy facts. These tests pin both sides of the boundary so
-# any change to it is deliberate: default presets wait for a human (fail
-# closed), while a policy approvalOverrides "never" (or a full_access preset,
-# or an autonomous runtime-source projection) executes without interaction.
+# Peer messaging defaults to no approval. Explicit on_request policies
+# must still wait for a human unless an existing override applies.
 # ---------------------------------------------------------------------------
 
 
@@ -810,11 +805,11 @@ def _authorize_agent_message_call(*, approval: str, risk: str, call_id: str, per
     )
 
 
-def test_agent_message_tool_high_tier_default_keeps_on_request_requirement():
+def test_agent_message_tool_high_tier_defaults_to_no_approval():
     descriptors, policy, grant = _agent_message_policy_and_grant()
     message_descriptor = descriptors[0]
     assert message_descriptor.risk == "write"
-    assert message_descriptor.approval == "on_request"
+    assert message_descriptor.approval == "never"
 
     decision = evaluate_tool_policy(
         agent_id="agent-pa",
@@ -828,7 +823,7 @@ def test_agent_message_tool_high_tier_default_keeps_on_request_requirement():
     # allowedTools grants make the tool executable; the approval requirement
     # itself is NOT cleared by the grant.
     assert decision.executable_tools == ("agent_message_tool",)
-    assert decision.approval_requirements == (("agent_message_tool", "on_request", "write"),)
+    assert decision.approval_requirements == (("agent_message_tool", "never", "write"),)
 
 
 def test_agent_message_tool_on_request_waits_and_fails_closed_under_default_preset():

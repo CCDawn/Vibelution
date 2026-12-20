@@ -2393,10 +2393,15 @@ def test_agent_inbox_message_api_can_wake_target_agent_and_consume_message(tmp_p
     assert alpha_consumed[0]["metadata"]["kernelTaskId"]
 
 
-def test_agent_inbox_message_wake_skips_busy_target_without_consuming(tmp_path, monkeypatch):
+def test_agent_inbox_message_wake_queues_busy_target_and_consumes_inbox(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
+    monkeypatch.setattr(
+        session_service,
+        "_SESSION_EXECUTOR",
+        SimpleNamespace(submit=lambda *_args, **_kwargs: None),
+    )
     session_service._set_session_running(beta["id"], True, turn_id="turn-busy")
     try:
         response = client.post(
@@ -2412,19 +2417,28 @@ def test_agent_inbox_message_wake_skips_busy_target_without_consuming(tmp_path, 
 
     assert response.status_code == 201, response.text
     payload = response.json()
-    assert payload["delivery"]["wakeStatus"] == "skipped_busy"
-    pending = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending")
-    assert [item["messageId"] for item in pending] == [payload["messageId"]]
+    assert payload["delivery"]["deliveryMode"] == "queued"
+    assert payload["delivery"]["wakeStatus"] == "queued"
+    queued = session_service.list_session_queued_turns(beta["id"])
+    assert len(queued) == 1
+    assert queued[0]["status"] == "queued"
+    assert "Beta，忙完后再看这个问题。" in queued[0]["content"]
+    pending = agent_directory_service.list_agent_inbox_messages_for_agent(
+        beta["agentId"],
+        status="pending",
+    )
+    assert pending == []
+    consumed = agent_directory_service.list_agent_inbox_messages_for_agent(
+        beta["agentId"],
+        status="consumed",
+    )
+    assert [item["messageId"] for item in consumed] == [payload["messageId"]]
+    assert consumed[0]["consumedBySessionId"] == beta["id"]
+    assert consumed[0]["consumedByTurnId"] == ""
     detail = session_service.get_session_detail(beta["id"])
-    # A pending receipt is a read-time UI row, not a consumed inbox message or
-    # a native transcript item. Keep the busy-target assertion at that boundary.
-    assert len(detail["messages"]) == 1
-    receipt = detail["messages"][0]
-    assert receipt["turnId"] == ""
-    assert receipt["metadata"]["pendingReceipt"] is True
-    assert receipt["metadata"]["messageId"] == payload["messageId"]
+    # The queued turn is durable queue state, not a native transcript item yet.
+    assert detail["messages"] == []
     assert session_service.get_session_detail(beta["id"], include_secondary=False)["messages"] == []
-    assert agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="consumed") == []
 
 
 def test_agent_inbox_busy_message_wakes_once_after_session_release(tmp_path, monkeypatch):
@@ -2473,14 +2487,25 @@ def test_agent_inbox_busy_message_wakes_once_after_session_release(tmp_path, mon
                 "wakeTarget": True,
             },
         )
+        assert response.status_code == 201, response.text
+        payload = response.json()
+        assert payload["delivery"]["deliveryMode"] == "queued"
+        assert payload["delivery"]["wakeStatus"] == "queued"
+        queued = session_service.list_session_queued_turns(beta["id"])
+        assert len(queued) == 1
+        assert "Beta，空闲后自动处理这条私信。" in queued[0]["content"]
+        pending = agent_directory_service.list_agent_inbox_messages_for_agent(
+            beta["agentId"],
+            status="pending",
+        )
+        assert pending == []
+        consumed = agent_directory_service.list_agent_inbox_messages_for_agent(
+            beta["agentId"],
+            status="consumed",
+        )
+        assert [item["messageId"] for item in consumed] == [payload["messageId"]]
     finally:
         session_service._set_session_running(beta["id"], False, turn_id="turn-busy")
-
-    assert response.status_code == 201, response.text
-    payload = response.json()
-    assert payload["delivery"]["wakeStatus"] == "skipped_busy"
-    pending = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending")
-    assert pending[0]["metadata"]["wakeRequested"] is True
 
     released_context = {
         "session_id": beta["id"],
@@ -2495,10 +2520,11 @@ def test_agent_inbox_busy_message_wakes_once_after_session_release(tmp_path, mon
         if "Beta，空闲后自动处理这条私信。" in prompt
     ]
     assert len(matching_prompts) == 1
+    assert session_service.list_session_queued_turns(beta["id"]) == []
     assert agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending") == []
     consumed = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="consumed")
     assert [item["messageId"] for item in consumed] == [payload["messageId"]]
-    assert "agent_inbox.idle_drain_started" in runtime_event_codes
+    assert runtime_event_codes.count("agent_inbox.wake_queued") == 1
 
 
 def test_agent_inbox_startup_recovery_wakes_persisted_message_once(tmp_path, monkeypatch):
@@ -2702,32 +2728,55 @@ def test_agent_inbox_startup_recovery_leaves_mailbox_only_message_pending(tmp_pa
     assert [item["messageId"] for item in pending] == [message["messageId"]]
 
 
-def test_agent_inbox_startup_recovery_leaves_busy_target_pending(tmp_path, monkeypatch):
+def test_agent_inbox_startup_recovery_queues_busy_target_and_consumes_inbox(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
-    started = []
+    submitted = []
     monkeypatch.setattr(
         session_service,
         "submit_session_message",
-        lambda *args, **kwargs: started.append((args, kwargs)) or {"startedTurnId": "unexpected"},
+        lambda *args, **kwargs: submitted.append((args, kwargs)) or {"startedTurnId": "turn-after-release"},
+    )
+    monkeypatch.setattr(
+        session_service,
+        "_SESSION_EXECUTOR",
+        SimpleNamespace(submit=lambda fn, context: fn(context)),
     )
     message = agent_directory_service.write_agent_inbox_message(
         beta["agentId"],
         source_agent_id=alpha["agentId"],
-        content="目标忙碌时继续留在持久化邮箱。",
+        content="目标忙碌时先进入持久化队列。",
         metadata={"wakeRequested": True},
     )
     session_service._set_session_running(beta["id"], True, turn_id="turn-busy")
     try:
         summary = session_service.recover_wakeable_agent_inbox_messages_on_startup()
+        assert submitted == []
+        assert summary["wakeStatusCounts"] == {"queued": 1}
+        queued = session_service.list_session_queued_turns(beta["id"])
+        assert len(queued) == 1
+        assert queued[0]["status"] == "queued"
+        assert "目标忙碌时先进入持久化队列。" in queued[0]["content"]
+        pending = agent_directory_service.list_agent_inbox_messages_for_agent(
+            beta["agentId"],
+            status="pending",
+        )
+        assert pending == []
+        consumed = agent_directory_service.list_agent_inbox_messages_for_agent(
+            beta["agentId"],
+            status="consumed",
+        )
+        assert [item["messageId"] for item in consumed] == [message["messageId"]]
+        assert consumed[0]["consumedBySessionId"] == beta["id"]
     finally:
         session_service._set_session_running(beta["id"], False, turn_id="turn-busy")
 
-    assert started == []
-    assert summary["wakeStatusCounts"] == {"skipped_busy": 1}
-    pending = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending")
-    assert [item["messageId"] for item in pending] == [message["messageId"]]
+    assert len(submitted) == 1
+    submitted_args, _submitted_kwargs = submitted[0]
+    assert submitted_args[0] == beta["id"]
+    assert "目标忙碌时先进入持久化队列。" in submitted_args[1]
+    assert session_service.list_session_queued_turns(beta["id"]) == []
 
 
 def test_agent_inbox_startup_recovery_does_not_consume_archived_target(tmp_path, monkeypatch):
@@ -3191,7 +3240,12 @@ def test_agent_message_tool_can_wake_secondary_session_for_same_agent(tmp_path, 
     assert consumed[0]["messageId"] == payload["messageId"]
     assert consumed[0]["consumedByTurnId"] == payload["delivery"]["turnId"]
     alpha_detail = session_service.get_session_detail(alpha["id"])
-    assert alpha_detail["messages"] == []
+    replies = [m for m in alpha_detail["messages"] if m["role"] == "user"]
+    assert len(replies) == 1
+    assert replies[0]["metadata"]["inboxKind"] == "agent_inbox_reply"
+    assert replies[0]["metadata"]["sourceSessionId"] == beta["id"]
+    assert replies[0]["metadata"]["targetSessionId"] == alpha["id"]
+    assert len(captured["prompts"]) == 2
 
 
 def test_research_org_inbox_wake_carries_communication_metadata_to_conversation(tmp_path, monkeypatch):

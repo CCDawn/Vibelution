@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.web.services import runtime_task_registry as runtime_tasks
-from core.web.services.session import dispatch_tasks, queued_turns
+from core.web.services.session import dispatch_tasks, queued_turns, submit
 
 
 PARENT = "session-source"
@@ -236,8 +236,13 @@ def test_dispatch_creates_hidden_ordinary_session_and_is_request_idempotent(env)
     assert len(env.fake.submit_calls) == 1
     submitted = env.fake.submit_calls[0]
     assert submitted["session_id"] == result["sessionId"]
+    assert submitted["content"] == "分析这批销售数据"
     assert submitted["message_source"] == "session_task_dispatch"
     assert submitted["client_submission_id"].startswith(f"session-task:{result['taskId']}:")
+    assert submitted["message_metadata"] == {
+        "sessionTaskId": result["taskId"],
+        "sessionTaskSourceSessionId": PARENT,
+    }
 
     snapshot = env.store.get_task(result["taskId"])
     assert snapshot["kind"] == "session_task"
@@ -293,8 +298,10 @@ def test_live_rework_uses_guidance_on_same_turn_without_new_execution(env):
     assert len(env.fake.guidance_calls) == 1
     guidance = env.fake.guidance_calls[0]
     assert guidance["session_id"] == initial["sessionId"]
+    assert guidance["content"] == "补充核对四季度"
     assert guidance["mode"] == "safe"
     assert guidance["client_submission_id"].startswith(f"session-task:{initial['taskId']}:")
+    assert "message_metadata" not in guidance
     history = env.store.get_task(initial["taskId"])["turnHistory"]
     assert len(history[0]["guidances"]) == 1
     assert history[0]["guidances"][0]["instruction"] == "补充核对四季度"
@@ -332,6 +339,11 @@ def test_settled_rework_opens_next_turn_and_old_turn_cannot_settle_it(env):
     assert len(env.fake.create_calls) == 1
     assert len(env.fake.submit_calls) == 2
     assert len(env.fake.guidance_calls) == 0
+    assert env.fake.submit_calls[1]["content"] == "按新口径返工"
+    assert env.fake.submit_calls[1]["message_metadata"] == {
+        "sessionTaskId": initial["taskId"],
+        "sessionTaskSourceSessionId": PARENT,
+    }
 
     # Replaying the old terminal callback cannot settle turn-2.
     assert dispatch_tasks.notify_dispatch_task_return(target, turn_id="turn-1") is None
@@ -587,3 +599,30 @@ def test_finish_retires_only_own_settled_target_and_keeps_result(env, monkeypatc
     assert deleted == [target]
     with pytest.raises(env.fake.SessionValidationError):
         dispatch_tasks.dispatch_task(PARENT, task_id=key, instruction="another")
+
+
+def test_dispatch_effective_prompt_exposes_real_ids_and_bounded_reply_path():
+    metadata = {
+        "sessionTaskId": "task-real-42",
+        "sessionTaskSourceSessionId": "session-origin-7",
+    }
+
+    prompt = submit._session_task_dispatch_prompt(metadata)
+
+    assert "task-real-42" in prompt
+    assert "session-origin-7" in prompt
+    assert (
+        'agent_message_tool(target_session="session-origin-7", '
+        'thread_id="task-real-42", content="...")'
+    ) in prompt
+    assert (
+        'dispatch_task_tool(task_id="task-real-42", instruction="...")'
+    ) in prompt
+    assert "wake_target=false" in prompt
+    assert "不要再用 `agent_message_tool`" in prompt
+    assert "任务登记表" in prompt
+    assert submit._session_task_dispatch_prompt({}) == ""
+    assert submit._session_task_dispatch_prompt({"sessionTaskId": "task-only"}) == ""
+    effective = submit._with_session_task_dispatch_prompt("用户原始任务正文", metadata)
+    assert effective.startswith("用户原始任务正文\n\n## 会话任务")
+    assert submit._with_session_task_dispatch_prompt("用户原始任务正文", {}) == "用户原始任务正文"

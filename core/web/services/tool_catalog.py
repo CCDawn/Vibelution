@@ -579,11 +579,12 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["agent_message", "wake"],
         "riskTags": ["cross_agent_message", "can_wake_agent"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
     },
     "dispatch_task_tool": {
         "category": "agent_collaboration",
         "capabilityTags": ["task_dispatch", "agent_collaboration", "delegation"],
-        "riskTags": ["task_state_write", "can_start_agent"],
+        "riskTags": ["team_workflow_state_write", "can_wake_agent"],
         "permissionTier": HIGH_PERMISSION_TIER,
         "approval": "never",
     },
@@ -604,14 +605,14 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
     "finish_task_tool": {
         "category": "agent_collaboration",
         "capabilityTags": ["task_dispatch", "lifecycle"],
-        "riskTags": ["task_state_write"],
+        "riskTags": ["team_workflow_state_write"],
         "permissionTier": HIGH_PERMISSION_TIER,
         "approval": "never",
     },
     "cancel_task_tool": {
         "category": "agent_collaboration",
         "capabilityTags": ["task_dispatch", "control"],
-        "riskTags": ["task_state_write"],
+        "riskTags": ["team_workflow_state_write"],
         "permissionTier": HIGH_PERMISSION_TIER,
         "approval": "never",
     },
@@ -620,6 +621,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["agent_discovery", "conversation_index", "read_only"],
         "riskTags": ["session_data_access"],
         "permissionTier": MEDIUM_PERMISSION_TIER,
+        "approval": "never",
     },
     "agent_create_tool": {
         "category": "agent_collaboration",

@@ -1704,6 +1704,44 @@ def _secret_attachment_prompt_block(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+def _session_task_dispatch_prompt(message_metadata: Mapping[str, Any] | None) -> str:
+    """Render real task/session identities from structured dispatch metadata."""
+    metadata = message_metadata if isinstance(message_metadata, Mapping) else {}
+    task_id = str(metadata.get("sessionTaskId") or "").strip()
+    source_session_id = str(metadata.get("sessionTaskSourceSessionId") or "").strip()
+    if not task_id or not source_session_id:
+        return ""
+    return "\n".join([
+        "## 会话任务",
+        f"- 真实任务ID：`{task_id}`",
+        f"- 发起会话ID：`{source_session_id}`",
+        (
+            "- 需要主动报进度、提问或请求决策时，调用 "
+            f"`agent_message_tool(target_session=\"{source_session_id}\", "
+            f"thread_id=\"{task_id}\", content=\"...\")`，并在 `content` 中写明 "
+            f"`任务ID: {task_id}`。纯进度留痕可设 `wake_target=false`；需要发起方回答或决策时保持唤醒。"
+        ),
+        (
+            f"- 发起方会用 `dispatch_task_tool(task_id=\"{task_id}\", instruction=\"...\")` "
+            "回复和推进同一任务（可多轮）；收到新引导后继续原任务，不要另建任务。"
+        ),
+        (
+            "- 最终结果由正常结束本轮交给任务登记表自动回传一次；不要再用 "
+            "`agent_message_tool` 发送最终结果、确认或致谢，避免重复回信与来回自动唤醒。"
+        ),
+    ])
+
+
+def _with_session_task_dispatch_prompt(
+    effective_user_message: str,
+    message_metadata: Mapping[str, Any] | None,
+) -> str:
+    prompt = _session_task_dispatch_prompt(message_metadata)
+    if not prompt:
+        return effective_user_message
+    return "\n\n".join(part for part in (effective_user_message, prompt) if part)
+
+
 def _empty_session_submit_error(s: Any, lang: str) -> Any:
     return s.SessionValidationError(
         s.text_for(
@@ -2616,6 +2654,10 @@ def submit_session_message(
             effective_user_message = "\n\n".join(
                 part for part in (effective_user_message, stage_task_continuation_prompt) if part
             )
+        effective_user_message = _with_session_task_dispatch_prompt(
+            effective_user_message,
+            persisted_message_metadata,
+        )
         reference_prompt_block = s._session_reference_prompt_block(session_references)
         knowledge_prompt_block = conversation_references.knowledge_file_reference_prompt_block(
             knowledge_file_reference_rows,

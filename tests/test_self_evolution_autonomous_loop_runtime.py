@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -229,10 +230,14 @@ def test_runtime_hooks_use_one_observer_context_then_isolated_executor():
     assert turn_calls[0]["runtime_tool_grants"] == [
         "grep_search_tool",
         "code_symbol_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[1]["runtime_tool_grants"] == [
         "grep_search_tool",
         "code_symbol_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[0]["max_iterations"] == 4
     assert turn_calls[1]["max_iterations"] == 3
@@ -247,6 +252,8 @@ def test_runtime_hooks_use_one_observer_context_then_isolated_executor():
         "code_symbol_tool",
         "apply_patch_tool",
         "write_file_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[2]["max_iterations"] == 12
     assert "12 次" in turn_calls[2]["prompt"]
@@ -269,9 +276,10 @@ def test_runtime_hooks_use_one_observer_context_then_isolated_executor():
     assert turn_calls[2]["binding"]["workspacePath"] == (
         "C:/workspace/self-loop-candidate"
     )
+    root = Path(turn_calls[2]["binding"]["workspacePath"]).resolve()
     assert turn_calls[2]["allowed_target_paths"] == [
-        "C:\\workspace\\self-loop-candidate\\core\\example.py",
-        "C:\\workspace\\self-loop-candidate\\tests\\test_example.py",
+        str(root / "core" / "example.py"),
+        str(root / "tests" / "test_example.py"),
     ]
     assert "不得执行评分" in turn_calls[2]["prompt"]
     assert observation["conversationSessionId"] == "session-observer"
@@ -1035,6 +1043,8 @@ def test_runtime_retries_executor_once_when_first_turn_only_repeats_the_plan(
     assert turn_calls[1]["runtime_tool_grants"] == [
         "apply_patch_tool",
         "write_file_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[1]["max_iterations"] == 1
     assert "第一项工具调用必须产生文件修改" in turn_calls[1]["prompt"]
@@ -1046,6 +1056,8 @@ def test_runtime_retries_executor_once_when_first_turn_only_repeats_the_plan(
         "close_evolution_transaction_tool",
         "cli_tool",
         "python_lint_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[2]["max_iterations"] == 8
     assert "候选已经产生文件变更" in turn_calls[2]["prompt"]
@@ -1155,12 +1167,16 @@ def test_runtime_retries_executor_once_when_first_turn_only_inspects_candidate(
     assert turn_calls[1]["runtime_tool_grants"] == [
         "apply_patch_tool",
         "write_file_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[2]["runtime_tool_grants"] == [
         "open_evolution_transaction_tool",
         "close_evolution_transaction_tool",
         "cli_tool",
         "python_lint_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert "新的验证轮次必须重新开账" in turn_calls[2]["prompt"]
     assert candidate["changedFiles"] == ["tests/test_example.py"]
@@ -1277,6 +1293,8 @@ def test_runtime_recovers_once_when_executor_exhausts_before_mutation(
     assert turn_calls[1]["runtime_tool_grants"] == [
         "apply_patch_tool",
         "write_file_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[1]["max_iterations"] == 1
     assert turn_calls[2]["carryover"] == {
@@ -1287,6 +1305,8 @@ def test_runtime_recovers_once_when_executor_exhausts_before_mutation(
         "close_evolution_transaction_tool",
         "cli_tool",
         "python_lint_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
     ]
     assert turn_calls[2]["max_iterations"] == 8
     assert candidate["changedFiles"] == ["core/example.py"]

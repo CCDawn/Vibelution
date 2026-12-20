@@ -733,10 +733,9 @@ def _deliver_event_to_recipients_in_project(
                                     },
                                 )
                         delivery["historyStatus"] = "deferred"
-                    elif wake_status == "skipped_in_flight" or (
+                    elif wake_status in {"queued", "skipped_in_flight"} or (
                             subscription_origin and wake_status == "skipped_waiting_for_person"):
-                        # Another wake for the same message is in flight and will
-                        # land the body; appending here would double-land it.
+                        # The session queue or another in-flight wake owns delivery.
                         delivery["historyStatus"] = "deferred"
                     elif wake_status.startswith("skipped"):
                         # Permanent skip reasons (invalid session, owner mismatch,

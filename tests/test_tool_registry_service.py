@@ -195,7 +195,7 @@ def test_tool_registry_lists_builtins_as_protected(tmp_path, monkeypatch):
     task_tool = next(item for item in payload["tools"] if item["name"] == "dispatch_task_tool")
     assert task_tool["category"] == "agent_collaboration"
     assert task_tool["permissionTier"] == "high"
-    assert "task_state_write" in task_tool["riskTags"]
+    assert set(task_tool["riskTags"]) == {"team_workflow_state_write", "can_wake_agent"}
     list_task_tool = next(item for item in payload["tools"] if item["name"] == "list_tasks_tool")
     assert list_task_tool["category"] == "agent_collaboration"
     assert list_task_tool["permissionTier"] == "low"

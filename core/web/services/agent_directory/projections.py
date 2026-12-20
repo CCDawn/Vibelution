@@ -1132,11 +1132,16 @@ def active_agent_runtime(
     agent = s.get_agent(agent_id) if agent_id else None
     agent_snapshot = copy.deepcopy(agent) if isinstance(agent, dict) else {}
     normalized_supervised_role = str(supervised_role or "").strip()
-    grants = (
-        s._tool_name_list(runtime_tool_grants or [])
-        if runtime_tool_grants is not None
-        else s.supervised_role_runtime_tools(normalized_supervised_role)
-    )
+    if runtime_tool_grants is not None:
+        grants = s._tool_name_list(runtime_tool_grants)
+    elif normalized_supervised_role:
+        grants = s.supervised_role_runtime_tools(normalized_supervised_role)
+    elif agent_snapshot and s._fixed_role_tool_policy_kind(agent_snapshot) == "no_tools":
+        # Fixed evolution roles have no persistent tools. In an ordinary chat
+        # they use the same collaboration tools as their peers.
+        grants = list(s.TASK_DISPATCH_DEFAULT_TOOL_NAMES)
+    else:
+        grants = []
     metadata = (
         agent_snapshot.get("metadata")
         if isinstance(agent_snapshot.get("metadata"), dict)

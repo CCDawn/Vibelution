@@ -281,6 +281,7 @@ def _agent_message_tool_sent_to_source(
     tool_calls: list[dict[str, Any]],
     *,
     source_agent_id: str,
+    source_session_id: str = "",
 ) -> bool:
     s = _service()
     normalized_source_agent_id = str(source_agent_id or "").strip()
@@ -289,9 +290,18 @@ def _agent_message_tool_sent_to_source(
     for tool_call in list(tool_calls or []):
         if not isinstance(tool_call, dict):
             continue
-        if s._tool_call_name(tool_call) != "agent_message_tool":
+        name = s._tool_call_name(tool_call)
+        if name not in ("agent_message_tool", "dispatch_task_tool"):
             continue
         result_payload = s._parse_agent_message_tool_result(tool_call)
+        target = str(result_payload.get("targetSessionId") or "").strip()
+        if source_session_id and target and target != source_session_id:
+            continue
+        if name == "dispatch_task_tool":
+            if (target and target == source_session_id and result_payload.get("taskId")
+                    and result_payload.get("turnId") and result_payload.get("agentId") == normalized_source_agent_id):
+                return True
+            continue
         if (
             result_payload.get("ok") is True
             and result_payload.get("status") in ("sent", "partial")
