@@ -158,8 +158,8 @@ def create_team(
         team = {
             "teamId": team_id,
             "name": normalized_name,
-            "description": trim_lines(description or "", max_lines=8).strip(),
-            "purpose": trim_lines(purpose or "", max_lines=4).strip(),
+            "description": (description or "").strip(),
+            "purpose": (purpose or "").strip(),
             "status": s.DEFAULT_TEAM_STATUS,
             "members": normalized_members,
             "linkedChatRoomId": "",
@@ -303,9 +303,9 @@ def update_team(
                 raise s.TeamServiceError("Team name is required.")
             team["name"] = normalized_name
         if description is not None:
-            team["description"] = trim_lines(description or "", max_lines=8).strip()
+            team["description"] = (description or "").strip()
         if purpose is not None:
-            team["purpose"] = trim_lines(purpose or "", max_lines=4).strip()
+            team["purpose"] = (purpose or "").strip()
         if status is not None:
             normalized_status = str(status or "").strip().lower() or s.DEFAULT_TEAM_STATUS
             if normalized_status not in s.TEAM_STATUSES:

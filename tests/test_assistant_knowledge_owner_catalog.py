@@ -126,6 +126,22 @@ def test_missing_damaged_and_unknown_ownership_is_explicit_and_read_only(owner_e
     assert snapshot(env) == before
 
 
+def test_owners_without_library_directories_are_reported_without_provisioning(owner_env):
+    from core.web.services.external_management.contracts import TeamKnowledgeResponse
+    env = owner_env
+    for path in (env.path, env.agent_path):
+        path.unlink()
+        path.parent.rmdir()
+    before = snapshot(env)
+    result = read(env)
+    assert result["status"] == "available" and result["total"] == 1
+    assert "without a knowledge directory: 2" in result["coverage"]
+    page = TeamKnowledgeResponse.model_validate(catalog.read_team_knowledge_directory(
+        env.root, env.directory, "team-a"))
+    assert page.total == 0 and page.coverage.startswith("No knowledge directory")
+    assert snapshot(env) == before
+
+
 def test_empty_existing_metadata_is_distinct_from_missing_authority(owner_env):
     env = owner_env
     env.agent_path.write_text('{"schemaVersion":1,"knowledgeBases":[]}', encoding="utf-8")

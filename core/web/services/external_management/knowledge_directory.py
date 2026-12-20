@@ -42,6 +42,7 @@ class _Sources(ExistingStateSnapshot):
     def __init__(self, root, directory, workspace):
         self.snapshots = []
         self._payloads = {}
+        self.absent_libraries = set()
         self._workspace_token = None
         self.bytes_remaining = 64 * 1024 * 1024
         self.project_root, self.directory = root, directory
@@ -53,6 +54,29 @@ class _Sources(ExistingStateSnapshot):
         if any(not isinstance(part, str) or not part or part in {".", ".."} or "/" in part or "\\" in part for part in parts):
             raise ValueError("Invalid authority path")
         return self.lexical_root.joinpath(*parts)
+
+    def library_absent(self, plural, owner_id):
+        # An existing owner may never have used knowledge. A missing file
+        # inside an existing library is different: it must still fail closed.
+        path = self.path(plural, owner_id, "knowledge")
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            if not check_path(path.parent).is_dir():
+                raise ValueError("Missing owner directory")
+            self.absent_libraries.add(path)
+            return True
+        return False
+
+    def verify_absences(self):
+        for path in self.absent_libraries:
+            if not check_path(path.parent).is_dir():
+                raise ValueError("Owner directory disappeared")
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError("Knowledge directory appeared during read")
 
     def read_json(self, path, *, strict=False, max_bytes=_METADATA_LIMIT):
         if path in self._payloads:
@@ -196,6 +220,7 @@ def _existing_sources(project_root, directory):
         sources = _Sources(root, directory, workspace)
         yield sources, knowledge
         with pinned_source_files(sources.snapshots) if sources.snapshots else nullcontext():
+            sources.verify_absences()
             if os.environ.get(config_paths.DATA_HOME_ENV, "") != data_env:
                 raise ValueError("Data home changed")
             check_binding()
@@ -230,6 +255,10 @@ def read_team_knowledge_directory(project_root: Path, directory, team_id: str, *
             team = teams.get(requested)
             if team is None or team["private"] or team["row"]["status"] != "active":
                 raise ValueError("Unavailable Team")
+            if sources.library_absent("teams", requested):
+                return {"teamId": requested, "knowledgeBases": [], "total": 0, "offset": offset,
+                        "nextOffset": None, "untrustedContent": True, "requiredScopes": list(REQUIRED_SCOPES),
+                        "coverage": "No knowledge directory exists for this Team. No library metadata was initialized or read."}
             payload = sources.read_json(sources.path("teams", requested, "knowledge", "knowledge_bases.json"), strict=True)
             rows = payload.get("knowledgeBases")
             if (type(payload.get("schemaVersion")) is not int or payload["schemaVersion"] != knowledge.SCHEMA_VERSION
@@ -414,6 +443,8 @@ def read_knowledge_directory(project_root: Path, directory, *, owner_type: str =
                     unavailable += 1
                 for kind, identity, owner_row in selected:
                     try:
+                        if sources.library_absent(plural, identity):
+                            continue
                         payload = sources.read_json(sources.path(plural, identity, "knowledge", "knowledge_bases.json"), strict=True)
                         bases = _catalog_base_ids(payload, knowledge, kind, identity)
                         owner_rows = []
@@ -438,6 +469,7 @@ def read_knowledge_directory(project_root: Path, directory, *, owner_type: str =
                         "sources": sorted((str(item.path.relative_to(sources.lexical_root)), item.sha256)
                                           for item in sources.snapshots),
                         "libraries": {key: sorted(value) for key, value in scans.items()},
+                        "absent": sorted(str(path.relative_to(sources.lexical_root)) for path in sources.absent_libraries),
                         "filter": [args.owner_type, args.owner_id, args.query],
                         "issues": sorted(issues), "unavailable": unavailable}
             digest = hashlib.sha256(json.dumps(revision, ensure_ascii=False, sort_keys=True,
@@ -455,7 +487,8 @@ def read_knowledge_directory(project_root: Path, directory, *, owner_type: str =
                 total=len(rows), offset=args.offset, nextOffset=initial_end if initial_end < len(rows) else None,
                 digest=digest, unavailableOwnerCount=min(unavailable, _MAX_BASES), issues=sorted(issues),
                 requiredScopes=list(KNOWLEDGE_CATALOG_SCOPES),
-                coverage="Existing native owner/library metadata only. Missing, damaged or unknown-owner authorities are reported; "
+                coverage=f"Owners without a knowledge directory: {len(sources.absent_libraries)}. "
+                    "Existing native owner/library metadata only. Missing, damaged or unknown-owner authorities are reported; "
                     "total counts only verified matching libraries. Metadata files include ACLs/descriptions but no bodies are opened. "
                     "Catalog visibility grants no Agent permissions or body access.").model_dump()
             # Leave room for Launcher project/source wrappers within the

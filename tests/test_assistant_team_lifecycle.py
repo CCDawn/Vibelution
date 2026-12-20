@@ -81,6 +81,33 @@ def test_lifecycle_requires_real_operator_and_matching_native_root(lifecycle_env
     assert changed.value.code == "TARGET_BINDING_CHANGED"
 
 
+def test_team_text_round_trips_beyond_preview_lines(lifecycle_env):
+    control = _control()
+    description = "\n".join(f"Member {index}" for index in range(9)) + "\n\nIndependent review"
+    purpose = "\n".join(f"Goal {index}" for index in range(6))
+    with server_operator_scope("operator-test", roles=("operator",)):
+        created = control.create_team({"name": "Round trip", "description": description, "purpose": purpose})
+        tid = created["resourceId"]
+        assert control.read_team(tid)["description"] == description
+        assert _row(tid)["purpose"] == purpose
+        updates = {"description": description + "\nStop if rejected", "purpose": purpose + "\nVerify"}
+        result = control.update_team({"team_id": tid, "expected_team_fingerprint": created["fingerprint"],
+                                      "updates": updates})
+        assert result["verified"]
+        assert all(control.read_team(tid)[key] == text for key, text in updates.items())
+
+
+def test_silent_description_loss_is_not_acknowledged(lifecycle_env, monkeypatch):
+    control = _control()
+    with server_operator_scope("operator-test", roles=("operator",)):
+        created = control.create_team({"name": "Verify storage"})
+        monkeypatch.setattr(team_service, "update_team", lambda *a, **kw: None)
+        with pytest.raises(ManagementError) as exc:
+            control.update_team({"team_id": created["resourceId"], "expected_team_fingerprint": created["fingerprint"],
+                                 "updates": {"description": "Must be saved"}})
+        assert exc.value.code == "OPERATION_UNCONFIRMED"
+
+
 def test_create_add_remove_and_archive_use_real_native_owners(lifecycle_env):
     control = _control()
     agent_id = lifecycle_env["outsider"]["agentId"]

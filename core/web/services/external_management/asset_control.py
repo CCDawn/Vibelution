@@ -95,7 +95,12 @@ class AssetControl:
     def update_team(self, parameters, marker=None):
         from core.web.services.team import team_admission
         from core.web.services.team.team_crud import TeamStateConflictError, _reject_locked_team_update
+        from core.chat.chat_task_types import trim_lines
         args = _validate(TeamUpdate, parameters)
+        updates = args.updates.model_dump(exclude_unset=True)
+        expected = {key: value.strip() for key, value in updates.items() if key in {"description", "purpose"}}
+        if args.updates.name is not None:
+            expected["name"] = trim_lines(args.updates.name, max_lines=1).strip()
         owner = self._team_owner()
         try:
             with owner._TEAM_LOCK:
@@ -108,6 +113,7 @@ class AssetControl:
                     members = owner._normalize_members(
                         [row.model_dump() for row in args.updates.members], require_active=True)
                     owner._ensure_members_can_join_team(members, owner._load_index(), args.team_id)
+                    expected["members"] = members
         except owner.TeamLockedError:
             raise _error("TEAM_LOCKED") from None
         except owner.TeamServiceError:
@@ -115,10 +121,11 @@ class AssetControl:
         try:
             # CAS belongs to the native initial metadata commit. Keep its
             # existing lock boundaries during linked Session/canvas follow-up.
-            owner.update_team(args.team_id, expected_fingerprint=args.expected_team_fingerprint,
-                              **args.updates.model_dump(exclude_unset=True))
+            owner.update_team(args.team_id, expected_fingerprint=args.expected_team_fingerprint, **updates)
             with owner._TEAM_LOCK:
                 after = self._team_snapshot(owner, args.team_id)
+                if any(after.get(key) != value for key, value in expected.items()):
+                    raise ValueError("Native Team update could not be verified")
         except TeamStateConflictError:
             raise _error("STATE_CONFLICT") from None
         except Exception:

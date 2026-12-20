@@ -80,7 +80,7 @@ TEAM_LIFECYCLE_ACTION_SCOPES = {
     "team_member_remove": "teams:write", "team_archive": "teams:archive",
 }
 TEAM_LIFECYCLE_ACTION_HELP = {
-    "team_create": "经原生管理审批创建普通自定义团队，成员须为 active Agent 且只能属于一个 active 团队；原生流程会建立成员会话、关联群聊和画布。OPERATION_UNCONFIRMED 表示可能已有副作用，须核查，禁止重放。",
+    "team_create": "经原生管理审批创建普通自定义团队，成员须为 active Agent 且只能属于一个 active 团队，入队后不可再单独派遣；优先复用已有团队，按需选用最少成员。原生流程会建立成员会话、关联群聊和画布。OPERATION_UNCONFIRMED 表示可能已有副作用，须核查，禁止重放。",
     "team_member_add": "经原生管理审批为团队增加一个成员；先读取团队 fingerprint 并原样传回，拒绝重复成员、过期版本、系统/归档团队和归档入场占用。沿用原生成员唯一归属、会话及群聊同步规则。OPERATION_UNCONFIRMED 须核查，禁止重放。",
     "team_member_remove": "经原生管理审批从团队移除一个成员，保留该 Agent 和会话历史；先读取团队 fingerprint 并原样传回，拒绝不存在的成员、过期版本、系统/归档团队和归档入场占用。OPERATION_UNCONFIRMED 须核查，禁止重放。",
     "team_archive": "经原生管理审批删除团队，实际沿用平台归档：归档团队及其成员 Agent、封存成员全部会话、删除团队全部归属群聊，移除成员在其他群聊的关联，并按原生规则解散因此变空的群聊。主关联群聊 ID 不是全部影响范围。须先读 team_archive_preview，并原样绑定 fingerprint、全部 memberAgentIds 和 linkedChatRoomId；需要 teams:archive 与 agents:archive 授权，拒绝系统/归档团队及原生忙碌状态。OPERATION_UNCONFIRMED 可能已有部分级联副作用，须核查，禁止重放。",

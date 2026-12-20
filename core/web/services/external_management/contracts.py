@@ -829,7 +829,7 @@ class AgentDirectoryQuery(Closed):
     @model_validator(mode="after")
     def pinned_continuation(self):
         if self.offset and self.expected_revision is None:
-            raise ValueError("Continuation requires a directory revision")
+            raise ValueError("Continuation requires a directory revision: pass expected_revision=revision with offset=nextOffset")
         return self
 
 
@@ -941,12 +941,15 @@ class TeamKnowledgeResponse(UntrustedResponse):
     offset: int = Field(ge=0, le=10_000)
     nextOffset: int | None = Field(ge=0, le=10_000)
     requiredScopes: list[Scope]
-    coverage: Literal["Existing metadata for one validated ordinary active Team only; the metadata JSON contains ACL and descriptions, which are decoded but never returned or used as Agent authorization. No bodies, statistics or Agent libraries are read."]
+    coverage: Literal["No knowledge directory exists for this Team. No library metadata was initialized or read.",
+                      "Existing metadata for one validated ordinary active Team only; the metadata JSON contains ACL and descriptions, which are decoded but never returned or used as Agent authorization. No bodies, statistics or Agent libraries are read."]
 
     @model_validator(mode="after")
     def coherent_page(self):
         ids = [item.id for item in self.knowledgeBases]
         end = self.offset + len(ids)
+        if self.coverage.startswith("No knowledge directory") and self.total:
+            raise ValueError("Absent Team library cannot contain knowledge bases")
         if (self.requiredScopes != ["knowledge:catalog:read", "teams:directory:read"]
                 or ids != sorted(set(ids)) or ids and end > self.total
                 or self.offset < self.total and not ids

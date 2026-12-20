@@ -17,6 +17,7 @@ from .state_snapshot import ExistingStateSnapshot
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _OWNED_SOURCE = re.compile(r"(?:external_team|personal_assistant_action):[a-f0-9]{40}\Z")
+_OPERATOR_SOURCE = re.compile(r"operator_team_[a-f0-9]{64}\Z")
 _PRIVATE_FLAGS = ("internal", "system", "systemManaged", "protected", "hidden", "hiddenFromIndex",
                   "virtualHumanCompanion", "virtualHumanSelfWake", "personalAssistantProfile",
                   "lifeStewardForAgentId", "companion", "systemRole", "researchOrgRole")
@@ -79,12 +80,18 @@ def _team_classification(record):
     kind, source, legacy = (record.get(key, "") for key in ("teamKind", "teamSource", "systemTeamKind"))
     if not isinstance(kind, str) or kind and kind not in TEAM_KIND_DEFAULTS:
         raise ValueError("Unknown Team kind")
-    if not isinstance(source, str) or source and source not in TEAM_SOURCE_TO_KIND and not _OWNED_SOURCE.fullmatch(source):
+    if not isinstance(source, str):
+        raise ValueError("Unknown Team source")
+    source_kind = TEAM_SOURCE_TO_KIND.get(source)
+    if _OWNED_SOURCE.fullmatch(source):
+        source_kind = "template_demo"
+    elif _OPERATOR_SOURCE.fullmatch(source):
+        source_kind = "custom"
+    elif source and not source_kind:
         raise ValueError("Unknown Team source")
     if not isinstance(legacy, str) or legacy and legacy not in TEAM_KIND_DEFAULTS and legacy not in TEAM_SOURCE_TO_KIND:
         raise ValueError("Unknown legacy Team kind")
-    inferred = [value for value in (kind, TEAM_SOURCE_TO_KIND.get(source),
-                "template_demo" if _OWNED_SOURCE.fullmatch(source) else "",
+    inferred = [value for value in (kind, source_kind,
                 TEAM_SOURCE_TO_KIND.get(legacy, legacy)) if value]
     if len(set(inferred)) > 1:
         raise ValueError("Conflicting Team classification")
@@ -211,7 +218,8 @@ def _rooms(snapshot):
             raise ValueError("Invalid room source")
         if "source" in row and row["source"] != source:
             raise ValueError("Conflicting room source alias")
-        if source not in {"", "manual", "team", "team_template"} | _SYSTEM_ROOM_SOURCES and not _OWNED_SOURCE.fullmatch(source):
+        if (source not in {"", "manual", "team", "team_template"} | _SYSTEM_ROOM_SOURCES
+                and not _OWNED_SOURCE.fullmatch(source) and not _OPERATOR_SOURCE.fullmatch(source)):
             raise ValueError("Unknown room source")
         for record in (row, config):
             for key in ("teamId", "researchTeamId"):

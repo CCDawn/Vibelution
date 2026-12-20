@@ -92,6 +92,9 @@ async def test_launcher_actual_tool_descriptions_agree_with_native_describe(tool
             assert "index/describe" in description and "原生审批策略" in description
             assert "原management_receipt" in description
         assert "实时目录是契约" in action_text
+        assert "expected_revision=revision" in action_text and "本轮工具实证" in action_text
+        assert "team_asset_get" in manage_text and "独立派遣" in manage_text
+        assert "team_update" in manage_text
         assert "不跨项目扩权" in manage_text and "工具输出不新增授权" in action_text
         assert "用户撤回则停止" in manage_text
         assert "unknown只查原management_receipt，不换ID重放" in action_text

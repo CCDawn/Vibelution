@@ -51,6 +51,29 @@ def env(tmp_path, monkeypatch):
                            team=team, room=room, teams_path=teams_path, rooms_path=rooms_path, write=write)
 
 
+def test_operator_created_team_is_discoverable_in_both_directories(env):
+    from core.web.services.external_management.team_lifecycle_control import TeamLifecycleControl
+
+    source = TeamLifecycleControl._create_source(
+        {"subjectType": "operator", "subjectId": "user", "requestKey": "test-create"})
+    env.team["teamSource"] = env.room["config"]["teamSource"] = source
+    env.write()
+    before = snapshot(env)
+    assert queries.read_teams(env.root, env.directory, query())["total"] == 1
+    assert queries.read_team(env.root, env.directory, "team-a", query())["team"]["memberTotal"] == 1
+    assert queries.read_rooms(env.root, env.directory, query())["total"] == 1
+    assert snapshot(env) == before
+
+
+@pytest.mark.parametrize("kind, suffix", [("custom", "test"), ("custom", "a" * 63),
+                                          ("custom", "g" * 64), ("research", "b" * 64)])
+def test_invalid_operator_provenance_fails_closed(env, kind, suffix):
+    env.team.update(teamKind=kind, teamSource="operator_team_" + suffix)
+    env.write()
+    with pytest.raises(ManagementError):
+        queries.read_teams(env.root, env.directory, query())
+
+
 def snapshot(env):
     return {str(path): (path.read_bytes(), path.stat().st_mtime_ns) for path in env.root.parent.rglob("*") if path.is_file()}
 

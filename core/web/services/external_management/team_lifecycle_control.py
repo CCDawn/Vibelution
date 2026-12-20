@@ -74,8 +74,8 @@ class TeamLifecycleControl(AssetControl):
             with owner._TEAM_LOCK:
                 after = self._team_snapshot(owner, team_id)
                 if (after.get("name") != name or after.get("members") != members
-                        or after.get("description") != trim_lines(args.description, max_lines=8).strip()
-                        or after.get("purpose") != trim_lines(args.purpose, max_lines=4).strip()
+                        or after.get("description") != args.description.strip()
+                        or after.get("purpose") != args.purpose.strip()
                         or after.get("teamKind") != "custom" or after.get("teamSource") != source
                         or after.get("status") != "active"):
                     raise ValueError("Native Team creation could not be verified")
