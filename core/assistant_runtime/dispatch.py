@@ -396,6 +396,7 @@ def _identity_recovery(exc: BackendClientError, project_id: str) -> dict[str, An
     }
 
 _DISPATCH_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
+_DRAIN_DIGEST_RE = re.compile(r"[a-f0-9]{64}\Z")
 _CLEANUP_SCOPE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}\Z")
 _DRAIN_ADMISSION_TIMEOUT = 5.0
 _DRAIN_RECORD_TIMEOUT = 20.0
@@ -593,6 +594,98 @@ async def _checked_task_receipt(client: Any, task_id: str) -> dict[str, Any]:
     return payload
 
 
+def _drain_record_settled(record: Mapping[str, Any], *, historical: bool = False) -> bool:
+    """Whether one dispatch record proves there is no in-flight native task."""
+    receipt = record.get("receipt")
+    native_task_id = record.get("nativeTaskId")
+    last_error = record.get("lastError")
+    if historical:
+        terminal = (
+            isinstance(receipt, dict)
+            and type(receipt.get("status")) is str
+            and receipt["status"] in TASK_TERMINAL_STATUSES
+            and "pendingApprovals" in receipt
+            and receipt["pendingApprovals"] == []
+            and receipt.get("shouldPoll") is False
+            and receipt.get("error") is None
+            and record.get("capabilityMinted") is True
+            and type(native_task_id) is str
+            and bool(native_task_id)
+            and native_task_id == native_task_id.strip()
+            and receipt.get("taskId") == native_task_id
+            and "lastError" in record
+            and last_error is None
+        )
+    else:
+        terminal = (
+            isinstance(receipt, dict)
+            and type(receipt.get("status")) is str
+            and receipt["status"] in TASK_TERMINAL_STATUSES
+            and isinstance(native_task_id, str) and native_task_id
+            and receipt.get("taskId") == native_task_id
+            and receipt.get("pendingApprovals") in (None, [])
+            and last_error is None
+        )
+    not_submitted = (
+        record.get("capabilityMinted") is False
+        and type(native_task_id) is str
+        and native_task_id == ""
+        and "receipt" in record
+        and receipt is None
+        and isinstance(last_error, dict)
+        and type(last_error.get("code")) is str
+        and last_error["code"] == "DISPATCH_NOT_SUBMITTED"
+    )
+    return terminal or not_submitted
+
+
+def _drain_record_snapshot(record: Mapping[str, Any]) -> str | None:
+    """Canonical JSON keeps strict value changes (for example False -> 0) visible."""
+    try:
+        return json.dumps(record, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _drain_historical_identity(record: Mapping[str, Any], dispatch_id: str) -> bool:
+    """Validate stored identities for an unregistered historical dispatch."""
+    project_id = record.get("projectId")
+    agent_id = record.get("agentId")
+    project_binding = record.get("projectBinding")
+    request_digest = record.get("requestDigest")
+    return (
+        type(record.get("schemaVersion")) is int
+        and record["schemaVersion"] == 1
+        and type(record.get("dispatchId")) is str
+        and record["dispatchId"] == dispatch_id
+        and _DISPATCH_ID.fullmatch(dispatch_id) is not None
+        and type(project_id) is str
+        and bool(project_id)
+        and len(project_id) <= 160
+        and project_id == project_id.strip()
+        and type(project_binding) is str
+        and _DRAIN_DIGEST_RE.fullmatch(project_binding) is not None
+        and type(request_digest) is str
+        and _DRAIN_DIGEST_RE.fullmatch(request_digest) is not None
+        and record.get("clientRequestId") == f"launcher-assistant:{dispatch_id}"
+        and type(agent_id) is str
+        and bool(agent_id)
+        and len(agent_id) <= 200
+        and agent_id == agent_id.strip()
+    )
+
+
+def _drain_record_proof(record: Mapping[str, Any], *, historical_dispatch_id: str | None = None) -> str | None:
+    """Return the canonical snapshot only for a complete settled proof."""
+    historical = historical_dispatch_id is not None
+    if historical and not _drain_historical_identity(record, historical_dispatch_id):
+        return None
+    if not _drain_record_settled(record, historical=historical):
+        return None
+    return _drain_record_snapshot(record)
+
+
 class DispatchDrainFence:
     """Single-owner observation scope; successful proof retains record locks."""
 
@@ -634,16 +727,53 @@ class DispatchDrainFence:
                 blocked = "records_unknown"
                 continue
             ids.append(path.stem)
-        results = await service._refresh_batch(ids, include_terminal=True)
-        if len(results) != len(ids):
-            blocked = "records_unknown"
-        for result in results:
-            receipt = result.get("receipt")
-            if (result.get("lastError") is not None or not isinstance(receipt, dict)
-                    or receipt.get("status") not in TASK_TERMINAL_STATUSES
-                    or not result.get("nativeTaskId") or receipt.get("taskId") != result["nativeTaskId"]
-                    or receipt.get("pendingApprovals") not in (None, [])):
+        id_set = set(ids)
+        if len(id_set) != len(ids):
+            blocked = blocked or "records_unknown"
+        # Prove unregistered history locally under its record lock before any
+        # remote refresh. The seal below repeats the full proof under all locks.
+        proofs: dict[str, tuple[bool, str]] = {}
+        for dispatch_id in ids:
+            try:
+                async with service._dispatch_lock(dispatch_id):
+                    row = service._read(dispatch_id, require_authorized=False)
+                    with service._dispatch_state:
+                        suspended = service._projects_suspended.is_set()
+                        project_id = row.get("projectId")
+                        unregistered = (type(project_id) is str
+                                        and project_id not in service._projects)
+                    if suspended or not unregistered:
+                        continue
+                    snapshot = _drain_record_proof(row, historical_dispatch_id=dispatch_id)
+            except (DispatchError, OSError, ValueError, TypeError):
                 blocked = blocked or "not_terminal"
+                continue
+            if snapshot is None:
+                blocked = blocked or "not_terminal"
+            else:
+                proofs[dispatch_id] = (True, snapshot)
+
+        results = await service._refresh_batch(ids, include_terminal=True)
+        if not isinstance(results, list) or len(results) != len(ids):
+            return {"drained": False, "reason": "records_unknown"}
+        seen: set[str] = set()
+        for result in results:
+            dispatch_id = result.get("dispatchId") if isinstance(result, dict) else None
+            if (type(dispatch_id) is not str or dispatch_id not in id_set or dispatch_id in seen):
+                return {"drained": False, "reason": "records_unknown"}
+            seen.add(dispatch_id)
+        if seen != id_set:
+            return {"drained": False, "reason": "records_unknown"}
+        if not blocked:
+            for result in results:
+                dispatch_id = result["dispatchId"]
+                if dispatch_id in proofs:
+                    continue
+                snapshot = _drain_record_proof(result)
+                if snapshot is None:
+                    blocked = blocked or "not_terminal"
+                else:
+                    proofs[dispatch_id] = (False, snapshot)
         if blocked:
             return {"drained": False, "reason": blocked}
         # Seal only after every remote read settles. Lock all records and
@@ -663,12 +793,31 @@ class DispatchDrainFence:
                 return {"drained": False, "reason": "records_changed"}
             for path in paths:
                 try:
-                    row = service._read(path.stem)
-                    receipt = row.get("receipt")
-                    if (not isinstance(receipt, dict) or receipt.get("status") not in TASK_TERMINAL_STATUSES
-                            or not row.get("nativeTaskId") or receipt.get("taskId") != row["nativeTaskId"]
-                            or receipt.get("pendingApprovals") not in (None, [])
-                            or row.get("lastError") is not None):
+                    dispatch_id = path.stem
+                    expected = proofs.get(dispatch_id)
+                    if expected is None:
+                        return {"drained": False, "reason": "records_changed"}
+                    row = service._read(dispatch_id, require_authorized=False)
+                    with service._dispatch_state:
+                        suspended = service._projects_suspended.is_set()
+                        project_id = row.get("projectId")
+                        registered = (type(project_id) is str
+                                      and project_id in service._projects)
+                    if suspended:
+                        return {"drained": False, "reason": "records_unknown"}
+                    expected_historical, expected_snapshot = expected
+                    if expected_historical:
+                        if registered:
+                            return {"drained": False, "reason": "records_changed"}
+                        snapshot = _drain_record_proof(row, historical_dispatch_id=dispatch_id)
+                    else:
+                        if not registered:
+                            return {"drained": False, "reason": "records_changed"}
+                        project_root = service._project(project_id)
+                        if row.get("projectBinding") != service._binding(project_root):
+                            return {"drained": False, "reason": "records_unknown"}
+                        snapshot = _drain_record_proof(service._public(row))
+                    if snapshot is None or snapshot != expected_snapshot:
                         return {"drained": False, "reason": "records_changed"}
                 except (DispatchError, OSError, ValueError, TypeError):
                     return {"drained": False, "reason": "records_unknown"}
@@ -1996,7 +2145,7 @@ class DispatchService:
                     # The request might never have reached the backend. Keep
                     # its stable key and denial; only an explicit same-payload
                     # retry can start it. A heartbeat never resubmits a prompt.
-                    if exc.code == "UNKNOWN_REQUEST" and not record.get("capabilityMinted"):
+                    if exc.code == "UNKNOWN_REQUEST" and "capabilityMinted" not in record:
                         # Self-heal legacy records (pre-capabilityMinted): the
                         # shared ledger holds no credential for this request,
                         # so it was never submitted. Explicitly marking False
@@ -2371,7 +2520,7 @@ class DispatchService:
                                     else "DISPATCH_STATE_UNKNOWN")
                             code = re.sub(r"[^A-Z0-9_]", "_", str(code).upper())[:80]
                             if (code == "UNKNOWN_REQUEST" and not record.get("nativeTaskId")
-                                    and not record.get("capabilityMinted")):
+                                    and "capabilityMinted" not in record):
                                 # Self-heal legacy records (pre-capabilityMinted):
                                 # the request lookup proved no durable credential
                                 # exists, so this dispatch was never submitted.

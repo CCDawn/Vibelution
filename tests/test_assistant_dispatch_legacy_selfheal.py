@@ -104,6 +104,14 @@ def _strip_capability_flag(service: DispatchService, dispatch_id: str) -> None:
     path.write_text(json.dumps(stored), encoding="utf-8")
 
 
+def _set_capability_flag(service: DispatchService, dispatch_id: str, value: Any) -> Path:
+    path = service._path(dispatch_id)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["capabilityMinted"] = value
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    return path
+
+
 async def _legacy_never_submitted(tmp_path, probe, journal_source, dispatch_id):
     """Create a legacy record whose first dispatch was blocked pre-submission."""
     runtime, _ = journal_source
@@ -219,6 +227,50 @@ async def test_minted_record_keeps_unknown_request_denial_without_heal(tmp_path,
     assert row["lastError"]["code"] == "UNKNOWN_REQUEST"
     stored = json.loads(service._path("minted-lost").read_text(encoding="utf-8"))
     assert stored["capabilityMinted"] is True  # minted state is never downgraded
+    assert "DISPATCH_NOT_SUBMITTED" not in json.dumps(stored)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("flag", [0, None, "", [], {}, 0.0],
+                         ids=["zero", "null", "empty-string", "empty-list", "empty-object", "float-zero"])
+async def test_abnormal_falsey_capability_flag_never_self_heals(tmp_path, journal_source, flag):
+    probe = LookupProbe()
+    dispatch_id = "invalid-flag"
+    service = await _legacy_never_submitted(tmp_path, probe, journal_source, dispatch_id)
+    path = _set_capability_flag(service, dispatch_id, flag)
+
+    # The real refresh path must query the backend for the invalid shape, but
+    # UNKNOWN_REQUEST cannot prove this record was never submitted.
+    rows = await service._refresh_batch([dispatch_id], include_terminal=False)
+    assert any(name == "lookup" and kwargs.get("client_request_id") == f"launcher-assistant:{dispatch_id}"
+               for name, kwargs in probe.calls)
+    assert rows[0]["lastError"]["code"] == "UNKNOWN_REQUEST"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] == flag and type(stored["capabilityMinted"]) is type(flag)
+    assert stored["capabilityMinted"] is not False
+    assert stored["lastError"]["code"] == "UNKNOWN_REQUEST"
+    assert "DISPATCH_NOT_SUBMITTED" not in json.dumps(stored)
+
+    # Reconcile takes the same conservative path and never downgrades the flag.
+    probe.calls.clear()
+    row = await service.reconcile(dispatch_id)
+    assert any(name == "lookup" for name, _ in probe.calls)
+    assert row["lastError"]["code"] == "UNKNOWN_REQUEST"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] == flag and type(stored["capabilityMinted"]) is type(flag)
+    assert stored["capabilityMinted"] is not False
+    assert stored["lastError"]["code"] == "UNKNOWN_REQUEST"
+    assert "DISPATCH_NOT_SUBMITTED" not in json.dumps(stored)
+
+    # Drain must not release an unresolved record carrying the malformed flag.
+    probe.calls.clear()
+    async with service.drain_fence() as fence:
+        assert (await fence.observe())["drained"] is False
+    assert any(name == "lookup" for name, _ in probe.calls)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] == flag and type(stored["capabilityMinted"]) is type(flag)
+    assert stored["capabilityMinted"] is not False
+    assert stored["lastError"]["code"] == "UNKNOWN_REQUEST"
     assert "DISPATCH_NOT_SUBMITTED" not in json.dumps(stored)
 
 

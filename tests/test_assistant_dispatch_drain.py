@@ -21,6 +21,8 @@ class Remote:
         self.start_entered = anyio.Event()
         self.start_release = anyio.Event()
         self.block_start = False
+        self.capabilities = set()
+        self.start_error = None
 
     def factory(self, *_args, **_kwargs):
         return self
@@ -35,7 +37,16 @@ class Remote:
         self.start_entered.set()
         if self.block_start:
             await self.start_release.wait()
+        # The real client persists a capability before the first POST. The
+        # dispatch record marks it after the attempt, even when the response
+        # is lost before acknowledgement.
+        self.capabilities.add(str(kwargs.get("client_request_id") or ""))
+        if self.start_error:
+            raise BackendClientError("start response was not acknowledged", code=self.start_error)
         return {"taskId": "task-1", "status": "running"}
+
+    async def task_capability_present(self, *, client_request_id):
+        return str(client_request_id) in self.capabilities
 
     async def get_task_for_request(self, **kwargs):
         self.calls.append(("lookup", kwargs))
@@ -59,6 +70,113 @@ def service_for(tmp_path, remote):
 
 async def start(service, ident="original"):
     return await service.dispatch("project", agent_id="coder", task="original task", dispatch_id=ident)
+
+
+_DISPATCH_NOT_SUBMITTED_MESSAGE = (
+    "This dispatch was never submitted; no native task exists for it. "
+    "Resend with the same dispatch ID to submit it."
+)
+
+
+def _mark_never_submitted(service, dispatch_id):
+    path = service._path(dispatch_id)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record.update(
+        capabilityMinted=False,
+        nativeTaskId="",
+        receipt=None,
+        lastError={"code": "DISPATCH_NOT_SUBMITTED", "message": _DISPATCH_NOT_SUBMITTED_MESSAGE},
+    )
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path, record
+
+
+async def _unacknowledged_start(service, remote, ident="original", *, code="BACKEND_TIMEOUT"):
+    """Drive a real start that mints a capability but never confirms a task."""
+    remote.start_error = code
+    with pytest.raises(DispatchError) as error:
+        await start(service, ident)
+    assert error.value.code == code
+    remote.start_error = None
+    path = service._path(ident)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["capabilityMinted"] is True
+    assert record["nativeTaskId"] == "" and record["receipt"] is None
+    assert record["lastError"]["code"] == code
+    return path, record
+
+
+class HistoryRemote(Remote):
+    """Simulates a native backend with distinct task IDs and complete receipts."""
+
+    def __init__(self):
+        super().__init__()
+        self._started = 0
+
+    async def start_task(self, **kwargs):
+        self.calls.append(("start", kwargs))
+        self.capabilities.add(str(kwargs.get("client_request_id") or ""))
+        self._started += 1
+        if self.start_error:
+            raise BackendClientError("start response was not acknowledged", code=self.start_error)
+        return {"taskId": f"task-{self._started}", "status": "running"}
+
+    async def get_task(self, **kwargs):
+        self.calls.append(("get", kwargs))
+        terminal = self.status in {"succeeded", "failed", "cancelled", "timed_out"}
+        return {
+            "taskId": kwargs["task_id"],
+            "status": self.status,
+            "pendingApprovals": [],
+            "shouldPoll": not terminal,
+            "error": None,
+        }
+
+
+async def _old_project_history(tmp_path, *, registry="new-only", registry_mode="reload"):
+    """Seed real old-project dispatches, then expose only the new registration view."""
+    profile = tmp_path / "profile"
+    old_root = tmp_path / "old-project"
+    new_root = tmp_path / "new-project"
+    old_root.mkdir()
+    new_root.mkdir()
+    remote = HistoryRemote()
+    factory_roots = []
+
+    def factory(project_root, **kwargs):
+        factory_roots.append(Path(project_root))
+        return remote.factory(project_root, **kwargs)
+
+    seed = DispatchService(profile, {"old-project": old_root}, client_factory=factory)
+    for ident in ("old-done-a", "old-done-b"):
+        await seed.dispatch("old-project", agent_id="coder", task="original task", dispatch_id=ident)
+    remote.status = "succeeded"
+    for ident in ("old-done-a", "old-done-b"):
+        await seed.reconcile(ident)
+    await seed.dispatch("old-project", agent_id="coder", task="original task", dispatch_id="old-never")
+    _mark_never_submitted(seed, "old-never")
+    paths = {ident: seed._path(ident) for ident in ("old-done-a", "old-done-b", "old-never")}
+    projects = {"new-project": str(new_root)} if registry == "new-only" else {"old-project": str(new_root)}
+    if registry_mode == "replace":
+        seed.replace_projects({"schemaVersion": 1, "revision": 1, "projects": projects})
+        service = seed
+    else:
+        service = DispatchService(profile, projects, client_factory=factory)
+    remote.calls.clear()
+    factory_roots.clear()
+    return SimpleNamespace(service=service, remote=remote, factory_roots=factory_roots,
+                           old_root=old_root, new_root=new_root, paths=paths)
+
+
+_DELETE = object()
+
+
+def _apply_mutations(record, mutations):
+    for field, value in mutations.items():
+        if value is _DELETE:
+            record.pop(field, None)
+        else:
+            record[field] = value
 
 
 @pytest.mark.anyio
@@ -331,20 +449,399 @@ async def test_all_records_block_when_corrupt_unbound_or_unknown_and_healthy_ren
 async def test_unknown_remote_and_transport_failure_cannot_certify_drain(tmp_path):
     remote = Remote()
     service = service_for(tmp_path, remote)
-    await start(service)
-    path = service._path("original")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record.update(nativeTaskId="", receipt=None)
-    path.write_text(json.dumps(record), encoding="utf-8")
+    path, _ = await _unacknowledged_start(service, remote, "original")
     async with service.drain_fence() as fence:
         assert (await fence.observe())["drained"] is False
         assert any(name == "lookup" and kwargs["client_request_id"] == "launcher-assistant:original"
                    for name, kwargs in remote.calls)
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert stored["capabilityMinted"] is True
+        assert stored["nativeTaskId"] == "" and stored["receipt"] is None
+        assert stored["lastError"]["code"] == "UNKNOWN_REQUEST"
         remote.fail = True
         assert (await fence.observe())["drained"] is False
     assert path.exists()
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] is True
+    assert stored["lastError"]["code"] != "DISPATCH_NOT_SUBMITTED"
     assert sum(name == "start" for name, _ in remote.calls) == 1
     assert not any(name == "cancel" for name, _ in remote.calls)
+
+
+@pytest.mark.anyio
+async def test_drain_accepts_proven_never_submitted_with_succeeded_records(tmp_path):
+    remote = Remote()
+    service = service_for(tmp_path, remote)
+    for dispatch_id in ("done-a", "done-b", "legacy-never"):
+        await start(service, dispatch_id)
+    legacy_path, _ = _mark_never_submitted(service, "legacy-never")
+    legacy_before = legacy_path.read_bytes()
+    remote.status = "succeeded"
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": True, "recordCount": 3}
+        assert legacy_path.read_bytes() == legacy_before
+    stored = json.loads(legacy_path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] is False
+    assert stored["nativeTaskId"] == ""
+    assert "receipt" in stored
+    assert stored["receipt"] is None
+    assert stored["lastError"]["code"] == "DISPATCH_NOT_SUBMITTED"
+    assert not any(name == "lookup" and kwargs.get("client_request_id") == "launcher-assistant:legacy-never"
+                   for name, kwargs in remote.calls)
+    assert not any(name == "cancel" for name, _ in remote.calls)
+
+
+@pytest.mark.anyio
+async def test_drain_accepts_exact_never_submitted_shape_without_remote_traffic(tmp_path):
+    remote = Remote()
+    service = service_for(tmp_path, remote)
+    await start(service)
+    path, _ = _mark_never_submitted(service, "original")
+    before = path.read_bytes()
+    record = json.loads(before)
+    assert record["capabilityMinted"] is False and type(record["capabilityMinted"]) is bool
+    assert record["nativeTaskId"] == ""
+    assert "receipt" in record and record["receipt"] is None
+    assert record["lastError"]["code"] == "DISPATCH_NOT_SUBMITTED"
+    remote.calls.clear()
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": True, "recordCount": 1}
+        assert path.read_bytes() == before
+    assert remote.calls == []
+
+
+_NEVER_SUBMITTED_SHAPES = {
+    "capability_none": {"capabilityMinted": None},
+    "capability_zero": {"capabilityMinted": 0},
+    "capability_true": {"capabilityMinted": True},
+    "capability_string": {"capabilityMinted": "false"},
+    "native_missing": {"nativeTaskId": _DELETE},
+    "native_none": {"nativeTaskId": None},
+    "native_whitespace": {"nativeTaskId": " "},
+    "native_present": {"nativeTaskId": "task-1"},
+    "receipt_missing": {"receipt": _DELETE},
+    "receipt_empty_dict": {"receipt": {}},
+    "last_error_missing": {"lastError": _DELETE},
+    "last_error_none": {"lastError": None},
+    "last_error_wrong_code": {"lastError": {"code": "UNKNOWN_REQUEST"}},
+    "last_error_wrong_case": {"lastError": {"code": "dispatch_not_submitted"}},
+    "last_error_bool": {"lastError": True},
+    "last_error_code_int": {"lastError": {"code": 1}},
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", list(_NEVER_SUBMITTED_SHAPES))
+async def test_drain_rejects_unproven_never_submitted_shapes(tmp_path, monkeypatch, change):
+    service = service_for(tmp_path, Remote())
+    await start(service)
+    path, _ = _mark_never_submitted(service, "original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    _apply_mutations(record, _NEVER_SUBMITTED_SHAPES[change])
+    path.write_text(json.dumps(record), encoding="utf-8")
+    before = path.read_bytes()
+
+    async def passive_refresh(ids, *, include_terminal=False):
+        return [service._public(service._read(dispatch_id)) for dispatch_id in ids]
+
+    monkeypatch.setattr(service, "_refresh_batch", passive_refresh)
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "not_terminal"}
+    assert path.read_bytes() == before
+
+
+_UNDECIDED_NEVER_SUBMITTED = {
+    "last_error_missing": {"lastError": _DELETE},
+    "last_error_none": {"lastError": None},
+    "last_error_unknown_request": {"lastError": {"code": "UNKNOWN_REQUEST"}},
+    "last_error_task_not_found": {"lastError": {"code": "TASK_NOT_FOUND"}},
+    "receipt_missing": {"receipt": _DELETE},
+    "receipt_empty_dict": {"receipt": {}},
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", list(_UNDECIDED_NEVER_SUBMITTED))
+async def test_drain_rejects_undecided_never_submitted_record(tmp_path, change):
+    remote = Remote()
+    service = service_for(tmp_path, remote)
+    await start(service)
+    path, _ = _mark_never_submitted(service, "original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    _apply_mutations(record, _UNDECIDED_NEVER_SUBMITTED[change])
+    path.write_text(json.dumps(record), encoding="utf-8")
+    before = path.read_bytes()
+    remote.calls.clear()
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "not_terminal"}
+        assert path.read_bytes() == before
+    assert remote.calls == []
+
+
+_CONTRADICTORY_RECORDS = {
+    "terminal_with_not_submitted_error": {
+        "capabilityMinted": True, "nativeTaskId": "task-1",
+        "receipt": {"taskId": "task-1", "status": "succeeded"},
+        "lastError": {"code": "DISPATCH_NOT_SUBMITTED"},
+    },
+    "terminal_pending_approvals": {
+        "capabilityMinted": True, "nativeTaskId": "task-1",
+        "receipt": {"taskId": "task-1", "status": "succeeded", "pendingApprovals": ["approval-1"]},
+        "lastError": None,
+    },
+    "awaiting_approval": {
+        "capabilityMinted": True, "nativeTaskId": "task-1",
+        "receipt": {"taskId": "task-1", "status": "awaiting_approval", "pendingApprovals": ["approval-1"]},
+        "lastError": None,
+    },
+    "terminal_task_mismatch": {
+        "capabilityMinted": True, "nativeTaskId": "task-1",
+        "receipt": {"taskId": "task-2", "status": "succeeded"}, "lastError": None,
+    },
+    "minted_without_task": {
+        "capabilityMinted": True, "nativeTaskId": "", "receipt": None,
+        "lastError": {"code": "DISPATCH_NOT_SUBMITTED"},
+    },
+    "succeeded_receipt_without_task": {
+        "capabilityMinted": False, "nativeTaskId": "",
+        "receipt": {"taskId": "", "status": "succeeded"},
+        "lastError": {"code": "DISPATCH_NOT_SUBMITTED"},
+    },
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", list(_CONTRADICTORY_RECORDS))
+async def test_drain_rejects_contradictory_terminal_and_pending_records(tmp_path, monkeypatch, change):
+    service = service_for(tmp_path, Remote())
+    await start(service)
+    path = service._path("original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record.update(_CONTRADICTORY_RECORDS[change])
+    path.write_text(json.dumps(record), encoding="utf-8")
+    before = path.read_bytes()
+
+    async def passive_refresh(ids, *, include_terminal=False):
+        return [service._public(service._read(dispatch_id)) for dispatch_id in ids]
+
+    monkeypatch.setattr(service, "_refresh_batch", passive_refresh)
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "not_terminal"}
+    assert path.read_bytes() == before
+
+
+@pytest.mark.anyio
+async def test_drain_queries_legacy_unmarked_record_before_accepting_never_submitted(tmp_path):
+    class LegacyRemote(Remote):
+        def __init__(self):
+            super().__init__()
+            self.lookup_code = "TASK_NOT_FOUND"
+
+        async def get_task_for_request(self, **kwargs):
+            self.calls.append(("lookup", kwargs))
+            raise BackendClientError("request lookup failed", code=self.lookup_code)
+
+    remote = LegacyRemote()
+    service = service_for(tmp_path, remote)
+    await start(service)
+    path = service._path("original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["capabilityMinted"]
+    record.update(nativeTaskId="", receipt=None, lastError=None)
+    path.write_text(json.dumps(record), encoding="utf-8")
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "not_terminal"}
+        assert any(name == "lookup" and kwargs.get("client_request_id") == "launcher-assistant:original"
+                   for name, kwargs in remote.calls)
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert "capabilityMinted" not in stored
+        assert stored["lastError"]["code"] == "TASK_NOT_FOUND"
+        remote.lookup_code = "UNKNOWN_REQUEST"
+        assert await fence.observe() == {"drained": True, "recordCount": 1}
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] is False
+    assert stored["nativeTaskId"] == ""
+    assert stored["receipt"] is None
+    assert stored["lastError"]["code"] == "DISPATCH_NOT_SUBMITTED"
+    assert sum(name == "lookup" for name, _ in remote.calls) >= 2
+    assert sum(name == "start" for name, _ in remote.calls) == 1
+
+
+@pytest.mark.anyio
+async def test_drain_reevaluates_a_blocked_never_submitted_record(tmp_path):
+    service = service_for(tmp_path, Remote())
+    await start(service)
+    path, _ = _mark_never_submitted(service, "original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["lastError"] = {"code": "TASK_NOT_FOUND"}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "not_terminal"}
+        record["lastError"] = {"code": "DISPATCH_NOT_SUBMITTED", "message": _DISPATCH_NOT_SUBMITTED_MESSAGE}
+        path.write_text(json.dumps(record), encoding="utf-8")
+        assert await fence.observe() == {"drained": True, "recordCount": 1}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", [
+    "terminal_to_never_submitted", "never_submitted_to_terminal",
+    "never_submitted_to_contradictory", "terminal_to_other_terminal",
+])
+async def test_drain_rejects_records_changed_after_precheck(tmp_path, monkeypatch, change):
+    remote = Remote()
+    service = service_for(tmp_path, remote)
+    await start(service)
+    path = service._path("original")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if change.startswith("terminal_"):
+        record.update(capabilityMinted=True, nativeTaskId="task-1",
+                      receipt={"taskId": "task-1", "status": "succeeded"}, lastError=None)
+    else:
+        record.update(capabilityMinted=False, nativeTaskId="", receipt=None,
+                      lastError={"code": "DISPATCH_NOT_SUBMITTED", "message": _DISPATCH_NOT_SUBMITTED_MESSAGE})
+    path.write_text(json.dumps(record), encoding="utf-8")
+    remote.status = "succeeded"
+    refresh = service._refresh_batch
+
+    async def changed_after_refresh(ids, *, include_terminal=False):
+        result = await refresh(ids, include_terminal=include_terminal)
+        if include_terminal:
+            current = json.loads(path.read_text(encoding="utf-8"))
+            if change == "terminal_to_never_submitted":
+                current.update(capabilityMinted=False, nativeTaskId="", receipt=None,
+                               lastError={"code": "DISPATCH_NOT_SUBMITTED",
+                                         "message": _DISPATCH_NOT_SUBMITTED_MESSAGE})
+            elif change == "never_submitted_to_terminal":
+                current.update(capabilityMinted=True, nativeTaskId="task-1",
+                               receipt={"taskId": "task-1", "status": "succeeded"}, lastError=None)
+            elif change == "never_submitted_to_contradictory":
+                current["capabilityMinted"] = True
+            else:
+                current["receipt"]["status"] = "failed"
+            path.write_text(json.dumps(current), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(service, "_refresh_batch", changed_after_refresh)
+    async with service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "records_changed"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("registry_mode", ["replace", "cold-start"])
+async def test_drain_allows_removed_project_history_without_old_remote_access(tmp_path, registry_mode):
+    ctx = await _old_project_history(
+        tmp_path, registry="new-only", registry_mode="replace" if registry_mode == "replace" else "reload")
+    before = {ident: path.read_bytes() for ident, path in ctx.paths.items()}
+    for ident in ("old-done-a", "old-done-b"):
+        stored = json.loads(before[ident])
+        receipt = stored["receipt"]
+        assert stored["capabilityMinted"] is True and stored["lastError"] is None
+        assert stored["nativeTaskId"] and stored["nativeTaskId"] == receipt["taskId"]
+        assert receipt["status"] == "succeeded"
+        assert receipt["pendingApprovals"] == [] and receipt["shouldPoll"] is False
+        assert receipt["error"] is None
+    never = json.loads(before["old-never"])
+    assert never["capabilityMinted"] is False and never["nativeTaskId"] == ""
+    assert "receipt" in never and never["receipt"] is None
+    assert never["lastError"]["code"] == "DISPATCH_NOT_SUBMITTED"
+    async with ctx.service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": True, "recordCount": 3}
+    assert all(path.read_bytes() == before[ident] for ident, path in ctx.paths.items())
+    assert ctx.remote.calls == []
+    assert all(root != ctx.old_root for root in ctx.factory_roots)
+
+
+_HISTORICAL_CORRUPTIONS = {
+    "active": ("old-done-a", lambda record: record["receipt"].update(status="running", shouldPoll=True)),
+    "unconfirmed_minted": ("old-done-a", lambda record: record.update(nativeTaskId="", receipt=None, lastError=None)),
+    "last_error": ("old-done-a", lambda record: record.update(lastError={"code": "BACKEND_UNAVAILABLE"})),
+    "receipt_error": ("old-done-a", lambda record: record["receipt"].update(error={"code": "PROVIDER_TIMEOUT"})),
+    "pending_approvals": (
+        "old-done-a", lambda record: record["receipt"].update(pendingApprovals=[{"approvalId": "approval-1"}])),
+    "awaiting_approval": (
+        "old-done-a", lambda record: record["receipt"].update(status="awaiting_approval",
+            pendingApprovals=[{"approvalId": "approval-1"}], shouldPoll=True)),
+    "should_poll": ("old-done-a", lambda record: record["receipt"].update(shouldPoll=True)),
+    "task_mismatch": ("old-done-a", lambda record: record["receipt"].update(taskId="other-task")),
+    "pending_approvals_missing": ("old-done-a", lambda record: record["receipt"].pop("pendingApprovals", None)),
+    "should_poll_missing": ("old-done-a", lambda record: record["receipt"].pop("shouldPoll", None)),
+    "capability_false": ("old-done-a", lambda record: record.update(capabilityMinted=False)),
+    "capability_missing": ("old-done-a", lambda record: record.pop("capabilityMinted", None)),
+    "binding_missing": ("old-done-a", lambda record: record.pop("projectBinding", None)),
+    "request_digest_missing": ("old-done-a", lambda record: record.pop("requestDigest", None)),
+    "client_request_mismatch": ("old-done-a", lambda record: record.update(clientRequestId="launcher-assistant:other")),
+    "never_submitted_binding_missing": ("old-never", lambda record: record.pop("projectBinding", None)),
+}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", list(_HISTORICAL_CORRUPTIONS))
+async def test_drain_rejects_insufficient_or_active_removed_project_history(tmp_path, change):
+    ctx = await _old_project_history(tmp_path, registry="new-only", registry_mode="reload")
+    ident, mutate = _HISTORICAL_CORRUPTIONS[change]
+    target = ctx.paths[ident]
+    record = json.loads(target.read_text(encoding="utf-8"))
+    mutate(record)
+    target.write_text(json.dumps(record), encoding="utf-8")
+    before = {name: path.read_bytes() for name, path in ctx.paths.items()}
+    async with ctx.service.drain_fence() as fence:
+        assert (await fence.observe())["drained"] is False
+    assert all(path.read_bytes() == before[name] for name, path in ctx.paths.items())
+    assert ctx.remote.calls == []
+    assert all(root != ctx.old_root for root in ctx.factory_roots)
+
+
+@pytest.mark.anyio
+async def test_drain_rejects_removed_project_history_while_authorization_is_suspended(tmp_path):
+    ctx = await _old_project_history(tmp_path, registry="new-only", registry_mode="reload")
+    before = {ident: path.read_bytes() for ident, path in ctx.paths.items()}
+    ctx.service.suspend_projects()
+    async with ctx.service.drain_fence() as fence:
+        assert (await fence.observe())["drained"] is False
+    assert all(path.read_bytes() == before[ident] for ident, path in ctx.paths.items())
+    assert ctx.remote.calls == []
+    assert all(root != ctx.old_root for root in ctx.factory_roots)
+    ctx.service.replace_projects({"schemaVersion": 1, "revision": 1,
+                                  "projects": {"new-project": str(ctx.new_root)}})
+    async with ctx.service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": True, "recordCount": 3}
+    assert all(path.read_bytes() == before[ident] for ident, path in ctx.paths.items())
+    assert ctx.remote.calls == []
+
+
+@pytest.mark.anyio
+async def test_drain_rejects_old_project_record_rebound_to_new_root(tmp_path):
+    ctx = await _old_project_history(tmp_path, registry="rebound", registry_mode="reload")
+    before = {ident: path.read_bytes() for ident, path in ctx.paths.items()}
+    async with ctx.service.drain_fence() as fence:
+        assert (await fence.observe())["drained"] is False
+    assert all(path.read_bytes() == before[ident] for ident, path in ctx.paths.items())
+    assert ctx.remote.calls == []
+    assert all(root != ctx.old_root for root in ctx.factory_roots)
+
+
+@pytest.mark.anyio
+async def test_drain_rejects_removed_project_history_changed_after_precheck(tmp_path, monkeypatch):
+    ctx = await _old_project_history(tmp_path, registry="new-only", registry_mode="reload")
+    target = ctx.paths["old-done-a"]
+    refresh = ctx.service._refresh_batch
+    mutated = False
+
+    async def changed_after_refresh(ids, *, include_terminal=False):
+        nonlocal mutated
+        result = await refresh(ids, include_terminal=include_terminal)
+        if include_terminal and not mutated:
+            mutated = True
+            record = json.loads(target.read_text(encoding="utf-8"))
+            record["receipt"].update(status="running", shouldPoll=True)
+            target.write_text(json.dumps(record), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(ctx.service, "_refresh_batch", changed_after_refresh)
+    async with ctx.service.drain_fence() as fence:
+        assert await fence.observe() == {"drained": False, "reason": "records_changed"}
+    assert ctx.remote.calls == []
+    assert all(root != ctx.old_root for root in ctx.factory_roots)
 
 
 @pytest.mark.anyio
@@ -537,20 +1034,20 @@ async def test_unknown_start_wrong_terminal_receipt_id_is_never_persisted_or_dra
             return {"taskId": "task-Y", "status": "succeeded"}
     remote = WrongIdRemote()
     service = service_for(tmp_path, remote)
-    await start(service)
-    path = service._path("original")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record.update(nativeTaskId="", receipt=None)
-    path.write_text(json.dumps(record), encoding="utf-8")
+    path, _ = await _unacknowledged_start(service, remote, "original")
     with pytest.raises(DispatchError) as error:
         await service.reconcile("original")
     assert error.value.code == "BACKEND_PROTOCOL_ERROR"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["capabilityMinted"] is True
+    assert stored["nativeTaskId"] == "" and stored["receipt"] is None
     async with service.drain_fence() as fence:
         assert (await fence.observe())["drained"] is False
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["nativeTaskId"] == "" and stored["receipt"] is None
     assert stored["lastError"]["code"] == "BACKEND_PROTOCOL_ERROR"
     assert any(name == "get" and kwargs["task_id"] == "task-X" for name, kwargs in remote.calls)
+    assert sum(name == "start" for name, _ in remote.calls) == 1
     assert not any(name == "cancel" for name, _ in remote.calls)
 
 
