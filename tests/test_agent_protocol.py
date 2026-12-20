@@ -8228,7 +8228,7 @@ class TestRuntimeStateMemoryFlow:
 
         result, should_break, _stop_reason = agent._compress_messages(messages, iteration=4, reason="context_pressure")
 
-        assert result is compressed
+        assert result == messages
         assert should_break is False
         checkpoint.assert_called_once()
         attempt.assert_called_once()

@@ -98,7 +98,7 @@ def append_personal_memory_tool(
 def supersede_personal_memory_tool(
     episode_id: str,
     successor_text: str = "",
-    kind: str = "note",
+    kind: str = "",
 ) -> str:
     """
     Invalidate one current private personal memory for the current Agent.
@@ -112,7 +112,8 @@ def supersede_personal_memory_tool(
     Args:
         episode_id: Current personal memory to supersede (required).
         successor_text: Optional replacement body. Empty means invalidate only.
-        kind: Kind for the successor memory. Default note.
+        kind: Kind for the successor memory. Omit or leave empty to inherit the
+            superseded episode's kind. Explicit values override it.
 
     Returns:
         JSON with ok/status and episode ids.
@@ -144,6 +145,7 @@ def supersede_personal_memory_tool(
                 }
             )
         replacement = str(successor_text or "").strip()
+        explicit_kind = str(kind or "").strip()
         with episodic_memory.episodic_transaction(agent_id) as transaction:
             successor_id = ""
             successor_kind = ""
@@ -156,7 +158,7 @@ def supersede_personal_memory_tool(
                     raise ads.AgentDirectoryError("This episode is no longer current; replace its active successor instead.")
                 refs = [{"type": "session", "id": session_id}] if session_id else []
                 successor = transaction.append(
-                    kind=kind,
+                    kind=explicit_kind or str(original.get("kind") or "").strip() or "note",
                     text=replacement,
                     refs=refs,
                 )

@@ -57,6 +57,20 @@ class TeamKnowledgeError(ValueError):
     """Raised when a team knowledge request is invalid."""
 
 
+class TeamKnowledgeRegistryError(TeamKnowledgeError):
+    """Raised when a knowledge registry cannot be safely read or validated.
+
+    ``error_code`` is a stable, non-sensitive identifier safe to expose in
+    degraded aggregate responses. Only registry reads/writes raise this type;
+    aggregate list reads catch it to isolate one broken registry, while
+    single-library and write paths let it propagate explicitly.
+    """
+
+    def __init__(self, message: str, *, error_code: str = "knowledge_registry_error") -> None:
+        self.error_code = str(error_code or "knowledge_registry_error").strip() or "knowledge_registry_error"
+        super().__init__(message)
+
+
 class TeamKnowledgeNotFoundError(TeamKnowledgeError):
     """Raised when a knowledge resource does not exist."""
 
@@ -75,6 +89,75 @@ class TeamKnowledgeACLConflictError(TeamKnowledgeError):
 
 class TeamKnowledgeAmbiguousKnowledgeBaseError(TeamKnowledgeError):
     """Raised when an unscoped knowledge base id matches multiple owners."""
+
+
+def _registry_issue_owner_is_visible(
+    owner: dict[str, Any],
+    *,
+    agent_id: str,
+    internal: bool = False,
+) -> bool:
+    """Return whether the caller already has visibility to this owner scope.
+
+    Degraded registry details must not disclose owner identities for scopes
+    the caller could not already see. Internal operators, global knowledge
+    stewards, the owning Agent, and existing Team members retain visibility.
+    """
+
+    if internal:
+        return True
+    normalized_actor = str(agent_id or "").strip()
+    if not normalized_actor:
+        return False
+    if _is_global_knowledge_steward(normalized_actor):
+        return True
+    owner_type = str(owner.get("ownerType") or "team").strip().lower()
+    owner_id = str(owner.get("ownerId") or "").strip()
+    if owner_type == "agent":
+        return normalized_actor == owner_id
+    if owner_type == "team":
+        team = owner.get("team") if isinstance(owner.get("team"), dict) else {}
+        return bool(_member_role(team, normalized_actor))
+    return False
+
+
+def _registry_failure_issue(
+    exc: TeamKnowledgeRegistryError,
+    *,
+    owner: dict[str, Any],
+    agent_id: str,
+    internal: bool = False,
+) -> dict[str, Any]:
+    """Build a non-sensitive issue entry for an isolated registry failure."""
+
+    error_code = str(getattr(exc, "error_code", "") or "").strip() or "knowledge_registry_error"
+    issue: dict[str, Any] = {"code": error_code}
+    if _registry_issue_owner_is_visible(owner, agent_id=agent_id, internal=internal):
+        owner_type = str(owner.get("ownerType") or "team").strip().lower()
+        owner_id = str(owner.get("ownerId") or "").strip()
+        if owner_type in KNOWLEDGE_OWNER_TYPES:
+            issue["ownerType"] = owner_type
+        if owner_id:
+            issue["ownerId"] = owner_id
+    return issue
+
+
+def _attach_registry_availability(
+    payload: dict[str, Any],
+    *,
+    issues: list[dict[str, Any]],
+    readable_scope_count: int,
+) -> dict[str, Any]:
+    """Expose partial availability only when at least one registry failed."""
+
+    if not issues:
+        return payload
+    payload["availability"] = {
+        "status": "partial" if readable_scope_count > 0 else "unavailable",
+        "unavailableScopeCount": len(issues),
+        "issues": issues,
+    }
+    return payload
 
 
 def utc_now_iso() -> str:
@@ -100,8 +183,18 @@ def list_knowledge_overview(
     pending_proposals = 0
     item_count = 0
     source_count = 0
+    registry_issues: list[dict[str, Any]] = []
+    readable_scope_count = 0
     for owner in _iter_knowledge_owners(agent_id=agent_id, include_archived=False, include_all_agents=internal):
-        for base in _knowledge_bases_for_owner(owner):
+        try:
+            bases = _knowledge_bases_for_owner(owner)
+        except TeamKnowledgeRegistryError as exc:
+            registry_issues.append(
+                _registry_failure_issue(exc, owner=owner, agent_id=agent_id, internal=internal)
+            )
+            continue
+        readable_scope_count += 1
+        for base in bases:
             if not _can_access(owner, base, agent_id, "read", internal=internal):
                 continue
             stats = _knowledge_base_stats_for_owner(owner, str(base.get("knowledgeBaseId") or ""))
@@ -116,7 +209,7 @@ def list_knowledge_overview(
                     "permissions": _permissions_for_actor(owner, base, agent_id, internal=internal),
                 }
             )
-    return {
+    payload = {
         "schemaVersion": SCHEMA_VERSION,
         "agentId": str(agent_id or "").strip(),
         "summary": {
@@ -128,6 +221,11 @@ def list_knowledge_overview(
         "knowledgeBases": visible_bases,
         "updatedAt": utc_now_iso(),
     }
+    return _attach_registry_availability(
+        payload,
+        issues=registry_issues,
+        readable_scope_count=readable_scope_count,
+    )
 
 
 def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
@@ -143,6 +241,8 @@ def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
     pending_proposals = 0
     item_count = 0
     source_count = 0
+    registry_issues: list[dict[str, Any]] = []
+    readable_scope_count = 0
     teams = team_service.list_teams_compact(include_archived=False).get("teams") or []
     for team in teams:
         if not isinstance(team, dict):
@@ -151,6 +251,14 @@ def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
         if not team_id:
             continue
         owner = _owner_context("team", team_id, team=team)
+        try:
+            bases = _knowledge_bases_for_owner(owner)
+        except TeamKnowledgeRegistryError as exc:
+            registry_issues.append(
+                _registry_failure_issue(exc, owner=owner, agent_id=actor, internal=False)
+            )
+            continue
+        readable_scope_count += 1
         readers: list[dict[str, str]] = []
         for member in list(team.get("members") or []):
             if len(readers) >= 8 or not isinstance(member, dict):
@@ -160,7 +268,7 @@ def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
                 continue
             display_name = str(member.get("agentName") or member.get("agentCode") or member_id).strip() or member_id
             readers.append({"agentId": member_id, "displayName": display_name})
-        for base in _knowledge_bases_for_owner(owner):
+        for base in bases:
             if str(base.get("ownerType") or "team").strip().lower() not in {"", "team"}:
                 continue
             if str(base.get("status") or "active").strip().lower() == "archived":
@@ -191,7 +299,7 @@ def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
                     },
                 }
             )
-    return {
+    payload = {
         "schemaVersion": SCHEMA_VERSION,
         "agentId": actor,
         "summary": {
@@ -203,6 +311,11 @@ def list_team_knowledge_catalog(*, agent_id: str = "") -> dict[str, Any]:
         "knowledgeBases": catalog_bases,
         "updatedAt": utc_now_iso(),
     }
+    return _attach_registry_availability(
+        payload,
+        issues=registry_issues,
+        readable_scope_count=readable_scope_count,
+    )
 
 
 def get_knowledge_steward_overview(*, agent_id: str = "", internal: bool = False) -> dict[str, Any]:
@@ -461,7 +574,7 @@ def get_or_create_team_knowledge_base(
     if not normalized_name:
         raise TeamKnowledgeError("Knowledge base name is required.")
     with _LOCK:
-        state = _load_bases_state_for_owner(owner)
+        state = _load_bases_state_for_owner(owner, fresh=True)
         bases = [item for item in state.get("knowledgeBases") or [] if isinstance(item, dict)]
         target = None
         for item in bases:
@@ -507,7 +620,7 @@ def ensure_knowledge_base_review_grant(knowledge_base_id: str, agent_id: str) ->
         raise TeamKnowledgePermissionError("Agent identity is required to grant knowledge base review.")
     owner, base = _require_base_with_owner(knowledge_base_id)
     with _LOCK:
-        state = _load_bases_state_for_owner(owner)
+        state = _load_bases_state_for_owner(owner, fresh=True)
         bases = state.get("knowledgeBases") if isinstance(state.get("knowledgeBases"), list) else []
         target = _find_by_id(bases, "knowledgeBaseId", base["knowledgeBaseId"])
         if not target:
@@ -552,7 +665,7 @@ def grant_knowledge_base_access(
     _require_permission(owner, base, normalized_actor_id, "review")
     changed_permissions: list[str] = []
     with _LOCK:
-        state = _load_bases_state_for_owner(owner)
+        state = _load_bases_state_for_owner(owner, fresh=True)
         bases = state.get("knowledgeBases") if isinstance(state.get("knowledgeBases"), list) else []
         target = _find_by_id(bases, "knowledgeBaseId", base["knowledgeBaseId"])
         if not target:
@@ -733,7 +846,7 @@ def _mutate_operator_knowledge_base_acl(knowledge_base_id: str, target_agent_id:
             raise TeamKnowledgeError("Knowledge ACL grants require an active target Agent.")
     owner, base = _operator_acl_base(knowledge_base_id)
     with _LOCK:
-        state = _load_bases_state_for_owner(owner)
+        state = _load_bases_state_for_owner(owner, fresh=True)
         target = _find_by_id(state.get("knowledgeBases") or [], "knowledgeBaseId", base["knowledgeBaseId"])
         if target is None:
             raise TeamKnowledgeNotFoundError("Knowledge base not found.")
@@ -809,7 +922,7 @@ def _create_knowledge_base_for_owner(
     owner_type = str(owner.get("ownerType") or "team")
     owner_id = str(owner.get("ownerId") or "").strip()
     with _LOCK:
-        state = _load_bases_state_for_owner(owner)
+        state = _load_bases_state_for_owner(owner, fresh=True)
         existing_ids = {str(item.get("knowledgeBaseId") or "") for item in state.get("knowledgeBases") or []}
         knowledge_base_id = _new_id("kb", existing_ids, normalized_name)
         base = {

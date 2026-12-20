@@ -102,7 +102,10 @@ def _run(*, messages, compressor, config, extra=None, **kwargs):
         config=config,
         effective_max_token_limit=kwargs.pop("effective_max_token_limit", 1000),
         threshold_tokens=kwargs.pop("threshold_tokens", 800),
-        runtime_agent_binding={"agentId": "a1", "directSessionId": "s1"},
+        runtime_agent_binding=kwargs.pop(
+            "runtime_agent_binding",
+            {"agentId": "a1", "directSessionId": "s1"},
+        ),
         project_root=kwargs.pop("project_root", ""),
         mode=kwargs.pop("mode", AgentMode.CHAT),
         last_compression_iteration=kwargs.pop("last_compression_iteration", 0),
@@ -929,7 +932,143 @@ def test_ledger_checkpoint_failure_records_tokens_without_summary_body(monkeypat
     assert [
         item for item in extras["events"] if item["args"][1] == "session.context_compression.ledger_failed"
     ] == []
-    assert result[2] is True
+    assert result[0] == original
+    assert result[1] is False
+    assert result[2] is False
+
+
+@pytest.mark.parametrize("checkpoint_result", ["raises", "none"])
+@pytest.mark.parametrize("attempt_result", ["written", "none", "raises"])
+def test_regular_checkpoint_failure_preserves_original_history(
+    monkeypatch, tmp_path, checkpoint_result, attempt_result,
+):
+    original = [AIMessage(content="old history"), HumanMessage(content="current")]
+    compressed = [AIMessage(content="x")]
+    attempts = []
+    extras = {}
+
+    def checkpoint(*_args, **_kwargs):
+        if checkpoint_result == "raises":
+            raise OSError("checkpoint unavailable")
+        return None
+
+    def attempt(*_args, **kwargs):
+        attempts.append(kwargs)
+        if attempt_result == "raises":
+            raise OSError("attempt unavailable")
+        return SimpleNamespace(event_id="attempt-1") if attempt_result == "written" else None
+
+    monkeypatch.setattr("core.chat.conversation_ledger.append_context_compression_checkpoint", checkpoint)
+    monkeypatch.setattr("core.chat.conversation_ledger.append_context_compression_attempt", attempt)
+
+    result = _run(
+        messages=original,
+        compressor=_FakeCompressor(compressed, summary="unpersisted summary"),
+        config=_feature_config(),
+        extra=extras,
+        project_root=str(tmp_path),
+        context_input_hard_limit=1000,
+    )
+
+    assert result == (original, False, False, 0, 0, "")
+    assert attempts and attempts[0]["status"] == "failed_preserved"
+    assert attempts[0]["summary"] == ""
+    assert not extras["ui"].events
+    failed = next(
+        item for item in extras["events"]
+        if item["args"][1] == "agent.context_compression_checkpoint_failed"
+    )
+    assert failed["kwargs"]["fields"]["stage"] == "checkpoint"
+    assert failed["kwargs"]["fields"]["errorType"] == (
+        "OSError" if checkpoint_result == "raises" else "RuntimeError"
+    )
+    ledger_failed = [
+        item for item in extras["events"]
+        if item["args"][1] == "session.context_compression.ledger_failed"
+    ]
+    assert bool(ledger_failed) is (attempt_result == "raises")
+    assert not any(
+        item["args"][1] == "agent.context_budget_exhausted" for item in extras["events"]
+    )
+
+
+@pytest.mark.parametrize("checkpoint_result", ["raises", "none"])
+def test_regular_checkpoint_failure_over_hard_limit_fails_closed(
+    monkeypatch, tmp_path, checkpoint_result,
+):
+    original = [AIMessage(content="old " * 200), HumanMessage(content="current")]
+    compressed = [AIMessage(content="x")]
+    attempts = []
+    extras = {}
+
+    def checkpoint(*_args, **_kwargs):
+        if checkpoint_result == "raises":
+            raise OSError("checkpoint unavailable")
+        return None
+
+    def attempt(*_args, **kwargs):
+        attempts.append(kwargs)
+        return SimpleNamespace(event_id="failed-attempt")
+
+    monkeypatch.setattr("core.chat.conversation_ledger.append_context_compression_checkpoint", checkpoint)
+    monkeypatch.setattr("core.chat.conversation_ledger.append_context_compression_attempt", attempt)
+
+    result = _run(
+        messages=original,
+        compressor=_FakeCompressor(compressed, summary="unpersisted summary"),
+        config=_feature_config(),
+        extra=extras,
+        project_root=str(tmp_path),
+        context_input_hard_limit=500,
+    )
+
+    assert result == (original, True, False, 0, 0, "context_budget_exhausted")
+    assert attempts and attempts[0]["status"] == "failed_preserved"
+    assert not extras["ui"].events
+    blocked = next(
+        item for item in extras["events"]
+        if item["args"][1] == "agent.context_budget_exhausted"
+    )
+    assert blocked["kwargs"]["outcome"] == "blocked"
+    assert blocked["kwargs"]["fields"]["guardReason"] == "checkpoint_not_written"
+    assert blocked["kwargs"]["fields"]["estimatedTokens"] > 500
+    assert not any(
+        item["args"][1] == "agent.context_compression.token_budget_applied"
+        for item in extras["events"]
+    )
+
+
+def test_effective_compression_without_session_does_not_require_checkpoint(monkeypatch, tmp_path):
+    from core.web.services import agent_directory_service
+
+    monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: {})
+    ledger_calls = []
+    monkeypatch.setattr(
+        "core.chat.conversation_ledger.append_context_compression_checkpoint",
+        lambda *_args, **_kwargs: ledger_calls.append("checkpoint"),
+    )
+    monkeypatch.setattr(
+        "core.chat.conversation_ledger.append_context_compression_attempt",
+        lambda *_args, **_kwargs: ledger_calls.append("attempt"),
+    )
+    original = [AIMessage(content="old history"), HumanMessage(content="current")]
+    compressed = [AIMessage(content="x")]
+    extras = {}
+
+    result = _run(
+        messages=original,
+        compressor=_FakeCompressor(compressed, summary="in-memory summary"),
+        config=_feature_config(),
+        extra=extras,
+        project_root=str(tmp_path),
+        runtime_agent_binding={"agentId": "a1"},
+        turn_runtime_fn=dict,
+        context_input_hard_limit=1000,
+    )
+
+    assert result == (compressed, False, True, 1, 4, "")
+    assert ledger_calls == []
+    assert extras["ui"].events
 
 
 def test_normalize_tool_call_pairing_drops_orphans_and_synthesizes_aborted():

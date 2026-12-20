@@ -11,7 +11,9 @@ from core.chat.conversation_ledger import (
     EVENT_TURN_STARTED,
     EVENT_USER_MESSAGE,
     append_conversation_event,
+    conversation_ledger_path,
     latest_ledger_sequence,
+    load_conversation_events,
 )
 from core.chat.session_catalog import (
     set_session_catalog_dirty_observer,
@@ -110,6 +112,92 @@ def test_journal_bridge_append_invalidates_cache(tmp_path: Path) -> None:
         project_root=tmp_path,
     )
     assert len(events_after) == 2
+
+
+def test_journal_bridge_missing_journal_stays_empty_until_created(tmp_path: Path) -> None:
+    session_id = "journal-bridge-missing-then-created"
+    journal_bridge.invalidate_session_conversation_events_cache(session_id)
+
+    assert (
+        journal_bridge.load_session_conversation_events_cached(
+            session_id,
+            project_root=tmp_path,
+        )
+        == []
+    )
+
+    event = append_conversation_event(
+        tmp_path,
+        session_id,
+        "turn-1",
+        EVENT_USER_MESSAGE,
+        status="recorded",
+        payload={"content": "created later"},
+        source="test",
+    )
+
+    loaded = journal_bridge.load_session_conversation_events_cached(
+        session_id,
+        project_root=tmp_path,
+    )
+    assert [item.event_id for item in loaded] == [event.event_id]
+
+
+def test_existing_journal_read_failure_is_retried_after_recovery(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    session_id = "journal-bridge-transient-read-failure"
+    journal_bridge.invalidate_session_conversation_events_cache(session_id)
+    event = append_conversation_event(
+        tmp_path,
+        session_id,
+        "turn-1",
+        EVENT_USER_MESSAGE,
+        status="recorded",
+        payload={"content": "hello"},
+        source="test",
+    )
+    journal_path = conversation_ledger_path(tmp_path, session_id)
+    signature_before = journal_bridge.session_conversation_events_signature(
+        session_id,
+        project_root=tmp_path,
+    )
+    cache_key = journal_bridge._cache_key(tmp_path.resolve(), session_id)
+    real_open = Path.open
+    fault = {"active": True}
+
+    def flaky_open(self, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if fault["active"] and self == journal_path and "r" in mode:
+            fault["active"] = False
+            raise PermissionError("injected journal read failure")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+
+    with pytest.raises(PermissionError, match="injected journal read failure"):
+        journal_bridge.load_session_conversation_events_cached(
+            session_id,
+            project_root=tmp_path,
+        )
+
+    assert journal_bridge.session_conversation_events_signature(
+        session_id,
+        project_root=tmp_path,
+    ) == signature_before
+    with journal_bridge._SESSION_CONVERSATION_EVENTS_CACHE_CONDITION:
+        assert cache_key not in journal_bridge._SESSION_CONVERSATION_EVENTS_CACHE
+        assert cache_key not in journal_bridge._SESSION_CONVERSATION_EVENTS_INFLIGHT
+
+    recovered = journal_bridge.load_session_conversation_events_cached(
+        session_id,
+        project_root=tmp_path,
+    )
+    assert [item.event_id for item in recovered] == [event.event_id]
+    assert [
+        item.event_id for item in load_conversation_events(tmp_path, session_id)
+    ] == [event.event_id]
 
 
 def test_journal_bridge_notifies_catalog_after_successful_append(tmp_path: Path) -> None:

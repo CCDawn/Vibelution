@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -25,6 +26,8 @@ from . import read_cache
 _READ_DIAGNOSTICS: ContextVar[dict[str, dict[str, int]] | None] = ContextVar(
     "knowledge_jsonl_read_diagnostics", default=None
 )
+_REGISTRY_IO_LOCK = threading.RLock()
+_REGISTRY_READ_ATTEMPTS = 3
 
 
 @contextmanager
@@ -62,31 +65,141 @@ def _iter_existing_knowledge_roots() -> list[Path]:
     return roots
 
 
-def _read_parsed_knowledge_bases_payload(path: Path) -> dict[str, Any] | None:
+def _validate_knowledge_bases_payload(payload: Any) -> dict[str, Any]:
+    """Reject malformed registries before they are read as empty or rewritten."""
+    s = _service()
+    if not isinstance(payload, dict):
+        raise s.TeamKnowledgeRegistryError(
+            "Knowledge base registry is invalid: top-level JSON must be an object.",
+            error_code="knowledge_registry_invalid",
+        )
+    if "knowledgeBases" not in payload or not isinstance(payload["knowledgeBases"], list):
+        raise s.TeamKnowledgeRegistryError(
+            "Knowledge base registry is invalid: knowledgeBases must be a list.",
+            error_code="knowledge_registry_invalid",
+        )
+    if any(not isinstance(item, dict) for item in payload["knowledgeBases"]):
+        raise s.TeamKnowledgeRegistryError(
+            "Knowledge base registry is invalid: every knowledgeBases entry must be an object.",
+            error_code="knowledge_registry_invalid",
+        )
+    if "schemaVersion" in payload:
+        schema_version = payload["schemaVersion"]
+        if type(schema_version) is not int or schema_version != s.SCHEMA_VERSION:
+            raise s.TeamKnowledgeRegistryError(
+                "Knowledge base registry is invalid: unsupported schemaVersion.",
+                error_code="knowledge_registry_invalid",
+            )
+    if "updatedAt" in payload and not isinstance(payload["updatedAt"], str):
+        raise s.TeamKnowledgeRegistryError(
+            "Knowledge base registry is invalid: updatedAt must be a string.",
+            error_code="knowledge_registry_invalid",
+        )
+    return payload
+
+
+def _registry_unreadable_message() -> str:
+    return "Knowledge base registry is unreadable; restore access to knowledge_bases.json and retry."
+
+
+def _read_registry_text_stable(path: Path) -> tuple[str | None, tuple[int, int] | None]:
+    """Read registry text only when its stat signature stays stable across the read."""
+    s = _service()
+    for _ in range(_REGISTRY_READ_ATTEMPTS):
+        try:
+            before = path.stat()
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            raise s.TeamKnowledgeRegistryError(
+                _registry_unreadable_message(),
+                error_code="knowledge_registry_unreadable",
+            ) from exc
+        signature = (int(before.st_mtime_ns), int(before.st_size))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None, None
+        except UnicodeDecodeError as exc:
+            raise s.TeamKnowledgeRegistryError(
+                "Knowledge base registry is corrupted: invalid UTF-8.",
+                error_code="knowledge_registry_corrupt",
+            ) from exc
+        except OSError as exc:
+            raise s.TeamKnowledgeRegistryError(
+                _registry_unreadable_message(),
+                error_code="knowledge_registry_unreadable",
+            ) from exc
+        try:
+            after = path.stat()
+        except FileNotFoundError:
+            return None, None
+        except OSError as exc:
+            raise s.TeamKnowledgeRegistryError(
+                _registry_unreadable_message(),
+                error_code="knowledge_registry_unreadable",
+            ) from exc
+        if (int(after.st_mtime_ns), int(after.st_size)) == signature:
+            return text, signature
+    raise s.TeamKnowledgeRegistryError(
+        "Knowledge base registry changed while being read; retry after the writer finishes.",
+        error_code="knowledge_registry_unstable",
+    )
+
+
+def _read_parsed_knowledge_bases_payload(path: Path, *, use_cache: bool = True) -> dict[str, Any] | None:
     """Parse ``knowledge_bases.json`` with stat-signature memoization.
 
-    A miss parses the file, hands the parsed object to the cache, and returns a
-    defensive copy to the caller; a hit serves the same defensive shape. The
-    registry is re-read once per changed file instead of once per base per call.
+    Only a genuinely missing file returns ``None``. Corrupt, structurally
+    invalid, and unreadable registries raise ``TeamKnowledgeRegistryError`` so callers
+    cannot mistake them for an empty registry and overwrite them on create.
+    ``use_cache=False`` is for read-modify-write flows: it must observe the
+    on-disk registry instead of a previously memoized payload.
     """
 
-    if not path.exists():
-        return None
-    signature = read_cache.jsonl_signature(path)
-    if signature is not None:
-        cached = read_cache.cached_json_payload(path, signature)
-        if cached is not None:
-            return cached
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    if signature is not None:
-        read_cache.store_json_payload(path, signature, payload)
+    s = _service()
+    with _REGISTRY_IO_LOCK:
+        if use_cache:
+            try:
+                with path.open("rb") as handle:
+                    opened = os.fstat(handle.fileno())
+            except FileNotFoundError:
+                read_cache.invalidate_knowledge_read_cache(path)
+                return None
+            except OSError as exc:
+                read_cache.invalidate_knowledge_read_cache(path)
+                raise s.TeamKnowledgeRegistryError(
+                    _registry_unreadable_message(),
+                    error_code="knowledge_registry_unreadable",
+                ) from exc
+            signature = (int(opened.st_mtime_ns), int(opened.st_size))
+            cached = read_cache.cached_json_payload(path, signature)
+            if cached is not None:
+                try:
+                    _validate_knowledge_bases_payload(cached)
+                except Exception:
+                    read_cache.invalidate_knowledge_read_cache(path)
+                    raise
+                return cached
+        try:
+            text, signature = _read_registry_text_stable(path)
+            if text is None:
+                read_cache.invalidate_knowledge_read_cache(path)
+                return None
+            try:
+                payload = json.loads(text)
+            except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+                raise s.TeamKnowledgeRegistryError(
+                    "Knowledge base registry is corrupted: invalid JSON.",
+                    error_code="knowledge_registry_corrupt",
+                ) from exc
+            _validate_knowledge_bases_payload(payload)
+        except Exception:
+            read_cache.invalidate_knowledge_read_cache(path)
+            raise
+        if signature is not None:
+            read_cache.store_json_payload(path, signature, payload)
         return read_cache.defensive_json_payload(payload)
-    return payload
 
 
 def _load_knowledge_bases_state_from_path(path: Path) -> dict[str, Any]:
@@ -94,29 +207,30 @@ def _load_knowledge_bases_state_from_path(path: Path) -> dict[str, Any]:
     payload = _read_parsed_knowledge_bases_payload(path)
     if payload is None:
         return {"schemaVersion": s.SCHEMA_VERSION, "updatedAt": "", "knowledgeBases": []}
-    knowledge_bases = [item for item in list(payload.get("knowledgeBases") or []) if isinstance(item, dict)]
+    schema_version = payload.get("schemaVersion")
+    if schema_version is None:
+        schema_version = s.SCHEMA_VERSION
     return {
-        "schemaVersion": int(payload.get("schemaVersion") or s.SCHEMA_VERSION),
+        "schemaVersion": schema_version,
         "updatedAt": str(payload.get("updatedAt") or ""),
-        "knowledgeBases": knowledge_bases,
+        "knowledgeBases": [dict(item) for item in payload["knowledgeBases"]],
     }
 
 
-def _load_bases_state_for_owner(owner_value: Any) -> dict[str, Any]:
+def _load_bases_state_for_owner(owner_value: Any, *, fresh: bool = False) -> dict[str, Any]:
     s = _service()
     path = s._knowledge_bases_path_for_owner(s._coerce_owner_context(owner_value))
-    payload = _read_parsed_knowledge_bases_payload(path)
+    payload = _read_parsed_knowledge_bases_payload(path, use_cache=not fresh)
     if payload is None:
         return {"schemaVersion": s.SCHEMA_VERSION, "updatedAt": s.utc_now_iso(), "knowledgeBases": []}
     payload.setdefault("schemaVersion", s.SCHEMA_VERSION)
     payload.setdefault("updatedAt", "")
-    payload.setdefault("knowledgeBases", [])
     return payload
 
 
-def _load_bases_state(team_id: str) -> dict[str, Any]:
+def _load_bases_state(team_id: str, *, fresh: bool = False) -> dict[str, Any]:
     s = _service()
-    return s._load_bases_state_for_owner(s._owner_context("team", team_id))
+    return s._load_bases_state_for_owner(s._owner_context("team", team_id), fresh=fresh)
 
 
 def _source_governance_for_owner(owner_value: Any) -> dict[str, Any]:
@@ -148,6 +262,7 @@ def _source_governance_for_owner(owner_value: Any) -> dict[str, Any]:
 
 def _save_bases_state_for_owner(owner_value: Any, state: dict[str, Any]) -> None:
     s = _service()
+    _validate_knowledge_bases_payload(state)
     s._write_json(s._knowledge_bases_path_for_owner(s._coerce_owner_context(owner_value)), state)
 
 
@@ -375,15 +490,17 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    # Drop the parsed-read memo for this path before the swap so a failed write
-    # can never leave a stale entry keyed to the upcoming stat signature.
-    read_cache.invalidate_knowledge_read_cache(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_path = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
-        os.replace(temp_path, path)
+        # Serialize the swap with registry cache reads and drop the parsed-read
+        # memo on both sides so a concurrent reader cannot repopulate stale data.
+        with _REGISTRY_IO_LOCK:
+            read_cache.invalidate_knowledge_read_cache(path)
+            os.replace(temp_path, path)
+            read_cache.invalidate_knowledge_read_cache(path)
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)

@@ -236,6 +236,11 @@ def test_search_agent_private_memory_tool_reads_only_current_agents_private_know
         title="Team Shared Note",
         content=f"{query_text}: this belongs to the Team.",
     )
+    episode = agent_directory_service.append_episodic_event(
+        owner_id,
+        kind="note",
+        text=f"{query_text}: this is a private episodic note.",
+    )
 
     monkeypatch.setattr(user_content_markdown_service, "PROJECT_ROOT", tmp_path / "project")
     user_source = tmp_path / "user-source"
@@ -265,7 +270,373 @@ def test_search_agent_private_memory_tool_reads_only_current_agents_private_know
     assert result_ids == {own_item["knowledgeItemId"]}
     assert other_item["knowledgeItemId"] not in result_ids
     assert team_item["knowledgeItemId"] not in result_ids
+    assert payload["summary"]["episodicResultCount"] == 0
+    assert episode["episodeId"] not in json.dumps(payload, ensure_ascii=False)
     assert all(item.get("ownerType") == "agent" and item.get("ownerId") == owner_id for item in payload["results"])
+
+
+def test_search_agent_private_memory_tool_descriptions_cover_episodic_scope_and_retention():
+    from core.web.services.tool_registry_service import MAX_DESCRIPTION_CHARS
+
+    tool = next(
+        item for item in create_llm_facing_tools()
+        if getattr(item, "name", "") == "search_agent_private_memory_tool"
+    )
+    descriptions = (
+        str(tool.description or ""),
+        str(team_knowledge_tools.search_agent_private_memory_tool.__doc__ or ""),
+    )
+    assert len(descriptions[0]) <= MAX_DESCRIPTION_CHARS
+    for description in descriptions:
+        for expected in (
+            "正式私有知识",
+            "情景记忆",
+            "个人记录",
+            "不代表正式引用",
+            "当前有效",
+            "未被替代",
+            "未失效",
+            "默认 query_mode=auto",
+            "非空查询",
+            "个人情景查找",
+            "显式 query_mode",
+            "正式私有知识库",
+            "不混入情景记忆",
+            "Team 知识库",
+            "其他 Agent",
+            "用户内容",
+        ):
+            assert expected in description
+
+
+def test_search_agent_private_memory_tool_empty_message_mentions_personal_records(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(team_knowledge_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(display_name="Empty Private Memory")
+
+    with agent_directory_service.active_agent_runtime(agent["agentId"], session_id="session-private-empty"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(query="missing-private-memory")
+        )
+
+    assert payload["ok"] is True
+    assert payload["status"] == "empty"
+    assert payload["results"] == []
+    assert payload["citations"] == []
+    assert "情景记忆" in payload["message"]
+    assert "个人记录" in payload["message"]
+    assert "正式引用" in payload["message"]
+    assert "未匹配到有效的个人情景记忆" in payload["message"]
+
+
+@pytest.mark.parametrize(
+    ("query", "query_mode"),
+    [
+        ("episodic-only", "literal"),
+        ("episodic-only", "exact"),
+        ("episodic-only", "semantic"),
+        ("episodic-only", "hybrid"),
+        ("episodic-only", "bm25"),
+        ("episodic-only", "metadata"),
+        ("episodic-only", "regex"),
+        ("episodic-only", "rg"),
+        ("episodic-only", "grep"),
+        ("episodic-only", "rag"),
+        ("", "auto"),
+    ],
+)
+def test_search_agent_private_memory_tool_skips_episodes_unless_auto_query_nonempty(
+    tmp_path,
+    monkeypatch,
+    query,
+    query_mode,
+):
+    from core.web.services.agent_directory import episodic_memory
+
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(team_knowledge_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(display_name="No Episodic Fallback")
+
+    def fail_list(*args, **kwargs):
+        raise AssertionError("episodic memory must not be read for this query")
+
+    monkeypatch.setattr(episodic_memory, "list_episodic_events", fail_list)
+    with agent_directory_service.active_agent_runtime(agent["agentId"], session_id=f"session-no-episode-{query_mode}"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(query=query, query_mode=query_mode)
+        )
+
+    assert payload["ok"] is True
+    assert payload["status"] == "empty"
+    assert payload["results"] == []
+    assert payload["citations"] == []
+    assert "没有可检索的私有正式知识库" in payload["message"]
+    assert "未检索情景记忆" in payload["message"]
+    assert "未匹配到" not in payload["message"]
+
+
+@pytest.mark.parametrize("query_mode", ["regex", "rg", "grep"])
+def test_search_agent_private_memory_tool_pattern_modes_do_not_mix_episodic_matches(
+    tmp_path,
+    monkeypatch,
+    query_mode,
+):
+    from core.web.services.agent_directory import episodic_memory
+
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(team_knowledge_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(display_name=f"Pattern Mode {query_mode}")
+    owner_id = agent["agentId"]
+    own_base = team_knowledge_service.create_agent_knowledge_base(
+        owner_id,
+        name="Pattern Mode Private Knowledge",
+        actor_agent_id=owner_id,
+    )
+    query = r"cobalt\s+formal\s+socket"
+    item = _create_approved_owner_knowledge_item(
+        owner_type="agent",
+        owner_id=owner_id,
+        knowledge_base_id=own_base["knowledgeBaseId"],
+        actor_agent_id=owner_id,
+        reviewer_agent_id=owner_id,
+        title="Pattern Mode Formal Note",
+        content="cobalt formal socket: formal knowledge match only.",
+    )
+    episode = agent_directory_service.append_episodic_event(
+        owner_id,
+        kind="note",
+        text="socket archived cobalt formal episodic mode canary",
+    )
+
+    def fail_list(*args, **kwargs):
+        raise AssertionError("explicit pattern modes must not read episodic memory")
+
+    monkeypatch.setattr(episodic_memory, "list_episodic_events", fail_list)
+    with agent_directory_service.active_agent_runtime(owner_id, session_id=f"session-pattern-{query_mode}"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(
+                query=query,
+                query_mode=query_mode,
+                limit=5,
+            )
+        )
+
+    assert payload["ok"] is True
+    assert payload["request"]["queryMode"] == query_mode
+    assert payload["request"]["effectiveQueryMode"] == query_mode
+    assert payload["request"]["backend"] == "local_regex"
+    assert payload["summary"]["formalResultCount"] == 1
+    assert payload["summary"]["episodicResultCount"] == 0
+    assert [row.get("knowledgeItemId") for row in payload["results"]] == [item["knowledgeItemId"]]
+    assert all(row.get("kind") != "episodic_memory" for row in payload["results"])
+    assert episode["episodeId"] not in json.dumps(payload, ensure_ascii=False)
+
+
+def _seed_private_memory_mix(
+    tmp_path,
+    monkeypatch,
+    *,
+    formal_count=3,
+    episode_count=2,
+    query="cobalt relay quota",
+):
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(team_knowledge_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(display_name="Mixed Private Memory")
+    owner_id = agent["agentId"]
+    base = team_knowledge_service.create_agent_knowledge_base(
+        owner_id,
+        name="Mixed Private Knowledge",
+        actor_agent_id=owner_id,
+    )
+    formal_items = [
+        _create_approved_owner_knowledge_item(
+            owner_type="agent",
+            owner_id=owner_id,
+            knowledge_base_id=base["knowledgeBaseId"],
+            actor_agent_id=owner_id,
+            reviewer_agent_id=owner_id,
+            title=f"Formal quota note {index}",
+            content=f"{query}: formal quota result {index}.",
+        )
+        for index in range(formal_count)
+    ]
+    episodes = [
+        agent_directory_service.append_episodic_event(
+            owner_id,
+            kind="note",
+            text=f"{query}: episodic note {index}.",
+        )
+        for index in range(episode_count)
+    ]
+    return {
+        "agentId": owner_id,
+        "base": base,
+        "formalItems": formal_items,
+        "episodes": episodes,
+        "query": query,
+    }
+
+
+def test_search_agent_private_memory_tool_auto_mix_trims_full_formal_results_and_citations(tmp_path, monkeypatch):
+    from core.web.services import unified_knowledge_search_service
+
+    env = _seed_private_memory_mix(tmp_path, monkeypatch, formal_count=3, episode_count=2)
+    owner_id = env["agentId"]
+    query = env["query"]
+    formal_calls = []
+    original_search = unified_knowledge_search_service.search_unified_memory
+
+    def tracked_search(**kwargs):
+        result = original_search(**kwargs)
+        formal_calls.append({
+            "limit": kwargs.get("limit"),
+            "resultCount": len(result.get("results") or []),
+            "citationCount": len(result.get("citations") or []),
+        })
+        return result
+
+    monkeypatch.setattr(unified_knowledge_search_service, "search_unified_memory", tracked_search)
+    with agent_directory_service.active_agent_runtime(owner_id, session_id="session-auto-mix-full"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(query=query, limit=3)
+        )
+
+    seeded_formal_ids = {item["knowledgeItemId"] for item in env["formalItems"]}
+    seeded_episode_ids = {item["episodeId"] for item in env["episodes"]}
+    results = payload["results"]
+    formal_results = results[:2]
+    episodic_results = results[2:]
+    kept_formal_ids = [item["knowledgeItemId"] for item in formal_results]
+    citation_ids = [item.get("knowledgeItemId") for item in payload["citations"]]
+    omitted_formal_ids = seeded_formal_ids - set(kept_formal_ids)
+
+    assert formal_calls == [{"limit": 3, "resultCount": 3, "citationCount": 3}]
+    assert payload["ok"] is True
+    assert payload["request"]["queryMode"] == "auto"
+    assert payload["request"]["limit"] == 3
+    assert [item.get("resultType") or item.get("kind") for item in results] == [
+        "knowledge_item",
+        "knowledge_item",
+        "episodic_memory",
+    ]
+    assert len(formal_results) == 2
+    assert len(set(kept_formal_ids)) == 2
+    assert set(kept_formal_ids) <= seeded_formal_ids
+    assert len(omitted_formal_ids) == 1
+    assert len(episodic_results) == 1
+    assert episodic_results[0]["resultId"] in seeded_episode_ids
+    assert episodic_results[0]["source"] == "personal"
+    assert episodic_results[0]["untrusted"] is True
+    summary = payload["summary"]
+    assert summary["resultCount"] == len(results) == 3
+    assert summary["formalResultCount"] == len(formal_results) == 2
+    assert summary["episodicResultCount"] == len(episodic_results) == 1
+    assert summary["omittedEpisodicResultCount"] == len(env["episodes"]) - len(episodic_results) == 1
+    assert summary["citationCount"] == len(payload["citations"]) == 2
+    assert summary["userContentResultCount"] == 0
+    assert citation_ids == kept_formal_ids
+    assert omitted_formal_ids.isdisjoint(citation_ids)
+
+
+def test_search_agent_private_memory_tool_limit_one_prefers_formal_and_reports_omitted_episodes(tmp_path, monkeypatch):
+    env = _seed_private_memory_mix(tmp_path, monkeypatch, formal_count=2, episode_count=2)
+    seeded_formal_ids = {item["knowledgeItemId"] for item in env["formalItems"]}
+
+    with agent_directory_service.active_agent_runtime(env["agentId"], session_id="session-auto-mix-one"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(query=env["query"], limit=1)
+        )
+
+    assert payload["ok"] is True
+    assert payload["request"]["queryMode"] == "auto"
+    assert payload["request"]["limit"] == 1
+    assert len(payload["results"]) == 1
+    result = payload["results"][0]
+    assert result["resultType"] == "knowledge_item"
+    assert result["knowledgeItemId"] in seeded_formal_ids
+    assert [item.get("knowledgeItemId") for item in payload["citations"]] == [result["knowledgeItemId"]]
+    assert payload["summary"]["resultCount"] == 1
+    assert payload["summary"]["formalResultCount"] == 1
+    assert payload["summary"]["episodicResultCount"] == 0
+    assert payload["summary"]["omittedEpisodicResultCount"] == len(env["episodes"]) == 2
+    assert payload["summary"]["citationCount"] == 1
+
+
+def test_search_agent_private_memory_tool_blocks_when_memory_disabled_during_formal_query(tmp_path, monkeypatch):
+    from core.web.services import unified_knowledge_search_service
+    from core.web.services.agent_directory import episodic_memory
+
+    env = _seed_private_memory_mix(tmp_path, monkeypatch, formal_count=1, episode_count=1)
+    owner_id = env["agentId"]
+    original_search = unified_knowledge_search_service.search_unified_memory
+    completed_formal_queries = []
+    episode_reads = []
+
+    def slow_search(**kwargs):
+        result = original_search(**kwargs)
+        completed_formal_queries.append(len(result.get("results") or []))
+        agent_directory_service.update_agent_instance(owner_id, memory_policy={"enabled": False})
+        return result
+
+    def fail_episode_read(*args, **kwargs):
+        episode_reads.append(True)
+        raise AssertionError("episodic memory must not be read after the switch is disabled")
+
+    monkeypatch.setattr(unified_knowledge_search_service, "search_unified_memory", slow_search)
+    monkeypatch.setattr(episodic_memory, "list_episodic_events", fail_episode_read)
+    with agent_directory_service.active_agent_runtime(owner_id, session_id="session-disabled-during-query"):
+        payload = json.loads(
+            team_knowledge_tools.search_agent_private_memory_tool(query=env["query"], limit=5)
+        )
+
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert completed_formal_queries == [1]
+    assert episode_reads == []
+    assert agent_directory_service.resolve_memory_policy_for_agent(owner_id)["enabled"] is False
+    assert payload["ok"] is False
+    assert payload["status"] == "blocked"
+    assert payload["error"] == "personal_memory_disabled"
+    for hidden in (
+        *[item["knowledgeItemId"] for item in env["formalItems"]],
+        *[item["episodeId"] for item in env["episodes"]],
+    ):
+        assert hidden not in serialized
+
+
+def test_search_agent_private_memory_tool_blocks_when_memory_disabled_during_episodic_read(tmp_path, monkeypatch):
+    from core.web.services.agent_directory import episodic_memory
+
+    monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(team_knowledge_service, "PROJECT_ROOT", tmp_path)
+    agent = agent_directory_service.create_agent_instance(display_name="Disabled During Episode Read")
+    owner_id = agent["agentId"]
+    query = "cobalt relay quota"
+    episode = agent_directory_service.append_episodic_event(
+        owner_id,
+        kind="note",
+        text=f"{query}: episodic note before disable.",
+    )
+    original_list = episodic_memory.list_episodic_events
+    observed_read_ids = []
+
+    def slow_list(*args, **kwargs):
+        events = original_list(*args, **kwargs)
+        observed_read_ids.extend(str(item.get("episodeId") or "") for item in events)
+        agent_directory_service.update_agent_instance(owner_id, memory_policy={"enabled": False})
+        return events
+
+    monkeypatch.setattr(episodic_memory, "list_episodic_events", slow_list)
+    with agent_directory_service.active_agent_runtime(owner_id, session_id="session-disabled-during-episode"):
+        payload = json.loads(team_knowledge_tools.search_agent_private_memory_tool(query=query))
+
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert observed_read_ids == [episode["episodeId"]]
+    assert payload["ok"] is False
+    assert payload["status"] == "blocked"
+    assert payload["error"] == "personal_memory_disabled"
+    assert episode["episodeId"] not in serialized
+    assert episode["text"] not in serialized
 
 
 def test_search_agent_private_memory_tool_hides_internal_errors(monkeypatch):

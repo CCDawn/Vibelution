@@ -928,6 +928,60 @@ def test_loading_missing_journal_has_no_filesystem_side_effect(tmp_path):
     assert not path.parent.exists()
 
 
+def test_loading_existing_journal_propagates_read_error_and_recovers(tmp_path, monkeypatch):
+    session_id = "session-transient-read-error"
+    event = append_turn_event(
+        tmp_path,
+        session_id,
+        "turn-1",
+        EVENT_USER_MESSAGE,
+        payload={"content": "hello"},
+    )
+    path = turn_journal_path(tmp_path, session_id)
+    real_open = Path.open
+    fault = {"active": True}
+
+    def flaky_open(self, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if fault["active"] and self == path and "r" in mode:
+            raise PermissionError("injected journal read failure")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", flaky_open)
+
+    with pytest.raises(PermissionError, match="injected journal read failure"):
+        load_turn_events(tmp_path, session_id)
+    assert str(path) not in turn_journal._TURN_EVENTS_PREFIX_CACHE
+
+    fault["active"] = False
+    loaded = load_turn_events(tmp_path, session_id)
+    assert [item.event_id for item in loaded] == [event.event_id]
+    assert str(path) in turn_journal._TURN_EVENTS_PREFIX_CACHE
+
+
+def test_loading_journal_that_vanishes_during_open_is_empty(tmp_path, monkeypatch):
+    session_id = "session-vanished-before-open"
+    append_turn_event(
+        tmp_path,
+        session_id,
+        "turn-1",
+        EVENT_USER_MESSAGE,
+        payload={"content": "hello"},
+    )
+    path = turn_journal_path(tmp_path, session_id)
+    real_open = Path.open
+
+    def vanished_open(self, *args, **kwargs):
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if self == path and "r" in mode:
+            raise FileNotFoundError(path)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", vanished_open)
+
+    assert load_turn_events(tmp_path, session_id) == []
+
+
 def _incident_shape_event(sequence: int, event_type: str, payload: dict, **kwargs) -> TurnJournalEvent:
     return TurnJournalEvent(
         schema_version=1,

@@ -91,7 +91,7 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
                 assert any(ref.get('id') == sid for row in events for ref in row.get('refs', []))
                 prompt = directory.build_agent_runtime_context_block(aid)
                 assert '新的私人偏好_FIXTURE' in prompt and '旧的私人偏好_FIXTURE' not in prompt
-                empty = invoke('search_agent_private_memory_tool', {'query': '不存在的私有正式知识'})
+                empty = invoke('search_agent_private_memory_tool', {'query': '不存在的正式知识'})
                 assert empty['status'] == 'empty' and empty['summary']['resultCount'] == 0
                 assert empty['results'] == [] and empty['citations'] == []
                 # Compression stays bound to this Session through its existing
@@ -153,3 +153,104 @@ def test_existing_empty_or_custom_profile_never_gains_personal_tools(tmp_path, a
         finally:
             assert native.shutdown()['closed']
     """.replace('CUSTOM_TOOLS', repr(allowed)), config_text=TEST_MODEL_CONFIG)
+
+
+def test_native_personal_memory_proactive_search_and_kind_preserving_replacement_across_restart(tmp_path):
+    _run(tmp_path, """
+        import json, os, sys
+        from pathlib import Path
+        def no_network(event, _args):
+            if event == 'socket.connect':
+                raise AssertionError('personal memory search must not contact a provider')
+        sys.addaudithook(no_network)
+        from core.assistant_runtime import native
+        from core.web.services import agent_directory_service as directory
+        from tools.Key_Tools import create_key_tools
+        root = Path(os.environ['VIBELUTION_ASSISTANT_NATIVE_ROOT']).resolve()
+        try:
+            identity = native.bootstrap(root)['assistant']
+            aid, sid = identity['agentId'], identity['directSessionId']
+            tools = {tool.name: tool for tool in create_key_tools()}
+            def invoke(name, args):
+                value = json.loads(tools[name].invoke(args))
+                assert value.get('ok') is True, (name, value)
+                return value
+            with directory.active_agent_runtime(aid, session_id=sid, turn_id='personal-memory-search-test'):
+                assert 'perceptionPolicy' not in (directory.get_agent(aid).get('metadata') or {})
+                beyond_budget = invoke('append_personal_memory_tool', {
+                    'text': '预算外长期偏好：保留纸面清单_FIXTURE', 'kind': 'preference'})
+                old = invoke('append_personal_memory_tool', {
+                    'text': '咖啡偏好：旧手冲方案_FIXTURE', 'kind': 'preference'})
+                replaced = invoke('supersede_personal_memory_tool', {
+                    'episode_id': old['episodeId'], 'successor_text': '咖啡偏好：新浅烘方案_FIXTURE'})
+                assert replaced['successorKind'] == 'preference'
+                for index in range(7):
+                    invoke('append_personal_memory_tool', {
+                        'text': f'较新偏好_{index}：按优先级整理_FIXTURE', 'kind': 'preference'})
+                for index in range(9):
+                    invoke('append_personal_memory_tool', {
+                        'text': f'普通笔记_{index}：临时记录_FIXTURE', 'kind': 'note'})
+                prompt = directory.build_agent_runtime_context_block(aid)
+                assert '咖啡偏好：新浅烘方案_FIXTURE' in prompt and 'kind=preference' in prompt
+                assert '咖啡偏好：旧手冲方案_FIXTURE' not in prompt
+                assert '保留纸面清单_FIXTURE' not in prompt
+                found = invoke('search_agent_private_memory_tool', {'query': '新浅烘方案'})
+                assert found['status'] == 'succeeded', found
+                assert found['summary']['resultCount'] == 1, found
+                result = found['results'][0]
+                assert result['kind'] == 'episodic_memory' and result['source'] == 'personal'
+                assert result['untrusted'] is True and '新浅烘方案_FIXTURE' in result['excerpt']
+                assert result['resultId'] == replaced['successorEpisodeId']
+                stale = invoke('search_agent_private_memory_tool', {'query': '旧手冲'})
+                assert stale['status'] == 'empty' and stale['results'] == []
+                older = invoke('search_agent_private_memory_tool', {'query': '纸面清单'})
+                assert older['status'] == 'succeeded', older
+                assert [row['resultId'] for row in older['results']] == [beyond_budget['episodeId']]
+                (root / 'personal-memory-integrity-ids.json').write_text(json.dumps({
+                    'agentId': aid, 'sessionId': sid,
+                    'replacedEpisodeId': replaced['successorEpisodeId'],
+                    'beyondBudgetEpisodeId': beyond_budget['episodeId']}), encoding='utf-8')
+        finally:
+            assert native.shutdown()['closed']
+    """, config_text=TEST_MODEL_CONFIG)
+    _run(tmp_path, """
+        import json, os, sys
+        from pathlib import Path
+        def no_network(event, _args):
+            if event == 'socket.connect':
+                raise AssertionError('personal memory recovery must not contact a provider')
+        sys.addaudithook(no_network)
+        from core.assistant_runtime import native
+        from core.web.services import agent_directory_service as directory
+        from tools.Key_Tools import create_key_tools
+        root = Path(os.environ['VIBELUTION_ASSISTANT_NATIVE_ROOT']).resolve()
+        saved = json.loads((root / 'personal-memory-integrity-ids.json').read_text(encoding='utf-8'))
+        try:
+            current = native.bootstrap(root)['assistant']
+            assert (current['agentId'], current['directSessionId']) == (saved['agentId'], saved['sessionId'])
+            tools = {tool.name: tool for tool in create_key_tools()}
+            def invoke(name, args):
+                value = json.loads(tools[name].invoke(args))
+                assert value.get('ok') is True, (name, value)
+                return value
+            with directory.active_agent_runtime(saved['agentId'], session_id=saved['sessionId'], turn_id='personal-memory-search-restart'):
+                prompt = directory.build_agent_runtime_context_block(saved['agentId'])
+                assert '咖啡偏好：新浅烘方案_FIXTURE' in prompt and 'kind=preference' in prompt
+                assert '咖啡偏好：旧手冲方案_FIXTURE' not in prompt
+                assert '保留纸面清单_FIXTURE' not in prompt
+                found = invoke('search_agent_private_memory_tool', {'query': '新浅烘方案'})
+                assert found['status'] == 'succeeded' and found['summary']['resultCount'] == 1, found
+                assert found['results'][0]['resultId'] == saved['replacedEpisodeId']
+                older = invoke('search_agent_private_memory_tool', {'query': '纸面清单'})
+                assert older['status'] == 'succeeded', older
+                assert [row['resultId'] for row in older['results']] == [saved['beyondBudgetEpisodeId']]
+                stale = invoke('search_agent_private_memory_tool', {'query': '旧手冲'})
+                assert stale['status'] == 'empty' and stale['results'] == []
+                invalidated = invoke('supersede_personal_memory_tool', {
+                    'episode_id': saved['replacedEpisodeId']})
+                assert invalidated['successorEpisodeId'] == ''
+                removed = invoke('search_agent_private_memory_tool', {'query': '新浅烘方案'})
+                assert removed['status'] == 'empty' and removed['results'] == []
+        finally:
+            assert native.shutdown()['closed']
+    """, config_text=TEST_MODEL_CONFIG)

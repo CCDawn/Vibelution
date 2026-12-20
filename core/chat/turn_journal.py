@@ -1273,12 +1273,27 @@ def _parse_journal_segment(
     return events, parsed_offset
 
 
+def _journal_file_exists(path: Path) -> bool:
+    """Return whether the journal exists without masking non-missing I/O errors.
+
+    ``Path.exists()`` collapses errors such as permission denial into ``False``,
+    which makes an unreadable existing journal indistinguishable from a session
+    that has no history yet. Only a genuinely missing path is empty history.
+    """
+
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def load_turn_events(project_root: Path, session_id: str) -> list[TurnJournalEvent]:
     path = turn_journal_path(project_root, session_id)
-    if not path.exists():
+    if not _journal_file_exists(path):
         return []
     with _journal_thread_lock(path):
-        if not path.exists():
+        if not _journal_file_exists(path):
             return []
         events = _load_turn_events_with_prefix_reuse(path)
     result = list(events)
@@ -1304,11 +1319,7 @@ def _load_turn_events_with_prefix_reuse(path: Path) -> list[TurnJournalEvent]:
 
     try:
         with path.open("rb") as handle:
-            try:
-                stat = path.stat()
-            except OSError:
-                _forget_turn_events_prefix(str(path))
-                return []
+            stat = path.stat()
             size = int(stat.st_size)
             mtime_ns = int(stat.st_mtime_ns)
             watermark_signature = _sequence_file_signature(_sequence_watermark_path(path))
@@ -1344,9 +1355,12 @@ def _load_turn_events_with_prefix_reuse(path: Path) -> list[TurnJournalEvent]:
             else:
                 _forget_turn_events_prefix(key)
             return events
-    except OSError:
+    except FileNotFoundError:
         _forget_turn_events_prefix(str(path))
         return []
+    except OSError:
+        _forget_turn_events_prefix(str(path))
+        raise
 
 
 def load_latest_turn_events_for_preview(

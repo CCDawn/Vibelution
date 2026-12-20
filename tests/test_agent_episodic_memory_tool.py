@@ -394,3 +394,136 @@ def test_append_tool_reports_readable_error_when_memory_policy_disabled(tmp_path
     assert result["error"] == "AgentDirectoryError"
     assert "memoryPolicy.enabled" in result["message"]
     assert agent_directory_service.list_current_episodic_events(agent["agentId"]) == []
+
+
+def test_supersede_tool_inherits_original_kind_and_preserves_explicit_kind(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    agent = agent_directory_service.create_agent_instance(display_name="Episode Kind Keeper")
+    monkeypatch.setattr(
+        agent_directory_service,
+        "current_agent_runtime",
+        lambda: {"agentId": agent["agentId"], "sessionId": "session-kind"},
+    )
+
+    first = json.loads(append_personal_memory_tool(text="旧偏好", kind="preference"))
+    inherited = json.loads(supersede_personal_memory_tool(
+        episode_id=first["episodeId"], successor_text="新偏好"
+    ))
+    assert inherited["ok"] is True
+    assert inherited["successorKind"] == "preference"
+    current = agent_directory_service.list_current_episodic_events(agent["agentId"])
+    assert current[0]["episodeId"] == inherited["successorEpisodeId"]
+    assert current[0]["kind"] == "preference"
+
+    explicit = json.loads(supersede_personal_memory_tool(
+        episode_id=inherited["successorEpisodeId"], successor_text="显式笔记", kind="note"
+    ))
+    assert explicit["ok"] is True
+    assert explicit["successorKind"] == "note"
+
+    note = json.loads(append_personal_memory_tool(text="普通笔记", kind="note"))
+    promoted = json.loads(supersede_personal_memory_tool(
+        episode_id=note["episodeId"], successor_text="显式偏好", kind="preference"
+    ))
+    assert promoted["ok"] is True
+    assert promoted["successorKind"] == "preference"
+    assert agent_directory_service.list_current_episodic_events(agent["agentId"])[0]["kind"] == "preference"
+
+
+def test_private_memory_search_reads_current_agent_episodes_beyond_prompt_budget(tmp_path, monkeypatch):
+    from tools import team_knowledge_tools
+
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    agent = agent_directory_service.create_agent_instance(display_name="Episode Searcher")
+    other = agent_directory_service.create_agent_instance(display_name="Episode Other")
+    aid = agent["agentId"]
+    runtime = {
+        "agentId": aid,
+        "sessionId": "session-search",
+        "memoryPolicy": {"enabled": True},
+    }
+    monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: runtime)
+
+    target = agent_directory_service.append_episodic_event(
+        aid, kind="preference", text="长期偏好：青瓷色目标_FIXTURE"
+    )
+    for index in range(9):
+        agent_directory_service.append_episodic_event(
+            aid, kind="preference", text=f"较新偏好_{index}：按优先级整理_FIXTURE"
+        )
+    for index in range(9):
+        agent_directory_service.append_episodic_event(
+            aid, kind="note", text=f"普通笔记_{index}：临时记录_FIXTURE"
+        )
+    other_episode = agent_directory_service.append_episodic_event(
+        other["agentId"], kind="preference", text="其他 Agent 的青瓷色_FIXTURE"
+    )
+    financial = agent_directory_service.append_episodic_event(
+        aid,
+        kind="note",
+        text="青瓷色金融复盘教训_FIXTURE",
+        refs=[{"type": "item", "id": "financial-validation:validation-1"}],
+    )
+    superseded = agent_directory_service.append_episodic_event(
+        aid, kind="preference", text="青瓷色过期偏好_FIXTURE"
+    )
+    agent_directory_service.supersede_episodic_event(aid, superseded["episodeId"])
+
+    prompt = agent_directory_service.build_agent_runtime_context_block(aid)
+    assert "青瓷色目标_FIXTURE" not in prompt
+    payload = json.loads(
+        team_knowledge_tools.search_agent_private_memory_tool(query="青瓷色", limit=25)
+    )
+
+    assert payload["ok"] is True
+    assert payload["status"] == "succeeded"
+    assert payload["summary"]["resultCount"] == 1
+    assert payload["summary"]["userContentResultCount"] == 0
+    assert payload["citations"] == []
+    assert [item["resultId"] for item in payload["results"]] == [target["episodeId"]]
+    result = payload["results"][0]
+    assert result["kind"] == "episodic_memory"
+    assert result["source"] == "personal"
+    assert result["untrusted"] is True
+    assert "青瓷色目标_FIXTURE" in result["excerpt"]
+    serialized = json.dumps(payload, ensure_ascii=False)
+    for hidden in (other_episode, financial, superseded):
+        assert hidden["episodeId"] not in serialized
+
+
+def test_private_memory_search_respects_memory_policy_switch(tmp_path, monkeypatch):
+    from tools import team_knowledge_tools
+
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    agent = agent_directory_service.create_agent_instance(display_name="Episode Policy")
+    aid = agent["agentId"]
+    agent_directory_service.append_episodic_event(
+        aid, kind="preference", text="策略开关偏好_FIXTURE"
+    )
+    runtime = {
+        "agentId": aid,
+        "sessionId": "session-policy",
+        "memoryPolicy": {"enabled": False},
+    }
+    monkeypatch.setattr(agent_directory_service, "current_agent_runtime", lambda: runtime)
+    blocked = json.loads(
+        team_knowledge_tools.search_agent_private_memory_tool(query="策略开关偏好")
+    )
+    assert blocked["ok"] is False
+    assert blocked["status"] == "blocked"
+    assert blocked["error"] == "personal_memory_disabled"
+    assert "策略开关偏好_FIXTURE" not in json.dumps(blocked, ensure_ascii=False)
+
+    runtime = {
+        "agentId": aid,
+        "sessionId": "session-policy",
+        "memoryPolicy": {"enabled": True},
+    }
+    agent_directory_service.update_agent_instance(aid, memory_policy={"enabled": False})
+    revoked = json.loads(
+        team_knowledge_tools.search_agent_private_memory_tool(query="策略开关偏好")
+    )
+    assert revoked["ok"] is False
+    assert revoked["status"] == "blocked"
+    assert revoked["error"] == "personal_memory_disabled"
+    assert "策略开关偏好_FIXTURE" not in json.dumps(revoked, ensure_ascii=False)

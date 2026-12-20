@@ -2681,7 +2681,7 @@ def _build_key_tools() -> List[BaseTool]:
     def supersede_personal_memory_tool(
         episode_id: str,
         successor_text: str = "",
-        kind: str = "note",
+        kind: str = "",
     ) -> str:
         """
         作废当前 Agent 的一条个人记忆；可选同时追加替换条目。
@@ -2693,7 +2693,7 @@ def _build_key_tools() -> List[BaseTool]:
         Args:
             episode_id: 要作废的当前个人记忆（必填）。
             successor_text: 可选替换正文；空则只作废。
-            kind: 替换条目的 kind，默认 note。
+            kind: 替换条目的 kind；省略或留空时沿用原条目的 kind，显式传入时使用指定值。
 
         Returns:
             JSON，含 ok、episodeId、successorEpisodeId。
@@ -3530,10 +3530,10 @@ def _build_key_tools() -> List[BaseTool]:
         max_context_chars: int = 1200,
     ) -> str:
         """
-        【私有记忆搜索】只读检索当前 Agent 自己的正式私有知识库。
+        【私有记忆搜索】只读检索当前 Agent 自己的正式私有知识库与个人情景记忆。默认 query_mode=auto 仅非空查询供个人情景查找；显式 query_mode 用于正式私有知识库，不混入情景记忆。
 
-        搜索范围由运行时 Agent 身份绑定，只包含该 Agent 可读的自有知识库；不会读取 Team 知识库、其他 Agent 私有知识或用户内容。
-        结果带来源与引用，可用于查找尚未出现在当前对话上下文中的个人经验。
+        搜索范围由运行时 Agent 身份绑定，只包含该 Agent 可读的自有正式知识库，以及该 Agent 自己当前有效、未被替代且未失效的通用情景记忆（金融验证类记录除外）；不会读取 Team 知识库、其他 Agent 私有知识或用户内容。
+        正式知识结果带来源与引用；情景记忆来自个人记录，不代表正式引用，作为不可信资料仅供回忆。
 
         Args:
             query: 查询内容；metadata 模式可为空
@@ -3542,7 +3542,7 @@ def _build_key_tools() -> List[BaseTool]:
             max_context_chars: RAG 模式单条上下文最大字符数
 
         Returns:
-            JSON 格式的当前 Agent 私有知识搜索结果
+            JSON 格式的当前 Agent 私有记忆搜索结果；情景记忆会标明 kind/source，且没有正式引用
         """
         return _search_agent_private_memory_impl(
             query=query,

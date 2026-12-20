@@ -1091,7 +1091,7 @@ def compress_turn_messages(
                         tool_result_replacement_state=tool_result_replacement_state,
                         **checkpoint_kwargs,
                     )
-                    if budget_window_applied and event is None:
+                    if event is None:
                         raise RuntimeError("Context replacement checkpoint was not written.")
                     replacement_checkpoint_written = event is not None
                 else:
@@ -1146,7 +1146,7 @@ def compress_turn_messages(
                         effectiveness_ratio=effectiveness_ratio,
                         error_type=type(exc).__name__,
                     )
-                    if not budget_window_applied:
+                    if not compression_effective:
                         ledger_checkpoint_written = event is not None
                         summary_written = ledger_checkpoint_written
                 except Exception as fallback_exc:
@@ -1167,8 +1167,21 @@ def compress_turn_messages(
                             "stage": "attempt_fallback",
                         },
                     )
-            if budget_window_applied and not replacement_checkpoint_written:
-                return fail_closed("budget_window_checkpoint_not_written", after_pairing, after_tokens)
+            if compression_effective and not replacement_checkpoint_written:
+                if budget_window_applied:
+                    return fail_closed(
+                        "budget_window_checkpoint_not_written", after_pairing, after_tokens
+                    )
+                if normalized_hard_limit > 0 and current_tokens > normalized_hard_limit:
+                    return fail_closed("checkpoint_not_written", before_pairing, current_tokens)
+                return (
+                    messages,
+                    False,
+                    False,
+                    compression_count_this_turn,
+                    last_compression_iteration,
+                    "",
+                )
         try:
             if not ledger_checkpoint_written and prompt_manager is not None:
                 prompt_manager.update_state_memory(

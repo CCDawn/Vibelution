@@ -143,7 +143,7 @@ def search_agent_private_memory_tool(
     limit: int = 8,
     max_context_chars: int = 1200,
 ) -> str:
-    """Search reviewed formal knowledge in the current Agent's own private KBs only."""
+    """只读检索当前 Agent 自己的正式私有知识库与当前有效、未被替代且未失效的通用情景记忆（金融验证类记录除外）；默认 query_mode=auto 仅非空查询供个人情景查找，显式 query_mode 用于正式私有知识库，不混入情景记忆；情景记忆来自个人记录，不代表正式引用，也不读取 Team 知识库、其他 Agent 私有知识或用户内容。"""
 
     runtime = _current_runtime()
     agent_id = str(runtime.get("agentId") or "").strip()
@@ -161,8 +161,23 @@ def search_agent_private_memory_tool(
         if perception is not None:
             return _json_result({"ok": True, "status": "succeeded", **perception,
                                  "summary": {"resultCount": len(perception["results"])}})
-        from core.web.services import team_knowledge_service, unified_knowledge_search_service
+        from core.web.services import (
+            agent_directory_service,
+            team_knowledge_service,
+            unified_knowledge_search_service,
+        )
 
+        def _personal_memory_disabled() -> bool:
+            resolved_policy = agent_directory_service.resolve_memory_policy_for_agent(agent_id)
+            return isinstance(resolved_policy, dict) and resolved_policy.get("enabled") is False
+
+        if _personal_memory_disabled():
+            return _json_result(_blocked_result(agent_id, "personal_memory_disabled"))
+
+        normalized_query = trim_lines(str(query or ""), max_lines=4).strip()
+        requested_mode = str(query_mode or "auto").strip().lower() or "auto"
+        episodic_enabled = requested_mode == "auto" and bool(normalized_query)
+        bounded_limit = _clamp_limit(limit)
         private_bases = team_knowledge_service.list_agent_knowledge_bases(
             agent_id,
             actor_agent_id=agent_id,
@@ -177,45 +192,154 @@ def search_agent_private_memory_tool(
             and bool((base.get("permissions") or {}).get("canRead"))
             and str(base.get("scopedKnowledgeBaseId") or "").strip()
         ]
-        if not private_base_ids:
+        formal_payload = None
+        if private_base_ids:
+            formal_payload = unified_knowledge_search_service.search_unified_memory(
+                agent_id=agent_id,
+                query=normalized_query,
+                query_mode=query_mode,
+                owner_type="agent",
+                owner_id=agent_id,
+                allowed_knowledge_base_ids=private_base_ids,
+                include_user_content=False,
+                allowed_user_content_space_ids=[],
+                limit=bounded_limit,
+                max_context_chars=max_context_chars,
+            )
+        # Re-read the durable switch after formal search: a slow read must not
+        # open the personal episodic store once memory has been disabled.
+        if _personal_memory_disabled():
+            return _json_result(_blocked_result(agent_id, "personal_memory_disabled"))
+        episodes = []
+        episodic_matches = []
+        if episodic_enabled:
+            from core.web.services.agent_directory import episodic_memory
+            from core.web.services.agent_perception.service import _search_episodic_events
+
+            episodes = episodic_memory.list_episodic_events(agent_id, include_superseded=False)
+            episodic_matches = _search_episodic_events(normalized_query, episodes, limit=25)
+        formal_results = list((formal_payload or {}).get("results") or [])
+        if formal_results and episodic_matches:
+            if bounded_limit <= 1:
+                kept_formal_results = formal_results[:1]
+                kept_episodic_results = []
+            else:
+                formal_quota = min(len(formal_results), bounded_limit - 1)
+                kept_formal_results = formal_results[:formal_quota]
+                kept_episodic_results = episodic_matches[:bounded_limit - formal_quota]
+        else:
+            kept_formal_results = formal_results[:bounded_limit]
+            kept_episodic_results = episodic_matches[:bounded_limit]
+        combined_results = [*kept_formal_results, *kept_episodic_results]
+        omitted_episodic_result_count = max(0, len(episodic_matches) - len(kept_episodic_results))
+        # Reading personal episodes can be slow; never expose results after the
+        # durable memory switch has been turned off.
+        if episodic_enabled and _personal_memory_disabled():
+            return _json_result(_blocked_result(agent_id, "personal_memory_disabled"))
+        if formal_payload is not None and len(kept_formal_results) < len(formal_results):
+            citations = unified_knowledge_search_service._citations_for_results(kept_formal_results)
+        else:
+            citations = list((formal_payload or {}).get("citations") or [])
+        if formal_payload is None:
+            if not episodic_enabled:
+                payload = {
+                    "ok": True,
+                    "status": "empty",
+                    "agentId": agent_id,
+                    "message": "当前 Agent 没有可检索的私有正式知识库；本次查询未检索情景记忆。",
+                    "summary": {"resultCount": 0, "citationCount": 0, "userContentResultCount": 0},
+                    "results": [],
+                    "citations": [],
+                }
+                _record_event(
+                    "memory.tool.private_search.empty",
+                    runtime=runtime,
+                    outcome="succeeded",
+                    fields={"knowledgeBaseCount": 0, "queryLength": len(normalized_query)},
+                )
+                return _json_result(payload)
+            if not combined_results:
+                payload = {
+                    "ok": True,
+                    "status": "empty",
+                    "agentId": agent_id,
+                    "message": "当前 Agent 没有可检索的私有正式知识库，也未匹配到有效的个人情景记忆；情景记忆来自个人记录，不代表正式引用。",
+                    "summary": {
+                        "resultCount": 0,
+                        "formalResultCount": 0,
+                        "episodicResultCount": 0,
+                        "omittedEpisodicResultCount": 0,
+                        "citationCount": 0,
+                        "userContentResultCount": 0,
+                    },
+                    "results": [],
+                    "citations": [],
+                }
+                _record_event(
+                    "memory.tool.private_search.empty",
+                    runtime=runtime,
+                    outcome="succeeded",
+                    fields={"knowledgeBaseCount": 0, "queryLength": len(normalized_query)},
+                )
+                return _json_result(payload)
             payload = {
-                "ok": True,
-                "status": "empty",
+                "schemaVersion": 1,
                 "agentId": agent_id,
-                "message": "当前 Agent 没有可检索的私有正式知识库。",
-                "summary": {"resultCount": 0, "citationCount": 0, "userContentResultCount": 0},
-                "results": [],
+                "request": {
+                    "query": normalized_query,
+                    "queryLength": len(normalized_query),
+                    "queryMode": requested_mode,
+                    "ownerType": "agent",
+                    "ownerId": agent_id,
+                    "limit": bounded_limit,
+                },
+                "summary": {
+                    "candidateCount": len(episodes),
+                    "resultCount": len(combined_results),
+                    "formalResultCount": 0,
+                    "episodicResultCount": len(kept_episodic_results),
+                    "omittedEpisodicResultCount": omitted_episodic_result_count,
+                    "citationCount": 0,
+                    "userContentResultCount": 0,
+                },
+                "results": combined_results,
                 "citations": [],
             }
-            _record_event(
-                "memory.tool.private_search.empty",
-                runtime=runtime,
-                outcome="succeeded",
-                fields={"knowledgeBaseCount": 0, "queryLength": len(trim_lines(str(query or ""), max_lines=4).strip())},
-            )
-            return _json_result(payload)
-
-        payload = unified_knowledge_search_service.search_unified_memory(
-            agent_id=agent_id,
-            query=trim_lines(str(query or ""), max_lines=4).strip(),
-            query_mode=query_mode,
-            owner_type="agent",
-            owner_id=agent_id,
-            allowed_knowledge_base_ids=private_base_ids,
-            include_user_content=False,
-            allowed_user_content_space_ids=[],
-            limit=limit,
-            max_context_chars=max_context_chars,
-        )
+        else:
+            formal_summary = dict(formal_payload.get("summary") or {})
+            summary = {
+                **formal_summary,
+                "resultCount": len(combined_results),
+                "formalResultCount": len(kept_formal_results),
+                "episodicResultCount": len(kept_episodic_results),
+                "omittedEpisodicResultCount": omitted_episodic_result_count,
+                "citationCount": len(citations),
+                "userContentResultCount": sum(
+                    1 for item in combined_results
+                    if str(item.get("resultType") or "") == "user_markdown_page"
+                ),
+            }
+            if "contextCount" in formal_summary:
+                summary["contextCount"] = len(kept_formal_results)
+            payload = {
+                **formal_payload,
+                "summary": summary,
+                "results": combined_results,
+                "citations": citations,
+            }
+        request_info = payload.get("request") if isinstance(payload.get("request"), dict) else {}
         _record_event(
             "memory.tool.private_search.succeeded",
             runtime=runtime,
             outcome="succeeded",
             fields={
                 "knowledgeBaseCount": len(private_base_ids),
-                "queryLength": int((payload.get("request") or {}).get("queryLength") or 0),
-                "queryMode": str((payload.get("request") or {}).get("effectiveQueryMode") or query_mode),
+                "queryLength": int(request_info.get("queryLength") or len(normalized_query)),
+                "queryMode": str(request_info.get("effectiveQueryMode") or request_info.get("queryMode") or query_mode),
                 "resultCount": int((payload.get("summary") or {}).get("resultCount") or 0),
+                "episodicResultCount": sum(
+                    1 for item in combined_results if item.get("kind") == "episodic_memory"
+                ),
             },
         )
         return _json_result({"ok": True, "status": "succeeded", **payload})
