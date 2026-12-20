@@ -154,7 +154,13 @@ def test_ensure_supervised_agent_instances_creates_fixed_role_agents_without_ste
     assert "write_file_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
     assert "read_file_tool" not in by_role["baseline"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
     assert "read_file_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert by_role["judge"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"] == []
+    for role_name in ("baseline", "candidate", "reviewer", "auditor", "judge"):
+        runtime_tools = by_role[role_name]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
+        assert "agent_message_tool" in runtime_tools
+        assert "agent_directory_tool" in runtime_tools
+    judge_runtime_tools = by_role["judge"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
+    assert "cli_tool" not in judge_runtime_tools
+    assert "apply_patch_tool" not in judge_runtime_tools
     assert "可复现" in by_role["baseline"]["personaProfile"]["personality"]
     assert "spawn_agent_tool" in by_role["judge"]["taskProfile"]["avoidTasks"]
 
@@ -163,7 +169,9 @@ def test_ensure_supervised_agent_instances_creates_fixed_role_agents_without_ste
     assert "apply_patch_tool" not in bindings["baseline"]["effectiveRuntimeTools"]
     assert "apply_patch_tool" in bindings["candidate"]["effectiveRuntimeTools"]
     assert bindings["baseline"]["runtimeToolContract"]["persistentToolPolicy"] == "system_no_tools"
-    assert bindings["judge"]["effectiveRuntimeTools"] == []
+    assert "agent_message_tool" in bindings["judge"]["effectiveRuntimeTools"]
+    assert "agent_directory_tool" in bindings["judge"]["effectiveRuntimeTools"]
+    assert "cli_tool" not in bindings["judge"]["effectiveRuntimeTools"]
 
     state = load_chat_state(tmp_path)
     assert state["active_conversation_id"] == "session-user"
@@ -378,6 +386,14 @@ def test_supervised_runtime_tools_are_granted_only_during_role_runtime(tmp_path,
         lambda agent_id, **_kwargs: runtime_agents.get(agent_id),
     )
 
+    with agent_directory_service.active_agent_runtime(
+        judge["agentId"], session_id="peer", turn_id="turn",
+    ) as peer:
+        decision = resolve_enforced_authorization(runtime=peer).decision
+        assert set(agent_directory_service.TASK_DISPATCH_DEFAULT_TOOL_NAMES) <= set(decision.executable_tools)
+        assert not {"cli_tool", "write_file_tool"}.intersection(decision.executable_tools)
+        assert all(approval == "never" for name, approval, _ in decision.approval_requirements
+                   if name in agent_directory_service.TASK_DISPATCH_DEFAULT_TOOL_NAMES)
     baseline_policy = runtime_agents[baseline["agentId"]]["toolPolicy"]
     assert baseline_policy["allowedTools"] == []
 
@@ -385,6 +401,8 @@ def test_supervised_runtime_tools_are_granted_only_during_role_runtime(tmp_path,
         "open_evolution_transaction_tool",
         "close_evolution_transaction_tool",
         "python_lint_tool",
+        "agent_message_tool",
+        "agent_directory_tool",
         "trigger_self_restart_tool",
     ]
     with agent_directory_service.active_agent_runtime(
@@ -399,18 +417,94 @@ def test_supervised_runtime_tools_are_granted_only_during_role_runtime(tmp_path,
     assert "open_evolution_transaction_tool" in visible
     assert "close_evolution_transaction_tool" in visible
     assert "python_lint_tool" in visible
+    assert {"agent_message_tool", "agent_directory_tool"} <= set(visible)
     assert "trigger_self_restart_tool" not in visible
     assert runtime["toolPolicy"]["mutationAccess"] == "controlled"
     assert "open_evolution_transaction_tool" in authorization.decision.executable_tools
     assert "close_evolution_transaction_tool" in authorization.decision.executable_tools
+    assert {"agent_message_tool", "agent_directory_tool"} <= set(authorization.decision.executable_tools)
     assert runtime_agents[baseline["agentId"]]["toolPolicy"]["allowedTools"] == []
 
     with agent_directory_service.active_agent_runtime(
         judge["agentId"],
         session_id="session-supervised-judge",
+        turn_id="turn-supervised-judge",
         supervised_role="judge",
-    ):
-        assert agent_directory_service.effective_visible_tool_names_for_current_agent(probe_tools) == []
+    ) as judge_runtime:
+        judge_visible = agent_directory_service.effective_visible_tool_names_for_current_agent(probe_tools)
+        judge_authorization = resolve_enforced_authorization(runtime=judge_runtime)
+    assert set(judge_visible) == {"agent_message_tool", "agent_directory_tool"}
+    assert {"agent_message_tool", "agent_directory_tool"} <= set(judge_authorization.decision.executable_tools)
+    judge_approvals = {
+        name: approval
+        for name, approval, _risk in judge_authorization.decision.approval_requirements
+    }
+    assert judge_approvals["agent_message_tool"] == "never"
+    assert runtime_agents[judge["agentId"]]["toolPolicy"]["allowedTools"] == []
+
+
+def test_evolution_runtime_defaults_expose_communication_tools_executably():
+    from core.web.services.self_evolution_autonomous_loop_runtime import (
+        EXECUTOR_RUNTIME_TOOLS,
+        OBSERVER_RUNTIME_TOOLS,
+    )
+
+    communication = {"agent_message_tool", "agent_directory_tool"}
+    cases = [
+        *((role, agent_directory_service.supervised_role_runtime_tools(role),
+           "supervised_baseline_self_edit" if role == "baseline_self_edit" else "supervised_conversation_harness")
+          for role in ("baseline", "candidate", "reviewer", "auditor", "judge", "baseline_self_edit")),
+        ("self_evolution_observer", list(OBSERVER_RUNTIME_TOOLS), "self_evolution_autonomous_loop"),
+        ("self_evolution_executor", list(EXECUTOR_RUNTIME_TOOLS), "self_evolution_autonomous_loop"),
+    ]
+    for role, grants, source in cases:
+        assert communication <= set(grants), role
+        runtime_policy = agent_directory_service._with_runtime_tool_grants(
+            agent_directory_service.default_system_no_tool_policy(f"tool-probe-{role}"),
+            grants,
+            source=source,
+        )
+        authorization = resolve_enforced_authorization(
+            runtime={
+                "agentId": f"agent-probe-{role}",
+                "turnId": f"turn-probe-{role}",
+                "agent": {"agentId": f"agent-probe-{role}"},
+                "toolPolicy": runtime_policy,
+            }
+        )
+        assert communication <= set(authorization.decision.executable_tools), role
+        approvals = {
+            name: approval
+            for name, approval, _risk in authorization.decision.approval_requirements
+        }
+        assert approvals["agent_message_tool"] == "never", role
+        assert approvals["agent_directory_tool"] == "never", role
+        if role in {"reviewer", "auditor", "judge", "self_evolution_observer"}:
+            assert not ({"cli_tool", "apply_patch_tool", "write_file_tool"} & set(runtime_policy["allowedTools"])), role
+
+
+def test_default_session_and_empty_policies_keep_communication_contract():
+    session_policy = agent_directory_service.default_session_agent_tool_policy("tool-session-probe")
+    assert set(agent_directory_service.TASK_DISPATCH_DEFAULT_TOOL_NAMES) <= set(session_policy["allowedTools"])
+    authorization = resolve_enforced_authorization(
+        runtime={
+            "agentId": "agent-session-probe",
+            "turnId": "turn-session-probe",
+            "agent": {"agentId": "agent-session-probe"},
+            "toolPolicy": session_policy,
+        }
+    )
+    assert {"agent_message_tool", "agent_directory_tool"} <= set(authorization.decision.executable_tools)
+    approvals = {
+        name: approval
+        for name, approval, _risk in authorization.decision.approval_requirements
+    }
+    assert approvals["agent_message_tool"] == "never"
+    empty_policy = agent_directory_service.default_tool_policy("default")
+    assert empty_policy["allowedTools"] == []
+    runtime_empty = agent_directory_service._with_runtime_tool_grants(empty_policy, [])
+    assert runtime_empty["allowedTools"] == []
+    assert "approvalOverrides" not in runtime_empty
 
 
 def test_ensure_supervised_agent_instances_repairs_legacy_config_identity_without_persisting_tools(

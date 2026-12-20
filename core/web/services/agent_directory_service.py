@@ -618,6 +618,7 @@ SESSION_AGENT_ACTIVITY_FILES = (
     "events/visible_messages.jsonl",
 )
 MUTATING_AGENT_TOOL_NAMES = {
+    "agent_message_tool",
     "apply_patch_tool",
     "apply_diff_edit_tool",
     "write_file_tool",

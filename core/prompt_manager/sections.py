@@ -709,9 +709,11 @@ def make_session_task_section() -> SystemPromptSection:
         return (
             "## 任务协作\n"
             "- 所有会话彼此平等，只有任务建立派遣关系。需要其他 Agent 处理或并行推进时，直接调用 `dispatch_task_tool`。\n"
-            "- `dispatch_task_tool(agent_id, instruction, title=\"\", request_id=\"\", task_id=\"\")`：`task_id` 留空创建任务；传入已有 `task_id` 时，在同一目标会话继续或补充该任务。\n"
-            "- 使用 `list_tasks_tool(task_id=\"\")` 查看任务，使用 `wait_task_tool(task_id, timeout_seconds=5)` 等待任务，使用 `cancel_task_tool(task_id)` 取消任务。\n"
-            "- 结果会自动送回。确认不再返工后，调用 `finish_task_tool(task_id)` 清理执行会话并保留结果。\n"
+            "- `dispatch_task_tool(agent_id, instruction, title=\"\", request_id=\"\", task_id=\"\")`：`task_id` 留空创建任务；传入已有 `task_id` 时，在同一目标会话继续、补充或回答执行方的问题。\n"
+            "- 执行方的任务上下文会提供真实任务 ID 和发起会话 ID。执行方需要主动报进度、提问或请求决策时，使用 `agent_message_tool(target_session=来源ID, thread_id=任务ID, content=\"...\")`；纯进度留痕可设 `wake_target=false`，需要发起方回答或决策时保持唤醒。\n"
+            "- 发起方收到关联会话任务的私信（正文含任务ID）后，用 `dispatch_task_tool(task_id=原ID, instruction=\"...\")` 在原任务上回复和推进，可多轮；只在需要回答、补充或调整时发送，不自动确认、不逐条回执。\n"
+            "- 最终结果由任务登记表自动回传一次；正常结束本轮即可，不要用 `agent_message_tool` 重复发送最终结果、确认或致谢，避免重复回信与来回自动唤醒。\n"
+            "- 使用 `list_tasks_tool(task_id=\"\")` 查看任务，使用 `wait_task_tool(task_id, timeout_seconds=5)` 等待任务，使用 `cancel_task_tool(task_id)` 取消任务。确认不再返工后，调用 `finish_task_tool(task_id)` 清理执行会话并保留结果。\n"
         )
 
     return SystemPromptSection(

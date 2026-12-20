@@ -3972,9 +3972,13 @@ def wake_agent_for_inbox_message(
     rewriting to the Agent's current direct session.
 
     ``ignore_delegation_wake_policy`` skips only the delegationPolicy wake gate
-    (every other gate — session ownership, busy, waitsForPerson, in-flight
-    dedup — still runs; waiting-for-person outranks every machine wake per the
+    (every other gate — session ownership, waitsForPerson, in-flight dedup —
+    still runs; waiting-for-person outranks every machine wake per the
     batch-4 ruling, so the patrol is NOT exempt from that one).
+    A running session receives the message through the existing safe-guidance
+    insertion path, which falls back to the queued-turn path if the turn closes
+    at its terminal boundary. ``wake_target=false`` never invokes this wake and
+    keeps the kernel's existing session landing path.
     Default ``False`` keeps the historical behavior byte-for-byte. The sole
     sanctioned caller is the personal-assistant patrol
     (``personal_assistant_patrol_service``): the assistant keeps
@@ -4141,7 +4145,7 @@ def _wake_agent_for_inbox_message(
         delivery["reason"] = "target_agent_has_no_direct_session"
         s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="warning")
         return delivery
-    if s._is_session_running(target_session_id):
+    if strict_subscription and s._is_session_running(target_session_id):
         delivery["wakeStatus"] = "skipped_busy"
         delivery["reason"] = "target_session_busy"
         s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="info")
@@ -4193,59 +4197,82 @@ def _wake_agent_for_inbox_message(
             )
         } if strict_subscription else {})
         prompt = s._format_agent_inbox_wake_prompt(message)
+        wake_metadata = {
+            "kind": "agent_inbox_message",
+            "messageId": message_id,
+            "inboxKind": str(message.get("kind") or "").strip(),
+            "threadId": str(message.get("threadId") or "").strip(),
+            "sourceAgentId": str(message.get("sourceAgentId") or "").strip(),
+            "sourceAgentCode": str(message.get("sourceAgentCode") or "").strip(),
+            "sourceAgentName": str(message.get("sourceAgentName") or "").strip(),
+            "sourceSessionId": str(message.get("sourceSessionId") or "").strip(),
+            "targetAgentId": target_agent_id,
+            "targetAgentCode": str(message.get("targetAgentCode") or "").strip(),
+            "targetAgentName": str(message.get("targetAgentName") or "").strip(),
+            "targetSessionId": target_session_id,
+            **{key: value for key, value in research_org_metadata.items() if value},
+            **subscription_metadata,
+        }
+
+        # Ordinary peers share the existing admission and safe-steer paths.
+        # A subscription needs a journal proof for a distinct turn.
+        detail = None
         try:
-            detail = s.submit_session_message(
-                target_session_id,
-                prompt,
-                turn_mode="agent_inbox",
-                write_intent=False,
-                message_metadata={
-                    "kind": "agent_inbox_message",
-                    "messageId": message_id,
-                    "inboxKind": str(message.get("kind") or "").strip(),
-                    "threadId": str(message.get("threadId") or "").strip(),
-                    "sourceAgentId": str(message.get("sourceAgentId") or "").strip(),
-                    "sourceAgentCode": str(message.get("sourceAgentCode") or "").strip(),
-                    "sourceAgentName": str(message.get("sourceAgentName") or "").strip(),
-                    "sourceSessionId": str(message.get("sourceSessionId") or "").strip(),
-                    "targetAgentId": target_agent_id,
-                    "targetAgentCode": str(message.get("targetAgentCode") or "").strip(),
-                    "targetAgentName": str(message.get("targetAgentName") or "").strip(),
-                    "targetSessionId": target_session_id,
-                    **{key: value for key, value in research_org_metadata.items() if value},
-                    **subscription_metadata,
-                },
-                message_source="agent_inbox",
-                include_started_turn_id=True,
-                **({"client_submission_id": message_id} if strict_subscription else {}),
-            )
-        except s.SessionBusyError:
-            delivery["wakeStatus"] = "skipped_busy"
-            delivery["reason"] = "target_session_busy"
-            s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="info")
-            return delivery
+            if strict_subscription or not s._is_session_running(target_session_id):
+                try:
+                    detail = s.submit_session_message(
+                        target_session_id, prompt, turn_mode="agent_inbox",
+                        write_intent=False, message_metadata=wake_metadata,
+                        message_source="agent_inbox", include_started_turn_id=True,
+                        client_submission_id=message_id,
+                    )
+                except s.SessionBusyError:
+                    if strict_subscription:
+                        delivery.update(wakeStatus="skipped_busy", reason="target_session_busy")
+                        s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="info")
+                        return delivery
+            if detail is None:
+                guidance = s.submit_session_guidance(
+                    target_session_id, prompt, mode="safe", client_submission_id=message_id,
+                )
         except (s.SessionNotFoundError, s.SessionValidationError) as exc:
-            delivery["wakeStatus"] = "skipped_invalid_session"
-            delivery["reason"] = type(exc).__name__
+            delivery.update(wakeStatus="skipped_invalid_session", reason=type(exc).__name__)
             s._record_agent_inbox_wake_event("agent_inbox.wake_skipped", message, delivery, level="warning")
             return delivery
 
-        if strict_subscription:
-            from core.web.services.external_management.session_message import confirm_delivery
+        if detail is not None:
+            delivery["deliveryMode"] = "new_turn"
+            if strict_subscription:
+                from core.web.services.external_management.session_message import confirm_delivery
 
-            # A native idempotent replay reports turnId instead of startedTurnId.
-            # In either case the same admissible Journal event authorizes compaction.
-            proof = confirm_delivery(
-                s.PROJECT_ROOT, target_session_id, target_agent_id, message_id,
-                {**subscription_metadata, "sourceSessionId": str(message.get("sourceSessionId") or "").strip()},
-            )
-            if proof is None:
-                delivery["wakeStatus"] = "failed"
-                delivery["reason"] = "subscription_turn_unconfirmed"
-                return delivery
-            turn_id = proof["turnId"]
+                # A native idempotent replay reports turnId instead of startedTurnId.
+                # In either case the same admissible Journal event authorizes compaction.
+                proof = confirm_delivery(
+                    s.PROJECT_ROOT, target_session_id, target_agent_id, message_id,
+                    {**subscription_metadata, "sourceSessionId": str(message.get("sourceSessionId") or "").strip()},
+                )
+                if proof is None:
+                    delivery["wakeStatus"] = "failed"
+                    delivery["reason"] = "subscription_turn_unconfirmed"
+                    return delivery
+                turn_id = proof["turnId"]
+            else:
+                turn_id = str(detail.get("startedTurnId") or detail.get("turnId") or "").strip()
         else:
-            turn_id = str(detail.get("startedTurnId") or "").strip()
+            disposition = guidance.get("guidanceDelivery")
+            if disposition not in ("guide", "queue"):
+                delivery.update(wakeStatus="failed", reason="guidance_not_accepted")
+                s._record_agent_inbox_wake_event("agent_inbox.wake_failed", message, delivery, level="warning")
+                return delivery
+            if disposition == "queue":
+                delivery.update(deliveryMode="queued", reason="queued_for_next_turn")
+                turn_id = ""
+            else:
+                delivery["deliveryMode"] = "guidance_inserted"
+                turn_id = str(guidance.get("activeTurnId") or guidance.get("turnId") or "").strip()
+                if not turn_id:
+                    turn_id = str(getattr(s._get_session_turn_control(target_session_id), "turn_id", "") or "")
+
         try:
             s.consume_agent_inbox_message(
                 target_agent_id,
@@ -4257,12 +4284,16 @@ def _wake_agent_for_inbox_message(
             delivery["wakeStatus"] = "started_consume_failed"
             delivery["reason"] = type(exc).__name__
             delivery["turnId"] = turn_id
-            s._record_agent_inbox_wake_event("agent_inbox.wake_started_consume_failed", message, delivery, level="warning")
+            s._record_agent_inbox_wake_event(
+                "agent_inbox.wake_started_consume_failed", message, delivery, level="warning"
+            )
             return delivery
 
-        delivery["wakeStatus"] = "started"
+        delivery["wakeStatus"] = "queued" if delivery["deliveryMode"] == "queued" else "started"
         delivery["turnId"] = turn_id
-        s._record_agent_inbox_wake_event("agent_inbox.wake_started", message, delivery, level="info")
+        s._record_agent_inbox_wake_event(
+            f"agent_inbox.wake_{delivery['wakeStatus']}", message, delivery, level="info"
+        )
         return delivery
     finally:
         with s._AGENT_INBOX_WAKE_STATE_LOCK:
@@ -5821,7 +5852,12 @@ def _deliver_agent_inbox_turn_reply(reply: dict[str, Any]) -> None:
         )
         kernel_result = submit_agent_message_event(
             source="agent_inbox_reply",
-            sender={"type": "agent", "id": source_agent_id, "agentId": source_agent_id},
+            sender={
+                "type": "agent",
+                "id": source_agent_id,
+                "agentId": source_agent_id,
+                "sessionId": str(reply.get("sourceSessionId") or "").strip(),
+            },
             recipient_agent_ids=[target_agent_id],
             content=str(reply.get("content") or ""),
             correlation_id=str(reply.get("threadId") or "").strip(),
@@ -5886,10 +5922,15 @@ def _build_agent_inbox_turn_reply(
         return None
     source_agent_id = str(metadata.get("sourceAgentId") or "").strip()
     current_agent_id = str(metadata.get("targetAgentId") or "").strip()
-    if not source_agent_id or not current_agent_id or source_agent_id == current_agent_id:
+    origin = str(metadata.get("sourceSessionId") or "").strip()
+    if not source_agent_id or not current_agent_id:
+        return None
+    if source_agent_id == current_agent_id and (not origin or origin == source_session_id):
         return None
     original_message_id = str(metadata.get("messageId") or "").strip()
-    if s._agent_message_tool_sent_to_source(tool_calls or [], source_agent_id=source_agent_id):
+    if s._agent_message_tool_sent_to_source(
+        tool_calls or [], source_agent_id=source_agent_id, source_session_id=origin,
+    ):
         s._record_agent_inbox_reply_skipped(
             reason="explicit_agent_message_sent",
             source_agent_id=current_agent_id,
@@ -5903,6 +5944,7 @@ def _build_agent_inbox_turn_reply(
         "targetAgentId": source_agent_id,
         "sourceAgentId": current_agent_id,
         "sourceSessionId": str(source_session_id or "").strip(),
+        "targetSessionId": origin,
         "threadId": str(metadata.get("threadId") or original_message_id or "").strip(),
         "content": content,
         "summary": s.trim_lines(content, max_lines=4),
@@ -5976,6 +6018,7 @@ def _agent_inbox_reply_kernel_metadata(
     metadata = {
         "sourceSurface": "agent_inbox_reply",
         "sourceSessionId": str(reply.get("sourceSessionId") or "").strip(),
+        "targetSessionId": str(reply.get("targetSessionId") or "").strip(),
         "sourceMessageId": source_turn_id or reply_to_message_id,
         "projectionRef": {"kind": "agent_inbox_reply", "id": projection_id},
         "senderAgentId": source_agent_id,
@@ -6027,8 +6070,14 @@ def _format_agent_inbox_wake_prompt(message: dict[str, Any]) -> str:
     lines = [
         "[Agent 私信回复]" if inbox_kind == "agent_inbox_reply" else "[Agent 私信]",
         f"来源 Agent: {source_label}",
-        f"消息ID: {message.get('messageId') or message.get('eventId') or ''}",
     ]
+    source_session_id = str(message.get("sourceSessionId") or "").strip()
+    if source_session_id:
+        lines.append(f"来源会话: {source_session_id}")
+    thread_id = str(message.get("threadId") or "").strip()
+    if thread_id:
+        lines.append(f"通信线程ID: {thread_id}")
+    lines.append(f"消息ID: {message.get('messageId') or message.get('eventId') or ''}")
     if message.get("sourceRoomId") or message.get("sourceRoundId"):
         lines.append(f"来源群聊: {message.get('sourceRoomId') or ''} / {message.get('sourceRoundId') or ''}")
     if summary and summary != content:
@@ -6046,6 +6095,10 @@ def _format_agent_inbox_wake_prompt(message: dict[str, Any]) -> str:
             ),
         ]
     )
+    if source_session_id:
+        lines.append(
+            f"需要回信时用 agent_message_tool，target_session 设为 {source_session_id}，沿用通信线程ID。无需确认收悉。"
+        )
     return "\n".join(str(line) for line in lines if str(line).strip() or line == "").strip()
 
 
@@ -6143,6 +6196,7 @@ def _record_agent_inbox_wake_event(
                 "turnId": str(delivery.get("turnId") or "").strip(),
                 "wakeStatus": str(delivery.get("wakeStatus") or "").strip(),
                 "reason": str(delivery.get("reason") or "").strip(),
+                "deliveryMode": str(delivery.get("deliveryMode") or "").strip(),
             },
             lifecycle=True,
         )

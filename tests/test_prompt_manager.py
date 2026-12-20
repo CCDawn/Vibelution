@@ -1045,6 +1045,15 @@ class TestLoadFunctions:
         assert "dispatch_task_tool" in content and "wait_task_tool" in content
         assert "create_child_session_tool" not in content
 
+    def test_session_task_section_describes_bidirectional_task_communication(self):
+        content = PromptManager()._sections["SESSION_TASK"].compute()
+        assert "agent_message_tool(target_session=来源ID, thread_id=任务ID" in content
+        assert "dispatch_task_tool(task_id=原ID" in content
+        assert "wake_target=false" in content
+        assert "最终结果由任务登记表自动回传一次" in content
+        assert "不要用 `agent_message_tool` 重复发送最终结果" in content
+        assert "finish_task_tool" in content
+
     def test_session_file_references_section_compute(self):
         pm = PromptManager()
         section = pm._sections.get("SESSION_FILE_REFERENCES")
