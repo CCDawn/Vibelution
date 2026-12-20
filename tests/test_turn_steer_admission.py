@@ -62,6 +62,13 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
+    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id: {
+        "messages": [{
+            "role": "assistant",
+            "turnId": turn_id,
+            "turnItems": [{"type": "agent_message", "itemId": "native-answer", "text": "开头🌟"}],
+        }],
+    })
 
     for _ in range(2):
         result = submit.submit_session_guidance(session_id, guidance, mode="safe", client_submission_id="retry-1")
@@ -84,6 +91,8 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
     assert user_copies[0].payload["metadata"]["clientSubmissionId"] == (
         f"steer:{steer_events[0].payload['steerId']}"
     )
+    # The controller's event cuts the native item; stable order decides the split.
+    assert "guidanceAnchor" not in user_copies[0].payload["metadata"]
     assert session_service.list_session_queued_turns(session_id) == []
     visible = [
         item
@@ -222,6 +231,14 @@ def test_guide_message_carries_delivery_metadata_and_injection_identity(tmp_path
 
     monkeypatch.setattr(session_service, "_get_session_turn_control", lambda _session_id: _OpenTurnControl())
     monkeypatch.setattr(session_service, "_is_session_running", lambda _session_id: True)
+    live_prefix = "旧流🌟"
+    monkeypatch.setattr(session_service, "get_session_detail", lambda _session_id: {
+        "messages": [{
+            "role": "assistant",
+            "turnId": turn_id,
+            "turnItems": [{"type": "agent_message", "itemId": "legacy-answer", "text": live_prefix}],
+        }],
+    })
     submit.submit_session_guidance(session_id, guidance, mode="safe")
 
     events = load_conversation_events(tmp_path, session_id)
@@ -232,6 +249,11 @@ def test_guide_message_carries_delivery_metadata_and_injection_identity(tmp_path
     ]
     assert len(user_copies) == 1
     assert user_copies[0].payload["metadata"]["turnSteerDelivery"] == "guide"
+    # A legacy controller keeps one item open, so the UTF-16 boundary stays required.
+    assert user_copies[0].payload["metadata"]["guidanceAnchor"] == {
+        "itemId": "legacy-answer",
+        "offset": len(live_prefix.encode("utf-16-le")) // 2,
+    }
 
     drained = turn_steer.drain_guidance_events(session_id, turn_id, events, set())
     assert len(drained) == 1

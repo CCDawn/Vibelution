@@ -1215,6 +1215,7 @@ def _submit_session_guidance_locked(
         active_turn_id = ""
         if controller is not None:
             active_turn_id = str(controller.turn_id or "").strip()
+        guidance_event = getattr(controller, "guidance_event", None) if active_turn_id else None
         if not active_turn_id:
             for run in s.list_active_session_work_runs():
                 if str(run.get("sessionId") or "").strip() == conversation_id:
@@ -1366,21 +1367,23 @@ def _submit_session_guidance_locked(
             "clientSubmissionId": f"steer:{steer_id}",
             "admissionSequence": guidance_admission_sequence,
         }
-        # Persist the exact visible text boundary, even if later chunks revise
-        # this same item. Browser slice offsets count UTF-16 code units.
-        for message in reversed(detail.get("messages") or []):
-            if message.get("role") != "assistant" or message.get("turnId") != active_turn_id:
-                continue
-            for item in reversed(message.get("turnItems") or []):
-                if item.get("type") == "status":
+        # A live guidance signal cuts the current response into separate items,
+        # so their stable order boundary is exact. Only legacy controllers that
+        # keep revising one item need the UTF-16 text offset.
+        if not callable(getattr(guidance_event, "set", None)):
+            for message in reversed(detail.get("messages") or []):
+                if message.get("role") != "assistant" or message.get("turnId") != active_turn_id:
                     continue
-                if item.get("type") == "agent_message" and item.get("text") and item.get("itemId"):
-                    message_metadata["guidanceAnchor"] = {
-                        "itemId": item["itemId"],
-                        "offset": len(item["text"].encode("utf-16-le")) // 2,
-                    }
+                for item in reversed(message.get("turnItems") or []):
+                    if item.get("type") == "status":
+                        continue
+                    if item.get("type") == "agent_message" and item.get("text") and item.get("itemId"):
+                        message_metadata["guidanceAnchor"] = {
+                            "itemId": item["itemId"],
+                            "offset": len(item["text"].encode("utf-16-le")) // 2,
+                        }
+                    break
                 break
-            break
         try:
             # 准入事实与用户消息同一批写入：半对事实会让引导失去可纳入的
             # 身份，或留下一条没有对应消息的准入记录。
@@ -1413,13 +1416,8 @@ def _submit_session_guidance_locked(
                 ],
             )
             guidance_delivery = "guide"
-            if (
-                controller is not None
-                and str(getattr(controller, "turn_id", "") or "").strip() == active_turn_id
-            ):
-                guidance_event = getattr(controller, "guidance_event", None)
-                if callable(getattr(guidance_event, "set", None)):
-                    guidance_event.set()
+            if callable(getattr(guidance_event, "set", None)):
+                guidance_event.set()
             if queued_id:
                 s.remove_session_queued_turn(conversation_id, queued_id)
         except TurnJournalPostTerminalWriteError:
