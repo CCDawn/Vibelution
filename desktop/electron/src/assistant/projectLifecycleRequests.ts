@@ -154,7 +154,10 @@ export function createAssistantProjectLifecycleRequests(options: {
         });
         const row = await options.store.get(request.requestId);
         if (!row) return { ...base(request), state: "unknown", code: "receipt_unavailable" };
-        if (!row.command && !result.accepted) return { ...base(request), state: "rejected", code: result.code };
+        if (!row.command && !result.accepted) {
+          const state = result.code === "lifecycle_failed" || result.code === "cancelled" ? "unknown" : "rejected";
+          return { ...base(request), state, code: result.code };
+        }
         return inspect(row);
       } catch (error) { return { ...failure(error, request), ...(attempted ? { state: "unknown" as const } : {}) }; }
     },

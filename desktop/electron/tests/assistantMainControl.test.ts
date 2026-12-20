@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readdirSync } from "node:fs";
+import { createServer } from "node:http";
+import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,11 +14,38 @@ import { mainLineCommandResultPath } from "../src/lifecycle/mainLine/commandEvid
 import { parseDesktopCliArgs } from "../src/cli/desktopCli.js";
 import { waitForMainLineIntentPersistence } from "../src/lifecycle/mainLine/commandQueue.js";
 import { resolveRuntimeManagerDir } from "../src/lifecycle/projectStoragePaths.js";
+import { launcherStatePath } from "../src/process/workbenchBackend.js";
 import { runWorkbenchLifecycle, type RunWorkbenchLifecycleInput } from "../src/process/workbenchLifecycle.js";
 
 const roots: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
 const nativePath = (path: string) => { const real = realpathSync.native(path); return process.platform === "win32" ? real.toLowerCase() : real; };
+async function listenHealth(payload: () => Record<string, unknown>) {
+  let requests = 0;
+  const sockets = new Set<Socket>();
+  const server = createServer((request, response) => {
+    requests += 1;
+    if (request.url !== "/api/health") { response.writeHead(404); response.end(); return; }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(payload()));
+  });
+  server.on("connection", socket => { sockets.add(socket); socket.on("close", () => sockets.delete(socket)); });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("backend listener did not bind");
+  return { port: address.port, requests: () => requests, close: () => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    for (const socket of sockets) socket.destroy();
+  }) };
+}
+function writeElectronMainState(project: string, state: Record<string, unknown>) {
+  const path = launcherStatePath(project);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ schemaVersion: 1, lastSource: "electron_main", ...state }), "utf8");
+}
 async function setup() {
   const root = nativePath(mkdtempSync(join(tmpdir(), "assistant-main-control-"))); roots.push(root);
   const project = join(root, "project"), branch = join(root, "branch"); mkdirSync(project); mkdirSync(branch);
@@ -34,8 +63,16 @@ async function setup() {
     execute: async command => { await waitForMainLineIntentPersistence(command); return { schemaVersion: 1, accepted: true, operation: command.operation, commandId: command.commandId }; } }));
   const launch = { env: { VIBELUTION_PORT: "19500", VIBELUTION_DATA_HOME: join(root, "other-project-data"), VIBELUTION_WEB_CONTROL_TOKEN: "synthetic-secret", PYTHON: "other-python" },
     cliArgs: parseDesktopCliArgs(["--assistant"]), userDataRoot: join(root, "user"), resourcesRoot: join(root, "resources"), readTextFile: () => null };
-  const create = (overrides: { listActiveWork?: RunWorkbenchLifecycleInput["listActiveWork"] } = {}) => createAssistantProjectMainControl({ directory: join(root, "requests"), registry, launch, operatorConfigPath: configPath,
-    runLifecycle: execute, ...overrides, readStatusSummary: () => ({ backendHealthy: false, backendPortListening: false, observedState: "closed", overallState: "idle", lifecycleConsistency: "aligned", phase: "idle", stateVersion: 1, lifecycleResults: [] }) });
+  const create = (overrides: {
+    listActiveWork?: RunWorkbenchLifecycleInput["listActiveWork"];
+    readStatusSummary?: Parameters<typeof createAssistantProjectMainControl>[0]["readStatusSummary"] | null;
+  } = {}) => {
+    const { readStatusSummary, ...rest } = overrides;
+    return createAssistantProjectMainControl({ directory: join(root, "requests"), registry, launch, operatorConfigPath: configPath,
+      runLifecycle: execute, ...rest, ...(readStatusSummary === null ? {} : { readStatusSummary: readStatusSummary ?? (() => ({
+        backendHealthy: false, backendPortListening: false, observedState: "closed", overallState: "idle", lifecycleConsistency: "aligned",
+        phase: "idle", stateVersion: 1, lifecycleResults: [] })) }) });
+  };
   const request = { deliveryId: "a".repeat(32), action: "project_lifecycle" as const, projectId: mainId, operation: "start" as const, requestId: "synthetic-request" };
   return { root, project, branch, registry, mainId, branchId, configPath, pythonPath, execute, create, request };
 }
@@ -219,5 +256,89 @@ describe("production main control composition", () => {
     await f.registry.stop();
     expect(() => f.registry.snapshot()).toThrow();
     expect(await control(f.request)).toMatchObject({ state: "unknown", code: "project_unavailable" });
+  });
+
+  it("reports a verified Electron main-line backend as running without a Runtime Manager snapshot", async () => {
+    const f = await setup();
+    const health = await listenHealth(() => ({ status: "ok", routesReady: true, workspaceRoot: f.project, pid: process.pid }));
+    try {
+      writeElectronMainState(f.project, { desiredState: "open", observedState: "open", phase: "steady", host: "127.0.0.1",
+        backendPort: health.port, port: health.port, backendPid: process.pid, backendLaunchPid: 0, spawnPid: 0 });
+      const control = f.create({ readStatusSummary: null });
+      expect(await control({ deliveryId: "b".repeat(32), action: "project_status", projectId: f.mainId, operation: "status" }))
+        .toMatchObject({ accepted: true, code: "status", status: { state: "running" } });
+      expect(f.execute).not.toHaveBeenCalled();
+      expect(health.requests()).toBeGreaterThan(0);
+    } finally {
+      await health.close();
+    }
+  });
+
+  it("does not infer running from launch/spawn pids or a pid-less listener", async () => {
+    const f = await setup();
+    let payload: Record<string, unknown> = { status: "ok", routesReady: true, workspaceRoot: f.project, pid: process.pid };
+    const health = await listenHealth(() => payload);
+    try {
+      const control = f.create({ readStatusSummary: null });
+      const status = (deliveryId: string) => control({ deliveryId: deliveryId.repeat(32), action: "project_status",
+        projectId: f.mainId, operation: "status" });
+      const base = { desiredState: "open", observedState: "open", phase: "steady", host: "127.0.0.1",
+        backendPort: health.port, port: health.port };
+      writeElectronMainState(f.project, { ...base, backendPid: 0, backendLaunchPid: process.pid, spawnPid: process.pid });
+      expect(await status("b")).toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+      expect(health.requests()).toBe(0);
+      payload = { status: "ok", routesReady: true, workspaceRoot: f.project };
+      writeElectronMainState(f.project, { ...base, backendPid: process.pid, backendLaunchPid: 0, spawnPid: 0 });
+      expect(await status("c")).toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+      expect(health.requests()).toBeGreaterThan(0);
+    } finally {
+      await health.close();
+    }
+  });
+
+  it("requires a health PID matching backendPid and only probes legal local endpoints", async () => {
+    const f = await setup();
+    const healthPid = process.pid + 1;
+    const health = await listenHealth(() => ({ status: "ok", routesReady: true, workspaceRoot: f.project, pid: healthPid }));
+    try {
+      const control = f.create({ readStatusSummary: null });
+      writeElectronMainState(f.project, { desiredState: "open", observedState: "open", phase: "steady", host: "127.0.0.1",
+        backendPort: health.port, port: health.port, backendPid: process.pid, backendLaunchPid: 0, spawnPid: 0 });
+      expect(await control({ deliveryId: "b".repeat(32), action: "project_status", projectId: f.mainId, operation: "status" }))
+        .toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+      expect(health.requests()).toBe(1);
+      writeElectronMainState(f.project, { desiredState: "open", observedState: "open", phase: "steady", host: "203.0.113.10",
+        backendPort: health.port, port: health.port, backendPid: process.pid, backendLaunchPid: 0, spawnPid: 0 });
+      expect(await control({ deliveryId: "c".repeat(32), action: "project_status", projectId: f.mainId, operation: "status" }))
+        .toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+      writeElectronMainState(f.project, { desiredState: "open", observedState: "open", phase: "steady", host: "127.0.0.1",
+        backendPort: 70000, port: 70000, backendPid: process.pid, backendLaunchPid: 0, spawnPid: 0 });
+      expect(await control({ deliveryId: "d".repeat(32), action: "project_status", projectId: f.mainId, operation: "status" }))
+        .toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+      expect(health.requests()).toBe(1);
+    } finally {
+      await health.close();
+    }
+  });
+
+  it("reports a verified Electron main-line closure as stopped", async () => {
+    const f = await setup();
+    writeElectronMainState(f.project, { desiredState: "closed", observedState: "closed", phase: "steady",
+      backendPort: 0, port: 0, backendPid: 0, backendLaunchPid: 0, spawnPid: 0 });
+    expect(await f.create({ readStatusSummary: null })({ deliveryId: "b".repeat(32), action: "project_status",
+      projectId: f.mainId, operation: "status" }))
+      .toMatchObject({ accepted: true, code: "status", status: { state: "stopped" } });
+  });
+
+  it("keeps missing or unverified Electron main-line status safely unknown", async () => {
+    const f = await setup(), control = f.create({ readStatusSummary: null });
+    const status = (deliveryId: string) => control({ deliveryId: deliveryId.repeat(32), action: "project_status",
+      projectId: f.mainId, operation: "status" });
+    expect(await status("b")).toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+    writeElectronMainState(f.project, { desiredState: "open", observedState: "open", phase: "steady",
+      backendPort: 0, port: 0, backendPid: 0, backendLaunchPid: 0, spawnPid: 0 });
+    expect(await status("c")).toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
+    writeFileSync(launcherStatePath(f.project), "{broken", "utf8");
+    expect(await status("d")).toMatchObject({ accepted: true, code: "status", status: { state: "unknown" } });
   });
 });

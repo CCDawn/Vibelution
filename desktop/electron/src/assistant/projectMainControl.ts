@@ -1,8 +1,12 @@
 import { statSync } from "node:fs";
 import { dirname } from "node:path";
 import { resolveDeferredProjectLaunchSettings, type DesktopLaunchSettingsInput } from "../launch/desktopLaunchSettings.js";
+import { knownPidIsAlive, probeTcpConnect } from "../lifecycle/mainLine/observation.js";
 import { resolveRuntimeManagerDir } from "../lifecycle/projectStoragePaths.js";
-import { readRuntimeManagerLauncherStatusSummary } from "../lifecycle/runtimeManagerStatusSnapshot.js";
+import type { readRuntimeManagerLauncherStatusSummary } from "../lifecycle/runtimeManagerStatusSnapshot.js";
+import {
+  classifyWorkbenchPortOccupant, DEFAULT_WORKBENCH_HOST, launcherStatePath, readLauncherStateFile,
+} from "../process/workbenchBackend.js";
 import type { RunWorkbenchLifecycleInput, WorkbenchLifecycleResult } from "../process/workbenchLifecycle.js";
 import { createAssistantProjectLifecycle } from "./projectLifecycle.js";
 import { createAssistantProjectLifecycleRequests } from "./projectLifecycleRequests.js";
@@ -12,6 +16,46 @@ import { parseMainControlClaim, type MainControlRequest } from "./mainControlTra
 import type { ProjectAdmission } from "../lifecycle/projectAdmission.js";
 import type { BranchLifecycleCommandOwner } from "../lifecycle/branchLifecycleCommands.js";
 import { createAssistantBranchLifecycle } from "./branchLifecycle.js";
+
+async function readElectronMainProjectStatus(workspaceRoot: string): Promise<{ state: string }> {
+  const raw = readLauncherStateFile(launcherStatePath(workspaceRoot));
+  if (String(raw.lastSource ?? "").trim() !== "electron_main") return { state: "unknown" };
+  const phase = String(raw.phase ?? "").trim().toLowerCase();
+  const desired = String(raw.desiredState ?? "").trim().toLowerCase();
+  const observed = String(raw.observedState ?? "").trim().toLowerCase();
+  if (["failed", "error"].includes(phase) || observed === "failed") return { state: "failed" };
+  const closing = ["closing", "stopping", "force_stopping"].includes(phase)
+    || (desired === "closed" && observed.length > 0 && observed !== "closed");
+  if (closing) return { state: "stopping" };
+  if (["starting", "booting", "opening", "building"].includes(phase)) return { state: "starting" };
+  if (phase !== "steady") return { state: "unknown" };
+  const rawHost = raw.host;
+  const host = rawHost === undefined || rawHost === null || (typeof rawHost === "string" && !rawHost.trim())
+    ? DEFAULT_WORKBENCH_HOST : typeof rawHost === "string" ? rawHost.trim().toLowerCase() : null;
+  const port = Number(raw.backendPort || raw.port || 0);
+  if (!host || !["127.0.0.1", "localhost"].includes(host)
+    || !Number.isSafeInteger(port) || port < 0 || port > 65535) return { state: "unknown" };
+  const recordedPid = (value: unknown): number | null => {
+    if (value === undefined || value === null) return 0;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  };
+  const backendPid = recordedPid(raw.backendPid), launchPid = recordedPid(raw.backendLaunchPid), spawnPid = recordedPid(raw.spawnPid);
+  if (backendPid === null || launchPid === null || spawnPid === null) return { state: "unknown" };
+  if (desired === "open" && observed === "open") {
+    if (port <= 0 || backendPid <= 0 || !knownPidIsAlive(backendPid)) return { state: "unknown" };
+    const occupant = await classifyWorkbenchPortOccupant({ port, host, workspaceRoot });
+    if (occupant.kind === "same-project-backend" && occupant.healthVerified !== false && occupant.pid === backendPid) {
+      return { state: "running" };
+    }
+    return { state: "unknown" };
+  }
+  if (desired === "closed" && observed === "closed") {
+    if ([backendPid, launchPid, spawnPid].some(pid => pid > 0 && knownPidIsAlive(pid))) return { state: "unknown" };
+    if (port > 0 && await probeTcpConnect(port, host)) return { state: "unknown" };
+    return { state: "stopped" };
+  }
+  return { state: "unknown" };
+}
 
 /** Production composition for the existing main-owned native lifecycle engine.
  * No assistant Python fallback, global environment switching, bootstrap or SDK.
@@ -65,7 +109,8 @@ export function createAssistantProjectMainControl(options: {
     },
     readStatus: async target => {
       if (!isMainTarget(target.projectId, target.workspaceRoot)) throw new Error("unsupported target");
-      const summary = (options.readStatusSummary ?? readRuntimeManagerLauncherStatusSummary)(target.workspaceRoot);
+      if (!options.readStatusSummary) return readElectronMainProjectStatus(target.workspaceRoot);
+      const summary = options.readStatusSummary(target.workspaceRoot);
       const phase = summary.phase.toLowerCase(), observed = summary.observedState.toLowerCase();
       let state = "unknown";
       if (["failed", "error"].includes(phase) || observed === "failed") state = "failed";

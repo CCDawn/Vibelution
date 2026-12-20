@@ -680,6 +680,8 @@ _drift_lock = threading.Lock()
 _drift_armed_projects: set[str] = set()
 _fallback_attempted_requests: set[str] = set()
 _fallback_in_flight = threading.Lock()
+_restart_pending: dict[tuple[str, str], dict] = {}
+_RESTART_PENDING_LIMIT = 64
 
 
 def _schema_without_titles(schema):
@@ -875,6 +877,7 @@ def unbind_actions(service):
         with _drift_lock:
             _drift_armed_projects.clear()
             _fallback_attempted_requests.clear()
+            _restart_pending.clear()
 
 
 def history_import_approval_summary(project_id: str, preview_id: str) -> dict:
@@ -1046,6 +1049,120 @@ def _record_restart_window(service, project_id) -> None:
         recorder(project_id)
 
 
+_RESTART_UNCONFIRMED_CODES = frozenset({
+    "lifecycle_failed", "cancelled", "status_unavailable", "request_unbound", "receipt_unavailable",
+    "request_failed", "request_store_read_failed", "request_store_write_failed",
+    "backend_retire_incomplete", "lifecycle_intent_superseded",
+})
+
+
+def _restart_unconfirmed(result, *, include_queued=False):
+    if not isinstance(result, dict):
+        return False
+    state = result.get("state")
+    return (result.get("code") in _RESTART_UNCONFIRMED_CODES
+            or state == "unknown" or (include_queued and state == "queued"))
+
+
+def _restart_turn_key(runtime, project_id):
+    turn = runtime.get("turnId") if isinstance(runtime, dict) else None
+    if (not isinstance(turn, str) or not turn.strip()
+            or not isinstance(project_id, str) or not project_id):
+        return None
+    return turn, project_id
+
+
+def _restart_receipt_parameters(project_id, request_id):
+    return {"project_id": project_id, "operation": "restart", "request_id": request_id}
+
+
+def _restart_query_only_result(project_id, original_request_id, requested_request_id, prior):
+    parameters = _restart_receipt_parameters(project_id, original_request_id)
+    receipt = {"action": "project_lifecycle_receipt", "parameters": dict(parameters)}
+    queued = prior.get("state") == "queued"
+    message = ("本轮该项目已有结果未确认的重启请求（原 request_id=" + original_request_id
+               + "，新 request_id=" + requested_request_id + " 已阻止）。"
+               + ("原请求仍在排队等待，queued 不等于完成；" if queued else "")
+               + "请只用原编号查询 project_lifecycle_receipt，并用 project_status 核对项目实际状态；"
+               "回执 unknown 或 request_unbound 不代表未执行，禁止换号重放。")
+    return {
+        "ok": False,
+        "schemaVersion": 1,
+        "projectId": project_id,
+        "operation": "restart",
+        "requestId": original_request_id,
+        "originalRequestId": original_request_id,
+        "requestedRequestId": requested_request_id,
+        "state": "unknown",
+        "code": "restart_outcome_unconfirmed",
+        "priorState": prior.get("state"),
+        "priorCode": prior.get("code"),
+        "message": message,
+        "nextAction": {"tool": "personal_assistant_action_tool", "action": "project_lifecycle_receipt",
+                       "parameters": dict(parameters)},
+        "receiptAction": receipt,
+        "nextStep": ("原请求 queued 仍在等待执行，先只查原编号回执；不要换号重放。" if queued
+                     else "只按原编号查询回执；待确认完成或明确拒绝后再决定下一步，不换号重放。"),
+    }
+
+
+def _block_changed_restart(runtime, project_id, request_id):
+    key = _restart_turn_key(runtime, project_id)
+    if key is None or not isinstance(request_id, str) or not request_id:
+        return None
+    with _drift_lock:
+        prior = _restart_pending.get(key)
+    if not isinstance(prior, dict) or prior.get("requestId") == request_id:
+        return None
+    return _restart_query_only_result(project_id, prior["requestId"], request_id, prior)
+
+
+def _remember_restart_outcome(runtime, project_id, request_id, result):
+    key = _restart_turn_key(runtime, project_id)
+    if key is None or not isinstance(request_id, str) or not request_id or not isinstance(result, dict):
+        return
+    state = result.get("state")
+    code = result.get("code")
+    unresolved = _restart_unconfirmed(result, include_queued=True)
+    with _drift_lock:
+        if unresolved:
+            prior = _restart_pending.get(key)
+            if isinstance(prior, dict) and prior.get("requestId") != request_id:
+                return
+            if key not in _restart_pending and len(_restart_pending) >= _RESTART_PENDING_LIMIT:
+                _restart_pending.pop(next(iter(_restart_pending)))
+            _restart_pending[key] = {"requestId": request_id, "state": state, "code": code}
+        elif state in {"completed", "rejected"}:
+            prior = _restart_pending.get(key)
+            if isinstance(prior, dict) and prior.get("requestId") == request_id:
+                _restart_pending.pop(key, None)
+
+
+def _project_lifecycle_model_result(action, value, runtime, project_id, request_id, operation=None):
+    if not isinstance(value, dict):
+        return value
+    state = value.get("state")
+    code = value.get("code")
+    if action == "project_status":
+        if code in {"status_unavailable", "project_unavailable"} or value.get("accepted") is False:
+            return {**value, "ok": False}
+        return value
+    if not _restart_unconfirmed(value):
+        return value
+    if (action == "project_lifecycle" and state == "unknown" and code == "control_unavailable"
+            and not isinstance(runtime, dict)):
+        return value
+    result = {**value, "ok": False}
+    if (operation in {None, "restart"} and isinstance(project_id, str) and project_id
+            and isinstance(request_id, str) and request_id):
+        parameters = _restart_receipt_parameters(project_id, request_id)
+        result.setdefault("nextAction", {"tool": "personal_assistant_action_tool", "action": "project_lifecycle_receipt",
+                                         "parameters": dict(parameters)})
+        result.setdefault("receiptAction", {"action": "project_lifecycle_receipt", "parameters": dict(parameters)})
+        result.setdefault("nextStep", "结果未确认：只按原 request_id 查询 project_lifecycle_receipt 并用 project_status 核对；不要换号重放。")
+    return result
+
+
 def _launcher_executable() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", "")) / "Vibelution" / "Launcher" / "VibelutionLauncher.exe"
 
@@ -1065,7 +1182,7 @@ def _launcher_fallback_receipt(project_id, request_id, native_state, native_code
     elif exit_code is not None:
         outcome = f"Launcher 进程退码 {exit_code}。"
     receipt = {
-        "schemaVersion": 1, "projectId": project_id, "operation": "restart", "requestId": request_id,
+        "ok": False, "schemaVersion": 1, "projectId": project_id, "operation": "restart", "requestId": request_id,
         "state": "unknown", "code": "launcher_restart_fallback", "fallback": "launcher", "degraded": True,
         "nativeState": native_state, "nativeCode": native_code,
         "message": ("原生通道未确认（state=" + str(native_state) + ", code=" + str(native_code) + "），"
@@ -1100,6 +1217,8 @@ def _maybe_launcher_restart_fallback(service, args, native_receipt):
         return None, ""
     native_state = str((native_receipt or {}).get("state") or "unknown")
     native_code = str((native_receipt or {}).get("code") or "unknown")
+    if native_code in _RESTART_UNCONFIRMED_CODES:
+        return None, ""
     with _drift_lock:
         armed = project_id in _drift_armed_projects
         attempted = project_id + "\x00" + request_id in _fallback_attempted_requests
@@ -1380,6 +1499,10 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
     if action in main_contracts:
         if main_contracts[action]["governed"] and governed is not True:
             return {"ok": False, "status": "approval_required", "action": action, "tool": "personal_assistant_manage_tool"}
+        if action == "project_lifecycle" and args.get("operation") == "restart":
+            blocked = _block_changed_restart(runtime, request_project_id, args.get("request_id"))
+            if blocked is not None:
+                return blocked
         if action in {"initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover"}:
             from .main_control import initial_model_env_unavailable
             if initial_model_env_unavailable():
@@ -1713,16 +1836,30 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
                     _arm_identity_drift(row.get("projectId"))
                     row.update(_restart_steps(row["recovery"], runtime))
         if action == "project_lifecycle" and isinstance(value, dict):
+            operation = args.get("operation")
             if value.get("state") == "unknown":
                 receipt, hint = _maybe_launcher_restart_fallback(service, args, value)
                 if receipt is not None:
-                    if args.get("operation") == "restart":
+                    if operation == "restart":
                         _record_restart_window(service, request_project_id)
+                        _remember_restart_outcome(runtime, request_project_id, args.get("request_id"), receipt)
                     return receipt
                 if hint:
                     value = {**value, "launcherFallbackHint": hint}
-            if args.get("operation") == "restart" and value.get("state") != "rejected":
-                _record_restart_window(service, request_project_id)
+            if operation == "restart":
+                _remember_restart_outcome(runtime, request_project_id, args.get("request_id"), value)
+                if value.get("state") != "rejected":
+                    _record_restart_window(service, request_project_id)
+                value = _project_lifecycle_model_result(action, value, runtime, request_project_id,
+                                                        args.get("request_id"), operation)
+        elif action == "project_lifecycle_receipt" and isinstance(value, dict):
+            request_id = args.get("request_id")
+            operation = args.get("operation")
+            if operation == "restart":
+                _remember_restart_outcome(runtime, request_project_id, request_id, value)
+            value = _project_lifecycle_model_result(action, value, runtime, request_project_id, request_id, operation)
+        elif action == "project_status" and isinstance(value, dict):
+            value = _project_lifecycle_model_result(action, value, runtime, request_project_id, None)
         return value
     except TimeoutError as exc:
         if action in managed:
@@ -1744,7 +1881,10 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             receipt, hint = _maybe_launcher_restart_fallback(service, args, {"state": "unknown", "code": "timeout"})
             if receipt is not None:
                 _record_restart_window(service, request_project_id)
+                _remember_restart_outcome(runtime, request_project_id, args.get("request_id"), receipt)
                 return receipt
+            _remember_restart_outcome(runtime, request_project_id, args.get("request_id"),
+                                      {"state": "unknown", "code": "timeout"})
             message += hint
         raise ValueError(message) from exc
     except DispatchError as exc:

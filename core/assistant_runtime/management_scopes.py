@@ -7,6 +7,11 @@ ORIGINAL_REFERENCE_ACTIONS = frozenset({
     "task_session_cleanup_preview", "task_session_cleanup",
 })
 
+# Handled by the Launcher main process under native approval, never a remote project grant.
+LAUNCHER_MAIN_ACTIONS = frozenset({
+    "project_status", "project_lifecycle", "project_lifecycle_receipt",
+})
+
 
 def read_scopes(action: str) -> list[str] | None:
     return {
@@ -54,7 +59,7 @@ def plan_project_scopes(actions: list[str], action_variants: dict[str, str] | No
         scopes = read_scopes(name)
         if scopes is None:
             # Launcher-local writes use their native approval, not a remote project grant.
-            if name in PA_MANAGED_WRITE_MODELS or name in ORIGINAL_REFERENCE_ACTIONS or name in {
+            if name in LAUNCHER_MAIN_ACTIONS or name in PA_MANAGED_WRITE_MODELS or name in ORIGINAL_REFERENCE_ACTIONS or name in {
                 "personal_knowledge_search", "personal_knowledge_ensure",
                 "agents", "dispatch", "dispatch_preflight", "dispatch_list", "receipt",
                 "dispatch_write", "contact_requests", "contact_reply",

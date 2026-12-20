@@ -49,6 +49,15 @@ _RECOVERY_FAST_FAIL_MAX_SECONDS = 2.5
 _RECOVERY_BACKOFF_SECONDS: tuple[float, ...] = (1.0, 2.0, 3.0)
 _RECOVERY_CANCEL_POLL_SECONDS = 0.05
 _RECOVERY_RETRY_ERROR_CODES = frozenset({"BACKEND_UNAVAILABLE", "RUNTIME_IDENTITY_MISMATCH"})
+_SAFE_DIRECTORY_READ_RECOVERY_WAIT_SECONDS = 3.5
+
+# Outside an explicit restart window, only these side-effect-free directory
+# reads get a short, bounded revalidation wait. Strict identity checks and the
+# normal all-or-nothing fail-fast policy remain unchanged for everything else.
+_SAFE_DIRECTORY_READ_RECOVERY_OPERATIONS = frozenset({
+    "management.agent_list",  # agent_list
+    "management.team",  # team_get
+})
 
 # Centralized read-only allowlist for bounded backend-recovery retry.
 # Write/side-effecting operations (management.invoke, dispatch/start_task,
@@ -1156,12 +1165,16 @@ class DispatchService:
         return authorize_read(root, self._credential_path(project_id, root), scope)
 
     def _recovery_wait_budget(
-        self, project_id: str, *, code: str, reason: str = ""
+        self, project_id: str, *, code: str, reason: str = "", operation: str | None = None
     ) -> float:
         """Choose bounded recovery wait budget using the project's restart window.
 
         - Inside the post-restart recovery window (~60s): wait up to 10s for
           both BACKEND_UNAVAILABLE and RUNTIME_IDENTITY_MISMATCH.
+        - Outside the restart window, safe directory reads (team_get and
+          agent_list) get a short 3.5s budget, enough for the default 1s + 2s
+          probes to revalidate both a transient identity mismatch and an
+          unavailable backend before refusing.
         - Outside the restart window:
           * RUNTIME_IDENTITY_MISMATCH is real drift (nobody is restarting), so
             fail fast immediately (0s) and preserve ``recovery`` for upper
@@ -1175,6 +1188,15 @@ class DispatchService:
             return 0.0
         if self.in_restart_recovery_window(project_id):
             return max(0.0, min(float(_RECOVERY_WAIT_MAX_SECONDS), 10.0))
+        if operation in _SAFE_DIRECTORY_READ_RECOVERY_OPERATIONS:
+            return max(
+                0.0,
+                min(
+                    float(_SAFE_DIRECTORY_READ_RECOVERY_WAIT_SECONDS),
+                    float(_RECOVERY_WAIT_MAX_SECONDS),
+                    10.0,
+                ),
+            )
         if code == "RUNTIME_IDENTITY_MISMATCH":
             return 0.0
         if reason == "runtime_descriptor_missing":
@@ -2479,6 +2501,7 @@ class DispatchService:
         *,
         check_pending_recovery: bool = False,
         allow_join_flight: bool = False,
+        join_operation: str | None = None,
         allow_revision_drift: bool = False,
     ) -> tuple[Any, DispatchError | None, str, str, bool, _RecoveryFlight | None]:
         """Run one locked backend call and always release ``_project_locks[project_id]`` on exit."""
@@ -2487,7 +2510,12 @@ class DispatchService:
                 raise DispatchError("Project binding changed before admission.", code="PROJECT_BINDING_CHANGED")
             if allow_join_flight:
                 active_flight = self._active_recovery_flight(project_id, project_root)
-                if active_flight is not None:
+                if active_flight is not None and self._recovery_wait_budget(
+                    project_id,
+                    code=active_flight.initial_error.code,
+                    reason=active_flight.initial_reason,
+                    operation=join_operation,
+                ) > 0.0:
                     return _JOIN_RECOVERY_FLIGHT, None, "", "", False, active_flight
             # Reconstructing re-reads the native credential ledger and Launcher
             # descriptor, including changed token/URL/revision after a restart.
@@ -2605,6 +2633,7 @@ class DispatchService:
                     project_id,
                     code=existing.initial_error.code,
                     reason=existing.initial_reason,
+                    operation=operation,
                 )
                 recovered = await self._wait_for_backend_recovery(
                     project_id,
@@ -2637,7 +2666,12 @@ class DispatchService:
 
         if can_pre_join:
             existing = self._active_recovery_flight(project_id, project_root)
-            if existing is not None:
+            if existing is not None and self._recovery_wait_budget(
+                project_id,
+                code=existing.initial_error.code,
+                reason=existing.initial_reason,
+                operation=operation,
+            ) > 0.0:
                 return await _join_and_retry(existing)
 
         result, initial_error, code, reason, has_pending_recovery, joined_flight = await self._call_once(
@@ -2647,6 +2681,7 @@ class DispatchService:
             action,
             check_pending_recovery=check_pending_recovery,
             allow_join_flight=can_pre_join,
+            join_operation=operation,
             allow_revision_drift=effective_allow_drift,
         )
         if result is _JOIN_RECOVERY_FLIGHT and joined_flight is not None:
@@ -2661,7 +2696,9 @@ class DispatchService:
         ):
             raise initial_error
 
-        budget = self._recovery_wait_budget(project_id, code=code, reason=reason)
+        budget = self._recovery_wait_budget(
+            project_id, code=code, reason=reason, operation=operation
+        )
         if budget <= 0.0 or _is_cancelled(effective_cancel):
             raise initial_error
 

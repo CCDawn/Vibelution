@@ -8,11 +8,11 @@ import { createAssistantProjectLifecycleRequests } from "../src/assistant/projec
 import { AssistantProjectLifecycleRequestStore } from "../src/assistant/projectLifecycleRequestStore.js";
 import { mainLineCommandResultPath } from "../src/lifecycle/mainLine/commandEvidence.js";
 import { waitForMainLineIntentPersistence } from "../src/lifecycle/mainLine/commandQueue.js";
-import { runWorkbenchLifecycle } from "../src/process/workbenchLifecycle.js";
+import { runWorkbenchLifecycle, type RunWorkbenchLifecycleInput } from "../src/process/workbenchLifecycle.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10 }); });
-function setup(realNative = false) {
+function setup(realNative = false, overrides: Partial<AssistantProjectLifecycleOptions> = {}) {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), "assistant-lifecycle-requests-"))); roots.push(temp);
   const root = process.platform === "win32" ? temp.toLowerCase() : temp;
   const runtimeManagerDir = join(root, ".runtime", "runtime-manager");
@@ -41,6 +41,7 @@ function setup(realNative = false) {
       listActiveWork: () => [{ kind: "chat_turn", runId: "synthetic-work", status: "running", sessionId: "synthetic-session" }],
       connect: async () => false, pidAlive: () => false,
     }) : async input => input.queue!.submit({ operation: input.operation, execute }),
+    ...overrides,
   };
   const facade = createAssistantProjectLifecycle(facadeOptions);
   const make = (fresh = false) => createAssistantProjectLifecycleRequests({
@@ -211,5 +212,39 @@ describe("assistant durable lifecycle request recovery", () => {
     if (kind === "oversized") writeFileSync(path, " ".repeat(65 * 1024));
     expect(await controller.dispatch(f.request)).toMatchObject({ state: "unknown", code: "receipt_unavailable" });
     expect(f.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a command-less lifecycle_failed uncertain and never replays the original request ID", async () => {
+    const runLifecycle = vi.fn(async () => { throw new Error("synthetic lifecycle failure"); });
+    const f = setup(false, { runLifecycle });
+    expect(await f.make().dispatch(f.request)).toMatchObject({ state: "unknown", code: "lifecycle_failed" });
+    expect(await f.make(true).receipt(f.request)).toMatchObject({ state: "unknown", code: "request_unbound" });
+    expect(await f.make(true).dispatch(f.request)).toMatchObject({ state: "unknown", code: "request_unbound" });
+    expect(runLifecycle).toHaveBeenCalledTimes(1);
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps a command-less cancellation uncertain and never replays the original request ID", async () => {
+    const runLifecycle = vi.fn((input: RunWorkbenchLifecycleInput) => new Promise<never>((_resolve, reject) => {
+      input.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }));
+    const f = setup(false, { runLifecycle }), abort = new AbortController();
+    const pending = f.make().dispatch(f.request, { signal: abort.signal });
+    await vi.waitFor(() => expect(runLifecycle).toHaveBeenCalledTimes(1));
+    abort.abort();
+    expect(await pending).toMatchObject({ state: "unknown", code: "cancelled" });
+    expect(await f.make(true).receipt(f.request)).toMatchObject({ state: "unknown", code: "request_unbound" });
+    expect(await f.make(true).dispatch(f.request)).toMatchObject({ state: "unknown", code: "request_unbound" });
+    expect(runLifecycle).toHaveBeenCalledTimes(1);
+    expect(f.execute).not.toHaveBeenCalled();
+  });
+
+  it("keeps a known prerequisite rejection definite and does not execute it", async () => {
+    const runLifecycle = vi.fn(async () => { throw new Error("must not run"); });
+    const f = setup(false, { resolveRuntimeContext: async () => null, runLifecycle });
+    expect(await f.make().dispatch(f.request)).toMatchObject({ state: "rejected", code: "prerequisite_required" });
+    expect(await f.make(true).dispatch(f.request)).toMatchObject({ state: "unknown", code: "request_unbound" });
+    expect(runLifecycle).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
   });
 });
