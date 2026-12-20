@@ -1174,9 +1174,13 @@ def _submit_session_guidance_locked(
     if not conversation_id:
         raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
 
-    detail = s.get_session_detail(conversation_id)
-    if detail is None:
-        raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
+    def session_detail() -> dict:
+        # Project the transcript only where it is consumed, after signalling
+        # a live turn. The admission lock already protects the durable write.
+        detail = s.get_session_detail(conversation_id)
+        if detail is None:
+            raise s.SessionNotFoundError(s.text_for(lang, zh="未找到当前会话。", en="Session not found."))
+        return detail
 
     guidance_text = str(content or "").strip()
     normalized_attachment_ids = [
@@ -1202,7 +1206,7 @@ def _submit_session_guidance_locked(
                 continue
             if event.payload.get("content") and event.payload["content"] != guidance_text:
                 raise s.SessionValidationError(s.text_for(lang, zh="这次提交的内容已改变。", en="Submission content changed."))
-            return {**detail, "guidanceDelivery": delivery}
+            return {**session_detail(), "guidanceDelivery": delivery}
 
     with s._CHAT_STATE_LOCK:
         s._ensure_session_mutable(conversation_id)
@@ -1210,7 +1214,7 @@ def _submit_session_guidance_locked(
             original = next((r for r in s.list_session_queued_turns(conversation_id) if r["id"] == queued_id), None)
             if (not original or original.get("status") != "queued" or original.get("content") != guidance_text
                     or original.get("attachments") or original.get("references") or original.get("kind", "user") != "user"):
-                return {**detail, "guidanceDelivery": "dropped"}
+                return {**session_detail(), "guidanceDelivery": "dropped"}
         controller = s._get_session_turn_control(conversation_id)
         active_turn_id = ""
         if controller is not None:
@@ -1339,7 +1343,7 @@ def _submit_session_guidance_locked(
             client_submission_id=f"steer:{submission_id}" if submission_id else "",
             steer_id=submission_id, lang=lang,
         )
-        return {**(s.get_session_detail(conversation_id) or detail), "guidanceDelivery": "queue"}
+        return {**session_detail(), "guidanceDelivery": "queue"}
 
     guidance_delivery = "dropped"
     if active_turn_id:
@@ -1371,7 +1375,8 @@ def _submit_session_guidance_locked(
         # so their stable order boundary is exact. Only legacy controllers that
         # keep revising one item need the UTF-16 text offset.
         if not callable(getattr(guidance_event, "set", None)):
-            for message in reversed(detail.get("messages") or []):
+            anchor_detail = session_detail()
+            for message in reversed(anchor_detail.get("messages") or []):
                 if message.get("role") != "assistant" or message.get("turnId") != active_turn_id:
                     continue
                 for item in reversed(message.get("turnItems") or []):
@@ -1426,7 +1431,7 @@ def _submit_session_guidance_locked(
             # queue. Only a retarget that itself fails keeps the old drop trace.
             if queued_id:
                 # The original is still durable and will be drained normally.
-                return {**detail, "guidanceDelivery": "queue"}
+                return {**session_detail(), "guidanceDelivery": "queue"}
             retargeted = False
             if steer_id:
                 try:
@@ -1506,11 +1511,11 @@ def _submit_session_guidance_locked(
             stopped["guidanceDelivery"] = "interrupt"
         return stopped
 
+    # Keep stream publication on its own bounded, busy-throttled hydration.
+    # Passing the full receipt detail would skip the pre-hydration throttle
+    # and send an unwindowed transcript to stream subscribers.
     s._publish_session_detail_snapshot(conversation_id)
-    result = s.get_session_detail(conversation_id) or detail
-    if isinstance(result, dict):
-        result["guidanceDelivery"] = guidance_delivery
-    return result
+    return {**session_detail(), "guidanceDelivery": guidance_delivery}
 
 
 def _settle_session_submit_admission_failure(
