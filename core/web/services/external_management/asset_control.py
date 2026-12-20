@@ -114,6 +114,15 @@ class AssetControl:
                         [row.model_dump() for row in args.updates.members], require_active=True)
                     owner._ensure_members_can_join_team(members, owner._load_index(), args.team_id)
                     expected["members"] = members
+                if updates.keys() & {"members", "purpose", "description"}:
+                    from core.assistant_runtime.team_role_checks import team_role_issue
+
+                    # Match identities in the resulting roster, never by position
+                    # or by a code supplied in the request.
+                    proposed = {**before, **expected}
+                    codes = {m["agentId"]: m.get("agentCode") for m in proposed["members"]}
+                    if issue := team_role_issue(proposed, codes):
+                        raise _error(issue["code"], 422)
         except owner.TeamLockedError:
             raise _error("TEAM_LOCKED") from None
         except owner.TeamServiceError:

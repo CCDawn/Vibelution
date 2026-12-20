@@ -336,6 +336,21 @@ def test_team_read_accepts_native_roster_text_without_expanding_writes(knowledge
             "expected_team_fingerprint": observed["fingerprint"], "updates": {"members": [member]}})
 
 
+def test_team_assignment_checks_partial_patch_against_native_roster(knowledge_env, monkeypatch):
+    control = _control(Native())
+    row = deepcopy(knowledge_env["team"])
+    member = row["members"][0]
+    member.update(agentCode="Z823", responsibilities=["只核验回执，不参与科研判断"])
+    monkeypatch.setattr(control, "_team_snapshot", lambda *_: deepcopy(row))
+    with server_operator_scope("operator-test", roles=("operator",)):
+        before = control.read_team(row["teamId"])
+        with pytest.raises(ManagementError) as blocked:
+            control.update_team({"team_id": row["teamId"], "expected_team_fingerprint": before["fingerprint"],
+                                 "updates": {"purpose": "科研判断归 Z823。"}})
+        assert blocked.value.code == "TEAM_ROLE_RESEARCH_JUDGMENT_CONFLICT"
+        assert control.read_team(row["teamId"]) == before
+
+
 def test_team_change_reuses_native_roster_rules_and_exact_fingerprint(knowledge_env):
     control = _control(Native())
     team_id = knowledge_env["team"]["teamId"]

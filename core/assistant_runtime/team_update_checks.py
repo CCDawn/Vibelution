@@ -254,10 +254,10 @@ def _current_turn_events(runtime: Any) -> tuple[str, str, list[Any]] | None:
     return session_id, turn_id, events
 
 
-def _succeeded_read_paths(events: list[Any], session_id: str, turn_id: str) -> list[str]:
+def _succeeded_reads(events: list[Any], session_id: str, turn_id: str) -> dict[str, str]:
     from core.chat.turn_journal import EVENT_TOOL_RESULT
 
-    paths: list[str] = []
+    reads: dict[str, str] = {}
     for event in events:
         if (getattr(event, "session_id", "") != session_id
                 or getattr(event, "turn_id", "") != turn_id
@@ -282,8 +282,8 @@ def _succeeded_read_paths(events: list[Any], session_id: str, turn_id: str) -> l
             continue
         file_path = arguments.get("file_path") or arguments.get("path")
         if isinstance(file_path, str) and file_path.strip():
-            paths.append(file_path.strip())
-    return paths
+            reads[file_path.strip()] = tool_call.get("result", "")
+    return reads
 
 
 def _person_user_messages(events: list[Any], session_id: str, turn_id: str) -> list[str]:
@@ -366,6 +366,12 @@ def check_team_update_write(service: Any, args: dict[str, Any], runtime: Any) ->
     conflicts = _conflicting_team_members(args)
     if conflicts:
         return _conflict_result(conflicts)
+    from .team_role_checks import team_role_issue
+
+    updates = args.get("updates") or {}
+    # The authenticated project owner checks assignments against native member codes.
+    if issue := team_role_issue(updates, {}):
+        return issue
     turn = _current_turn_events(runtime)
     if turn is None:
         return None
@@ -378,10 +384,12 @@ def check_team_update_write(service: Any, args: dict[str, Any], runtime: Any) ->
         for path in required_reread_paths(message):
             if path not in required:
                 required.append(path)
-    if not required:
-        return None
-    read_paths = _succeeded_read_paths(events, session_id, turn_id)
-    missing = [path for path in required if not any(_paths_match(path, read) for read in read_paths)]
+    reads = _succeeded_reads(events, session_id, turn_id)
+    missing = [path for path in required if not any(_paths_match(path, read) for read in reads)]
     if missing:
         return _reread_result(missing)
+    if reads and updates.get("description"):
+        from .team_source_counts import source_count_issue
+
+        return source_count_issue(updates["description"], list(reads.values()))
     return None
