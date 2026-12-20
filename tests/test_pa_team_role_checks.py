@@ -21,7 +21,7 @@ def _member(agent_id: str, purpose: str = "", responsibilities: tuple[str, ...] 
     }
 
 
-def _assert_blocked(updates, codes, expected_code: str) -> None:
+def _assert_blocked(updates, codes, expected_code: str) -> dict:
     before = deepcopy(updates)
     issue = team_role_issue(updates, codes)
     assert set(issue) == {"ok", "status", "correctable", "action", "code", "message"}
@@ -32,6 +32,7 @@ def _assert_blocked(updates, codes, expected_code: str) -> None:
     assert issue["code"] == expected_code
     assert 20 < len(issue["message"]) < 160
     assert updates == before
+    return issue
 
 
 def test_team_assigns_research_judgment_but_member_excludes_it() -> None:
@@ -146,3 +147,130 @@ def test_automatic_verification_negated_or_unrelated_knowledge_work_is_allowed(
 ])
 def test_malformed_or_partial_inputs_are_conservatively_ignored(updates, codes) -> None:
     assert team_role_issue(updates, codes) is None
+
+
+@pytest.mark.parametrize("codes,agent_id,purpose,responsibility", [
+    (
+        CODES,
+        "member-21",
+        "承担 Dawn 的记忆保留：按原文整理待入库结论为提案，提案经 A014 独立审批通过后由系统自动入库，"
+        "核对回执与索引、不二次写入；维护可重查询的索引与版本，不做独立审批，不改写原文与基线。",
+        "维护记忆条目的标签、版本与重查询索引",
+    ),
+    (
+        {"custom-agent": "ROLE-42"},
+        "custom-agent",
+        "承担 Nimbus 的档案整理：按原文整理待入库结论为提案，提案经 Q-9 独立审批通过后由系统自动入库，"
+        "核对回执与索引、不重复写入。",
+        "更新知识条目的标签、版本与检索索引",
+    ),
+    (
+        CODES,
+        "member-21",
+        "只负责整理待入库结论为提案，并核对回执与索引。",
+        "负责直接维护知识条目的标签、版本与索引",
+    ),
+])
+def test_restricted_member_cannot_be_assigned_direct_knowledge_metadata_duty(
+    codes, agent_id, purpose, responsibility
+) -> None:
+    updates = {
+        "members": [_member(agent_id, purpose, responsibilities=(responsibility,))],
+    }
+
+    issue = _assert_blocked(updates, codes, "TEAM_ROLE_KNOWLEDGE_METADATA_CONFLICT")
+    assert "审批" in issue["message"]
+    assert "不直接修改" in issue["message"]
+
+
+@pytest.mark.parametrize("responsibility", [
+    "不维护记忆条目的标签、版本与重查询索引",
+    "不得直接修改知识条目的标签、版本与索引",
+    "禁止更新知识条目的版本与索引",
+    "仅核对知识条目的标签、版本与重查询索引",
+    "只核验记忆条目的标签、版本与重查询索引",
+    "通过提案维护记忆条目的标签、版本与重查询索引",
+    "以提案方式更新知识条目的标签、版本与索引",
+    "另提变更经审批后由系统更新知识条目的标签、版本与索引",
+    "记忆条目的标签、版本与重查询索引由系统自动维护",
+    "由其他成员负责维护知识条目的标签、版本与索引",
+    "知识条目的标签、版本与重查询索引由知识管理员统一维护",
+    "维护任务索引的版本",
+    "维护任务的可重查询索引与版本",
+    "更新知识库的缓存索引",
+    "维护会话检索索引的版本",
+])
+def test_negated_verified_proposed_other_or_unrelated_metadata_work_is_allowed(
+    responsibility: str,
+) -> None:
+    updates = {
+        "members": [
+            _member(
+                "member-21",
+                "只负责整理待入库结论为提案，核对回执与索引，不二次写入。",
+                responsibilities=(responsibility,),
+            )
+        ],
+    }
+
+    assert team_role_issue(updates, CODES) is None
+
+
+def test_restricted_member_purpose_alone_cannot_assign_direct_index_maintenance():
+    updates = {"members": [_member(
+        "member-21", "核对回执与索引、不二次写入；维护可重查询的索引与版本。"
+    )]}
+    _assert_blocked(updates, CODES, "TEAM_ROLE_KNOWLEDGE_METADATA_CONFLICT")
+    assert team_role_issue(updates, CODES, members_changed=False) is None
+
+
+def test_metadata_duty_of_another_member_is_not_attributed_to_restricted_member() -> None:
+    updates = {
+        "members": [
+            _member(
+                "member-21",
+                "承担记忆保留提案整理：按原文整理待入库结论为提案，核对回执与索引、不二次写入。",
+            ),
+            _member(
+                "member-20",
+                responsibilities=("维护记忆条目的标签、版本与重查询索引",),
+            ),
+        ],
+    }
+
+    assert team_role_issue(updates, CODES) is None
+
+
+def test_member_with_only_metadata_maintenance_duty_is_not_misclassified() -> None:
+    updates = {
+        "members": [
+            _member(
+                "member-21",
+                responsibilities=("维护记忆条目的标签、版本与重查询索引",),
+                role="知识管理员",
+            )
+        ],
+    }
+
+    assert team_role_issue(updates, CODES) is None
+
+
+@pytest.mark.parametrize("purpose", [
+    "负责知识维护，只读某份文件，不修改代码。",
+    "只读指定的说明文件；不修改代码。",
+    "负责整理待入库提案并核对回执，不改写原文与基线。",
+])
+def test_unrelated_restrictions_do_not_mark_member_as_proposal_or_verification_only(
+    purpose: str,
+) -> None:
+    updates = {
+        "members": [
+            _member(
+                "member-21",
+                purpose,
+                responsibilities=("维护记忆条目的标签、版本与重查询索引",),
+            )
+        ],
+    }
+
+    assert team_role_issue(updates, CODES) is None

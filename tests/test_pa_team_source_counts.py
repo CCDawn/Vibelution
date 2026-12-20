@@ -112,6 +112,18 @@ def test_multiline_paragraph_counts_once_and_trailing_newline_is_not_a_line():
     assert wrong_nonempty is not None
 
 
+def test_current_tool_retains_a_real_final_blank_line(tmp_path):
+    from tools.shell_tools import read_file
+
+    path = tmp_path / "source.md"
+    path.write_bytes(b"# Title\r\n\r\nText\r\n\r\n")
+    for limit in (0, 4):
+        receipt = read_file(file_path=str(path), max_lines=limit)
+        assert source_count_issue(_claimed("4 行，1 段正文", path.as_posix()), [receipt]) is None
+        issue = source_count_issue(_claimed("3 行", path.as_posix()), [receipt])
+        assert issue and "实际 4 行" in issue["message"]
+
+
 def test_ignores_incomplete_or_unusable_receipts():
     text = _protocol_document()
     wrong = _claimed("999 行，999 段正文")

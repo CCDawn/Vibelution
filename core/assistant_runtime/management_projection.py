@@ -101,8 +101,9 @@ def _add_team_review(page: dict, asset: dict, project_id: str) -> None:
     if page["pointer"] == "/asset" and page["offset"] == 0:
         review = {"configurationCheck": (
             "逐人对照团队目的、说明和职责，科研判断人不能同时被限定为只提案或核验。"
-            "知识提案经独立审批通过后由系统自动入库，提案人核对回执与索引，不二次写入。"
-            "来源引用优先写路径和章节。如有行数、正文段数，须按本轮完整原文复算，排除末尾换行产生的空显示行，标题不算正文。"
+            "正式知识提案（含首条）须引用关联中央来源的来源记录 ID，先登记或随提案一并登记，单列原文路径不够。"
+            "独立审批通过后系统自动入库。提案人核对回执、标签、版本和索引，不二次写入，需修订时另提变更走审批，不直接维护条目。"
+            "来源优先写路径和章节。按本轮完整回执统计物理行，保留真实空行，末尾换行不另计一行，标题不算正文。"
         )}
     elif page["pointer"] == "/asset/description" and page["nextOffset"] is None:
         description = asset.get("description")

@@ -204,7 +204,9 @@ def _parse_receipt(raw: Any) -> tuple[str, dict[str, int]] | None:
         if not match or int(match.group(1)) != index:
             return None
         numbered.append(match.group(2))
-    if numbered and numbered[-1] == "":
+    # Legacy full-file receipts displayed one extra row after a final newline.
+    # A blank row in a physical-line receipt is actual file content.
+    if "[行数口径] 物理行" not in lines[1] and numbered and numbered[-1] == "":
         numbered.pop()
     return receipt_path, _markdown_stats(numbered)
 

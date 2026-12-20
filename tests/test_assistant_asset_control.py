@@ -351,6 +351,21 @@ def test_team_assignment_checks_partial_patch_against_native_roster(knowledge_en
         assert control.read_team(row["teamId"]) == before
 
 
+def test_source_instructions_checked_before_team_write(knowledge_env):
+    control = _control(Native())
+    team_id = knowledge_env["team"]["teamId"]
+    with server_operator_scope("operator-test", roles=("operator",)):
+        before = control.read_team(team_id)
+        params = {"team_id": team_id, "expected_team_fingerprint": before["fingerprint"]}
+        with pytest.raises(ManagementError) as blocked:
+            control.update_team({**params, "updates": {"description": "空库首条提案可直接引用原始资料。"}})
+        assert blocked.value.code == "TEAM_PROPOSAL_SOURCE_REGISTRATION_REQUIRED"
+        assert control.read_team(team_id) == before
+        corrected = "空库首条提案也要登记与中央来源关联的来源记录，使用记录 ID 提交。"
+        assert control.update_team({**params, "updates": {"description": corrected}})["verified"]
+        assert control.read_team(team_id)["description"] == corrected
+
+
 def test_team_change_reuses_native_roster_rules_and_exact_fingerprint(knowledge_env):
     control = _control(Native())
     team_id = knowledge_env["team"]["teamId"]

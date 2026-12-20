@@ -2006,38 +2006,48 @@ def read_file(
             adaptive_max_lines = 100
 
         with open(abs_path, 'r', encoding=encoding, errors='replace') as f:
+            skipped_lines = 0
             if offset > 0:
                 for _ in range(offset):
-                    f.readline()
+                    if not f.readline():
+                        break
+                    skipped_lines += 1
 
             if adaptive_max_lines is not None:
-                lines = []
+                displayed_lines = []
                 for _ in range(adaptive_max_lines):
                     line = f.readline()
                     if not line:
                         break
-                    lines.append(line.rstrip())
-                content = '\n'.join(lines)
+                    displayed_lines.append(line.rstrip())
+                content = '\n'.join(displayed_lines)
                 f.seek(0)
                 total_lines = sum(1 for _ in f)
-                truncated = total_lines > (offset + adaptive_max_lines)
+                truncated = total_lines > (skipped_lines + adaptive_max_lines)
             else:
                 content = f.read()
-                total_lines = offset + content.count('\n') + 1
+                displayed_lines = content.split('\n') if content else []
+                if content.endswith('\n'):
+                    displayed_lines.pop()
+                total_lines = skipped_lines + len(displayed_lines)
                 truncated = False
 
         if _is_binary_content(content):
             return f"[文件读取] 错误: 二进制文件不支持 - {abs_path}"
 
         file_size_str = f"{file_size / 1024:.1f} KB" if file_size < 1024 * 1024 else f"{file_size / (1024 * 1024):.1f} MB"
-        shown_line_count = len(content.split('\n')) if content else 0
-        start_line = offset + 1 if total_lines > 0 else 0
-        end_line = offset + shown_line_count if shown_line_count else offset
-        remaining_lines = max(total_lines - end_line, 0)
+        shown_line_count = len(displayed_lines)
+        if shown_line_count:
+            start_line = skipped_lines + 1
+            end_line = skipped_lines + shown_line_count
+        else:
+            start_line = 0
+            end_line = 0
+        remaining_lines = max(total_lines - (skipped_lines + shown_line_count), 0)
 
         result_lines = [
             f"[文件] {abs_path}",
-            f"[编码] {encoding} | [行数] {total_lines}" + (" (已截断)" if truncated else "") + f" | [大小] {file_size_str}",
+            f"[编码] {encoding} | [行数] {total_lines}" + (" (已截断)" if truncated else "") + f" | [大小] {file_size_str} | [行数口径] 物理行",
             f"[区间] 第 {start_line}-{end_line} 行 | 已显示 {shown_line_count} 行 | 剩余 {remaining_lines} 行",
         ]
 
@@ -2052,7 +2062,7 @@ def read_file(
         ])
 
         if show_line_numbers:
-            for i, line in enumerate(content.split('\n'), offset + 1):
+            for i, line in enumerate(displayed_lines, skipped_lines + 1):
                 result_lines.append(f"第 {i:>5} 行 | {line}")
         else:
             result_lines.append(content)

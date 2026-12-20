@@ -115,13 +115,17 @@ class AssetControl:
                     owner._ensure_members_can_join_team(members, owner._load_index(), args.team_id)
                     expected["members"] = members
                 if updates.keys() & {"members", "purpose", "description"}:
+                    from core.assistant_runtime.team_proposal_checks import proposal_source_issue
                     from core.assistant_runtime.team_role_checks import team_role_issue
 
                     # Match identities in the resulting roster, never by position
                     # or by a code supplied in the request.
                     proposed = {**before, **expected}
                     codes = {m["agentId"]: m.get("agentCode") for m in proposed["members"]}
-                    if issue := team_role_issue(proposed, codes):
+                    if issue := team_role_issue(proposed, codes, members_changed="members" in expected):
+                        raise _error(issue["code"], 422)
+                    # Source instructions stand alone. Check only fields this patch writes.
+                    if issue := proposal_source_issue(expected):
                         raise _error(issue["code"], 422)
         except owner.TeamLockedError:
             raise _error("TEAM_LOCKED") from None

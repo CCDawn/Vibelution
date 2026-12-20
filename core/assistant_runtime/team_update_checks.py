@@ -366,11 +366,14 @@ def check_team_update_write(service: Any, args: dict[str, Any], runtime: Any) ->
     conflicts = _conflicting_team_members(args)
     if conflicts:
         return _conflict_result(conflicts)
+    from .team_proposal_checks import proposal_source_issue
     from .team_role_checks import team_role_issue
 
     updates = args.get("updates") or {}
     # The authenticated project owner checks assignments against native member codes.
     if issue := team_role_issue(updates, {}):
+        return issue
+    if issue := proposal_source_issue(updates):
         return issue
     turn = _current_turn_events(runtime)
     if turn is None:

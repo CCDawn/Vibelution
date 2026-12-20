@@ -64,6 +64,36 @@ _KB_TARGET_RE = re.compile(r"^\s*(?:团队|项目|共享|本地|本)?知识库")
 _SENTENCE_SPLIT_RE = re.compile(r"[。；;！!\n]+")
 
 
+_KB_METADATA_PATTERN = (
+    r"(?:知识|记忆)(?:(?:库)?(?:条目|记录)|库)(?:的)?(?:标签|版本号?|索引)"
+)
+_DIRECT_MAINTENANCE_RE = re.compile(
+    rf"(?P<verb>维护|管理|更新|修改|调整|变更)(?:好|现有|已有|相关)?\s*"
+    rf"(?:{_KB_METADATA_PATTERN}|(?:可重查询|可重复检索)的?索引(?:与|和|及|、)版本)"
+)
+_RESTRICTED_DUTY_RE = re.compile(
+    r"(?:不|不得|不再|不做|不进行|禁止|严禁|无)(?:做|进行)?(?:二次|重复|再次)写入"
+    r"|(?:只|仅)(?:负责|做|承担|参与)?(?:整理|起草|编写|拟定|形成|准备|提交|提出)"
+    r"[^，,。；;！!\n]{0,18}?提案"
+    r"|(?:只|仅)(?:负责|做|承担)?(?:核对|核验|核查|检查|校验)(?:入库)?(?:回执|索引|入库结果)"
+    r"|(?:只|仅)(?:负责|做|承担)?提案"
+)
+_NEGATED_MAINTENANCE_RE = re.compile(
+    r"(?:不|不再|不得|不能|禁止|严禁|无需|无须|不用|未|没有|避免|拒绝)"
+    r"(?:再|直接|自行|手动|人工|擅自|重复|二次|再次|负责|参与|执行|进行|做|"
+    r"对|把|将|由|我|本人|本成员|该成员|的)*$"
+)
+_PROPOSAL_MAINTENANCE_RE = re.compile(
+    r"(?:通过|经|以|走)\s*(?:提交|提出)?(?:变更)?提案(?:方式|形式|流程)?\s*(?:来|申请|进行)?$"
+    r"|(?:提交|提出|另提|起草|整理)\s*(?:的)?(?:变更|修改|更新)?(?:提案|申请)\s*(?:来|以|申请)?$"
+    r"|(?:经|另提变更经)(?:审批|审核|批准)[^，,。；;！!\n]{0,6}?后(?:由系统|由平台|自动)?$"
+)
+_OTHER_ACTOR_RE = re.compile(
+    r"(?:^|由|交由|交给|归)\s*(?:系统|平台|他人|其他成员|其他人|别人|专人)(?:自动|统一|负责|定期)*\s*$"
+)
+_OTHER_AFTER_RE = re.compile(r"^[^，,。；;！!\n]{0,24}?由\s*(?:系统|平台|他人|其他成员|其他人|专人)")
+
+
 def _blocked(code: str, message: str) -> dict[str, Any]:
     return {
         "ok": False,
@@ -220,7 +250,41 @@ def _approved_knowledge_writeback(updates: Mapping[str, Any]) -> bool:
     return False
 
 
-def team_role_issue(updates: Any, agent_codes: Any) -> dict[str, Any] | None:
+def _maintenance_is_exempt(prefix: str) -> bool:
+    cleaned = prefix.rstrip(" ，,、：:")
+    return bool(
+        _NEGATED_MAINTENANCE_RE.search(cleaned)
+        or _PROPOSAL_MAINTENANCE_RE.search(cleaned)
+        or _OTHER_ACTOR_RE.search(cleaned)
+    )
+
+
+def _knowledge_metadata_conflict(updates: Mapping[str, Any]) -> bool:
+    raw_members = updates.get("members")
+    if not isinstance(raw_members, list):
+        return False
+    for member in raw_members:
+        if not isinstance(member, Mapping):
+            continue
+        fields = [
+            _text(member.get("role")),
+            _text(member.get("purpose")),
+            *_string_items(member.get("responsibilities")),
+        ]
+        if not any(_RESTRICTED_DUTY_RE.search(_plain(field)) for field in fields):
+            continue
+        for raw in fields:
+            for sentence in _SENTENCE_SPLIT_RE.split(_plain(raw)):
+                for match in _DIRECT_MAINTENANCE_RE.finditer(sentence):
+                    if _maintenance_is_exempt(sentence[:match.start("verb")]):
+                        continue
+                    if _OTHER_AFTER_RE.match(sentence[match.end():]):
+                        continue
+                    return True
+    return False
+
+
+def team_role_issue(updates: Any, agent_codes: Any, *, members_changed: bool = True) -> dict[str, Any] | None:
     """Return a correctable block for an obvious team-role contradiction."""
     if not isinstance(updates, Mapping) or not isinstance(agent_codes, Mapping):
         return None
@@ -240,5 +304,13 @@ def team_role_issue(updates: Any, agent_codes: Any) -> dict[str, Any] | None:
             "TEAM_ROLE_APPROVED_KNOWLEDGE_WRITEBACK",
             "成员职责要求把已审批通过的内容写入知识库或入库，但审批通过后系统会自动入库。"
             "请改为提交提案并核对入库回执，不要安排二次写入。",
+        )
+    # This check only concerns member fields. A patch to unrelated team text
+    # must not force the caller to replace an existing roster.
+    if members_changed and _knowledge_metadata_conflict(updates):
+        return _blocked(
+            "TEAM_ROLE_KNOWLEDGE_METADATA_CONFLICT",
+            "成员只负责整理提案、核对回执与索引且不二次写入，职责却要求直接维护知识条目的标签、版本与索引。"
+            "请只核验回执与索引，另提变更经审批，不直接修改后重试 team_update。",
         )
     return None

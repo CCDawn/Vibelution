@@ -59,6 +59,8 @@ def test_team_review_facts_use_the_full_document_after_paging_through_model_wrap
     asset = {"description": text}
     header = native(asset_page(asset, pointer="/asset"), action="team_asset_get")
     assert "自动入库" in header["configurationCheck"]
+    assert "关联中央来源的来源记录 ID" in header["configurationCheck"]
+    assert "另提变更走审批" in header["configurationCheck"]
     assert "validationWindows" not in asset_page(asset)
     joined, last = asset_pages(asset)
     assert joined == text

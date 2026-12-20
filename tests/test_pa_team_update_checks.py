@@ -185,6 +185,38 @@ def test_manual_writeback_is_rejected_before_dispatch(journal_env, tmp_path):
     assert not service.management.calls
 
 
+def test_first_knowledge_proposal_requires_a_registered_source_before_dispatch(journal_env, tmp_path):
+    service = _FakeService(tmp_path / "management")
+    args = _update_args(updates={"members": [_member(
+        responsibilities=["空库首条提案可直接引用原始资料；缺证标待核验，不替换基线"])]})
+    outcome = _run(service, "team_update", args, runtime=journal_env.runtime)
+    assert outcome["code"] == "TEAM_PROPOSAL_SOURCE_REGISTRATION_REQUIRED"
+    assert outcome["correctable"] and "来源记录" in outcome["message"]
+    assert not service.management.calls
+
+    fixed = _update_args(request_id="corrected", updates={"members": [_member(
+        responsibilities=["首条提案先登记来源记录并关联中央来源，再以来源记录 ID 提案"])]})
+    assert _run(service, "team_update", fixed, runtime=journal_env.runtime)["action"] == "team_update"
+    assert len(service.management.calls) == 1
+
+
+@pytest.mark.parametrize(("code", "hint"), [
+    ("TEAM_ROLE_KNOWLEDGE_METADATA_CONFLICT", "核对标签"),
+    ("TEAM_PROPOSAL_SOURCE_REGISTRATION_REQUIRED", "来源记录 ID"),
+])
+def test_native_team_rejection_has_a_specific_retry_hint(journal_env, tmp_path, code, hint):
+    from core.assistant_runtime.dispatch import DispatchError
+
+    async def rejected(*args, **kwargs):
+        raise DispatchError("blocked", code=code)
+
+    service = _FakeService(tmp_path / "management")
+    service.management.invoke = rejected
+    result = _run(service, "team_update", _update_args(), runtime=journal_env.runtime)
+    assert result["correctable"] and result["code"] == code
+    assert hint in result["message"] and "新请求编号" in result["message"]
+
+
 def test_unrelated_team_update_without_reread_instruction_passes(journal_env, tmp_path):
     service = _FakeService(tmp_path / "management")
     journal_env.append_person_message("请把团队名称改成 Renamed Team")

@@ -1971,11 +1971,16 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
     except DispatchError as exc:
         # ``recovery`` names a registered Launcher action that bypasses the
         # project backend (identity drift); plain failures carry no such key.
-        if action == "team_update" and exc.code in {
-            "TEAM_ROLE_RESEARCH_JUDGMENT_CONFLICT", "TEAM_ROLE_APPROVED_KNOWLEDGE_WRITEBACK"
-        }:
-            return {"ok": False, "status": "blocked", "code": exc.code, "correctable": True,
-                    "message": "核对团队与个人的科研判断分工，提案经审批通过后系统自动入库，成员只核对回执。修正后使用新请求编号。"}
+        if action == "team_update":
+            correction = {
+                "TEAM_ROLE_RESEARCH_JUDGMENT_CONFLICT": "核对团队与个人的科研判断分工。",
+                "TEAM_ROLE_APPROVED_KNOWLEDGE_WRITEBACK": "提案经审批通过后系统自动入库，成员只核对回执。",
+                "TEAM_ROLE_KNOWLEDGE_METADATA_CONFLICT": "核验人员只核对标签、版本与索引，修订需另提变更走审批。",
+                "TEAM_PROPOSAL_SOURCE_REGISTRATION_REQUIRED": "正式提案须引用关联中央来源的来源记录 ID，单列路径不够。",
+            }.get(exc.code)
+            if correction:
+                return {"ok": False, "status": "blocked", "code": exc.code, "correctable": True,
+                        "message": correction + "修正后使用新请求编号。"}
         if exc.code == "RUNTIME_IDENTITY_MISMATCH":
             _arm_identity_drift(request_project_id)
         if exc.code == "SCOPE_DENIED" and request_project_id:
