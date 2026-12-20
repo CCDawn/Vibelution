@@ -58,12 +58,20 @@ def test_team_review_facts_use_the_full_document_after_paging_through_model_wrap
     text = "甲" * 509 + "。主窗口 N0 为原段恢复六位，T3 为另一摘录最后六位，另报 T 全段 18 位。"
     asset = {"description": text}
     header = native(asset_page(asset, pointer="/asset"), action="team_asset_get")
-    assert "自动入库" in header["configurationCheck"]
-    assert "关联中央来源的来源记录 ID" in header["configurationCheck"]
-    assert "另提变更走审批" in header["configurationCheck"]
+    check = header["configurationCheck"]
+    assert "自动入库" in check
+    assert "本库来源记录 ID（sourceArtifactId）" in check
+    assert "关联中央来源（centralSourceId）" in check
+    assert "不能混用" in check and "不能统称中央来源记录 ID" in check
+    assert "另提变更走审批" in check
+    assert "请求字段" in header["requestGuide"] and "1-512" in header["requestGuide"]
+    assert "document_pointer" in header["protocol"] and "limit（1-512" in header["protocol"]
+    assert "nextOffset" in header["protocol"] and "expected_document_digest" in header["protocol"]
     assert "validationWindows" not in asset_page(asset)
     joined, last = asset_pages(asset)
     assert joined == text
+    assert "document_pointer" in last["protocol"] and "limit（1-512" in last["protocol"]
+    assert "nextOffset" in last["protocol"]
     windows = last["validationWindows"]
     assert windows["mainWindowIds"] == ["N0", "T3"]
     assert windows["alsoReportedWindowIds"] == ["T"]

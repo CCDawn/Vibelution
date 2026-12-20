@@ -12,6 +12,7 @@ from .asset_contracts import (AssetMutationResponse, KnowledgeACLMutation, Knowl
     KnowledgeACLResponse, TeamAssetQuery, TeamAssetResponse, TeamUpdate, ToolPolicyPatch,
     ToolPolicyQuery, ToolPolicyResponse, ToolPolicyUpdate)
 from .state_snapshot import ExistingStateSnapshot
+from .team_change_summary import team_change_summary
 
 
 def _error(code, status=409):
@@ -139,15 +140,16 @@ class AssetControl:
                 after = self._team_snapshot(owner, args.team_id)
                 if any(after.get(key) != value for key, value in expected.items()):
                     raise ValueError("Native Team update could not be verified")
+            changes = team_change_summary(before, after)
+            response = AssetMutationResponse(action="team_update", resourceId=args.team_id,
+                fingerprint=_fingerprint(after), verified=True, **changes).model_dump()
         except TeamStateConflictError:
             raise _error("STATE_CONFLICT") from None
         except Exception:
             # The roster may already be durable when linked room/session or
             # canvas follow-up fails. Never label that a no-write rejection.
             raise _error("OPERATION_UNCONFIRMED") from None
-        return self._acknowledge("team_update", parameters, marker,
-            AssetMutationResponse(action="team_update", resourceId=args.team_id,
-                fingerprint=_fingerprint(after), verified=True).model_dump())
+        return self._acknowledge("team_update", parameters, marker, response)
 
     def _policy_snapshot(self, directory, agent_id):
         from core.web.services import tool_policy_configuration_service as policies

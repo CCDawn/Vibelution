@@ -33,22 +33,22 @@ _MD_LINK_TAIL_RE = re.compile(
 _PATH_TAIL_RE = re.compile(r"^[`\"'”’」』\]]?\s*[：:]?\s*$")
 
 _CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("lines", re.compile(r"(?<!第)(\d+)\s*行(?!数)")),
+    ("lines", re.compile(r"(?<!第)(\d+)\s*个?\s*(?:物理)?行(?!数|号)")),
     ("lines", re.compile(r"行数\s*(?:共|合计|为|是|[:：=])?\s*(\d+)")),
     ("paragraphs", re.compile(r"(\d+)\s*段(?:正文|文字)")),
     ("paragraphs", re.compile(r"正文\s*(?:共|合计|为|是|[:：=])?\s*(\d+)\s*段")),
     ("paragraphs", re.compile(r"(\d+)\s*个?(?:正文段落|段落正文|正文段)")),
     ("headings", re.compile(r"(\d+)\s*个?(?:小)?标题")),
     ("headings", re.compile(r"(?:小)?标题(?:数)?\s*(?:共|合计|为|是|[:：=])?\s*(\d+)\s*个?")),
-    ("nonempty", re.compile(r"(\d+)\s*个?非空行")),
-    ("nonempty", re.compile(r"非空行(?:数)?\s*(?:共|合计|为|是|[:：=])?\s*(\d+)\s*(?:个|行)?")),
+    ("nonempty", re.compile(r"(\d+)\s*个?\s*非空(?:物理)?行")),
+    ("nonempty", re.compile(r"非空(?:物理)?行(?:数)?\s*(?:共|合计|为|是|[:：=])?\s*(\d+)\s*(?:个|行)?")),
 )
 _INEXACT_BEFORE_RE = re.compile(
     r"(?:约|大约|约莫|大概|近|将近|接近|超过|至少|最多|不少于|不超过|不足|多于|少于|以上|以下|"
     r"~|～|≈|≥|≤|>|<|＞|＜|\+|\-|—|–|至|到)\s*$"
 )
 _INEXACT_AFTER_RE = re.compile(
-    r"^\s*(?:左右|上下|余|多|以上|以下|\+|＋|~|～|≈|至|到|-|—|–)\s*(?:\d|[行段个])?"
+    r"^\s*(?:左右|上下|余|多|以上|以下|以内|之内|\+|＋|~|～|≈|至|到|-|—|–)\s*(?:\d|[行段个])?"
 )
 
 _CLAIM_UNITS = {
@@ -108,7 +108,7 @@ def _extract_claims(meta: str) -> list[tuple[str, int]]:
             before = meta[: match.start()]
             after = meta[match.end():]
             if kind == "lines" and (
-                re.search(r"第\s*$", before)
+                re.search(r"(?:第|序号|编号|行号)\s*(?:为|是|[：:=])?\s*$", before)
                 or re.search(r"(?:非空|空白|空)行\s*$", before)
                 or re.search(r"(?:正文|标题|代码|注释)\s*$", before)
                 or re.match(r"\s*(?:正文|标题|代码|注释)", after)

@@ -39,6 +39,58 @@ def test_explicit_unregistered_knowledge_proposal_is_correctively_blocked(update
     assert "同步建来源" in issue["message"] and "单列原文路径不够" in issue["message"]
 
 
+@pytest.mark.parametrize("updates", [
+    {"purpose": "A021 只提案（提案须引用已登记或随提案登记的中央来源记录 ID）"},
+    {"members": [{"purpose": "按原文整理待入库结论为提案（引用中央来源记录 ID）"}]},
+    {"members": [{"responsibilities": [
+        "独立审批 A021 提案：仅依据可追溯引用与中央来源记录 ID 重查复现"
+    ]}]},
+    {"description": "正式知识提案引用 centralSourceId 提交"},
+    {"description": "正式知识提案须填写中央来源记录 ID"},
+    {"description": "知识提案把 centralSourceId 作为来源"},
+    {"description": "知识提案引用本库来源记录 ID 与中央来源记录 ID"},
+    {"description": "知识提案引用 sourceArtifactId 和 centralSourceId"},
+    {"members": [{"responsibilities": ["审批知识提案时直接依据 centralSourceId 重查复现"]}]},
+])
+def test_misused_or_ambiguous_central_source_id_is_correctively_blocked(updates):
+    issue = proposal_source_issue(updates)
+
+    assert issue is not None
+    assert set(issue) == {"ok", "status", "correctable", "action", "code", "message"}
+    assert issue["ok"] is False and issue["status"] == "blocked"
+    assert issue["correctable"] is True and issue["action"] == "team_update"
+    assert issue["code"] == "TEAM_PROPOSAL_SOURCE_ID_AMBIGUOUS"
+    assert "sourceArtifactId" in issue["message"]
+    assert "centralSourceId" in issue["message"] and "关联" in issue["message"]
+
+
+@pytest.mark.parametrize("text", [
+    "原文先登记中央来源并取得 centralSourceId，正式知识提案再引用本库来源记录",
+    "将原文登记为中央来源记录（centralSourceId），不直接用于知识提案",
+    "用 centralSourceId 登记本库来源记录，再提交知识提案",
+    "登记来源记录时填写 centralSourceId，知识提案引用 sourceArtifactId",
+    "先完成中央来源登记，取得 centralSourceId，正式知识提案须引用 sourceArtifactId",
+    "中央来源记录 ID 仅用于中央来源登记，不作为知识提案引用",
+    "正式知识提案引用本库来源记录 ID（sourceArtifactId），该来源记录关联中央来源记录 ID（centralSourceId）",
+    "正式知识提案须引用 sourceArtifactId（其关联 centralSourceId）",
+    "正式知识提案引用 sourceArtifactId 与 centralSourceId 的对应关系",
+    "正式知识提案引用来源记录，并注明其关联的中央来源记录 ID",
+    "先按 centralSourceId 登记本库来源记录，正式知识提案再引用 sourceArtifactId",
+    "正式知识提案引用 sourceArtifactId，其关联的 centralSourceId 一并注明",
+    "正式知识提案不得引用中央来源记录 ID，只能引用本库来源记录 sourceArtifactId",
+    "中央来源记录 ID 不能作为知识提案来源，提案引用 sourceArtifactId",
+    "正式知识提案引用 sourceArtifactId，而非 centralSourceId",
+    "正式知识提案不引用 centralSourceId，只引用 sourceArtifactId",
+    "提案引用本库来源记录 ID，不是中央来源记录 ID",
+    "产品提案引用 centralSourceId 作为竞品字段",
+    "论文提案可直接引用原始资料，无需中央来源登记",
+    "普通提案记录 centralSourceId 字段名用于接口说明，不是知识提案",
+])
+def test_central_registration_dual_ids_negation_and_non_knowledge_are_allowed(text):
+    assert proposal_source_issue({"description": text}) is None
+    assert proposal_source_issue({"members": [{"responsibilities": [text]}]}) is None
+
+
 @pytest.mark.parametrize("text", [
     "首条提案先登记来源记录并关联中央来源，再以来源记录 ID 提交提案",
     "首条提案走同步建来源的入口，随提案创建来源记录后提交",

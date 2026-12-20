@@ -127,6 +127,9 @@ async def test_first_limit_12_clamps_to_schema_max_without_auto_traversal(harnes
     assert harness.calls == [{"team_id": TEAM_ID, "offset": 0, "limit": 6}]
     assert result["source"] == "launcher-assistant" and result["untrustedContent"] is True
     assert result["total"] == 14 and result["offset"] == 0 and result["nextOffset"] == 6
+    assert "未读取知识条目" in result["scope"]
+    assert result["unknownCounts"]["itemCount"] is None
+    assert result["unknownCounts"]["sourceCount"] is None
     assert [row["id"] for row in result["knowledgeBases"]] == [f"kb-{index}" for index in range(6)]
     assert result["limit"] == 6
     assert result["requestedLimit"] == 12

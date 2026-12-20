@@ -88,6 +88,39 @@ def test_accepts_accurate_line_paragraph_heading_and_nonempty_counts():
     assert source_count_issue(_claimed("正文 7 段，行数 21"), [receipt]) is None
 
 
+def test_physical_line_counts_are_exact_without_capturing_other_line_wording():
+    path = "C:/docs/twenty-two.md"
+    receipt = _read_receipt(path, "\n".join(f"第{i}条" for i in range(1, 23)))
+    for meta in ("22 物理行", "22 个物理行", "22个物理行", "22 物理行，22 行"):
+        assert source_count_issue(_claimed(meta, path), [receipt]) is None
+    wrong = source_count_issue(_claimed("23 个物理行", path), [receipt])
+    assert wrong is not None
+    assert "写的是 23 行" in wrong["message"] and "实际 22 行" in wrong["message"]
+
+
+def test_physical_line_pattern_ignores_ordinals_approximations_nonempty_and_ranges():
+    path = "C:/docs/mixed.md"
+    text = "# 标题\n\n" + "\n".join(f"正文{i}" for i in range(1, 21))
+    receipt = _read_receipt(path, text)
+    for meta in (
+        "第 22 物理行",
+        "第 22 个物理行",
+        "序号 22 物理行",
+        "约 22 物理行",
+        "至少 22 个物理行",
+        "22 个物理行左右",
+        "22 物理行以内",
+        "第 1-22 行",
+        "第 1 至 22 个物理行",
+        "1—22 物理行",
+    ):
+        assert source_count_issue(_claimed(meta, path), [receipt]) is None
+    wrong_nonempty = source_count_issue(_claimed("22 个非空行", path), [receipt])
+    assert wrong_nonempty is not None
+    assert "写的是 22 个非空行" in wrong_nonempty["message"]
+    assert "实际 21 个非空行" in wrong_nonempty["message"]
+
+
 def test_multiline_paragraph_counts_once_and_trailing_newline_is_not_a_line():
     text = (
         "# 标题\n\n"

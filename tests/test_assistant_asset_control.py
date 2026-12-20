@@ -123,6 +123,54 @@ def test_asset_models_reject_authority_and_policy_identity_injection():
         contracts.KnowledgeACLQuery.model_validate({"knowledge_base_id": "kb/other"})
 
 
+def test_team_change_summary_contract_is_optional_strict_and_bounded():
+    from core.web.services.external_management.platform_actions import native_result
+
+    old_team_receipt = {"action": "team_update", "resourceId": "team-a",
+        "fingerprint": "a" * 64, "verified": True, "untrustedContent": True}
+    old = contracts.AssetMutationResponse.model_validate(old_team_receipt)
+    assert old.model_dump(exclude_none=True) == old_team_receipt
+    assert native_result("team_update", old_team_receipt) == old_team_receipt
+
+    policy = contracts.AssetMutationResponse(action="agent_tool_policy_update",
+        resourceId="agent-a", fingerprint="b" * 64, verified=True).model_dump()
+    assert "changedFields" not in policy and "memberChanges" not in policy
+
+    no_op = contracts.AssetMutationResponse(action="team_update", resourceId="team-a",
+        fingerprint="c" * 64, verified=True, changedFields=[], memberChanges=[]).model_dump()
+    assert no_op["changedFields"] == [] and no_op["memberChanges"] == []
+    changed_receipt = {**old_team_receipt, "changedFields": ["name", "members"],
+        "memberChanges": [{"memberId": "m-1", "fields": ["role"], "responsibilityNumbers": []}]}
+    assert native_result("team_update", changed_receipt) == changed_receipt
+
+    for invalid in (
+        {"changedFields": ["purpose", "name"], "memberChanges": []},
+        {"changedFields": ["members"], "memberChanges": []},
+        {"changedFields": ["members"], "memberChanges": [
+            {"memberId": "m-1", "fields": ["responsibilities"], "responsibilityNumbers": []}]},
+        {"changedFields": ["members"], "memberChanges": [
+            {"memberId": "m-1", "fields": ["responsibilities"], "responsibilityNumbers": [2, 2]}]},
+        {"changedFields": ["members"], "memberChanges": [
+            {"memberId": "m-1", "fields": ["responsibilities"], "responsibilityNumbers": [9]}]},
+        {"changedFields": ["members"], "memberChanges": [
+            {"memberId": "unsafe member id", "fields": ["role"], "responsibilityNumbers": []}]},
+        {"changedFields": ["members"], "memberChanges": [
+            {"memberId": "m-1", "fields": ["added", "role"], "responsibilityNumbers": []}]},
+        {"changedFields": ["name"], "memberChanges": None},
+    ):
+        with pytest.raises(ValidationError):
+            contracts.AssetMutationResponse(action="team_update", resourceId="team-a",
+                fingerprint="d" * 64, verified=True, **invalid)
+    with pytest.raises(ValidationError):
+        contracts.AssetMutationResponse(action="knowledge_acl_grant", resourceId="kb-a",
+            fingerprint="d" * 64, verified=True, changedFields=[], memberChanges=[])
+    with pytest.raises(ValidationError):
+        contracts.AssetMutationResponse(action="team_update", resourceId="team-a",
+            fingerprint="d" * 64, verified=True, changedFields=["members"],
+            memberChanges=[{"memberId": "m-1", "fields": ["role"],
+                            "responsibilityNumbers": []}] * 241)
+
+
 def test_tool_policy_requires_real_privileged_operator(configured_agent):
     control = _control(Native(configured_agent["agentId"]))
     with pytest.raises(ManagementError) as denied:
@@ -379,6 +427,108 @@ def test_team_change_reuses_native_roster_rules_and_exact_fingerprint(knowledge_
             control.update_team({"team_id": team_id, "expected_team_fingerprint": before["fingerprint"],
                                  "updates": {"name": "stale overwrite"}})
         assert stale.value.code == "STATE_CONFLICT"
+
+
+def test_team_update_summary_uses_saved_delta_and_hides_member_text(knowledge_env):
+    control = _control(Native())
+    team_id = knowledge_env["team"]["teamId"]
+    unchanged_purpose = "未变目的绝密文本-ALPHA"
+    team_purpose = "团队目的未变-ZETA"
+    old_duty = "旧职责绝密文本-BETA"
+    new_duty = "新职责绝密文本-GAMMA"
+    kept_duty = "保持不变的职责-DELTA"
+    with server_operator_scope("operator-test", roles=("operator",)):
+        before = control.read_team(team_id)
+        baseline_members = deepcopy(before["members"])
+        baseline_members[0]["purpose"] = unchanged_purpose
+        baseline_members[0]["responsibilities"] = [kept_duty]
+        baseline_members[1]["purpose"] = "成员目的不变-EPSILON"
+        baseline_members[1]["responsibilities"] = [kept_duty, old_duty]
+        seeded = control.update_team({"team_id": team_id,
+            "expected_team_fingerprint": before["fingerprint"],
+            "updates": {"purpose": team_purpose, "members": baseline_members}})
+        assert seeded["changedFields"] == ["purpose", "members"]
+        baseline = control.read_team(team_id)
+        assert baseline["purpose"] == team_purpose
+
+        no_op = control.update_team({"team_id": team_id,
+            "expected_team_fingerprint": baseline["fingerprint"],
+            "updates": {"name": baseline["name"], "purpose": baseline["purpose"],
+                        "description": baseline["description"], "members": baseline["members"]}})
+        assert no_op["verified"] is True
+        assert no_op["changedFields"] == [] and no_op["memberChanges"] == []
+
+        current = control.read_team(team_id)
+        members = deepcopy(current["members"])
+        members[1]["responsibilities"][1] = new_duty
+        result = control.update_team({"team_id": team_id,
+            "expected_team_fingerprint": current["fingerprint"],
+            "updates": {"name": current["name"], "purpose": current["purpose"],
+                        "description": current["description"], "members": members}})
+    assert result["changedFields"] == ["members"]
+    assert result["memberChanges"] == [{"memberId": members[1]["memberId"],
+        "fields": ["responsibilities"], "responsibilityNumbers": [2]}]
+    rendered = json.dumps(result, ensure_ascii=False)
+    for text in (team_purpose, unchanged_purpose, old_duty, new_duty, kept_duty, "成员目的不变-EPSILON"):
+        assert text not in rendered
+
+
+def test_team_update_summary_matches_real_members_across_reorder(knowledge_env):
+    control = _control(Native())
+    team_id = knowledge_env["team"]["teamId"]
+    with server_operator_scope("operator-test", roles=("operator",)):
+        before = control.read_team(team_id)
+        first, second = deepcopy(before["members"])
+        revised_second = {**second, "memberId": "renamed-coordinator",
+                          "role": "coordinator", "purpose": "检查交付清单"}
+        result = control.update_team({"team_id": team_id,
+            "expected_team_fingerprint": before["fingerprint"],
+            "updates": {"members": [revised_second, first]}})
+    assert result["changedFields"] == ["members"]
+    assert result["memberChanges"] == [
+        {"memberId": "renamed-coordinator",
+         "fields": ["memberId", "role", "purpose", "reordered"], "responsibilityNumbers": []},
+        {"memberId": first["memberId"], "fields": ["reordered"], "responsibilityNumbers": []},
+    ]
+    assert "检查交付清单" not in json.dumps(result, ensure_ascii=False)
+
+
+def test_team_change_summary_marks_add_remove_reorder_and_responsibility_positions():
+    from core.web.services.external_management.team_change_summary import team_change_summary
+
+    before = {"name": "Old", "purpose": "same-purpose", "description": "old-description",
+        "members": [
+            {"memberId": "m-a", "agentId": "agent-a", "role": "旧角色绝密",
+             "purpose": "旧目的绝密", "responsibilities": ["保留", "旧条目绝密", "尾项绝密"]},
+            {"memberId": "m-b", "agentId": "agent-b", "role": "旧成员绝密",
+             "purpose": "", "responsibilities": []},
+            {"memberId": "m-c", "agentId": "agent-c", "role": "", "purpose": "",
+             "responsibilities": []},
+        ]}
+    after = {"name": "New", "purpose": "same-purpose", "description": "new-description",
+        "members": [
+            {"memberId": "m-c", "agentId": "agent-c", "role": "", "purpose": "",
+             "responsibilities": []},
+            {"memberId": "m-d", "agentId": "agent-d", "role": "新增角色绝密",
+             "purpose": "新增目的绝密", "responsibilities": ["新增职责绝密"]},
+            {"memberId": "m-a", "agentId": "agent-a", "role": "旧角色绝密",
+             "purpose": "旧目的绝密", "responsibilities": ["保留", "新条目绝密"]},
+        ]}
+    summary = team_change_summary(before, after)
+    assert summary == {
+        "changedFields": ["name", "description", "members"],
+        "memberChanges": [
+            {"memberId": "m-c", "fields": ["reordered"], "responsibilityNumbers": []},
+            {"memberId": "m-d", "fields": ["added"], "responsibilityNumbers": []},
+            {"memberId": "m-a", "fields": ["responsibilities", "reordered"],
+             "responsibilityNumbers": [2, 3]},
+            {"memberId": "m-b", "fields": ["removed"], "responsibilityNumbers": []},
+        ],
+    }
+    rendered = json.dumps(summary, ensure_ascii=False)
+    for text in ("旧角色绝密", "旧目的绝密", "旧条目绝密", "尾项绝密", "旧成员绝密",
+                 "新增角色绝密", "新增目的绝密", "新增职责绝密", "新条目绝密"):
+        assert text not in rendered
 
 
 def test_team_roster_change_still_obeys_native_archive_lease(knowledge_env):
