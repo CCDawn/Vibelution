@@ -324,6 +324,12 @@ PLATFORM_CLEANUP_GUIDANCE = (
 )
 PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, PLATFORM_CLEANUP_GUIDANCE)
 TASK = {**TASK, "responsibilities": TASK["responsibilities"] + "\n" + PLATFORM_CLEANUP_GUIDANCE}
+TEAM_CONFIGURATION_GUIDANCE = (
+    "配置科研团队时，空库首条提案可直接引用原始资料，不以已有条目为前提。提案与审批分人。"
+    "写前逐项对照原文，保留来源位置、比较双方及方向，列全必需对照、窗口、阈值与退化限制。"
+    "缺证标待核验，不替换基线。保存后读回全文核对。"
+)
+PLATFORM_OPERATION_GUIDANCE = (*PLATFORM_OPERATION_GUIDANCE, TEAM_CONFIGURATION_GUIDANCE)
 _LOCK = threading.RLock()
 COMPOSER_STARTERS = (
     {

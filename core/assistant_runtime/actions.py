@@ -653,7 +653,7 @@ _HELP = {
     "authorization_status": "一次传入本次计划调用的项目动作 actions，返回 missingScopes 和 blockedActions。自定义团队、文件型Agent按需传action_variants={team_run:blueprint,agent_create:project_files_v1}，一起核对附加权限。operatorTierRequiredActions 需开放操作档，originalReferenceRequiredActions 需原请求引用及其权限。结果未确认的原恢复审批会在此续查。若有 recoveryArguments，原样交给 personal_assistant_manage_tool 的 authorization_recover 发起一次原生审批。有 upgradeArguments 时，核对任务所需缺项后原样交给 authorization_upgrade 一次审批，未决时只查原回执。只读派遣独立于管理授权。",
     "team_list": "仅发现普通团队，空列表不说明没有系统团队；系统团队用agent_list的ownership.teams核对实际名册，按原有工作流入口调度。只读发现普通团队元数据摘要，按完整ID升序；name最多32字元、purpose最多64字元，query仅匹配返回的公开摘要，最多6项，archived=true包含已归档。详情用team_get。独立teams:directory:read，不扩大旧teams:read。缺失/损坏权威拒绝，不初始化或修复；不读取canvas或成员配置。",
     "team_get": "只读普通团队名称、状态、目的和成员Agent ID；成员默认及最多6项，用nextMemberOffset继续member_offset。独立teams:directory:read，不hydrate成员、不读取canvas或任务正文。",
-    "team_knowledge_list": "分页查询已授权普通团队的知识库目录，仅返回ID、名称与状态，不读取知识内容或判断Agent访问权。需同时具有knowledge:catalog:read和teams:directory:read；缺失时先查authorization_status，再经原生审批只申请缺失权限。未迁移或数据归属无法确认时返回不可用，不代表目录为空。",
+    "team_knowledge_list": "分页查询已授权普通团队的知识库目录，仅返回ID、名称与状态，不读取知识内容或判断Agent访问权。默认及最多6项；正整数 limit 超过上限时按6执行，结果标明实际 limit、requestedLimit、limitClamped、hasMore，保留 offset、nextOffset，nextOffset 非空时用其作为 offset 续页，不自动遍历；非法类型或非正数拒绝。目录只表示已有知识库元数据，不代表已有条目；首条提案可从原始可追溯资料开始，禁止推断库中已存在条目。需同时具有knowledge:catalog:read和teams:directory:read；缺失时先查authorization_status，再经原生审批只申请缺失权限。未迁移或数据归属无法确认时返回不可用，不代表目录为空。",
     "room_list": "只读发现普通房间ID、清洗标题和状态，按ID升序；query仅匹配公开元数据，最多6项，archived=true包含已归档。要求rooms:read，过滤系统/私有房间；所属 Team 缺失且无其他 Team 绑定时跳过该房间，归属矛盾、记录损坏或来源未知时拒绝。物理读取canonical JSON时会解码同文件rounds，但不遍历、搜索或返回消息，不对账或修复。",
     "room_get": "只读普通房间ID、清洗标题和状态，要求rooms:read；不返回消息、参与者Session或路径，不对账、修复或切换房间。",
     "session_parameters_get": "只读普通可见会话当前Agent的模型、推理选项、上下文上限和预算覆盖及同一configRevision；要求sessions:read和sessions:parameters:read。来源是已保存候选+已加载runtime配置+冻结catalog，不是active Turn实际参数或历史compiled revision。catalogState=absent表示尚无已保存verified观察；配置尚未加载、来源损坏或变化时拒绝，不ensure/repair。预算0为无限制，null为未设置覆盖。",
@@ -1376,6 +1376,19 @@ _TASK_SOURCE_NEXT_STEPS = {
 }
 
 
+def _normalize_team_knowledge_limit(action: str, parameters: dict, schema) -> tuple[dict, dict | None]:
+    """Clamp only oversized positive directory limits using the live action schema."""
+    if action != "team_knowledge_list" or not isinstance(parameters, dict) or "limit" not in parameters:
+        return parameters, None
+    requested = parameters["limit"]
+    field = schema.model_json_schema().get("properties", {}).get("limit", {})
+    maximum = field.get("maximum")
+    if (field.get("type") == "integer" and type(requested) is int
+            and type(maximum) is int and maximum >= 1 and requested > maximum):
+        return {**parameters, "limit": maximum}, {"requestedLimit": requested, "limitClamped": True}
+    return parameters, None
+
+
 def execute_action(action: str, parameters: dict, *, runtime: dict | None = None, governed: bool = False, cancel_checker=None) -> dict:
     """Called only after the canonical tool's native Agent/Session identity gate.
 
@@ -1462,12 +1475,14 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
             and len(parameters["task"]) > MAX_WRITE_TASK_CHARS):
         return {"ok": False, "code": "TASK_SOURCE_TOO_LONG", "message": "任务文本过长（上限12000字）；请拆分或缩短任务描述后重试。",
                 "nextStep": "拆分或缩短任务文本后重试，不要换号重派未决任务。"}
+    limit_adjustment = None
     try:
         schema = {**_MAIN_SCHEMAS, **_APPEARANCE_SCHEMAS, **_BROWSER_SCHEMAS, "initial_migration_queue": InitialMigrationQueue,
                   "initial_migration_receipt": InitialMigrationReceipt, "knowledge_sync_queue": HistoryImport,
                   "knowledge_sync_receipt": KnowledgeSyncReceipt, "knowledge_sync_recover": KnowledgeSyncRecover,
                   "reminder_handoff_queue": HistoryImport, "reminder_handoff_recover": HistoryImport,
                   "reminder_handoff_receipt": MainControlProject}[action] if action in main_contracts else managed[action][0] if action in managed else schemas[action]
+        parameters, limit_adjustment = _normalize_team_knowledge_limit(action, parameters, schema)
         args = schema.model_validate(parameters).model_dump(
             exclude_unset=action in {"agent_update", "team_update", "agent_tool_policy_update", "dispatch_derived"} or action in _BROWSER_SCHEMAS)
     except ValidationError as exc:
@@ -1785,6 +1800,10 @@ def execute_action(action: str, parameters: dict, *, runtime: dict | None = None
         # receipt read and diagnostics. Reuse the existing long-operation
         # window so the synchronous tool does not abandon that recovery early.
         value = future.result(timeout=125 if action in managed or action in {"operator_image_upload", "history_import", "affairs_sync", "episodic_sync", "initial_migration_queue", "knowledge_sync_queue", "knowledge_sync_recover", "reminder_handoff_queue", "reminder_handoff_recover"} else 25)
+        if action == "team_knowledge_list" and isinstance(value, dict):
+            value = {**value, "limit": args["limit"], "hasMore": value.get("nextOffset") is not None}
+            if limit_adjustment:
+                value.update(limit_adjustment)
         if action == "authorization_status" and requested_actions:
             granted = set(value["scopes"])
             blocked = {name: sorted(set(scopes) - granted) for name, scopes in required_by_action.items()
