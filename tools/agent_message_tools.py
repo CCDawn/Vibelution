@@ -204,6 +204,7 @@ def agent_message_tool(
                         wake_target=wake_target,
                         thread_id=thread_id,
                         metadata=metadata,
+                        runtime=runtime,
                     )
                 )
             research_org_result = _try_send_research_org_message(
@@ -237,6 +238,7 @@ def agent_message_tool(
                     wake_target=wake_target,
                     thread_id=thread_id,
                     metadata=metadata,
+                    runtime=runtime,
                 )
             )
 
@@ -252,6 +254,7 @@ def agent_message_tool(
             wake_target=wake_target,
             thread_id=thread_id,
             metadata=metadata,
+            runtime=runtime,
         )
         kernel_delivery = _first_kernel_delivery(kernel_result, target_agent_id=target_agent_id)
         delivery = _flatten_kernel_delivery(
@@ -437,6 +440,7 @@ def _send_direct_agent_message_via_kernel(
     wake_target: bool,
     thread_id: str,
     metadata: dict[str, Any],
+    runtime: dict[str, Any],
 ) -> dict[str, Any]:
     from core.agent_kernel.adapters import submit_agent_message_event
 
@@ -444,6 +448,26 @@ def _send_direct_agent_message_via_kernel(
     source_agent_code = str(source_agent.get("agentCode") or "").strip()
     target_agent_code = str(target_agent.get("agentCode") or "").strip()
     resolved_target_session_id = str(target_session_id or "").strip()
+    resolved_thread_id = str(
+        thread_id
+        or (f"session:{resolved_target_session_id}" if resolved_target_session_id else f"agent:{source_agent_id}->{target_agent_id}")
+    ).strip()
+    # A reply reverses the two endpoints on the same thread. Only the
+    # worker supplies agentInboxMessage; tool arguments cannot set it.
+    inbound = (runtime.get("runtimeMetadata") or {}).get("agentInboxMessage") or {}
+    reverse_route = (
+        inbound.get("sourceAgentId"), inbound.get("sourceSessionId"),
+        inbound.get("targetAgentId"), inbound.get("targetSessionId"), inbound.get("threadId"),
+    )
+    reply_to_message_id = ""
+    if (
+        reverse_route == (target_agent_id, resolved_target_session_id, source_agent_id, source_session_id, resolved_thread_id)
+        and inbound.get("inboxKind") in {"agent_direct_message", "agent_inbox_reply"}
+        and not _research_org_route_claimed(metadata)
+        and not _metadata_text(inbound, "researchOrgMessageId", "researchOrgMessageType",
+                               "researchOrgIntent", "communicationEdgeId")
+    ):
+        reply_to_message_id = inbound.get("messageId")
     kernel_metadata = {
         "sourceSurface": "agent_message_tool",
         "sourceSessionId": source_session_id,
@@ -452,19 +476,17 @@ def _send_direct_agent_message_via_kernel(
         "sourceMessageId": source_message_id,
         "agentMessageToolSourceId": source_message_id,
         "targetSessionId": resolved_target_session_id,
-        "inboxKind": "agent_direct_message",
+        "inboxKind": "agent_inbox_reply" if reply_to_message_id else "agent_direct_message",
         "route": "direct_agent",
         "messageSummary": trim_lines(str(summary or content or ""), max_lines=4),
         "agentToolMetadataJson": json.dumps(metadata, ensure_ascii=False, sort_keys=True) if metadata else "{}",
     }
+    if reply_to_message_id:
+        kernel_metadata["replyToMessageId"] = reply_to_message_id
     if source_agent_code:
         kernel_metadata["sourceAgentCode"] = source_agent_code
     if target_agent_code:
         kernel_metadata["targetAgentCode"] = target_agent_code
-    resolved_thread_id = str(
-        thread_id
-        or (f"session:{resolved_target_session_id}" if resolved_target_session_id else f"agent:{source_agent_id}->{target_agent_id}")
-    ).strip()
     return submit_agent_message_event(
         source="agent_message_tool",
         sender={
@@ -573,6 +595,7 @@ def _send_ordinary_cross_agent_message(
     wake_target: bool,
     thread_id: str,
     metadata: dict[str, Any],
+    runtime: dict[str, Any],
 ) -> dict[str, Any]:
     """Deliver an ordinary cross-Agent message directly through the kernel.
 
@@ -592,6 +615,7 @@ def _send_ordinary_cross_agent_message(
         wake_target=wake_target,
         thread_id=thread_id,
         metadata={**metadata, "route": "direct_agent"},
+        runtime=runtime,
     )
     kernel_delivery = _first_kernel_delivery(kernel_result, target_agent_id=target_agent_id)
     delivery = _flatten_kernel_delivery(
@@ -656,6 +680,7 @@ def _send_platform_coordinator_message(
     wake_target: bool,
     thread_id: str,
     metadata: dict[str, Any],
+    runtime: dict[str, Any],
 ) -> dict[str, Any]:
     """Kernel direct delivery for platform coordinator dispatch.
 
@@ -685,6 +710,7 @@ def _send_platform_coordinator_message(
             "route": "platform_coordinator",
             "platformCoordinatorSide": coordinator_side,
         },
+        runtime=runtime,
     )
     kernel_delivery = _first_kernel_delivery(kernel_result, target_agent_id=target_agent_id)
     delivery = _flatten_kernel_delivery(

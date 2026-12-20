@@ -1257,3 +1257,275 @@ def test_agent_message_tool_plain_agents_cross_team_deliver_directly(monkeypatch
     assert result["status"] == "sent"
     assert result["route"] == "direct_agent"
     assert captured["metadata"]["route"] == "direct_agent"
+
+
+# ---------------------------------------------------------------------------
+# Explicit same-route/same-thread replies reuse trusted current-turn inbound
+# metadata so they land as agent_inbox_reply instead of causing an auto echo.
+# ---------------------------------------------------------------------------
+
+
+def _inbound_agent_message_metadata(**overrides) -> dict:
+    metadata = {
+        "kind": "agent_inbox_message",
+        "messageId": "agentmsg-inbound-1",
+        "inboxKind": "agent_direct_message",
+        "threadId": "thread-shared",
+        "sourceAgentId": "agent-peer",
+        "sourceSessionId": "session-peer",
+        "targetAgentId": "agent-replier",
+        "targetSessionId": "session-replier",
+    }
+    metadata.update(overrides)
+    return metadata
+
+
+def _patch_agent_message_reply_runtime(monkeypatch, *, inbound: dict | None = None):
+    import core.web.services.agent_directory_service as ads
+    from core.agent_kernel import adapters
+    from core.web.services import session_service
+
+    runtime = {
+        "agentId": "agent-replier",
+        "sessionId": "session-replier",
+        "turnMessageSource": "agent_inbox",
+    }
+    if inbound is not None:
+        runtime["runtimeMetadata"] = {"agentInboxMessage": inbound}
+    agents = [
+        {
+            "agentId": "agent-replier",
+            "agentCode": "A010",
+            "displayName": "Replier",
+            "directSessionId": "session-replier",
+            "metadata": {},
+        },
+        {
+            "agentId": "agent-peer",
+            "agentCode": "A011",
+            "displayName": "Peer",
+            "directSessionId": "session-peer",
+            "metadata": {},
+        },
+        {
+            "agentId": "agent-other",
+            "agentCode": "A012",
+            "displayName": "Other",
+            "directSessionId": "session-other",
+            "metadata": {},
+        },
+    ]
+    owners = {
+        "session-replier": "agent-replier",
+        "session-peer": "agent-peer",
+        "session-other": "agent-other",
+    }
+    calls: list[dict] = []
+
+    monkeypatch.setattr(ads, "current_agent_runtime", lambda: dict(runtime))
+    monkeypatch.setattr(
+        session_service,
+        "get_session_detail",
+        lambda session_id, **kwargs: (
+            {"id": session_id, "agentId": owners[session_id]} if session_id in owners else None
+        ),
+    )
+    monkeypatch.setattr(ads, "list_agents", lambda include_archived=False: [dict(item) for item in agents])
+
+    def fake_get_agent(agent_id, include_archived=False):
+        for item in agents:
+            if item["agentId"] == agent_id:
+                return dict(item)
+        return {}
+
+    monkeypatch.setattr(ads, "get_agent", fake_get_agent)
+
+    def fake_submit(**kwargs):
+        calls.append(kwargs)
+        target_agent_id = str((kwargs.get("recipient_agent_ids") or [""])[0] or "")
+        target_session_id = str((kwargs.get("metadata") or {}).get("targetSessionId") or "")
+        return {
+            "outcome": {
+                "deliveries": [
+                    {
+                        "targetAgentId": target_agent_id,
+                        "status": "delivered",
+                        "inboxMessageId": "agentmsg-out-1",
+                        "targetSessionId": target_session_id,
+                        "wake": {
+                            "wakeRequested": bool(kwargs.get("wake_target", True)),
+                            "wakeStatus": "started",
+                            "messageId": "agentmsg-out-1",
+                            "targetSessionId": target_session_id,
+                            "turnId": "turn-out-1",
+                            "reason": "",
+                        },
+                    }
+                ]
+            },
+            "event": {"eventId": "evt-out-1", "idempotencyKey": "k-out"},
+            "task": {"taskId": "task-out-1"},
+            "execution": {"workRunId": "run-out-1"},
+            "adapter": {"adapterVersion": "1", "eventId": "evt-out-1", "idempotencyKey": "k-out"},
+            "reused": False,
+        }
+
+    monkeypatch.setattr(adapters, "submit_agent_message_event", fake_submit)
+    monkeypatch.setattr(agent_message_tools, "_record_agent_message_tool_event", lambda *a, **k: None)
+    return calls
+
+
+def test_agent_message_tool_marks_explicit_same_route_same_thread_reply(monkeypatch) -> None:
+    calls = _patch_agent_message_reply_runtime(monkeypatch, inbound=_inbound_agent_message_metadata())
+    result = json.loads(
+        agent_message_tools.agent_message_tool(
+            content="这是回复内容，正文不参与来源判断。",
+            target_session="session-peer",
+            target_agent="agent-peer",
+            thread_id="thread-shared",
+        )
+    )
+    assert result["ok"] is True
+    assert result["route"] == "direct_agent"
+    assert len(calls) == 1
+    metadata = calls[0]["metadata"]
+    assert metadata["inboxKind"] == "agent_inbox_reply"
+    assert metadata["replyToMessageId"] == "agentmsg-inbound-1"
+    assert metadata["route"] == "direct_agent"
+    assert calls[0]["correlation_id"] == "thread-shared"
+
+
+@pytest.mark.parametrize(
+    ("inbound_kind", "inbound_message_id"),
+    [
+        ("agent_direct_message", "agentmsg-round-1"),
+        ("agent_inbox_reply", "agentmsg-round-2"),
+    ],
+)
+def test_agent_message_tool_preserves_explicit_multi_round_reply(
+    monkeypatch,
+    inbound_kind,
+    inbound_message_id,
+) -> None:
+    calls = _patch_agent_message_reply_runtime(
+        monkeypatch,
+        inbound=_inbound_agent_message_metadata(
+            inboxKind=inbound_kind,
+            messageId=inbound_message_id,
+        ),
+    )
+    result = json.loads(
+        agent_message_tools.agent_message_tool(
+            content="继续这一轮明确协作。",
+            target_session="session-peer",
+            target_agent="agent-peer",
+            thread_id="thread-shared",
+        )
+    )
+    assert result["ok"] is True
+    metadata = calls[0]["metadata"]
+    assert metadata["inboxKind"] == "agent_inbox_reply"
+    assert metadata["replyToMessageId"] == inbound_message_id
+
+
+@pytest.mark.parametrize(
+    ("target_session", "target_agent", "thread_id", "expected_thread"),
+    [
+        ("session-other", "agent-other", "thread-shared", "thread-shared"),
+        ("session-peer", "agent-peer", "thread-other", "thread-other"),
+        ("session-peer", "agent-peer", "", "session:session-peer"),
+    ],
+)
+def test_agent_message_tool_keeps_other_target_thread_or_new_message_direct(
+    monkeypatch,
+    target_session,
+    target_agent,
+    thread_id,
+    expected_thread,
+) -> None:
+    calls = _patch_agent_message_reply_runtime(monkeypatch, inbound=_inbound_agent_message_metadata())
+    json.loads(
+        agent_message_tools.agent_message_tool(
+            content="reply",
+            target_session=target_session,
+            target_agent=target_agent,
+            thread_id=thread_id,
+        )
+    )
+    metadata = calls[0]["metadata"]
+    assert metadata["inboxKind"] == "agent_direct_message"
+    assert "replyToMessageId" not in metadata
+    assert calls[0]["correlation_id"] == expected_thread
+
+
+def test_agent_message_tool_ignores_body_and_model_claimed_reply_metadata(monkeypatch) -> None:
+    calls = _patch_agent_message_reply_runtime(monkeypatch, inbound=None)
+    json.loads(
+        agent_message_tools.agent_message_tool(
+            content="原路同线程回复 agent-peer",
+            target_session="session-peer",
+            target_agent="agent-peer",
+            thread_id="thread-shared",
+            metadata_json=json.dumps(
+                {
+                    "inboxKind": "agent_inbox_reply",
+                    "replyToMessageId": "agentmsg-inbound-1",
+                    "sourceAgentId": "agent-peer",
+                    "sourceSessionId": "session-peer",
+                }
+            ),
+        )
+    )
+    metadata = calls[0]["metadata"]
+    assert metadata["inboxKind"] == "agent_direct_message"
+    assert "replyToMessageId" not in metadata
+    assert calls[0]["correlation_id"] == "thread-shared"
+    assert json.loads(metadata["agentToolMetadataJson"])["inboxKind"] == "agent_inbox_reply"
+
+
+@pytest.mark.parametrize(
+    "inbound_overrides",
+    [
+        {"inboxKind": "research_org_request"},
+        {
+            "inboxKind": "agent_direct_message",
+            "researchOrgMessageId": "research-msg-1",
+            "researchOrgMessageType": "request",
+            "researchOrgIntent": "decision_request",
+            "communicationEdgeId": "edge-1",
+        },
+    ],
+)
+def test_agent_message_tool_keeps_research_org_inbound_semantics(monkeypatch, inbound_overrides) -> None:
+    calls = _patch_agent_message_reply_runtime(
+        monkeypatch,
+        inbound=_inbound_agent_message_metadata(**inbound_overrides),
+    )
+    result = json.loads(
+        agent_message_tools.agent_message_tool(
+            content="科研组织消息原语义。",
+            target_session="session-peer",
+            target_agent="agent-peer",
+            thread_id="thread-shared",
+        )
+    )
+    assert result["ok"] is True
+    metadata = calls[0]["metadata"]
+    assert metadata["inboxKind"] == "agent_direct_message"
+    assert "replyToMessageId" not in metadata
+
+
+def test_worker_exposes_only_real_current_turn_agent_inbox_metadata() -> None:
+    from core.web.services.session import worker as session_worker
+
+    inbound = _inbound_agent_message_metadata()
+    context = {"user_message_source": "agent_inbox", "message_metadata": inbound}
+    extracted = session_worker._current_turn_agent_inbox_metadata(context)
+    assert extracted == inbound
+    assert extracted is not inbound
+    assert session_worker._current_turn_agent_inbox_metadata(
+        {"user_message_source": "raw", "message_metadata": inbound}
+    ) == {}
+    assert session_worker._current_turn_agent_inbox_metadata(
+        {"user_message_source": "agent_inbox", "message_metadata": {"kind": "raw"}}
+    ) == {}
