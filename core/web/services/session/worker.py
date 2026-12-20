@@ -976,6 +976,19 @@ def _is_research_project_agent_task_context(context: dict[str, Any]) -> bool:
     return str(metadata.get("kind") or "").strip() == "research_project_agent_task"
 
 
+def _current_turn_agent_inbox_metadata(context: dict[str, Any]) -> dict[str, Any]:
+    """Return the real inbound agent-inbox metadata for this turn, if any."""
+
+    metadata = context.get("message_metadata")
+    if not isinstance(metadata, dict):
+        return {}
+    if str(context.get("user_message_source") or "").strip() != "agent_inbox":
+        return {}
+    if str(metadata.get("kind") or "").strip() != "agent_inbox_message":
+        return {}
+    return dict(metadata)
+
+
 def _mark_agent_inbox_turn_messages_read(
     session_id: str,
     *,
@@ -1560,6 +1573,9 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
     )
 
     runtime_metadata.update(agent_plugin_proactive_runtime_metadata(context))
+    agent_inbox_metadata = _current_turn_agent_inbox_metadata(context)
+    if agent_inbox_metadata:
+        runtime_metadata["agentInboxMessage"] = agent_inbox_metadata
     prepare_timings["agentLookupMs"] = s._elapsed_ms(stage_started_at)
     stage_started_at = s._perf_counter()
     prompt_snapshot_hint = (

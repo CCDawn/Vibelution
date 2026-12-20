@@ -4233,7 +4233,8 @@ def _wake_agent_for_inbox_message(
                         return delivery
             if detail is None:
                 guidance = s.submit_session_guidance(
-                    target_session_id, prompt, mode="safe", client_submission_id=message_id,
+                    target_session_id, "[协作消息插入]\n" + prompt,
+                    mode="safe", client_submission_id=message_id,
                 )
         except (s.SessionNotFoundError, s.SessionValidationError) as exc:
             delivery.update(wakeStatus="skipped_invalid_session", reason=type(exc).__name__)
@@ -6091,13 +6092,15 @@ def _format_agent_inbox_wake_prompt(message: dict[str, Any]) -> str:
             (
                 "这是其他 Agent 对你此前私信或任务请求的回复。请基于你的身份和当前会话目标，面向当前用户或当前任务汇总这条回复；除非确实需要继续追问，不要再把确认消息发回来源 Agent。"
                 if inbox_kind == "agent_inbox_reply"
-                else "请基于你的身份、当前会话上下文和可用信息回复这条来自其他 Agent 的消息。"
+                else "这是协作请求。独立私信回合直接作答即可，系统会自动回传一次。若你已用工具答复，勿重复发送。"
             ),
         ]
     )
     if source_session_id:
         lines.append(
-            f"需要回信时用 agent_message_tool，target_session 设为 {source_session_id}，沿用通信线程ID。无需确认收悉。"
+            "仅当需要继续追问、主动报进度或单独答复插入消息时，"
+            f"用 agent_message_tool，target_session 设为 {source_session_id}，thread_id 沿用通信线程ID。"
+            "不要回送确认、复述或致谢。"
         )
     return "\n".join(str(line) for line in lines if str(line).strip() or line == "").strip()
 

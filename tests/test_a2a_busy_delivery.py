@@ -115,6 +115,7 @@ def test_busy_inbox_message_inserts_safe_guidance_and_consumes_once(monkeypatch)
     session_id, prompt, kwargs = fake.guidance_calls[0]
     assert session_id == "session-beta"
     assert "来源会话: session-alpha" in prompt
+    assert prompt.startswith("[协作消息插入]")
     assert kwargs == {"mode": "safe", "client_submission_id": "msg-busy-1"}
     assert fake.consume_calls == [("agent-beta", "msg-busy-1", {
         "consumed_by_session_id": "session-beta",
