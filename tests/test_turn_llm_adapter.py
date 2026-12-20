@@ -5,7 +5,7 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
-from agent import AgentRuntime, TurnStopRequested
+from agent import AgentRuntime, TurnGuidanceRequested, TurnStopRequested
 from core.infrastructure.llm_utils import MAX_CONSECUTIVE_FAILURES
 from core.infrastructure.runtime_input import build_chat_user_message
 from core.llm import LLMError
@@ -105,6 +105,79 @@ def test_adapter_streams_interim_text_deltas_to_ui_response_surface():
     ]
     # 终态权威正文由 emit_visible_response(done=True) 负责；流式转发永远 done=False。
     assert not any(done for _text, done in streamed["response"])
+
+
+def test_adapter_mid_stream_guidance_aborts_once_without_retry():
+    streamed: list[tuple[str, bool]] = []
+    attempts = {"stream": 0, "guidance": 0}
+
+    class _UI(_DummyUI):
+        def stream_response(self, text, done=False):
+            streamed.append((text, done))
+
+    def guidance_checker():
+        attempts["guidance"] += 1
+        if attempts["guidance"] >= 2:
+            raise TurnGuidanceRequested("guidance_requested")
+
+    def run_streaming_outcome(_client, _messages, *, on_event=None, **_kwargs):
+        attempts["stream"] += 1
+        on_event(LLMProtocolEvent(
+            kind="answer_delta", sequence=0, text="已发前缀",
+            session_id=_identity().session_id,
+            invocation_id=_identity().invocation_id,
+            iteration=0,
+        ))
+        on_event(LLMProtocolEvent(
+            kind="answer_delta", sequence=1, text="不应继续",
+            session_id=_identity().session_id,
+            invocation_id=_identity().invocation_id,
+            iteration=0,
+        ))
+        return TurnOutcome.final_answer(identity=_identity(), text="已发前缀不应继续")
+
+    streaming_llm = _route_llm("primary")
+    streaming_llm.stream = True
+    with pytest.raises(TurnGuidanceRequested):
+        invoke_agent_llm_turn(
+            messages=[AIMessage(content="hello")],
+            hooks=_adapter_hooks(
+                get_ui=lambda: _UI(),
+                get_llm_for_mode=lambda **_kwargs: streaming_llm,
+                should_stream=lambda *_args, **_kwargs: True,
+                run_streaming_outcome=run_streaming_outcome,
+                raise_if_guidance=guidance_checker,
+            ),
+        )
+    assert attempts == {"stream": 1, "guidance": 2}
+    assert streamed == [("已发前缀", False)]
+
+
+def test_adapter_guidance_cancel_error_becomes_guidance_request():
+    def run_streaming_outcome(_client, _messages, **_kwargs):
+        raise LLMError(
+            "cancelled",
+            "cancelled by guidance",
+            retryable=False,
+            details={"stop_reason": "guidance_requested"},
+        )
+
+    def guidance_checker():
+        raise TurnGuidanceRequested("guidance_requested")
+
+    streaming_llm = _route_llm("primary")
+    streaming_llm.stream = True
+    with pytest.raises(TurnGuidanceRequested):
+        invoke_agent_llm_turn(
+            messages=[AIMessage(content="hello")],
+            hooks=_adapter_hooks(
+                get_llm_for_mode=lambda **_kwargs: streaming_llm,
+                should_stream=lambda *_args, **_kwargs: True,
+                run_streaming_outcome=run_streaming_outcome,
+                plan_recovery=plan_recovery,
+                raise_if_guidance=guidance_checker,
+            ),
+        )
 
 
 def test_sanitize_llm_turn_messages_preserves_tool_and_cache_blocks():

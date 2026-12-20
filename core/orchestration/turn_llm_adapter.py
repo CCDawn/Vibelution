@@ -193,6 +193,7 @@ class AgentLlmTurnHooks:
     stop_error_cls: type
     base_llm: Any = None
     structured_output_contract: Any = None
+    raise_if_guidance: Callable[[], None] | None = None
 
 
 @dataclass
@@ -484,6 +485,9 @@ def invoke_agent_llm_turn(
                 ):
                     def on_protocol_event(event: Any) -> None:
                         hooks.raise_if_stop()
+                        guidance_checker = hooks.raise_if_guidance
+                        if callable(guidance_checker):
+                            guidance_checker()
                         observer = getattr(ui, "note_protocol_item", None)
                         if callable(observer):
                             try:
@@ -594,12 +598,14 @@ def invoke_agent_llm_turn(
                 category = _coerce_text(recovery.category).strip()
                 is_retryable = _coerce_bool(recovery.retryable, False)
                 user_msg = _coerce_text(recovery.user_message)
-                stop_reason = (
-                    hooks.current_stop_reason()
-                    or _coerce_text(
-                        _mapping_get(llm_error_details, "stop_reason", "stopReason")
-                    ).strip()
-                )
+                explicit_stop_reason = hooks.current_stop_reason()
+                stop_reason = explicit_stop_reason or _coerce_text(
+                    _mapping_get(llm_error_details, "stop_reason", "stopReason")
+                ).strip()
+                if category == "cancelled" and not explicit_stop_reason:
+                    guidance_checker = hooks.raise_if_guidance
+                    if callable(guidance_checker):
+                        guidance_checker()
                 if category == "cancelled" and stop_reason:
                     hooks.record_scene_event(
                         "llm_route",

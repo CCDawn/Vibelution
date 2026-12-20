@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from core.chat.conversation_ledger import (
@@ -46,6 +47,7 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
 
     class _OpenTurnControl:
         turn_id = "turn-open"
+        guidance_event = threading.Event()
 
         def snapshot(self) -> dict:
             return {
@@ -64,6 +66,8 @@ def test_open_turn_guide_stays_one_model_visible_message(tmp_path: Path, monkeyp
     for _ in range(2):
         result = submit.submit_session_guidance(session_id, guidance, mode="safe", client_submission_id="retry-1")
         assert result["guidanceDelivery"] == "guide"
+
+    assert _OpenTurnControl.guidance_event.is_set()
 
     events = load_conversation_events(tmp_path, session_id)
     steer_events = [event for event in events if event.event_type == EVENT_TURN_STEER]

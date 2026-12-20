@@ -39,6 +39,19 @@ function order(messages: ConversationMessage[]) {
 }
 
 describe("guidance work segments", () => {
+  it("reuses guided history AgentMessage identities across repeated projections", () => {
+    const settled = assistant([item("before-guide", 10), item("after-guide", 40)], false);
+    const inserted = guide("history-guide", 20, 30);
+    const first = layout([settled, inserted]);
+    const second = layout([settled, inserted]);
+
+    expect(second.messages.map((message) => message.id)).toEqual(first.messages.map((message) => message.id));
+    expect(first.agentMessages).toHaveLength(3);
+    for (const message of first.agentMessages) {
+      expect(second.agentMessages.find((candidate) => candidate.id === message.id)).toBe(message);
+    }
+  });
+
   it.each([true, false])("keeps an unsequenced insertion after streamed work and splits at its acknowledged anchor (optimistic: %s)", (optimistic) => {
     const submissionId = "steer:insert";
     const pending: ConversationMessage = {

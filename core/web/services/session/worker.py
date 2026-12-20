@@ -1589,6 +1589,7 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
         return s._get_turn_control_pause_reason(turn_control)
 
     consumed_guidance_keys: set[str] = set()
+    guidance_event = getattr(turn_control, "guidance_event", None)
 
     def guidance_provider() -> list[str]:
         """Drain new operator steer guidance for the running turn.
@@ -1601,6 +1602,8 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
         two identical guidance submissions in one turn are two distinct
         interventions and both must reach the model.
         """
+        if isinstance(guidance_event, threading.Event):
+            guidance_event.clear()
         guidance_turn_id = str(getattr(turn_control, "turn_id", "") or turn_id).strip()
         if not guidance_turn_id:
             return []
@@ -1611,6 +1614,9 @@ def _run_session_turn_impl(context: dict[str, Any]) -> None:
         from .turn_steer import drain_guidance_events
 
         return drain_guidance_events(session_id, guidance_turn_id, events, consumed_guidance_keys)
+
+    if isinstance(guidance_event, threading.Event):
+        guidance_provider._vibelution_guidance_event = guidance_event
 
     # The LLM adapter receives a bound ``current_stop_reason`` method, so the
     # capability marker must live on the session-owned checker before the

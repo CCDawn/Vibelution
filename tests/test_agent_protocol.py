@@ -275,6 +275,38 @@ def test_turn_guidance_provider_failures_stay_noop():
     assert agent._apply_turn_guidance_messages(messages) is messages
 
 
+def test_mid_stream_guidance_event_cuts_without_polling_and_stop_wins():
+    calls: list[int] = []
+    event = threading.Event()
+    agent = AgentRuntime.__new__(AgentRuntime)
+
+    def provider():
+        calls.append(1)
+        event.clear()
+        return ["改用方案 B"]
+
+    provider._vibelution_guidance_event = event
+    agent.set_turn_guidance_provider(provider)
+    agent._raise_if_turn_guidance_requested()
+    assert calls == []
+
+    event.set()
+    with pytest.raises(agent_module.TurnGuidanceRequested):
+        agent._raise_if_turn_guidance_requested()
+    assert calls == []
+
+    messages = [{"role": "user", "content": "继续"}]
+    updated = agent._apply_turn_guidance_messages(messages)
+    assert [item["content"] for item in updated[1:]] == ["改用方案 B"]
+    assert calls == [1]
+
+    event.set()
+    agent._turn_interrupt_checker = lambda: "operator stop"
+    with pytest.raises(agent_module.TurnStopRequested) as raised:
+        agent._raise_if_turn_guidance_requested()
+    assert not isinstance(raised.value, agent_module.TurnGuidanceRequested)
+
+
 def test_supervised_system_prompt_excludes_global_git_and_runtime_diagnostics():
     agent = AgentRuntime.__new__(AgentRuntime)
     captured: dict[str, object] = {}

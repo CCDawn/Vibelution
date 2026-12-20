@@ -2045,6 +2045,69 @@ def _commit_session_capture_assistant_segment(
     )
 
 
+def _commit_session_capture_guidance_prefix(
+    session_id: str,
+    capture: SessionTurnCapture,
+    *,
+    boundary: str = "guidance",
+) -> str:
+    s = _service()
+    prefix = capture.uncommitted_content_segment()
+    if not prefix:
+        return ""
+    feedback_sequence = capture._append_feedback_event(
+        {
+            "kind": "assistant_text",
+            "phase": "commentary",
+            "status": "completed",
+            "content": prefix,
+            "source": "session_ui_capture_guidance",
+        }
+    )
+    item_id = str(capture._native_response_item_id or "").strip()
+    if not item_id:
+        base_id = s._session_turn_item_base_id(session_id, capture.turn_id)
+        item_id = f"{base_id}-commentary-{feedback_sequence}"
+    appended = _append_capture_journal_event(
+        session_id,
+        capture.turn_id,
+        s.EVENT_ASSISTANT_ITEM_COMMITTED,
+        status="completed",
+        payload={
+            "schemaVersion": 2,
+            "sessionId": session_id,
+            "turnId": capture.turn_id,
+            "invocationId": "",
+            "iteration": 0,
+            "itemId": item_id,
+            "revision": 0,
+            "sequence": feedback_sequence,
+            "kind": "commentary",
+            "channel": "commentary",
+            "phase": "commentary",
+            "status": "completed",
+            "protocol": "session_capture",
+            "provisional": False,
+            "terminal": False,
+            "text": prefix,
+            "callId": "",
+            "toolName": "",
+            "diagnosticSummary": {
+                "boundary": str(boundary or "guidance").strip() or "guidance",
+                "reason": "interrupted_by_guidance",
+                "feedbackSequence": feedback_sequence,
+            },
+        },
+        source="session_ui_capture_guidance",
+        projection_kind="session_turn_item_v2",
+        source_kind="session_commentary",
+    )
+    capture.mark_content_committed()
+    if appended:
+        s._invalidate_session_conversation_events_cache(session_id)
+    return prefix
+
+
 def _persist_challenge_model_invocation_receipt(
     capture: SessionTurnCapture,
     outcome: Any,
@@ -2598,6 +2661,7 @@ def _ensure_session_ui_capture_hooks(ui: Any) -> None:
             "stream_thought": getattr(ui, "stream_thought", None),
             "clear_thought_stream": getattr(ui, "clear_thought_stream", None),
             "stream_response": getattr(ui, "stream_response", None),
+            "commit_response_stream": getattr(ui, "commit_response_stream", None),
             "clear_response_stream": getattr(ui, "clear_response_stream", None),
             "set_pet_mental_state": getattr(ui, "set_pet_mental_state", None),
         }
@@ -2730,6 +2794,35 @@ def _ensure_session_ui_capture_hooks(ui: Any) -> None:
                 if isinstance(batcher, _SessionUiCaptureTextBatcher):
                     batcher.flush_all()
 
+        def commit_response_stream_proxy(boundary: str = "guidance") -> str:
+            s = _service()
+            original = originals.get("commit_response_stream")
+            original_text = ""
+            if callable(original):
+                original_text = str(original(boundary) or "")
+            context = active_context()
+            capture = context.get("capture")
+            session_id = str(context.get("sessionId") or "").strip()
+            if not isinstance(capture, SessionTurnCapture) or not session_id:
+                return original_text
+            batcher = context.get("textBatcher")
+            if isinstance(batcher, _SessionUiCaptureTextBatcher):
+                batcher.flush_all()
+            prefix = _commit_session_capture_guidance_prefix(
+                session_id, capture, boundary=boundary,
+            )
+            capture.clear_content()
+            if isinstance(batcher, _SessionUiCaptureTextBatcher):
+                batcher.clear_response()
+            s._set_session_live_output(
+                session_id,
+                turn_id=capture.turn_id,
+                stage="assistant_response",
+                content="",
+                feedback_events=capture.feedback_events,
+            )
+            return prefix or original_text
+
         def clear_response_stream_proxy():
             s = _service()
             original = originals.get("clear_response_stream")
@@ -2777,6 +2870,7 @@ def _ensure_session_ui_capture_hooks(ui: Any) -> None:
         setattr(ui, "stream_thought", stream_thought_proxy)
         setattr(ui, "clear_thought_stream", clear_thought_stream_proxy)
         setattr(ui, "stream_response", stream_response_proxy)
+        setattr(ui, "commit_response_stream", commit_response_stream_proxy)
         setattr(ui, "clear_response_stream", clear_response_stream_proxy)
         setattr(ui, "set_pet_mental_state", set_pet_mental_state_proxy)
         setattr(ui, "_vibelution_session_capture_wrapped", True)

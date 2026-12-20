@@ -380,6 +380,13 @@ class TurnStopRequested(Exception):
     """Raised when the active single turn received a web stop request."""
 
 
+class TurnGuidanceRequested(TurnStopRequested):
+    """Raised when mid-stream operator guidance must cut the model stream."""
+
+
+TURN_GUIDANCE_CANCEL_REASON = "guidance_requested"
+
+
 class TurnPauseRequested(Exception):
     """Raised at a run_loop step boundary when a boundary pause is pending.
 
@@ -3995,7 +4002,11 @@ class AgentRuntime:
                     messages, reconcile_ok = self._reconcile_chat_conversation_before_llm(messages)
                     if not reconcile_ok:
                         break
-                invocation_result = self._invoke_llm(messages, replay_state=provider_replay_state)
+                try:
+                    invocation_result = self._invoke_llm(messages, replay_state=provider_replay_state)
+                except TurnGuidanceRequested:
+                    self._commit_guidance_interrupted_stream(ui, messages)
+                    continue
                 if (
                     invocation_result is None
                     and provider_replay_state is not None
@@ -4019,7 +4030,11 @@ class AgentRuntime:
                                 "reason": "provider_rejected_previous_response_id",
                             },
                         )
-                        invocation_result = self._invoke_llm(messages, replay_state=provider_replay_state)
+                        try:
+                            invocation_result = self._invoke_llm(messages, replay_state=provider_replay_state)
+                        except TurnGuidanceRequested:
+                            self._commit_guidance_interrupted_stream(ui, messages)
+                            continue
                 if invocation_result is None:
                     provider_context_error = (
                         str(getattr(self, "_last_llm_error_category", "") or "").strip()
@@ -4909,8 +4924,22 @@ class AgentRuntime:
             # this bound method, which cannot keep the session stop event, so
             # the probe copies that event across.
             source = getattr(self, "_turn_interrupt_checker", None)
+            stop_event = getattr(source, "_vibelution_stop_event", None)
+
+            def _combined_cancel_reason() -> str:
+                reason = str(checker() or "").strip() if callable(checker) else ""
+                if reason:
+                    return reason
+                if isinstance(stop_event, threading.Event) and stop_event.is_set():
+                    return ""
+                return (
+                    TURN_GUIDANCE_CANCEL_REASON
+                    if self._turn_guidance_signal_pending()
+                    else ""
+                )
+
             return llm_cancel_context(
-                bind_stop_probe(checker, source),
+                bind_stop_probe(_combined_cancel_reason, source),
                 enable_chat_provider_abort=bool(
                     getattr(source, "_vibelution_chat_provider_abort_enabled", False)
                 ),
@@ -5009,6 +5038,7 @@ class AgentRuntime:
                     "_turn_structured_output_contract",
                     None,
                 ),
+                raise_if_guidance=self._raise_if_turn_guidance_requested,
             ),
         )
         self._last_llm_error_category = result.last_error_category
@@ -5205,11 +5235,20 @@ class AgentRuntime:
     def set_turn_guidance_provider(self, provider=None) -> None:
         """Bind the host callback that drains new operator guidance for this turn.
 
-        The provider is polled at agent iteration boundaries so a mid-turn steer
-        reaches the next model request of the running turn (Codex-style steer)
-        instead of waiting for the next prompt assembly.
+        The provider is drained at iteration boundaries; its host guidance
+        event is observed by the stream cancel probe so a mid-turn steer can
+        cut the stream and reach the next request of the same turn.
         """
         self._turn_guidance_provider = provider
+
+    def _turn_guidance_event(self):
+        provider = getattr(self, "_turn_guidance_provider", None)
+        event = getattr(provider, "_vibelution_guidance_event", None)
+        return event if isinstance(event, threading.Event) else None
+
+    def _turn_guidance_signal_pending(self) -> bool:
+        event = self._turn_guidance_event()
+        return bool(event is not None and event.is_set())
 
     def _drain_turn_guidance_items(self) -> List[tuple]:
         """Return drained guidance as (text, injected message id) pairs.
@@ -5236,6 +5275,33 @@ class AgentRuntime:
             if text:
                 drained.append((text, injected))
         return drained
+
+    def _raise_if_turn_guidance_requested(self) -> None:
+        if not self._turn_guidance_signal_pending():
+            return
+        stop_reason = self._current_turn_stop_reason()
+        if stop_reason:
+            raise TurnStopRequested(stop_reason)
+        source = getattr(self, "_turn_interrupt_checker", None)
+        stop_event = getattr(source, "_vibelution_stop_event", None)
+        if isinstance(stop_event, threading.Event) and stop_event.is_set():
+            raise TurnStopRequested("stop_requested")
+        raise TurnGuidanceRequested(TURN_GUIDANCE_CANCEL_REASON)
+
+    def _commit_guidance_interrupted_stream(self, ui: Any, messages: List[Any]) -> None:
+        prefix = ""
+        commit_stream = getattr(ui, "commit_response_stream", None)
+        if callable(commit_stream):
+            try:
+                prefix = str(commit_stream("guidance") or "").strip()
+            except Exception as exc:
+                _debug_logger.error(
+                    f"guidance 中断前缀落盘失败: {type(exc).__name__}", tag="CHAT"
+                )
+                prefix = ""
+        if prefix:
+            messages.append(AIMessage(content=prefix))
+        self._turn_pending_tool_call_ids = []
 
     def _apply_turn_guidance_messages(self, messages: List[Any]) -> List[Any]:
         drained = self._drain_turn_guidance_items()

@@ -76,7 +76,28 @@ function segmentMessage(
   };
 }
 
+type SplitTurnCacheEntry = {
+  guides: readonly Guide[];
+  messages: ConversationMessage[];
+};
+
+const splitTurnCache = new WeakMap<AssistantConversationTurn, SplitTurnCacheEntry>();
+
 function splitTurn(source: AssistantConversationTurn, guides: Guide[]): ConversationMessage[] {
+  const cached = splitTurnCache.get(source);
+  if (
+    cached
+    && cached.guides.length === guides.length
+    && cached.guides.every((guide, index) => guide === guides[index])
+  ) {
+    return cached.messages;
+  }
+  const messages = splitTurnUncached(source, guides);
+  splitTurnCache.set(source, { guides: guides.slice(), messages });
+  return messages;
+}
+
+function splitTurnUncached(source: AssistantConversationTurn, guides: Guide[]): ConversationMessage[] {
   const running = assistantTurnIsInFlight(source);
   const boundaries: Boundary[] = [];
   const waiting: Guide[] = [];

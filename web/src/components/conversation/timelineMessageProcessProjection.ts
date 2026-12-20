@@ -24,10 +24,21 @@ function projectedIds(...messages: ConversationMessage[]) {
   }))];
 }
 
+type AssistantConversationMessage = Extract<ConversationMessage, { role: "assistant" }>;
+
+const foldedAssistantTurnCache = new WeakMap<
+  AssistantConversationMessage,
+  { next: AssistantConversationMessage; merged: AssistantConversationMessage }
+>();
+
 function mergeSameAssistantTurn(
-  previous: Extract<ConversationMessage, { role: "assistant" }>,
-  next: Extract<ConversationMessage, { role: "assistant" }>,
-): Extract<ConversationMessage, { role: "assistant" }> {
+  previous: AssistantConversationMessage,
+  next: AssistantConversationMessage,
+): AssistantConversationMessage {
+  const cached = foldedAssistantTurnCache.get(previous);
+  if (cached?.next === next) {
+    return cached.merged;
+  }
   const previousRank = terminalStatusRank(previous.status);
   const nextRank = terminalStatusRank(next.status);
   const turnItems = consolidateSessionTurnItemsV2(previous.turnItems, next.turnItems);
@@ -39,7 +50,7 @@ function mergeSameAssistantTurn(
     ? undefined
     : [previous, next].find((message) => isLiveTurnStatus(message.status));
   const winner = live ?? (nextRank >= previousRank ? next : previous);
-  return {
+  const merged: AssistantConversationMessage = {
     ...winner,
     turnItems,
     metadata: {
@@ -48,6 +59,8 @@ function mergeSameAssistantTurn(
       projectedMessageIds: projectedIds(previous, next),
     },
   };
+  foldedAssistantTurnCache.set(previous, { next, merged });
+  return merged;
 }
 
 /**

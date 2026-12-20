@@ -391,6 +391,179 @@ def test_stream_response_preserves_delta_whitespace_and_newlines(monkeypatch) ->
     assert published[-1]["content"] == "Hello world\nnext line"
 
 
+def test_commit_response_stream_preserves_guidance_prefix_as_commentary(monkeypatch) -> None:
+    capture = stream_capture.SessionTurnCapture(session_id="cap-guidance", turn_id="turn-guidance")
+    published: list[dict] = []
+    journal_writes: list[tuple[str, dict]] = []
+    ui = SimpleNamespace(
+        stream_response=lambda *_args, **_kwargs: None,
+        clear_response_stream=lambda: None,
+        stream_thought=lambda *_args, **_kwargs: None,
+        clear_thought_stream=lambda: None,
+        set_pet_mental_state=lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr("core.ui.get_ui", lambda: ui)
+    monkeypatch.setattr(
+        session_service,
+        "_set_session_live_output",
+        lambda session_id, **kwargs: published.append({"sessionId": session_id, **kwargs}),
+    )
+    monkeypatch.setattr(
+        session_service,
+        "_invalidate_session_conversation_events_cache",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        stream_capture,
+        "_append_capture_journal_event",
+        lambda _sid, _turn, event_type, **kwargs: journal_writes.append((event_type, kwargs)) or True,
+    )
+
+    with stream_capture._capture_session_ui_stream("cap-guidance", capture):
+        ui.stream_response("已发前缀", done=False)
+        prefix = ui.commit_response_stream("guidance")
+        ui.stream_response("最终答复", done=False)
+
+    assert prefix == "已发前缀"
+    assert capture.content == "最终答复"
+    commentary = [
+        kwargs for event_type, kwargs in journal_writes
+        if event_type == session_service.EVENT_ASSISTANT_ITEM_COMMITTED
+        and kwargs["payload"]["kind"] == "commentary"
+    ]
+    assert len(commentary) == 1
+    payload = commentary[0]["payload"]
+    base_id = session_service._session_turn_item_base_id("cap-guidance", "turn-guidance")
+    assert payload["itemId"] == f"{base_id}-commentary-{payload['sequence']}"
+    assert payload["phase"] == "commentary"
+    assert payload["text"] == "已发前缀"
+    assert payload["diagnosticSummary"]["reason"] == "interrupted_by_guidance"
+    live_commentary = [
+        event for entry in published for event in entry.get("feedback_events", [])
+        if event.get("phase") == "commentary" and event.get("content") == "已发前缀"
+    ]
+    assert live_commentary
+    contents = [str(entry.get("content")) for entry in published if "content" in entry]
+    flushed_index = contents.index("已发前缀")
+    assert contents[flushed_index + 1] == ""
+    assert contents[-1] == "最终答复"
+    assert all("已发前缀" not in content for content in contents[flushed_index + 1:])
+
+
+def test_guidance_prefix_reuses_native_item_order_and_rebases_native_segments(
+    tmp_path, monkeypatch,
+) -> None:
+    from core.chat.conversation_ledger import (
+        EVENT_TURN_STARTED,
+        append_conversation_event,
+        load_conversation_events,
+    )
+    from core.web.services.session import turn_steer
+
+    session_id = "cap-guidance-native"
+    turn_id = "turn-guidance-native"
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
+    append_conversation_event(tmp_path, session_id, turn_id, EVENT_TURN_STARTED)
+    capture = stream_capture.SessionTurnCapture(
+        session_id=session_id, turn_id=turn_id, content="较早段"
+    )
+    capture.mark_content_committed()
+    published: list[dict] = []
+    ui = SimpleNamespace(
+        stream_response=lambda *_args, **_kwargs: None,
+        clear_response_stream=lambda: None,
+        stream_thought=lambda *_args, **_kwargs: None,
+        clear_thought_stream=lambda: None,
+        set_pet_mental_state=lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr("core.ui.get_ui", lambda: ui)
+    monkeypatch.setattr(
+        session_service,
+        "_set_session_live_output",
+        lambda sid, **kwargs: published.append({"sessionId": sid, **kwargs}),
+    )
+
+    def protocol(item_id: str, kind: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            session_id=session_id,
+            turn_id=turn_id,
+            item_id=item_id,
+            kind=kind,
+            text="chunk",
+            call_id="",
+        )
+
+    with stream_capture._capture_session_ui_stream(session_id, capture):
+        ui.note_protocol_item(protocol("native-thought", "reasoning_delta"))
+        capture.note_thought("先形成思考顺序。")
+        ui.note_protocol_item(protocol("native-answer", "answer_delta"))
+        ui.stream_response("被打断", done=False)
+        prefix = ui.commit_response_stream("guidance")
+        assert prefix == "被打断"
+        assert capture.content == ""
+        assert capture.thought == "先形成思考顺序。"
+        assert [
+            (event["sequence"], event["kind"])
+            for event in capture.feedback_events
+            if event["kind"] in {"thought", "assistant_text"}
+        ] == [(1, "thought"), (2, "assistant_text")]
+        assert [
+            event["content"]
+            for event in capture.feedback_events
+            if event["kind"] == "assistant_text"
+        ] == ["被打断"]
+        flushed = [str(entry["content"]) for entry in published if "content" in entry]
+        assert flushed == ["较早段被打断", "", ""]
+        ui.note_protocol_item(protocol("native-second", "answer_delta"))
+        ui.stream_response("后续答复", done=False)
+
+    session_service._invalidate_session_conversation_events_cache(session_id)
+    events = load_conversation_events(tmp_path, session_id)
+    started = {
+        event.payload.get("itemId"): event
+        for event in events
+        if event.payload.get("disposition") == "display_item_started"
+    }
+    commentary = [
+        event for event in events
+        if event.event_type == session_service.EVENT_ASSISTANT_ITEM_COMMITTED
+        and event.payload.get("kind") == "commentary"
+    ]
+    assert [event.payload.get("itemId") for event in commentary] == ["native-answer"]
+    assert commentary[0].payload["text"] == "被打断"
+    assert commentary[0].payload["sequence"] == 2
+    rebased = [
+        event for event in events
+        if event.payload.get("disposition") == "display_content_rebased"
+        and event.payload.get("itemId") == "native-answer"
+    ]
+    assert len(rebased) == 1
+    assert rebased[0].payload["contentOffset"] == 0
+    order = turn_steer.display_item_order_provenance(events, turn_id)
+    assert order["native-thought"]["orderSequence"] == started["native-thought"].sequence
+    assert order["native-answer"]["orderSequence"] == started["native-answer"].sequence
+    assert order["native-second"]["orderSequence"] == started["native-second"].sequence
+    assert (
+        order["native-thought"]["orderSequence"]
+        < order["native-answer"]["orderSequence"]
+        < order["native-second"]["orderSequence"]
+    )
+    projected = projection._build_session_turn_items_projection(
+        session_id=session_id,
+        turn_id=turn_id,
+        message_id="message-guidance-native",
+        content=capture.content,
+        source="session_live_overlay",
+        done=False,
+    )
+    by_id = {item["itemId"]: item for item in projected if item.get("type") != "status"}
+    assert by_id["native-thought"]["metadata"]["orderSequence"] == started["native-thought"].sequence
+    assert by_id["native-answer"]["text"] == "被打断"
+    assert by_id["native-answer"]["metadata"]["orderSequence"] == started["native-answer"].sequence
+    assert by_id["native-second"]["text"] == "后续答复"
+    assert by_id["native-second"]["metadata"]["orderSequence"] == started["native-second"].sequence
+
+
 def test_stream_response_repeated_delta_is_not_deduplicated(monkeypatch) -> None:
     capture = stream_capture.SessionTurnCapture(session_id="cap-repeat", turn_id="turn-repeat")
     ui = SimpleNamespace(

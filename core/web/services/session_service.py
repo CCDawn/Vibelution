@@ -1710,6 +1710,7 @@ class SessionTurnControl:
     pause_requested_at: str = ""
     pause_reason: str = ""
     stop_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
+    guidance_event: threading.Event = field(default_factory=threading.Event, repr=False, compare=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def request_stop(self, reason: str) -> None:

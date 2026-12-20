@@ -1413,6 +1413,13 @@ def _submit_session_guidance_locked(
                 ],
             )
             guidance_delivery = "guide"
+            if (
+                controller is not None
+                and str(getattr(controller, "turn_id", "") or "").strip() == active_turn_id
+            ):
+                guidance_event = getattr(controller, "guidance_event", None)
+                if callable(getattr(guidance_event, "set", None)):
+                    guidance_event.set()
             if queued_id:
                 s.remove_session_queued_turn(conversation_id, queued_id)
         except TurnJournalPostTerminalWriteError:
