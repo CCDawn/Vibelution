@@ -26,12 +26,14 @@ const HOUR_MS = 3_600_000;
 const NOW = Date.parse("2026-10-01T12:00:00Z");
 
 describe("auxTaskPresentation", () => {
-  it("labels the three known kinds and passes unknown kinds through", () => {
-    expect(AUX_TASK_KINDS).toEqual(["child_session", "cli_agent", "research_task"]);
-    expect(auxTaskKindLabel("child_session", "zh")).toBe("子会话");
+  it("labels session tasks including legacy child_session and passes unknown kinds through", () => {
+    expect(AUX_TASK_KINDS).toEqual(["session_task", "child_session", "cli_agent", "research_task"]);
+    expect(auxTaskKindLabel("session_task", "zh")).toBe("会话任务");
+    expect(auxTaskKindLabel("child_session", "zh")).toBe("会话任务");
     expect(auxTaskKindLabel("cli_agent", "zh")).toBe("CLI agent");
     expect(auxTaskKindLabel("research_task", "zh")).toBe("研究任务");
-    expect(auxTaskKindLabel("child_session", "en")).toBe("Child session");
+    expect(auxTaskKindLabel("session_task", "en")).toBe("Session task");
+    expect(auxTaskKindLabel("child_session", "en")).toBe("Session task");
     expect(auxTaskKindLabel("exotic_kind", "zh")).toBe("exotic_kind");
     expect(auxTaskKindLabel("", "zh")).toBe("-");
   });

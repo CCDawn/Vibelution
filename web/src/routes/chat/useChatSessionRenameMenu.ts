@@ -23,9 +23,6 @@ import {
   renameSessionInSummaries,
   sessionSummaryFromDetail,
 } from "../chatSessionState";
-import {
-  isChildSession,
-} from "../DirectSessionIndexItem";
 import { rememberSessionCreateRecovery, readSessionCreateRecovery } from "./chatSessionCreateRecovery";
 import { pinSessionCreatePreserve } from "../sessionCreatePreserve";
 import { isTempSessionId } from "../sessionOptimisticIds";
@@ -152,11 +149,7 @@ export function useChatSessionRenameMenu({
     setSessionContextMenu(null);
     setEditingSessionId(session.id);
     // Session tab rename always edits the session/task title — Agent rename is a separate action.
-    setEditingSessionTitle(
-      isChildSession(session)
-        ? (session.taskTitle || session.resultCard?.title || session.title || defaultNewSessionTitle())
-        : (session.title || defaultNewSessionTitle()),
-    );
+    setEditingSessionTitle(session.title || defaultNewSessionTitle());
     setSessionComposerErrors((current) => ({
       ...current,
       [session.id]: "",
@@ -206,13 +199,11 @@ export function useChatSessionRenameMenu({
     if (!title) {
       setSessionComposerErrors((current) => ({
         ...current,
-        [session.id]: t(isChildSession(session) ? "renameTaskEmpty" : "renameSessionEmpty"),
+        [session.id]: t("renameSessionEmpty"),
       }));
       return;
     }
-    const currentTitle = isChildSession(session)
-      ? String(session.taskTitle || session.resultCard?.title || session.title || "").trim()
-      : String(session.title || "").trim();
+    const currentTitle = String(session.title || "").trim();
     // Leaving any create placeholder is not a real rename — no PATCH.
     if (isDefaultNewSessionTitle(title) && (!currentTitle || isDefaultNewSessionTitle(currentTitle))) {
       cancelRenameSession();

@@ -23,7 +23,6 @@ const props = {
     hasBlockingError: false,
     blockingErrorMessage: "",
     hasTransientError: false,
-    invalidChildSessionLinkMessage: "",
     transientErrorMessage: "",
   },
   alternateSurface: {
@@ -74,7 +73,7 @@ describe("ChatSessionWorkspacePanel share export wiring", () => {
   it("uses the same direct-session transcript in the header and keeps specialized surfaces separate", () => {
     expect(workbenchSource).toContain("const headerExportVisible = !verifiedCompanionMode && !groupPanelActive && !financeSurface");
     expect(workbenchSource).toContain('conversationWorkspaceTab === "agent" && Boolean(conversationModel)');
-    expect(workbenchSource).toContain("&& !activeCliAgentRunId && !sessionDetailErrorState.blockingError && !invalidChildSessionLinkMessage");
+    expect(workbenchSource).toContain("&& !activeCliAgentRunId && !sessionDetailErrorState.blockingError");
     expect(workbenchSource).toContain("<ChatCodingCenterTabs");
     expect(workbenchSource).toContain("headerExportVisible={headerExportVisible}");
     expect(centerTabsSource).toContain("sessionId={conversationModel.sessionId}");

@@ -89,7 +89,6 @@ import {
   insertSlashCommandSuggestion,
   mergeSlashCommandSuggestions,
   moveSlashCommandActiveIndex,
-  parseSideSlashCommand,
   shouldShowSlashCommandSuggestions,
   type BuiltinSlashCommand,
   type BuiltinSlashCommandId,
@@ -152,7 +151,6 @@ export type UseConversationComposerInput = {
   composerCacheUsage?: ComposerCacheUsageModel | null;
   onOpenComposerContextDetail?: () => void;
   onCreateSession?: () => void;
-  onOpenSideChat?: (draft: string, send: boolean) => void;
   turnError?: SessionTurnError | null;
   submitLabel?: string;
   submitPendingLabel?: string;
@@ -247,7 +245,6 @@ export function useConversationComposer({
   composerCacheUsage,
   onOpenComposerContextDetail,
   onCreateSession,
-  onOpenSideChat,
   turnError,
   submitLabel,
   submitPendingLabel,
@@ -462,14 +459,6 @@ export function useConversationComposer({
       description: t("slashBuiltinCompressDescription"),
     });
   }
-  if (onOpenSideChat) {
-    builtinSlashCommands.push({
-      id: "side",
-      command: t("slashBuiltinSideCommand"),
-      aliases: String(t("slashBuiltinSideAliases")).split(/\s+/).filter(Boolean),
-      description: t("slashBuiltinSideDescription"),
-    });
-  }
   const slashSuggestions = mergeSlashCommandSuggestions(
     builtinSlashCommands,
     slashCommandSuggestions,
@@ -605,9 +594,6 @@ export function useConversationComposer({
         break;
       case "compress_context":
         onOpenComposerContextDetail?.();
-        break;
-      case "side":
-        onOpenSideChat?.("", false);
         break;
     }
   }
@@ -762,32 +748,16 @@ export function useConversationComposer({
     return true;
   }
 
-  const handleSideChatCommand = useCallback((): boolean => {
-    const sideCommand = onOpenSideChat ? parseSideSlashCommand(composerValueRef.current) : null;
-    if (sideCommand) {
-      onComposerChange("");
-      onOpenSideChat?.(sideCommand.prompt, Boolean(sideCommand.prompt));
-      return true;
-    }
-    return false;
-  }, [onComposerChange, onOpenSideChat]);
-
   const handleQueueSubmit = useCallback(() => {
-    if (!handleSideChatCommand()) {
-      onSubmit();
-    }
-  }, [handleSideChatCommand, onSubmit]);
+    onSubmit();
+  }, [onSubmit]);
 
   const handleSendAndFollowLatest = useCallback(() => {
-    if (handleSideChatCommand()) {
-      return;
-    }
     exitComposerPromptHistoryBrowse();
     pinFollowLatestForSubmit();
     onSubmit();
   }, [
     exitComposerPromptHistoryBrowse,
-    handleSideChatCommand,
     onSubmit,
     pinFollowLatestForSubmit,
   ]);
@@ -797,7 +767,7 @@ export function useConversationComposer({
     if (primaryAction === "stop") (onStop ?? onSubmit)();
     else if (primaryAction === "continue") onContinueTurn?.();
     else if (primaryAction === "steer") {
-      if (!handleSideChatCommand()) onSafeGuidance?.();
+      onSafeGuidance?.();
     } else if (primaryAction === "queue") handleQueueSubmit();
     else handleSendAndFollowLatest();
   }
@@ -1458,7 +1428,7 @@ export function useConversationComposer({
                 ) {
                   handleSendAndFollowLatest();
                 } else if (composerEnterDelivery === "steer" && composerValue.trim() && onSafeGuidance) {
-                  if (!guidanceActionDisabled && !handleSideChatCommand()) {
+                  if (!guidanceActionDisabled) {
                     onSafeGuidance();
                   }
                 } else if (

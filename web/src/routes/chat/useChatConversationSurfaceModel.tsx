@@ -90,7 +90,6 @@ type ChatConversationComposerChromeKey =
   | "composerCacheUsage"
   | "onOpenComposerContextDetail"
   | "onCreateSession"
-  | "onOpenSideChat"
   | "onOpenRailFile"
   | "slashCommandSuggestions"
   | "slashSkillsCatalogState"
@@ -221,7 +220,6 @@ export type ChatConversationSurfaceModelInput = {
   navigate: NavigateFunction;
   openCacheDetail: () => void;
   openOrdinaryRailFile: (path: string) => void;
-  openOrdinarySideChat: (draft: string, sendDraft: boolean) => void;
   ordinaryChangeRail: boolean;
   regenerateMutation: {
     isPending: boolean;
@@ -317,7 +315,6 @@ export function useChatConversationSurfaceModel({
   navigate,
   openCacheDetail,
   openOrdinaryRailFile,
-  openOrdinarySideChat,
   ordinaryChangeRail,
   regenerateMutation,
   regenerableAssistantMessageId,
@@ -526,8 +523,7 @@ export function useChatConversationSurfaceModel({
       composerCacheUsage: financeSurface || verifiedCompanionMode ? null : composerCacheUsage,
       onOpenComposerContextDetail: !financeSurface && !verifiedCompanionMode && cacheDetailAvailable ? openCacheDetail : undefined,
       onCreateSession: !verifiedCompanionMode && selectedChatAgent ? () => handleCreateAgentSession(selectedChatAgent) : undefined,
-      onOpenSideChat: ordinaryChangeRail && detail.sessionKind !== "child" ? openOrdinarySideChat : undefined,
-      onOpenRailFile: ordinaryChangeRail && detail.sessionKind !== "child" ? openOrdinaryRailFile : undefined,
+      onOpenRailFile: ordinaryChangeRail ? openOrdinaryRailFile : undefined,
       slashCommandSuggestions: verifiedCompanionMode ? [] : slashCommandSuggestions,
       slashSkillsCatalogState: verifiedCompanionMode ? "ready" : slashSkillsCatalogState,
       composerReferenceOptions: verifiedCompanionMode ? [] : composerKnowledgeReferenceOptions,
@@ -654,7 +650,6 @@ export function useChatConversationSurfaceModel({
       navigate,
       openCacheDetail,
       openOrdinaryRailFile,
-      openOrdinarySideChat,
       ordinaryChangeRail,
       regenerateMutation,
       regenerableAssistantMessageId,
@@ -723,7 +718,6 @@ export function useChatConversationSurfaceModel({
       composerCacheUsage: true,
       onOpenComposerContextDetail: true,
       onCreateSession: true,
-      onOpenSideChat: true,
       onOpenRailFile: true,
       slashCommandSuggestions: true,
       slashSkillsCatalogState: true,
@@ -815,7 +809,6 @@ export function useChatConversationSurfaceModel({
       composerCacheUsage: model.composerCacheUsage,
       onOpenComposerContextDetail: model.onOpenComposerContextDetail,
       onCreateSession: model.onCreateSession,
-      onOpenSideChat: model.onOpenSideChat,
       onOpenRailFile: model.onOpenRailFile,
       slashCommandSuggestions: model.slashCommandSuggestions,
       slashSkillsCatalogState: model.slashSkillsCatalogState,

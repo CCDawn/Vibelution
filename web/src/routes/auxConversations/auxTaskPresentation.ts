@@ -19,18 +19,20 @@ import type { VStatusTone } from "../../components/vui";
 
 export type AuxLang = "zh" | "en";
 
-export const AUX_TASK_KINDS = ["child_session", "cli_agent", "research_task"] as const;
+export const AUX_TASK_KINDS = ["session_task", "child_session", "cli_agent", "research_task"] as const;
 
 export type AuxTaskKind = (typeof AUX_TASK_KINDS)[number];
 
 const KIND_LABELS_ZH: Record<string, string> = {
-  child_session: "子会话",
+  session_task: "会话任务",
+  child_session: "会话任务",
   cli_agent: "CLI agent",
   research_task: "研究任务",
 };
 
 const KIND_LABELS_EN: Record<string, string> = {
-  child_session: "Child session",
+  session_task: "Session task",
+  child_session: "Session task",
   cli_agent: "CLI agent",
   research_task: "Research task",
 };

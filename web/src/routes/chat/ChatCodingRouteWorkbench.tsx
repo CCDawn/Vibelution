@@ -61,7 +61,6 @@ import {
   chatRightRailTabLabel,
   closeChatRightRailTab,
   openChatRightRailTab,
-  openFreshChatRightRailSideTab,
   type ChatRightRailModel,
 } from "./chatRightRailModel";
 import { requestChatRightRailOpen, subscribeChatRightRailOpen } from "./chatRightRailRequests";
@@ -152,9 +151,7 @@ import {
 import { directoryTeamBlockIds } from "../agentConversationDirectoryModel";
 import { teamWorkspaceRoute } from "../teams/researchWorkspaceModel";
 import {
-  hasInvalidChildSessionLink,
   isSessionArchived,
-  rootSessionIdFor,
   useConversationIndexModel,
 } from "../conversationIndexModel";
 import {
@@ -170,9 +167,6 @@ import {
   useActiveTurnLayersSignal,
   useActiveTurnLayersSignalFlag,
 } from "./activeTurnLayersStore";
-import {
-  isChildSession,
-} from "../DirectSessionIndexItem";
 import { agentCenterConfigRoute, agentCenterMemoryRoute } from "../agentCenterRoutes";
 import { useFinancialResearchSessionBridge } from "../finance/FinancialResearchBridge";
 import { useFinancialAssistants } from "../finance/useFinancialAssistants";
@@ -995,12 +989,6 @@ export function ChatCodingRouteWorkbench() {
         mergeSessionDetailIntoSummaries(sessions, mergedDetail),
       );
       reconcileAgentSessionDetailCache(queryClient, mergedDetail);
-      const detailRootSessionId = rootSessionIdFor(mergedDetail);
-      if (isChildSession(mergedDetail) && detailRootSessionId) {
-        queryClient.setQueryData<SessionSummary[]>(queryKeys.sessionChildSessions(detailRootSessionId), (sessions) =>
-          mergeSessionDetailIntoSummaries(sessions, mergedDetail),
-        );
-      }
     },
     [queryClient],
   );
@@ -1275,8 +1263,6 @@ export function ChatCodingRouteWorkbench() {
     sessionDetailQuery,
     sessionLlmOptionsQuery,
     sessionBudgetParametersQuery,
-    activeRootSessionId,
-    childSessionsQuery,
   } = useChatSessionDetailQueries({
     activeSessionId,
     // Bare-route selection is committed below by the existing URL authority.
@@ -1532,8 +1518,7 @@ export function ChatCodingRouteWorkbench() {
   const activeFilePath = workspace.activeTab !== "agent" && !activeCliAgentRunId ? workspace.activeTab : null;
   const changedFileList = sessionDetailQuery.data?.changedFiles ?? EMPTY_SESSION_CHANGED_FILES;
   // Group rooms share the ordinary right rail (review/git, file preview,
-  // devtools); session-scoped kinds (side chats, subagent directory) stay
-  // hidden through the launcher filter, and rail state keys off the room id.
+  // devtools), and rail state keys off the room id.
   const ordinaryChangeRail = !verifiedCompanionMode && !embeddedSurface;
   const {
     fileContentQuery,
@@ -1974,13 +1959,6 @@ export function ChatCodingRouteWorkbench() {
   });
   const sessionDetailErrorMessage = sessionDetailQuery.isError && !tempSessionShell
     ? describeError(sessionDetailQuery.error, t("loadFailed"))
-    : "";
-  const invalidChildSessionLinkMessage = hasInvalidChildSessionLink(sessionDetailQuery.data ?? directSessionActiveSummary)
-    ? (
-      lang === "zh"
-        ? "child_session_link_invalid: 子对话缺少 parentSessionId/rootSessionId，无法挂载到顶部 Agent 会话轨道。本轮已停止展示，请修复会话索引数据。"
-        : "child_session_link_invalid: child session is missing parentSessionId/rootSessionId and cannot be mounted in the top Agent session strip. Fix the session index data."
-    )
     : "";
   const sessionsErrorMessage = sessionsQuery.isError
     ? describeError(sessionsQuery.error, t("loadFailed"))
@@ -2573,7 +2551,6 @@ export function ChatCodingRouteWorkbench() {
     activeSessionAgentId,
   } = useChatVisibleSessionCatalog({
     sessions: routeVisibleSessions,
-    childSessions: childSessionsQuery.data,
     pendingArchiveAgentIds,
     archiveVisibleAgents,
     activeSessionId,
@@ -3205,43 +3182,12 @@ export function ChatCodingRouteWorkbench() {
     />
   );
 
-  const openOrdinarySideChat = useCallback((draft: string, sendDraft: boolean) => {
-    if (!ordinaryChangeRail || !activeSessionId || detail?.sessionKind === "child") {
-      return;
-    }
-    const sessionId = activeSessionId;
-    const titleBase = lang === "zh" ? "辅助对话" : "Side chat";
-    selectSessionUtilityRail();
-    setRailsBySession((current) => ({
-      ...current,
-      [sessionId]: openFreshChatRightRailSideTab(current[sessionId] ?? EMPTY_CHAT_RIGHT_RAIL, {
-        titleBase,
-        draft,
-        sendDraft,
-      }),
-    }));
-    setChangeRailOpened(true);
-    if (responsiveLayout.rightVisible) {
-      setRightPaneCollapsed(false);
-    } else {
-      setResponsiveOverlayPane("right");
-    }
-  }, [
-    activeSessionId,
-    detail?.sessionKind,
-    lang,
-    ordinaryChangeRail,
-    responsiveLayout.rightVisible,
-    setResponsiveOverlayPane,
-    setRightPaneCollapsed,
-  ]);
-
   const openOrdinaryRailFile = useCallback((path: string) => {
     const filePath = path.trim();
     const requestSessionId = groupPanelActive
       ? `group:${activeGroupRoomId}`
       : (activeSessionId?.trim() || "");
-    if (!ordinaryChangeRail || !requestSessionId || (!groupPanelActive && detail?.sessionKind === "child") || !filePath) {
+    if (!ordinaryChangeRail || !requestSessionId || !filePath) {
       return;
     }
     const title = filePath.split(/[\\/]/).filter(Boolean).pop() || filePath;
@@ -3332,7 +3278,6 @@ export function ChatCodingRouteWorkbench() {
     navigate,
     openCacheDetail,
     openOrdinaryRailFile,
-    openOrdinarySideChat,
     ordinaryChangeRail,
     regenerateMutation,
     regenerableAssistantMessageId,
@@ -3387,7 +3332,7 @@ export function ChatCodingRouteWorkbench() {
 
   const headerExportVisible = !verifiedCompanionMode && !groupPanelActive && !financeSurface
     && !sessionBrowserVisible && conversationWorkspaceTab === "agent" && Boolean(conversationModel)
-    && !activeCliAgentRunId && !sessionDetailErrorState.blockingError && !invalidChildSessionLinkMessage;
+    && !activeCliAgentRunId && !sessionDetailErrorState.blockingError;
 
   const nativeSessionWorkspace = (
             <FollowupQueueTogglePauseContext.Provider value={handleFollowupQueueTogglePause}>
@@ -3403,7 +3348,6 @@ export function ChatCodingRouteWorkbench() {
                 hasBlockingError: sessionDetailErrorState.blockingError,
                 blockingErrorMessage: sessionDetailErrorMessage,
                 hasTransientError: sessionDetailErrorState.transientError,
-                invalidChildSessionLinkMessage,
                 transientErrorMessage: sessionDetailErrorMessage,
               }}
               alternateSurface={{
@@ -3436,7 +3380,7 @@ export function ChatCodingRouteWorkbench() {
   const cliAgentLaunchEnabled = chatRouteSelection.kind === "session"
     && ordinarySessionNotificationsEnabled && !embeddedSurface && !sessionBrowserVisible && !paneDock.showCenterPane
     && !tempSessionShell && Boolean(detail && detail.id === activeSessionId && isChatCliLaunchVisible(detail, activeSessionAgent))
-    && !sessionDetailErrorState.blockingError && !invalidChildSessionLinkMessage;
+    && !sessionDetailErrorState.blockingError;
 
   async function openLaunchedCliAgent(sessionId: string, cliRunId: string) {
     const queryKey = queryKeys.session(sessionId);

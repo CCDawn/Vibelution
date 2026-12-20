@@ -88,4 +88,33 @@ describe("temporary session tab rename", () => {
     expect(renameSession).not.toHaveBeenCalled();
     expect(readSessionCreateRecovery(tempSession.id)?.title).toBe("茅台临时改名");
   });
+
+  it("renames legacy child sessions through the ordinary session title", () => {
+    const legacyChild = {
+      id: "session-child-1",
+      parentSessionId: "parent-1",
+      resultCard: { title: "旧结果标题", summary: "旧摘要" },
+      sessionKind: "child",
+      taskTitle: "旧任务标题",
+      title: "旧会话标题",
+    } as SessionSummary;
+    act(() => {
+      root!.render(
+        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(Host, { title: "旧会话标题" })),
+      );
+    });
+    act(() => {
+      menu!.beginRenameSession(legacyChild);
+    });
+    expect(setEditingSessionTitle).toHaveBeenLastCalledWith("旧会话标题");
+    act(() => {
+      root!.render(
+        React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(Host, { title: "新会话标题" })),
+      );
+    });
+    act(() => {
+      menu!.submitRenameSession(legacyChild, { reason: "explicit" });
+    });
+    expect(renameSession).toHaveBeenCalledWith({ sessionId: "session-child-1", title: "新会话标题" });
+  });
 });

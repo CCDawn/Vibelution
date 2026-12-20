@@ -1,24 +1,21 @@
 /**
- * Active-session detail, LLM options, and child-session queries, plus the
+ * Active-session detail and LLM option queries, plus the
  * startup-ready and focus-resync effects that key off those queries.
  * Live policy is still decided by the workbench; this hook only reads it.
  */
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 
-import {
-  fetchSessionBudgetParameters, fetchSessionLlmOptions, fetchSessionSecondaryLists, listSessionChildSessions,
-} from "../../api/chat";
+import { fetchSessionBudgetParameters, fetchSessionLlmOptions, fetchSessionSecondaryLists } from "../../api/chat";
 import { queryKeys } from "../../api/queryKeys";
 import type { ChatRoomDetail, RuntimeSummary, SessionDetail, SessionSummary } from "../../api/types";
 import { postBrowserTelemetry } from "../../app/browserTelemetry";
 import { chatStartupCorrelationFields, recordChatStartupMilestone } from "../../app/chatStartupMetrics";
 import { useAdaptivePollingResolver, type PollingQuery } from "../../app/pollingPolicy";
-import { isVisibleDirectSession, rootSessionIdFor } from "../conversationIndexModel";
+import { isVisibleDirectSession } from "../conversationIndexModel";
 import { isTempSessionId } from "../sessionOptimisticIds";
 import { isSessionDeleteTombstoned } from "../sessionDeleteTombstone";
 import {
-  resolveChatLiveQueryPolicy,
   type ChatLiveQueryPolicy,
   type ChatLiveQueryPolicyInput,
 } from "../chatLiveQueryPolicy";
@@ -49,11 +46,6 @@ function sessionDetailQueryPinned(query: PollingQuery): boolean {
 
 function sessionDetailQueryFingerprint(data: unknown): string {
   return sessionDetailPollingFingerprint(data as SessionDetail | undefined);
-}
-
-function childSessionsQueryPinned(query: PollingQuery): boolean {
-  const sessions = query.state.data as SessionSummary[] | undefined;
-  return Array.isArray(sessions) && sessions.some((session) => sessionOwnsExecution(session));
 }
 
 /** Wait for the same visible directory used by bare-route canonicalization. */
@@ -241,28 +233,6 @@ export function useChatSessionDetailQueries({
   // Explicit missing/archived session keeps its URL and renders the blocking
   // unavailable surface. Background misses must never fall back to another
   // session and must never navigate.
-  const activeRootSessionId = rootSessionIdFor(sessionDetailQuery.data ?? directSessionActiveSummary);
-  const childSessionLiveQueryPolicy = resolveChatLiveQueryPolicy({
-    ...chatLiveQueryPolicyInput,
-    activeRootSessionId: activeRootSessionId || "",
-  });
-  const childPollingTarget = childSessionLiveQueryPolicy.childSessionsPolling;
-  const childSessionsPollingResolver = useAdaptivePollingResolver({
-    foregroundMs: childPollingTarget?.foregroundMs ?? childSessionLiveQueryPolicy.childSessionsRefetchInterval ?? false,
-    backgroundMs: childPollingTarget?.backgroundMs ?? childSessionLiveQueryPolicy.childSessionsRefetchInterval ?? false,
-    pageVisible: chatLiveQueryPolicyInput.chatPollingVisible,
-    pinned: chatLiveQueryPolicyInput.chatStartupWarmupActive
-      || runtimeHasChatTurnForSession(runtime as RuntimeSummary | null | undefined, activeSessionId)
-      || sessionOwnsExecution(directSessionActiveSummary),
-    pinnedForQuery: childSessionsQueryPinned,
-  });
-  const childSessionsQuery = useQuery({
-    queryKey: queryKeys.sessionChildSessions(activeRootSessionId || "none"),
-    queryFn: () => listSessionChildSessions(activeRootSessionId),
-    enabled: secondaryChatDataEnabled && Boolean(activeRootSessionId) && directSessionPanelActive,
-    refetchInterval: childSessionsPollingResolver,
-    refetchIntervalInBackground: childSessionLiveQueryPolicy.directRefetchIntervalInBackground,
-  });
   useEffect(() => {
     // A summary shell can paint the frame, but the initial transcript still
     // needs the connection slots that secondary catalogs would otherwise take.
@@ -373,7 +343,5 @@ export function useChatSessionDetailQueries({
     sessionDetailQuery,
     sessionLlmOptionsQuery,
     sessionBudgetParametersQuery,
-    activeRootSessionId,
-    childSessionsQuery,
   };
 }

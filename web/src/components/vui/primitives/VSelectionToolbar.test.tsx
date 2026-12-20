@@ -79,7 +79,6 @@ describe("VSelectionToolbar", () => {
   });
 
   it("keeps the conversation action order, DOM boundary, and original callbacks", () => {
-    const onSideChat = vi.fn();
     const onQuote = vi.fn();
     const onReference = vi.fn();
     const onCopy = vi.fn();
@@ -89,18 +88,16 @@ describe("VSelectionToolbar", () => {
         quoteLabel="Quote"
         copyLabel="Copy"
         referenceLabel="Reference"
-        sideLabel="Side chat"
         onQuote={onQuote}
         onCopy={onCopy}
         onReference={onReference}
-        onSideChat={onSideChat}
       />,
     );
     expect(toolbar.getAttribute("data-conversation-selection-menu")).toBe("1");
     expect(toolbar.classList.contains("selectionQuoteMenu")).toBe(true);
     const actions = Array.from(toolbar.querySelectorAll<HTMLButtonElement>("button"));
-    expect(actions.map((action) => action.textContent)).toEqual(["Side chat", "Quote", "Reference", "Copy"]);
-    for (const [index, callback] of [onSideChat, onQuote, onReference, onCopy].entries()) {
+    expect(actions.map((action) => action.textContent)).toEqual(["Quote", "Reference", "Copy"]);
+    for (const [index, callback] of [onQuote, onReference, onCopy].entries()) {
       act(() => actions[index].click());
       expect(callback).toHaveBeenCalledTimes(1);
     }

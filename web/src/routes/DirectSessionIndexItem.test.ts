@@ -10,7 +10,6 @@ import {
   buildDirectSessionIndexViewModel,
   DirectSessionIndexItem,
   isAgentRootSession,
-  isChildSession,
   sessionUnreadBadgeTitle,
   sessionUnreadCount,
   sessionIsRunningStatus,
@@ -203,12 +202,12 @@ describe("DirectSessionIndexItem helpers", () => {
     expect(sessionListTitle(makeSession({ title: "", agentDisplayName: "Agent 名" }))).toBe("Agent 名");
   });
 
-  it("keeps child session titles driven by task result fields before inherited titles", () => {
-    expect(sessionListTitle(makeSession({ sessionKind: "child", taskTitle: "子任务标题", title: "父级标题" }))).toBe("子任务标题");
+  it("uses ordinary title priority for legacy child records while keeping legacy task titles readable", () => {
+    expect(sessionListTitle(makeSession({ sessionKind: "child", taskTitle: "子任务标题", title: "会话标题" }))).toBe("会话标题");
     expect(sessionListTitle(makeSession({
       sessionKind: "child",
       resultCard: { title: "结果卡标题", summary: "摘要" },
-      title: "父级标题",
+      title: "",
     }))).toBe("结果卡标题");
   });
 
@@ -233,21 +232,38 @@ describe("DirectSessionIndexItem helpers", () => {
     expect(sessionModelTooltip("gpt-5", "en")).toBe("Model: gpt-5");
   });
 
-  it("keeps root session summaries out of the compact card and only allows concise Chinese child summaries", () => {
-    expect(showSessionSummaryInline("我按照前面写一份报告", "zh", false)).toBe(false);
-    expect(showSessionSummaryInline("暂无摘要", "zh", true)).toBe(false);
-    expect(showSessionSummaryInline("Report summary", "zh", true)).toBe(false);
-    expect(showSessionSummaryInline("已完成资料整理", "zh", true)).toBe(true);
+  it("shows concise Chinese summaries inline for every session and hides fallback summaries", () => {
+    expect(showSessionSummaryInline("我按照前面写一份报告", "zh")).toBe(true);
+    expect(showSessionSummaryInline("暂无摘要", "zh")).toBe(false);
+    expect(showSessionSummaryInline("Report summary", "zh")).toBe(false);
+    expect(showSessionSummaryInline("已完成资料整理", "zh")).toBe(true);
   });
 
-  it("classifies child sessions and root Agent sessions independently", () => {
+  it("treats Agent sessions uniformly regardless of legacy child metadata", () => {
     const root = makeSession({ agentId: "agent-root", sessionKind: "main" });
     const child = makeSession({ agentId: "agent-root", sessionKind: "child" });
 
     expect(isAgentRootSession(root)).toBe(true);
-    expect(isChildSession(root)).toBe(false);
-    expect(isAgentRootSession(child)).toBe(false);
-    expect(isChildSession(child)).toBe(true);
+    expect(isAgentRootSession(child)).toBe(true);
+  });
+
+  it("renders legacy child records without child badges or task-only rename labels", () => {
+    const markup = renderDirectItem({
+      editing: true,
+      editingTitle: "历史会话",
+      session: makeSession({
+        id: "legacy-child",
+        parentSessionId: "parent-1",
+        sessionKind: "child",
+        taskTitle: "旧任务标题",
+        title: "历史会话",
+      }),
+    });
+
+    expect(markup).not.toContain("conversationKindBadgeChild");
+    expect(markup).not.toContain("子对话");
+    expect(markup).not.toContain("renameTask");
+    expect(markup).toContain('aria-label="renameSession"');
   });
 
   it("normalizes pending inbox messages into a compact unread badge count", () => {
@@ -293,7 +309,7 @@ describe("DirectSessionIndexItem helpers", () => {
     expect(view.missingAgentMessage).toBe("");
   });
 
-  it("uses child session result summaries before generic fallback copy", () => {
+  it("keeps legacy child records readable with ordinary title and summary priority", () => {
     const view = buildDirectSessionIndexViewModel({
       addToReviewSucceededLabel: "Added",
       agent: undefined,
@@ -309,8 +325,8 @@ describe("DirectSessionIndexItem helpers", () => {
       sessionBusy: false,
     });
 
-    expect(view.sessionTitle).toBe("Child title");
-    expect(view.sessionSummary).toBe("Report summary");
+    expect(view.sessionTitle).toBe("Inherited title");
+    expect(view.sessionSummary).toBe("Task summary");
   });
 
   it("marks busy delete reasons and review success messages as notices", () => {

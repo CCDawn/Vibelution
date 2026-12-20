@@ -19,7 +19,6 @@ export type UseConversationSelectionQuoteInput = {
   timelineRef: RefObject<HTMLDivElement | null>;
   composerInputRef: RefObject<HTMLTextAreaElement | null>;
   onComposerChange: (value: string) => void;
-  onOpenSideChat?: (draft: string, send: boolean) => void;
   onAddComposerReference?: (reference: SessionReferenceAttachment) => void;
   copyText: (text: string) => Promise<boolean>;
 };
@@ -41,7 +40,6 @@ export function useConversationSelectionQuote({
   timelineRef,
   composerInputRef,
   onComposerChange,
-  onOpenSideChat,
   onAddComposerReference,
   copyText,
 }: UseConversationSelectionQuoteInput): UseConversationSelectionQuoteResult {
@@ -134,15 +132,6 @@ export function useConversationSelectionQuote({
     };
     // The ref object is stable for the view lifetime, so this still binds once.
   }, [timelineRef]);
-  const handleSelectionSideChat = useCallback(() => {
-    if (!selectionQuoteMenu || !onOpenSideChat) {
-      return;
-    }
-    onOpenSideChat(buildQuotedDraftText("", selectionQuoteMenu.text), false);
-    setSelectionQuoteMenu(null);
-    selectionQuoteDismissedTextRef.current = null;
-    window.getSelection()?.removeAllRanges();
-  }, [onOpenSideChat, selectionQuoteMenu]);
   const handleSelectionQuoteToComposer = useCallback(() => {
     if (!selectionQuoteMenu) {
       return;
@@ -200,8 +189,6 @@ export function useConversationSelectionQuote({
       quoteLabel={lang === "zh" ? "引用到输入框" : "Quote to composer"}
       referenceLabel={lang === "zh" ? "作为引用" : "As reference"}
       copyLabel={lang === "zh" ? "复制" : "Copy"}
-      sideLabel={lang === "zh" ? "辅助对话" : "Side chat"}
-      onSideChat={onOpenSideChat ? handleSelectionSideChat : undefined}
       onQuote={handleSelectionQuoteToComposer}
       onReference={selectionQuoteMenu.sourceMessageId
         && !selectionQuoteMenu.spansMessages

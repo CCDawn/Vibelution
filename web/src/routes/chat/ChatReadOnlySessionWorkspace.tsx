@@ -57,7 +57,6 @@ export function ChatReadOnlySessionWorkspace({
         hasBlockingError: hasSessionError && !sessionDetail,
         blockingErrorMessage: errorMessage,
         hasTransientError: hasSessionError && Boolean(sessionDetail),
-        invalidChildSessionLinkMessage: "",
         transientErrorMessage: errorMessage,
       }}
       alternateSurface={{

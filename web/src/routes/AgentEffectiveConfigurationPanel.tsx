@@ -36,10 +36,9 @@ type PanelCopy = {
   disabled: string;
   configured: string;
   defaultMode: string;
-  canDelegate: string;
-  cannotDelegate: string;
-  concurrent: string;
-  depth: string;
+  wakeMessages: string;
+  wakeMessagesAllowed: string;
+  wakeMessagesBlocked: string;
   limitLabel: string;
   supervisionEnabled: string;
   supervisionDisabled: string;
@@ -75,10 +74,9 @@ const COPY: Record<"zh" | "en", PanelCopy> = {
     disabled: "未启用",
     configured: "已配置",
     defaultMode: "默认",
-    canDelegate: "可委派",
-    cannotDelegate: "禁止委派",
-    concurrent: "并发",
-    depth: "深度",
+    wakeMessages: "消息唤醒",
+    wakeMessagesAllowed: "允许唤醒消息",
+    wakeMessagesBlocked: "禁止唤醒消息",
     limitLabel: "上限",
     supervisionEnabled: "监督已启用",
     supervisionDisabled: "监督未启用",
@@ -94,7 +92,7 @@ const COPY: Record<"zh" | "en", PanelCopy> = {
       toolPolicy: "允许、拦截与人工审批",
       memoryPolicy: "私有记忆与共享知识",
       contextCompression: "长上下文保留方式",
-      delegation: "子 Agent 并发与层级",
+      delegation: "唤醒消息投递",
       supervision: "复核与证据门禁",
     },
     runtimeConfig: "运行时配置",
@@ -120,10 +118,9 @@ const COPY: Record<"zh" | "en", PanelCopy> = {
     disabled: "Disabled",
     configured: "Configured",
     defaultMode: "default",
-    canDelegate: "Delegation allowed",
-    cannotDelegate: "Delegation blocked",
-    concurrent: "concurrency",
-    depth: "depth",
+    wakeMessages: "Wake messages",
+    wakeMessagesAllowed: "Wake messages allowed",
+    wakeMessagesBlocked: "Wake messages blocked",
     limitLabel: "limit",
     supervisionEnabled: "Supervision on",
     supervisionDisabled: "Supervision off",
@@ -139,7 +136,7 @@ const COPY: Record<"zh" | "en", PanelCopy> = {
       toolPolicy: "Allow, block, and human approval",
       memoryPolicy: "Private memory and shared knowledge",
       contextCompression: "Long-context retention",
-      delegation: "Sub-agent concurrency and depth",
+      delegation: "Wake-message delivery",
       supervision: "Review and evidence gates",
     },
     runtimeConfig: "Runtime config",
@@ -179,10 +176,7 @@ function valueLine(field: EffectiveConfigurationField | { key: string; effective
     return limit > 0 ? `${mode} · ${copy.limitLabel} ${limit.toLocaleString()} tokens` : mode;
   }
   if (field.key === "delegation") {
-    const allowed = record.allowSubagents === true ? copy.canDelegate : copy.cannotDelegate;
-    const concurrent = Number(record.maxConcurrent || 0);
-    const depth = Number(record.maxDepth || 0);
-    return `${allowed} · ${copy.concurrent} ${concurrent} · ${copy.depth} ${depth}`;
+    return record.allowWakeMessages === true ? copy.wakeMessagesAllowed : copy.wakeMessagesBlocked;
   }
   if (field.key === "supervision") {
     const enabled = record.supervisionEnabled === true ? copy.supervisionEnabled : copy.supervisionDisabled;
@@ -245,6 +239,10 @@ function fieldHint(key: string, copy: PanelCopy) {
   return copy.fieldHints[key] || copy.runtimeConfig;
 }
 
+function fieldLabel(field: EffectiveConfigurationField, copy: PanelCopy) {
+  return field.key === "delegation" ? copy.wakeMessages : field.label;
+}
+
 export function AgentEffectiveConfigurationPanel({
   fields,
   selectedFieldKey,
@@ -300,7 +298,7 @@ export function AgentEffectiveConfigurationPanel({
                   onClick={() => onSelectField(field.key)}
                 >
                   <span className={styles.fieldIdentity}>
-                    <strong>{field.label}</strong>
+                    <strong>{fieldLabel(field, copy)}</strong>
                   </span>
                   <span className={styles.fieldValue}>
                     <strong title={valueLine(field, copy)}>{valueLine(field, copy)}</strong>
@@ -335,8 +333,8 @@ export function AgentEffectiveConfigurationInspectorPanel({
   }
 
   return (
-    <section className={styles.inspectorSection} aria-label={`${field.label} ${lang === "zh" ? "检查器" : "inspector"}`}>
-      <h4>{field.label}</h4>
+    <section className={styles.inspectorSection} aria-label={`${fieldLabel(field, copy)} ${lang === "zh" ? "检查器" : "inspector"}`}>
+      <h4>{fieldLabel(field, copy)}</h4>
       <span className={styles.inspectorLabel}>{copy.inspectorLabel}</span>
       <strong className={styles.inspectorValue}>{valueLine(field, copy)}</strong>
       <span className={styles.inspectorLabel}>{copy.sourceConfigLabel}</span>

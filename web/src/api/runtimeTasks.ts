@@ -7,7 +7,7 @@ import { fetchJson } from "./client";
  */
 
 /** Task kinds surfaced in the aux conversations center. */
-export type RuntimeTaskKind = "child_session" | "cli_agent" | "research_task";
+export type RuntimeTaskKind = "child_session" | "session_task" | "cli_agent" | "research_task";
 
 export type RuntimeTaskCard = {
   taskId: string;
@@ -16,6 +16,9 @@ export type RuntimeTaskCard = {
   title: string;
   parentSessionId: string;
   childSessionId?: string | null;
+  sourceSessionId?: string | null;
+  targetSessionId?: string | null;
+  turnId?: string | null;
   startedAt: string;
   endedAt?: string | null;
   summary?: string | null;
@@ -103,10 +106,15 @@ export function stopRuntimeTask(taskId: string) {
   });
 }
 
-/** Child sessions open read-write in the chat workbench via ?session=… */
-export function childSessionHref(childSessionId: string) {
-  const normalized = String(childSessionId || "").trim();
+/** Open any task execution session in the chat workbench via ?session=… */
+export function sessionHref(sessionId: string) {
+  const normalized = String(sessionId || "").trim();
   return normalized ? `/chat?session=${encodeURIComponent(normalized)}` : "";
+}
+
+/** Historical child-session links remain supported. */
+export function childSessionHref(childSessionId: string) {
+  return sessionHref(childSessionId);
 }
 
 /**

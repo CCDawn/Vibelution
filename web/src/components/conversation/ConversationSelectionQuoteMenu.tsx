@@ -15,9 +15,6 @@ export type ConversationSelectionQuoteMenuProps = {
    */
   referenceLabel?: string;
   onReference?: () => void;
-  /** Opens the selected text in the ordinary right-column side chat. */
-  sideLabel?: string;
-  onSideChat?: () => void;
 };
 
 /**
@@ -34,8 +31,6 @@ export function ConversationSelectionQuoteMenu({
   onCopy,
   referenceLabel,
   onReference,
-  sideLabel,
-  onSideChat,
 }: ConversationSelectionQuoteMenuProps) {
   return (
     <VSelectionToolbar
@@ -43,16 +38,6 @@ export function ConversationSelectionQuoteMenu({
       ariaLabel={quoteLabel}
       className={styles.selectionQuoteMenu}
     >
-      {onSideChat ? (
-        <VButton
-          type="button"
-          contentLayout="plain"
-          className={styles.selectionQuoteMenuItem}
-          onClick={onSideChat}
-        >
-          {sideLabel}
-        </VButton>
-      ) : null}
       <VButton
         type="button"
         contentLayout="plain"

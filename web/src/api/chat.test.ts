@@ -160,11 +160,11 @@ describe("Chat session tool approval API", () => {
     expect(composerActionsSource).not.toContain("Curation");
   });
 
-  it("owns conversation and child-session list transport", () => {
+  it("owns conversation transport without child-session endpoints", () => {
     expect(apiSource).toContain("/api/conversations");
-    expect(apiSource).toContain("/child-sessions");
-    expect(apiSource).toContain("export function listSessionChildSessions");
-    expect(apiSource).not.toContain("export function listChildSessions");
+    expect(apiSource).not.toContain("/child-sessions");
+    expect(apiSource).not.toContain("listSessionChildSessions");
+    expect(apiSource).not.toContain("createSessionChild");
     expect(lifecycleSource).not.toContain("/api/conversations");
   });
 

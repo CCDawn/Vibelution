@@ -4,10 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import {
-  childSessionHref,
   getRuntimeTask,
   listRuntimeTasks,
   listRuntimeTasksRevisionAware,
+  sessionHref,
   stopRuntimeTask,
   type RuntimeTaskCard,
   type RuntimeTaskListPayload,
@@ -44,6 +44,10 @@ import {
   formatTaskTimeRange,
   isTerminalRuntimeTask,
 } from "./auxTaskPresentation";
+import {
+  runtimeTaskExecutionSessionId,
+  runtimeTaskSourceSessionId,
+} from "./runtimeTasksPanelModel";
 
 /** Foreground poll beat for the task list; hidden pages stop polling. */
 export const AUX_TASKS_POLL_MS = 4_000;
@@ -76,7 +80,9 @@ const COPY = {
     stopFailed: "停止请求失败",
     stoppingHint: "已请求停止，等待任务结束。",
     openInSession: "在会话中打开",
-    parentSession: "父会话",
+    sourceSession: "来源会话",
+    targetSession: "执行会话",
+    turn: "轮次",
     status: "状态",
     startedAt: "起止",
     outputPath: "输出文件",
@@ -112,7 +118,9 @@ const COPY = {
     stopFailed: "Stop request failed",
     stoppingHint: "Stop requested; waiting for the task to end.",
     openInSession: "Open in session",
-    parentSession: "Parent session",
+    sourceSession: "Source session",
+    targetSession: "Execution session",
+    turn: "Turn",
     status: "Status",
     startedAt: "Start / end",
     outputPath: "Output path",
@@ -248,13 +256,15 @@ export function AuxConversationsRoute() {
     : false;
   const stopRequestedForSelection = Boolean(selectedTask && stopRequestedIds.includes(selectedTask.taskId));
 
-  // Embedded read-only child-session transcript. Aux keeps its own query key:
-  // this window snapshot must never overwrite the /chat live-transcript cache.
-  const selectedChildSessionId = String(selectedTask?.childSessionId || "").trim();
+  // Embedded read-only execution-session transcript. Aux keeps its own query
+  // key: this snapshot must never overwrite the /chat live-transcript cache.
+  const selectedExecutionSessionId = runtimeTaskExecutionSessionId(selectedTask);
+  const selectedSourceSessionId = runtimeTaskSourceSessionId(selectedTask);
+  const selectedTurnId = String(selectedTask?.turnId || "").trim();
   const streamQuery = useQuery({
-    queryKey: ["aux-session-detail", selectedChildSessionId],
+    queryKey: ["aux-session-detail", selectedExecutionSessionId],
     queryFn: ({ signal }) =>
-      fetchSessionDetailWindow(selectedChildSessionId, {
+      fetchSessionDetailWindow(selectedExecutionSessionId, {
         transcriptScope: "window",
         // High-frequency read-only poll: skip the expensive inbox/governance/
         // group side lists and let the backend light_running_poll fast path on
@@ -262,10 +272,10 @@ export function AuxConversationsRoute() {
         includeSecondary: false,
         signal,
       }),
-    enabled: Boolean(selectedChildSessionId),
+    enabled: Boolean(selectedExecutionSessionId),
     // Live tasks follow the same 4s foreground beat as the task list; ended
     // tasks take a single snapshot and never refetch.
-    refetchInterval: selectedChildSessionId && selectedIsLive
+    refetchInterval: selectedExecutionSessionId && selectedIsLive
       ? resolvePollingInterval(pageVisible, AUX_TASKS_POLL_MS)
       : false,
     refetchIntervalInBackground: false,
@@ -414,7 +424,11 @@ export function AuxConversationsRoute() {
           { id: "kind", label: copy.kind, value: auxTaskKindLabel(selectedTask.kind, lang), tone: "info" },
           { id: "status", label: copy.status, value: auxTaskStatusLabel(selectedTask.status, lang) },
           { id: "range", label: copy.startedAt, value: formatTaskTimeRange(selectedTask.startedAt, selectedTask.endedAt, lang) },
-          { id: "parent", label: copy.parentSession, value: shortId(selectedTask.parentSessionId) },
+          { id: "source", label: copy.sourceSession, value: shortId(selectedSourceSessionId) },
+          ...(selectedExecutionSessionId
+            ? [{ id: "target", label: copy.targetSession, value: shortId(selectedExecutionSessionId) }]
+            : []),
+          ...(selectedTurnId ? [{ id: "turn", label: copy.turn, value: shortId(selectedTurnId) }] : []),
         ]}
       />
 
@@ -429,8 +443,8 @@ export function AuxConversationsRoute() {
             {stopRequestedForSelection ? copy.stopPending : copy.stopTask}
           </VButton>
         ) : null}
-        {selectedTask.childSessionId ? (
-          <VRouteLinkButton to={childSessionHref(selectedTask.childSessionId)} variant="ghost" density="compact">
+        {selectedExecutionSessionId ? (
+          <VRouteLinkButton to={sessionHref(selectedExecutionSessionId)} variant="ghost" density="compact">
             {copy.openInSession}
           </VRouteLinkButton>
         ) : null}
@@ -467,7 +481,7 @@ export function AuxConversationsRoute() {
       live={selectedIsLive}
       loading={streamQuery.isLoading}
       loadingLabel={copy.loading}
-      sessionId={selectedChildSessionId}
+      sessionId={selectedExecutionSessionId}
       user={{ displayName: copy.userLabel }}
     />
   ) : null;
@@ -483,10 +497,9 @@ export function AuxConversationsRoute() {
     >
       {requestedTaskId && detailQuery.isError ? describeError(detailQuery.error, copy.loadFailed) : null}
     </VStateSurface>
-  ) : selectedChildSessionId ? (
-    // Child-session tasks embed the real transcript (ZCode subagent-session
-    // shape: main transcript renderer + readOnly); the stream area owns the
-    // remaining height and scrolls itself so the head never moves.
+  ) : selectedExecutionSessionId ? (
+    // Execution-session tasks embed the real read-only transcript; the stream
+    // area owns the remaining height and scrolls itself so the head never moves.
     <div className={styles.detailStreamLayoutClass}>
       <div className={styles.detailStreamHeadClass}>{detailHead}</div>
       <section className={styles.detailStreamBodyClass} aria-label={copy.conversationStream}>

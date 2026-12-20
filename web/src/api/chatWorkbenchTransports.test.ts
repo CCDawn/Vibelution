@@ -10,9 +10,9 @@ import sessionMutationsSource from "../routes/chat/useChatSessionMutations.ts?ra
 import railPreviewSource from "../routes/chat/useChatRailPreview.ts?raw";
 
 describe("chat workbench remaining transports", () => {
-  it("owns child-session and file-content reads in domain APIs", () => {
-    expect(chatApiSource).toContain("export function listSessionChildSessions");
-    expect(chatApiSource).toContain("/child-sessions");
+  it("keeps child-session endpoints out of domain APIs", () => {
+    expect(chatApiSource).not.toContain("listSessionChildSessions");
+    expect(chatApiSource).not.toContain("/child-sessions");
     expect(filesApiSource).toContain("export function fetchFileContent");
     expect(filesApiSource).toContain("/api/files/content?path=");
     expect(agentsApiSource).toContain("export function updateAgent");
@@ -21,7 +21,8 @@ describe("chat workbench remaining transports", () => {
 
   it("keeps ChatCodingRouteWorkbench free of inline JSON paths", () => {
     expect(workbenchSource).toContain("useChatSessionDetailQueries(");
-    expect(sessionDetailQueriesSource).toContain("listSessionChildSessions(");
+    expect(sessionDetailQueriesSource).not.toContain("listSessionChildSessions");
+    expect(sessionDetailQueriesSource).not.toContain("/child-sessions");
     expect(workbenchSource).toContain("useChatSessionMutations(");
     expect(sessionMutationsSource).toContain("updateAgent(");
     expect(workbenchSource).toContain("useChatAgentArchiveFlow(");

@@ -64,6 +64,11 @@ const TOOL_CATEGORY_EXACT: Readonly<Record<string, ConversationToolCategory>> = 
   // CUA — computer/browser use.
   computer_use: "cua",
   // Agent — subagent spawn (never grouped; colored name row).
+  dispatch_task_tool: "agent",
+  list_tasks_tool: "agent",
+  wait_task_tool: "agent",
+  cancel_task_tool: "agent",
+  finish_task_tool: "agent",
   spawn_agent_tool: "agent",
 };
 

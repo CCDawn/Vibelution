@@ -3,10 +3,10 @@ import { ArrowLeft, ExternalLink, RefreshCw, StopCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
-  childSessionHref,
   getRuntimeTask,
   listRuntimeTasks,
   listRuntimeTasksRevisionAware,
+  sessionHref,
   stopRuntimeTask,
   type RuntimeTaskCard,
   type RuntimeTaskListPayload,
@@ -44,6 +44,8 @@ import {
   activeWorkSessionIdentity,
   deduplicateRuntimeTasksByActiveWork,
   isRuntimeTaskAwaitingStopConfirmation,
+  runtimeTaskExecutionSessionId,
+  runtimeTaskSourceSessionId,
 } from "./runtimeTasksPanelModel";
 
 type PanelScope = "project" | "session";
@@ -84,7 +86,9 @@ const COPY = {
     noRunningTasks: "没有正在运行的辅助任务",
     selectTask: "选择一个辅助任务查看详情",
     startedAt: "开始时间",
-    parentSession: "父会话",
+    sourceSession: "来源会话",
+    targetSession: "执行会话",
+    turn: "轮次",
     status: "状态",
     kind: "类型",
     summary: "摘要",
@@ -132,7 +136,9 @@ const COPY = {
     noRunningTasks: "No running auxiliary tasks",
     selectTask: "Select an auxiliary task to inspect it",
     startedAt: "Started",
-    parentSession: "Parent session",
+    sourceSession: "Source session",
+    targetSession: "Execution session",
+    turn: "Turn",
     status: "Status",
     kind: "Kind",
     summary: "Summary",
@@ -332,16 +338,19 @@ export function RuntimeTasksPanel({
     setStopRequestedIds((current) => current.filter((taskId) => !terminalTaskIds.has(taskId)));
   }, [terminalTaskIds]);
 
-  const selectedChildSessionId = String(selectedTask?.childSessionId || "").trim();
+  const selectedExecutionSessionId = runtimeTaskExecutionSessionId(selectedTask);
+  const selectedSourceSessionId = runtimeTaskSourceSessionId(selectedTask);
+  const selectedTurnId = String(selectedTask?.turnId || "").trim();
+  const selectedOpenSessionId = selectedExecutionSessionId || selectedSourceSessionId;
   const streamQuery = useQuery({
-    queryKey: ["aux-session-detail", selectedChildSessionId],
-    queryFn: ({ signal }) => fetchSessionDetailWindow(selectedChildSessionId, {
+    queryKey: ["aux-session-detail", selectedExecutionSessionId],
+    queryFn: ({ signal }) => fetchSessionDetailWindow(selectedExecutionSessionId, {
       transcriptScope: "window",
       includeSecondary: false,
       signal,
     }),
-    enabled: Boolean(selectedChildSessionId),
-    refetchInterval: selectedChildSessionId && selectedIsLive
+    enabled: Boolean(selectedExecutionSessionId),
+    refetchInterval: selectedExecutionSessionId && selectedIsLive
       ? resolvePollingInterval(pageVisible, AUX_TASKS_POLL_MS)
       : false,
     refetchIntervalInBackground: false,
@@ -552,7 +561,11 @@ export function RuntimeTasksPanel({
               <p className={styles.detailMeta}>
                 {auxTaskKindLabel(selectedTask.kind, lang)} · {copy.startedAt}: {formatTaskTimeRange(selectedTask.startedAt, selectedTask.endedAt, lang)}
               </p>
-              <p className={styles.detailMeta}>{copy.parentSession}: {selectedTask.parentSessionId || "-"}</p>
+              <p className={styles.detailMeta}>{copy.sourceSession}: {selectedSourceSessionId || "-"}</p>
+              {selectedExecutionSessionId ? (
+                <p className={styles.detailMeta}>{copy.targetSession}: {selectedExecutionSessionId}</p>
+              ) : null}
+              {selectedTurnId ? <p className={styles.detailMeta}>{copy.turn}: {selectedTurnId}</p> : null}
               {selectedTask.summary?.trim() ? <p className={styles.detailMeta}>{selectedTask.summary}</p> : null}
               <div className={styles.detailActions}>
                 {selectedIsLive ? (
@@ -569,18 +582,18 @@ export function RuntimeTasksPanel({
                     {stopPendingForSelection ? copy.stopping : copy.stop}
                   </VButton>
                 ) : null}
-                {(selectedTask.childSessionId || selectedTask.parentSessionId) ? (
+                {selectedOpenSessionId ? (
                   onOpenSession ? (
                     <VButton
                       density="compact"
                       variant="ghost"
-                      onPress={() => onOpenSession(selectedChildSessionId || selectedTask.parentSessionId)}
+                      onPress={() => onOpenSession(selectedOpenSessionId)}
                     >
                       {copy.openSession}
                     </VButton>
                   ) : (
                     <VRouteLinkButton
-                      to={childSessionHref(selectedChildSessionId || selectedTask.parentSessionId)}
+                      to={sessionHref(selectedOpenSessionId)}
                       density="compact"
                       variant="ghost"
                     >
@@ -605,7 +618,7 @@ export function RuntimeTasksPanel({
               </VStateSurface>
             ) : null}
 
-            {selectedChildSessionId ? (
+            {selectedExecutionSessionId ? (
               <section className={styles.section} aria-label={copy.transcript}>
                 <div className={styles.sectionHeader}><h3 className={styles.sectionTitle}>{copy.transcript}</h3></div>
                 <div className={styles.transcript}>
@@ -632,7 +645,7 @@ export function RuntimeTasksPanel({
                       live={selectedIsLive}
                       loading={streamQuery.isLoading}
                       loadingLabel={copy.loading}
-                      sessionId={selectedChildSessionId}
+                      sessionId={selectedExecutionSessionId}
                       user={{ displayName: lang === "zh" ? "用户" : "User" }}
                     />
                   )}

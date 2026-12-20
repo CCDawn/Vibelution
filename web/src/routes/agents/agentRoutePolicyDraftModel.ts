@@ -34,7 +34,7 @@ export type AgentToolGovernanceDraft = {
   applyMode: "auto" | "review";
 };
 
-export type AgentDelegationPolicyDraft = AgentDelegationPolicy;
+export type AgentDelegationPolicyDraft = Pick<AgentDelegationPolicy, "allowWakeMessages">;
 export type AgentSupervisionPolicyDraft = AgentSupervisionPolicy;
 
 export type AgentDraftSyncSource = {
@@ -485,35 +485,16 @@ export function sharedGroupCandidates(workspace: AgentConfigWorkspace | undefine
   return sortedIds(Array.from(values));
 }
 
-export function clampNumber(value: unknown, minimum: number, maximum: number, fallback: number) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) {
-    return fallback;
-  }
-  return Math.max(minimum, Math.min(maximum, Math.trunc(parsed)));
-}
-
 export function delegationPolicyDraftFromAgent(agent: AgentConfigWorkspaceAgent | null | undefined): AgentDelegationPolicyDraft {
   const policy = agent?.metadata?.delegationPolicy;
-  const allowedModes = sortedIds((policy?.allowedContextModes ?? []).filter((mode) => mode === "isolated" || mode === "fork"));
   return {
-    allowSubagents: Boolean(policy?.allowSubagents),
-    maxConcurrent: clampNumber(policy?.maxConcurrent, 0, 8, 0),
-    maxDepth: clampNumber(policy?.maxDepth, 0, 4, 0),
     allowWakeMessages: policy?.allowWakeMessages !== false,
-    allowedContextModes: allowedModes.length ? allowedModes : ["isolated"],
   };
 }
 
 export function delegationPolicyDraftEqualsAgent(draft: AgentDelegationPolicyDraft, agent: AgentConfigWorkspaceAgent | null | undefined) {
   const base = delegationPolicyDraftFromAgent(agent);
-  return (
-    draft.allowSubagents === base.allowSubagents &&
-    draft.maxConcurrent === base.maxConcurrent &&
-    draft.maxDepth === base.maxDepth &&
-    draft.allowWakeMessages === base.allowWakeMessages &&
-    sameStringSet(draft.allowedContextModes, base.allowedContextModes)
-  );
+  return draft.allowWakeMessages === base.allowWakeMessages;
 }
 
 export function supervisionPolicyDraftFromAgent(agent: AgentConfigWorkspaceAgent | null | undefined): AgentSupervisionPolicyDraft {
@@ -543,13 +524,7 @@ export function supervisionPolicyDraftEqualsAgent(draft: AgentSupervisionPolicyD
 }
 
 export function delegationPolicyDraftEqualsDraft(left: AgentDelegationPolicyDraft, right: AgentDelegationPolicyDraft) {
-  return (
-    left.allowSubagents === right.allowSubagents &&
-    left.maxConcurrent === right.maxConcurrent &&
-    left.maxDepth === right.maxDepth &&
-    left.allowWakeMessages === right.allowWakeMessages &&
-    sameStringSet(left.allowedContextModes, right.allowedContextModes)
-  );
+  return left.allowWakeMessages === right.allowWakeMessages;
 }
 
 export function supervisionPolicyDraftEqualsDraft(left: AgentSupervisionPolicyDraft, right: AgentSupervisionPolicyDraft) {

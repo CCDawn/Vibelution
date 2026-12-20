@@ -89,7 +89,11 @@ describe("RuntimeTasksPanel", () => {
   let host: HTMLDivElement | null = null;
   let queryClient: QueryClient;
 
-  function mountPanel(seed?: RuntimeTaskListPayload, activeSessionId = "session-1") {
+  function mountPanel(
+    seed?: RuntimeTaskListPayload,
+    activeSessionId = "session-1",
+    onOpenSession?: (sessionId: string) => void,
+  ) {
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     if (seed) {
       queryClient.setQueryData(queryKeys.runtimeTasks("", ""), seed);
@@ -102,7 +106,7 @@ describe("RuntimeTasksPanel", () => {
       root?.render(
         <QueryClientProvider client={queryClient}>
           <MemoryRouter initialEntries={["/chat"]}>
-            <RuntimeTasksPanel lang="zh" activeSessionId={activeSessionId} />
+            <RuntimeTasksPanel lang="zh" activeSessionId={activeSessionId} onOpenSession={onOpenSession} />
           </MemoryRouter>
         </QueryClientProvider>,
       );
@@ -132,7 +136,7 @@ describe("RuntimeTasksPanel", () => {
     runtimeApi.stopRuntimeTask.mockReset().mockResolvedValue({ accepted: true, taskId: "task-1", status: "stopping" });
     streamApi.fetchSessionDetailWindow.mockReset().mockImplementation(async (sessionId: string) => ({
       id: sessionId,
-      title: "子会话",
+      title: "会话任务",
       status: "running",
       taskSummary: "",
       defaultFileContext: "",
@@ -202,7 +206,12 @@ describe("RuntimeTasksPanel", () => {
   });
 
   it("uses the read-only transcript window and keeps the full-session action callback", async () => {
-    const childTask = task({ taskId: "child-task", title: "子会话任务", childSessionId: "child-session-1" });
+    const childTask = task({
+      taskId: "child-task",
+      kind: "child_session",
+      title: "历史调研任务",
+      childSessionId: "child-session-1",
+    });
     const onOpenSession = vi.fn();
     runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload([childTask]));
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -219,10 +228,13 @@ describe("RuntimeTasksPanel", () => {
         </QueryClientProvider>,
       );
     });
-    await flushUntil(() => Boolean(host?.textContent?.includes("子会话任务")));
-    await act(async () => button("子会话任务").click());
+    await flushUntil(() => Boolean(host?.textContent?.includes("历史调研任务")));
+    await act(async () => button("历史调研任务").click());
     await flushUntil(() => Boolean(host?.querySelector('[data-bridge-probe="lazy-conversation"]')));
 
+    expect(host!.textContent).toContain("会话任务");
+    expect(host!.textContent).toContain("来源会话");
+    expect(host!.textContent).toContain("执行会话");
     expect(streamApi.fetchSessionDetailWindow).toHaveBeenCalledWith(
       "child-session-1",
       expect.objectContaining({ transcriptScope: "window", includeSecondary: false }),
@@ -232,12 +244,78 @@ describe("RuntimeTasksPanel", () => {
     expect(onOpenSession).toHaveBeenCalledWith("child-session-1");
   });
 
+  it("renders a session task with source, execution session, turn and its read-only transcript", async () => {
+    const dispatchedTask = task({
+      taskId: "session-task-1",
+      kind: "session_task",
+      title: "整理调研资料",
+      parentSessionId: "",
+      sourceSessionId: "source-session-1",
+      targetSessionId: "target-session-1",
+      turnId: "turn-7",
+    });
+    const onOpenSession = vi.fn();
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload([dispatchedTask]));
+    await mountPanel(payload([dispatchedTask]), "source-session-1", onOpenSession);
+    await flushUntil(() => Boolean(host?.textContent?.includes("整理调研资料")));
+    await act(async () => button("整理调研资料").click());
+    await flushUntil(() => Boolean(host?.querySelector('[data-bridge-probe="lazy-conversation"]')));
+
+    expect(host!.textContent).toContain("会话任务");
+    expect(host!.textContent).toContain("来源会话");
+    expect(host!.textContent).toContain("source-session-1");
+    expect(host!.textContent).toContain("执行会话");
+    expect(host!.textContent).toContain("target-session-1");
+    expect(host!.textContent).toContain("轮次");
+    expect(host!.textContent).toContain("turn-7");
+    expect(streamApi.fetchSessionDetailWindow).toHaveBeenCalledWith(
+      "target-session-1",
+      expect.objectContaining({ transcriptScope: "window", includeSecondary: false }),
+    );
+    await act(async () => button("打开会话").click());
+    expect(onOpenSession).toHaveBeenCalledWith("target-session-1");
+  });
+
+  it("handles an accepted and cleaned session task without targetSessionId", async () => {
+    const cleanedTask = task({
+      taskId: "session-task-cleaned",
+      kind: "session_task",
+      status: "completed",
+      title: "已验收任务",
+      parentSessionId: "",
+      sourceSessionId: "source-session-2",
+      turnId: "turn-8",
+      endedAt: new Date(NOW).toISOString(),
+    });
+    const onOpenSession = vi.fn();
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload([], [cleanedTask]));
+    await mountPanel(payload([], [cleanedTask]), "source-session-2", onOpenSession);
+    await flushUntil(() => Boolean(host?.textContent?.includes("全部")));
+    await act(async () => button("全部").click());
+    await flushUntil(() => Boolean(host?.textContent?.includes("已验收任务")));
+    await act(async () => button("已验收任务").click());
+    await flushUntil(() => Boolean(host?.textContent?.includes("source-session-2")));
+
+    expect(host!.textContent).toContain("来源会话");
+    expect(host!.textContent).toContain("source-session-2");
+    expect(host!.textContent).toContain("turn-8");
+    expect(host!.textContent).not.toContain("执行会话");
+    expect(streamApi.fetchSessionDetailWindow).not.toHaveBeenCalled();
+    await act(async () => button("打开会话").click());
+    expect(onOpenSession).toHaveBeenCalledWith("source-session-2");
+  });
+
   it("falls back to the native chat route when no session navigation callback is supplied", async () => {
-    const childTask = task({ taskId: "child-task", title: "子会话任务", childSessionId: "child-session-1" });
+    const childTask = task({
+      taskId: "child-task",
+      kind: "child_session",
+      title: "历史调研任务",
+      childSessionId: "child-session-1",
+    });
     runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload([childTask]));
     await mountPanel(payload([childTask]));
-    await flushUntil(() => Boolean(host?.textContent?.includes("子会话任务")));
-    await act(async () => button("子会话任务").click());
+    await flushUntil(() => Boolean(host?.textContent?.includes("历史调研任务")));
+    await act(async () => button("历史调研任务").click());
     await flushUntil(() => Boolean(host?.textContent?.includes("打开会话")));
 
     const openSession = [...(host?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find(

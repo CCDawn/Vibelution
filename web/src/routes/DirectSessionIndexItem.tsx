@@ -1,4 +1,4 @@
-import { Bot, Check, CheckSquare, LoaderCircle, MessageCircle, Square, X } from "lucide-react";
+import { Bot, Check, CheckSquare, LoaderCircle, Square, X } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import type { DragEvent, KeyboardEvent, MouseEvent } from "react";
 
@@ -21,21 +21,13 @@ import { SessionTeamBindingTag } from "./chat/SessionTeamBindingTag";
 import styles from "./DirectSessionIndexItem.styles";
 
 export function sessionListTitle(
-  session: Pick<SessionSummary, "id" | "title" | "agentDisplayName" | "taskTitle" | "resultCard" | "sessionKind">,
+  session: Pick<SessionSummary, "id" | "title" | "agentDisplayName" | "taskTitle" | "resultCard">,
 ) {
-  const sessionKind = String(session.sessionKind ?? "").trim();
-  if (sessionKind === "child") {
-    return String(
-      session.taskTitle
-      || session.resultCard?.title
-      || session.title
-      || session.id
-      || "",
-    ).trim();
-  }
   return String(
     session.title
     || session.agentDisplayName
+    || session.taskTitle
+    || session.resultCard?.title
     || session.id
     || "",
   ).trim();
@@ -90,14 +82,13 @@ export function sessionModelBadgeLabel(modelLabel: string | undefined) {
   return String(modelLabel ?? "").trim();
 }
 
-export function showSessionSummaryInline(summary: string | undefined, lang: "zh" | "en", sessionIsChild: boolean) {
+export function showSessionSummaryInline(summary: string | undefined, lang: "zh" | "en") {
   const text = String(summary ?? "").trim();
   if (!text) {
     return false;
   }
   const fallbackSummaries = new Set([
     lang === "zh" ? "暂无摘要" : "No summary yet",
-    lang === "zh" ? "子对话独立工作中" : "Independent child session",
   ]);
   if (fallbackSummaries.has(text)) {
     return false;
@@ -105,7 +96,7 @@ export function showSessionSummaryInline(summary: string | undefined, lang: "zh"
   if (lang === "zh" && hasAsciiLetter(text)) {
     return false;
   }
-  return sessionIsChild;
+  return true;
 }
 
 export function isChildSession(session: Pick<SessionSummary, "sessionKind"> | undefined | null) {
@@ -118,7 +109,7 @@ export function isSessionRowArchived(session: Pick<SessionSummary, "archiveState
 }
 
 export function isAgentRootSession(session: Pick<SessionSummary, "agentId" | "sessionKind"> | undefined | null) {
-  return Boolean(String(session?.agentId ?? "").trim()) && !isChildSession(session);
+  return Boolean(String(session?.agentId ?? "").trim());
 }
 
 export function sessionUnreadCount(session: Pick<SessionSummary, "agentInboxPendingCount"> | undefined | null) {
@@ -210,16 +201,14 @@ export function buildDirectSessionIndexViewModel({
   const missingAgentMessage = session.agentMissing
     ? session.agentStatusMessage || (lang === "zh" ? "缺少有效 Agent，当前会话缺少可运行内容。" : "Missing valid Agent. This session has no runnable Agent content.")
     : "";
-  const sessionIsChild = isChildSession(session);
   const sessionTitle = sessionListTitle(session) || sessionDisplay.name;
   const searchSnippets = (session.searchSnippets ?? []).filter((snippet) => String(snippet || "").trim());
   const snippetSummary = searchSnippets.length ? searchSnippets.join(" … ") : "";
   const sessionSummary =
     snippetSummary
-    || (sessionIsChild ? (session.resultCard?.summary || session.taskSummary) : session.taskSummary)
-    || (sessionIsChild
-      ? (lang === "zh" ? "子对话独立工作中" : "Independent child session")
-      : (lang === "zh" ? "暂无摘要" : "No summary yet"));
+    || session.taskSummary
+    || session.resultCard?.summary
+    || (lang === "zh" ? "暂无摘要" : "No summary yet");
 
   return {
     itemIsNotice,
@@ -322,12 +311,11 @@ export const DirectSessionIndexItem = memo(function DirectSessionIndexItem({
   onToggleBulk,
   trailingActions,
 }: DirectSessionIndexItemProps) {
-  const sessionIsChild = isChildSession(session);
   const sessionStatus = sessionStatusValue(session);
   const sessionAgentMeta = sessionAgentMetaLabel(session);
   const sessionFunctionVisible = showSessionFunctionLabel(sessionDisplay, lang);
   const sessionModelTitle = sessionModelTooltip(sessionDisplay.modelLabel, lang);
-  const sessionSummaryVisible = showSessionSummaryInline(sessionSummary, lang, sessionIsChild);
+  const sessionSummaryVisible = showSessionSummaryInline(sessionSummary, lang);
   const unreadCount = sessionUnreadCount(session);
   const unreadTitle = sessionUnreadBadgeTitle(unreadCount, lang);
   const activityTone = resolveSessionActivityTone(session, {
@@ -338,8 +326,7 @@ export const DirectSessionIndexItem = memo(function DirectSessionIndexItem({
   });
   const activityLabel = sessionActivityLabel(activityTone, lang);
   const sessionRunning = activityTone === "running";
-  const sessionMetaVisible = sessionIsChild
-    || Boolean(sessionAgentMeta)
+  const sessionMetaVisible = Boolean(sessionAgentMeta)
     || sessionFunctionVisible
     || activityTone !== "none"
     || unreadCount > 0;
@@ -348,15 +335,13 @@ export const DirectSessionIndexItem = memo(function DirectSessionIndexItem({
     styles.directSessionItem,
     bulkSelectionEnabled ? styles.sessionItemWithBulkSelect : "",
     !editing && trailingActions ? styles.sessionItemWithTrailingActions : "",
-    sessionIsChild ? styles.childTopLevelSessionItem : "",
     active ? styles.sessionItemActive : "",
     contextMenuActive && !active ? styles.sessionItemContextTarget : "",
     isSessionRowArchived(session) && !trailingActions ? styles.sessionItemArchived : "",
   ].filter(Boolean).join(" ");
   const avatarClassName = `${styles.conversationAvatar} ${styles.conversationAvatarDirect}`;
-  const renameLabel = t(sessionIsChild ? "renameTask" : isAgentRootSession(session) ? "renameAgent" : "renameSession");
-  const saveLabel = t(sessionIsChild ? "saveTaskName" : isAgentRootSession(session) ? "saveAgentName" : "saveSessionName");
-  const kindLabel = sessionIsChild ? (lang === "zh" ? "子对话" : "Child") : (lang === "zh" ? "会话" : "Chat");
+  const renameLabel = t(isAgentRootSession(session) ? "renameAgent" : "renameSession");
+  const saveLabel = t(isAgentRootSession(session) ? "saveAgentName" : "saveSessionName");
   const statusText = statusLabel(sessionStatus);
   const statusTitle = activityTone === "running"
     ? sessionRunningBadgeTitle(statusText, lang)
@@ -471,11 +456,6 @@ export const DirectSessionIndexItem = memo(function DirectSessionIndexItem({
             {sessionMetaVisible ? (
               <span className={styles.conversationMetaRow}>
                 <span className={styles.conversationMetaMain}>
-                  {sessionIsChild ? (
-                    <span className={`${styles.conversationKindBadge} ${styles.conversationKindBadgeChild}`} title={kindLabel} aria-label={kindLabel}>
-                      <MessageCircle size={10} aria-hidden="true" />
-                    </span>
-                  ) : null}
                   {sessionAgentMeta ? <span>{sessionAgentMeta}</span> : null}
                   {sessionFunctionVisible ? (
                     <span className={`${styles.agentRoleTag} ${agentRoleToneClass(sessionDisplay.tone)}`} title={sessionDisplay.functionLabel}>
@@ -515,11 +495,6 @@ export const DirectSessionIndexItem = memo(function DirectSessionIndexItem({
               {sessionMetaVisible ? (
                 <span className={styles.conversationMetaRow}>
                   <span className={styles.conversationMetaMain}>
-                    {sessionIsChild ? (
-                      <span className={`${styles.conversationKindBadge} ${styles.conversationKindBadgeChild}`} aria-label={kindLabel}>
-                        <MessageCircle size={10} aria-hidden="true" />
-                      </span>
-                    ) : null}
                     {sessionAgentMeta ? <span>{sessionAgentMeta}</span> : null}
                     {sessionFunctionVisible ? (
                       <span className={`${styles.agentRoleTag} ${agentRoleToneClass(sessionDisplay.tone)}`}>

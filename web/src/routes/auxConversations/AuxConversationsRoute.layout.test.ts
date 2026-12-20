@@ -105,8 +105,8 @@ describe("AuxConversationsRoute layout contract", () => {
     expect(apiSource).toContain('body: JSON.stringify({ initiator: "user" })');
   });
 
-  it("opens child sessions in the chat workbench instead of a second event stream", () => {
-    expect(routeSource).toContain("childSessionHref(selectedTask.childSessionId)");
+  it("opens execution sessions in the chat workbench instead of a second event stream", () => {
+    expect(routeSource).toContain("sessionHref(selectedExecutionSessionId)");
     expect(apiSource).toContain("export function childSessionHref");
     expect(apiSource).toContain("/chat?session=");
     expect(routeSource).not.toContain("EventSource");
@@ -121,13 +121,13 @@ describe("AuxConversationsRoute layout contract", () => {
     expect(routeSource).toContain("includeSecondary: false");
     // Aux keeps its own cache key: the snapshot must never overwrite the
     // /chat live-transcript cache entries.
-    expect(routeSource).toContain('queryKey: ["aux-session-detail", selectedChildSessionId]');
+    expect(routeSource).toContain('queryKey: ["aux-session-detail", selectedExecutionSessionId]');
     // Poll discipline mirrors the task list: live 4s beats only, background off,
     // ended tasks take a single snapshot.
-    expect(routeSource).toContain("refetchInterval: selectedChildSessionId && selectedIsLive");
+    expect(routeSource).toContain("refetchInterval: selectedExecutionSessionId && selectedIsLive");
     expect(routeSource).toContain("refetchIntervalInBackground: false");
     // The synthetic timeline is the no-stream fallback only.
-    expect(routeSource).toContain("selectedChildSessionId ?");
+    expect(routeSource).toContain("selectedExecutionSessionId ?");
   });
 
   it("keeps the route local and shell-language only", () => {

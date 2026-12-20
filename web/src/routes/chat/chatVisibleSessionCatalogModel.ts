@@ -19,12 +19,11 @@ export function mergeArchivedSessionSummaries(
 
 export function mergeAllVisibleSessions(
   sessions: SessionSummary[] | undefined,
-  childSessions: SessionSummary[] | undefined,
   pendingArchiveAgentIds: ReadonlySet<string>,
   options?: { includeArchivedSessions?: boolean; activeSessionId?: string | null; activeDetail?: SessionDetail },
 ): SessionSummary[] {
   const activeDetail = options?.activeDetail && options.activeDetail.id === options.activeSessionId ? options.activeDetail : undefined;
-  const merged = [...(sessions ?? []), ...(childSessions ?? []), ...(activeDetail ? [sessionSummaryFromDetail(activeDetail)] : [])];
+  const merged = [...(sessions ?? []), ...(activeDetail ? [sessionSummaryFromDetail(activeDetail)] : [])];
   return (filterOutTombstonedSessions(merged) ?? [])
     .filter((session) => isVisibleDirectSession(session, options))
     .filter((session) => !pendingArchiveAgentIds.has(String(session.agentId || "").trim()))

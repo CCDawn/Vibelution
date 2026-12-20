@@ -1,10 +1,20 @@
 import type { ActiveWorkIndicatorItem } from "../../app/systemStatus";
 import type { RuntimeTaskCard } from "../../api/runtimeTasks";
 
+export function runtimeTaskExecutionSessionId(task: RuntimeTaskCard | null | undefined): string {
+  const targetSessionId = String(task?.targetSessionId || "").trim();
+  return targetSessionId || String(task?.childSessionId || "").trim();
+}
+
+export function runtimeTaskSourceSessionId(task: RuntimeTaskCard | null | undefined): string {
+  const sourceSessionId = String(task?.sourceSessionId || "").trim();
+  return sourceSessionId || String(task?.parentSessionId || "").trim();
+}
+
 /**
  * Active-work chat entries retain their native /chat destination. Resolve the
- * session from that route so nested child-session tasks can collapse into the
- * existing, richer active-work link without guessing from a run id.
+ * session from that route so dispatched tasks can collapse into the existing,
+ * richer active-work link without guessing from a run id.
  */
 export function activeWorkSessionIdentity(item: ActiveWorkIndicatorItem): string {
   if (item.kind !== "chat" || !item.href) {
@@ -29,8 +39,8 @@ export function deduplicateRuntimeTasksByActiveWork(
     return tasks;
   }
   return tasks.filter((task) => {
-    const childSessionId = String(task.childSessionId || "").trim();
-    return !childSessionId || !activeSessionIds.has(childSessionId);
+    const executionSessionId = runtimeTaskExecutionSessionId(task);
+    return !executionSessionId || !activeSessionIds.has(executionSessionId);
   });
 }
 

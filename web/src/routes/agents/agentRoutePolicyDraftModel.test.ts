@@ -5,6 +5,8 @@ import {
   applyBundleToPolicyDraft,
   defaultMemoryPolicy,
   defaultToolPolicy,
+  delegationPolicyDraftEqualsAgent,
+  delegationPolicyDraftEqualsDraft,
   delegationPolicyDraftFromAgent,
   membershipDraftEqualsWorkspace,
   membershipDraftFromWorkspace,
@@ -111,8 +113,9 @@ describe("agentRoutePolicyDraftModel", () => {
     expect(memoryPolicyDraftEqualsDraft(disabledDraft, disabledDraft)).toBe(true);
 
     const delegation = delegationPolicyDraftFromAgent(agent);
-    expect(delegation.allowSubagents).toBe(true);
-    expect(delegation.maxConcurrent).toBe(2);
+    expect(delegation).toEqual({ allowWakeMessages: true });
+    expect(delegationPolicyDraftEqualsAgent({ allowWakeMessages: true }, agent)).toBe(true);
+    expect(delegationPolicyDraftEqualsDraft({ allowWakeMessages: true }, { allowWakeMessages: false })).toBe(false);
 
     const supervision = supervisionPolicyDraftFromAgent(agent);
     expect(supervision.reviewMode).toBe("required");

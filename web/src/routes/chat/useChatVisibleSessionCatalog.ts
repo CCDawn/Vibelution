@@ -12,7 +12,6 @@ import {
 
 export type UseChatVisibleSessionCatalogInput = {
   sessions: SessionSummary[] | undefined;
-  childSessions: SessionSummary[] | undefined;
   pendingArchiveAgentIds: ReadonlySet<string>;
   archiveVisibleAgents: readonly AgentInstance[];
   activeSessionId: string | null;
@@ -32,7 +31,6 @@ export type UseChatVisibleSessionCatalogResult = {
 
 export function useChatVisibleSessionCatalog({
   sessions,
-  childSessions,
   pendingArchiveAgentIds,
   archiveVisibleAgents,
   activeSessionId,
@@ -47,12 +45,11 @@ export function useChatVisibleSessionCatalog({
   // Use that matching detail only while its row is missing from the catalog.
   const activeDetailFallback = detail?.id === activeSessionId
     && !sessions?.some((session) => session.id === activeSessionId)
-    && !childSessions?.some((session) => session.id === activeSessionId)
     ? detail : undefined;
 
   const allVisibleSessions = useMemo(
-    () => mergeAllVisibleSessions(sessions, childSessions, pendingArchiveAgentIds, { includeArchivedSessions, activeSessionId, activeDetail: activeDetailFallback }),
-    [activeDetailFallback, activeSessionId, childSessions, includeArchivedSessions, pendingArchiveAgentIds, sessions],
+    () => mergeAllVisibleSessions(sessions, pendingArchiveAgentIds, { includeArchivedSessions, activeSessionId, activeDetail: activeDetailFallback }),
+    [activeDetailFallback, activeSessionId, includeArchivedSessions, pendingArchiveAgentIds, sessions],
   );
 
   const sessionsById = useMemo(

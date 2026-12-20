@@ -75,7 +75,6 @@ export const queryKeys = {
   // Nested under session(id) so session-scoped invalidations reach it by prefix.
   sessionBudgetParameters: (id: string) => ["sessions", id, "budget-parameters"] as const,
   sessionMessageCuration: (id: string) => ["sessions", id, "message-curation"] as const,
-  sessionChildSessions: (id: string) => ["sessions", id, "child-sessions"] as const,
   sessionRightRail: (id: string) => ["sessions", id, "right-rail"] as const,
   // Trailing secondary side lists (inbox / governance / group / next-state).
   // Nested under session(id) so session-scoped invalidations reach it by prefix.

@@ -1,25 +1,23 @@
-import { Bell, Code2, FileDiff, FileSearch, Globe, ListTodo, MessageSquare, PanelRightClose, Plus, Search, Terminal, X } from "lucide-react";
+import { Bell, Code2, FileDiff, FileSearch, Globe, ListTodo, PanelRightClose, Plus, Search, Terminal, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
-import { createSessionChild, fetchSessionDetail, listSessionChildSessions, submitSessionMessage } from "../../api/chat";
+import { fetchSessionDetail, submitSessionMessage } from "../../api/chat";
 import { fetchFileContent } from "../../api/files";
 import { queryKeys } from "../../api/queryKeys";
-import type { ConversationMessage, FileContent, GitFileDiff, SessionActiveTask, SessionQueuedTurn, SessionSummary } from "../../api/types";
+import type { ConversationMessage, FileContent, GitFileDiff, SessionActiveTask, SessionQueuedTurn } from "../../api/types";
 import {
   VButton,
   VDropdownMenu,
   VEmptyState,
   VIconButton,
   VInput,
-  VRouteLinkButton,
   VSurface,
   VTextarea,
 } from "../../components/vui";
 import { assistantTurnIsInFlight } from "../chatTurnProtocol";
-import { useAdaptivePollingResolver, usePageVisibility, type PollingQuery } from "../../app/pollingPolicy";
-import { resolveSessionActivity, sessionActivityStatusLabel, sessionOwnsExecution } from "../sessionActivityState";
+import { sessionOwnsExecution } from "../sessionActivityState";
 import { SESSION_DETAIL_INITIAL_MESSAGE_LIMIT } from "./chatSessionDetailHelpers";
 import { ChatChangeRail } from "./ChatChangeRail";import type { CliAgentRunView, CliAgentTerminalSession } from "./cliAgentRunModel";
 import { encodeUtf8Base64 } from "./chatComposerSubmitModel";
@@ -32,23 +30,15 @@ import {
   closeAllChatRightRailTabs,
   closeChatRightRailTab,
   closeOtherChatRightRailTabs,
-  consumeChatRightRailSideDraft,
   normalizeChatRightRailBrowserUrl,
   openChatRightRailTab,
-  openFreshChatRightRailSideTab,
   projectChatRightRailDevtools,
-  rememberChatRightRailSideChild,
   reorderChatRightRailTab,
   searchChatRightRailTabs,
   type ChatRightRailDevtoolsInput,
   type ChatRightRailKind,
   type ChatRightRailModel,
-  type ChatRightRailTab,
-  confirmChatRightRailSideReadback,
-  trackChatRightRailSideSubmission,
-  updateChatRightRailSideDraft,
 } from "./chatRightRailModel";
-import { isTempSessionId } from "../sessionOptimisticIds";
 import styles from "./ChatRightRail.styles";
 
 import { isProjectUtilityKind } from "../../app/projectUtilityRail";
@@ -64,7 +54,7 @@ import {
 import { ProjectUtilityPanel } from "./ProjectUtilityPanel";
 
 const LAUNCHER_ICONS: Partial<Record<ChatRightRailKind, typeof Search>> = {
-  side: MessageSquare, review: FileSearch, terminal: Terminal, browser: Globe, devtools: Code2,
+  review: FileSearch, terminal: Terminal, browser: Globe, devtools: Code2,
   project_tasks: ListTodo, project_git: FileDiff, project_notices: Bell,
 };
 
@@ -75,17 +65,6 @@ const CliAgentRunTerminalPanel = lazy(() =>
 );
 
 export type ChatRightRailSideClient = {
-  createChild: (
-    sessionId: string,
-    payload: {
-      userRequest: string;
-      taskTitle: string;
-      autoStart: boolean;
-      switchToChild: boolean;
-      source: string;
-      announceOnParent: boolean;
-    },
-  ) => Promise<{ childSessionId: string; parentSessionId: string }>;
   submit: (sessionId: string, content: string) => Promise<void>;
   fetchDetail: (
     sessionId: string,
@@ -104,7 +83,6 @@ export type ChatRightRailSideClient = {
 };
 
 const defaultSideClient: ChatRightRailSideClient = {
-  createChild: (sessionId, payload) => createSessionChild(sessionId, payload),
   submit: async (sessionId, content) => {
     await submitSessionMessage(sessionId, {
       content,
@@ -212,176 +190,69 @@ function sideChatDetailIsInFlight(detail: ChatRightRailSessionDetail | undefined
 
 function RailThread({
   boundSessionId,
-  parentSessionId,
-  createOnSend,
   lang,
-  onBound,
   client,
-  initialDraft = "",
-  initialDraftRevision = 0,
-  pendingReadbackGeneration,
-  autoSend = false,
-  onDraftConsumed,
-  onDraftChange,
-  onSubmissionTracked,
-  onSubmissionReadback,
   emptyText,
 }: {
   boundSessionId: string;
-  parentSessionId: string;
-  createOnSend: boolean;
   lang: "zh" | "en";
-  onBound: (childSessionId: string) => void;
   client: ChatRightRailSideClient;
-  initialDraft?: string;
-  initialDraftRevision?: number;
-  pendingReadbackGeneration?: number;
-  autoSend?: boolean;
-  onDraftConsumed?: () => void;
-  onDraftChange?: (draft: string, expectedRevision?: number) => void;
-  onSubmissionTracked?: () => void;
-  onSubmissionReadback?: (generation: number) => void;
   emptyText?: string;
 }) {
-  const [draft, setDraft] = useState(initialDraft);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const bootedDraft = useRef(false);
+  const [draft, setDraft] = useState("");
   const [pendingLine, setPendingLine] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const queryClient = useQueryClient();
   const detailQueryKey = useMemo(
     () => queryKeys.sessionRightRail(boundSessionId || "none"),
     [boundSessionId],
   );
-  const onSubmissionReadbackRef = useRef(onSubmissionReadback);
-  onSubmissionReadbackRef.current = onSubmissionReadback;
   const copy = lang === "zh"
     ? {
       placeholder: "问一句",
       send: "发送",
-      empty: "写一句，就会在右栏里新开一场辅助对话。中间的记录不会改。",
+      empty: "这场会话还没有内容。",
       pending: "正在回复",
-      failed: "辅助对话没有发出去",
-      temp: "会话还在创建，稍后再开辅助对话。",
+      failed: "发送失败",
     }
     : {
       placeholder: "Ask here",
       send: "Send",
-      empty: "Send a line to start a side chat in this column. The center transcript stays as it is.",
+      empty: "This chat is empty.",
       pending: "Replying",
-      failed: "The side chat was not sent",
-      temp: "This chat is still being created.",
+      failed: "Could not send",
     };
   const detailQuery = useQuery({
     queryKey: detailQueryKey,
     enabled: Boolean(boundSessionId),
     queryFn: ({ signal }) => client.fetchDetail(boundSessionId, signal),
     refetchOnMount: "always",
-    refetchInterval: (query) => (
-      pendingReadbackGeneration == null && sideChatDetailIsInFlight(query.state.data)
-        ? 1200
-        : false
-    ),
+    refetchInterval: (query) => (sideChatDetailIsInFlight(query.state.data) ? 1200 : false),
   });
   const detail = detailQuery.data;
-
-  useEffect(() => {
-    if (!boundSessionId || pendingReadbackGeneration == null) {
-      return;
-    }
-    const generation = pendingReadbackGeneration;
-    let active = true;
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    const readback = async () => {
-      await queryClient.cancelQueries({ queryKey: detailQueryKey, exact: true });
-      if (!active) {
-        return;
-      }
-      const result = await detailQuery.refetch({ cancelRefetch: true });
-      if (!active) {
-        return;
-      }
-      if (result.isSuccess && result.data) {
-        onSubmissionReadbackRef.current?.(generation);
-        return;
-      }
-      retryTimer = setTimeout(() => void readback(), 1200);
-    };
-    void readback();
-    return () => {
-      active = false;
-      if (retryTimer) {
-        clearTimeout(retryTimer);
-      }
-      void queryClient.cancelQueries({ queryKey: detailQueryKey, exact: true });
-    };
-  }, [boundSessionId, detailQuery.refetch, detailQueryKey, pendingReadbackGeneration, queryClient]);
   const lines = chatRightRailTranscriptLines(detail?.messages ?? []);
   useEffect(() => {
     if (pendingLine && lines.some((line) => line.role === "user" && line.text === pendingLine)) {
       setPendingLine("");
     }
   }, [lines, pendingLine]);
-  const blocked = isTempSessionId(parentSessionId);
   const sendText = async (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || sending || blocked) {
+    if (!trimmed || sending || !boundSessionId) {
       return;
     }
-    const submittedDraftRevision = initialDraftRevision;
     setSending(true);
     setError("");
     try {
-      if (createOnSend && !boundSessionId) {
-        const created = await client.createChild(parentSessionId, {
-          userRequest: trimmed,
-          taskTitle: trimmed.slice(0, 80),
-          autoStart: true,
-          switchToChild: false,
-          source: "side_pane",
-          announceOnParent: false,
-        });
-        const childSessionId = created.childSessionId.trim();
-        if (!childSessionId) {
-          throw new Error(copy.failed);
-        }
-        onBound(childSessionId);
-      } else if (boundSessionId) {
-        await client.submit(boundSessionId, trimmed);
-      } else {
-        throw new Error(copy.failed);
-      }
-      onSubmissionTracked?.();
+      await client.submit(boundSessionId, trimmed);
       setPendingLine(trimmed);
       setDraft("");
-      onDraftChange?.("", submittedDraftRevision);
     } catch (sendError) {
       setError(failureText(sendError, copy.failed));
     } finally {
       setSending(false);
     }
   };
-  const sendTextRef = useRef(sendText);
-  sendTextRef.current = sendText;
-  useEffect(() => {
-    if (bootedDraft.current) {
-      return;
-    }
-    bootedDraft.current = true;
-    const text = initialDraft.trim();
-    if (!text) {
-      return;
-    }
-    if (autoSend) {
-      onDraftConsumed?.();
-      if (!blocked) {
-        void sendTextRef.current(text);
-        return;
-      }
-    }
-    requestAnimationFrame(() => composerRef.current?.focus());
-  }, [autoSend, blocked, initialDraft, onDraftConsumed]);
   const onSubmit = async (event: FormEvent) => {
     event.preventDefault();
     await sendText(draft);
@@ -391,29 +262,20 @@ function RailThread({
       <div className={styles.transcript} aria-live="polite">
         {lines.length === 0 && !pendingLine ? <p className={styles.note}>{emptyText || copy.empty}</p> : null}
         {lines.map((line) => (
-          <p
-            key={line.id}
-            className={line.role === "user" ? styles.bubbleUser : styles.bubbleAssistant}
-          >
+          <p key={line.id} className={line.role === "user" ? styles.bubbleUser : styles.bubbleAssistant}>
             {line.text || (line.pending ? copy.pending : "")}
           </p>
         ))}
         {pendingLine ? <p className={styles.bubbleUser}>{pendingLine}</p> : null}
         {error ? <p className={styles.error} role="alert">{error}</p> : null}
-        {blocked ? <p className={styles.note}>{copy.temp}</p> : null}
       </div>
       <div className={styles.composer}>
         <VTextarea
-          ref={composerRef}
           aria-label={copy.placeholder}
           rows={2}
           value={draft}
-          disabled={sending || blocked}
-          onChange={(event) => {
-            const value = event.target.value;
-            setDraft(value);
-            onDraftChange?.(value);
-          }}
+          disabled={sending}
+          onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -421,7 +283,7 @@ function RailThread({
             }
           }}
         />
-        <VButton type="submit" density="compact" isDisabled={!draft.trim() || sending || blocked} isPending={sending}>
+        <VButton type="submit" density="compact" isDisabled={!draft.trim() || sending} isPending={sending}>
           {copy.send}
         </VButton>
       </div>
@@ -471,113 +333,6 @@ function ChatRightRailFileBody({
       {fileQuery.data?.truncated ? <p className={styles.note}>{copy.fileTruncated}</p> : null}
       {fileQuery.data && !fileQuery.data.content ? <p className={styles.note}>{copy.fileEmpty}</p> : null}
       {fileQuery.data?.content ? <pre className={styles.fileBody}>{fileQuery.data.content}</pre> : null}
-    </div>
-  );
-}
-
-type DirectoryRow = {
-  id: string;
-  title: string;
-  summary: string;
-  source: SessionSummary;
-};
-
-function directoryRows(sessions: SessionSummary[]): DirectoryRow[] {
-  return sessions.flatMap((session) => {
-    const id = String(session.id || "").trim();
-    if (!id) {
-      return [];
-    }
-    return [{
-      id,
-      title: String(session.taskTitle || session.title || id).trim() || id,
-      source: session,
-      summary: String(session.resultCard?.summary || session.taskSummary || "").trim(),
-    }];
-  });
-}
-
-function rightRailDirectoryQueryPinned(query: PollingQuery): boolean {
-  const rows = query.state.data as SessionSummary[] | undefined;
-  return Array.isArray(rows) && rows.some((row) => sessionOwnsExecution(row));
-}
-
-function ChatRightRailDirectoryBody({
-  sessionId,
-  live,
-  lang,
-  copy,
-  onOpenItem,
-}: {
-  sessionId: string;
-  live: boolean;
-  lang: "zh" | "en";
-  copy: {
-    directory: string;
-    directoryOpen: string;
-    directoryLoading: string;
-    directoryError: string;
-    directoryRunning: string;
-    directoryEnded: string;
-    directoryRunningEmpty: string;
-    directoryEndedEmpty: string;
-  };
-  onOpenItem: (item: DirectoryRow) => void;
-}) {
-  const pageVisible = usePageVisibility();
-  const directoryRefetchInterval = useAdaptivePollingResolver({
-    foregroundMs: live ? 3_000 : false,
-    backgroundMs: false,
-    pageVisible,
-    pinnedForQuery: rightRailDirectoryQueryPinned,
-  });
-  const directoryQuery = useQuery({
-    queryKey: queryKeys.sessionChildSessions(sessionId || "none"),
-    queryFn: () => listSessionChildSessions(sessionId),
-    enabled: Boolean(sessionId),
-    refetchInterval: directoryRefetchInterval,
-    refetchIntervalInBackground: false,
-  });
-  const rows = directoryRows(directoryQuery.data ?? []);
-  const running = rows.filter((row) => sessionOwnsExecution(row.source));
-  const ended = rows.filter((row) => ["idle", "settled"].includes(resolveSessionActivity(row.source).execution));
-  const unknown = rows.filter((row) => resolveSessionActivity(row.source).execution === "unknown");
-  const section = (title: string, items: DirectoryRow[], empty: string) => (
-    <>
-      <p className={styles.searchHeading}>{`${title} · ${items.length}`}</p>
-      {items.length ? (
-        <ul className={styles.launcherList}>
-          {items.map((item) => (
-            <li key={item.id}>
-              <VButton
-                type="button"
-                variant="ghost"
-                contentLayout="plain"
-                className={styles.launcherButton}
-                onClick={() => onOpenItem(item)}
-              >
-                {`${item.title} · ${sessionActivityStatusLabel(resolveSessionActivity(item.source), lang)}`}
-              </VButton>
-              {item.summary ? <p className={styles.note}>{item.summary}</p> : null}
-            </li>
-          ))}
-        </ul>
-      ) : directoryQuery.isPending ? null : (
-        <p className={styles.note}>{empty}</p>
-      )}
-    </>
-  );
-  return (
-    <div className={styles.plain}>
-      {directoryQuery.isPending ? <p className={styles.note}>{copy.directoryLoading}</p> : null}
-      {directoryQuery.isError ? <p className={styles.error} role="alert">{copy.directoryError}</p> : null}
-      {section(copy.directoryRunning, running, copy.directoryRunningEmpty)}
-      {section(copy.directoryEnded, ended, copy.directoryEndedEmpty)}
-      {unknown.length ? section(lang === "zh" ? "状态未知" : "Unknown state", unknown, "") : null}
-      <p className={styles.note}>{copy.directory}</p>
-      <VRouteLinkButton to="/aux" variant="ghost" density="compact">
-        {copy.directoryOpen}
-      </VRouteLinkButton>
     </div>
   );
 }
@@ -639,14 +394,6 @@ export function ChatRightRail({
       fileEmpty: "这个文件是空的",
       fileTruncated: "只显示了前面一部分",
       contextualEmpty: "这场对话还没有打开这项内容",
-      directory: "这项任务的详情在辅助对话中心。",
-      directoryOpen: "打开辅助对话中心",
-      directoryLoading: "正在读取子会话",
-      directoryError: "子会话列表没有读出来",
-      directoryRunning: "进行中",
-      directoryEnded: "已结束",
-      directoryRunningEmpty: "现在没有正在进行的子会话",
-      directoryEndedEmpty: "还没有结束的子会话",
       movedToSessionBar: "已放到上方会话栏",
     }
     : {
@@ -677,14 +424,6 @@ export function ChatRightRail({
       fileEmpty: "This file is empty",
       fileTruncated: "Showing the first part only",
       contextualEmpty: "This chat has not opened that yet",
-      directory: "Details for this task are in the side-chat center.",
-      directoryOpen: "Open the side-chat center",
-      directoryLoading: "Reading side sessions",
-      directoryError: "The side-session list could not be loaded",
-      directoryRunning: "Running",
-      directoryEnded: "Finished",
-      directoryRunningEmpty: "Nothing is running",
-      directoryEndedEmpty: "Nothing has finished",
       movedToSessionBar: "Open in the session bar",
     };
   const active = activeChatRightRailTab(model);
@@ -693,13 +432,7 @@ export function ChatRightRail({
   const devtoolsView = projectChatRightRailDevtools(devtools, lang);
   const browserUrl = active?.kind === "browser" ? normalizeChatRightRailBrowserUrl(active.url || "") : null;
   const activate = (kind: ChatRightRailKind) => {
-    if (kind === "side") {
-      onModelChange((current) => openFreshChatRightRailSideTab(current, {
-        titleBase: chatRightRailKindLabel("side", lang),
-      }));
-    } else {
-      onModelChange(openKind(model, kind, lang));
-    }
+    onModelChange(openKind(model, kind, lang));
     setSearchOpen(false);
   };
   const visibleRailTabs = model.tabs.filter((tab) => tab.host !== "center");
@@ -734,12 +467,9 @@ export function ChatRightRail({
           <RailThread
             key={`docked:${otherDockedSession.sessionId}`}
             boundSessionId={otherDockedSession.sessionId}
-            parentSessionId={sessionId}
-            createOnSend={false}
             lang={lang}
             client={sideClient}
             emptyText={lang === "zh" ? "这场会话还没有内容。" : "This chat is empty."}
-            onBound={() => undefined}
           />
         ) : null}
         {showRailPane ? (
@@ -815,50 +545,6 @@ export function ChatRightRail({
               onSelect={review.onSelectGitFile}
             />
           </div>
-        ) : null}
-        {active?.kind === "side" ? (
-          <RailThread
-            key={`${sessionId}:${active.id}`}
-            boundSessionId={active.childSessionId || ""}
-            parentSessionId={sessionId}
-            createOnSend
-            lang={lang}
-            client={sideClient}
-            initialDraft={active.draft || ""}
-            initialDraftRevision={active.draftRevision ?? 0}
-            pendingReadbackGeneration={active.pendingReadbackGeneration}
-            autoSend={Boolean(active.sendDraft)}
-            onDraftConsumed={() => {
-              const tabId = active.id;
-              onModelChange((current) => consumeChatRightRailSideDraft(current, tabId));
-            }}
-            onDraftChange={(draft, expectedRevision) => {
-              const tabId = active.id;
-              onModelChange((current) => updateChatRightRailSideDraft(current, tabId, draft, expectedRevision));
-            }}
-            onBound={(childSessionId) => {
-              const tabId = active.id;
-              onModelChange((current) => rememberChatRightRailSideChild(current, tabId, childSessionId));
-            }}
-            onSubmissionTracked={() => {
-              const tabId = active.id;
-              onModelChange((current) => trackChatRightRailSideSubmission(current, tabId));
-            }}
-            onSubmissionReadback={(generation) => {
-              const tabId = active.id;
-              onModelChange((current) => confirmChatRightRailSideReadback(current, tabId, generation));
-            }}
-          />
-        ) : null}
-        {active?.kind === "subagent" && active.targetId ? (
-          <RailThread
-            boundSessionId={active.targetId}
-            parentSessionId={sessionId}
-            createOnSend={false}
-            lang={lang}
-            client={sideClient}
-            onBound={() => undefined}
-          />
         ) : null}
         {active?.kind === "terminal" ? (
           <div className={styles.terminal}>
@@ -946,34 +632,10 @@ export function ChatRightRail({
             onOpenFile={onOpenFile}
           />
         ) : null}
-        {active?.kind === "directory" && sessionKind !== "child" ? (
-          <ChatRightRailDirectoryBody
-            sessionId={sessionId}
-            live
-            lang={lang}
-            copy={copy}
-            onOpenItem={(item) => {
-              onModelChange((current) => openChatRightRailTab(current, {
-                kind: "subagent",
-                title: item.title,
-                targetId: item.id,
-              }));
-            }}
-          />
-        ) : null}
-        {active?.kind === "directory" && sessionKind === "child" ? (
-          <div className={styles.plain}>
-            <p className={styles.note}>{active.title}</p>
-            <p className={styles.note}>{copy.directory}</p>
-            <VRouteLinkButton to="/aux" variant="ghost" density="compact">
-              {copy.directoryOpen}
-            </VRouteLinkButton>
-          </div>
-        ) : null}
         {active?.kind === "plan" ? (
           <VEmptyState title={copy.contextualEmpty} />
         ) : null}
-        {active && (active.kind === "workflow" || active.kind === "trajectory" || active.kind === "bash" || (active.kind === "subagent" && !active.targetId)) ? (
+        {active && (active.kind === "workflow" || active.kind === "trajectory" || active.kind === "bash") ? (
           <VEmptyState title={copy.contextualEmpty} />
         ) : null}
         </>

@@ -316,7 +316,6 @@ export const ConversationView = React.memo(function ConversationView({
   composerCacheUsage = null,
   onOpenComposerContextDetail,
   onCreateSession,
-  onOpenSideChat,
   onOpenRailFile,
   turnError,
   submitLabel,
@@ -556,7 +555,6 @@ export const ConversationView = React.memo(function ConversationView({
     timelineRef,
     composerInputRef,
     onComposerChange,
-    onOpenSideChat,
     onAddComposerReference,
     copyText: copyTextToClipboard,
   });
@@ -1911,7 +1909,6 @@ export const ConversationView = React.memo(function ConversationView({
           composerCacheUsage={composerCacheUsage}
           onOpenComposerContextDetail={onOpenComposerContextDetail}
           onCreateSession={onCreateSession}
-          onOpenSideChat={onOpenSideChat}
           turnError={turnError}
           submitLabel={submitLabel}
           submitPendingLabel={submitPendingLabel}

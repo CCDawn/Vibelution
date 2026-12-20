@@ -52,7 +52,6 @@ export type ChatSessionWorkspaceErrorGate = {
   hasBlockingError: boolean;
   blockingErrorMessage: string;
   hasTransientError: boolean;
-  invalidChildSessionLinkMessage: string;
   transientErrorMessage: string;
 };
 
@@ -135,7 +134,6 @@ export function ChatSessionWorkspacePanel({
     hasBlockingError,
     blockingErrorMessage,
     hasTransientError,
-    invalidChildSessionLinkMessage,
     transientErrorMessage,
   } = errorGate;
   const {
@@ -203,16 +201,6 @@ export function ChatSessionWorkspacePanel({
 
   if (hasBlockingError) {
     return <VStateSurface className={styles.emptySurface} tone="error" title={blockingErrorMessage || (lang === "zh" ? "此会话已不可用" : "This session is unavailable")} />;
-  }
-
-  if (invalidChildSessionLinkMessage) {
-    return (
-      <VStateSurface
-        className={styles.emptySurface}
-        tone="unavailable"
-        title={invalidChildSessionLinkMessage}
-      />
-    );
   }
 
   if (workspaceActiveTab === "agent") {

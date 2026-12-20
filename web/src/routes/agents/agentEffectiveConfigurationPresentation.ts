@@ -230,25 +230,7 @@ export function focusedEffectiveValue(
     return { primary, secondary };
   }
   if (field.key === "delegation") {
-    if (record.allowSubagents !== true) return { primary: copy.disabled };
-    const concurrency = Number(record.maxConcurrent || 0);
-    const depth = Number(record.maxDepth || 0);
-    const primary = concurrency > 0
-      ? (lang === "zh" ? `最多 ${concurrency} 个并发` : `Up to ${concurrency} concurrent`)
-      : copy.enabled;
-    const contextModes = Array.isArray(record.allowedContextModes)
-      ? record.allowedContextModes.map((mode) => {
-          if (mode === "isolated") return lang === "zh" ? "隔离上下文" : "Isolated context";
-          if (mode === "fork") return lang === "zh" ? "分叉上下文" : "Forked context";
-          return String(mode);
-        }).join(" / ")
-      : "";
-    const secondary = uniqueParts([
-      depth > 0 ? (lang === "zh" ? `最大深度 ${depth}` : `Max depth ${depth}`) : "",
-      record.allowWakeMessages === true ? (lang === "zh" ? "允许唤醒消息" : "Wake messages allowed") : "",
-      contextModes,
-    ]).join(" · ");
-    return { primary, secondary: secondary || undefined };
+    return { primary: record.allowWakeMessages === true ? copy.enabled : copy.disabled };
   }
   if (field.key === "supervision") {
     if (record.supervisionEnabled !== true) return { primary: copy.disabled };

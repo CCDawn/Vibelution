@@ -47,8 +47,6 @@ describe("composer Enter delivery (running Enter sends immediately)", () => {
     onSafeGuidance?: () => void;
     onInterruptGuidance?: () => void;
     onSubmit: () => void;
-    onOpenSideChat?: (prompt: string, autoSend: boolean) => void;
-    withReference?: boolean;
   }) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -74,12 +72,6 @@ describe("composer Enter delivery (running Enter sends immediately)", () => {
             composerDisabled={false}
             composerPending={false}
             composerActionMode={options.actionMode}
-            composerReferences={options.withReference ? [{
-              referenceId: "side-ref",
-              kind: "session",
-              sessionId: "other-session",
-              title: "保留的主会话引用",
-            }] : undefined}
             onComposerChange={setValue}
             onSubmit={() => {
               options.onSubmit();
@@ -87,7 +79,6 @@ describe("composer Enter delivery (running Enter sends immediately)", () => {
             }}
             onSafeGuidance={options.onSafeGuidance}
             onInterruptGuidance={options.onInterruptGuidance}
-            onOpenSideChat={options.onOpenSideChat}
             onEditUserMessage={() => undefined}
           />
         </QueryClientProvider>
@@ -118,43 +109,6 @@ describe("composer Enter delivery (running Enter sends immediately)", () => {
       cancelable: true,
     }));
   }
-
-  it.each([
-    { actionMode: "send" as const, delivery: "enter", steer: false },
-    { actionMode: "stop" as const, delivery: "enter", steer: true },
-    { actionMode: "stop" as const, delivery: "enter", steer: false },
-    { actionMode: "stop" as const, delivery: "button", steer: true },
-    { actionMode: "stop" as const, delivery: "enter", steer: true, withReference: true },
-  ])("routes /side to the right rail in $actionMode mode via $delivery (steer=$steer)", async ({ actionMode, delivery, steer, withReference }) => {
-    const onSubmit = vi.fn();
-    const onSafeGuidance = vi.fn();
-    const onOpenSideChat = vi.fn();
-    const textarea = await renderEnterDeliveryComposer({
-      actionMode,
-      onSubmit,
-      onSafeGuidance: steer ? onSafeGuidance : undefined,
-      onOpenSideChat,
-      withReference,
-    });
-    await act(async () => typeIntoTextarea(textarea, "/side 查一下配置"));
-    await act(async () => {
-      if (delivery === "enter") {
-        pressEnter(textarea);
-      } else {
-        const primaryButton = container?.querySelector<HTMLButtonElement>('[data-testid="composer-primary-action"]');
-        expect(primaryButton).toBeTruthy();
-        primaryButton?.click();
-      }
-    });
-    expect(onOpenSideChat).toHaveBeenCalledWith("查一下配置", true);
-    expect(onSubmit).not.toHaveBeenCalled();
-    expect(onSafeGuidance).not.toHaveBeenCalled();
-    expect(textarea.value).toBe("");
-    if (withReference) {
-      // Side commands carry text, as in idle mode; parent payload stays in its composer.
-      expect(container?.textContent).toContain("保留的主会话引用");
-    }
-  });
 
   it("queues on Enter and steers on Ctrl/Cmd+Enter while a turn runs", async () => {
     const onSubmit = vi.fn();

@@ -88,10 +88,14 @@ function task(overrides: Partial<RuntimeTaskCard> & { taskId: string }): Runtime
 
 const runningTask = task({
   taskId: "task-running-1",
-  kind: "child_session",
+  kind: "session_task",
   status: "running",
-  title: "子任务：调研资料",
-  childSessionId: "child-session-1",
+  title: "会话任务：调研资料",
+  parentSessionId: "",
+  sourceSessionId: "source-1",
+  targetSessionId: "target-1",
+  turnId: "turn-1",
+  childSessionId: "",
   summary: "正在汇总候选资料",
   outputPath: "C:\\tmp\\aux-out.md",
 });
@@ -112,7 +116,7 @@ const endedChildTask = task({
   taskId: "task-ended-child-1",
   kind: "child_session",
   status: "succeeded",
-  title: "子任务：已归档",
+  title: "历史任务：已归档",
   childSessionId: "child-session-ended-1",
   startedAt: new Date(NOW - 3 * 3_600_000).toISOString(),
   endedAt: new Date(NOW - 2 * 3_600_000).toISOString(),
@@ -201,7 +205,7 @@ describe("AuxConversationsRoute", () => {
     runtimeApi.stopRuntimeTask.mockReset().mockResolvedValue({ accepted: true, taskId: "task-running-1", status: "stopping" });
     streamApi.fetchSessionDetailWindow.mockReset().mockImplementation(async (sessionId: string) => ({
       id: sessionId,
-      title: "子会话",
+      title: "会话任务",
       status: "running",
       taskSummary: "",
       defaultFileContext: "",
@@ -231,8 +235,8 @@ describe("AuxConversationsRoute", () => {
     await flushUntil(() => runtimeApi.listRuntimeTasksRevisionAware.mock.calls.length > 0);
     expect(host!.textContent).toContain("正在运行");
     expect(host!.textContent).toContain("已结束");
-    expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("子任务：调研资料");
-    expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("子会话");
+    expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("会话任务：调研资料");
+    expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("会话任务");
     expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("运行中");
     expect(host!.querySelector('section[aria-label="正在运行"]')?.textContent).toContain("正在汇总候选资料");
     expect(host!.querySelector('section[aria-label="已结束"]')?.textContent).toContain("CLI 修复构建");
@@ -254,41 +258,46 @@ describe("AuxConversationsRoute", () => {
     );
   });
 
-  it("selects a child task and embeds the read-only conversation stream with the session link", async () => {
+  it("selects a session task and embeds the read-only execution stream with source and target details", async () => {
     await mountRoute();
     await act(async () => {
-      button("子任务：调研资料").click();
+      button("会话任务：调研资料").click();
     });
     await flushUntil(() => Boolean(host?.querySelector('[data-bridge-probe="lazy-conversation"]')));
     // The stream window rides the dedicated aux key, never the /chat cache.
     expect(streamApi.fetchSessionDetailWindow).toHaveBeenCalledWith(
-      "child-session-1",
+      "target-1",
       expect.objectContaining({ transcriptScope: "window", includeSecondary: false }),
     );
     // Identity + live follow-along: the task title stands in as the assistant
     // name, the human side uses the generic 用户 label, autoscroll on while live.
     const streamProps = conversationView.views[conversationView.views.length - 1];
-    expect(streamProps.sessionId).toBe("child-session-1");
-    expect(streamProps.assistantDisplayName).toBe("子任务：调研资料");
+    expect(streamProps.sessionId).toBe("target-1");
+    expect(streamProps.assistantDisplayName).toBe("会话任务：调研资料");
     expect(streamProps.userDisplayName).toBe("用户");
     expect(streamProps.autoScrollToLatest).toBe(true);
     expect((streamProps.messages as unknown[]).length).toBe(2);
     // Detail extras still ride the task endpoint even when the stream renders.
     await vi.waitFor(() => expect(runtimeApi.getRuntimeTask).toHaveBeenCalledWith("task-running-1"));
-    expect(host!.textContent).toContain("父会话");
+    expect(host!.textContent).toContain("来源会话");
+    expect(host!.textContent).toContain("source-1");
+    expect(host!.textContent).toContain("执行会话");
+    expect(host!.textContent).toContain("target-1");
+    expect(host!.textContent).toContain("轮次");
+    expect(host!.textContent).toContain("turn-1");
     expect(host!.textContent).toContain("正在汇总候选资料");
-    // The stream replaces the synthetic timeline for child-session tasks.
+    // The stream replaces the synthetic timeline when an execution session exists.
     expect(host!.querySelector('section[aria-label="对话流"]')).toBeTruthy();
     expect(host!.querySelector('section[aria-label="时间线"]')).toBeNull();
     // Full interactive session stays one click away.
-    const openLink = host!.querySelector<HTMLAnchorElement>('a[href="/chat?session=child-session-1"]');
-    expect(openLink, "child session link should exist").toBeTruthy();
+    const openLink = host!.querySelector<HTMLAnchorElement>('a[href="/chat?session=target-1"]');
+    expect(openLink, "execution session link should exist").toBeTruthy();
     expect(openLink!.textContent).toContain("在会话中打开");
     // Running task exposes the stop affordance.
     expect(button("停止任务")).toBeTruthy();
   });
 
-  it("keeps summary, output, pending messages and timeline for non-child tasks without a stream", async () => {
+  it("keeps summary, output, pending messages and timeline for other task kinds without a stream", async () => {
     await mountRoute();
     await act(async () => {
       button("CLI 修复构建").click();
@@ -296,14 +305,14 @@ describe("AuxConversationsRoute", () => {
     await flushUntil(() => Boolean(host?.textContent?.includes("待处理消息")));
     expect(host!.textContent).toContain("输出文件");
     expect(host!.querySelector('section[aria-label="时间线"]')?.textContent).toContain("任务已创建");
-    // No child session: no embedded stream and no snapshot fetch.
+    // No execution session: no embedded stream and no snapshot fetch.
     expect(host!.querySelector('section[aria-label="对话流"]')).toBeNull();
     expect(streamApi.fetchSessionDetailWindow).not.toHaveBeenCalled();
   });
 
-  it("fetches one snapshot for an ended child task with follow-along off", async () => {
+  it("fetches one snapshot for an ended historical child_session task with follow-along off", async () => {
     // Pin the list payload for the mount-time refetch too: the default mock
-    // would drop the ended child task from the directory after the first poll.
+    // would drop the ended historical task from the directory after the first poll.
     const endedPayload = listPayload({
       running: [],
       ended: { items: [endedChildTask, endedTask], total: 2, nextCursor: "" },
@@ -311,7 +320,7 @@ describe("AuxConversationsRoute", () => {
     runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(endedPayload);
     await mountRoute("/aux", endedPayload);
     await act(async () => {
-      button("子任务：已归档").click();
+      button("历史任务：已归档").click();
     });
     await flushUntil(() => Boolean(host?.querySelector('[data-bridge-probe="lazy-conversation"]')));
     expect(streamApi.fetchSessionDetailWindow).toHaveBeenCalledWith(
@@ -323,7 +332,39 @@ describe("AuxConversationsRoute", () => {
     expect(streamProps.autoScrollToLatest).toBe(false);
   });
 
-  it("polls the live child stream on the 4s beat and never refetches the ended one", async () => {
+  it("renders an accepted and cleaned session task without targetSessionId", async () => {
+    const cleanedTask = task({
+      taskId: "task-cleaned-1",
+      kind: "session_task",
+      status: "completed",
+      title: "已验收清理任务",
+      parentSessionId: "",
+      sourceSessionId: "source-cleaned",
+      turnId: "turn-cleaned",
+      startedAt: new Date(NOW - 3 * 3_600_000).toISOString(),
+      endedAt: new Date(NOW - 2 * 3_600_000).toISOString(),
+      summary: "已完成并通过验收",
+    });
+    const cleanedPayload = listPayload({
+      running: [],
+      ended: { items: [cleanedTask], total: 1, nextCursor: "" },
+    });
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(cleanedPayload);
+    runtimeApi.getRuntimeTask.mockResolvedValue(cleanedTask);
+    await mountRoute("/aux?taskId=task-cleaned-1", cleanedPayload);
+    await flushUntil(() => Boolean(host?.textContent?.includes("已验收清理任务")));
+
+    expect(host!.textContent).toContain("来源会话");
+    expect(host!.textContent).toContain("source-cleaned");
+    expect(host!.textContent).toContain("轮次");
+    expect(host!.textContent).toContain("turn-cleaned");
+    expect(host!.textContent).not.toContain("执行会话");
+    expect(host!.querySelector('section[aria-label="对话流"]')).toBeNull();
+    expect(host!.querySelector('a[href^="/chat?session="]')).toBeNull();
+    expect(streamApi.fetchSessionDetailWindow).not.toHaveBeenCalled();
+  });
+
+  it("polls the live execution stream on the 4s beat and never refetches the ended one", async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(NOW);
@@ -337,7 +378,7 @@ describe("AuxConversationsRoute", () => {
       });
       streamApi.fetchSessionDetailWindow.mockClear();
       await act(async () => {
-        button("子任务：调研资料").click();
+        button("会话任务：调研资料").click();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
@@ -349,9 +390,9 @@ describe("AuxConversationsRoute", () => {
       });
       expect(streamApi.fetchSessionDetailWindow.mock.calls.length).toBeGreaterThan(liveCallsAfterSelect);
 
-      // Switching to the ended child task: a single snapshot, no interval.
+      // Switching to the ended historical task: a single snapshot, no interval.
       await act(async () => {
-        button("子任务：已归档").click();
+        button("历史任务：已归档").click();
       });
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
@@ -374,15 +415,15 @@ describe("AuxConversationsRoute", () => {
     streamApi.fetchSessionDetailWindow.mockRejectedValue(new Error("快照接口 500"));
     await mountRoute();
     await act(async () => {
-      button("子任务：调研资料").click();
+      button("会话任务：调研资料").click();
     });
     await flushUntil(() => Boolean(host?.textContent?.includes("读取会话失败")));
     const streamSection = host!.querySelector('section[aria-label="对话流"]');
     expect(streamSection?.textContent).toContain("读取会话失败");
     expect(streamSection?.textContent).toContain("快照接口 500");
     // Only the stream area fails: title, actions and the session link survive.
-    expect(host!.textContent).toContain("子任务：调研资料");
-    expect(host!.querySelector('a[href="/chat?session=child-session-1"]')).toBeTruthy();
+    expect(host!.textContent).toContain("会话任务：调研资料");
+    expect(host!.querySelector('a[href="/chat?session=target-1"]')).toBeTruthy();
   });
 
   it("falls back to the task detail endpoint when the card is outside the list", async () => {
@@ -391,15 +432,15 @@ describe("AuxConversationsRoute", () => {
       "/aux?taskId=task-running-1",
       listPayload({ running: [], ended: { items: [], total: 0, nextCursor: "" } }),
     );
-    await flushUntil(() => Boolean(host?.textContent?.includes("子任务：调研资料")));
-    expect(host!.textContent).toContain("子任务：调研资料");
-    expect(host!.querySelector('a[href="/chat?session=child-session-1"]')).toBeTruthy();
+    await flushUntil(() => Boolean(host?.textContent?.includes("会话任务：调研资料")));
+    expect(host!.textContent).toContain("会话任务：调研资料");
+    expect(host!.querySelector('a[href="/chat?session=target-1"]')).toBeTruthy();
   });
 
   it("stops a running task through the confirm dialog and keeps the stopping hint until the status settles", async () => {
     await mountRoute();
     await act(async () => {
-      button("子任务：调研资料").click();
+      button("会话任务：调研资料").click();
     });
     await act(async () => {
       // The detail-pane stop button; the row-level one is covered separately.

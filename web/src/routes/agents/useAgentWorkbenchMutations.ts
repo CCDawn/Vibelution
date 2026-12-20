@@ -22,7 +22,6 @@ import { queryKeys } from "../../api/queryKeys";
 import type {
   AgentConfigWorkspace,
   AgentConfigWorkspaceAgent,
-  AgentDelegationPolicy,
   AgentSupervisionPolicy,
   MemoryPolicy,
   ToolPolicy,
@@ -465,16 +464,12 @@ export function useAgentWorkbenchMutations(options: UseAgentWorkbenchMutationsOp
   const updateRuntimePolicyMutation = useMutation({
     mutationFn: (payload: {
       agentId: string;
-      delegationPolicy: AgentDelegationPolicy;
+      delegationPolicy: { allowWakeMessages: boolean };
       supervisionPolicy: AgentSupervisionPolicy;
     }) =>
       updateAgent(payload.agentId, {
         delegationPolicy: {
-          allowSubagents: payload.delegationPolicy.allowSubagents,
-          maxConcurrent: payload.delegationPolicy.maxConcurrent,
-          maxDepth: payload.delegationPolicy.maxDepth,
           allowWakeMessages: payload.delegationPolicy.allowWakeMessages,
-          allowedContextModes: options.sortedIds(payload.delegationPolicy.allowedContextModes),
         },
         supervisionPolicy: {
           supervisionEnabled: payload.supervisionPolicy.supervisionEnabled,

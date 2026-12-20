@@ -1155,7 +1155,7 @@ it("anchors the back-to-bottom control to the timeline area corner as a floating
     expect(conversationStreamingResponseContentSource).toContain("language={language}");
     expect(conversationResponseBlocksSource).toContain("onOpenRailFile={onOpenRailFile}");
     expect(conversationStreamingResponseContentSource).toContain("onOpenRailFile={onOpenRailFile}");
-    expect(chatConversationSurfaceModelSource).toContain("onOpenRailFile: ordinaryChangeRail && detail.sessionKind !== \"child\" ? openOrdinaryRailFile : undefined");
+    expect(chatConversationSurfaceModelSource).toContain("onOpenRailFile: ordinaryChangeRail ? openOrdinaryRailFile : undefined");
   });
 
   it("keeps tool detail expansion work off collapsed renders", () => {

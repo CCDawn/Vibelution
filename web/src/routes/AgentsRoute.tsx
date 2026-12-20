@@ -29,7 +29,6 @@ import {
 import { fetchToolRegistry } from "../api/tools";
 import { queryKeys } from "../api/queryKeys";
 import {
-  AgentDelegationPolicy,
   AgentInboxMessage,
   AgentAvatarOptionsPayload,
   AgentAvatarUploadResponse,
@@ -248,7 +247,6 @@ import {
 } from "./agents/agentRouteManagementModel";
 import {
   buildAgentCapabilityPreview,
-  clampNumber,
   defaultMemoryPolicy,
   defaultToolPolicy,
   delegationPolicyDraftEqualsAgent,
@@ -1250,21 +1248,8 @@ export function AgentsRoute() {
     }));
   };
 
-  const updateDelegationPolicyDraft = (patch: Partial<AgentDelegationPolicyDraft>) => {
-    setDelegationPolicyDraft((current) => ({ ...current, ...patch }));
-  };
-
-  const toggleDelegationContextMode = (mode: "isolated" | "fork", selected: boolean) => {
-    setDelegationPolicyDraft((current) => {
-      const modes = new Set(current.allowedContextModes);
-      if (selected) {
-        modes.add(mode);
-      } else {
-        modes.delete(mode);
-      }
-      const nextModes = sortedIds(Array.from(modes)).filter((item) => item === "isolated" || item === "fork");
-      return { ...current, allowedContextModes: nextModes.length ? nextModes : ["isolated"] };
-    });
+  const updateAllowWakeMessagesDraft = (allowWakeMessages: boolean) => {
+    setDelegationPolicyDraft((current) => ({ ...current, allowWakeMessages }));
   };
 
   const updateSupervisionPolicyDraft = (patch: Partial<AgentSupervisionPolicyDraft>) => {
@@ -2717,16 +2702,10 @@ export function AgentsRoute() {
       },
       runtimePolicy: {
         copy: {
-          allowedContextModes: copy.allowedContextModes,
-          allowSubagents: copy.allowSubagents,
           allowWakeMessages: copy.allowWakeMessages,
           communication: copy.communication,
           context: copy.context,
-          delegation: copy.delegation,
-          delegationPolicyTitle: copy.delegationPolicyTitle,
           evidenceLevel: copy.evidenceLevel,
-          maxConcurrent: copy.maxConcurrent,
-          maxDepth: copy.maxDepth,
           requiresReview: copy.requiresReview,
           resetConfig: copy.resetConfig,
           reviewMode: copy.reviewMode,
@@ -2743,14 +2722,11 @@ export function AgentsRoute() {
         isPending: selectedAgentRuntimePolicyPending,
         canSave: canSaveRuntimePolicy,
         notice,
-        delegationPolicyDraft,
+        allowWakeMessages: delegationPolicyDraft.allowWakeMessages,
         supervisionPolicyDraft,
         inboxPendingCount: selectedAgent.agentInboxPendingCount ?? 0,
         groupContextEventCount: selectedAgent.groupContextEvents?.length ?? 0,
-        onUpdateDelegationPolicy: updateDelegationPolicyDraft,
-        onToggleDelegationContextMode: toggleDelegationContextMode,
-        onMaxConcurrentChange: (value) => updateDelegationPolicyDraft({ maxConcurrent: clampNumber(value, 0, 8, 0) }),
-        onMaxDepthChange: (value) => updateDelegationPolicyDraft({ maxDepth: clampNumber(value, 0, 4, 0) }),
+        onAllowWakeMessagesChange: updateAllowWakeMessagesDraft,
         onUpdateSupervisionPolicy: updateSupervisionPolicyDraft,
         onReset: () => {
           setDelegationPolicyDraft(delegationPolicyDraftFromAgent(selectedAgent));

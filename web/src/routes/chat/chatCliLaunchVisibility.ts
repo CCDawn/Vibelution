@@ -83,8 +83,6 @@ export function isChatCliLaunchVisible(
     && String(detail.status ?? "").trim().toLowerCase() !== "archived"
     && !detail.teamId
     && !detail.hiddenFromIndex
-    && !detail.parentSessionId
-    && (!detail.sessionKind || detail.sessionKind === "main")
     && (
       !detail.conversationIndexKind
       || detail.conversationIndexKind === "user_chat"

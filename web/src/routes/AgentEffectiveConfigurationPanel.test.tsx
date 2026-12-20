@@ -21,11 +21,11 @@ const fields = [
   },
   {
     key: "delegation",
-    label: "委派策略",
-    effectiveValue: { allowSubagents: true, maxConcurrent: 3, maxDepth: 2 },
-    source: { kind: "system", id: "default", label: "系统默认委派策略" },
+    label: "消息唤醒",
+    effectiveValue: { allowWakeMessages: true },
+    source: { kind: "system", id: "default", label: "系统默认消息策略" },
     inheritanceChain: [
-      { kind: "system", id: "default", label: "系统默认委派策略", value: "default", active: true },
+      { kind: "system", id: "default", label: "系统默认消息策略", value: "default", active: true },
     ],
     status: "warning",
   },
@@ -45,8 +45,11 @@ describe("AgentEffectiveConfigurationPanel", () => {
     expect(markup).toContain("当前有效配置");
     expect(markup).toContain("gpt-5.6-terra");
     expect(markup).toContain("Agent 模型绑定");
-    expect(markup).toContain("可委派 · 并发 3 · 深度 2");
-    expect(markup).not.toContain('"maxConcurrent"');
+    expect(markup).toContain("允许唤醒消息");
+    expect(markup).not.toContain('"allowWakeMessages"');
+    expect(markup).not.toContain("委派策略");
+    expect(markup).not.toContain("并发");
+    expect(markup).not.toContain("深度");
     expect(markup).toContain('aria-label="当前有效配置说明"');
     expect(markup).not.toContain("<small");
     expect(markup).not.toContain("展示运行时实际生效");

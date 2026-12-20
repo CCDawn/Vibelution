@@ -119,12 +119,8 @@ const CONTEXT_TITLE_KINDS = new Set<ChatRightRailKind>([
 ]);
 
 export function chatRightRailLauncherKinds(sessionKind: string | undefined): ChatRightRailKind[] {
-  // Group rooms have no parent session for side chats; review, terminal,
-  // browser and devtools stay available.
-  if (sessionKind === "child" || sessionKind === "group") {
-    return CHAT_RIGHT_RAIL_LAUNCHER_KINDS.filter((kind) => kind !== "side");
-  }
-  return [...CHAT_RIGHT_RAIL_LAUNCHER_KINDS];
+  void sessionKind;
+  return CHAT_RIGHT_RAIL_LAUNCHER_KINDS.filter((kind) => kind !== "side");
 }
 
 export function chatRightRailKindLabel(kind: ChatRightRailKind, lang: "zh" | "en"): string {

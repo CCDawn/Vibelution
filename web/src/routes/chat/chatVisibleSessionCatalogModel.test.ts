@@ -29,18 +29,18 @@ describe("chatVisibleSessionCatalogModel", () => {
 
   it("projects a matching active detail while the catalog is missing", () => {
     const detail = session({ id: "active", title: "Cold entry" }) as never;
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(), { activeSessionId: "active", activeDetail: detail })).toMatchObject([{ id: "active", title: "Cold entry" }]);
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(), { activeSessionId: "other", activeDetail: detail })).toEqual([]);
-    expect(mergeAllVisibleSessions([session({ id: "active", title: "Directory" })], [], new Set(), { activeSessionId: "active", activeDetail: detail })[0].title).toBe("Directory");
+    expect(mergeAllVisibleSessions(undefined, new Set(), { activeSessionId: "active", activeDetail: detail })).toMatchObject([{ id: "active", title: "Cold entry" }]);
+    expect(mergeAllVisibleSessions(undefined, new Set(), { activeSessionId: "other", activeDetail: detail })).toEqual([]);
+    expect(mergeAllVisibleSessions([session({ id: "active", title: "Directory" })], new Set(), { activeSessionId: "active", activeDetail: detail })[0].title).toBe("Directory");
   });
 
   it("does not project deleted, archived, hidden or pending-archive fallback details", () => {
     const options = (overrides: Partial<SessionSummary> = {}) => ({ activeSessionId: "active", activeDetail: session({ id: "active", ...overrides }) as never });
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(), options({ archiveState: { status: "archived" }, readOnly: true }))).toEqual([]);
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(), options({ hiddenFromIndex: true }))).toEqual([]);
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(["agent-1"]), options())).toEqual([]);
+    expect(mergeAllVisibleSessions(undefined, new Set(), options({ archiveState: { status: "archived" }, readOnly: true }))).toEqual([]);
+    expect(mergeAllVisibleSessions(undefined, new Set(), options({ hiddenFromIndex: true }))).toEqual([]);
+    expect(mergeAllVisibleSessions(undefined, new Set(["agent-1"]), options())).toEqual([]);
     markSessionDeleteTombstone("active", { confirmed: true });
-    expect(mergeAllVisibleSessions(undefined, undefined, new Set(), options())).toEqual([]);
+    expect(mergeAllVisibleSessions(undefined, new Set(), options())).toEqual([]);
   });
   it("uses the archived directory metadata when an ordinary cached row has the same id", () => {
     const ordinary = session({ id: "other" });
@@ -53,18 +53,16 @@ describe("chatVisibleSessionCatalogModel", () => {
     const sessions = [ordinary];
     expect(mergeArchivedSessionSummaries(sessions, [])).toBe(sessions);
   });
-  it("mergeAllVisibleSessions dedupes, filters archived agents, and merges child sessions", () => {
+  it("mergeAllVisibleSessions dedupes and filters archived agents", () => {
     const pendingArchiveAgentIds = new Set(["agent-archived"]);
     const merged = mergeAllVisibleSessions(
-      [session({ id: "s1", agentId: "agent-1" }), session({ id: "s1", agentId: "agent-1" })],
-      [session({ id: "s2", agentId: "agent-2", parentSessionId: "root", rootSessionId: "root" })],
+      [session({ id: "s1", agentId: "agent-1" }), session({ id: "s1", agentId: "agent-1" }), session({ id: "s2", agentId: "agent-2" })],
       pendingArchiveAgentIds,
     );
     expect(merged.map((item) => item.id)).toEqual(["s1", "s2"]);
 
     const withoutArchived = mergeAllVisibleSessions(
       [session({ id: "s3", agentId: "agent-archived" })],
-      [],
       pendingArchiveAgentIds,
     );
     expect(withoutArchived).toEqual([]);

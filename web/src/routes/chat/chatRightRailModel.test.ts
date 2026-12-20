@@ -111,9 +111,8 @@ describe("chat right rail model", () => {
     }));
   });
 
-  it("hides side chat when the current session is already a child", () => {
+  it("never offers side chat in the launcher", () => {
     expect(chatRightRailLauncherKinds("main")).toEqual([
-      "side",
       "review",
       "terminal",
       "browser",

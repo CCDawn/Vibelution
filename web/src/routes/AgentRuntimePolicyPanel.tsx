@@ -1,10 +1,9 @@
-import type { AgentDelegationPolicy, AgentSupervisionPolicy } from "../api/types";
-import { VButton, VCheckbox, VFieldRow, VNativeInput, VSettingsFormPage, VStringSelect, VTooltip } from "../components/vui";
+import type { AgentSupervisionPolicy } from "../api/types";
+import { VButton, VCheckbox, VFieldRow, VSettingsFormPage, VStringSelect, VTooltip } from "../components/vui";
 import {
   agentConfigFormPageClass,
   agentConfigActionsClass,
   agentConfigContentClass,
-  agentConfigControlClass,
   agentConfigEditorClass,
   agentConfigFooterClass,
   agentConfigPrimaryButtonClass,
@@ -15,16 +14,10 @@ import {
 import styles from "./AgentRuntimePolicyPanel.styles";
 
 export type AgentRuntimePolicyPanelCopy = {
-  allowedContextModes: string;
-  allowSubagents: string;
   allowWakeMessages: string;
   communication: string;
   context: string;
-  delegation: string;
-  delegationPolicyTitle: string;
   evidenceLevel: string;
-  maxConcurrent: string;
-  maxDepth: string;
   requiresReview: string;
   resetConfig: string;
   reviewMode: string;
@@ -49,14 +42,11 @@ export type AgentRuntimePolicyPanelProps = {
   isPending: boolean;
   canSave: boolean;
   notice: AgentRuntimePolicyPanelNotice;
-  delegationPolicyDraft: AgentDelegationPolicy;
+  allowWakeMessages: boolean;
   supervisionPolicyDraft: AgentSupervisionPolicy;
   inboxPendingCount: number;
   groupContextEventCount: number;
-  onUpdateDelegationPolicy: (patch: Partial<AgentDelegationPolicy>) => void;
-  onToggleDelegationContextMode: (mode: "isolated" | "fork", selected: boolean) => void;
-  onMaxConcurrentChange: (value: string) => void;
-  onMaxDepthChange: (value: string) => void;
+  onAllowWakeMessagesChange: (value: boolean) => void;
   onUpdateSupervisionPolicy: (patch: Partial<AgentSupervisionPolicy>) => void;
   onReset: () => void;
   onSave: () => void;
@@ -72,14 +62,11 @@ export function AgentRuntimePolicyPanel({
   isPending,
   canSave,
   notice,
-  delegationPolicyDraft,
+  allowWakeMessages,
   supervisionPolicyDraft,
   inboxPendingCount,
   groupContextEventCount,
-  onUpdateDelegationPolicy,
-  onToggleDelegationContextMode,
-  onMaxConcurrentChange,
-  onMaxDepthChange,
+  onAllowWakeMessagesChange,
   onUpdateSupervisionPolicy,
   onReset,
   onSave,
@@ -117,7 +104,7 @@ export function AgentRuntimePolicyPanel({
   return (
     <VSettingsFormPage
       className={agentConfigFormPageClass}
-      ariaLabel={`${copy.delegation} · ${roleLabel}`}
+      ariaLabel={`${copy.communication} · ${roleLabel}`}
       title=""
       headerClassName="hidden"
       bodyClassName={agentConfigEditorClass}
@@ -126,60 +113,13 @@ export function AgentRuntimePolicyPanel({
     >
       <div className={agentConfigContentClass}>
         <section className={styles.fieldSection}>
-          <h3 aria-label={copy.delegationPolicyTitle}>{lang === "zh" ? "委派" : "Delegation"}</h3>
-          <VFieldRow label={copy.allowSubagents} className={agentConfigRowClass}>
-            <VCheckbox
-              aria-label={copy.allowSubagents}
-              isSelected={delegationPolicyDraft.allowSubagents}
-              onChange={(value) => onUpdateDelegationPolicy({ allowSubagents: value })}
-            />
-          </VFieldRow>
+          <h3>{copy.communication}</h3>
           <VFieldRow label={copy.allowWakeMessages} className={agentConfigRowClass}>
             <VCheckbox
               aria-label={copy.allowWakeMessages}
-              isSelected={delegationPolicyDraft.allowWakeMessages}
-              onChange={(value) => onUpdateDelegationPolicy({ allowWakeMessages: value })}
+              isSelected={allowWakeMessages}
+              onChange={onAllowWakeMessagesChange}
             />
-          </VFieldRow>
-          <VFieldRow label={copy.maxConcurrent} className={agentConfigRowClass}>
-            <VNativeInput
-              className={agentConfigControlClass}
-              type="number"
-              min={0}
-              max={8}
-              value={delegationPolicyDraft.maxConcurrent}
-              onChange={(event) => onMaxConcurrentChange(event.target.value)}
-            />
-          </VFieldRow>
-          <VFieldRow label={copy.maxDepth} className={agentConfigRowClass}>
-            <VNativeInput
-              className={agentConfigControlClass}
-              type="number"
-              min={0}
-              max={4}
-              value={delegationPolicyDraft.maxDepth}
-              onChange={(event) => onMaxDepthChange(event.target.value)}
-            />
-          </VFieldRow>
-          <VFieldRow label={copy.allowedContextModes} htmlFor="agent-runtime-context-isolated" className={agentConfigRowClass}>
-            <div className={styles.contextModes}>
-              <VCheckbox
-                id="agent-runtime-context-isolated"
-                aria-label={`${copy.allowedContextModes}: ${lang === "zh" ? "独立" : "Isolated"}`}
-                isSelected={delegationPolicyDraft.allowedContextModes.includes("isolated")}
-                onChange={(value) => onToggleDelegationContextMode("isolated", value)}
-              >
-                {lang === "zh" ? "独立" : "Isolated"}
-              </VCheckbox>
-              <VCheckbox
-                id="agent-runtime-context-fork"
-                aria-label={`${copy.allowedContextModes}: ${lang === "zh" ? "继承" : "Fork"}`}
-                isSelected={delegationPolicyDraft.allowedContextModes.includes("fork")}
-                onChange={(value) => onToggleDelegationContextMode("fork", value)}
-              >
-                {lang === "zh" ? "继承" : "Fork"}
-              </VCheckbox>
-            </div>
           </VFieldRow>
         </section>
         <section className={styles.fieldSection}>

@@ -1843,12 +1843,23 @@ describe("AgentsRoute layout contract", () => {
     expect(overviewResourcesStyles.item).toBeTruthy();
   });
 
-  it("edits Agent runtime delegation and supervision policies from the activity pane", () => {
+  it("edits Agent wake-message and supervision policies from the activity pane", () => {
     expect(routeSource).toContain("AgentDelegationPolicyDraft");
     expect(routeSource).toContain("AgentSupervisionPolicyDraft");
     expect(workbenchMutationsSource).toContain("delegationPolicy: {");
+    expect(workbenchMutationsSource).toContain("allowWakeMessages: payload.delegationPolicy.allowWakeMessages");
     expect(workbenchMutationsSource).toContain("supervisionPolicy: {");
-    expect(routeSource).toContain("copy.delegationPolicyTitle");
+    expect(workbenchMutationsSource).not.toContain("allowSubagents");
+    expect(workbenchMutationsSource).not.toContain("maxConcurrent");
+    expect(workbenchMutationsSource).not.toContain("maxDepth");
+    expect(workbenchMutationsSource).not.toContain("allowedContextModes");
+    expect(routeSource).toContain("copy.communication");
+    expect(routeSource).not.toContain("onMaxConcurrentChange");
+    expect(routeSource).not.toContain("onMaxDepthChange");
+    expect(runtimePolicyPanelSource).not.toContain("allowSubagents");
+    expect(runtimePolicyPanelSource).not.toContain("maxConcurrent");
+    expect(runtimePolicyPanelSource).not.toContain("maxDepth");
+    expect(runtimePolicyPanelSource).not.toContain("allowedContextModes");
     expect(routeSource).toContain("copy.supervisionPolicyTitle");
     expect(routeSource).toContain("copy.saveRuntimePolicy");
     expect(routeSource).toContain("updateRuntimePolicyMutation");

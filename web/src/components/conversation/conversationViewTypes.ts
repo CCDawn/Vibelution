@@ -217,11 +217,6 @@ export type ConversationViewProps = {
   onOpenComposerContextDetail?: () => void;
   /** Client-side /新会话 builtin: create a session and navigate to it. */
   onCreateSession?: () => void;
-  /**
-   * Ordinary-chat side column. Empty prompt opens a new side chat.
-   * A non-empty prompt is sent there when `send` is true, and only prefilled when false.
-   */
-  onOpenSideChat?: (draft: string, send: boolean) => void;
   /** Ordinary chat only. Opens this workspace file in the right column. */
   onOpenRailFile?: (path: string) => void;
   turnError?: SessionTurnError | null;

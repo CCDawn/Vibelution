@@ -70,8 +70,6 @@ describe("chatCliLaunchVisibility", () => {
       archiveState: { status: "archived", source: "agent_archive" },
     }],
     ["hidden from index", { hiddenFromIndex: true }],
-    ["child session", { parentSessionId: "parent-1", sessionKind: "child" }],
-    ["supervised session", { sessionKind: "supervised" }],
     ["team session", { teamId: "team-1" }],
     ["team agent index kind", { conversationIndexKind: "team_agent" }],
     ["hidden index kind", { conversationIndexKind: "hidden" }],
@@ -90,6 +88,14 @@ describe("chatCliLaunchVisibility", () => {
   ];
   it.each(hiddenCases)("hides the launch entry for %s", (_name, patch) => {
     expect(isChatCliLaunchVisible(patch ? sessionDetail(patch) : undefined)).toBe(false);
+  });
+
+  it("keeps legacy child and supervised session records eligible for CLI launch", () => {
+    expect(isChatCliLaunchVisible(sessionDetail({
+      parentSessionId: "parent-1",
+      sessionKind: "child",
+    }))).toBe(true);
+    expect(isChatCliLaunchVisible(sessionDetail({ sessionKind: "supervised" }))).toBe(true);
   });
 
   it("treats only explicit private agent roles as excluded", () => {
