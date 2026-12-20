@@ -11,10 +11,12 @@ import re
 
 from pydantic import Field, field_validator
 
-from core.infrastructure.tool_result import project_tool_result_for_model
+from core.infrastructure.tool_result import MODEL_HIDDEN_TEXT_PREFIXES, project_tool_result_for_model
 from core.web.services.external_management.contracts import DocumentationDescribeQuery
 
 _TARGET_CHARS = 3400
+_HIDDEN_TEXT_PREFIXES = tuple(prefix.lower() for prefix in MODEL_HIDDEN_TEXT_PREFIXES)
+_MAX_HIDDEN_PREFIX = max(len(prefix) for prefix in _HIDDEN_TEXT_PREFIXES)
 _PROTOCOL = (
     "本页只表示服务器已返回的有限文档，viewVersion=1。JSON Pointer 定位节点；offset/limit 按子节点或整段清洗后的字符跨度计数。"
     "默认 limit=512，实际页可能更小。nextOffset 是同一节点的续读位置，expected_document_digest 绑定 documentDigest。"
@@ -40,6 +42,25 @@ def _clean_text(value: str) -> str:
     # A fixed non-workflow mapping key selects the same public text rules while
     # preventing JSON-looking string content from becoming a structured result.
     return json.loads(project_tool_result_for_model(json.dumps({"value": value}, ensure_ascii=False)))["value"]
+
+
+def _splits_hidden_hint(text: str, end: int) -> bool:
+    """Reject a page boundary that cuts a runtime hint token in two."""
+    if end <= 0 or end >= len(text):
+        return False
+    start = max(0, end - _MAX_HIDDEN_PREFIX + 1)
+    window = text[start:end + _MAX_HIDDEN_PREFIX - 1].lower()
+    for prefix in _HIDDEN_TEXT_PREFIXES:
+        cursor = 0
+        while True:
+            found = window.find(prefix, cursor)
+            if found < 0:
+                break
+            absolute = start + found
+            if absolute < end < absolute + len(prefix):
+                return True
+            cursor = found + 1
+    return False
 
 
 def _stable_text(value: str) -> bool:
@@ -113,7 +134,8 @@ def _error(project_id: str, query: DocumentationNodeQuery, code: str, *, digest:
             "textFiltered": False, "code": code, "protocol": _PROTOCOL}
 
 
-def project_documentation_node(document: dict, project_id: str, query: DocumentationNodeQuery) -> dict:
+def project_documentation_node(document: dict, project_id: str, query: DocumentationNodeQuery, *,
+                               stable_text_pages: bool = False) -> dict:
     """Page one returned JSON node; strings are cleaned before applying offsets."""
     upstream = document.get("truncated", False) if isinstance(document, dict) else False
     upstream = upstream if type(upstream) is bool else False
@@ -171,16 +193,24 @@ def project_documentation_node(document: dict, project_id: str, query: Documenta
         response.update(total=len(cleaned), textFiltered=cleaned != value)
         count = min(query.limit, max(0, len(cleaned) - query.offset))
         while True:
+            # Never split a runtime hint into fragments that bypass per-page filtering.
+            if stable_text_pages and count and _splits_hidden_hint(cleaned, query.offset + count):
+                if count == 1:
+                    return _error(project_id, query, "DOCUMENTATION_TEXT_UNREPRESENTABLE", digest=digest, upstream=upstream)
+                count -= 1
+                continue
             span = cleaned[query.offset:query.offset + count]
-            # Keep the ordinary page projection, including whitespace trimming.
-            # Cursors consume the source span even if this stricter projection
-            # removes its content; nothing removed before paging is recovered.
             text = _clean_text(span)
+            # Only the managed-asset wrapper preserves edge spaces at arbitrary
+            # offsets. Content removed by the hint filter must never be restored.
+            preserve_edges = stable_text_pages and text == span.strip()
+            if preserve_edges:
+                text = span
             candidate = {**response, "value": text, "limit": count,
                          "textFiltered": response["textFiltered"] or text != span,
                          "nextOffset": query.offset + count if query.offset + count < len(cleaned) else None}
             if _size(project_id, candidate) <= _TARGET_CHARS:
-                if not _stable_text(text):
+                if not _stable_text(text.strip() if preserve_edges else text):
                     return _error(project_id, query, "DOCUMENTATION_TEXT_UNREPRESENTABLE", digest=digest, upstream=upstream)
                 return candidate
             if count == 0: break

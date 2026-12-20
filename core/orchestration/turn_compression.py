@@ -181,9 +181,17 @@ def build_token_budget_window(
 
 def build_context_compression_notice(before_tokens: int, after_tokens: int) -> Any:
     """One notice shared by the compressor's budget and the eventual send."""
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+
+    receipts = ""
+    if is_launcher_assistant_process():
+        from core.assistant_runtime.native import current_management_receipts
+
+        receipts = current_management_receipts()
     return build_runtime_notice_message(
         f"由于上下文超过最大承受能力，现在强制进行了一次压缩"
         f"（{before_tokens} → {after_tokens} tokens）。"
+        + ("\n" + receipts if receipts else "")
     )
 
 

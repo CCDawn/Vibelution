@@ -76,7 +76,10 @@ class ManagementAssetView(BaseModel):
 def project_management_asset(action: str, result: dict, project_id: str, parameters: dict) -> dict:
     query = DocumentationNodeQuery.model_validate({"operation_id": action, **parameters})
     envelope = {"ok": True, "status": "ok", "operation": {"operationId": action}, "asset": result}
-    response = project_documentation_node(envelope, project_id, query)
+    # Managed assets keep the same node/digest/budget engine, but their text pages
+    # fit stable model-visible boundaries so continuation spaces/newlines are not
+    # trimmed. The API documentation node keeps its existing cleaning contract.
+    response = project_documentation_node(envelope, project_id, query, stable_text_pages=True)
     # The shared engine owns pointer validation, cleaning, page/digest and model
     # budget semantics. This projection names its actual source explicitly.
     response["source"] = "managed-assets"

@@ -1161,6 +1161,31 @@ def read_recent_operator_messages(runtime: dict, *, limit: int = 5) -> list[dict
         return messages
 
 
+def current_management_receipts() -> str:
+    """Recover verified writes from the active native turn, independent of its summary."""
+    from core.chat.turn_journal import TERMINAL_EVENTS, load_turn_events
+    from core.web.services import agent_directory_service
+    from .turn_receipts import management_receipts
+
+    runtime = agent_directory_service.current_agent_runtime() or {}
+    turn_id = runtime.get("turnId")
+    if not turn_id:
+        return ""
+    try:
+        binding = _session_read_binding()
+        session_id, agent_id, _ = binding
+        if (runtime.get("sessionId"), runtime.get("agentId")) != (session_id, agent_id):
+            return ""
+        events = [e for e in load_turn_events(assistant_native_root(), session_id)
+                  if e.turn_id == turn_id and e.session_id == session_id]
+        if binding != _session_read_binding() or any(e.event_type in TERMINAL_EVENTS for e in events):
+            return ""
+        return management_receipts(events, turn_id)
+    except (AssistantSessionError, OSError, ValueError, RuntimeError):
+        _LOGGER.warning("assistant management receipts unavailable during compression")
+        return "本轮管理回执暂不可用。请核实已有操作后再汇报，不要重放未确认的写入。"
+
+
 def read_task_source(runtime: dict, *, source_ref: dict | None = None, failed_dispatch: str = "") -> dict:
     """Private tool-only read of one admitted operator event in the fixed Journal.
 

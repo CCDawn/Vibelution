@@ -692,6 +692,13 @@ def project_tool_result_for_model_with_hints(
     parsed = _try_parse_json_object(normalized)
     if parsed is not None:
         visible = _project_structured_result_for_model(parsed)
+        # A managed asset cursor counts the original span. Only restore edge
+        # whitespace when projection removed nothing else, never hidden hints.
+        if (parsed.get("source") == "managed-assets" and parsed.get("nodeType") == "string"
+                and parsed.get("viewVersion") == 1 and parsed.get("ok") is True
+                and isinstance(parsed.get("value"), str)
+                and parsed["value"].strip() == visible.get("value")):
+            visible["value"] = parsed["value"]
         if preserve_source_evidence and parsed.get("contextKind") == "source_collection_stage_task_context":
             _preserve_source_evidence_literals(parsed, visible)
         return (
