@@ -91,7 +91,7 @@ const styles: Record<string, string> = {
   nodeBindingSection:
     "nodeBindingSection min-w-0 grid content-start gap-2",
   nodeBound: "nodeBound min-w-0",
-  nodeIcon: "nodeIcon inline-flex size-8 shrink-0 items-center justify-center rounded-[10px]",
+  nodeIcon: "nodeIcon inline-flex size-8 shrink-0 items-center justify-center rounded-vui-soft",
   nodeOpen:
     `nodeOpen min-w-0 ${vuiStateCoolSoftClass} border-dashed`,
   nodePurpose:

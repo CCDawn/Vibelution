@@ -333,13 +333,13 @@ describe("AppShell layout contract", () => {
     expect(shellSource).toContain('if (pathname.startsWith("/aux")) return auxCenterLabel;');
   });
 
-  it("reuses the chat right rail for project tools while preserving side chat, browser, and CLI tabs", () => {
+  it("reuses the chat right rail for project tools while keeping browser and CLI tabs without side chat", () => {
     expect(shellProjectUtilitiesSource).toContain('<ChatRightRail id="shell-project-utilities"');
     expect(chatRightRailSource).toContain("{active && isProjectUtilityKind(active.kind) ? <ProjectUtilityPanel");
-    expect(chatRightRailSource).toContain('active?.kind === "side"');
+    expect(chatRightRailSource).not.toContain('active?.kind === "side"');
     expect(chatRightRailSource).toContain('active?.kind === "browser"');
     expect(chatRightRailSource).toContain("CliAgentRunTerminalPanel");
-    for (const kind of ["side", "terminal", "browser", "project_tasks", "project_git", "project_notices"]) {
+    for (const kind of ["terminal", "browser", "project_tasks", "project_git", "project_notices"]) {
       expect(chatRightRailModelSource).toContain(`"${kind}"`);
     }
     expect(projectUtilityPanelSource).toContain("<ProjectGitPanel lang={lang} />");
