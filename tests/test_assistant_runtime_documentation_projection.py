@@ -54,6 +54,21 @@ def asset_pages(asset, *, limit=512, offset=0):
         offset = visible["nextOffset"]
 
 
+def test_team_review_facts_use_the_full_document_after_paging_through_model_wrapper():
+    text = "甲" * 509 + "。主窗口 N0 为原段恢复六位，T3 为另一摘录最后六位，另报 T 全段 18 位。"
+    asset = {"description": text}
+    header = native(asset_page(asset, pointer="/asset"), action="team_asset_get")
+    assert "自动入库" in header["configurationCheck"]
+    assert "validationWindows" not in asset_page(asset)
+    joined, last = asset_pages(asset)
+    assert joined == text
+    windows = last["validationWindows"]
+    assert windows["mainWindowIds"] == ["N0", "T3"]
+    assert windows["alsoReportedWindowIds"] == ["T"]
+    assert windows["uniqueWindowCount"] == 3
+    assert last["documentDigest"] == header["documentDigest"]
+
+
 def test_large_schema_names_survive_native_workflow_key_projection_without_schema_mapping_keys():
     # These business keys are deliberately removed from ordinary structured results.
     names = ["instructions", "nextAction", "guidance", "recovery", "title", "a/b~c"]

@@ -84,7 +84,7 @@ def journal_env(tmp_path, monkeypatch):
             },
         ])
 
-    def append_read_receipt(file_path, *, turn_id=TURN_ID, semantic_status="succeeded",
+    def append_read_receipt(file_path, *, turn_id=TURN_ID, semantic_status="succeeded", result="",
                             tool_name="read_file_tool"):
         journal.append_turn_event(
             root,
@@ -93,7 +93,7 @@ def journal_env(tmp_path, monkeypatch):
             journal.EVENT_TOOL_RESULT,
             status="completed",
             payload={"toolCall": {
-                "name": tool_name,
+                "name": tool_name, "result": result,
                 "arguments": {"file_path": str(file_path)},
                 "semanticStatus": semantic_status,
             }},
@@ -159,6 +159,30 @@ def test_approval_can_coexist_with_exclusion_from_research_decisions():
     from core.assistant_runtime.team_update_checks import _member_duties_conflict
     assert not _member_duties_conflict("独立审批甲的提案，给出通过或退回", ["不参与科研决策"])
     assert required_reread_paths("先重读 a.md，再输出到 b.md") == ["a.md"]
+
+
+def test_complete_markdown_receipt_guards_counts_before_dispatch(journal_env, tmp_path):
+    from tests.test_pa_team_source_counts import _read_receipt
+    service = _FakeService(tmp_path / "management")
+    journal_env.append_person_message("请先重读 C:/sample/plan.md 再配置团队")
+    journal_env.append_read_receipt("C:/sample/plan.md", result=_read_receipt(
+        "C:/sample/plan.md", "# 方案\n\n第一段\n同一段\n\n第二段\n"))
+    def submit(claim):
+        args = _update_args(updates={"description": f"依据 C:/sample/plan.md（{claim}）"})
+        return _run(service, "team_update", args, runtime=journal_env.runtime)
+
+    assert submit("7 行，4 段正文")["code"] == "TEAM_UPDATE_SOURCE_COUNT_MISMATCH"
+    assert not service.management.calls
+    assert submit("6 行，2 段正文")["verified"]
+
+
+def test_manual_writeback_is_rejected_before_dispatch(journal_env, tmp_path):
+    service = _FakeService(tmp_path / "management")
+    args = _update_args(updates={"members": [_member(
+        responsibilities=["把经独立审批通过的结论写入知识库"])]})
+    outcome = _run(service, "team_update", args, runtime=journal_env.runtime)
+    assert outcome["code"] == "TEAM_ROLE_APPROVED_KNOWLEDGE_WRITEBACK"
+    assert not service.management.calls
 
 
 def test_unrelated_team_update_without_reread_instruction_passes(journal_env, tmp_path):
