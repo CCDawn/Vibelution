@@ -42,7 +42,7 @@ describe("main-owned assistant registry connection", () => {
     const moved = new AssistantProjectRegistryConnection(f.filePath);
     await moved.reconcile(f.payload([f.row(f.integrationRoot, "main")]));
     const snapshot = moved.snapshot();
-    expect(Object.values(snapshot.projects)).toEqual([process.platform === "win32" ? f.integrationRoot.toLowerCase() : f.integrationRoot]);
+    expect(Object.values(snapshot.projects)).toEqual([process.platform === "win32" ? realpathSync.native(f.integrationRoot).toLowerCase() : realpathSync.native(f.integrationRoot)]);
     expect(Object.keys(prior.projects)).not.toContain(Object.keys(snapshot.projects)[0]);
     expect(new AssistantProjectRegistryConnection(f.filePath).snapshot()).toEqual(snapshot);
   });

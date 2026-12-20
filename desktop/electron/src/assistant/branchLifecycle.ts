@@ -42,8 +42,10 @@ export function createAssistantBranchLifecycle(options: {
         const code = result.code === "backend_retire_incomplete" ? "backend_retire_incomplete"
           : result.code === "active_work_blocked" ? "active_work_blocked" : result.accepted ? "accepted" : "rejected";
         return { ...base, accepted: result.accepted, code };
-      } catch {
-        return { ...base, accepted: false, code: execution.signal?.aborted ? "cancelled" : "lifecycle_failed" };
+      } catch (error) {
+        const code = execution.signal?.aborted ? "cancelled"
+          : error instanceof Error && error.message === "BRANCH_LIFECYCLE_BUSY" ? "rejected" : "lifecycle_failed";
+        return { ...base, accepted: false, code };
       } finally { ticket?.finish(); }
     },
   };
