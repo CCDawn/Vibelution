@@ -3510,6 +3510,22 @@ def _is_session_turn_reasoning_item(item: Mapping[str, Any] | None) -> bool:
     return kind in {"reasoning", "analysis"} or phase == "reasoning" or channel in {"analysis", "reasoning"}
 
 
+def _session_turn_item_identity(item: Mapping[str, Any] | None) -> str:
+    """Return the item's stable identity without truncating native colon ids."""
+    if not isinstance(item, Mapping):
+        return ""
+    item_id = str(item.get("itemId") or "").strip()
+    if item_id:
+        return item_id
+    raw_id = str(item.get("id") or "").strip()
+    if not raw_id:
+        return ""
+    head, separator, tail = raw_id.rpartition(":")
+    if separator and tail.isdigit():
+        return head
+    return raw_id
+
+
 def _is_session_turn_commentary_item(item: Mapping[str, Any] | None) -> bool:
     """Commentary rows also carry thought text (protocol commits tool-lead text as commentary)."""
     if not isinstance(item, Mapping):
@@ -3943,7 +3959,8 @@ def _merge_live_reasoning_cells_into_turn_items(
         return s._assistant_projection_text_key(item.get("text") or item.get("summary") or "")
 
     for position, item in enumerate(merged):
-        identity = str(item.get("itemId") or item.get("id") or "").split(":", 1)[0]
+        identity = _session_turn_item_identity(item)
+        identity = str((order_provenance or {}).get(identity, {}).get("itemId") or identity)
         positions.setdefault(identity, position)
         if _is_session_turn_reasoning_item(item):
             texts[text_key(item)] += 1
@@ -3986,7 +4003,7 @@ def _merge_live_reasoning_cells_into_turn_items(
             continue
         next_sequence += 1
         live_item["sequence"] = next_sequence
-        positions.setdefault(item_id.split(":", 1)[0], len(merged))
+        positions.setdefault(item_id, len(merged))
         if _is_session_turn_reasoning_item(live_item):
             texts[live_text_key] += 1
         merged.append(live_item)
@@ -4320,6 +4337,20 @@ def _build_session_turn_items_projection(
                 )
             else:
                 has_reasoning_cells = False
+            # Retire the aggregate fallback only after live journal replay has
+            # aligned with its persisted item; otherwise a removed fallback
+            # can be appended again from codex_transcript. Never compare text.
+            aggregate_id = f"{s._session_turn_item_base_id(session_id, normalized_turn_id)}-reasoning"
+            if any(
+                _session_turn_item_identity(item) != aggregate_id
+                and _is_session_turn_reasoning_item(item)
+                and str(item.get("text") or item.get("summary") or "").strip()
+                for item in working_items
+            ):
+                working_items = [
+                    item for item in working_items
+                    if _session_turn_item_identity(item) != aggregate_id
+                ]
             merged = _merge_live_content_into_turn_items(
                 working_items,
                 session_id=session_id,

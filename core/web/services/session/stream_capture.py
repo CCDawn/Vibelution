@@ -1902,8 +1902,13 @@ def _append_session_reasoning_item_if_needed(
         f"{s._session_turn_item_base_id(normalized_session_id, normalized_turn_id)}"
         f"-reasoning{reasoning_suffix}"
     )
+    from .projection import _is_session_turn_reasoning_item, _session_turn_item_identity
+
+    # The unnumbered thought is only a fallback for non-streaming turns.
+    # Numbered segments retain their own identity even when their text matches.
     if any(
-        str(item.get("itemId") or item.get("id") or "").split(":", 1)[0] == reasoning_id
+        _session_turn_item_identity(item) == reasoning_id
+        or (not normalized_feedback_sequence and _is_session_turn_reasoning_item(item) and item.get("text"))
         for item in existing
         if isinstance(item, dict)
     ):

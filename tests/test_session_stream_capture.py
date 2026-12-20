@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from core.infrastructure.event_bus import EventNames, get_event_bus
 from core.web.services import session_service
-from core.web.services.session import stream_capture
+from core.web.services.session import projection, stream_capture
 
 
 def test_facade_reexports_stream_capture_symbols() -> None:
@@ -67,6 +67,86 @@ def test_reasoning_segments_commit_once_with_stable_identity_and_capture_order(m
         source="test_capture_order",
     ) == 0
     assert len(committed) == 2
+
+
+def test_segmented_reasoning_owns_persistence_and_legacy_replay(monkeypatch) -> None:
+    committed = []
+    monkeypatch.setattr(session_service, "_load_session_conversation_events_cached", lambda _: [])
+    monkeypatch.setattr(session_service, "conversation_turn_items_from_events", lambda *a, **kw: committed)
+    monkeypatch.setattr(session_service, "_invalidate_session_conversation_events_cache", lambda _: None)
+
+    def append(*args, payload, **kwargs):
+        committed.append(dict(payload))
+        return True
+
+    monkeypatch.setattr(stream_capture, "_append_capture_journal_event", append)
+    write = stream_capture._append_session_reasoning_item_if_needed
+    assert write("s", "t", "same", feedback_sequence=1)
+    assert write("s", "t", "same", feedback_sequence=3)
+    assert not write("s", "t", "same same", source="persist_session_turn_result")
+    assert len(committed) == 2
+    segments = committed.copy()
+    committed.clear()
+    assert write("s", "t", "same same")
+    assert not write("s", "t", "same same")
+    aggregate = committed[0]
+
+    def replay_ids():
+        items = session_service._build_session_turn_items_projection(
+            session_id="s", turn_id="t", message_id="m", done=True,
+        )
+        return [item["itemId"] for item in items if item["type"] == "reasoning"]
+
+    assert replay_ids() == [aggregate["itemId"]]
+    committed[:0] = segments
+    assert replay_ids() == [item["itemId"] for item in segments]
+    assert len(committed) == 3
+    committed[:] = [{**segments[0], "itemId": "chat:invocation:choice:0:reasoning"}]
+    assert not write("s", "t", "aggregate")
+    assert write("s", "t", "later", feedback_sequence=5)
+
+
+def test_live_reasoning_revision_update_keeps_native_colon_identity_without_duplicate() -> None:
+    native_id = "chat:invocation:choice:0:reasoning"
+    projection_id = f"{session_service._session_turn_item_base_id('s', 't')}-reasoning-1"
+    prior = [
+        {
+            "id": f"{native_id}:0",
+            "itemId": native_id,
+            "kind": "reasoning",
+            "sequence": 5,
+            "revision": 0,
+            "text": "先核对现有推理。",
+        }
+    ]
+    updated_text = "先核对现有推理，再补充结论。"
+
+    merged, live = projection._merge_live_reasoning_cells_into_turn_items(
+        prior,
+        {
+            "cells": [
+                {
+                    "kind": "reasoning_summary",
+                    "sequence": 1,
+                    "revision": 1,
+                    "text": updated_text,
+                }
+            ]
+        },
+        session_id="s",
+        turn_id="t",
+        message_id="m",
+        source="session_live_overlay",
+        order_provenance={projection_id: {"itemId": native_id}},
+    )
+
+    assert live is True
+    assert len(merged) == 1
+    assert merged[0]["itemId"] == native_id
+    assert merged[0]["id"] == f"{native_id}:1"
+    assert merged[0]["revision"] == 1
+    assert merged[0]["text"] == updated_text
+    assert merged[0]["sequence"] == 5
 
 
 def test_llm_response_commits_reasoning_before_protocol_outcome(monkeypatch) -> None:
