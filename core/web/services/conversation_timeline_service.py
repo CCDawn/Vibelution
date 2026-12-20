@@ -35,6 +35,7 @@ def build_conversation_timeline_items(
             items.append(_command_group_item(message_id, command_buffer, lang=lang))
         command_buffer = []
 
+    answer = str(content or "").strip() if include_assistant_text else ""
     for event in events:
         kind = str(event.get("kind") or "").strip()
         if kind == "assistant_text":
@@ -46,7 +47,8 @@ def build_conversation_timeline_items(
                     {
                         "id": f"{operation_id}-timeline-response",
                         "kind": "assistant_text",
-                        "phase": str(event.get("phase") or "").strip().lower() or "final_answer",
+                        "phase": str(event.get("phase") or "").strip().lower()
+                        or ("interim" if answer else "final_answer"),
                         "status": _timeline_status(event.get("status")),
                         "text": text,
                     }
@@ -83,18 +85,16 @@ def build_conversation_timeline_items(
 
     flush_command_buffer()
 
-    if include_assistant_text:
-        text = str(content or "").strip()
-        if text:
-            items.append(
-                {
-                    "id": f"{message_id}-timeline-response",
-                    "kind": "assistant_text",
-                    "phase": "final_answer",
-                    "status": "running" if streaming else "completed",
-                    "text": text,
-                }
-            )
+    if answer:
+        items.append(
+            {
+                "id": f"{message_id}-timeline-response",
+                "kind": "assistant_text",
+                "phase": "final_answer",
+                "status": "running" if streaming else "completed",
+                "text": answer,
+            }
+        )
 
     return _merge_adjacent_thought_items(items)
 

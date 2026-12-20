@@ -1693,7 +1693,7 @@ describe("ConversationView native Codex transcript surface", () => {
     expect(liveDisclosure).toBeTruthy();
     expect(liveFinal).toBeTruthy();
     expect(liveDisclosure?.getAttribute("data-codex-process-turn-streaming")).toBe("true");
-    expect(liveDisclosure?.getAttribute("data-codex-process-work-expanded")).toBe("false");
+    expect(liveDisclosure?.getAttribute("data-codex-process-work-expanded")).toBe("true");
     expect(liveDisclosure?.contains(liveFinal)).toBe(false);
     expect(liveFinal?.textContent).toContain("配置已经核对完成。");
     expect(liveHtml.indexOf('data-codex-process-disclosure="true"'))

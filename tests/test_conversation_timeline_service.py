@@ -218,3 +218,21 @@ def test_trailing_assistant_content_is_marked_as_final_answer():
     assert items[-1]["kind"] == "assistant_text"
     assert items[-1]["phase"] == "final_answer"
     assert items[-1]["text"] == "结论在此。"
+
+
+def test_legacy_feedback_stays_in_sequence_before_a_separate_answer():
+    from core.web.services import session_service
+
+    items = session_service._build_message_timeline_items(
+        message_id="legacy",
+        feedback_events=[
+            {"kind": "thought", "content": "checking", "sequence": 2},
+            {"kind": "assistant_text", "content": "working", "sequence": 1},
+        ],
+        content="finished",
+        include_assistant_text=True,
+        lang="en",
+    )
+    assert [(item["kind"], item.get("phase")) for item in items] == [
+        ("assistant_text", "interim"), ("thought", None), ("assistant_text", "final_answer"),
+    ]

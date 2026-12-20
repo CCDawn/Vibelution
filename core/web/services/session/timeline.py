@@ -534,7 +534,7 @@ def _normalize_persisted_feedback_events(value: Any) -> list[dict[str, Any]]:
         thought_preview_length = 0
         if kind == "thought":
             result_preview, thought_preview_length = _trim_thought_tail_preview(
-                raw_result_preview,
+                raw_result_preview or item.get("text") or item.get("content"),
                 max_chars=1800,
                 max_lines=18,
             )

@@ -138,7 +138,7 @@ describe("thought duration client-clock label", () => {
     });
   }
 
-  async function mountThought(initial: ConversationMessage[]) {
+  async function mountThought(initial: ConversationMessage[], openWork = true) {
     stubViewportRect();
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -186,7 +186,7 @@ describe("thought duration client-clock label", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     const work = container.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]");
-    if (work?.getAttribute("aria-expanded") === "false") await act(async () => work.click());
+    if (openWork && work?.getAttribute("aria-expanded") === "false") await act(async () => work.click());
     return thoughtToggle();
   }
 
@@ -366,7 +366,9 @@ describe("thought duration client-clock label", () => {
         status: "completed", terminal: true, text: undefined },
       { ...thought, sequence: 4 },
     ] };
-    await mountThought([mixed]);
+    await mountThought([mixed], false);
+    const liveRecord = container?.querySelector('[data-codex-process-disclosure="true"]');
+    expect(container?.querySelector("[data-codex-process-work-toggle]")?.getAttribute("aria-expanded")).toBe("true");
     const narration = () => container?.querySelector('[data-codex-progress-cell="true"]');
     const tool = () => container?.querySelector('[data-conversation-part-key="duration-tool"]');
     const expectVisibleNarrationAndTool = () => {
@@ -413,28 +415,20 @@ describe("thought duration client-clock label", () => {
     const answerNode = container?.querySelector('[data-codex-final-response="true"]');
     const disclosureNode = container?.querySelector('[data-codex-process-disclosure="true"]');
     expect(answerNode?.textContent).toBe(answerText);
-    // The record was opened while live, so settlement keeps it above the answer.
+    // The default live expansion folds on settlement without remounting the record.
     expect(disclosureNode?.contains(answerNode!)).toBe(false);
-    expect(disclosureNode?.compareDocumentPosition(answerNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // An explicit open choice survives settlement; closing the record preserves
-    // narration and restores focus without discarding the child choices.
-    await act(async () => container?.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")?.click());
-    expect(narration()?.closest('[hidden], [inert]')).toBeNull();
-    expect(tool()?.closest('[hidden], [inert]')).not.toBeNull();
+    expect(narration()?.closest('[hidden], [inert]')).toBeTruthy();
+    expect(tool()?.closest('[hidden], [inert]')).toBeTruthy();
+    expect(answerNode?.closest('[hidden], [inert]')).toBeNull();
+    expect(disclosureNode?.querySelector("[data-codex-tool-summary]")).toBeNull();
     const workToggle = container?.querySelector<HTMLButtonElement>('[data-codex-process-work-toggle]')!;
     expect(workToggle.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(workToggle);
-    // Folding moves the same record under the answer instead of remounting it.
-    const collapsedAnswer = container?.querySelector('[data-codex-final-response="true"]');
-    const collapsedDisclosure = container?.querySelector('[data-codex-process-disclosure="true"]');
-    expect(collapsedAnswer).toBe(answerNode);
-    expect(collapsedDisclosure).toBe(disclosureNode);
-    expect(collapsedAnswer?.compareDocumentPosition(collapsedDisclosure!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // A trail the reader never opened is not mounted while it is collapsed, so a
-    // settled turn drops its reasoning rows instead of keeping them in the DOM
-    // behind hidden/inert. They come back, in order, on the first expand.
+    expect(disclosureNode).toBe(liveRecord);
+    expect(answerNode?.compareDocumentPosition(disclosureNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await act(async () => workToggle.click());
     expect(disclosureNode?.compareDocumentPosition(answerNode!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container?.querySelector('[data-codex-final-response="true"]')).toBe(answerNode);
     expectVisibleNarrationAndTool();
     expect(container?.querySelectorAll('[data-thought-section]')).toHaveLength(2);
     expectCollapsedThought(1);

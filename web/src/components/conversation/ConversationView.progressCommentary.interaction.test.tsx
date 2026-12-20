@@ -149,6 +149,15 @@ describe("ConversationView visible progress flow", () => {
     return container;
   }
 
+  async function explicitlyOpenWork() {
+    const trigger = container!.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")!;
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  }
+
   function progressSection() {
     const section = container?.querySelector<HTMLElement>('section[data-codex-progress-cell="true"]');
     if (!section) {
@@ -182,7 +191,7 @@ describe("ConversationView visible progress flow", () => {
 
   it("keeps native thought order and an explicit open choice across updates, settlement, and remount", async () => {
     await mount([mixedMessage("running")]);
-    await act(async () => container!.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")!.click());
+    await explicitlyOpenWork();
     const flow = () => container!.querySelector<HTMLElement>('[data-codex-process-presentation="flow"]')!;
     const thought = () => flow().querySelector<HTMLElement>('[data-thought-section="reasoning:current-thought"]')!;
     const thoughtToggle = () => thought().querySelector<HTMLButtonElement>("button")!;
@@ -244,7 +253,7 @@ describe("ConversationView visible progress flow", () => {
 
   it("preserves an explicit closed thought across live revisions, settlement, and row remount", async () => {
     await mount([mixedMessage("running")]);
-    await act(async () => container!.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")!.click());
+    await explicitlyOpenWork();
     const thought = () => container!.querySelector<HTMLElement>('[data-thought-section="reasoning:current-thought"]')!;
     const toggle = () => thought().querySelector<HTMLButtonElement>("button")!;
     await act(async () => toggle().click());
@@ -273,7 +282,6 @@ describe("ConversationView visible progress flow", () => {
 
   it("preserves commentary and failed tool evidence when the turn ends", async () => {
     await mount([mixedMessage("running")]);
-    await act(async () => container!.querySelector<HTMLButtonElement>("[data-codex-process-work-toggle]")!.click());
     await act(async () => updateMessages?.([mixedMessage("failed", 1)]));
     const flow = container!.querySelector<HTMLElement>('[data-codex-process-presentation="flow"]')!;
     expect(flow.getAttribute("data-codex-process-state")).toBe("failed");

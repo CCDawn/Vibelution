@@ -117,7 +117,7 @@ export function buildCodexTranscriptCells(
     ? cellsFromTimelineItems(message.id, options.timelineItems)
     : cellsFromOperations(message.id, options.operations ?? []))
     .filter(shouldDisplayTranscriptCell)));
-  if (!hasAssistantMarkdownCell(cells)) {
+  if (!hasAnswerCell(cells)) {
     const answerText = answerTextFromMessage(message);
     if (answerText) {
       cells.push({
@@ -205,6 +205,7 @@ function cellsFromTimelineItems(
           status,
           tone: cellTone(status),
           text: item.text,
+          phase: item.phase,
           sourceItemId: item.id,
         };
       }
@@ -848,11 +849,13 @@ function shouldAddStreamTail(
     return false;
   }
   const hasRunningCell = cells.some((cell) => cell.status === "running" || cell.status === "pending");
-  return hasRunningCell && !hasAssistantMarkdownCell(cells);
+  return hasRunningCell && !hasAnswerCell(cells);
 }
 
-function hasAssistantMarkdownCell(cells: CodexTranscriptCell[]) {
-  return cells.some((cell) => cell.kind === "assistant_markdown" && Boolean(cell.text?.trim()));
+function hasAnswerCell(cells: CodexTranscriptCell[]) {
+  return cells.some((cell) => cell.kind === "assistant_markdown"
+    && !isCommentaryTranscriptCell(cell)
+    && Boolean(cell.text?.trim()));
 }
 
 function isUserTextPart(part: AgentMessagePart): part is AgentTextPart {
@@ -1095,7 +1098,7 @@ export function settleCodexTranscriptActiveStatuses(
     if (!cell || cell.kind === "user") {
       continue;
     }
-    if (cell.kind === "assistant_markdown" && String(cell.phase || "").trim().toLowerCase() !== "commentary") {
+    if (cell.kind === "assistant_markdown" && !isCommentaryTranscriptCell(cell)) {
       continue;
     }
     if (cell.status === "running" || cell.status === "pending") {
@@ -1137,7 +1140,7 @@ export function settleCodexTranscriptActiveStatuses(
     if (cell.kind === "user") {
       return cell;
     }
-    if (cell.kind === "assistant_markdown" && String(cell.phase || "").trim().toLowerCase() !== "commentary") {
+    if (cell.kind === "assistant_markdown" && !isCommentaryTranscriptCell(cell)) {
       return cell;
     }
     changed = true;

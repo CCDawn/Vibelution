@@ -478,7 +478,7 @@ export function createConversationCodexSurface({
         );
       });
     };
-    // One quiet work summary precedes the process flow for each settled turn.
+    // One work summary per settled turn.
     const transcriptWorkSummary = message.role === "assistant"
       && message.metadata?.guidanceSegmentIsLast !== false
       && !isCompanionMode
@@ -494,11 +494,11 @@ export function createConversationCodexSurface({
         cells,
         conversationChangedFilesFromMetadata(message.metadata),
       ).files.length > 0;
-    // Keep routine work quiet; preserve user choice and actionable diagnostics.
+    // Default to chronological live work. Explicit choices survive settlement.
     const workExpanded = getExpansionState(
       message.id,
       "work",
-      turnFailed || processCells.some(conversationToolActivityNeedsAttention),
+      turnStreaming || stopping || turnFailed || processCells.some(conversationToolActivityNeedsAttention),
     );
     // Keep a live or opened work record above the answer so reading order stays
     // causal; once a settled turn is folded, the quiet summary sits under the

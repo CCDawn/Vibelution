@@ -451,7 +451,8 @@ export function ConversationProcessDisclosure({
   }
 
   if (presentation === "flow") {
-    const toolGroups = workExpanded ? undefined : collapsedToolGroups(segments);
+    const foldedRecord = !workExpanded && !running && !turnStreaming && finalAnswerStarted;
+    const toolGroups = workExpanded || foldedRecord ? undefined : collapsedToolGroups(segments);
     const StatusIcon = showThinking ? Brain : state === "failed" ? CircleAlert : CheckCircle2;
     return (
       <div
@@ -533,7 +534,13 @@ export function ConversationProcessDisclosure({
             <span className={styles.flowLiveActivityText}>{liveActivity.text}</span>
           </div>
         ) : null}
-        <div className={styles.flowWorkContent} ref={workContentRef} id={`${contentId}-work`}>
+        <div
+          className={styles.flowWorkContent}
+          ref={workContentRef}
+          id={`${contentId}-work`}
+          hidden={foldedRecord}
+          inert={foldedRecord}
+        >
           {segments ? segments.map((segment) => (
             segment.kind === "answer" ? (
               <div key={segment.key} data-codex-final-response="true">{segment.node}</div>

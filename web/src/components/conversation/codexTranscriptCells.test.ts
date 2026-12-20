@@ -474,6 +474,16 @@ describe("codexTranscriptCells", () => {
     expect(cells.find((cell) => cell.id === "t-pending")?.status).toBe("pending");
   });
 
+  it.each(["commentary", "interim"])("keeps %s in the trail without swallowing the answer part", (phase) => {
+    const cells = buildCodexTranscriptCells(message({
+      parts: [{ id: "reply", type: "text", channel: "answer", text: "结果" }],
+    }), {
+      timelineItems: [{ id: "note", kind: "assistant_text", phase, status: "completed", text: "进度" }],
+    });
+    expect(cells.map(cell => cell.text)).toEqual(["进度", "结果"]);
+    expect(cells[0].phase).toBe(phase);
+  });
+
   it("maps assistant answers and reasoning summaries from timeline items", () => {
     const timelineItems: AgentMessageTimelineItem[] = [
       {
