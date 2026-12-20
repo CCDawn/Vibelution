@@ -71,7 +71,7 @@ def _existing_ancestors(path):
     """Check lexical ancestors before any resolver can erase a reparse alias."""
     path = validate_path(path)
     parent = path
-    while not os.path.lexists(parent):
+    while parent != parent.parent and not os.path.lexists(parent):
         parent = parent.parent
     check_path(parent)
     return path

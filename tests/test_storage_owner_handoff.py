@@ -205,6 +205,28 @@ def test_marker_owner_must_strictly_match_native_source(owner, field, value):
         handoff.plan_storage_owner_handoff(owner.root)
 
 
+def test_missing_drive_owner_root_fails_closed_without_hanging(owner, monkeypatch):
+    missing_drive = next((Path(f"{letter}:/") for letter in "ZYXWVUTSRQPONMLKJIHGFED"
+                          if not os.path.lexists(Path(f"{letter}:/"))), None)
+    if missing_drive is None:
+        pytest.skip("all drive letters are present")
+    marker = json.loads(owner.marker.read_bytes())
+    marker["projectRoot"] = str(missing_drive / "another-checkout")
+    owner.marker.write_text(json.dumps(marker), encoding="utf-8")
+    real_lexists = os.path.lexists
+    drive_calls = 0
+    def bounded_lexists(path):
+        nonlocal drive_calls
+        if Path(path).drive.casefold() == missing_drive.drive.casefold():
+            drive_calls += 1
+            assert drive_calls <= 2, "ancestor walk did not stop at the missing drive root"
+        return real_lexists(path)
+    monkeypatch.setattr(os.path, "lexists", bounded_lexists)
+    with pytest.raises(ValueError, match="source_unavailable"):
+        handoff.plan_storage_owner_handoff(owner.root)
+    assert drive_calls <= 2
+
+
 @pytest.mark.parametrize("drift", ["source-marker", "data-route", "current-identity", "workspace", "data", "current-root", "canonical-marker", "revoked"])
 def test_proof_rejects_authority_drift(owner, drift, monkeypatch):
     commit(owner)
