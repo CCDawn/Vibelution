@@ -88,6 +88,51 @@ function assistantFrame(id: string, completed = false, turnId = "turn-atomic"): 
   };
 }
 
+function guidanceAssistantFrame(id: string, itemIds: string[]): ConversationMessage {
+  const turnId = "turn-guidance-split";
+  const common = {
+    version: 3,
+    sessionId: "session-overlay-alias",
+    turnId,
+    revision: 1,
+    status: "running",
+    terminal: false,
+  } as const;
+  return {
+    id,
+    role: "assistant",
+    turnId,
+    status: "running",
+    timestamp: "2026-11-03T10:00:00Z",
+    metadata: { turnId, kind: "session_live_overlay" },
+    turnItems: itemIds.map((itemId, index) => ({
+      ...common,
+      id: `${itemId}:1`,
+      itemId,
+      type: "reasoning" as const,
+      sequence: 10 + index * 30,
+      text: FIXTURE_THOUGHT_TEXT,
+    })),
+  };
+}
+
+function guidanceFrame(id: string, sequence: number, consumed: number): ConversationMessage {
+  return {
+    id,
+    role: "user",
+    content: id,
+    timestamp: "2026-11-03T10:00:00Z",
+    metadata: {
+      kind: "user_guidance",
+      turnId: "turn-guidance-split",
+      guidanceEventId: id,
+      guidanceSequence: sequence,
+      guidanceConsumedSequence: consumed,
+      guidanceState: "drained",
+    },
+  };
+}
+
 /** Uses the actual projection and remounts a row when its message id changes. */
 function mountProjectedExpansion(initial: ConversationMessage[], companionMode: boolean) {
   const host = document.createElement("div");
@@ -190,6 +235,65 @@ describe("migrateSectionExpansionRecords", () => {
 });
 
 describe("useConversationProcessExpansion overlay alias migration", () => {
+  it("keeps work choices on their guidance segments across consecutive insertions", async () => {
+    const originalId = "session-overlay-alias-message-live-guidance";
+    const firstItems = ["before-guide", "after-guide-1"];
+    const unsplit = projectAgentMessageTimelineMessages({
+      timelineMessages: [guidanceAssistantFrame(originalId, firstItems)],
+    });
+    expect(unsplit.messages.map((message) => message.id)).toEqual([originalId]);
+    const mount = mountExpansionHook(baseInput());
+    try {
+      await act(async () => mount.render({
+        timelineMessages: unsplit.messages,
+        timelineRowIdentities: unsplit.rowIdentities,
+      }));
+      await act(async () => mount.result.setExpansionState(originalId, "work", false));
+
+      const first = projectAgentMessageTimelineMessages({
+        timelineMessages: [
+          guidanceFrame("guide-1", 20, 21),
+          guidanceAssistantFrame(originalId, firstItems),
+        ],
+      });
+      const firstSegments = first.messages.filter((message) => message.role === "assistant");
+      expect(firstSegments.map((message) => message.id)).toEqual([
+        "turn-guidance-split-guidance-segment:initial",
+        originalId,
+      ]);
+      await act(async () => mount.render({
+        timelineMessages: first.messages,
+        timelineRowIdentities: first.rowIdentities,
+      }));
+      expect(mount.result.getExpansionState(firstSegments[0]!.id, "work", true)).toBe(false);
+      expect(mount.result.getExpansionState(firstSegments[1]!.id, "work", true)).toBe(true);
+
+      await act(async () => mount.result.setExpansionState(firstSegments[1]!.id, "work", false));
+      const second = projectAgentMessageTimelineMessages({
+        timelineMessages: [
+          guidanceFrame("guide-1", 20, 21),
+          guidanceFrame("guide-2", 45, 46),
+          guidanceAssistantFrame(originalId, [...firstItems, "after-guide-2"]),
+        ],
+      });
+      const secondSegments = second.messages.filter((message) => message.role === "assistant");
+      expect(secondSegments.map((message) => message.id)).toEqual([
+        "turn-guidance-split-guidance-segment:initial",
+        "turn-guidance-split-guidance-segment:guide-1",
+        originalId,
+      ]);
+      await act(async () => mount.render({
+        timelineMessages: second.messages,
+        timelineRowIdentities: second.rowIdentities,
+      }));
+      expect(mount.result.getExpansionState(secondSegments[0]!.id, "work", true)).toBe(false);
+      expect(mount.result.getExpansionState(secondSegments[1]!.id, "work", true)).toBe(false);
+      expect(mount.result.getExpansionState(secondSegments[2]!.id, "work", true)).toBe(true);
+    } finally {
+      await mount.unmount();
+    }
+  });
+
   it.each([false, true])("follows running and settled defaults for an untouched controlled process (companion=%s)", async (companionMode) => {
     const mount = mountProjectedExpansion([assistantFrame("same-row")], companionMode);
     try {

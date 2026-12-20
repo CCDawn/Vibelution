@@ -2,6 +2,8 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { clearLiveComposerDraft } from "./composerLiveDraft";
+import { removeStoredSessionDraft } from "./chatDraftPersistence";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "../../api/queryKeys";
@@ -122,6 +124,8 @@ describe("useChatComposerSubmit Agent model parameter save gate", () => {
 
   afterEach(async () => {
     if (root) await act(async () => root?.unmount());
+    clearLiveComposerDraft(sessionId);
+    removeStoredSessionDraft(sessionId);
     host?.remove();
     queryClient?.clear();
     root = undefined;
@@ -146,6 +150,31 @@ describe("useChatComposerSubmit Agent model parameter save gate", () => {
     ));
     await act(async () => action === "retry" ? actionsRef.current?.handleRetryFailedTurn() : actionsRef.current?.handleRegenerateAssistantMessage(assistantMessage));
     expect(mutations.regenerateMutation.mutate).toHaveBeenCalledWith(expect.objectContaining({ messageId: "user-1", content: "原始请求" }));
+  });
+
+  it("submits each live guidance draft with its own identity before the draft mirror updates", async () => {
+    queryClient = new QueryClient();
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const mutations = makeMutations();
+    const actionsRef: { current: UseChatComposerSubmitActionsResult | null } = { current: null };
+    await act(async () => root?.render(
+      <QueryClientProvider client={queryClient!}>
+        <Harness queryClient={queryClient!} mutations={mutations} savePendingRef={{ current: false }} actionsRef={actionsRef} />
+      </QueryClientProvider>,
+    ));
+    await act(async () => host?.querySelector<HTMLButtonElement>('[data-testid="busy"]')?.click());
+    await act(async () => {
+      actionsRef.current?.handleComposerChange("第一条");
+      actionsRef.current?.handleSubmitGuidance("safe");
+      actionsRef.current?.handleComposerChange("第二条");
+      actionsRef.current?.handleSubmitGuidance("safe");
+    });
+    const sent = vi.mocked(mutations.sessionGuidanceMutation.mutate).mock.calls.map(([variables]) => variables);
+    expect(sent.map((item) => item.content)).toEqual(["第一条", "第二条"]);
+    expect(sent.every((item) => item.clientSubmissionId)).toBe(true);
+    expect(sent[0].clientSubmissionId).not.toBe(sent[1].clientSubmissionId);
   });
 
   it("blocks same-frame new submissions while keeping stop available", async () => {

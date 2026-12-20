@@ -114,12 +114,12 @@ export function useConversationProcessExpansion({
       ? rowIdentityHistoryRef.current.rows
       : []);
     const aliasesBySource = new Map((retiredOverlayAliases ?? []).map((alias) => [alias.fromMessageId, alias]));
-    const currentMessageIds = new Set(timelineRowIdentities?.map((row) => row.messageId));
     for (const { rowKey, messageId } of timelineRowIdentities ?? []) {
       const previousMessageId = rows.get(rowKey);
-      if (previousMessageId && previousMessageId !== messageId && !currentMessageIds.has(previousMessageId)) {
-        // Dedupe runs before durable folding, so its replacement may not be
-        // painted. The final row identity owns this source's actual target.
+      if (previousMessageId && previousMessageId !== messageId) {
+        // A guidance split can keep the canonical tail id while moving that id
+        // to a new row key, so the painted id alone cannot identify a segment.
+        // The row key stays with the historical segment and owns its target.
         aliasesBySource.set(previousMessageId, { fromMessageId: previousMessageId, toMessageId: messageId });
       }
       rows.delete(rowKey);

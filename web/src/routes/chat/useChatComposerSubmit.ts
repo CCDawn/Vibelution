@@ -1326,7 +1326,7 @@ export function useChatComposerSubmitActions({
     if (!activeSessionId || isModelParametersSavePendingNow() || !sessionBusy || sessionStopping) {
       return;
     }
-    const content = activeDraftEffective.trim();
+    const content = liveComposerDraftOr(activeSessionId, activeDraftEffective).trim();
     if (!content) {
       return;
     }
@@ -1334,6 +1334,7 @@ export function useChatComposerSubmitActions({
       sessionId: activeSessionId,
       content,
       mode,
+      clientSubmissionId: createClientSubmissionId(activeSessionId),
     });
   }, [activeDraftEffective, activeSessionId, isModelParametersSavePendingNow, sessionBusy, sessionGuidanceMutation, sessionStopping]);
 
