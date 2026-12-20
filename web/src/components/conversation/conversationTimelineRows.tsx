@@ -368,7 +368,6 @@ export type ConversationTimelineRowsDeps = {
   computerUseSessionResults: Record<string, ComputerUseResult>;
   computerUseSessionPending: Record<string, "confirm" | "cancel" | undefined>;
   companionTypingMessage: Extract<ConversationMessage, { role: "assistant" }> | undefined;
-  latestUserMessageId: string;
   editingMessageId?: string;
   editUserMessageLabel?: string;
   editUserMessageDisabled?: boolean;
@@ -462,7 +461,6 @@ export function createConversationTimelineRows({
   computerUseSessionResults,
   computerUseSessionPending,
   companionTypingMessage,
-  latestUserMessageId,
   editingMessageId,
   editUserMessageLabel,
   editUserMessageDisabled,
@@ -620,7 +618,6 @@ export function createConversationTimelineRows({
                 codexTranscriptCells={agentCodexSurfacesByMessageId.get(message.id)?.cells}
                 rowIdentity={rowIdentity}
                 defaultResponseExpanded={defaultExpandedResponseIds.has(message.id)}
-                latestUserMessageId={latestUserMessageId}
                 editingMessageId={editingMessageId}
                 editUserMessageLabel={editUserMessageLabel}
                 editUserMessageDisabled={editUserMessageDisabled}

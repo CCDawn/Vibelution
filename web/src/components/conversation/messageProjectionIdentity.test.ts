@@ -19,6 +19,7 @@ import { resolveCodexTranscriptSurface } from "./codexNativeTranscriptSurface";
 import codexSurfaceSource from "./codexNativeTranscriptSurface.ts?raw";
 import { dedupeThoughtLikeTranscriptCells, type CodexTranscriptCell } from "./codexTranscriptCells";
 import codexCellsSource from "./codexTranscriptCells.ts?raw";
+import { projectConversationDisplayMessages } from "./conversationDisplayMessages";
 import { projectAgentMessageTimelineMessages } from "./useAgentMessageTimelineProjection";
 import projectionSource from "./useAgentMessageTimelineProjection.ts?raw";
 
@@ -486,6 +487,88 @@ describe("item-scoped projection caches", () => {
     ))).size).toBe(1);
     expect(frames[2].messages.find((message) => message.id === "history-answer")?.metadata?.projectedMessageIds)
       .toEqual(expect.arrayContaining(["history-trace", "history-answer"]));
+  });
+
+  it("keeps display-folded history and derived work stable across optimistic guidance inserts", () => {
+    const historyUser: ConversationMessage = {
+      id: "history-user",
+      role: "user",
+      content: "历史消息",
+      timestamp: "2026-12-18T00:00:00Z",
+    };
+    const historyTrace = assistantTurn("history-trace", [
+      reasoningItem("history-trace-reasoning", "历史过程", {
+        turnId: "turn-history",
+        status: "completed",
+        sequence: 1,
+      }),
+    ], {
+      turnId: "turn-history",
+      status: "completed",
+    });
+    const historyAnswer = assistantTurn("history-answer", [
+      answerItem("history-answer-text", "历史回答", {
+        turnId: "turn-history",
+        sequence: 2,
+      }),
+    ], {
+      turnId: "turn-history",
+      status: "completed",
+    });
+    const active = (text: string) => assistantTurn("active-message", [
+      answerItem("active-answer", text, {
+        turnId: "turn-active",
+        status: "running",
+        terminal: false,
+      }),
+    ], {
+      turnId: "turn-active",
+      metadata: { kind: "session_active_turn_layer", turnId: "turn-active" },
+    });
+    const guidance = (id: string): ConversationMessage => ({
+      id,
+      role: "user",
+      content: `补充要求 ${id}`,
+      timestamp: "2026-12-18T00:00:01Z",
+      metadata: {
+        kind: "user_guidance",
+        source: "steer",
+        guidanceMode: "safe",
+        turnId: "turn-active",
+        clientSubmissionId: `steer:${id}`,
+        optimistic: true,
+      },
+    });
+    const firstGuide = guidance("optimistic-guidance-1");
+    const secondGuide = guidance("optimistic-guidance-2");
+    const history = [historyUser, historyTrace, historyAnswer];
+    const frames = [
+      { timelineMessages: history, activeTurnMessage: active("first") },
+      { timelineMessages: [...history, firstGuide], activeTurnMessage: active("first") },
+      { timelineMessages: [...history, firstGuide, secondGuide], activeTurnMessage: active("second") },
+    ].map((frame) => projectAgentMessageTimelineMessages({
+      timelineMessages: projectConversationDisplayMessages(frame.timelineMessages),
+      activeTurnMessage: frame.activeTurnMessage,
+    }));
+    const historyAgents = frames.map((frame) => {
+      const message = frame.agentMessages.find((candidate) => candidate.id === "history-trace");
+      expect(message).toBeDefined();
+      return message as AgentMessage;
+    });
+
+    expect(historyAgents[0].parts.map((part) => part.type)).toEqual(["thought", "text"]);
+    expect(new Set(historyAgents).size).toBe(1);
+    expect(new Set(historyAgents.map(buildAgentMessageRenderState)).size).toBe(1);
+    expect(new Set(historyAgents.map((message) => (
+      buildAgentMessageOperationGroups(message, LABELS)
+    ))).size).toBe(1);
+    expect(new Set(historyAgents.map((message) => (
+      buildAgentMessageTimelineItems(
+        message,
+        buildAgentMessageOperationGroups(message, LABELS).timeline,
+        { lang: "zh", includeAssistantText: false },
+      )
+    ))).size).toBe(1);
   });
 
   it("keeps caches weak instead of retaining superseded large bodies", () => {

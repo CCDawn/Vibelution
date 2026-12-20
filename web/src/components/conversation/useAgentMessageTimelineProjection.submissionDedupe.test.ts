@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationMessage } from "../../api/types";
-import { dedupeSettledUserSubmissions } from "./useAgentMessageTimelineProjection";
+import {
+  dedupeSettledUserSubmissions,
+  userSubmissionIdentity,
+} from "./useAgentMessageTimelineProjection";
 
 function userMessage(
   id: string,
@@ -94,5 +97,24 @@ expect(rows).toHaveLength(1);
 
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe("session-1-message-13");
+  });
+});
+
+describe("userSubmissionIdentity", () => {
+  it("is stable when an optimistic user row is replaced by its committed twin", () => {
+    const optimistic = userMessage("optimistic-user-7", { clientSubmissionId: " sub-7 " });
+    const committed = userMessage("session-1-message-21", { clientSubmissionId: "sub-7" });
+
+    expect(userSubmissionIdentity(optimistic)).toBe("sub-7");
+    expect(userSubmissionIdentity(committed)).toBe("sub-7");
+  });
+
+  it("returns no identity when a row has no client submission id", () => {
+    expect(userSubmissionIdentity(userMessage("session-1-message-22", {}))).toBe("");
+    expect(userSubmissionIdentity({
+      id: "assistant-1",
+      role: "assistant",
+      metadata: { clientSubmissionId: "sub-8" },
+    } as unknown as ConversationMessage)).toBe("");
   });
 });

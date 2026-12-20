@@ -230,7 +230,7 @@ function assistantTurnDuplicateRank(message: ConversationMessage): number {
   return hasContent ? 3 : 1;
 }
 
-function userSubmissionIdentity(message: ConversationMessage): string {
+export function userSubmissionIdentity(message: ConversationMessage): string {
   if (message.role !== "user") {
     return "";
   }

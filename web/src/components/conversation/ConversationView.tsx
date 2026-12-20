@@ -111,7 +111,10 @@ import {
 import { ConversationToolActivityPills } from "./ConversationToolActivityPills";
 import { type AgentMessageTimelineRowIdentity } from "./agentMessageTimelineRows";
 import { useAgentThread } from "./useAgentThread";
-import { projectAgentMessageTimelineMessages } from "./useAgentMessageTimelineProjection";
+import {
+  projectAgentMessageTimelineMessages,
+  userSubmissionIdentity,
+} from "./useAgentMessageTimelineProjection";
 import { conversationLiveTailStartIndex } from "./conversationGuidanceSegments";
 import { projectConversationDisplayMessages } from "./conversationDisplayMessages";
 import {
@@ -596,7 +599,7 @@ export const ConversationView = React.memo(function ConversationView({
       if (isAgentInboxMessage(message) || isSteerGuidanceMessage(message)) {
         continue;
       }
-      return message.id;
+      return userSubmissionIdentity(message) || message.id;
     }
     return "";
   }, [messages]);
@@ -1494,7 +1497,6 @@ export const ConversationView = React.memo(function ConversationView({
     computerUseSessionResults,
     computerUseSessionPending,
     companionTypingMessage,
-    latestUserMessageId,
     editingMessageId,
     editUserMessageLabel,
     editUserMessageDisabled,

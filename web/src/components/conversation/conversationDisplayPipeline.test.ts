@@ -90,6 +90,44 @@ describe("conversation display pipeline", () => {
     ]);
   });
 
+  it("reuses an unchanged folded turn across unrelated appends and refreshes changed segments", () => {
+    const history = [
+      assistantMessage({
+        id: "assistant-segment-a",
+        turnItems: [turnItem("answer", 1, "first half")],
+      }),
+      assistantMessage({
+        id: "assistant-segment-b",
+        turnItems: [turnItem("answer-2", 2, "second half")],
+      }),
+    ];
+    const first = projectConversationDisplayPipeline(history).messages;
+    const afterAppend = projectConversationDisplayPipeline([
+      ...history,
+      userMessage({ id: "optimistic-guidance-1" }),
+    ]).messages;
+
+    expect(afterAppend[0]).toBe(first[0]);
+    expect(afterAppend[0].turnItems.map((item) => item.text)).toEqual([
+      "first half",
+      "second half",
+    ]);
+
+    const changed = projectConversationDisplayPipeline([
+      history[0],
+      assistantMessage({
+        id: "assistant-segment-b",
+        turnItems: [turnItem("answer-2", 2, "second half revised")],
+      }),
+    ]).messages;
+
+    expect(changed[0]).not.toBe(first[0]);
+    expect(changed[0].turnItems.map((item) => item.text)).toEqual([
+      "first half",
+      "second half revised",
+    ]);
+  });
+
   it("records one discard reason per dropped row, in rule order", () => {
     const result = projectConversationDisplayPipeline([
       userMessage({ id: "user-kept" }),

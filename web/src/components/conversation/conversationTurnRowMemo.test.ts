@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
+import type { ConversationMessage } from "../../api/types";
 import {
   agentMessageTimelineRowIdentityIsEqual,
   conversationPerformanceNowMs,
+  conversationTurnRowPropsAreEqual,
   transcriptCellSequenceMatches,
+  type ConversationTurnRowProps,
 } from "./conversationTurnRowMemo";
 
 describe("conversationTurnRowMemo", () => {
@@ -27,5 +30,37 @@ describe("conversationTurnRowMemo", () => {
 
   it("returns a finite performance clock", () => {
     expect(Number.isFinite(conversationPerformanceNowMs())).toBe(true);
+  });
+
+  it("does not invalidate historical turn rows for legacy latest-user id changes", () => {
+    const message = {
+      id: "history-user",
+      role: "user",
+      content: "earlier",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    } as unknown as ConversationMessage;
+    const previous = {
+      message,
+      rowIdentity: {
+        messageId: "history-user",
+        rowKey: "row-1",
+        messageKey: "message-1",
+        processKey: "process-1",
+        answerKey: "answer-1",
+      },
+    } as unknown as ConversationTurnRowProps;
+    const next = {
+      ...previous,
+      latestUserMessageId: "new-user",
+    } as ConversationTurnRowProps;
+
+    expect(conversationTurnRowPropsAreEqual(previous, next)).toBe(true);
+    expect(conversationTurnRowPropsAreEqual(
+      previous,
+      {
+        ...previous,
+        composerPlaceholder: "changed",
+      } as ConversationTurnRowProps,
+    )).toBe(false);
   });
 });

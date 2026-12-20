@@ -155,16 +155,17 @@ describe("single-instance lifecycle envelope", () => {
     expect(resolveSingleInstanceProvenance(envelope)).toBe("operator");
   });
 
-  it("keeps a bare CLI restart operator so the lifecycle lane can grant interrupt authority", () => {
-    const envelope = createSingleInstanceEnvelope({ lifecycleCommand: "restart" });
+  it("keeps explicit operator restart and rebuild-and-start for interrupt authority", () => {
     // A missing lifecycle source means nothing forwarded this launch: a person
-    // typed the restart locally, and per the operator-priority restart rule it
-    // keeps operator provenance. The lifecycle lane then upgrades it to
-    // operator-restart (interrupt-save-restart) instead of rejecting or
-    // queueing the request behind active work.
-    expect(envelope.lifecycle).toEqual({ command: "restart", provenance: "operator" });
-    expect(resolveSingleInstanceProvenance(envelope)).toBe("operator");
+    // typed the command locally, so it keeps operator provenance and the
+    // lifecycle lane can upgrade it to operator-restart.
+    const restart = createSingleInstanceEnvelope({ lifecycleCommand: "restart" });
+    expect(restart.lifecycle).toEqual({ command: "restart", provenance: "operator" });
+    expect(resolveSingleInstanceProvenance(restart)).toBe("operator");
     expect(resolveSingleInstanceProvenance(createSingleInstanceEnvelope({ lifecycleCommand: "RESTART" }))).toBe("operator");
+    const rebuild = createSingleInstanceEnvelope({ lifecycleCommand: "rebuild-and-start" });
+    expect(rebuild.lifecycle).toEqual({ command: "rebuild-and-start", provenance: "operator" });
+    expect(resolveSingleInstanceProvenance(rebuild)).toBe("operator");
   });
 
   it("keeps a Runtime Manager forwarded restart on the conservative forwarded semantics", () => {
@@ -190,13 +191,18 @@ describe("single-instance lifecycle envelope", () => {
     }))).toBe("forwarded");
   });
 
-  it("keeps the conservative forwarded downgrade for legacy envelopes without provenance", () => {
+  it("keeps the conservative forwarded downgrade for legacy restart and rebuild-and-start envelopes without provenance", () => {
     // An old envelope that does not carry a provenance field cannot prove its
-    // origin, so its restart still queues behind active work.
+    // origin, so its restart or rebuild-and-start still queues behind active work.
     expect(resolveSingleInstanceProvenance({
       schemaVersion: 1,
       kind: "vibelution-single-instance",
       lifecycle: { command: "restart" }
+    })).toBe("forwarded");
+    expect(resolveSingleInstanceProvenance({
+      schemaVersion: 1,
+      kind: "vibelution-single-instance",
+      lifecycle: { command: "rebuild-and-start" }
     })).toBe("forwarded");
   });
 

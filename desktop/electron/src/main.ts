@@ -8666,21 +8666,18 @@ async function handleMainLineLaunchRequest(
       receipt.failed("launcher_workspace_mismatch", "请求工作区与当前 Launcher 绑定的工作区不一致，未执行请求。");
       return;
     }
-    // Provenance stays exactly as the caller declared it: a forwarded launch
-    // request must keep its join semantics, and an operator command already
-    // carries the interrupt authority this path relies on.
-    // A CLI-issued restart through the launch-request lane is an operator
-    // decision: the native shim only opens that lane for an explicit local
-    // command, and a missing lifecycle source means nothing forwarded it.
-    // Runtime Manager forwards always carry a lifecycle source and stay
-    // "forwarded", so their automatic restarts keep the active-work guard.
+    // Forwarded requests keep join semantics and the active-work guard. Explicit
+    // operator restart/rebuild-and-start commands reuse operator-restart for
+    // interrupt authority; every other declared provenance passes through
+    // unchanged. Runtime Manager automatic operations arrive as "forwarded".
     const effectiveProvenance: LauncherLifecycleProvenance =
-      provenance === "operator" && executionOperation === "restart"
+      provenance === "operator"
+        && (executionOperation === "restart" || executionOperation === "rebuild-and-start")
         ? "operator-restart"
         : provenance;
     if (effectiveProvenance !== provenance) {
-      // Forensic trail: a local operator restart was granted interrupt
-      // authority over active work (operator -> operator-restart).
+      // Forensic trail: a local operator restart or rebuild-and-start was
+      // granted interrupt authority over active work (operator -> operator-restart).
       console.warn(`LAUNCH_REQUEST_PROVENANCE_UPGRADE operation=${executionOperation} declared=${provenance} effective=${effectiveProvenance}`);
     }
     const result = await orchestrateLauncherLifecycle(executionOperation, { schemaVersion: 1, path: command }, effectiveProvenance,

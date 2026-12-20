@@ -6,17 +6,27 @@ import { describe, expect, it } from "vitest";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const mainSource = readFileSync(resolve(testDir, "../src/main.ts"), "utf8");
+const effectiveProvenanceAnchor = mainSource.indexOf(
+  "const effectiveProvenance: LauncherLifecycleProvenance ="
+);
+const effectiveProvenanceSource = effectiveProvenanceAnchor < 0
+  ? ""
+  : mainSource
+      .slice(
+        effectiveProvenanceAnchor,
+        mainSource.indexOf("if (effectiveProvenance !== provenance)", effectiveProvenanceAnchor)
+      )
+      .replace(/\s+/g, " ");
+const expectedOperatorUpgrade =
+  'provenance === "operator" && '
+  + '(executionOperation === "restart" || executionOperation === "rebuild-and-start") '
+  + '? "operator-restart" : provenance;';
 
 describe("operator restart interrupt intent", () => {
-  it("promotes a CLI launch-request restart to operator-restart", () => {
-    const anchor = mainSource.indexOf(
-      'provenance === "operator" && executionOperation === "restart"'
-    );
-    expect(anchor).toBeGreaterThanOrEqual(0);
-
-    const window = mainSource.slice(anchor, anchor + 700);
-    expect(window).toContain('? "operator-restart"');
-    expect(window).toContain("effectiveProvenance");
+  it("promotes explicit operator restart and rebuild-and-start launch requests to operator-restart", () => {
+    expect(effectiveProvenanceSource).not.toBe("");
+    expect(effectiveProvenanceSource).toContain(expectedOperatorUpgrade);
+    const window = mainSource.slice(effectiveProvenanceAnchor, effectiveProvenanceAnchor + 700);
     expect(window).toContain("orchestrateLauncherLifecycle(executionOperation");
     // The upgrade leaves a forensic console.warn trail behind.
     expect(window).toContain("LAUNCH_REQUEST_PROVENANCE_UPGRADE");
@@ -28,13 +38,10 @@ describe("operator restart interrupt intent", () => {
     );
   });
 
-  it("never promotes a forwarded restart", () => {
-    const anchor = mainSource.indexOf(
-      'provenance === "operator" && executionOperation === "restart"'
-    );
-    const condition = mainSource.slice(anchor, anchor + 120);
-    expect(condition).toContain('provenance === "operator"');
-    expect(condition).not.toContain("forwarded");
+  it("leaves forwarded and other non-operator provenance unchanged", () => {
+    expect(effectiveProvenanceSource).not.toBe("");
+    expect(effectiveProvenanceSource).toContain(": provenance;");
+    expect(effectiveProvenanceSource).not.toMatch(/forwarded|assistant|runtime_manager/);
   });
 
   it("grants deadline retirement only to genuine operator provenance and excludes deferred-restart fulfilments", () => {

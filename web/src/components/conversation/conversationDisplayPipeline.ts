@@ -91,6 +91,51 @@ function sequenceOrder(message: ConversationMessage) {
   return Number.isFinite(order) ? order : Number.POSITIVE_INFINITY;
 }
 
+type FoldedAssistantTurnCacheEntry = {
+  sources: readonly AssistantConversationMessage[];
+  folded: ConversationMessage | null;
+};
+
+const foldedAssistantTurnCache = new WeakMap<
+  AssistantConversationMessage,
+  FoldedAssistantTurnCacheEntry
+>();
+
+function foldSameAssistantTurn(bucket: AssistantConversationMessage[]): ConversationMessage | null {
+  const cacheKey = bucket[0];
+  const cached = foldedAssistantTurnCache.get(cacheKey);
+  if (
+    cached
+    && cached.sources.length === bucket.length
+    && cached.sources.every((message, index) => message === bucket[index])
+  ) {
+    return cached.folded;
+  }
+  const foldable = bucket.every((message) => (
+    Array.isArray(message.turnItems)
+    && message.turnItems.length > 0
+    && message.turnItems.every(isSessionTurnItemV2)
+  ));
+  if (!foldable) {
+    foldedAssistantTurnCache.set(cacheKey, { sources: bucket.slice(), folded: null });
+    return null;
+  }
+  const ordered = [...bucket].sort((left, right) => {
+    const leftOrder = sequenceOrder(left);
+    const rightOrder = sequenceOrder(right);
+    if (leftOrder === rightOrder) {
+      return 0;
+    }
+    return leftOrder < rightOrder ? -1 : 1;
+  });
+  const folded: ConversationMessage = {
+    ...ordered[0],
+    turnItems: consolidateSessionTurnItemsV2(...ordered.map((message) => message.turnItems)),
+  };
+  foldedAssistantTurnCache.set(cacheKey, { sources: bucket.slice(), folded });
+  return folded;
+}
+
 /**
  * One turn can persist as several assistant rows (durable segments, a resumed
  * segment, a re-journaled tail). Those rows carry disjoint V2 items from the
@@ -121,28 +166,15 @@ function foldSameTurnAssistantMessages(messages: ConversationMessage[]): Convers
     if (bucket.length < 2) {
       continue;
     }
-    // Legacy rows without canonical V2 items carry no identity to fold on.
-    // Leave them untouched instead of degrading them into one lossy row.
-    const foldable = bucket.every((message) => (
-      Array.isArray(message.turnItems)
-      && message.turnItems.length > 0
-      && message.turnItems.every(isSessionTurnItemV2)
-    ));
-    if (!foldable) {
-      continue;
+    // Preserve the folded row identity while all source rows stay unchanged.
+    // Downstream projection and renderer caches key on this message, so a new
+    // wrapper on every optimistic insert would invalidate the whole history.
+    // The cache is weak-keyed and validates every source to stay fresh when a
+    // segment changes. Legacy rows without canonical V2 items remain unfolded.
+    const folded = foldSameAssistantTurn(bucket);
+    if (folded) {
+      foldedByTurn.set(turnId, folded);
     }
-    const ordered = [...bucket].sort((left, right) => {
-      const leftOrder = sequenceOrder(left);
-      const rightOrder = sequenceOrder(right);
-      if (leftOrder === rightOrder) {
-        return 0;
-      }
-      return leftOrder < rightOrder ? -1 : 1;
-    });
-    foldedByTurn.set(turnId, {
-      ...ordered[0],
-      turnItems: consolidateSessionTurnItemsV2(...ordered.map((message) => message.turnItems)),
-    });
   }
 
   if (foldedByTurn.size === 0) {

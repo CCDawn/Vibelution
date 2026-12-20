@@ -163,18 +163,20 @@ export function resolveSingleInstanceProvenance(value: unknown): SingleInstanceL
   }
   // An operator envelope means the second instance itself observed no Runtime
   // Manager forwarding marker (a missing lifecycle source means nothing
-  // forwarded it), so this is a person typing a local command. The restart
-  // they asked for keeps operator semantics and the lifecycle lane upgrades it
-  // to operator-restart: an explicit local request outranks a running task and
-  // goes through interrupt-save-restart instead of being rejected by the
-  // active-work guard. Runtime Manager forwards always carry a lifecycle
-  // source, resolve to "forwarded" above, and keep the guard.
+  // forwarded it), so this is a person typing a local command. Their restart
+  // and rebuild-and-start commands keep operator semantics and the lifecycle
+  // lane upgrades them to operator-restart: an explicit local request outranks
+  // a running task and goes through interrupt-save-restart instead of being
+  // rejected by the active-work guard. Runtime Manager forwards always carry a
+  // lifecycle source, resolve to "forwarded" above, and keep the guard.
   if (value.lifecycle.provenance === "operator") {
     return "operator";
   }
   // Legacy envelopes without a provenance field cannot prove their origin, so
-  // their restart commands keep the conservative forwarded downgrade.
-  return value.lifecycle.command.trim().toLowerCase() === "restart" ? "forwarded" : "operator";
+  // their restart and rebuild-and-start commands keep the conservative
+  // forwarded downgrade.
+  const command = value.lifecycle.command.trim().toLowerCase();
+  return command === "restart" || command === "rebuild-and-start" ? "forwarded" : "operator";
 }
 
 export function shouldRunDesktopWhenReadyHandlers(input: {

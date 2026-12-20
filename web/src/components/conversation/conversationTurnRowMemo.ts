@@ -31,7 +31,6 @@ export type ConversationTurnRowProps = {
   codexTranscriptCells?: CodexTranscriptCell[];
   rowIdentity: AgentMessageTimelineRowIdentity;
   defaultResponseExpanded: boolean;
-  latestUserMessageId: string;
   editingMessageId?: string;
   editUserMessageLabel?: string;
   editUserMessageDisabled?: boolean;
@@ -106,7 +105,6 @@ export function conversationTurnRowPropsAreEqual(
     && previous.codexTranscriptCells === next.codexTranscriptCells
     && agentMessageTimelineRowIdentityIsEqual(previous.rowIdentity, next.rowIdentity)
     && previous.defaultResponseExpanded === next.defaultResponseExpanded
-    && previous.latestUserMessageId === next.latestUserMessageId
     && previous.editingMessageId === next.editingMessageId
     && previous.editUserMessageLabel === next.editUserMessageLabel
     && previous.editUserMessageDisabled === next.editUserMessageDisabled
