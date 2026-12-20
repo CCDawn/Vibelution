@@ -104,6 +104,9 @@ async def test_describe_documents_bounded_paging_and_existing_entry_boundary(har
         "默认及最多6项",
         "requestedLimit",
         "limitClamped",
+        "limitClampedBy=personal_assistant_action_tool",
+        "personal_assistant_action_tool 在调用后端前按6执行",
+        "不是服务端/后端裁剪",
         "hasMore",
         "不自动遍历",
         "不代表已有条目",
@@ -128,6 +131,7 @@ async def test_first_limit_12_clamps_to_schema_max_without_auto_traversal(harnes
     assert result["limit"] == 6
     assert result["requestedLimit"] == 12
     assert result["limitClamped"] is True
+    assert result["limitClampedBy"] == "personal_assistant_action_tool"
     assert result["hasMore"] is True
     assert result["requiredScopes"] == REQUIRED_SCOPES
 
@@ -154,7 +158,7 @@ async def test_legal_pages_preserve_offset_limit_and_continuation(
     assert result["nextOffset"] == expected_next
     assert result["hasMore"] is (expected_next is not None)
     assert len(result["knowledgeBases"]) == expected_count
-    assert "requestedLimit" not in result and "limitClamped" not in result
+    assert "requestedLimit" not in result and "limitClamped" not in result and "limitClampedBy" not in result
 
 
 @pytest.mark.anyio
@@ -243,4 +247,9 @@ async def test_paging_follows_returned_next_offset_one_call_at_a_time(harness):
     assert [call["offset"] for call in harness.calls] == [0, 6, 12]
     assert [call["limit"] for call in harness.calls] == [6, 6, 6]
     assert [row["id"] for row in collected] == [f"kb-{index}" for index in range(14)]
-    assert all(result["limit"] == 6 and result["requestedLimit"] == 12 for result in (first, second, third))
+    assert all(
+        result["limit"] == 6
+        and result["requestedLimit"] == 12
+        and result["limitClampedBy"] == "personal_assistant_action_tool"
+        for result in (first, second, third)
+    )

@@ -44,6 +44,19 @@ def test_team_configuration_guidance_is_injected_each_turn_without_rewriting_pro
         )
         assert personal.TEAM_CONFIGURATION_GUIDANCE in block
 
+    for clause in (
+        "空库首提",
+        "提案与审批分人",
+        "逐项写明对照定义、基线方向、样本/数量/顺序、原协议窗口阈值、来源位置与退化限制",
+        "缺证标待核验，不替换基线",
+        "验收失败不自动停止，无明确依据时各项独立报告",
+        "逐人读职责全文交叉核对，冲突须披露，未获授权不擅改成员",
+        "保存后回读全文",
+    ):
+        assert clause in block
+    if not launcher:
+        assert len(block) < 1750
+
     assert directory.get_agent(row["agentId"])["taskProfile"] == saved
     assert saved["responsibilities"] == "用户自定义职责，保持不变"
     assert personal.TEAM_CONFIGURATION_GUIDANCE not in personal.TASK["responsibilities"]
