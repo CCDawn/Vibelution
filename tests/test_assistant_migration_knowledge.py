@@ -730,7 +730,8 @@ def test_native_unknown_outcome_never_repeats_create_or_review(tmp_path, stage):
             if stage == 'target_corrupt':
                 path = s._knowledge_bases_path_for_owner(owner)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(b'{"PRIVATE_SECRET": bad-json}')
+                corrupt = b'{"PRIVATE_SECRET": bad-json}'
+                path.write_bytes(corrupt)
             expected = {'source_acl': 'knowledge_source_acl_unprovable',
                 'missing_owner_ref': 'knowledge_source_lineage_unprovable',
                 'revision_chain': 'knowledge_revision_chain_unsupported',
@@ -744,7 +745,17 @@ def test_native_unknown_outcome_never_repeats_create_or_review(tmp_path, stage):
                 else:
                     raise AssertionError('unprovable import admitted')
                 assert not s._read_jsonl(s._items_path_for_owner(owner))
-                assert not s._knowledge_bases_for_owner(owner)
+                if stage == 'target_corrupt':
+                    assert path.read_bytes() == corrupt
+                    try:
+                        s._knowledge_bases_for_owner(owner)
+                    except s.TeamKnowledgeRegistryError as error:
+                        assert error.error_code == 'knowledge_registry_corrupt', error.error_code
+                        assert str(error) == 'Knowledge base registry is corrupted: invalid JSON.', str(error)
+                    else:
+                        raise AssertionError('corrupt registry read as empty')
+                else:
+                    assert not s._knowledge_bases_for_owner(owner)
                 raise SystemExit(0)
             if stage == 'expired':
                 result = run()
