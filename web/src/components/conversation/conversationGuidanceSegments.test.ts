@@ -190,11 +190,49 @@ describe("guidance work segments", () => {
     expect(companion.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
   });
 
-  it("keeps only the last work segment outside virtualized history", () => {
+  it("keeps the last work segment and its insertion outside virtualized history", () => {
     const projected = layout([guide(), guide("waiting", 50, 0), assistant([item("old", 10), item("new", 40)])]);
     expect(order(projected.messages)).toEqual(["old", "guide-1", "new", "waiting"]);
-    expect(conversationLiveTailStartIndex(projected.messages)).toBe(2);
+    expect(conversationLiveTailStartIndex(projected.messages)).toBe(1);
     expect(conversationLiveTailStartIndex([guide("orphan", 20, 0)])).toBe(1);
+  });
+
+  it("keeps the latest insertion group while older segments remain virtualized", () => {
+    const projected = layout([
+      guide("first", 20, 30), guide("second", 40, 50), guide("third", 60, 70),
+      assistant([item("old", 10), item("middle", 35), item("new", 80)]),
+    ]);
+    expect(order(projected.messages)).toEqual(["old", "first", "middle", "second", "third", "new"]);
+    expect(conversationLiveTailStartIndex(projected.messages)).toBe(3);
+  });
+
+  it("keeps trailing waiting rows alongside the latest insertion group", () => {
+    const projected = layout([
+      guide(), guide("waiting-1", 50, 0), guide("waiting-2", 60, 0),
+      assistant([item("old", 10), item("new", 40)]),
+    ]);
+    expect(order(projected.messages)).toEqual(["old", "guide-1", "new", "waiting-1", "waiting-2"]);
+    expect(conversationLiveTailStartIndex(projected.messages)).toBe(1);
+  });
+
+  it("keeps the same insertion boundary after the turn settles", () => {
+    const items = [item("old", 10), item("new", 40)];
+    const live = layout([guide(), assistant(items)]);
+    const settled = layout([guide(), assistant(items, false)]);
+    expect(order(live.messages)).toEqual(["old", "guide-1", "new"]);
+    expect(order(settled.messages)).toEqual(order(live.messages));
+    expect(conversationLiveTailStartIndex(live.messages)).toBe(1);
+    expect(conversationLiveTailStartIndex(settled.messages)).toBe(1);
+  });
+
+  it("keeps an earlier turn in virtualized history across the turn boundary", () => {
+    const previous = assistant([{ ...item("previous", 10), turnId: "previous-turn" }], false);
+    previous.id = "session-guide-message-previous";
+    previous.turnId = "previous-turn";
+    previous.metadata = { ...previous.metadata, turnId: "previous-turn" };
+    const projected = layout([previous, guide(), assistant([item("current", 40)])]);
+    expect(order(projected.messages)).toEqual(["previous", "guide-1", "current"]);
+    expect(conversationLiveTailStartIndex(projected.messages)).toBe(1);
   });
 
   it("retains the submitted position even if delivery is unconfirmed", () => {

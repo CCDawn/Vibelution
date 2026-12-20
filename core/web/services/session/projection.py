@@ -2485,6 +2485,17 @@ def _is_ephemeral_tool_event_bubble(
     return False
 
 
+def _is_journal_derived_reasoning_timeline_event(event: Mapping[str, Any] | None) -> bool:
+    """True when a timeline thought row is the derived view of a Journal reasoning item."""
+
+    if not isinstance(event, Mapping):
+        return False
+    return (
+        str(event.get("kind") or "").strip().lower() == "thought"
+        and str(event.get("source") or "").strip() == "assistant_item_committed"
+    )
+
+
 def _merge_assistant_turn_items(
     existing_items: Any,
     incoming_items: Any,
@@ -2869,6 +2880,7 @@ def _normalize_messages(
             entry["feedbackEvents"] = feedback_events
         turn_id = s._message_turn_id(raw)
         timeline_feedback_events = feedback_events
+        transcript_feedback_events = feedback_events
         include_assistant_text = True
         if include_timeline and role == "assistant" and turn_id:
             if ledger_events_by_turn is None:
@@ -2882,6 +2894,16 @@ def _normalize_messages(
                     ordered_timeline_events,
                     content,
                 )
+                # Journal reasoning is already projected as canonical turn items.
+                # Passing its derived timeline thought rows back through
+                # codexTranscript creates historical feedback cells that merge as
+                # duplicate reasoning under a Journal sequence id. Keep raw/live
+                # feedback untouched; only drop Journal-derived thought rows here.
+                transcript_feedback_events = [
+                    event
+                    for event in timeline_feedback_events
+                    if not _is_journal_derived_reasoning_timeline_event(event)
+                ]
                 # Keep process/commentary from the ledger, but still project the committed
                 # final answer when no remaining assistant_text covers it. Otherwise short
                 # orphan capture fragments or intermediate commentary alone suppress the
@@ -2892,6 +2914,7 @@ def _normalize_messages(
                 )
             elif ordered_timeline_events:
                 timeline_feedback_events = []
+                transcript_feedback_events = []
                 include_assistant_text = False
         if include_timeline:
             timeline_items = s._build_message_timeline_items(
@@ -2928,7 +2951,7 @@ def _normalize_messages(
                     message_id=entry["id"],
                     role=role,
                     content=content,
-                    feedback_events=timeline_feedback_events,
+                    feedback_events=transcript_feedback_events,
                     tool_calls=tool_calls,
                     streaming=is_streaming_message,
                 )

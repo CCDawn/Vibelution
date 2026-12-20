@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
+from core.chat.turn_journal import TurnJournalEvent
 from core.infrastructure.event_bus import EventNames, get_event_bus
 from core.web.services import session_service
 from core.web.services.session import projection, stream_capture
@@ -147,6 +148,170 @@ def test_live_reasoning_revision_update_keeps_native_colon_identity_without_dupl
     assert merged[0]["revision"] == 1
     assert merged[0]["text"] == updated_text
     assert merged[0]["sequence"] == 5
+
+
+def test_session_detail_does_not_remerge_journal_reasoning_as_historical_feedback(
+    monkeypatch,
+) -> None:
+    session_id = "session-replay"
+    turn_id = "turn-long"
+    base_id = session_service._session_turn_item_base_id(session_id, turn_id)
+    first_segment = "第一段独立思考-" + "甲" * 1900 + "-第一段结尾"
+    second_segment = "第二段独立思考-" + "乙" * 1900 + "-第二段结尾"
+    aggregate_text = "旧版本汇总-" + "丙" * 1900 + "-汇总结尾"
+    answer_text = "旧会话最终回答。"
+
+    def journal_event(sequence: int, payload: dict) -> TurnJournalEvent:
+        return TurnJournalEvent.from_dict(
+            {
+                "eventId": f"replay-evt-{sequence}",
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "sequence": sequence,
+                "eventType": "assistant_item_committed",
+                "status": "completed",
+                "timestamp": "2026-12-20T00:00:01Z",
+                "payload": payload,
+            }
+        )
+
+    events = [
+        journal_event(127, {
+            "kind": "reasoning",
+            "itemId": f"{base_id}-reasoning-1",
+            "revision": 0,
+            "channel": "analysis",
+            "phase": "reasoning",
+            "text": first_segment,
+        }),
+        journal_event(129, {
+            "kind": "reasoning",
+            "itemId": f"{base_id}-reasoning-3",
+            "revision": 0,
+            "channel": "analysis",
+            "phase": "reasoning",
+            "text": second_segment,
+        }),
+        journal_event(131, {
+            "kind": "reasoning",
+            "itemId": f"{base_id}-reasoning",
+            "revision": 0,
+            "channel": "analysis",
+            "phase": "reasoning",
+            "text": aggregate_text,
+        }),
+        journal_event(132, {
+            "kind": "assistant_message",
+            "itemId": f"{base_id}-agent-message",
+            "revision": 0,
+            "channel": "answer",
+            "phase": "final_answer",
+            "text": answer_text,
+        }),
+    ]
+    assert all(event is not None for event in events)
+    monkeypatch.setattr(session_service, "_load_session_conversation_events_cached", lambda _sid: list(events))
+    monkeypatch.setattr(
+        session_service,
+        "_session_conversation_events_signature",
+        lambda _sid: ("replay-test", 1),
+    )
+    monkeypatch.setattr(projection, "_ledger_projection_cache_entry", lambda *_a, **_kw: None)
+    monkeypatch.setattr(projection, "_store_ledger_projection_cache_entry", lambda *_a, **_kw: None)
+
+    messages = session_service._normalize_messages(
+        session_id,
+        [
+            {
+                "role": "assistant",
+                "content": answer_text,
+                "timestamp": "2026-12-20T00:00:02Z",
+                "metadata": {"turnId": turn_id},
+            }
+        ],
+        include_display_metadata=False,
+        journal_projection=projection._SessionJournalProjection(session_id, entry_signature=("", 0)),
+    )
+
+    assistant = next(message for message in messages if message.get("role") == "assistant")
+    reasoning_items = [
+        item for item in assistant["turnItems"] if str(item.get("type") or "") == "reasoning"
+    ]
+    assert [item["itemId"] for item in reasoning_items] == [
+        f"{base_id}-reasoning-1",
+        f"{base_id}-reasoning-3",
+    ]
+    assert [item["text"] for item in reasoning_items] == [first_segment, second_segment]
+    for item in reasoning_items:
+        metadata = item.get("metadata") or {}
+        assert not [
+            operation_id
+            for operation_id in metadata.get("operationIds") or []
+            if "feedback-" in str(operation_id)
+        ]
+
+
+def test_live_overlay_reasoning_survives_journal_canonical_projection(monkeypatch) -> None:
+    session_id = "session-live-overlay"
+    turn_id = "turn-live"
+    base_id = session_service._session_turn_item_base_id(session_id, turn_id)
+    canonical_id = f"{base_id}-reasoning-3"
+    events = [
+        TurnJournalEvent.from_dict(
+            {
+                "eventId": "live-overlay-reasoning-129",
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "sequence": 129,
+                "eventType": "assistant_item_committed",
+                "status": "completed",
+                "timestamp": "2026-12-20T00:00:01Z",
+                "payload": {
+                    "kind": "reasoning",
+                    "itemId": canonical_id,
+                    "revision": 0,
+                    "channel": "analysis",
+                    "phase": "reasoning",
+                    "text": "已提交的思考。",
+                },
+            }
+        )
+    ]
+    monkeypatch.setattr(session_service, "_load_session_conversation_events_cached", lambda _sid: list(events))
+
+    live_transcript = session_service._build_codex_transcript_projection(
+        message_id="message-live-overlay",
+        feedback_events=[
+            {
+                "sequence": 7,
+                "revision": 1,
+                "kind": "thought",
+                "status": "running",
+                "summary": "实时新推理",
+                "resultPreview": "实时 overlay 的独立思考。",
+            }
+        ],
+        streaming=True,
+    )
+    turn_items = session_service._build_session_turn_items_projection(
+        session_id=session_id,
+        turn_id=turn_id,
+        message_id="message-live-overlay",
+        codex_transcript=live_transcript,
+        done=False,
+        source="session_live_overlay",
+        journal_projection=projection._SessionJournalProjection(session_id, entry_signature=("", 0)),
+    )
+
+    reasoning_items = [item for item in turn_items if str(item.get("type") or "") == "reasoning"]
+    assert [item["itemId"] for item in reasoning_items] == [
+        canonical_id,
+        f"{base_id}-reasoning-7",
+    ]
+    assert [item["text"] for item in reasoning_items] == [
+        "已提交的思考。",
+        "实时 overlay 的独立思考。",
+    ]
 
 
 def test_llm_response_commits_reasoning_before_protocol_outcome(monkeypatch) -> None:

@@ -185,9 +185,9 @@ export function conversationLiveTailStartIndex(messages: ConversationMessage[]):
   while (index > 0) {
     const message = messages[index - 1];
     if (isSteerGuidanceMessage(message)) {
-      // 只有尾部的插入行跟着 tail 一起留下；夹在工作中间、已被消费的插入行
-      // 属于它前面那一段工作，tail 必须从它之后开始，否则整轮被拉进 live 区。
-      if (!hasTailAssistant && (!turnId || turnId === guidanceTurnId(message))) {
+      // 尾部等待行和紧贴最后工作段之前的同轮插入行一起留在普通流；
+      // 更早的工作段仍是边界，避免把前面的历史段一起拉进 live 区。
+      if (!turnId || turnId === guidanceTurnId(message)) {
         turnId = guidanceTurnId(message) || turnId;
         index -= 1;
         continue;
