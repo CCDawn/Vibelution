@@ -291,7 +291,9 @@ describe("RuntimeTasksPanel", () => {
     runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload([], [cleanedTask]));
     await mountPanel(payload([], [cleanedTask]), "source-session-2", onOpenSession);
     await flushUntil(() => Boolean(host?.textContent?.includes("全部")));
-    await act(async () => button("全部").click());
+    await act(async () => {
+      button("全部").dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    });
     await flushUntil(() => Boolean(host?.textContent?.includes("已验收任务")));
     await act(async () => button("已验收任务").click());
     await flushUntil(() => Boolean(host?.textContent?.includes("source-session-2")));

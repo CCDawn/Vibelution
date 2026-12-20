@@ -176,7 +176,7 @@ describe("ConversationRunningTasks", () => {
     const childRow = host!.querySelector('[data-testid="conversation-running-task-task-child"]');
     expect(childRow, "child session row should exist").toBeTruthy();
     expect(childRow!.textContent).toContain("子任务：调研资料");
-    expect(childRow!.textContent).toContain("子会话");
+    expect(childRow!.textContent).toContain("会话任务");
     expect(childRow!.querySelector('[data-testid="conversation-running-task-elapsed-task-child"]')?.textContent)
       .toMatch(/^3[01]s$/);
     const childLink = childRow!.querySelector<HTMLAnchorElement>(

@@ -1165,6 +1165,17 @@ def active_agent_runtime(
         session_id=session_id,
         turn_id=turn_id,
     )
+    policy_id = str(tool_policy.get("policyId") or tool_policy.get("id") or "")
+    if policy_id.startswith("tool-"):
+        from core.authorization.collaboration_mode import with_collaboration_controls
+
+        from core.infrastructure.native_runtime import is_launcher_assistant_process
+
+        # The standalone Launcher owns no project sessions. It dispatches via
+        # the project API. Project tasks use the current session's own registry.
+        tool_policy = with_collaboration_controls(
+            tool_policy, session_tools=() if is_launcher_assistant_process() else s.TASK_DISPATCH_DEFAULT_TOOL_NAMES,
+        )
     tool_policy = s._with_runtime_tool_grants(
         tool_policy,
         grants,
@@ -1176,13 +1187,6 @@ def active_agent_runtime(
         tool_policy,
         metadata.get("extraToolPolicyIds") if isinstance(metadata, dict) else (),
     )
-    policy_id = str(tool_policy.get("policyId") or tool_policy.get("id") or "")
-    if policy_id.startswith("tool-"):
-        from core.authorization.collaboration_mode import with_collaboration_controls
-
-        tool_policy = with_collaboration_controls(
-            tool_policy, session_tools=s.TASK_DISPATCH_DEFAULT_TOOL_NAMES,
-        )
     memory_policy = (
         copy.deepcopy(agent_snapshot.get("memoryPolicy"))
         if isinstance(agent_snapshot.get("memoryPolicy"), dict)
