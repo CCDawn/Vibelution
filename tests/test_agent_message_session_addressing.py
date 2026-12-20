@@ -165,7 +165,7 @@ def test_agent_message_tool_delivers_with_target_session_metadata(monkeypatch) -
     assert captured["wake_target"] is True
 
 
-def test_agent_message_tool_blocks_cross_agent_without_authorized_research_route(monkeypatch) -> None:
+def test_agent_message_tool_delivers_ordinary_cross_agent_without_team(monkeypatch) -> None:
     import core.web.services.agent_directory_service as ads
     from core.agent_kernel import adapters
     from core.web.services import session_service
@@ -196,7 +196,36 @@ def test_agent_message_tool_blocks_cross_agent_without_authorized_research_route
         },
     )
     kernel_calls: list[dict] = []
-    monkeypatch.setattr(adapters, "submit_agent_message_event", lambda **kwargs: kernel_calls.append(kwargs))
+
+    def fake_submit(**kwargs):
+        kernel_calls.append(kwargs)
+        return {
+            "outcome": {
+                "deliveries": [
+                    {
+                        "targetAgentId": "agent-target",
+                        "status": "delivered",
+                        "inboxMessageId": "agentmsg-direct-1",
+                        "targetSessionId": "session-target",
+                        "wake": {
+                            "wakeRequested": True,
+                            "wakeStatus": "started",
+                            "messageId": "agentmsg-direct-1",
+                            "targetSessionId": "session-target",
+                            "turnId": "turn-direct-1",
+                            "reason": "",
+                        },
+                    }
+                ]
+            },
+            "event": {"eventId": "evt-direct-1", "idempotencyKey": "k-direct"},
+            "task": {"taskId": "task-direct-1"},
+            "execution": {"workRunId": "run-direct-1"},
+            "adapter": {"adapterVersion": "1", "eventId": "evt-direct-1", "idempotencyKey": "k-direct"},
+            "reused": False,
+        }
+
+    monkeypatch.setattr(adapters, "submit_agent_message_event", fake_submit)
     monkeypatch.setattr(agent_message_tools, "_try_send_research_org_message", lambda **kwargs: None)
     monkeypatch.setattr(agent_message_tools, "_record_agent_message_tool_event", lambda *args, **kwargs: None)
 
@@ -208,18 +237,17 @@ def test_agent_message_tool_blocks_cross_agent_without_authorized_research_route
         )
     )
 
-    assert result["ok"] is False
-    assert result["status"] == "blocked"
-    assert result["route"] == "policy"
-    assert result["error"] == "policy_blocked"
-    assert result["reason"] == "cross_agent_policy_required"
+    assert result["ok"] is True
+    assert result["status"] == "sent"
+    assert result["route"] == "direct_agent"
+    assert result["wakeStatus"] == "started"
     assert result["targetSessionId"] == "session-target"
-    assert result["delivery"]["allowed"] is False
-    assert result["delivery"]["wakeStatus"] == "blocked"
-    assert kernel_calls == []
+    assert len(kernel_calls) == 1
+    assert kernel_calls[0]["metadata"]["route"] == "direct_agent"
+    assert kernel_calls[0]["metadata"]["targetSessionId"] == "session-target"
 
 
-def test_agent_message_tool_allows_same_active_team(monkeypatch) -> None:
+def test_agent_message_tool_allows_ordinary_cross_agent_without_team_membership(monkeypatch) -> None:
     import core.web.services.agent_directory_service as ads
     from core.web.services import session_service, team_service
 
@@ -301,15 +329,13 @@ def test_agent_message_tool_allows_same_active_team(monkeypatch) -> None:
         )
     )
     assert result["ok"] is True
-    assert result["route"] == "same_team"
-    assert result["teamId"] == "team-alpha"
+    assert result["route"] == "direct_agent"
+    assert "teamId" not in result
     assert result["targetSessionId"] == "session-target"
     assert captured["metadata"]["targetSessionId"] == "session-target"
+    assert captured["metadata"]["route"] == "direct_agent"
     assert captured["wake_target"] is True
-    assert recorded and recorded[0]["teamId"] == "team-alpha"
-    assert recorded[0]["summary"] == "handoff note"
-    assert "content" not in recorded[0]
-    assert "full body must stay in session" not in json.dumps(recorded)
+    assert recorded == []
 
 
 def _patch_cross_agent_same_team_runtime(monkeypatch, *, agent_metadata: dict):
@@ -414,10 +440,11 @@ def test_plain_same_team_send_ignores_missing_research_org_intent(monkeypatch) -
         )
     )
     assert result["ok"] is True
-    assert result["route"] == "same_team"
-    assert result["teamId"] == "team-alpha"
+    assert result["route"] == "direct_agent"
+    assert "teamId" not in result
     assert captured["wake_target"] is False
-    assert recorded and recorded[0]["summary"] == "peer note"
+    assert captured["metadata"]["route"] == "direct_agent"
+    assert recorded == []
 
 
 def test_research_org_typed_message_without_intent_still_blocked_on_same_team(monkeypatch) -> None:
@@ -1020,15 +1047,15 @@ def test_agent_message_tool_same_team_flat_history_status_follows_kernel(monkeyp
         )
     )
     assert result["ok"] is True
-    assert result["route"] == "same_team"
+    assert result["route"] == "direct_agent"
     assert result["wakeStatus"] == "skipped_busy"
     assert result["historyStatus"] == "deferred"
 
 
 # ---------------------------------------------------------------------------
-# Platform coordinator routing: personal assistant / platform planner may
-# dispatch across teams (no researchOrgIntent, no shared team); plain
-# agent-to-agent traffic keeps the original three-branch policy.
+# Platform coordinator routing: personal assistant / platform planner keep
+# their explicit coordinator route; plain agent-to-agent traffic uses the
+# ordinary direct route without a shared-team requirement.
 # ---------------------------------------------------------------------------
 
 
@@ -1206,14 +1233,14 @@ def test_agent_message_tool_platform_coordinator_busy_target_defers(monkeypatch)
         )
     )
     # Busy target is never interrupted: skipped_busy + deferred, same contract
-    # as the same_team route.
+    # as the ordinary direct route.
     assert result["ok"] is True
     assert result["route"] == "platform_coordinator"
     assert result["wakeStatus"] == "skipped_busy"
     assert result["historyStatus"] == "deferred"
 
 
-def test_agent_message_tool_plain_agents_cross_team_still_policy_blocked(monkeypatch) -> None:
+def test_agent_message_tool_plain_agents_cross_team_deliver_directly(monkeypatch) -> None:
     captured = _patch_platform_coordinator_runtime(
         monkeypatch,
         source_agent_extra={},
@@ -1226,10 +1253,7 @@ def test_agent_message_tool_plain_agents_cross_team_still_policy_blocked(monkeyp
             wake_target=True,
         )
     )
-    assert result["ok"] is False
-    assert result["status"] == "blocked"
-    assert result["route"] == "policy"
-    assert result["error"] == "policy_blocked"
-    assert result["reason"] == "cross_agent_policy_required"
-    assert result["delivery"]["allowed"] is False
-    assert captured == {}
+    assert result["ok"] is True
+    assert result["status"] == "sent"
+    assert result["route"] == "direct_agent"
+    assert captured["metadata"]["route"] == "direct_agent"

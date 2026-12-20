@@ -1170,9 +1170,8 @@ def test_session_query_paginates_searches_and_filters(tmp_path, monkeypatch):
             "items": [{"id": "session-beta", "updatedAt": "2026-05-18T13:00:00"}],
         },
     )
-    child_response = client.get("/api/sessions/session-alpha/child-sessions")
-    assert child_response.status_code == 200
-    assert [item["id"] for item in child_response.json()] == ["session-beta"]
+    children = session_service.list_child_sessions("session-alpha")
+    assert [item["id"] for item in children] == ["session-beta"]
 
     search_response = client.get("/api/sessions/query?q=beta")
     assert search_response.status_code == 200
@@ -3314,28 +3313,24 @@ def test_session_detail_does_not_scan_full_conversation_list_for_known_id(tmp_pa
     payload = response.json()
     assert payload["id"] == "session-live"
     assert payload["messages"][0]["content"] == "目标消息"
-def test_create_child_session_api_persists_root_child_relationship(tmp_path, monkeypatch):
+def test_create_child_session_service_persists_root_child_relationship(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     agent = agent_directory_service.ensure_agent_for_session("session-live", display_name="真实会话")
 
-    response = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={
-            "userRequest": "单独修复子对话展示",
-            "taskTitle": "子对话展示修复",
-            "splitReason": "这是独立 UI 工作",
-            "inheritedFacts": ["主会话已确认只做一层子对话"],
-            "relevantFiles": ["web/src/routes/ChatCodingRoute.tsx"],
-            "constraints": ["不要复制完整历史"],
-            "autoStart": False,
-            "switchToChild": False,
-        },
+    payload = session_service.create_child_session(
+        "session-live",
+        user_request="单独修复子对话展示",
+        task_title="子对话展示修复",
+        split_reason="这是独立 UI 工作",
+        inherited_facts=["主会话已确认只做一层子对话"],
+        relevant_files=["web/src/routes/ChatCodingRoute.tsx"],
+        constraints=["不要复制完整历史"],
+        auto_start=False,
+        switch_to_child=False,
     )
 
-    assert response.status_code == 201, response.text
-    payload = response.json()
     child = payload["childSession"]
     parent = payload["parentSession"]
     child_id = payload["childSessionId"]
@@ -3357,26 +3352,23 @@ def test_create_child_session_api_persists_root_child_relationship(tmp_path, mon
     assert parent["messages"][-1]["metadata"]["kind"] == "child_session_card"
     assert parent["messages"][-1]["metadata"]["childSessionId"] == child_id
 
-    silent = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={
-            "userRequest": "右栏辅助对话不写进主记录",
-            "taskTitle": "右栏辅助对话",
-            "autoStart": False,
-            "switchToChild": False,
-            "source": "side_pane",
-            "announceOnParent": False,
-        },
+    silent = session_service.create_child_session(
+        "session-live",
+        user_request="右栏辅助对话不写进主记录",
+        task_title="右栏辅助对话",
+        auto_start=False,
+        switch_to_child=False,
+        source="side_pane",
+        announce_on_parent=False,
     )
-    assert silent.status_code == 201, silent.text
-    silent_parent = silent.json()["parentSession"]
+    silent_parent = silent["parentSession"]
     assert all(
         (message.get("metadata") or {}).get("kind") != "child_session_card"
         or (message.get("metadata") or {}).get("childSessionId") == child_id
         for message in silent_parent["messages"]
     )
-    assert silent.json()["childSession"]["sessionKind"] == "child"
-    assert silent.json()["switched"] is False
+    assert silent["childSession"]["sessionKind"] == "child"
+    assert silent["switched"] is False
 
     monkeypatch.setattr(
         directory_bridge,
@@ -3386,9 +3378,8 @@ def test_create_child_session_api_persists_root_child_relationship(tmp_path, mon
             "items": [child],
         },
     )
-    list_response = client.get("/api/sessions/session-live/child-sessions")
-    assert list_response.status_code == 200
-    assert [item["id"] for item in list_response.json()] == [child_id]
+    children = session_service.list_child_sessions("session-live")
+    assert [item["id"] for item in children] == [child_id]
 
 
 def test_list_child_sessions_uses_read_only_relationship_projection(tmp_path, monkeypatch):
@@ -3455,20 +3446,17 @@ def test_create_child_session_keeps_child_out_of_top_level_index(tmp_path, monke
     agent = agent_directory_service.ensure_agent_for_session("session-live", display_name="真实会话")
     _bind_seeded_session_agent(tmp_path, agent)
 
-    response = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={
-            "userRequest": "单独检查子对话索引展示",
-            "taskTitle": "子对话索引检查",
-            "autoStart": False,
-            "switchToChild": False,
-        },
+    payload = session_service.create_child_session(
+        "session-live",
+        user_request="单独检查子对话索引展示",
+        task_title="子对话索引检查",
+        auto_start=False,
+        switch_to_child=False,
     )
 
-    assert response.status_code == 201, response.text
-    child_id = response.json()["childSessionId"]
-    child = response.json()["childSession"]
-    parent = response.json()["parentSession"]
+    child_id = payload["childSessionId"]
+    child = payload["childSession"]
+    parent = payload["parentSession"]
     assert child["sessionKind"] == "child"
     assert child["parentSessionId"] == "session-live"
     assert child["rootSessionId"] == "session-live"
@@ -3484,9 +3472,8 @@ def test_create_child_session_keeps_child_out_of_top_level_index(tmp_path, monke
             "items": [child],
         },
     )
-    child_list_response = client.get("/api/sessions/session-live/child-sessions")
-    assert child_list_response.status_code == 200
-    assert [item["id"] for item in child_list_response.json()] == [child_id]
+    children = session_service.list_child_sessions("session-live")
+    assert [item["id"] for item in children] == [child_id]
     top_level_sessions = client.get("/api/sessions").json()
     assert "session-live" in {item["id"] for item in top_level_sessions}
     assert child_id not in {item["id"] for item in top_level_sessions}
@@ -3504,17 +3491,14 @@ def test_session_detail_repairs_agent_direct_session_stolen_by_child(tmp_path, m
     )
     agent = agent_directory_service.ensure_agent_for_session("session-live", display_name="真实会话")
     _bind_seeded_session_agent(tmp_path, agent)
-    response = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={
-            "userRequest": "单独修复子对话展示",
-            "taskTitle": "子对话展示修复",
-            "autoStart": False,
-            "switchToChild": False,
-        },
+    payload = session_service.create_child_session(
+        "session-live",
+        user_request="单独修复子对话展示",
+        task_title="子对话展示修复",
+        auto_start=False,
+        switch_to_child=False,
     )
-    assert response.status_code == 201, response.text
-    child_id = response.json()["childSessionId"]
+    child_id = payload["childSessionId"]
     agent_directory_service.ensure_agent_for_session(
         child_id,
         existing_agent_id=agent["agentId"],
@@ -3545,35 +3529,29 @@ def test_session_detail_repairs_agent_direct_session_stolen_by_child(tmp_path, m
     assert repair_events[-1][1]["fields"]["previousDirectSessionId"] == child_id
 
 
-def test_create_child_session_from_child_attaches_sibling_to_root(tmp_path, monkeypatch):
+def test_create_child_session_service_from_child_attaches_sibling_to_root(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     agent_directory_service.ensure_agent_for_session("session-live", display_name="真实会话")
 
-    first = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={
-            "userRequest": "第一件事",
-            "taskTitle": "第一件事",
-            "autoStart": False,
-            "switchToChild": False,
-        },
-    ).json()
+    first = session_service.create_child_session(
+        "session-live",
+        user_request="第一件事",
+        task_title="第一件事",
+        auto_start=False,
+        switch_to_child=False,
+    )
     first_child_id = first["childSessionId"]
 
-    second_response = client.post(
-        f"/api/sessions/{first_child_id}/child-sessions",
-        json={
-            "userRequest": "第二件事",
-            "taskTitle": "第二件事",
-            "autoStart": False,
-            "switchToChild": False,
-        },
+    second = session_service.create_child_session(
+        first_child_id,
+        user_request="第二件事",
+        task_title="第二件事",
+        auto_start=False,
+        switch_to_child=False,
     )
 
-    assert second_response.status_code == 201, second_response.text
-    second = second_response.json()
     second_child_id = second["childSessionId"]
     root_detail = client.get("/api/sessions/session-live").json()
     first_child_detail = client.get(f"/api/sessions/{first_child_id}").json()
@@ -3585,40 +3563,17 @@ def test_create_child_session_from_child_attaches_sibling_to_root(tmp_path, monk
     assert first_child_detail["childSessionIds"] == []
     assert second_child_detail["parentSessionId"] == "session-live"
     assert second_child_detail["handoffContext"]["sourceSessionId"] == first_child_id
-def test_child_session_tool_uses_current_agent_runtime_session(tmp_path, monkeypatch):
+def test_task_tool_uses_current_agent_runtime_session(tmp_path, monkeypatch):
     _seed_chat_state(tmp_path)
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     agent = agent_directory_service.ensure_agent_for_session("session-live", display_name="真实会话")
-    from tools import session_child_tools
+    from core.web.services.session import dispatch_tasks
+    from tools import session_task_tools
 
+    calls = []
+    monkeypatch.setattr(dispatch_tasks, "dispatch_task", lambda source, **kw: calls.append((source, kw)))
     with agent_directory_service.active_agent_runtime(agent["agentId"], session_id="session-live"):
-        raw = session_child_tools.create_child_session_tool(
-            user_request="拆出去处理缓存命中问题",
-            task_title="缓存命中分析",
-            split_reason="新事项与当前 UI 实现不同",
-            auto_start=False,
-            switch_to_child=False,
-        )
-
-    payload = json.loads(raw)
-    child_id = payload["childSessionId"]
-    assert payload["status"] == "created"
-    assert payload["parentSessionId"] == "session-live"
-    assert payload["childSession"]["id"] == child_id
-    assert payload["childSession"]["agentId"] == agent["agentId"]
-
-    monkeypatch.setattr(
-        directory_bridge,
-        "list_child_session_summaries",
-        lambda session_id: {
-            "rootSessionId": "session-live",
-            "items": [payload["childSession"]],
-        },
-    )
-    with agent_directory_service.active_agent_runtime(agent["agentId"], session_id="session-live"):
-        listed = json.loads(session_child_tools.list_child_sessions_tool())
-
-    assert listed["status"] == "ok"
-    assert listed["count"] == 1
-    assert listed["childSessions"][0]["id"] == child_id
+        session_task_tools.dispatch_task_tool(agent["agentId"], "检查缓存")
+    assert calls[0][0] == "session-live"
+    assert calls[0][1]["instruction"] == "检查缓存"

@@ -111,7 +111,7 @@ def _candidate_children(tmp_path, monkeypatch):
         **common, candidate_id="H2", created_from_task_id="h2-task"
     )
     assert h1["sessionId"] != h2["sessionId"]
-    assert h1["sessionKind"] == "child" and h1["hiddenFromIndex"] is True
+    assert h1["sessionKind"] == "main" and h1["hiddenFromIndex"] is True
     return team, project, agent, common, h1, h2
 
 
@@ -181,7 +181,7 @@ def test_same_candidate_coordination_and_operator_reads_are_allowed(
     )
     assert same_candidate is not None
     assert same_candidate["id"] == h1["sessionId"]
-    assert same_candidate["sessionKind"] == "child"
+    assert same_candidate["sessionKind"] == "main"
 
     # Own-session reads never need a candidate scope.
     own_session = session_service.get_session_detail(

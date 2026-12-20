@@ -71,8 +71,10 @@ def plan_is_enabled(state: Mapping[str, Any] | None) -> bool:
     return bool(normalized["planEnabled"]) or normalized["mode"] == "plan"
 
 
-def with_collaboration_controls(policy: Mapping[str, Any] | None) -> dict[str, Any]:
-    """Add the plan enter/exit tools to a non-empty runtime policy copy.
+def with_collaboration_controls(
+    policy: Mapping[str, Any] | None, *, session_tools: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Add the plan and session collaboration tools to a non-empty runtime policy copy.
 
     An explicit empty allow-list stays empty. Blocked names stay blocked.
     The persisted ToolPolicy is not this function's input.
@@ -85,7 +87,7 @@ def with_collaboration_controls(policy: Mapping[str, Any] | None) -> dict[str, A
     blocked = set(_names(source.get("blockedTools")))
     added = [
         name
-        for name in COLLABORATION_CONTROL_TOOLS
+        for name in (*COLLABORATION_CONTROL_TOOLS, *session_tools)
         if name not in allowed and name not in blocked
     ]
     if not added:

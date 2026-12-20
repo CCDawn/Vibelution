@@ -40,7 +40,7 @@ from core.prompt_manager.sections import (
     create_default_sections,
     make_memory_section,
     make_runtime_goal_section,
-    make_session_child_routing_section,
+    make_session_task_section,
     make_spec_digest_section,
 )
 from core.prompt_manager.core_prompt_sources import CORE_PROMPT_NAMES
@@ -445,10 +445,9 @@ class PromptManager:
         "MEMORY",
         "GIT_MEMORY",
         "RUNTIME_LOG_INDEX",
-        "SESSION_CHILD_ROUTING",
+        "SESSION_TASK",
         "SESSION_FILE_REFERENCES",
         "LANGUAGE_AWARENESS",
-        "DELEGATION_RULES",
     ]
     _FALLBACK_DEFAULT_SECTIONS = [
         "COMMON",
@@ -460,9 +459,7 @@ class PromptManager:
         "SPEC_DIGEST",
         "GIT_MEMORY",
         "RUNTIME_LOG_INDEX",
-        "SESSION_CHILD_ROUTING",
-        "DELEGATION_RULES",
-        "DELEGATION_STATE",
+        "SESSION_TASK",
         "MEMORY",
         "LANGUAGE_AWARENESS",
         "CONFIG_AWARENESS",
@@ -480,11 +477,9 @@ class PromptManager:
         "CODEBASE_MAP",
         "GIT_MEMORY",
         "RUNTIME_LOG_INDEX",
-        "DELEGATION_RULES",
-        "DELEGATION_STATE",
         "CONFIG_AWARENESS",
         "LANGUAGE_AWARENESS",
-        "SESSION_CHILD_ROUTING",
+        "SESSION_TASK",
         "SESSION_FILE_REFERENCES",
         "GIT_RULES",
         "SPEC_DIGEST",
@@ -590,7 +585,7 @@ class PromptManager:
             self._sections[s.name] = s
 
         self._sections["RUNTIME_GOAL"] = make_runtime_goal_section(self._build_context)
-        self._sections["SESSION_CHILD_ROUTING"] = make_session_child_routing_section()
+        self._sections["SESSION_TASK"] = make_session_task_section()
         self._sections["SPEC_DIGEST"] = make_spec_digest_section(self._build_context)
         # MEMORY 章节：compute 引用 self._build_context
         self._sections["MEMORY"] = make_memory_section(self._build_context)

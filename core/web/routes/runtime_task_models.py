@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-RuntimeTaskKind = Literal["cli_agent", "child_session", "research_task"]
+RuntimeTaskKind = Literal["cli_agent", "child_session", "session_task", "research_task"]
 StopInitiator = Literal["user", "model"]
 
 
@@ -27,6 +27,9 @@ class RuntimeTaskCard(BaseModel):
     endedAt: str = ""
     summary: str = ""
     childSessionId: str = ""
+    sourceSessionId: str = ""
+    targetSessionId: str = ""
+    turnId: str = ""
     outputPath: str = ""
 
 

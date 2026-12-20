@@ -107,7 +107,7 @@ class RuntimeTaskQueryService:
         for state in states:
             if kind_filter and str(state.get("kind") or "") != kind_filter:
                 continue
-            if parent_filter and str(state.get("parentSessionId") or "") != parent_filter:
+            if parent_filter and str(state.get("sourceSessionId") or state.get("parentSessionId") or "") != parent_filter:
                 continue
             if runtime_task_registry.is_terminal_status(str(state.get("status") or "")):
                 ended.append(state)
@@ -188,6 +188,12 @@ class RuntimeTaskQueryService:
         current = self._store.load_state(normalized_id)
         if not current:
             return None
+        if current.get("kind") == runtime_task_registry.KIND_SESSION_TASK:
+            from .session.dispatch_tasks import cancel_task
+
+            if runtime_task_registry.is_terminal_status(current["status"]):
+                return {"taskId": normalized_id, "status": current["status"], "accepted": False}
+            return cancel_task(current["sourceSessionId"], normalized_id)
         updated = self._store.request_stop(normalized_id, normalized_initiator)
         if updated:
             return {
@@ -227,6 +233,11 @@ class RuntimeTaskQueryService:
         # child surface id is derivable; other kinds have none.
         if kind == runtime_task_registry.KIND_CHILD_SESSION:
             card["childSessionId"] = str(state.get("taskId") or "")
+        elif kind == runtime_task_registry.KIND_SESSION_TASK:
+            for key in ("sourceSessionId", "turnId"):
+                card[key] = str(state.get(key) or "")
+            if not state.get("closedAt"):
+                card["targetSessionId"] = str(state.get("targetSessionId") or "")
         output_path = str(state.get("outputPath") or "").strip()
         if output_path:
             card["outputPath"] = output_path

@@ -1010,6 +1010,35 @@ def enqueue_session_runtime_notice(
     return row
 
 
+def enqueue_session_task_result(
+    session_id: str,
+    *,
+    task_id: str,
+    turn_id: str,
+    content: str,
+    branch_generation: int | None = None,
+    lang: str = "",
+) -> dict[str, Any]:
+    """Queue one ordinary dispatch-task result onto its source session.
+
+    This shares the existing runtime-notice queue, cap, drain path and branch
+    fencing.  The per-task/per-turn source id keeps duplicate settle callbacks
+    idempotent without changing the legacy child-session return receipts.
+    """
+
+    normalized_task_id = str(task_id or "").strip()
+    normalized_turn_id = str(turn_id or "").strip()
+    return enqueue_session_runtime_notice(
+        session_id,
+        kind=KIND_TASK_NOTIFICATION,
+        content=content,
+        source_id=f"session-task-return:{normalized_task_id}:{normalized_turn_id}",
+        branch_generation=branch_generation,
+        task_id=normalized_task_id,
+        lang=lang,
+    )
+
+
 def _sealed_child_return_drop(child_session_id: str, turn_id: str) -> dict[str, Any] | None:
     """Drop a child return whose notifications were sealed, without waking the parent.
 

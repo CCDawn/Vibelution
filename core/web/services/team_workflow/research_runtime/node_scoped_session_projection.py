@@ -69,25 +69,17 @@ def _canonical_child_detail_matches(
     selection_id: str,
     candidate_id: str,
 ) -> bool:
-    """Require canonical hidden-child lineage and the complete v3 scope binding."""
+    """Require a hidden session with the complete v3 scope binding."""
 
     if not isinstance(detail, Mapping) or not _optional_text(session_id):
         return False
-    if _session_kind(detail) != "child":
+    from ..research_project_agent_sessions import _scoped_hidden_lineage_matches
+
+    if not (detail.get("hiddenFromIndex") is True or detail.get("hidden_from_index") is True):
         return False
-    if not (
-        detail.get("hiddenFromIndex") is True
-        or detail.get("hidden_from_index") is True
+    if not _scoped_hidden_lineage_matches(
+        detail, session_id=_text(session_id), root_session_id=_text(root_session_id),
     ):
-        return False
-    expected_root_id = _optional_text(root_session_id)
-    parent_id = _optional_text(
-        detail.get("parentSessionId") or detail.get("parent_session_id")
-    )
-    canonical_root_id = _optional_text(
-        detail.get("rootSessionId") or detail.get("root_session_id")
-    )
-    if not expected_root_id or parent_id != expected_root_id or canonical_root_id != expected_root_id:
         return False
 
     binding = detail.get("experimentBinding") or detail.get("experiment_binding")

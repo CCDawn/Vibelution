@@ -12,7 +12,6 @@ from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
 from core.web.routes import sessions as session_routes
 from core.web.routes.session_side_models import (
     SessionChatReviewCandidateResponse,
-    SessionChildCreateResponse,
     SessionToolApprovalItem,
 )
 
@@ -22,8 +21,6 @@ SESSIONS_ROUTE = REPO_ROOT / "core" / "web" / "routes" / "sessions.py"
 client = TestClient(create_app(), headers={CONTROL_TOKEN_HEADER: get_control_token()})
 
 TYPED_SIDE_ROUTES = {
-    "session_child_sessions",
-    "session_create_child_session",
     "session_message_curation_state",
     "session_set_message_curation",
     "session_tool_approvals",
@@ -66,21 +63,19 @@ def test_session_side_routes_declare_response_model() -> None:
     assert missing == [], f"session side routes must declare response_model: {missing}"
 
 
-def test_session_side_response_models_keep_unknown_fields(monkeypatch) -> None:
-    created = SessionChildCreateResponse.model_validate(
-        {
-            "status": "created",
-            "parentSessionId": "session-live",
-            "childSessionId": "child-1",
-            "childSession": {"id": "child-1", "customChild": True},
-            "parentSession": {"id": "session-live", "customParent": True},
-            "customCreate": True,
-        }
-    )
-    created_dump = created.model_dump(exclude_unset=True)
-    assert created_dump["childSession"]["customChild"] is True
-    assert created_dump["customCreate"] is True
+def test_public_child_session_routes_and_route_imports_are_removed() -> None:
+    registered_paths = {getattr(route, "path", "") for route in session_routes.router.routes}
+    assert "/sessions/{session_id}/child-sessions" not in registered_paths
+    for symbol in (
+        "session_child_sessions",
+        "session_create_child_session",
+        "create_child_session",
+        "list_child_sessions",
+    ):
+        assert not hasattr(session_routes, symbol)
 
+
+def test_session_side_response_models_keep_unknown_fields(monkeypatch) -> None:
     approval = SessionToolApprovalItem.model_validate(
         {
             "requestId": "req-1",
@@ -100,37 +95,6 @@ def test_session_side_response_models_keep_unknown_fields(monkeypatch) -> None:
         }
     )
     assert review.model_dump(exclude_unset=True)["customReview"] is True
-
-    expected_children = [
-        {
-            "id": "child-1",
-            "title": "child",
-            "sessionKind": "child",
-            "customChild": True,
-        }
-    ]
-    monkeypatch.setattr(session_routes, "list_child_sessions", lambda *_args, **_kwargs: expected_children)
-    listed = client.get("/api/sessions/session-live/child-sessions")
-    assert listed.status_code == 200
-    assert listed.json() == expected_children
-
-    expected_created = {
-        "status": "created",
-        "parentSessionId": "session-live",
-        "childSessionId": "child-1",
-        "childSession": {"id": "child-1", "messages": [{"role": "user", "content": "hi"}]},
-        "parentSession": {"id": "session-live", "customParent": True},
-        "switched": False,
-        "autoStarted": True,
-        "customCreate": True,
-    }
-    monkeypatch.setattr(session_routes, "create_child_session", lambda *_args, **_kwargs: expected_created)
-    created_response = client.post(
-        "/api/sessions/session-live/child-sessions",
-        json={"userRequest": "split", "taskTitle": "child", "autoStart": False},
-    )
-    assert created_response.status_code == 201
-    assert created_response.json() == expected_created
 
     expected_approvals = [
         {

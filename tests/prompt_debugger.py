@@ -363,34 +363,33 @@ TOOL_TEST_SUITES: Dict[str, Dict] = {
             {"scenario": "搜索", "prompt": "联网搜索 AI Agent 的最新资料", "expected_tool": "batch_web_search_tool"},
         ],
     },
-    "create_child_session_tool": {
-        "name": "子对话创建工具",
-        "description": "把明显独立的新事项拆到同一 Agent 的子对话中并可自动启动",
+    "dispatch_task_tool": {
+        "name": "任务派遣工具",
+        "description": "向指定 Agent 发起任务，或继续/补充已有任务",
         "params": {
-            "user_request": "子对话要处理的完整用户请求",
-            "task_title": "子对话标题",
-            "split_reason": "拆分原因",
-            "inherited_facts": "需要携带的有效事实",
-            "auto_start": True,
-            "switch_to_child": False,
+            "agent_id": "目标 Agent ID",
+            "instruction": "任务说明",
+            "title": "可选任务标题",
+            "request_id": "可选幂等请求 ID",
+            "task_id": "可选已有任务 ID；传入时在原目标会话继续或补充",
         },
         "scenarios": [
             {
-                "scenario": "明显独立事项",
-                "prompt": "当前会话在修复缓存命中。用户突然要求：另外帮我单独做一个会话切换卡顿的修复任务，并自动开始。",
-                "expected_tool": "create_child_session_tool",
+                "scenario": "派遣独立任务",
+                "prompt": "请把会话切换卡顿的修复任务直接派给 agent-beta 处理。",
+                "expected_tool": "dispatch_task_tool",
             },
         ],
     },
-    "list_child_sessions_tool": {
-        "name": "子对话列表工具",
-        "description": "查看当前 root 会话下已有子对话，避免重复拆分并汇报多事项状态",
-        "params": {"parent_session_id": "可选父会话 ID"},
+    "list_tasks_tool": {
+        "name": "任务列表工具",
+        "description": "查看当前会话发起的任务；传入 task_id 时只查看该任务",
+        "params": {"task_id": "可选任务 ID"},
         "scenarios": [
             {
-                "scenario": "查看已有子对话",
-                "prompt": "继续处理多事项前，先看看这个主会话下面已经有哪些子对话。",
-                "expected_tool": "list_child_sessions_tool",
+                "scenario": "查看已有任务",
+                "prompt": "继续处理前，先看看当前会话已经发起了哪些任务。",
+                "expected_tool": "list_tasks_tool",
             },
         ],
     },

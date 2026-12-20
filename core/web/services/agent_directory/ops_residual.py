@@ -1139,6 +1139,7 @@ def _with_session_terminal_protocol_defaults(agent: dict[str, Any], policy: dict
         legacy_untouched
         or protocol_untouched
         or episode_era_untouched
+        or allowed == list(s._PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS)
         or narrow_handoff_untouched
         or episodic_named_untouched
     ):

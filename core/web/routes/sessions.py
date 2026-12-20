@@ -33,7 +33,6 @@ from core.web.routes.session_rewind_models import (
 )
 from core.web.routes.session_side_models import (
     SessionChatReviewCandidateResponse,
-    SessionChildCreateResponse,
     SessionExternalToolApprovalPreviewResponse,
     SessionMessageCurationPayload,
     SessionMessageCurationResponse,
@@ -93,7 +92,6 @@ from core.web.services.session_service import (
     SessionValidationError,
     create_chat_review_candidate_from_session,
     create_chat_session,
-    create_child_session,
     bulk_delete_chat_sessions,
     delete_chat_session,
     MAX_BULK_SESSION_IDS,
@@ -105,7 +103,6 @@ from core.web.services.session_service import (
     get_session_turn_item,
     get_session_llm_options,
     get_session_message_curation,
-    list_child_sessions,
     list_sessions,
     list_session_queued_turns,
     query_sessions,
@@ -508,21 +505,6 @@ class SessionReasoningEffortPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reasoningEffort: str
-
-
-class ChildSessionCreatePayload(BaseModel):
-    userRequest: str = ""
-    taskTitle: str = ""
-    splitReason: str = ""
-    inheritedFacts: list[str] = []
-    relevantFiles: list[str] = []
-    relevantLogs: list[str] = []
-    constraints: list[str] = []
-    excludedContextSummary: str = ""
-    autoStart: bool = True
-    switchToChild: bool = False
-    source: str = "agent_auto_split"
-    announceOnParent: bool = True
 
 
 class SessionToolApprovalDecisionPayload(BaseModel):
@@ -933,46 +915,6 @@ def session_select(session_id: str, request: Request) -> dict:
         return select_chat_session(session_id, lightweight=lightweight)
     except SessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SessionValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get(
-    "/sessions/{session_id}/child-sessions",
-    response_model=list[SessionCatalogItem],
-    response_model_exclude_unset=True,
-)
-def session_child_sessions(session_id: str) -> list[dict]:
-    return list_child_sessions(session_id)
-
-
-@router.post(
-    "/sessions/{session_id}/child-sessions",
-    status_code=status.HTTP_201_CREATED,
-    response_model=SessionChildCreateResponse,
-    response_model_exclude_unset=True,
-)
-def session_create_child_session(session_id: str, payload: ChildSessionCreatePayload) -> dict:
-    try:
-        return create_child_session(
-            session_id,
-            user_request=payload.userRequest,
-            task_title=payload.taskTitle,
-            split_reason=payload.splitReason,
-            inherited_facts=payload.inheritedFacts,
-            relevant_files=payload.relevantFiles,
-            relevant_logs=payload.relevantLogs,
-            constraints=payload.constraints,
-            excluded_context_summary=payload.excludedContextSummary,
-            auto_start=payload.autoStart,
-            switch_to_child=payload.switchToChild,
-            source=payload.source,
-            announce_on_parent=payload.announceOnParent,
-        )
-    except SessionNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SessionBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SessionValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

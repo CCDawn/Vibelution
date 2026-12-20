@@ -1289,11 +1289,7 @@ def _runtime_constraint_denial(
     tool_args: Mapping[str, Any],
 ) -> tuple[str, str] | None:
     del tool_args
-    from core.web.services.agent_directory_service import (
-        SUBAGENT_DELEGATION_TOOL_NAMES,
-    )
-
-    if tool_name in SUBAGENT_DELEGATION_TOOL_NAMES:
+    if tool_name == "cli_agent_run_tool":
         raw_policy = _as_mapping(runtime.get("delegationPolicy") or runtime.get("delegation_policy"))
         allow_subagents = _coerce_bool(
             raw_policy.get("allowSubagents")
@@ -1304,7 +1300,7 @@ def _runtime_constraint_denial(
         if not allow_subagents:
             return (
                 "subagent_delegation_disabled",
-                "当前 Agent 的委托策略（DelegationPolicy）默认关闭子 agent 派发权限。",
+                "当前 Agent 未启用外部 CLI 执行。",
             )
     return None
 

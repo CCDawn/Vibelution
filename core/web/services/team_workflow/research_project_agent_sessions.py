@@ -295,6 +295,45 @@ def _detail_matches_discussion_scope(
     )
 
 
+def _scoped_hidden_lineage_matches(
+    detail: Mapping[str, Any] | None,
+    *,
+    session_id: str,
+    root_session_id: str = "",
+) -> bool:
+    """Accept an independent hidden Session or a real legacy hidden Child."""
+
+    if not isinstance(detail, Mapping):
+        return False
+    normalized_session_id = _text(
+        session_id or detail.get("id") or detail.get("sessionId")
+    )
+    if not normalized_session_id:
+        return False
+    session_kind = _text(
+        detail.get("sessionKind") or detail.get("session_kind"), limit=40
+    ).lower()
+    parent_session_id = _text(
+        detail.get("parentSessionId") or detail.get("parent_session_id")
+    )
+    detail_root_session_id = _text(
+        detail.get("rootSessionId") or detail.get("root_session_id")
+    )
+    if session_kind == "child":
+        return bool(
+            root_session_id
+            and parent_session_id == root_session_id
+            and detail_root_session_id == root_session_id
+            and normalized_session_id != root_session_id
+        )
+    if session_kind in {"", "main"}:
+        return not parent_session_id and (
+            not detail_root_session_id
+            or detail_root_session_id == normalized_session_id
+        )
+    return False
+
+
 def _canonical_root_detail_matches_session(
     detail: Mapping[str, Any] | None,
     session_id: str,
@@ -309,6 +348,9 @@ def _canonical_root_detail_matches_session(
 
     normalized_session_id = _text(session_id)
     if not normalized_session_id or not isinstance(detail, Mapping):
+        return False
+    binding = detail.get("experimentBinding") or detail.get("experiment_binding") or {}
+    if binding.get("candidateId") or binding.get("selectionId"):
         return False
     session_kind = _text(
         detail.get("sessionKind") or detail.get("session_kind"),
@@ -389,21 +431,12 @@ def _recover_agent_attempts(
                 continue
         elif binding_selection_id or binding_candidate_id:
             # A generation discussion and a node root must never recover a
-            # candidate child as their own physical Session.
+            # candidate session as their own physical Session.
             continue
 
         if discussion_scope is not None or selection_id or candidate_id:
-            # Every formal discussion scope is represented by a hidden Child
-            # Session.  Generation scopes do not carry selection/candidate
-            # ids, so keying this check only off those ids would incorrectly
-            # discard their durable children and create duplicates after a
-            # registry rebuild.
-            session_kind = _text(
-                conversation.get("sessionKind") or conversation.get("session_kind"),
-                limit=40,
-            ).lower()
-            if session_kind != "child":
-                continue
+            # Scoped sessions are hidden independent Sessions; legacy rows may
+            # still be real hidden Child Sessions with canonical lineage.
             hidden_from_index = conversation.get("hiddenFromIndex")
             if hidden_from_index is None:
                 hidden_from_index = conversation.get("hidden_from_index")
@@ -413,11 +446,11 @@ def _recover_agent_attempts(
                 conversation.get("parentSessionId")
                 or conversation.get("parent_session_id")
             )
-            root_session_id = _text(
-                conversation.get("rootSessionId")
-                or conversation.get("root_session_id")
-            )
-            if not parent_session_id or parent_session_id != root_session_id:
+            if not _scoped_hidden_lineage_matches(
+                conversation,
+                session_id=session_id,
+                root_session_id=parent_session_id,
+            ):
                 continue
         elif not _canonical_root_detail_matches_session(conversation, session_id):
             # Durable recovery must not turn a hidden child/supervised session
@@ -598,7 +631,6 @@ def _result_payload(
     detail: dict[str, Any] | None = None,
     scope: WorkflowSessionScopeV3 | None = None,
     discussion_scope: WorkflowDiscussionScopeV1 | None = None,
-    parent_session_id: str = "",
 ) -> dict[str, Any]:
     session_id = _text(attempt.get("sessionId"))
     result = {
@@ -622,19 +654,10 @@ def _result_payload(
         result["discussionScopeKey"] = discussion_scope.key
         result["discussionScopeHash"] = discussion_scope.scope_hash
     if isinstance(detail, dict):
-        result["sessionKind"] = _text(detail.get("sessionKind"), limit=40) or (
-            "child" if scope is not None and scope.is_candidate else "main"
-        )
+        result["sessionKind"] = _text(detail.get("sessionKind"), limit=40) or "main"
         result["hiddenFromIndex"] = bool(detail.get("hiddenFromIndex"))
-        result["parentSessionId"] = _text(
-            detail.get("parentSessionId") or parent_session_id
-        )
+        result["parentSessionId"] = _text(detail.get("parentSessionId"))
         result["rootSessionId"] = _text(detail.get("rootSessionId"))
-    elif parent_session_id:
-        result["sessionKind"] = "child"
-        result["hiddenFromIndex"] = True
-        result["parentSessionId"] = _text(parent_session_id)
-        result["rootSessionId"] = _text(parent_session_id)
     return result
 
 
@@ -662,14 +685,14 @@ def resolve_research_project_agent_session(
 
     ``workflowRunId`` + ``workflowNodeId`` identify the node root.  Adding
     ``selectionId`` + ``candidateId`` switches the logical scope to a hidden
-    child session whose parent is that node root.  Challenge Cup callers can
+    independent session bound to that scope.  Challenge Cup callers can
     additionally provide a ``WorkflowDiscussionScopeV1``; in that mode the
     question identity is part of the registry key and legacy/direct sessions
     are never considered a recovery candidate.
     """
     s = _service()
     normalized_team_id = s._normalize_required_id(team_id, "Team id is required.")
-    # Session resolution can create a canonical root or hidden Child Session;
+    # Session resolution can create a canonical root or hidden scoped Session;
     # refuse that new binding before reading/writing the registry when a
     # governed Challenge Cup reset is draining.
     from core.web.services.team_workflow.research_runtime.challenge_cup_maintenance_fence import (
@@ -1115,7 +1138,7 @@ def _resolve_generation_discussion_session(
     root_scope: WorkflowSessionScopeV3,
     discussion_scope: WorkflowDiscussionScopeV1,
 ) -> dict[str, Any]:
-    """Resolve a question-generation hidden Child Session under the node root."""
+    """Resolve a question-generation hidden independent discussion Session."""
 
     s = _service()
     root_result = resolve_research_project_agent_session(
@@ -1157,7 +1180,7 @@ def _resolve_generation_discussion_session(
             )
         if current is not None and not formal_retry:
             detail = s.session_service.get_session_detail(current["sessionId"])
-            if not _discussion_child_detail_matches_scope(
+            if not _discussion_detail_matches_scope(
                 detail,
                 scope=discussion_scope,
                 root_session_id=root_session_id,
@@ -1165,7 +1188,7 @@ def _resolve_generation_discussion_session(
             ):
                 if not recover_missing_session:
                     raise ResearchProjectAgentSessionError(
-                        "Question discussion registry points to a missing or mismatched Child Session."
+                        "Question discussion registry points to a missing or mismatched hidden Session."
                     )
                 formal_retry = True
                 missing_session_recovery = True
@@ -1180,7 +1203,6 @@ def _resolve_generation_discussion_session(
                     detail=detail,
                     scope=root_scope,
                     discussion_scope=discussion_scope,
-                    parent_session_id=root_session_id,
                 )
 
         if current is not None and formal_retry and not missing_session_recovery:
@@ -1223,23 +1245,21 @@ def _resolve_generation_discussion_session(
                 "missing_canonical_session" if missing_session_recovery else ""
             ),
         )
-        child_result = s.session_service.create_child_session(
-            root_session_id,
-            user_request=f"独立处理题目 {discussion_scope.questionId} 的候选生成",
-            task_title=title,
-            split_reason="workflow_question_discussion_scope_v1",
-            auto_start=False,
-            switch_to_child=False,
-            source="research_project_agent_session",
+        created = s.session_service.create_chat_session(
+            title=title,
+            agent_id=agent_id,
+            created_by="research_project_agent_session",
+            conversation_index_kind=s.agent_directory_service.CONVERSATION_INDEX_KIND_HIDDEN,
             experiment_binding=binding,
+            activate=False,
         )
-        created_session_id = _text(child_result.get("childSessionId"))
+        created_session_id = _text(created.get("id"))
         canonical_detail = (
             s.session_service.get_session_detail(created_session_id)
             if created_session_id
             else None
         )
-        if not _discussion_child_detail_matches_scope(
+        if not _discussion_detail_matches_scope(
             canonical_detail,
             scope=discussion_scope,
             root_session_id=root_session_id,
@@ -1282,11 +1302,10 @@ def _resolve_generation_discussion_session(
             detail=canonical_detail,
             scope=root_scope,
             discussion_scope=discussion_scope,
-            parent_session_id=root_session_id,
         )
 
 
-def _discussion_child_detail_matches_scope(
+def _discussion_detail_matches_scope(
     detail: Mapping[str, Any] | None,
     *,
     scope: WorkflowDiscussionScopeV1,
@@ -1295,12 +1314,15 @@ def _discussion_child_detail_matches_scope(
 ) -> bool:
     if not isinstance(detail, Mapping):
         return False
+    session_id = _text(detail.get("id") or detail.get("sessionId"))
     return bool(
         _text(detail.get("agentId")) == _text(agent_id)
-        and _text(detail.get("sessionKind"), limit=40).lower() == "child"
         and detail.get("hiddenFromIndex") is True
-        and _text(detail.get("parentSessionId")) == root_session_id
-        and _text(detail.get("rootSessionId")) == root_session_id
+        and _scoped_hidden_lineage_matches(
+            detail,
+            session_id=session_id,
+            root_session_id=root_session_id,
+        )
         and _detail_matches_discussion_scope(detail, scope)
     )
 
@@ -1325,21 +1347,21 @@ def _candidate_detail_matches_scope(
     scope: WorkflowSessionScopeV3,
     root_session_id: str,
 ) -> bool:
-    """Fail closed unless the canonical public child projection matches scope."""
+    """Fail closed unless the canonical hidden Session projection matches scope."""
 
     if not isinstance(detail, dict):
         return False
     detail_agent_id = _text(detail.get("agentId"))
     if detail_agent_id != scope.agentId:
         return False
-    detail_kind = _text(detail.get("sessionKind"), limit=40).lower()
-    if detail_kind != "child":
-        return False
     if detail.get("hiddenFromIndex") is not True:
         return False
-    detail_parent_id = _text(detail.get("parentSessionId"))
-    detail_root_id = _text(detail.get("rootSessionId"))
-    if detail_parent_id != root_session_id or detail_root_id != root_session_id:
+    detail_session_id = _text(detail.get("id") or detail.get("sessionId"))
+    if not _scoped_hidden_lineage_matches(
+        detail,
+        session_id=detail_session_id,
+        root_session_id=root_session_id,
+    ):
         return False
     binding = detail.get("experimentBinding")
     if not isinstance(binding, dict):
@@ -1472,7 +1494,6 @@ def _resolve_candidate_session(
                     detail=projected,
                     scope=candidate_scope,
                     discussion_scope=discussion_scope,
-                    parent_session_id=root_session_id,
                 )
 
         if current is not None and formal_retry and not missing_session_recovery:
@@ -1521,17 +1542,15 @@ def _resolve_candidate_session(
                 "missing_canonical_session" if missing_session_recovery else ""
             ),
         )
-        child_result = s.session_service.create_child_session(
-            root_session_id,
-            user_request=f"独立处理候选 {candidate_scope.candidateId}",
-            task_title=title,
-            split_reason="workflow_candidate_scope_v3",
-            auto_start=False,
-            switch_to_child=False,
-            source="research_project_agent_session",
+        created = s.session_service.create_chat_session(
+            title=title,
+            agent_id=agent_id,
+            created_by="research_project_agent_session",
+            conversation_index_kind=s.agent_directory_service.CONVERSATION_INDEX_KIND_HIDDEN,
             experiment_binding=binding,
+            activate=False,
         )
-        created_session_id = _text(child_result.get("childSessionId"))
+        created_session_id = _text(created.get("id"))
         canonical_detail = (
             s.session_service.get_session_detail(created_session_id)
             if created_session_id
@@ -1593,5 +1612,4 @@ def _resolve_candidate_session(
             detail=projected,
             scope=candidate_scope,
             discussion_scope=discussion_scope,
-            parent_session_id=root_session_id,
         )

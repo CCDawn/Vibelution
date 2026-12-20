@@ -659,7 +659,7 @@ _PREFORMAL_FIXTURE_LINE = "cand-a 的机制证据最完整"
 
 
 @pytest.mark.parametrize("structured_context", [True, False])
-def test_preformal_review_room_binds_participants_to_hidden_child_sessions(
+def test_preformal_review_room_binds_participants_to_hidden_independent_sessions(
     tmp_path, monkeypatch, structured_context
 ):
     """Keep scoped identities and the configured transcript owner separate."""
@@ -689,10 +689,10 @@ def test_preformal_review_room_binds_participants_to_hidden_child_sessions(
         assert session_id
         assert session_id != direct_ids[agent_id]
         detail = session_service.get_session_detail(session_id)
-        assert detail["sessionKind"] == "child"
+        assert detail["sessionKind"] == "main"
         assert detail["hiddenFromIndex"] is True
-        assert detail["parentSessionId"] == detail["rootSessionId"]
-        assert detail["parentSessionId"] != direct_ids[agent_id]
+        assert detail["parentSessionId"] == ""
+        assert detail["rootSessionId"] == session_id
         assert (
             detail["experimentBinding"]["discussionScope"]
             == room["config"]["discussionScope"]
@@ -763,8 +763,11 @@ def test_preformal_review_room_reuses_the_same_child_sessions_on_reopen(
         for participant in second["participants"]
     } == bound
     for agent_id, session_id in bound.items():
-        root = session_service.get_session_detail(session_id)["rootSessionId"]
-        assert session_service.get_session_detail(root)["childSessionIds"] == [session_id]
+        detail = session_service.get_session_detail(session_id)
+        assert detail["sessionKind"] == "main"
+        assert detail["parentSessionId"] == ""
+        assert detail["rootSessionId"] == session_id
+        assert detail["childSessionIds"] == []
 
 
 def test_legacy_preformal_review_room_rebinds_off_direct_sessions(
@@ -815,8 +818,10 @@ def test_legacy_preformal_review_room_rebinds_off_direct_sessions(
         assert session_id
         assert session_id != direct_ids[agent_id]
         detail = session_service.get_session_detail(session_id)
-        assert detail["sessionKind"] == "child"
+        assert detail["sessionKind"] == "main"
         assert detail["hiddenFromIndex"] is True
+        assert detail["parentSessionId"] == ""
+        assert detail["rootSessionId"] == session_id
         assert detail["experimentBinding"]["discussionScopeHash"] == expected_scope_hash
 
 

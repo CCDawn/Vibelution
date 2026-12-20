@@ -480,7 +480,7 @@ def test_agent_api_explains_session_tool_policy_sources(tmp_path, monkeypatch):
     assert wide_payload["toolPolicySource"]["kind"] == "legacy_wide_private_override"
     assert wide_payload["toolPolicySource"]["isLegacyWide"] is True
     assert set(wide_payload["toolPolicySource"]["mutatingTools"]) == (
-        set(agent_directory_service.MUTATING_AGENT_TOOL_NAMES) - agent_directory_service.SUBAGENT_DELEGATION_TOOL_NAMES
+        set(agent_directory_service.MUTATING_AGENT_TOOL_NAMES) - {"cli_agent_run_tool"}
     )
 
 

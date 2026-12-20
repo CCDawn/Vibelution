@@ -9,6 +9,8 @@ Late-bound facade keeps monkeypatches stable.
 
 from __future__ import annotations
 
+import logging
+
 from core.chat.session_activity import session_activity_policy
 from core.runtime_manager.work_run_status import work_run_has_execution
 
@@ -2530,7 +2532,14 @@ def _set_session_running(
     try:
         s.notify_parent_session_of_child_return(session_id, turn_id=turn_id)
     except (OSError, ValueError, TypeError, RuntimeError, s.SessionNotFoundError, s.SessionValidationError):
-        return
+        pass
+    try:
+        from . import dispatch_tasks
+
+        dispatch_tasks.notify_dispatch_task_return(session_id, turn_id=turn_id)
+    except Exception:
+        # The journal has committed. Querying the task retries delivery.
+        logging.getLogger(__name__).exception("Task result delivery failed for turn %s", turn_id)
 
 
 def _set_session_waiting_live_output(session_id: str, *, turn_id: str = "") -> None:

@@ -1180,7 +1180,9 @@ def active_agent_runtime(
     if policy_id.startswith("tool-"):
         from core.authorization.collaboration_mode import with_collaboration_controls
 
-        tool_policy = with_collaboration_controls(tool_policy)
+        tool_policy = with_collaboration_controls(
+            tool_policy, session_tools=s.TASK_DISPATCH_DEFAULT_TOOL_NAMES,
+        )
     memory_policy = (
         copy.deepcopy(agent_snapshot.get("memoryPolicy"))
         if isinstance(agent_snapshot.get("memoryPolicy"), dict)

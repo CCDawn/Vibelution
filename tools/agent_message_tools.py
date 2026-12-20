@@ -224,7 +224,8 @@ def agent_message_tool(
                 )
                 if not missing_intent or _research_org_route_claimed(metadata):
                     return _json_result(research_org_result)
-                same_team_fallback = _try_send_same_team_message(
+            return _json_result(
+                _send_ordinary_cross_agent_message(
                     source_agent=source_agent_payload,
                     target_agent=target_agent_payload,
                     source_agent_id=source_agent_id,
@@ -236,33 +237,6 @@ def agent_message_tool(
                     wake_target=wake_target,
                     thread_id=thread_id,
                     metadata=metadata,
-                )
-                if same_team_fallback is not None:
-                    return _json_result(same_team_fallback)
-                return _json_result(research_org_result)
-            same_team_result = _try_send_same_team_message(
-                source_agent=source_agent_payload,
-                target_agent=target_agent_payload,
-                source_agent_id=source_agent_id,
-                source_session_id=source_session_id,
-                target_agent_id=target_agent_id,
-                target_session_id=normalized_target_session,
-                content=message_body,
-                summary=summary,
-                wake_target=wake_target,
-                thread_id=thread_id,
-                metadata=metadata,
-            )
-            if same_team_result is not None:
-                return _json_result(same_team_result)
-            return _json_result(
-                _cross_agent_policy_blocked_result(
-                    source_agent_id=source_agent_id,
-                    source_session_id=source_session_id,
-                    target_agent=target_agent_payload,
-                    target_agent_id=target_agent_id,
-                    target_session_id=normalized_target_session,
-                    wake_target=wake_target,
                 )
             )
 
@@ -479,6 +453,7 @@ def _send_direct_agent_message_via_kernel(
         "agentMessageToolSourceId": source_message_id,
         "targetSessionId": resolved_target_session_id,
         "inboxKind": "agent_direct_message",
+        "route": "direct_agent",
         "messageSummary": trim_lines(str(summary or content or ""), max_lines=4),
         "agentToolMetadataJson": json.dumps(metadata, ensure_ascii=False, sort_keys=True) if metadata else "{}",
     }
@@ -585,7 +560,7 @@ def _kernel_trace_fields(kernel_result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _try_send_same_team_message(
+def _send_ordinary_cross_agent_message(
     *,
     source_agent: dict[str, Any],
     target_agent: dict[str, Any],
@@ -598,13 +573,13 @@ def _try_send_same_team_message(
     wake_target: bool,
     thread_id: str,
     metadata: dict[str, Any],
-) -> dict[str, Any] | None:
-    from core.web.services import team_service
+) -> dict[str, Any]:
+    """Deliver an ordinary cross-Agent message directly through the kernel.
 
-    team = team_service.shared_active_team_for_agents(source_agent_id, target_agent_id)
-    if not team:
-        return None
-    team_id = str(team.get("teamId") or "").strip()
+    All sessions are peers; no shared team or research organization edge is
+    required for plain agent-to-agent messages. Research organization typed
+    routes remain handled separately before this helper.
+    """
     kernel_result = _send_direct_agent_message_via_kernel(
         source_agent=source_agent,
         target_agent=target_agent,
@@ -616,7 +591,7 @@ def _try_send_same_team_message(
         summary=summary,
         wake_target=wake_target,
         thread_id=thread_id,
-        metadata={**metadata, "teamId": team_id, "route": "same_team"},
+        metadata={**metadata, "route": "direct_agent"},
     )
     kernel_delivery = _first_kernel_delivery(kernel_result, target_agent_id=target_agent_id)
     delivery = _flatten_kernel_delivery(
@@ -635,17 +610,6 @@ def _try_send_same_team_message(
         ok = sent
     message_id = str(delivery.get("messageId") or delivery.get("inboxMessageId") or "").strip()
     resolved_target_session = str(delivery.get("targetSessionId") or target_session_id).strip()
-    if sent:
-        team_service.record_team_member_message(
-            team_id,
-            message_id=message_id,
-            source_agent_id=source_agent_id,
-            source_agent_name=str(source_agent.get("displayName") or "").strip(),
-            target_agent_id=target_agent_id,
-            target_agent_name=str(target_agent.get("displayName") or "").strip(),
-            target_session_id=resolved_target_session,
-            summary=trim_lines(str(summary or content or ""), max_lines=4),
-        )
     kernel_trace = _kernel_trace_fields(kernel_result)
     _record_agent_message_tool_event(
         {
@@ -656,15 +620,14 @@ def _try_send_same_team_message(
             "targetSessionId": resolved_target_session,
         },
         delivery,
-        route="same_team",
+        route="direct_agent",
         outcome="sent" if ok else "blocked",
-        extra_fields={**kernel_trace, "teamId": team_id},
+        extra_fields=kernel_trace,
     )
     return {
         "ok": ok,
         "status": status,
-        "route": "same_team",
-        "teamId": team_id,
+        "route": "direct_agent",
         "messageId": message_id,
         "sourceAgentId": source_agent_id,
         "sourceSessionId": source_session_id,
@@ -696,10 +659,9 @@ def _send_platform_coordinator_message(
 ) -> dict[str, Any]:
     """Kernel direct delivery for platform coordinator dispatch.
 
-    Same delivery/wake semantics as same_team (kernel submit, target wake gate,
-    busy-defer historyStatus) minus the team lookup: authorization comes from
-    the coordinator role itself, so no researchOrgIntent or shared team is
-    required. Plain agent-to-agent traffic never reaches this path.
+    Same delivery/wake semantics as the ordinary direct route (kernel submit,
+    target wake gate, busy-defer historyStatus). Coordinator dispatch needs no
+    researchOrgIntent or shared team.
     """
     source_is_coordinator = _is_platform_coordinator(source_agent)
     target_is_coordinator = _is_platform_coordinator(target_agent)
@@ -903,62 +865,6 @@ def _try_send_research_org_message(
     }
 
 
-def _cross_agent_policy_blocked_result(
-    *,
-    source_agent_id: str,
-    source_session_id: str,
-    target_agent: dict[str, Any],
-    target_agent_id: str,
-    target_session_id: str,
-    wake_target: bool,
-) -> dict[str, Any]:
-    reason = "cross_agent_policy_required"
-    resolved_target_session = str(target_session_id or "").strip()
-    delivery = {
-        "allowed": False,
-        "reason": reason,
-        "inboxMessageId": "",
-        "messageId": "",
-        "targetAgentId": target_agent_id,
-        "targetSessionId": resolved_target_session,
-        "wakeRequested": bool(wake_target),
-        "wakeStatus": "blocked",
-        "turnId": "",
-    }
-    _record_agent_message_tool_event(
-        {
-            "messageId": "",
-            "sourceAgentId": source_agent_id,
-            "sourceSessionId": source_session_id,
-            "targetAgentId": target_agent_id,
-            "targetSessionId": resolved_target_session,
-        },
-        delivery,
-        route="policy",
-        outcome="blocked",
-        extra_fields={"policyReason": reason},
-    )
-    return {
-        "ok": False,
-        "status": "blocked",
-        "route": "policy",
-        "error": "policy_blocked",
-        "message": "跨 Agent 协作消息必须先通过研究组织通信边策略授权。",
-        "messageId": "",
-        "sourceAgentId": source_agent_id,
-        "sourceSessionId": source_session_id,
-        "targetAgentId": target_agent_id,
-        "targetAgentCode": str(target_agent.get("agentCode") or "").strip(),
-        "targetSessionId": resolved_target_session,
-        "historyStatus": "rejected",
-        "inboxStatus": "not_recorded",
-        "wakeStatus": "blocked",
-        "reason": reason,
-        "delivery": delivery,
-        "kernel": {},
-    }
-
-
 _PLATFORM_COORDINATOR_CREATED_BY = "user_personal_assistant"
 _PLATFORM_COORDINATOR_BUILTIN_PRESET = "platform_planner"
 
@@ -968,8 +874,7 @@ def _is_platform_coordinator(record: dict[str, Any]) -> bool:
 
     Covers the user personal assistant (createdBy marker from provisioning)
     and the built-in platform planner (metadata.builtinPreset). Plain agents
-    and research-org roles return False and keep the original three-branch
-    routing (research_org / same_team / policy).
+    and research-org roles return False and use ordinary direct delivery.
     """
     if not isinstance(record, dict):
         return False

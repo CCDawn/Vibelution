@@ -192,13 +192,13 @@ def test_tool_registry_lists_builtins_as_protected(tmp_path, monkeypatch):
     assert apply_tool["category"] == "agent_collaboration"
     assert apply_tool["permissionTier"] == "high"
     assert apply_tool["permissionPolicy"]["requiresExplicitAllow"] is _is_explicitly_allowed_tool("research_proposal_apply_tool")
-    child_tool = next(item for item in payload["tools"] if item["name"] == "create_child_session_tool")
-    assert child_tool["category"] == "agent_collaboration"
-    assert child_tool["permissionTier"] == "high"
-    assert "session_state_write" in child_tool["riskTags"]
-    list_child_tool = next(item for item in payload["tools"] if item["name"] == "list_child_sessions_tool")
-    assert list_child_tool["category"] == "agent_collaboration"
-    assert list_child_tool["permissionTier"] == "medium"
+    task_tool = next(item for item in payload["tools"] if item["name"] == "dispatch_task_tool")
+    assert task_tool["category"] == "agent_collaboration"
+    assert task_tool["permissionTier"] == "high"
+    assert "task_state_write" in task_tool["riskTags"]
+    list_task_tool = next(item for item in payload["tools"] if item["name"] == "list_tasks_tool")
+    assert list_task_tool["category"] == "agent_collaboration"
+    assert list_task_tool["permissionTier"] == "low"
     bundles = {item["bundleId"]: item for item in payload["toolBundles"]}
     assert {
         "core",
@@ -253,8 +253,8 @@ def test_tool_registry_lists_builtins_as_protected(tmp_path, monkeypatch):
     assert "research_agent_creation_proposal_tool" in bundles["collaboration"]["toolNames"]
     assert "research_communication_edge_proposal_tool" in bundles["collaboration"]["toolNames"]
     assert "research_proposal_apply_tool" in bundles["collaboration"]["toolNames"]
-    assert "create_child_session_tool" in bundles["collaboration"]["toolNames"]
-    assert "list_child_sessions_tool" in bundles["collaboration"]["toolNames"]
+    assert "dispatch_task_tool" in bundles["collaboration"]["toolNames"]
+    assert "list_tasks_tool" in bundles["collaboration"]["toolNames"]
     assert bundles["research"]["explicitAllowToolCount"] == len(
         [name for name in bundles["research"]["toolNames"] if name in explicit_allow_tools]
     )

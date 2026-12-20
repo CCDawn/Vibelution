@@ -682,50 +682,6 @@ def make_config_awareness_section() -> SystemPromptSection:
     )
 
 
-def make_delegation_rules_section() -> SystemPromptSection:
-    """委派规则章节 — 主脑调度与子代理边界。"""
-
-    def compute() -> Optional[str]:
-        try:
-            from core.infrastructure.agent_session import get_session_state
-            text = get_session_state().render_delegation_static_rules()
-            return text if isinstance(text, str) and text.strip() else None
-        except Exception:
-            return None
-
-    return SystemPromptSection(
-        name="DELEGATION_RULES",
-        compute=compute,
-        # 静态章节：render_delegation_static_rules 返回固定规则文本（无
-        # session 状态依赖），逐轮重算不产生任何新信息，只会让每轮构建
-        # 多做一次字符串拼接。动态委派状态由 DELEGATION_STATE 负责。
-        cache_break=False,
-        cache_prefix=True,
-        priority=36,
-        description="主脑调度、子代理边界、结果回收与失败接管规则",
-    )
-
-
-def make_delegation_state_section() -> SystemPromptSection:
-    """委派状态章节 — 当前委派、最近证据和失败状态。"""
-
-    def compute() -> Optional[str]:
-        try:
-            from core.infrastructure.agent_session import get_session_state
-            text = get_session_state().render_delegation_state()
-            return text if isinstance(text, str) and text.strip() else None
-        except Exception:
-            return None
-
-    return SystemPromptSection(
-        name="DELEGATION_STATE",
-        compute=compute,
-        cache_break=True,
-        priority=36,
-        description="当前委派状态、最近回收证据与失败提示",
-    )
-
-
 def make_language_awareness_section() -> SystemPromptSection:
     """语言自感知章节 — 稳定压制自然语言输出向英文漂移。"""
 
@@ -746,27 +702,24 @@ def make_language_awareness_section() -> SystemPromptSection:
     )
 
 
-def make_session_child_routing_section() -> SystemPromptSection:
-    """会话子任务路由章节 — 指导 Agent 何时拆分子对话。"""
+def make_session_task_section() -> SystemPromptSection:
+    """任务协作章节 — 指导 Agent 使用平等的任务工具。"""
 
     def compute() -> str:
         return (
-            "## 会话子对话路由\n"
-            "- 当前会话承载一个主线目标；当用户提出明显独立的新事项、并行事项或会把当前主线搅混的任务时，先把它视为候选子对话。\n"
-            "- 若新事项与当前主线关系不确定，先向用户提出一个简短确认问题；只有当前工具集中实际可见 `create_child_session_tool`，且用户明确允许拆分时，才创建同一 Agent 的子对话。\n"
-            "- 创建子对话时携带完整 user_request、清晰 task_title、split_reason，以及真正有用的 inherited_facts/relevant_files/relevant_logs/constraints；不要搬运整段无关历史。\n"
-            "- 默认 `auto_start=true`，让子对话创建后自动开始；默认 `switch_to_child=false`，子对话在后台推进，不抢走正在看的父会话。\n"
-            "- 子对话只做一层；如果当前已经在子对话中又出现新的独立事项，仍创建到 root 会话下，作为兄弟子对话。\n"
-            "- 不要为普通追问、同一任务的小步骤、测试验证、实现细节或用户明确要求继续当前主线的内容创建子对话。\n"
-            "- 需要汇报多事项状态或避免重复拆分时，只有当前工具集中实际可见 `list_child_sessions_tool`，才查看当前 root 下已有子对话。\n"
+            "## 任务协作\n"
+            "- 所有会话彼此平等，只有任务建立派遣关系。需要其他 Agent 处理或并行推进时，直接调用 `dispatch_task_tool`。\n"
+            "- `dispatch_task_tool(agent_id, instruction, title=\"\", request_id=\"\", task_id=\"\")`：`task_id` 留空创建任务；传入已有 `task_id` 时，在同一目标会话继续或补充该任务。\n"
+            "- 使用 `list_tasks_tool(task_id=\"\")` 查看任务，使用 `wait_task_tool(task_id, timeout_seconds=5)` 等待任务，使用 `cancel_task_tool(task_id)` 取消任务。\n"
+            "- 结果会自动送回。确认不再返工后，调用 `finish_task_tool(task_id)` 清理执行会话并保留结果。\n"
         )
 
     return SystemPromptSection(
-        name="SESSION_CHILD_ROUTING",
+        name="SESSION_TASK",
         compute=compute,
         cache_break=False,
         priority=37,
-        description="多事项识别、子对话创建、上下文交接与一层子对话边界",
+        description="平等会话之间的任务派遣、继续、查询、等待与取消",
     )
 
 
@@ -804,7 +757,7 @@ def make_spec_digest_section(ctx: BuildContext) -> SystemPromptSection:
         mode = (ctx.prompt_mode or "orient").strip().lower()
         mode_title = {
             "orient": "定向",
-            "delegate": "委派",
+            "delegate": "任务协作",
             "execute": "执行",
             "verify": "验证",
         }.get(mode, mode or "运行时")
@@ -851,9 +804,9 @@ def make_spec_digest_section(ctx: BuildContext) -> SystemPromptSection:
                 "- 没有明确锚点时先收窄问题，不要把大段规则和全局上下文一起常驻。",
             ],
             "delegate": [
-                "- 只把边界清晰、阅读量大的问题委派给只读子 agent。",
-                "- 子 agent 只返回结构化证据，最终裁决仍由主 agent 自己做。",
-                "- 同轮已有有效委派结果时，禁止重复派发同类问题。",
+                "- 所有会话彼此平等，只有任务建立派遣关系；需要其他 Agent 处理时直接调用 `dispatch_task_tool`。",
+                "- `task_id` 留空创建任务，传入已有 `task_id` 可在原目标会话继续或补充。",
+                "- 使用 `list_tasks_tool` 查看任务，必要时用 `wait_task_tool` 等待或用 `cancel_task_tool` 取消。",
             ],
             "execute": [
                 "- 只在当前冻结范围内做最小修改，不顺手扩改无关路径。",
@@ -936,11 +889,9 @@ def create_default_sections(
     sections.append(make_codebase_map_section(build_context))
     sections.append(make_git_memory_section())
     sections.append(make_runtime_log_index_section())
-    sections.append(make_delegation_rules_section())
-    sections.append(make_delegation_state_section())
     sections.append(make_config_awareness_section())
     sections.append(make_language_awareness_section())
-    sections.append(make_session_child_routing_section())
+    sections.append(make_session_task_section())
     sections.append(make_session_file_references_section())
     sections.append(make_reading_rules_section())
     sections.append(make_git_rules_section(project_root))

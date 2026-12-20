@@ -92,7 +92,6 @@ from .agent_directory.policies import (
     _with_extra_tool_policies,
     _with_temporary_tool_grants,
     _without_personal_memory_write_tools,
-    _without_subagent_delegation_tools,
     _workspace_path_for_policy,
     agent_conversation_index_visibility,
     build_agent_policy_options,
@@ -482,7 +481,16 @@ PROJECT_OPERATION_TOOL_NAMES = (
     "agent_messages_consume_all_tool",
     "knowledge_base_acl_grant_tool",
 )
-DEFAULT_SESSION_AGENT_ALLOWED_TOOLS = tuple(
+TASK_DISPATCH_DEFAULT_TOOL_NAMES = (
+    "agent_directory_tool",
+    "dispatch_task_tool",
+    "list_tasks_tool",
+    "wait_task_tool",
+    "cancel_task_tool",
+    "finish_task_tool",
+    "agent_message_tool",
+)
+_PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS = tuple(
     [
         *[
             name
@@ -505,6 +513,16 @@ DEFAULT_SESSION_AGENT_ALLOWED_TOOLS = tuple(
         "intent_alignment_card",
         "intent_alignment_merge",
         "read_file_tool",
+    ]
+)
+DEFAULT_SESSION_AGENT_ALLOWED_TOOLS = tuple(
+    [
+        *_PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS,
+        *[
+            name
+            for name in TASK_DISPATCH_DEFAULT_TOOL_NAMES
+            if name not in _PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS
+        ],
     ]
 )
 _DEFAULT_SESSION_AGENT_PREFERRED_BASE = tuple(
@@ -556,12 +574,6 @@ SELF_EVOLUTION_OBSERVER_ROLES = {"observer"}
 SELF_EVOLUTION_ACTIVE_ROLES = SELF_EVOLUTION_EXECUTABLE_ROLES | SELF_EVOLUTION_OBSERVER_ROLES
 SELF_EVOLUTION_RETIRED_ROLES = {"summarizer"}
 SELF_EVOLUTION_RETIRED_PROMPT_TEMPLATE_IDS = {"prompt-self-summarizer"}
-SUBAGENT_DELEGATION_TOOL_NAMES = {
-    "cli_agent_run_tool",
-    "create_child_session_tool",
-    "list_child_sessions_tool",
-    "spawn_agent_tool",
-}
 SESSION_AGENT_VISIBILITY_ACTIVE = "active_session"
 SESSION_AGENT_VISIBILITY_PENDING = "pending_activity"
 SESSION_AGENT_VISIBILITY_NONE = "none"

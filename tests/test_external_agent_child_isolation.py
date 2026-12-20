@@ -1,9 +1,7 @@
 import pytest
-from fastapi import HTTPException
 
 from core.infrastructure import developer_sandbox
 from core.ui.chat_state import load_session_chat_state, save_session_chat_state
-from core.web.routes.sessions import session_create_child_session, ChildSessionCreatePayload
 from core.web.services import session_service as s
 from core.web.services.external_agent.approval_binding import (
     register_external_session, unregister_external_session,
@@ -30,9 +28,8 @@ def test_external_parent_refused_before_child_creation(tmp_path, monkeypatch, me
     if bound:
         register_external_session(task_id="task-a", session_id="session-a", agent_id=bound_agent)
     try:
-        with pytest.raises(HTTPException) as exc:
-            session_create_child_session("session-a", ChildSessionCreatePayload(userRequest="x", autoStart=False))
-        assert exc.value.status_code == 422
+        with pytest.raises(s.SessionValidationError):
+            s.create_child_session("session-a", user_request="x", auto_start=False)
         assert set(s.list_session_runtime_ids(tmp_path)) == before
         assert not load_session_chat_state(tmp_path, "session-a").get("child_session_ids")
     finally:
@@ -59,9 +56,11 @@ def test_side_pane_child_of_external_parent_is_allowed(tmp_path, monkeypatch):
     monkeypatch.setattr(s, "_record_child_session_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(s, "get_session_detail", lambda session_id, **_kwargs: {"id": session_id})
 
-    result = session_create_child_session(
+    result = s.create_child_session(
         "session-a",
-        ChildSessionCreatePayload(userRequest="side chat", autoStart=False, source="side_pane"),
+        user_request="side chat",
+        auto_start=False,
+        source="side_pane",
     )
 
     child_id = result["childSessionId"]
@@ -93,9 +92,10 @@ def test_native_blueprint_and_synthesis_parent_can_create_child(
     monkeypatch.setattr(s, "_record_child_session_event", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(s, "get_session_detail", lambda session_id, **_kwargs: {"id": session_id})
 
-    result = session_create_child_session(
+    result = s.create_child_session(
         "session-a",
-        ChildSessionCreatePayload(userRequest="native child", autoStart=False),
+        user_request="native child",
+        auto_start=False,
     )
 
     child_id = result["childSessionId"]

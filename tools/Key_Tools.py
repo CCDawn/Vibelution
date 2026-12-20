@@ -95,8 +95,6 @@ from core.infrastructure.workspace_cleaner import (
     clean_workspace_debris_tool as _clean_workspace_debris_impl,
     get_session_files_tool as _get_session_files_impl,
 )
-from tools.agent_tools import continue_subagent as _continue_subagent_impl
-from tools.agent_tools import spawn_agent as _spawn_agent_impl
 from tools.agent_message_tools import agent_message_tool as _agent_message_impl
 from tools.agent_directory_tools import agent_directory_tool as _agent_directory_impl
 from tools.dev_task_board_tools import dev_task_board_tool as _dev_task_board_impl
@@ -173,9 +171,12 @@ from tools.chat_room_context_tools import (
     read_chat_room_context_refs as _read_chat_room_context_refs_impl,
 )
 from tools.session_reference_tools import session_reference_query_tool as _session_reference_query_impl
-from tools.session_child_tools import (
-    create_child_session_tool as _create_child_session_impl,
-    list_child_sessions_tool as _list_child_sessions_impl,
+from tools.session_task_tools import (
+    dispatch_task_tool as _dispatch_task_impl,
+    list_tasks_tool as _list_tasks_impl,
+    wait_task_tool as _wait_task_impl,
+    cancel_task_tool as _cancel_task_impl,
+    finish_task_tool as _finish_task_impl,
 )
 from tools.project_operation_tools import (
     agent_archive_tool as _agent_archive_impl,
@@ -1901,70 +1902,52 @@ def _build_key_tools() -> List[BaseTool]:
         return json.dumps(result, ensure_ascii=False, indent=2)
 
     @tool
-    def create_child_session_tool(
-        user_request: str,
-        task_title: str = "",
-        split_reason: str = "",
-        inherited_facts: str = "",
-        relevant_files: str = "",
-        relevant_logs: str = "",
-        constraints: str = "",
-        excluded_context_summary: str = "",
-        auto_start: bool = True,
-        switch_to_child: bool = False,
-        parent_session_id: str = "",
-    ) -> str:
-        """
-        【子对话创建】把当前会话中的独立事项拆到同一 Agent 的子对话中。
-
-        适合当用户提出的新事项与当前主线明显不同、继续混在当前会话会造成上下文混乱时使用。
-        若事项明显独立，可以直接创建并自动启动；若是否同一件事不清楚，先向用户追问确认。
-        子对话会继承同一 Agent，并携带 handoff 上下文，便于独立推进。
+    def dispatch_task_tool(
+        agent_id: str = "",
+        instruction: str = "",
+        title: str = "",
+        request_id: str = "",
+        task_id: str = "",
+    ) -> Dict:
+        """【任务派遣】向指定 Agent 发起任务，或继续/补充已有任务。
 
         Args:
-            user_request: 子对话要处理的完整用户请求
-            task_title: 子对话标题，可留空自动取请求首行
-            split_reason: 为什么这应当拆成独立事项
-            inherited_facts: 需要携带的有效事实，支持换行列表或 JSON 数组
-            relevant_files: 相关文件路径，支持换行列表或 JSON 数组
-            relevant_logs: 相关日志路径，支持换行列表或 JSON 数组
-            constraints: 子对话需要遵守的约束，支持换行列表或 JSON 数组
-            excluded_context_summary: 明确不携带哪些主会话历史
-            auto_start: 创建后是否立即让子对话开始工作
-            switch_to_child: 创建后是否把界面切到子对话
-            parent_session_id: 可选，默认使用当前 Agent runtime 的 sessionId
+            agent_id: 目标 Agent ID
+            instruction: 任务指令
+            title: 可选任务标题
+            request_id: 可选幂等请求 ID
+            task_id: 可选；留空创建新任务，非空时继续或补充同一任务
 
         Returns:
-            JSON 格式的创建结果，包含 parentSessionId、childSessionId、childSession 和 parentSession
+            任务操作结果字典
         """
-        return _create_child_session_impl(
-            user_request=user_request,
-            task_title=task_title,
-            split_reason=split_reason,
-            inherited_facts=inherited_facts,
-            relevant_files=relevant_files,
-            relevant_logs=relevant_logs,
-            constraints=constraints,
-            excluded_context_summary=excluded_context_summary,
-            auto_start=auto_start,
-            switch_to_child=switch_to_child,
-            parent_session_id=parent_session_id,
+        return _dispatch_task_impl(
+            agent_id=agent_id,
+            instruction=instruction,
+            title=title,
+            request_id=request_id,
+            task_id=task_id,
         )
 
     @tool
-    def list_child_sessions_tool(parent_session_id: str = "") -> str:
-        """
-        【子对话列表】查看当前主会话下已经拆出的子对话。
+    def list_tasks_tool(task_id: str = "") -> Dict:
+        """【任务列表】查看当前会话发起的任务；传入 task_id 时只查看该任务。"""
+        return _list_tasks_impl(task_id=task_id)
 
-        适合在继续多事项工作、汇报并行事项状态，或判断是否已有对应子对话时使用。
+    @tool
+    def wait_task_tool(task_id: str, timeout_seconds: float = 5) -> Dict:
+        """【等待任务】等待指定任务推进，最多等待 timeout_seconds 秒。"""
+        return _wait_task_impl(task_id=task_id, timeout_seconds=timeout_seconds)
 
-        Args:
-            parent_session_id: 可选，默认使用当前 Agent runtime 的 sessionId
+    @tool
+    def finish_task_tool(task_id: str) -> Dict:
+        """【验收任务】确认无需返工后清理该任务的执行会话，保留任务结果和 Agent。"""
+        return _finish_task_impl(task_id=task_id)
 
-        Returns:
-            JSON 格式的子对话摘要列表
-        """
-        return _list_child_sessions_impl(parent_session_id=parent_session_id)
+    @tool
+    def cancel_task_tool(task_id: str) -> Dict:
+        """【取消任务】取消当前会话发起的指定任务。"""
+        return _cancel_task_impl(task_id=task_id)
 
     @tool
     def agent_create_tool(
@@ -2446,52 +2429,6 @@ def _build_key_tools() -> List[BaseTool]:
         return _get_session_files_impl()
 
     @tool
-    def spawn_agent_tool(
-        task: str = "",
-        timeout: int = 120,
-        task_type: str = "",
-        goal: str = "",
-        scope: str = "",
-        constraints: str = "",
-        deliverables: str = "",
-        context_pack: str = "",
-        _cancel_checker=None,
-    ) -> str:
-        """
-        【子 Agent 委托】启动子 Agent 执行指定任务并返回结果。
-
-        将重任务（如检查测试覆盖率、分析代码库结构、批量验证）外包给子 Agent，
-        主 Agent 只阅读返回的摘要，保持主上下文轻量。
-
-        子 Agent 运行在只读分析模式，深度限制 2 层。
-
-        Args:
-            task: 兼容旧接口的任务描述（自然语言）
-            timeout: 超时时间（秒），默认 120；上限 150 秒（执行器预算），
-                传入更大的值会被自动收窄到 150
-            task_type: inspect | diagnose | verify | summarize
-            goal: 当前唯一目标
-            scope: 任务范围，可传路径、目录、日志文件或 JSON 字符串
-            constraints: JSON 字符串，描述只读/最大步数/输出长度等约束
-            deliverables: JSON 数组或逗号分隔字符串，指定需要返回的字段
-            context_pack: 主 Agent 压缩后的最小上下文
-
-        Returns:
-            JSON 格式的结构化结果
-        """
-        return _spawn_agent_impl(
-            task=task,
-            timeout=timeout,
-            task_type=task_type,
-            goal=goal,
-            scope=scope,
-            constraints=constraints,
-            deliverables=deliverables,
-            context_pack=context_pack,
-            _cancel_checker=_cancel_checker,
-        )
-
-    @tool
     def agent_message_tool(
         content: str,
         target_session: str,
@@ -2615,34 +2552,6 @@ def _build_key_tools() -> List[BaseTool]:
             blocked_by=blocked_by,
             review_note=review_note,
             owner_member_id=owner_member_id,
-        )
-
-    @tool
-    def send_message_tool(
-        to: str,
-        message: str,
-        summary: str = "",
-        _cancel_checker=None,
-    ) -> str:
-        """
-        按子代理编号继续同一场会话。
-
-        只能发给已经派出的子代理编号。不会新开一场，也不会另建会话。
-        对方还在跑时，这句话排在原会话后面；已经结束时，用同一编号接着做。
-
-        Args:
-            to: 子代理编号，形如 subagent-...
-            message: 要让它接着做的内容（必填）。
-            summary: 可选短摘要，只用于进度，不代替正文。
-
-        Returns:
-            JSON。delivery=queued 表示还在跑并已排队；否则是这一场的执行结果。
-        """
-        return _continue_subagent_impl(
-            to=to,
-            message=message,
-            summary=summary,
-            _cancel_checker=_cancel_checker,
         )
 
     @tool
@@ -4147,8 +4056,11 @@ def _build_key_tools() -> List[BaseTool]:
         todo_write,
         intent_alignment_card,
         intent_alignment_merge,
-        create_child_session_tool,
-        list_child_sessions_tool,
+        dispatch_task_tool,
+        list_tasks_tool,
+        wait_task_tool,
+        cancel_task_tool,
+        finish_task_tool,
         agent_create_tool,
         agent_update_tool,
         agent_archive_tool,
@@ -4181,7 +4093,6 @@ def _build_key_tools() -> List[BaseTool]:
         # Agent 间通信
         agent_directory_tool,
         agent_message_tool,
-        send_message_tool,
         dev_task_board_tool,
         append_personal_memory_tool,
         supersede_personal_memory_tool,

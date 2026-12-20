@@ -139,7 +139,16 @@ def _direct_session_visibility(
 
 def _effective_agent_tool_policy(policy: dict[str, Any], delegation_policy: dict[str, Any] | None) -> dict[str, Any]:
     s = _service()
-    return s._without_subagent_delegation_tools(policy, delegation_policy)
+    # The external CLI is independent of peer dispatch. Never re-enable
+    # retired tools from older persisted policies.
+    excluded = {"create_child_session_tool", "list_child_sessions_tool", "spawn_agent_tool", "send_message_tool"}
+    if not (delegation_policy or {}).get("allowSubagents"):
+        excluded.add("cli_agent_run_tool")
+    return {
+        **policy,
+        **{key: [name for name in policy.get(key, []) if name not in excluded]
+           for key in ("allowedTools", "preferredTools")},
+    }
 
 
 def _without_personal_memory_write_tools(policy: dict[str, Any]) -> dict[str, Any]:
@@ -756,8 +765,11 @@ def _tool_policy_for_agent(agent: dict[str, Any], *, hydration: Any | None = Non
     if not isinstance(policy, dict):
         policy = s.default_tool_policy(policy_id)
     metadata = agent.get("metadata") if isinstance(agent.get("metadata"), dict) else {}
+    normalized = s._with_session_terminal_protocol_defaults(
+        agent, s.normalize_tool_policy(policy, policy_id)
+    )
     return s._effective_agent_tool_policy(
-        s._with_session_terminal_protocol_defaults(agent, s.normalize_tool_policy(policy, policy_id)),
+        normalized,
         metadata.get("delegationPolicy") if isinstance(metadata, dict) else {},
     )
 
@@ -926,25 +938,6 @@ def _with_extra_tool_policies(
         "temporaryAllowedTools": s._tool_name_list(
             list(policy.get("temporaryAllowedTools") or []) + added
         ),
-    }
-
-
-def _without_subagent_delegation_tools(policy: dict[str, Any], delegation_policy: dict[str, Any] | None) -> dict[str, Any]:
-    s = _service()
-    normalized_policy = s.normalize_delegation_policy(delegation_policy)
-    if bool(normalized_policy.get("allowSubagents", False)):
-        return policy
-    blocked_tools = s.SUBAGENT_DELEGATION_TOOL_NAMES
-    allowed = [name for name in s._tool_name_list(policy.get("allowedTools") or []) if name not in blocked_tools]
-    preferred = [name for name in s._tool_name_list(policy.get("preferredTools") or []) if name not in blocked_tools]
-    if allowed == s._tool_name_list(policy.get("allowedTools") or []) and preferred == s._tool_name_list(
-        policy.get("preferredTools") or []
-    ):
-        return policy
-    return {
-        **policy,
-        "allowedTools": allowed,
-        "preferredTools": preferred,
     }
 
 
@@ -1509,21 +1502,6 @@ def evaluate_current_tool_policy(tool_name: str, tool_args: dict[str, Any]) -> A
     if not agent_id:
         return s.ToolPolicyDecision(True)
     normalized_tool = str(tool_name or "").strip()
-    delegation_policy = s.normalize_delegation_policy(runtime.get("delegationPolicy"))
-    if normalized_tool in s.SUBAGENT_DELEGATION_TOOL_NAMES and not bool(
-        delegation_policy.get("allowSubagents", False)
-    ):
-        policy = runtime.get("toolPolicy") or {}
-        policy_id = str(policy.get("policyId") or policy.get("id") or "").strip() or s.DEFAULT_TOOL_POLICY_ID
-        decision = s._blocked_decision(
-            normalized_tool,
-            "subagent_delegation_disabled",
-            policy_id,
-            agent_id,
-            f"[委托策略提示] 当前 Agent 默认关闭子 agent 派发权限，`{normalized_tool}` 已被拦截。",
-        )
-        s._record_policy_block(agent_id, policy, normalized_tool, tool_args, decision)
-        return decision
     policy = runtime.get("toolPolicy") or {}
     decision = s.evaluate_tool_policy(
         normalized_tool,

@@ -319,7 +319,7 @@ class TestPromptManager:
         assert "SPEC_DIGEST" in names
         assert "GIT_MEMORY" in names
         assert "RUNTIME_LOG_INDEX" in names
-        assert "DELEGATION_RULES" in names
+        assert "SESSION_TASK" in names and "DELEGATION_RULES" not in names
         assert "CONFIG_AWARENESS" in names
         assert "LANGUAGE_AWARENESS" in names
         assert "GIT_RULES" in names
@@ -381,7 +381,7 @@ class TestBuildAPI:
         assert "# SPEC 开发流程规范" not in result
         assert "## 语言状态" in result
         assert "## 你的记忆与状态" in result
-        assert "## 委派规则" in result
+        assert "## 任务协作" in result
         assert "先补观测，再继续推理" in result
 
     def test_default_build_includes_runtime_log_index_without_raw_content(self, tmp_path, monkeypatch):
@@ -574,7 +574,7 @@ class TestBuildAPI:
         assert "## 语言状态" in result
         assert "## 你的记忆与状态" not in result or isinstance(result, str)
         names = [item["name"] for item in pm.get_last_index()]
-        for name in ["COMMON", "RUNTIME_GOAL", "SOUL", "SPEC_DIGEST", "MEMORY", "GIT_MEMORY", "RUNTIME_LOG_INDEX", "SESSION_CHILD_ROUTING", "LANGUAGE_AWARENESS"]:
+        for name in ["COMMON", "RUNTIME_GOAL", "SOUL", "SPEC_DIGEST", "MEMORY", "GIT_MEMORY", "RUNTIME_LOG_INDEX", "SESSION_TASK", "LANGUAGE_AWARENESS"]:
             assert name in names
 
     def test_runtime_goal_packet_renders_unified_agent_context(self):
@@ -1040,19 +1040,10 @@ class TestLoadFunctions:
         assert "## 语言状态" in content
         assert "当前默认表达语言：中文" in content
 
-    def test_session_child_routing_section_compute(self):
-        pm = PromptManager()
-        section = pm._sections.get("SESSION_CHILD_ROUTING")
-        assert section is not None, "SESSION_CHILD_ROUTING 章节应已注册"
-        content = section.compute()
-        assert content is not None
-        assert "## 会话子对话路由" in content
-        assert "明显独立的新事项" in content
-        assert "`create_child_session_tool`" in content
-        assert "`list_child_sessions_tool`" in content
-        assert "auto_start=true" in content
-        assert "switch_to_child=false" in content
-        assert "子对话只做一层" in content
+    def test_session_task_section_compute(self):
+        content = PromptManager()._sections["SESSION_TASK"].compute()
+        assert "dispatch_task_tool" in content and "wait_task_tool" in content
+        assert "create_child_session_tool" not in content
 
     def test_session_file_references_section_compute(self):
         pm = PromptManager()
@@ -1292,7 +1283,7 @@ class TestConfigDrivenSections:
         assert "TASK_CHECKLIST" in names
         assert "CODEBASE_MAP" in names
         assert "LANGUAGE_AWARENESS" in names
-        assert "SESSION_CHILD_ROUTING" in names
+        assert "SESSION_TASK" in names
         assert "GIT_RULES" in names
         assert "ENV_INFO" in names
 
@@ -1365,7 +1356,7 @@ class TestConfigDrivenSections:
         assert "SPEC" not in names
         # 动态章节存在
         assert "TASK_CHECKLIST" in names
-        assert "SESSION_CHILD_ROUTING" in names
+        assert "SESSION_TASK" in names
         assert "ENV_INFO" in names
 
     def test_missing_required_core_fails_closed(self, tmp_path):
@@ -1480,9 +1471,7 @@ class TestFallbackDefaults:
             "SPEC_DIGEST",
             "GIT_MEMORY",
             "RUNTIME_LOG_INDEX",
-            "SESSION_CHILD_ROUTING",
-            "DELEGATION_RULES",
-            "DELEGATION_STATE",
+            "SESSION_TASK",
             "MEMORY",
             "LANGUAGE_AWARENESS",
             "CONFIG_AWARENESS",

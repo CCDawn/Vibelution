@@ -807,7 +807,6 @@ def test_startup_operations_match_only_reviewed_methods_and_complete_route_shape
     for path, method in (
         ("/sessions", "POST"), ("/sessions/{session_id}", "GET"),
         ("/sessions/{session_id}/composer-example", "GET"),
-        ("/sessions/{session_id}/child-sessions", "GET"),
         ("/sessions/{session_id}/curation", "GET"),
         ("/sessions/{session_id}/prompt-suggestion", "POST"),
         ("/sessions/{session_id}/select", "POST"), ("/sessions/{session_id}/messages", "POST"),

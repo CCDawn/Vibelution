@@ -130,7 +130,7 @@ def _project(kind, raw):
     rid = _token(raw.get(key))
     if any(key in raw and type(raw[key]) is not bool for key in ("pauseRequested", "stopRequested")):
         raise ValueError("Invalid native control flag")
-    if kind == "runtime_task" and raw.get("kind", "cli_agent") not in {"cli_agent", "child_session", "research_task"}:
+    if kind == "runtime_task" and raw.get("kind", "cli_agent") not in {"cli_agent", "child_session", "session_task", "research_task"}:
         raise ValueError("Unknown native task kind")
     if kind == "runtime_task" and raw.get("stopInitiator") not in (None, "", "user", "model"):
         raise ValueError("Invalid native stop initiator")

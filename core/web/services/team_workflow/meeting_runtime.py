@@ -501,7 +501,7 @@ def _resolve_scoped_meeting_room(
     meeting_type: str,
     selected_candidate_ids: Sequence[str] = (),
 ) -> tuple[str, WorkflowDiscussionScopeV1 | PreformalCandidateReviewScopeV1 | None]:
-    """Bind role-resolved Agents to hidden Child Sessions and one room."""
+    """Bind role-resolved Agents to hidden discussion Sessions and one room."""
 
     if scope is None:
         if meeting_type == CANDIDATE_GENERATION_MEETING_TYPE:
@@ -572,9 +572,9 @@ def _resolve_scoped_meeting_room(
             question_id=scope.questionId,
         )
         session_id = str(resolved.get("sessionId") or "").strip()
-        if not session_id or str(resolved.get("sessionKind") or "").lower() != "child":
+        if not session_id or not resolved.get("hiddenFromIndex"):
             raise ResearchMeetingRuntimeError(
-                "formal discussion participant did not resolve to a hidden Child Session"
+                "formal discussion participant did not resolve to a hidden discussion Session"
             )
         bindings.append(
             {
@@ -752,7 +752,7 @@ def _resolve_preformal_candidate_review_room(
     It must nevertheless not reuse the team room: a background round makes
     that room busy and prevents sibling candidate reviews from ever opening.
     These rooms retain the exact server-resolved roster and bind every
-    participant to a hidden Child Session resolved from the room scope plus the
+    participant to a hidden independent Session (or legacy Child Session) resolved from the room scope plus the
     Agent identity, exactly like the formal flows above, so a group round
     transcript can never land in an Agent's long-lived direct Session.
     """
@@ -880,9 +880,9 @@ def _resolve_preformal_candidate_review_room(
         except PreformalReviewSessionError as exc:
             raise ResearchMeetingRuntimeError(str(exc)) from exc
         session_id = str(resolved.get("sessionId") or "").strip()
-        if not session_id or str(resolved.get("sessionKind") or "").lower() != "child":
+        if not session_id or not resolved.get("hiddenFromIndex"):
             raise ResearchMeetingRuntimeError(
-                "preformal discussion participant did not resolve to a hidden Child Session"
+                "preformal discussion participant did not resolve to a hidden discussion Session"
             )
         bindings.append(
             {
@@ -930,11 +930,11 @@ def _resolve_preformal_candidate_review_room(
             except chat_room_service.ChatRoomBusyError as exc:
                 raise ResearchMeetingRuntimeError(
                     "preformal candidate review room is busy and cannot be rebound"
-                    " to its participant Child Sessions"
+                    " to its participant hidden Sessions"
                 ) from exc
             if _room_participant_bindings(rebound) != expected_by_agent_id:
                 raise ResearchMeetingRuntimeError(
-                    "preformal candidate review room participant Child Sessions"
+                    "preformal candidate review room participant hidden Sessions"
                     " do not match the scope"
                 )
         return room_id, discussion_scope
@@ -953,14 +953,14 @@ def _resolve_preformal_candidate_review_room(
         raise ResearchMeetingRuntimeError("preformal candidate room resolver returned no roomId")
     if _room_participant_bindings(created) != expected_by_agent_id:
         raise ResearchMeetingRuntimeError(
-            "preformal candidate review room participant Child Sessions"
+            "preformal candidate review room participant hidden Sessions"
             " do not match the scope"
         )
     return room_id, discussion_scope
 
 
 def _room_participant_bindings(room: Mapping[str, Any] | None) -> dict[str, str]:
-    """Read the Agent-to-Child-Session bindings persisted on a room payload."""
+    """Read the Agent-to-Session bindings persisted on a room payload."""
 
     bindings: dict[str, str] = {}
     for participant in list((room or {}).get("participants") or []):

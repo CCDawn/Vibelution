@@ -1,15 +1,14 @@
-"""T7: preformal candidate reviews speak through hidden Child Sessions.
+"""T7: preformal candidate reviews speak through hidden independent Sessions.
 
 A preformal review room has no formal workflow run yet, so its scope is a
 ``PreformalCandidateReviewScopeV1``. These tests pin the Session isolation
-contract for that room: every participant resolves to exactly one hidden Child
-Session bound to the room scope, the Agent's long-lived direct Session is never
+contract for that room: every participant resolves to exactly one hidden
+Session bound to the room scope without a parent, the Agent's long-lived direct Session is never
 used or written, and a mismatched scope fails closed instead of falling back.
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -74,7 +73,7 @@ def _scope(team_id: str, *, candidate_id: str = "hyp-a") -> PreformalCandidateRe
     )
 
 
-def test_preformal_review_session_binds_hidden_child_not_direct_session(
+def test_preformal_review_session_binds_hidden_independent_not_direct_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     team_id, agents = _env(tmp_path, monkeypatch)
@@ -97,29 +96,26 @@ def test_preformal_review_session_binds_hidden_child_not_direct_session(
     )
 
     assert resolved["sessionCreated"] is True
-    assert resolved["sessionKind"] == "child"
-    child_session_id = resolved["sessionId"]
-    assert child_session_id
-    assert child_session_id != direct_session_id
+    assert resolved["sessionKind"] == "main"
+    discussion_session_id = resolved["sessionId"]
+    assert discussion_session_id
+    assert discussion_session_id != direct_session_id
+    assert resolved["parentSessionId"] == ""
+    assert resolved["rootSessionId"] == discussion_session_id
     assert resolved["discussionScopeHash"] == scope.scope_hash
     assert resolved["discussionSessionScopeKey"] == session_scope_key(scope, agent_id)
 
-    detail = session_service.get_session_detail(child_session_id)
+    detail = session_service.get_session_detail(discussion_session_id)
     assert detail is not None
-    assert detail["sessionKind"] == "child"
+    assert detail["sessionKind"] == "main"
     assert detail["hiddenFromIndex"] is True
-    assert detail["parentSessionId"] == resolved["rootSessionId"]
-    assert detail["rootSessionId"] == resolved["rootSessionId"]
+    assert detail["parentSessionId"] == ""
+    assert detail["rootSessionId"] == discussion_session_id
     binding = detail["experimentBinding"]
     assert binding["discussionScope"] == scope.to_dict()
     assert binding["discussionScopeHash"] == scope.scope_hash
     assert binding["selectionId"] == "hsel-t7-1"
     assert binding["candidateId"] == "hyp-a"
-
-    root_detail = session_service.get_session_detail(resolved["rootSessionId"])
-    assert root_detail is not None
-    assert root_detail["sessionKind"] == "main"
-    assert root_detail["hiddenFromIndex"] is True
 
     direct_detail = session_service.get_session_detail(direct_session_id)
     assert direct_detail is not None
@@ -160,12 +156,8 @@ def test_preformal_review_session_is_idempotent_per_scope(
     assert second["sessionId"] == first["sessionId"]
     assert second["sessionCreated"] is False
     assert other_candidate["sessionId"] != first["sessionId"]
-    assert other_candidate["rootSessionId"] == first["rootSessionId"]
-
-    registry = json.loads(
-        Path(sessions._registry_path(team_id)).read_text(encoding="utf-8")
-    )
-    assert list(registry["agents"]) == [agent_id]
+    assert other_candidate["parentSessionId"] == ""
+    assert other_candidate["rootSessionId"] == other_candidate["sessionId"]
 
 
 def test_preformal_review_session_rejects_foreign_bindings(
@@ -267,7 +259,7 @@ def test_preformal_binding_rejects_foreign_identity_and_hash() -> None:
         )
 
 
-def test_public_experiment_binding_projects_preformal_child() -> None:
+def test_public_experiment_binding_projects_preformal_scope() -> None:
     scope = _scope("t7")
     projected = _public_experiment_binding(
         {
@@ -354,12 +346,13 @@ def test_preformal_review_sessions_stay_out_of_the_ordinary_index(
 
     ordinary = {item["id"] for item in session_service.list_sessions()}
     assert resolved["sessionId"] not in ordinary
-    assert resolved["rootSessionId"] not in ordinary
+    assert resolved["parentSessionId"] == ""
+    assert resolved["rootSessionId"] == resolved["sessionId"]
     assert direct_session_id in ordinary
     hidden = {
         item["id"] for item in session_service.list_sessions(include_hidden_internal=True)
     } - visible_before
-    assert {resolved["sessionId"], resolved["rootSessionId"]} <= hidden
+    assert resolved["sessionId"] in hidden
 
 
 def test_ordinary_room_participants_still_resolve_to_direct_sessions(

@@ -651,15 +651,15 @@ class ActiveTasksQuery(Closed):
 
 class ActiveTask(Closed):
     taskId: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
-    kind: Literal["cli_agent", "child_session", "research_task"]
+    kind: Literal["cli_agent", "child_session", "session_task", "research_task"]
     status: Literal["queued", "sent", "running", "idle"]
-    summary: Literal["CLI agent task", "Child session task", "Research task"]
+    summary: Literal["CLI agent task", "Child session task", "Session task", "Research task"]
     startedAt: str = Field(max_length=40, pattern=r"^(?:|[0-9TZ+:.\-]+)$")
     updatedAt: str = Field(min_length=1, max_length=40, pattern=r"^[0-9TZ+:.\-]+$")
 
     @model_validator(mode="after")
     def fixed_summary(self):
-        if self.summary != {"cli_agent": "CLI agent task", "child_session": "Child session task", "research_task": "Research task"}[self.kind]:
+        if self.summary != {"cli_agent": "CLI agent task", "child_session": "Child session task", "session_task": "Session task", "research_task": "Research task"}[self.kind]:
             raise ValueError("Invalid task summary")
         return self
 

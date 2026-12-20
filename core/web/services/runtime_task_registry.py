@@ -62,7 +62,8 @@ MAX_PENDING_MESSAGES = 200
 KIND_CLI_AGENT = "cli_agent"
 KIND_CHILD_SESSION = "child_session"
 KIND_RESEARCH_TASK = "research_task"
-TASK_KINDS = frozenset({KIND_CLI_AGENT, KIND_CHILD_SESSION, KIND_RESEARCH_TASK})
+KIND_SESSION_TASK = "session_task"
+TASK_KINDS = frozenset({KIND_CLI_AGENT, KIND_CHILD_SESSION, KIND_RESEARCH_TASK, KIND_SESSION_TASK})
 
 # Union of active statuses across the three surfaces:
 # - cli_agent: queued / sent / running

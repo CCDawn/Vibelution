@@ -116,7 +116,7 @@ class NativeAgentGateway:
                     or not isinstance(ids, list) or len(ids) > 10000
                     or any(not isinstance(item, str) or not item for item in ids) or len(ids) != len(set(ids))):
                 raise ValueError("Invalid active index")
-            summaries = {"cli_agent": "CLI agent task", "child_session": "Child session task", "research_task": "Research task"}
+            summaries = {"cli_agent": "CLI agent task", "child_session": "Child session task", "session_task": "Session task", "research_task": "Research task"}
             projected = []
             bytes_remaining = 8_000_000
             for task_id in sorted(ids):

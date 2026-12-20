@@ -361,7 +361,7 @@ def test_workflow_session_scope_v3_is_stable_and_attempt_is_not_identity():
         )
 
 
-def test_candidate_scope_creates_hidden_child_and_resumes_exact_candidate_scope(
+def test_candidate_scope_creates_hidden_independent_session_and_resumes_exact_candidate_scope(
     tmp_path, monkeypatch
 ):
     team, project, agent, _legacy_direct_session = _project_and_agent(
@@ -388,20 +388,21 @@ def test_candidate_scope_creates_hidden_child_and_resumes_exact_candidate_scope(
     )
 
     assert h1["sessionCreated"] is True
-    assert h1["sessionKind"] == "child"
+    assert h1["sessionKind"] == "main"
     assert h1["hiddenFromIndex"] is True
     assert h1["sessionId"] != h2["sessionId"]
     assert h1_replay["sessionCreated"] is False
     assert h1_replay["sessionId"] == h1["sessionId"]
-    assert h1["parentSessionId"] == h2["parentSessionId"]
-    assert h1["rootSessionId"] == h1["parentSessionId"]
+    assert h1["parentSessionId"] == ""
+    assert h2["parentSessionId"] == ""
+    assert h1["rootSessionId"] == h1["sessionId"]
 
     h1_detail = session_service.get_session_detail(h1["sessionId"])
     h2_detail = session_service.get_session_detail(h2["sessionId"])
-    assert h1_detail["sessionKind"] == "child"
+    assert h1_detail["sessionKind"] == "main"
     assert h1_detail["hiddenFromIndex"] is True
-    assert h1_detail["parentSessionId"] == h1["parentSessionId"]
-    assert h1_detail["rootSessionId"] == h1["parentSessionId"]
+    assert h1_detail["parentSessionId"] == ""
+    assert h1_detail["rootSessionId"] == h1["sessionId"]
     assert h1_detail["experimentBinding"]["scope"] == {
         "version": 3,
         "kind": "workflow_candidate",
@@ -462,7 +463,7 @@ def test_candidate_formal_retry_only_advances_that_candidate_scope(
     assert h2_retry["sessionId"] != h2["sessionId"]
     assert h1_replay["sessionId"] == h1["sessionId"]
     assert h1_replay["sessionAttempt"] == 1
-    assert h2_retry["parentSessionId"] == h2["parentSessionId"]
+    assert h2_retry["parentSessionId"] == ""
     assert session_service.get_session_detail(h2_retry["sessionId"])[
         "experimentBinding"
     ]["scope"]["candidateId"] == "H2"
@@ -500,7 +501,7 @@ def test_candidate_scope_recovers_registry_and_never_falls_back_to_node_root(
     )
     assert recovered["sessionId"] == first["sessionId"]
     assert recovered["sessionCreated"] is False
-    assert recovered["sessionKind"] == "child"
+    assert recovered["sessionKind"] == "main"
 
     session_service.delete_chat_session(first["sessionId"])
     with pytest.raises(ResearchProjectAgentSessionError, match="candidate session"):
@@ -509,7 +510,7 @@ def test_candidate_scope_recovers_registry_and_never_falls_back_to_node_root(
         )
 
 
-def test_candidate_registry_pointing_to_root_fails_closed_without_creating_child(
+def test_candidate_registry_pointing_to_root_fails_closed_without_creating_session(
     tmp_path, monkeypatch
 ):
     team, project, agent, _legacy_direct_session = _project_and_agent(
@@ -581,13 +582,18 @@ def test_candidate_registry_pointing_to_root_fails_closed_without_creating_child
         encoding="utf-8",
     )
     session_ids_before = {item["id"] for item in session_service.list_sessions()}
-    child_calls: list[dict] = []
+    session_calls: list[tuple[str, dict]] = []
 
     def forbidden_child_creation(*_args, **kwargs):
-        child_calls.append(dict(kwargs))
-        raise AssertionError("candidate scope must not create a child for a root registry entry")
+        session_calls.append(("child", dict(kwargs)))
+        raise AssertionError("candidate scope must not create a session for a root registry entry")
+
+    def forbidden_chat_creation(*_args, **kwargs):
+        session_calls.append(("chat", dict(kwargs)))
+        raise AssertionError("candidate scope must not create a session for a root registry entry")
 
     monkeypatch.setattr(session_service, "create_child_session", forbidden_child_creation)
+    monkeypatch.setattr(session_service, "create_chat_session", forbidden_chat_creation)
 
     with pytest.raises(
         ResearchProjectAgentSessionError,
@@ -599,7 +605,7 @@ def test_candidate_registry_pointing_to_root_fails_closed_without_creating_child
             created_from_task_id="candidate-replay",
         )
 
-    assert child_calls == []
+    assert session_calls == []
     assert {item["id"] for item in session_service.list_sessions()} == session_ids_before
     persisted_registry = json.loads(registry_path.read_text(encoding="utf-8"))
     assert (
@@ -1771,7 +1777,7 @@ def test_candidate_resolver_rejects_child_not_hidden_from_index(tmp_path, monkey
         )
 
 
-def test_discussion_generation_and_candidate_are_sibling_children_of_node_root(
+def test_discussion_generation_and_candidate_are_independent_hidden_sessions(
     tmp_path, monkeypatch
 ):
     team, project, agent, _legacy_direct_session = _project_and_agent(
@@ -1820,13 +1826,17 @@ def test_discussion_generation_and_candidate_are_sibling_children_of_node_root(
         discussion_scope=review_scope,
     )
 
-    assert generation["sessionKind"] == "child"
-    assert review["sessionKind"] == "child"
+    assert generation["sessionKind"] == "main"
+    assert review["sessionKind"] == "main"
+    assert generation["hiddenFromIndex"] is True
+    assert review["hiddenFromIndex"] is True
     assert generation["sessionId"] != review["sessionId"]
-    assert generation["parentSessionId"] == root["sessionId"]
-    assert review["parentSessionId"] == root["sessionId"]
-    assert generation["rootSessionId"] == root["sessionId"]
-    assert review["rootSessionId"] == root["sessionId"]
+    assert generation["parentSessionId"] == ""
+    assert review["parentSessionId"] == ""
+    assert generation["rootSessionId"] == generation["sessionId"]
+    assert review["rootSessionId"] == review["sessionId"]
+    assert generation["sessionId"] != root["sessionId"]
+    assert review["sessionId"] != root["sessionId"]
 
     registry_path = (
         team_workflow_orchestration_service.resolve_research_project_workspace_root(
@@ -1843,4 +1853,65 @@ def test_discussion_generation_and_candidate_are_sibling_children_of_node_root(
 
     assert recovered_generation["sessionId"] == generation["sessionId"]
     assert recovered_generation["sessionCreated"] is False
-    assert recovered_generation["sessionKind"] == "child"
+    assert recovered_generation["sessionKind"] == "main"
+
+
+def test_legacy_discussion_child_remains_readable(tmp_path, monkeypatch):
+    team, project, agent, _legacy_direct_session = _project_and_agent(
+        tmp_path, monkeypatch
+    )
+    common = {
+        "team_id": team["teamId"],
+        "research_project_id": project["projectId"],
+        "agent_id": agent["agentId"],
+        "role_key": "source_finder",
+        "role_label": "假设设计",
+        "workflow_run_id": "run-sci-096",
+        "workflow_node_id": "hypothesis_design",
+    }
+    root = resolve_research_project_agent_session(
+        **common,
+        created_from_task_id="node-root",
+    )
+    scope = WorkflowDiscussionScopeV1.generation(
+        teamId=team["teamId"],
+        researchProjectId=project["projectId"],
+        workflowRunId=common["workflow_run_id"],
+        workflowNodeId=common["workflow_node_id"],
+        questionId="SCI-096",
+    )
+    child = session_service.create_child_session(
+        root["sessionId"],
+        user_request="historical discussion child",
+        auto_start=False,
+        switch_to_child=False,
+        experiment_binding={
+            "teamId": team["teamId"],
+            "researchProjectId": project["projectId"],
+            "experimentName": project["name"],
+            "agentId": agent["agentId"],
+            "roleKey": "source_finder",
+            "roleLabel": "假设设计",
+            "attempt": 1,
+            "retryOfSessionId": "",
+            "createdFromTaskId": "legacy-child",
+            "createdAt": "2026-08-22T00:00:00Z",
+            "workflowRunId": common["workflow_run_id"],
+            "workflowNodeId": common["workflow_node_id"],
+            "discussionScope": scope.to_dict(),
+            "discussionScopeHash": scope.scope_hash,
+        },
+    )
+
+    recovered = resolve_research_project_agent_session(
+        **common,
+        created_from_task_id="legacy-replay",
+        discussion_scope=scope,
+    )
+
+    assert recovered["sessionId"] == child["childSessionId"]
+    assert recovered["sessionCreated"] is False
+    assert recovered["sessionKind"] == "child"
+    assert recovered["hiddenFromIndex"] is True
+    assert recovered["parentSessionId"] == root["sessionId"]
+    assert recovered["rootSessionId"] == root["sessionId"]

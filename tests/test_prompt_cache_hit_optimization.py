@@ -41,18 +41,22 @@ def _reset_context_engine_project_root(tmp_path, monkeypatch):
         context_engine._ACTIVE_AGENT_DIRECTORY_CACHE.clear()
 
 
-def test_delegation_state_stays_outside_cacheable_prompt_prefix():
+def test_session_task_stays_in_cacheable_prompt_prefix_without_delegation_state():
     session = reset_session_state()
     session.record_delegation_start("diagnose", "分析缓存命中", {"file": "logs/demo.jsonl"})
 
     pm = PromptManager()
-    sp = pm.build(include=["DELEGATION_RULES", "DELEGATION_STATE"])
+    sp = pm.build(include=["SESSION_TASK"])
     static_parts, dynamic_parts = split_sys_prompt_prefix(sp)
+    static_text = "\n".join(static_parts)
+    dynamic_text = "\n".join(dynamic_parts)
 
-    assert any("## 委派规则" in part for part in static_parts)
-    assert not any("当前委派中" in part for part in static_parts)
-    assert any("## 委派状态" in part for part in dynamic_parts)
-    assert any("当前委派中" in part for part in dynamic_parts)
+    assert "## 任务协作" in static_text
+    assert "dispatch_task_tool" in static_text
+    assert "list_tasks_tool" in static_text
+    assert "当前委派中" not in static_text
+    assert "## 委派状态" not in dynamic_text
+    assert "当前委派中" not in dynamic_text
 
 
 def test_chat_prompt_cache_partition_reuses_agent_static_scope_across_sessions():

@@ -2805,7 +2805,7 @@ def test_agent_inbox_idle_release_does_not_wake_mailbox_only_message(tmp_path, m
     assert [item["messageId"] for item in remaining] == [payload["messageId"]]
 
 
-def test_agent_message_tool_blocks_generic_cross_agent_before_kernel_delivery(tmp_path, monkeypatch):
+def test_agent_message_tool_delivers_generic_cross_agent_without_shared_team(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
@@ -2813,7 +2813,36 @@ def test_agent_message_tool_blocks_generic_cross_agent_before_kernel_delivery(tm
     from core.agent_kernel import adapters
 
     kernel_calls: list[dict] = []
-    monkeypatch.setattr(adapters, "submit_agent_message_event", lambda **kwargs: kernel_calls.append(kwargs))
+
+    def fake_submit(**kwargs):
+        kernel_calls.append(kwargs)
+        return {
+            "outcome": {
+                "deliveries": [
+                    {
+                        "targetAgentId": beta["agentId"],
+                        "status": "delivered",
+                        "inboxMessageId": "agentmsg-direct-1",
+                        "targetSessionId": beta["id"],
+                        "wake": {
+                            "wakeRequested": True,
+                            "wakeStatus": "started",
+                            "messageId": "agentmsg-direct-1",
+                            "targetSessionId": beta["id"],
+                            "turnId": "turn-direct-1",
+                            "reason": "",
+                        },
+                    }
+                ]
+            },
+            "event": {"eventId": "evt-direct-1", "idempotencyKey": "k-direct"},
+            "task": {"taskId": "task-direct-1"},
+            "execution": {"workRunId": "run-direct-1"},
+            "adapter": {"adapterVersion": "1", "eventId": "evt-direct-1", "idempotencyKey": "k-direct"},
+            "reused": False,
+        }
+
+    monkeypatch.setattr(adapters, "submit_agent_message_event", fake_submit)
 
     result, action = execute_authorized_agent_tool(
         alpha["agentId"],
@@ -2830,23 +2859,18 @@ def test_agent_message_tool_blocks_generic_cross_agent_before_kernel_delivery(tm
     )
     payload = json.loads(result)
     assert action is None
-    assert payload["ok"] is False
-    assert payload["status"] == "blocked"
-    assert payload["route"] == "policy"
-    assert payload["error"] == "policy_blocked"
-    assert payload["reason"] == "cross_agent_policy_required"
+    assert payload["ok"] is True
+    assert payload["status"] == "sent"
+    assert payload["route"] == "direct_agent"
     assert payload["sourceAgentId"] == alpha["agentId"]
     assert payload["sourceSessionId"] == alpha["id"]
     assert payload["targetAgentId"] == beta["agentId"]
     assert payload["targetAgentCode"] == beta["agentCode"]
     assert payload["targetSessionId"] == beta["id"]
-    assert payload["wakeStatus"] == "blocked"
-    assert payload["delivery"]["allowed"] is False
-    assert payload["delivery"]["inboxMessageId"] == ""
-
-    pending = agent_directory_service.list_agent_inbox_messages_for_agent(beta["agentId"], status="pending")
-    assert pending == []
-    assert kernel_calls == []
+    assert payload["wakeStatus"] == "started"
+    assert len(kernel_calls) == 1
+    assert kernel_calls[0]["metadata"]["route"] == "direct_agent"
+    assert kernel_calls[0]["metadata"]["targetSessionId"] == beta["id"]
 
 
 def test_session_reference_message_persists_reference_and_schedules_query_context(tmp_path, monkeypatch):

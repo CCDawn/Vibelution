@@ -7622,8 +7622,8 @@ class TestDelegationExposure:
         assert "code_symbol_tool" in names
         assert "plan_update_tool" in names
         assert "run_test_for_tool" in names
-        assert "create_child_session_tool" in names
-        assert "list_child_sessions_tool" in names
+        assert "dispatch_task_tool" in names
+        assert "list_tasks_tool" in names
         assert "claude_code" in descriptions["cli_agent_run_tool"]
         assert "外部代码 Agent" in descriptions["cli_agent_run_tool"]
         assert "内部子 Agent 自动派遣" in descriptions["cli_agent_run_tool"]
@@ -7637,14 +7637,10 @@ class TestDelegationExposure:
             assert ("read_file_tool" in bundle["toolNames"]) == coding
             assert ("read_file_tool" in bundle["preferredToolNames"]) == coding
 
-    def test_child_session_tool_description_guides_autostart_handoff(self):
-        tools_by_name = {tool.name: tool for tool in create_llm_facing_tools()}
-        description = str(getattr(tools_by_name["create_child_session_tool"], "description", "") or "")
-
-        assert "明显独立" in description
-        assert "直接创建并自动启动" in description
-        assert "handoff 上下文" in description
-        assert "同一 Agent" in description
+    def test_task_tools_replace_child_session_handoff(self):
+        names = {tool.name for tool in create_llm_facing_tools()}
+        assert {"dispatch_task_tool", "list_tasks_tool", "wait_task_tool", "cancel_task_tool"} <= names
+        assert {"create_child_session_tool", "list_child_sessions_tool", "spawn_agent_tool"}.isdisjoint(names)
 
     def test_llm_facing_tool_descriptions_are_capability_contracts(self):
         hard_cognitive_markers = ("必须", "禁止", "禁用", "强制")

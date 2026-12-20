@@ -379,38 +379,37 @@ def test_insert_volatile_context_empty_messages_starts_payload():
 
 
 # ---------------------------------------------------------------------------
-# USER_PROFILE / DELEGATION_RULES 静态化
+# USER_PROFILE / SESSION_TASK 静态化
 # ---------------------------------------------------------------------------
 
 
-def test_user_profile_and_delegation_rules_are_static_prefix_sections():
-    from core.prompt_manager.sections import make_delegation_rules_section, make_user_profile_section
+def test_user_profile_and_session_task_are_static_prefix_sections():
+    from core.prompt_manager.sections import make_session_task_section, make_user_profile_section
 
     profile = make_user_profile_section()
-    delegation = make_delegation_rules_section()
+    session_task = make_session_task_section()
     assert profile.cache_break is False
     assert profile.cache_prefix is True
-    assert delegation.cache_break is False
-    assert delegation.cache_prefix is True
+    assert session_task.cache_break is False
 
 
 def test_static_sections_compute_once_and_stay_in_system_prefix():
     from core.prompt_manager.builder import get_system_prompt
     from core.prompt_manager.section_cache import SystemPromptCache
-    from core.prompt_manager.sections import make_delegation_rules_section
+    from core.prompt_manager.sections import make_session_task_section
 
     cache = SystemPromptCache()
-    first = get_system_prompt([make_delegation_rules_section()], cache)
-    second = get_system_prompt([make_delegation_rules_section()], cache)
+    first = get_system_prompt([make_session_task_section()], cache)
+    second = get_system_prompt([make_session_task_section()], cache)
     assert first.section_results[0].source == "computed"
     assert second.section_results[0].source == "cache"
     assert second.section_results[0].content == first.section_results[0].content
-    assert second.section_results[0].cache_prefix is True
+    assert second.section_results[0].cache_break is False
     manifest = second.assembly_manifest.to_public_dict()
     prefix_segments = [
         segment
         for segment in manifest.get("segments") or []
-        if segment.get("key") == "DELEGATION_RULES"
+        if segment.get("key") == "SESSION_TASK"
     ]
     assert prefix_segments and prefix_segments[0].get("placement") == "system_prefix"
 
