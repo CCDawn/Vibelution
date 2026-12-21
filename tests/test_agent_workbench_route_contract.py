@@ -228,7 +228,6 @@ def test_agent_workbench_response_models_keep_unknown_fields(monkeypatch) -> Non
         "modes": {"chat": {"customMode": True}},
         "customMembership": True,
     }
-    monkeypatch.setattr(agent_routes, "_ensure_config_agent_instances", lambda: None)
     monkeypatch.setattr(agent_routes, "invalidate_agent_config_workspace_cache", lambda: None)
     monkeypatch.setattr(
         agent_routes,

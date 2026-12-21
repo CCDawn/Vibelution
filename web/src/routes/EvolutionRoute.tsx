@@ -24,6 +24,7 @@ import { queryKeys } from "../api/queryKeys";
 import { VButton, VInput, VRouteLinkButton, VSurface, VTrackWorkbenchPage } from "../components/vui";
 import { useShellI18n } from "../i18n/useShellI18n";
 import { EvolutionDatasetCatalogPanel, type EvolutionDatasetCatalogFilter } from "./EvolutionDatasetCatalogPanel";
+import { historyStyles as styles } from "./EvolutionRoute.styles";
 import { supervisedMemberChatRoute } from "./evolution/evolutionRouteModel";
 
 const COPY = {
@@ -222,18 +223,18 @@ function formatTime(value: string, lang: Lang): string {
 function DetailField({ label, value }: { label: string; value?: string | number | null }) {
   if (value === undefined || value === null || value === "") return null;
   return (
-    <div className="grid grid-cols-[minmax(72px,auto)_minmax(0,1fr)] gap-2 text-sm">
-      <dt className="opacity-60">{label}</dt>
-      <dd className="m-0 break-words">{value}</dd>
+    <div className={styles.field}>
+      <dt className={styles.muted}>{label}</dt>
+      <dd className={styles.value}>{value}</dd>
     </div>
   );
 }
 
 function DetailBlock({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="min-w-0 space-y-2">
-      <h3 className="m-0 text-sm font-semibold">{title}</h3>
-      <div className="space-y-1 text-sm">{children}</div>
+    <section className={styles.detail}>
+      <h3 className={styles.detailTitle}>{title}</h3>
+      <div className={styles.detailBody}>{children}</div>
     </section>
   );
 }
@@ -242,8 +243,8 @@ function ListBlock({ title, items }: { title: string; items: string[] }) {
   if (!items.length) return null;
   return (
     <DetailBlock title={title}>
-      <ul className="m-0 list-disc space-y-1 pl-5">
-        {items.map((item, index) => <li key={`${item}-${index}`} className="break-words">{item}</li>)}
+      <ul className={styles.evidenceList}>
+        {items.map((item, index) => <li key={`${item}-${index}`} className={styles.evidenceItem}>{item}</li>)}
       </ul>
     </DetailBlock>
   );
@@ -278,8 +279,8 @@ function WorktreeDetail({ run, loading, error, onRetry, lang, returnTo }: {
   ].filter(Boolean).join(" · ");
   const riskText = decision.highRisk ? copy.highRisk : "";
   return (
-    <div className="space-y-4">
-      <dl className="m-0 grid gap-2 sm:grid-cols-2">
+    <div className={styles.stack}>
+      <dl className={styles.fields}>
         <DetailField label={copy.status} value={run.status} />
         <DetailField label={copy.updated} value={formatTime(run.updatedAt || run.finishedAt || run.startedAt, lang)} />
         <DetailField label={copy.source} value={[run.sourceKind, run.datasetName || run.bundleName].filter(Boolean).join(" · ")} />
@@ -289,31 +290,31 @@ function WorktreeDetail({ run, loading, error, onRetry, lang, returnTo }: {
         {approval?.decision || approval?.reason ? <DetailField label={copy.approval} value={[approval?.decision, approval?.reason].filter(Boolean).join(" · ")} /> : null}
         <DetailField label={copy.risk} value={riskText} />
       </dl>
-      {run.selfEvolutionOrigin?.goal ? <DetailBlock title={copy.objective}><p className="m-0">{run.selfEvolutionOrigin.goal}</p></DetailBlock> : null}
-      {run.latestMessage ? <DetailBlock title={copy.summary}><p className="m-0 whitespace-pre-wrap">{run.latestMessage}</p></DetailBlock> : null}
+      {run.selfEvolutionOrigin?.goal ? <DetailBlock title={copy.objective}><p className={styles.paragraph}>{run.selfEvolutionOrigin.goal}</p></DetailBlock> : null}
+      {run.latestMessage ? <DetailBlock title={copy.summary}><p className={styles.multiline}>{run.latestMessage}</p></DetailBlock> : null}
       {decision.reason || decision.judgeRecommendation ? (
-        <DetailBlock title={copy.decision}><p className="m-0 whitespace-pre-wrap">{decision.reason || decision.judgeRecommendation}</p></DetailBlock>
+        <DetailBlock title={copy.decision}><p className={styles.multiline}>{decision.reason || decision.judgeRecommendation}</p></DetailBlock>
       ) : null}
       <ListBlock title={copy.files} items={changedFiles} />
       {run.workflowSteps?.length ? (
         <DetailBlock title={copy.workflow}>
-          <div className="space-y-2">
+          <div className={styles.steps}>
             {run.workflowSteps.map((step) => (
-              <div key={step.id} className="rounded-[var(--vui-radius-panel-soft)] border border-vui-border-subtle p-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div key={step.id} className={styles.step}>
+                <div className={styles.stepHeader}>
                   <strong>{step.label || step.role || step.id}</strong>
-                  <span className="opacity-60">{step.status}</span>
+                  <span className={styles.muted}>{step.status}</span>
                 </div>
-                {step.summary ? <p className="mb-0 mt-1 text-sm opacity-80">{step.summary}</p> : null}
-                <div className="mt-2"><ConversationLink sessionId={step.conversationSessionId} executionMode={run.executionMode} lang={lang} returnTo={returnTo} /></div>
+                {step.summary ? <p className={styles.stepSummary}>{step.summary}</p> : null}
+                <div className={styles.stepLink}><ConversationLink sessionId={step.conversationSessionId} executionMode={run.executionMode} lang={lang} returnTo={returnTo} /></div>
               </div>
             ))}
           </div>
         </DetailBlock>
       ) : null}
       <ListBlock title={copy.evidence} items={evidenceRefs} />
-      {loading ? <p role="status" className="m-0 text-sm opacity-70">{copy.loading}</p> : null}
-      {error ? <p role="alert" className="m-0 text-sm">{copy.loadError} <VButton onPress={onRetry}>{copy.retry}</VButton></p> : null}
+      {loading ? <p role="status" className={styles.hint}>{copy.loading}</p> : null}
+      {error ? <p role="alert" className={styles.message}>{copy.loadError} <VButton onPress={onRetry}>{copy.retry}</VButton></p> : null}
     </div>
   );
 }
@@ -321,8 +322,8 @@ function WorktreeDetail({ run, loading, error, onRetry, lang, returnTo }: {
 function RunDetail({ run, lang }: { run: EvolutionRun; lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <div className="space-y-4">
-      <dl className="m-0 grid gap-2 sm:grid-cols-2">
+    <div className={styles.stack}>
+      <dl className={styles.fields}>
         <DetailField label={copy.status} value={run.status} />
         <DetailField label={copy.updated} value={formatTime(run.endedAt, lang)} />
         <DetailField label={copy.source} value={run.bundleName} />
@@ -330,8 +331,8 @@ function RunDetail({ run, lang }: { run: EvolutionRun; lang: Lang }) {
         <DetailField label={copy.risk} value={run.riskLevel} />
         <DetailField label={copy.decision} value={run.decision} />
       </dl>
-      {run.summary ? <DetailBlock title={copy.summary}><p className="m-0 whitespace-pre-wrap">{run.summary}</p></DetailBlock> : null}
-      {run.diagnosis ? <DetailBlock title={copy.decision}><p className="m-0 whitespace-pre-wrap">{run.diagnosis}</p></DetailBlock> : null}
+      {run.summary ? <DetailBlock title={copy.summary}><p className={styles.multiline}>{run.summary}</p></DetailBlock> : null}
+      {run.diagnosis ? <DetailBlock title={copy.decision}><p className={styles.multiline}>{run.diagnosis}</p></DetailBlock> : null}
       <ListBlock title={copy.evidence} items={[run.sourceDecisionPath, run.sourceProposalPath].filter(Boolean)} />
     </div>
   );
@@ -342,18 +343,18 @@ function AutonomousDetail({ run, lang, returnTo }: { run: SelfEvolutionAutonomou
   const changedFiles = (run.candidate?.changedFiles ?? run.resultReport?.changedFiles ?? []).map((file) => `${file.changeType} · ${file.path}`);
   const reviewDecision = [run.reviewGate?.decision?.decision, run.reviewGate?.decision?.comment].filter(Boolean).join(" · ");
   return (
-    <div className="space-y-4">
-      <dl className="m-0 grid gap-2 sm:grid-cols-2">
+    <div className={styles.stack}>
+      <dl className={styles.fields}>
         <DetailField label={copy.status} value={run.status} />
         <DetailField label={copy.updated} value={formatTime(run.updatedAt || run.finishedAt || run.startedAt, lang)} />
         <DetailField label={copy.review} value={run.reviewGate?.status} />
         <DetailField label={copy.risk} value={reviewDecision} />
         <DetailField label={copy.metrics} value={run.candidate?.verification?.length} />
       </dl>
-      <DetailBlock title={copy.objective}><p className="m-0 whitespace-pre-wrap">{run.request?.goal || copy.noValue}</p></DetailBlock>
-      {run.observation?.summary ? <DetailBlock title={copy.summary}><p className="m-0 whitespace-pre-wrap">{run.observation.summary}</p><ConversationLink sessionId={run.observation.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
-      {run.plan?.summary ? <DetailBlock title={copy.workflow}><p className="m-0 whitespace-pre-wrap">{run.plan.summary}</p><ConversationLink sessionId={run.plan.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
-      {run.candidate?.summary || run.resultReport?.summary ? <DetailBlock title={copy.decision}><p className="m-0 whitespace-pre-wrap">{run.candidate?.summary || run.resultReport?.summary}</p><ConversationLink sessionId={run.candidate?.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
+      <DetailBlock title={copy.objective}><p className={styles.multiline}>{run.request?.goal || copy.noValue}</p></DetailBlock>
+      {run.observation?.summary ? <DetailBlock title={copy.summary}><p className={styles.multiline}>{run.observation.summary}</p><ConversationLink sessionId={run.observation.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
+      {run.plan?.summary ? <DetailBlock title={copy.workflow}><p className={styles.multiline}>{run.plan.summary}</p><ConversationLink sessionId={run.plan.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
+      {run.candidate?.summary || run.resultReport?.summary ? <DetailBlock title={copy.decision}><p className={styles.multiline}>{run.candidate?.summary || run.resultReport?.summary}</p><ConversationLink sessionId={run.candidate?.conversationSessionId} lang={lang} returnTo={returnTo} /></DetailBlock> : null}
       <ListBlock title={copy.files} items={changedFiles} />
       <ListBlock title={copy.evidence} items={[run.integration?.status || "", run.integration?.commitSha || "", run.integration?.mechanism || "", run.cleanup?.status || "", run.error?.message || ""].filter(Boolean)} />
     </div>
@@ -363,14 +364,14 @@ function AutonomousDetail({ run, lang, returnTo }: { run: SelfEvolutionAutonomou
 function TransactionDetail({ transaction, lang }: { transaction: SelfEvolutionTransaction; lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <div className="space-y-4">
-      <dl className="m-0 grid gap-2 sm:grid-cols-2">
+    <div className={styles.stack}>
+      <dl className={styles.fields}>
         <DetailField label={copy.status} value={transaction.status} />
         <DetailField label={copy.updated} value={formatTime(transaction.closedAt || transaction.openedAt, lang)} />
         <DetailField label={copy.metrics} value={`validation ${transaction.validationPassed}/${transaction.validationFailed} · mutations ${transaction.mutationsRecorded}/${transaction.mutationsBlocked}`} />
       </dl>
-      {transaction.goalPreview ? <DetailBlock title={copy.objective}><p className="m-0 whitespace-pre-wrap">{transaction.goalPreview}</p></DetailBlock> : null}
-      {transaction.summary ? <DetailBlock title={copy.summary}><p className="m-0 whitespace-pre-wrap">{transaction.summary}</p></DetailBlock> : null}
+      {transaction.goalPreview ? <DetailBlock title={copy.objective}><p className={styles.multiline}>{transaction.goalPreview}</p></DetailBlock> : null}
+      {transaction.summary ? <DetailBlock title={copy.summary}><p className={styles.multiline}>{transaction.summary}</p></DetailBlock> : null}
       <ListBlock title={copy.evidence} items={[transaction.lastAuditEvent, `audit ${transaction.auditEventCount}`].filter(Boolean)} />
     </div>
   );
@@ -379,16 +380,16 @@ function TransactionDetail({ transaction, lang }: { transaction: SelfEvolutionTr
 function ProposalDetail({ proposal, lang }: { proposal: EvolutionLibraryEntry; lang: Lang }) {
   const copy = COPY[lang];
   return (
-    <div className="space-y-4">
-      <dl className="m-0 grid gap-2 sm:grid-cols-2">
+    <div className={styles.stack}>
+      <dl className={styles.fields}>
         <DetailField label={copy.status} value={proposal.proposalStatus || proposal.reviewState} />
         <DetailField label={copy.updated} value={formatTime(proposal.updatedAt, lang)} />
         <DetailField label={copy.source} value={proposal.sourceRun} />
         <DetailField label={copy.risk} value={proposal.riskLevel} />
       </dl>
-      {proposal.changeSummary ? <DetailBlock title={copy.summary}><p className="m-0 whitespace-pre-wrap">{proposal.changeSummary}</p></DetailBlock> : null}
-      {proposal.summary && proposal.summary !== proposal.changeSummary ? <DetailBlock title={copy.decision}><p className="m-0 whitespace-pre-wrap">{proposal.summary}</p></DetailBlock> : null}
-      {proposal.reason ? <DetailBlock title={copy.review}><p className="m-0 whitespace-pre-wrap">{proposal.reason}</p></DetailBlock> : null}
+      {proposal.changeSummary ? <DetailBlock title={copy.summary}><p className={styles.multiline}>{proposal.changeSummary}</p></DetailBlock> : null}
+      {proposal.summary && proposal.summary !== proposal.changeSummary ? <DetailBlock title={copy.decision}><p className={styles.multiline}>{proposal.summary}</p></DetailBlock> : null}
+      {proposal.reason ? <DetailBlock title={copy.review}><p className={styles.multiline}>{proposal.reason}</p></DetailBlock> : null}
       <ListBlock title={copy.evidence} items={proposal.evidenceRefs ?? []} />
       <ListBlock title={copy.workflow} items={proposal.allowedDownstreamUses ?? []} />
     </div>
@@ -489,18 +490,18 @@ export function EvolutionRoute() {
         title: copy.title,
         meta: copy.subtitle,
         actions: (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={styles.actions}>
             <VRouteLinkButton to="/chat" variant="primary">{copy.openChat}</VRouteLinkButton>
             <VRouteLinkButton to="/supervised-evolution/review">{copy.openReview}</VRouteLinkButton>
           </div>
         ),
       }}
     >
-      <div className="grid min-h-0 gap-3 overflow-auto p-3 lg:grid-cols-[minmax(260px,0.85fr)_minmax(0,1.45fr)]">
-        <VSurface as="aside" padding="normal" className="flex min-h-0 flex-col gap-3 overflow-auto">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="m-0 text-base font-semibold">{copy.recordsTitle}</h2>
-            <span className="text-xs opacity-60">{visibleRecords.length}</span>
+      <div className={styles.columns}>
+        <VSurface as="aside" padding="normal" className={styles.sidebar}>
+          <div className={styles.listHeader}>
+            <h2 className={styles.listTitle}>{copy.recordsTitle}</h2>
+            <span className={styles.count}>{visibleRecords.length}</span>
           </div>
           <VInput
             type="search"
@@ -508,24 +509,24 @@ export function EvolutionRoute() {
             onChange={(event) => setFilterText(event.target.value)}
             placeholder={copy.filterPlaceholder}
             aria-label={copy.filterPlaceholder}
-            className="w-full"
+            className={styles.filter}
           />
-          {historyLoading && !records.length ? <p role="status" className="m-0 text-sm opacity-70">{copy.loading}</p> : null}
+          {historyLoading && !records.length ? <p role="status" className={styles.hint}>{copy.loading}</p> : null}
           {historyError ? (
-            <p role="alert" className="m-0 text-sm">
+            <p role="alert" className={styles.message}>
               {records.length ? copy.partialError : copy.loadError}
               <VButton onPress={retryHistory}>{copy.retry}</VButton>
             </p>
           ) : null}
           {!historyLoading && !historyError && !records.length ? (
-            <div className="space-y-2 text-sm">
-              <p className="m-0 font-medium">{copy.emptyTitle}</p>
-              <p className="m-0 opacity-70">{copy.emptyBody}</p>
+            <div className={styles.empty}>
+              <p className={styles.emptyTitle}>{copy.emptyTitle}</p>
+              <p className={styles.emptyBody}>{copy.emptyBody}</p>
               <VRouteLinkButton to="/chat">{copy.openChat}</VRouteLinkButton>
             </div>
           ) : null}
           {!records.length && historyLoading ? null : (
-            <div className="flex min-h-0 flex-col gap-1.5">
+            <div className={styles.records}>
               {visibleRecords.map((record) => {
                 const selected = selectedRecord?.key === record.key;
                 return (
@@ -537,13 +538,13 @@ export function EvolutionRoute() {
                     contentLayout="plain"
                     aria-pressed={selected}
                     onClick={() => setSelectedKey(record.key)}
-                    className={`flex w-full min-w-0 flex-col items-stretch gap-1 rounded-[var(--vui-radius-panel-soft)] border border-vui-border-subtle p-2 text-left ${selected ? "bg-vui-surface-card" : "bg-vui-surface-inset"}`}
+                    className={styles.record(selected)}
                   >
-                    <span className="flex min-w-0 items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">{record.title}</span>
-                      <span className="shrink-0 text-xs opacity-60">{copy.kinds[record.kind]}</span>
+                    <span className={styles.recordHeader}>
+                      <span className={styles.recordTitle}>{record.title}</span>
+                      <span className={styles.recordKind}>{copy.kinds[record.kind]}</span>
                     </span>
-                    <span className="mt-1 flex items-center justify-between gap-2 text-xs opacity-70">
+                    <span className={styles.recordMeta}>
                       <span>{record.status || copy.noValue}</span>
                       <span>{formatTime(record.updatedAt, lang)}</span>
                     </span>
@@ -553,7 +554,7 @@ export function EvolutionRoute() {
             </div>
           )}
           {workbenchQuery.data ? (
-            <div className="mt-auto border-t border-vui-border-subtle pt-3">
+            <div className={styles.datasets}>
               <EvolutionDatasetCatalogPanel
                 lang={lang}
                 copy={{
@@ -573,15 +574,15 @@ export function EvolutionRoute() {
           ) : null}
         </VSurface>
 
-        <VSurface as="article" padding="normal" className="min-h-[240px] min-w-0 overflow-auto">
+        <VSurface as="article" padding="normal" className={styles.panel}>
           {!selectedRecord ? (
-            <p className="m-0 text-sm opacity-70">{copy.selectHint}</p>
+            <p className={styles.hint}>{copy.selectHint}</p>
           ) : (
-            <div className="space-y-4">
-              <header className="space-y-1 border-b border-vui-border-subtle pb-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="m-0 min-w-0 break-words text-lg font-semibold">{selectedRecord.title}</h2>
-                  <span className="rounded-full border border-vui-border-subtle px-2 py-0.5 text-xs">{copy.kinds[selectedRecord.kind]}</span>
+            <div className={styles.stack}>
+              <header className={styles.panelHeader}>
+                <div className={styles.actions}>
+                  <h2 className={styles.panelTitle}>{selectedRecord.title}</h2>
+                  <span className={styles.badge}>{copy.kinds[selectedRecord.kind]}</span>
                 </div>
               </header>
               {selectedRecord.kind === "worktree" ? (

@@ -1611,7 +1611,6 @@ def test_agents_api_returns_recent_agent_runs(tmp_path, monkeypatch):
 
 def test_agent_configuration_api_exposes_prompt_templates_and_mode_bindings(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     agents_route.invalidate_agent_config_workspace_cache()
     alpha = session_service.create_chat_session(title="Alpha Agent")
 
@@ -1678,7 +1677,6 @@ def test_agent_configuration_api_exposes_prompt_templates_and_mode_bindings(tmp_
 
 def test_prompt_template_routes_include_inactive_and_invalidate_agent_workspace_cache(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     agents_route.invalidate_agent_config_workspace_cache()
 
     first_workspace_response = client.get("/api/agents/config-workspace?includeRuntime=false")
@@ -1723,7 +1721,6 @@ def test_prompt_template_routes_include_inactive_and_invalidate_agent_workspace_
 
 def test_prompt_template_reset_route_restores_default_chat_role_prompt(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     agents_route.invalidate_agent_config_workspace_cache()
     dynamic_path = tmp_path / "workspace" / "prompts" / "DYNAMIC.md"
     dynamic_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1738,7 +1735,6 @@ def test_prompt_template_reset_route_restores_default_chat_role_prompt(tmp_path,
 
 def test_prompt_template_route_rejects_deactivating_template_used_by_active_agent(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     agent_directory_service.create_agent_instance(
         display_name="广搜 Agent",
         primary_mode="research",
@@ -1757,7 +1753,6 @@ def test_prompt_template_route_rejects_deactivating_template_used_by_active_agen
 
 def test_agent_configuration_api_does_not_autocreate_retired_evolution_agents(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_CONFIG_PRESENCE_GATE_SIGNATURE", None)
 
     agents_response = client.get("/api/agents")
 
@@ -1783,7 +1778,6 @@ def test_agent_configuration_api_does_not_autocreate_retired_evolution_agents(tm
 
 def test_agents_api_migrates_legacy_fixed_roles_without_recreating_them(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_CONFIG_PRESENCE_GATE_SIGNATURE", None)
     created_roles: dict[str, str] = {}
     for role in supervised_agent_service.SUPERVISED_AGENT_ROLES:
         agent = agent_directory_service.create_agent_instance(

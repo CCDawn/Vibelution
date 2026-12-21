@@ -132,7 +132,6 @@ def test_agent_support_response_models_keep_unknown_fields(monkeypatch) -> None:
     )
     assert governance.model_dump(exclude_unset=True)["customGovernance"] is True
 
-    monkeypatch.setattr(agent_routes, "_ensure_config_agent_instances", lambda: None)
     monkeypatch.setattr(agent_routes, "invalidate_agent_config_workspace_cache", lambda: None)
 
     expected_proposals = [{"proposalId": "prop-1", "customProposal": True}]

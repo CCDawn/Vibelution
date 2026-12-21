@@ -15,7 +15,6 @@ from tests.test_agent_config_workspace_service import (
     agent_directory_service,
     agent_mode_binding_service,
     agent_tool_governance_service,
-    agents_route,
     chat_room_service,
     client,
     config_package,
@@ -254,7 +253,6 @@ def test_agent_tool_governance_rejects_disabled_rtoken_search_grants(tmp_path, m
 
 def test_agent_tool_governance_routes_create_and_resolve_requests(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     advisor = agent_directory_service.create_agent_instance(
         display_name="路由顾问",
         metadata={"systemRole": "organization_advisor", "researchOrgRole": "organization_advisor"},

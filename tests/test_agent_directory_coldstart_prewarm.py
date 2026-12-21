@@ -6,8 +6,8 @@ Covers the backend cold-start window fixes:
 - ``prewarm_registry_caches`` + lifecycle scheduling: the first registry reader
   must not pay repair (p90≈2.6s) and summary rebuild (p50≈1.0s) inside the
   first user request.
-- ``_ensure_config_agent_instances`` signature gate: hot GET /api/agents must
-  skip the presence ``load_state`` path until a relevant file changes.
+- ``GET /api/agents`` reads the registry without running retired config-agent
+  inspection or provisioning work.
 """
 
 from __future__ import annotations
@@ -16,13 +16,13 @@ import asyncio
 import threading
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from core.web import lifecycle
 from core.web.routes import agents as agents_route
 from core.web.services import agent_directory_service
 from core.web.services.session import directory_runtime
 from core.web.services import runtime_scene_service
-from tests.helpers.system_agent_state import _mark_config_agent_instances_present
 from tests.test_agent_config_workspace_service import _use_tmp_project_root
 
 
@@ -218,33 +218,39 @@ def test_web_lifespan_schedules_agent_registry_prewarm(monkeypatch):
     assert "agent_registry_prewarm" in observed["background_tasks"]
 
 
-def test_ensure_config_agent_instances_gate_skips_load_state_until_signature_changes(
-    tmp_path, monkeypatch
-):
+def test_get_agents_does_not_inspect_config_or_create_agents(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(agents_route, "_CONFIG_PRESENCE_GATE_SIGNATURE", None)
-    _mark_config_agent_instances_present()
+    seeded = agent_directory_service.create_agent_instance(display_name="Directory Reader")
+    inspection_calls: list[str] = []
+    create_calls: list[str] = []
 
-    load_state_calls: list[int] = []
-    real_load_state = agent_directory_service.load_state
+    def tracked_mode_binding_inspection(*args, **kwargs):
+        inspection_calls.append("mode_bindings")
+        raise AssertionError("GET /api/agents must not inspect mode bindings")
 
-    def counted_load_state(*args, **kwargs):
-        load_state_calls.append(1)
-        return real_load_state(*args, **kwargs)
+    real_create_agent_instance = agent_directory_service.create_agent_instance
 
-    monkeypatch.setattr(agent_directory_service, "load_state", counted_load_state)
+    def tracked_create_agent_instance(*args, **kwargs):
+        create_calls.append(str(kwargs.get("display_name") or ""))
+        return real_create_agent_instance(*args, **kwargs)
 
-    agents_route._ensure_config_agent_instances()
-    assert load_state_calls, "first ensure must evaluate presence via load_state"
-    calls_after_first = len(load_state_calls)
+    monkeypatch.setattr(agents_route, "get_mode_bindings_payload", tracked_mode_binding_inspection)
+    monkeypatch.setattr(agent_directory_service, "create_agent_instance", tracked_create_agent_instance)
+    app = FastAPI()
+    app.include_router(agents_route.router, prefix="/api")
+    client = TestClient(app)
 
-    agents_route._ensure_config_agent_instances()
-    assert len(load_state_calls) == calls_after_first, (
-        "unchanged registry + mode binding signatures must skip the presence load_state path"
+    response = client.get("/api/agents")
+
+    assert response.status_code == 200, response.text
+    assert inspection_calls == []
+    assert create_calls == []
+    payload = response.json()
+    assert any(
+        item["agentId"] == seeded["agentId"] and item["displayName"] == seeded["displayName"]
+        for item in payload
     )
-
-    agent_directory_service.create_agent_instance(display_name="Gate Probe")
-    agents_route._ensure_config_agent_instances()
-    assert len(load_state_calls) > calls_after_first, (
-        "registry signature change must re-run the presence check"
+    assert not any(
+        item.get("primaryMode") in {"self_evolution", "supervised_evolution"}
+        for item in payload
     )

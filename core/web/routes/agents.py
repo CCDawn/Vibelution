@@ -107,7 +107,6 @@ from core.web.services.agent_bulk_edit_service import bulk_update_agent_config, 
 from core.web.services.agent_mode_binding_service import (
     AgentModeBindingError,
     get_mode_bindings_payload,
-    mode_binding_path,
     remove_agent_from_mode_bindings,
     restore_removed_agents_to_mode_bindings,
     update_agent_mode_membership,
@@ -131,14 +130,6 @@ from core.web.services.prompt_template_service import (
     list_prompt_templates,
     reset_prompt_template,
     update_prompt_template,
-)
-from core.web.services.self_evolution_control_service import (
-    SELF_EVOLUTION_AGENT_ROLES,
-    ensure_self_evolution_agent_instances,
-)
-from core.web.services.supervised_agent_service import (
-    SUPERVISED_AGENT_ROLES,
-    ensure_supervised_agent_instances,
 )
 from core.web.control import ensure_control_source
 from core.web.services.team_workflow.research_runtime.operator_authorization import (
@@ -499,91 +490,12 @@ class AgentChatRoomMembershipUpdatePayload(BaseModel):
     roomIds: list[str] = Field(default_factory=list)
 
 
-# 冷启动/热态请求的固定成本闸门：存在性由注册表内容与 mode_bindings
-# （excludedSlots 记在这份文件里，测试隔离助手 _mark_config_agent_instances_present
-# 也只写它）共同决定，任一文件 stat 变化都必须重跑存在性检查；两个签名都
-# 未变时跳过 load_state + mode bindings repair 的整段 _STATE_LOCK 路径。
-_CONFIG_PRESENCE_GATE_SIGNATURE: tuple[Any, ...] | None = None
-
-
-def _config_presence_gate_signature() -> tuple[Any, ...] | None:
-    """Return the composite change key, or ``None`` when stats are unavailable."""
-
-    try:
-        registry_signature = agent_directory_service._registry_state_signature()
-    except Exception:  # noqa: BLE001 - gate is an optimization; fail open to re-check
-        return None
-    try:
-        binding_file = mode_binding_path()
-    except Exception:  # noqa: BLE001 - same fail-open contract as the registry stat
-        return None
-    try:
-        binding_stat = binding_file.stat()
-        binding_signature = (str(binding_file), True, int(binding_stat.st_mtime_ns), int(binding_stat.st_size))
-    except OSError:
-        binding_signature = (str(binding_file), False, 0, 0)
-    return (registry_signature, binding_signature)
-
-
-def _ensure_config_agent_instances() -> None:
-    global _CONFIG_PRESENCE_GATE_SIGNATURE
-    signature = _config_presence_gate_signature()
-    if signature is not None and signature == _CONFIG_PRESENCE_GATE_SIGNATURE:
-        return
-    if _config_agent_instances_present():
-        # 在存在性评估之后取签名：首次评估可能完成 mode_bindings 落盘，
-        # 评估后再 stat 才是"已验证 present 状态"的准确键。
-        _CONFIG_PRESENCE_GATE_SIGNATURE = _config_presence_gate_signature()
-        return
-    ensure_supervised_agent_instances()
-    ensure_self_evolution_agent_instances()
-    # 只在 ensure 达到 present 稳态后记忆签名；创建失败的 ensure 必须保持
-    # 逐请求重试的既有语义，不得被门控跳过。
-    if _config_agent_instances_present():
-        _CONFIG_PRESENCE_GATE_SIGNATURE = _config_presence_gate_signature()
-
-
-def _config_agent_instances_present() -> bool:
-    state = agent_directory_service.load_state()
-    agents = [item for item in state.get("agents") or [] if isinstance(item, dict)]
-    supervised_roles = {role.role for role in SUPERVISED_AGENT_ROLES}
-    self_roles = {str(role.get("role") or "").strip() for role in SELF_EVOLUTION_AGENT_ROLES}
-    present_supervised: set[str] = set()
-    present_self: set[str] = set()
-    for agent in agents:
-        metadata = agent.get("metadata") if isinstance(agent.get("metadata"), dict) else {}
-        mode = str(agent.get("primaryMode") or "").strip()
-        role_key = str(agent.get("roleKey") or "").strip()
-        supervised_role = str(metadata.get("supervisedRole") or "").strip()
-        if mode == "supervised_evolution" and role_key in supervised_roles:
-            supervised_role = supervised_role or role_key
-        if supervised_role in supervised_roles:
-            present_supervised.add(supervised_role)
-        self_role = str(metadata.get("selfEvolutionRole") or "").strip()
-        if mode == "self_evolution" and role_key in self_roles:
-            self_role = self_role or role_key
-        if self_role in self_roles:
-            present_self.add(self_role)
-    try:
-        modes = get_mode_bindings_payload().get("modes") or {}
-        supervised_mode = dict(modes.get("supervised_evolution") or {})
-        self_mode = dict(modes.get("self_evolution") or {})
-        present_supervised.update(
-            item for item in list(supervised_mode.get("excludedSlots") or []) if item in supervised_roles
-        )
-        present_self.update(item for item in list(self_mode.get("excludedSlots") or []) if item in self_roles)
-    except Exception:
-        pass
-    return supervised_roles.issubset(present_supervised) and self_roles.issubset(present_self)
-
-
 @router.get(
     "/agents",
     response_model=list[AgentDocumentResponse],
     response_model_exclude_unset=True,
 )
 def agent_list(includeArchived: bool = False, detail: str = "full") -> list[dict]:
-    _ensure_config_agent_instances()
     return list_agents(include_archived=includeArchived, detail=detail)
 
 
@@ -602,7 +514,6 @@ def agent_avatar_options(modelId: str = "") -> dict:
     response_model_exclude_unset=True,
 )
 def agent_config_workspace(includeRuntime: bool = True) -> dict:
-    _ensure_config_agent_instances()
     return get_agent_config_workspace(use_cache=True, include_runtime=includeRuntime)
 
 
@@ -1170,7 +1081,6 @@ def agent_update(agent_id: str, payload: AgentUpdatePayload) -> dict:
 )
 def agent_mode_membership_update(agent_id: str, payload: AgentModeMembershipUpdatePayload) -> dict:
     try:
-        _ensure_config_agent_instances()
         return _with_agent_workspace_cache_invalidated(update_agent_mode_membership(
             agent_id,
             chat_default=payload.chatDefault,
@@ -1190,7 +1100,6 @@ def agent_mode_membership_update(agent_id: str, payload: AgentModeMembershipUpda
 )
 def agent_chat_room_membership_update(agent_id: str, payload: AgentChatRoomMembershipUpdatePayload) -> dict:
     try:
-        _ensure_config_agent_instances()
         return _with_agent_workspace_cache_invalidated(update_agent_chat_room_membership(agent_id, payload.roomIds))
     except ChatRoomBusyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1815,7 +1724,6 @@ def _ensure_prompt_template_status_update_allowed(template_id: str, next_status:
     response_model_exclude_unset=True,
 )
 def mode_binding_detail() -> dict:
-    _ensure_config_agent_instances()
     return get_mode_bindings_payload()
 
 
@@ -1826,7 +1734,6 @@ def mode_binding_detail() -> dict:
 )
 def mode_binding_update(mode: str, payload: ModeBindingUpdatePayload) -> dict:
     try:
-        _ensure_config_agent_instances()
         return _with_agent_workspace_cache_invalidated(update_mode_binding(
             mode,
             default_agent_id=payload.defaultAgentId,
@@ -1846,7 +1753,6 @@ def mode_binding_update(mode: str, payload: ModeBindingUpdatePayload) -> dict:
 )
 def mode_binding_slot_update(mode: str, slot: str, payload: ModeBindingSlotUpdatePayload) -> dict:
     try:
-        _ensure_config_agent_instances()
         current = (get_mode_bindings_payload().get("modes") or {}).get(mode, {})
         slots = dict(current.get("slots") or {}) if isinstance(current, dict) else {}
         slots[slot] = payload.agentId
@@ -1862,7 +1768,6 @@ def mode_binding_slot_update(mode: str, slot: str, payload: ModeBindingSlotUpdat
 )
 def mode_binding_pool_update(mode: str, payload: ModeBindingPoolUpdatePayload) -> dict:
     try:
-        _ensure_config_agent_instances()
         return _with_agent_workspace_cache_invalidated(update_mode_binding(mode, pool=payload.agentIds))
     except AgentModeBindingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

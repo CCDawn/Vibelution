@@ -124,8 +124,6 @@ def test_agent_catalog_response_models_keep_unknown_fields(monkeypatch) -> None:
     assert reset_dump["agent"]["customResetAgent"] is True
     assert reset_dump["resetSummary"]["customReset"] is True
 
-    monkeypatch.setattr(agent_routes, "_ensure_config_agent_instances", lambda: None)
-
     expected_list = [
         {
             "agentId": "agent-live",

@@ -17,7 +17,6 @@ from tests.test_agent_config_workspace_service import (
     agent_directory_service,
     agent_mode_binding_service,
     agent_tool_governance_service,
-    agents_route,
     chat_room_service,
     client,
     config_package,
@@ -381,7 +380,6 @@ def test_work_session_agent_ignores_persona_and_task_profiles(tmp_path, monkeypa
 def test_agent_mode_membership_api_updates_selected_agent_bindings(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(config_service, "get_config_workspace", _fake_config_workspace)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     agent = agent_directory_service.create_agent_instance(
         display_name="模式 Agent",
         primary_mode="research",
@@ -404,7 +402,6 @@ def test_agent_mode_membership_api_updates_selected_agent_bindings(tmp_path, mon
 def test_agent_chat_room_membership_api_updates_selected_agent_rooms(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(config_service, "get_config_workspace", _fake_config_workspace)
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     alpha = session_service.create_chat_session(title="Alpha Agent")
     beta = session_service.create_chat_session(title="Beta Agent")
     gamma = session_service.create_chat_session(title="Gamma Agent")
