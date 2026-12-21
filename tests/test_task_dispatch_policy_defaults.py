@@ -97,6 +97,7 @@ def test_peer_improvement_runtime_uses_common_tools_without_changing_role_or_sto
     monkeypatch.setattr(d, "get_agent", lambda _: agent)
     for mode in ("chat", "general", "research"):
         agent["primaryMode"] = mode
+        agent["toolPolicy"]["policyId"] = "default" if mode == "chat" else agent["toolPolicyId"]
         with d.active_agent_runtime(agent["agentId"], session_id="peer", turn_id="turn") as rt:
             decision = resolve_enforced_authorization(runtime=rt).decision
             expected = set(TASK_TOOLS + d.SESSION_IMPROVEMENT_TOOLS) - {"run_test_for_tool"}

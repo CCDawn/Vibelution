@@ -1170,7 +1170,9 @@ def active_agent_runtime(
 
     # A dedicated runtime supplies its own explicit grants (including an
     # intentionally empty set). A project session uses the ordinary tool set.
-    policy_id = str(tool_policy.get("policyId") or tool_policy.get("id") or "")
+    # The bound policy owns the session even when a legacy inline copy
+    # still carries the default template's id.
+    policy_id = str(agent_snapshot.get("toolPolicyId") or tool_policy.get("policyId") or tool_policy.get("id") or "")
     if (
         policy_id.startswith("tool-")
         and session_id
