@@ -51,7 +51,6 @@ INTERNAL_LAUNCHER_VALUE = "1"
 ALLOW_DIRTY_LAUNCH_ENV = "VIBELUTION_ALLOW_DIRTY_LAUNCH"
 ALLOW_DIRTY_LAUNCH_VALUE = "1"
 LAUNCHER_ACTION_CANCELLED_RETURN_CODE = 130
-_PACKAGED_ELECTRON_ENTRY = Path("dist") / "desktop" / "win-unpacked" / "Vibelution.exe"
 _ELECTRON_SESSION_BOOTSTRAP_TIMEOUT_SECONDS = 20.0
 _ELECTRON_WORKBENCH_OPEN_TIMEOUT_SECONDS = 30.0
 _ELECTRON_DESKTOP_ACTION_ACK_TIMEOUT_SECONDS = 8.0
@@ -1489,7 +1488,9 @@ def _packaged_electron_desktop_executable() -> Path | None:
 
     if os.name != "nt":
         return None
-    candidate = PROJECT_ROOT / _PACKAGED_ELECTRON_ENTRY
+    from core.launcher.desktop_shell import packaged_desktop_exe
+
+    candidate = packaged_desktop_exe(PROJECT_ROOT)
     return candidate if candidate.is_file() else None
 
 
@@ -1503,7 +1504,9 @@ def _packaged_electron_is_current_checkout() -> bool:
     packaged = _packaged_electron_desktop_executable()
     if packaged is None:
         return False
-    expected = PROJECT_ROOT / _PACKAGED_ELECTRON_ENTRY
+    from core.launcher.desktop_shell import inspect_desktop_shell, packaged_desktop_exe
+
+    expected = packaged_desktop_exe(PROJECT_ROOT)
     try:
         if packaged.resolve() != expected.resolve():
             return True
@@ -1511,8 +1514,6 @@ def _packaged_electron_is_current_checkout() -> bool:
         if packaged != expected:
             return True
     try:
-        from core.launcher.desktop_shell import inspect_desktop_shell
-
         status = inspect_desktop_shell(PROJECT_ROOT)
     except (OSError, TypeError, ValueError):
         return True

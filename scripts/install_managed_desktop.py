@@ -69,14 +69,14 @@ def main(argv: list[str] | None = None, *, managed_root: Path | None = None) -> 
         with open(os.devnull, "w", encoding="utf-8") as quiet, redirect_stdout(quiet):
             if args.project:
                 project = _absolute_directory(args.project)
-                from core.launcher.desktop_shell import build_desktop_shell_package
+                from core.launcher.desktop_shell import build_desktop_shell_package, packaged_desktop_exe
 
                 stage = "node-build"
                 built = build_desktop_shell_package(project, mode="dir")
                 stage = "publish"
                 if not isinstance(built, dict) or built.get("built") is not True or built.get("mode") != "dir":
                     raise ValueError("Desktop package build did not succeed")
-                package = _absolute_directory(str(project / "dist/desktop/win-unpacked"))
+                package = _absolute_directory(str(packaged_desktop_exe(project).parent))
             else:
                 package = _absolute_directory(args.source_package)
 

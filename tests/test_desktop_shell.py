@@ -2522,6 +2522,16 @@ def _write_built_shell_session(root: Path, *, tree_hash: str, name: str = "packa
     return session
 
 
+def _write_built_shell_release(root: Path, *, tree_hash: str, name: str, marker: str) -> Path:
+    session = _write_built_shell_session(root, tree_hash=tree_hash, name=name)
+    built = session / "builder-output" / "win-unpacked"
+    (built / "main.js").write_text(marker, encoding="utf-8")
+    frontend = built / "resources" / "web-dist"
+    frontend.mkdir()
+    (frontend / "index.html").write_text(f"<main>{marker}</main>\n", encoding="utf-8")
+    return session
+
+
 def _stub_desktop_shell_package_build(monkeypatch, root: Path, *, tree_hash: str) -> None:
     def fake_build(project_root, *, mode, deadline):
         assert desktop_shell._desktop_shell_lock_owned_by_current_process(
@@ -3953,31 +3963,255 @@ def test_staged_shell_retries_transient_live_directory_access_denied(tmp_path, m
     assert result_fields["winerror"] == 5
     assert isinstance(result_fields["waitMs"], int) and result_fields["waitMs"] >= 0
     assert (live / "main.js").read_text(encoding="utf-8") == "new"
+    assert not list(live.parent.glob("pkg-*"))
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows live directory sharing retry")
-def test_rebuild_does_not_repackage_when_valid_stage_hits_a_persistent_live_lock(tmp_path, monkeypatch):
+def _active_side_package(root: Path) -> Path:
+    desktop = root / "dist" / "desktop"
+    text = (desktop / "active-package.txt").read_bytes().decode("ascii")
+    name = text.strip()
+    assert text == name
+    assert re.fullmatch(r"pkg-[0-9a-f]{8}", name)
+    package = desktop / name
+    assert package.is_dir()
+    return package
+
+
+@pytest.mark.parametrize("marker", [b"", b"../old", b"pkg-0123ABCd", b"pkg-0123abcd\n", b"pkg-0123abcd-more", b"\xff"])
+def test_active_package_rejects_invalid_marker(tmp_path, marker):
+    desktop = tmp_path / "dist/desktop"
+    desktop.mkdir(parents=True)
+    (desktop / "active-package.txt").write_bytes(marker)
+    with pytest.raises(ValueError):
+        desktop_shell.packaged_desktop_exe(tmp_path)
+
+
+def test_active_package_marker_failure_restores_staging(tmp_path, monkeypatch):
+    old = tmp_path / "dist/desktop/pkg-1234abcd"
+    old.mkdir(parents=True)
+    (old / "Vibelution.exe").write_bytes(b"old")
+    marker = old.parent / "active-package.txt"
+    marker.write_bytes(old.name.encode("ascii"))
     tree = "a" * 40
-    live = _write_live_win_unpacked(tmp_path)
-    staged = _write_staged_shell(tmp_path, tree_hash=tree)
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
+    staged = _write_staged_shell(tmp_path, tree_hash=tree)
+    (staged / "Vibelution.exe").write_bytes(b"new")
+    with pytest.raises(RuntimeError, match="missing_package"):
+        desktop_shell._publish_versioned_shell_package(tmp_path, staged)
+    assert desktop_shell.packaged_desktop_exe(tmp_path).read_bytes() == b"old"
+    (staged / "resources/app.asar").write_bytes(b"asar")
+    original = os.replace
+
+    def busy(source, target):
+        if Path(target) == marker:
+            raise PermissionError("selector busy")
+        return original(source, target)
+
+    monkeypatch.setattr(os, "replace", busy)
+    with pytest.raises(PermissionError, match="selector busy"):
+        desktop_shell._publish_versioned_shell_package(tmp_path, staged)
+    assert desktop_shell.packaged_desktop_exe(tmp_path).read_bytes() == b"old"
+    assert (staged / "Vibelution.exe").read_bytes() == b"new"
+    assert set(old.parent.iterdir()) == {old, marker}
+
+
+def test_packaged_desktop_paths_default_to_win_unpacked_without_active_marker(tmp_path):
+    package = tmp_path / "dist" / "desktop" / "win-unpacked"
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == package / "Vibelution.exe"
+    assert desktop_shell.packaged_asar_path(tmp_path) == package / "resources" / "app.asar"
+    assert desktop_shell.packaged_provenance_path(tmp_path) == (
+        package / "resources" / "app.asar.unpacked" / "package-provenance.json"
+    )
+    assert desktop_shell.packaged_frontend_dist(tmp_path) == package / "resources" / "web-dist"
+
+
+@pytest.mark.windows
+def test_rebuild_staged_promotion_bypasses_persistently_locked_live_package(tmp_path, monkeypatch):
+    tree = "a" * 40
+    _write_packaged_shell(tmp_path, tree_hash=tree, asar_mtime=2_000_000_000)
+    live = desktop_shell.packaged_desktop_exe(tmp_path).parent
+    staged = tmp_path / desktop_shell.STAGING_WIN_UNPACKED_RELATIVE
+    shutil.copytree(live, staged)
+    (staged / "Vibelution.exe").write_bytes(b"new-mz")
+    (staged / "main.js").write_text("new", encoding="utf-8")
+    # Leave the staged copy byte-compatible with the active frontend release so
+    # the post-publish inspection can prove the new active package is current.
+    (live / "Vibelution.exe").write_bytes(b"old-mz")
+    (live / "main.js").write_text("old", encoding="utf-8")
+    (live / "resources" / "app.asar").write_bytes(b"old-asar")
+    (live / "resources" / "web-dist" / "index.html").write_text("<main>old</main>\n", encoding="utf-8")
+    before_live = _shell_tree_snapshot(live)
+    monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
+    _mock_frontend_inspection(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop_shell, "PACKAGED_SHELL_RENAME_RETRY_SECONDS", 0.0)
     monkeypatch.setattr(
         desktop_shell, "ensure_frontend_build", lambda *_args: pytest.fail("a new build cannot unlock the package"),
     )
+    real_rename = desktop_shell._rename_dir
 
-    def denied(_source, _target):
-        error = PermissionError(13, "package directory locked")
-        error.winerror = 5
-        raise error
+    def deny_live_rename(source, target):
+        if Path(source) == live:
+            error = PermissionError(13, "package directory locked", str(source))
+            error.winerror = 5
+            raise error
+        real_rename(source, target)
 
-    monkeypatch.setattr(desktop_shell, "_rename_dir", denied)
+    monkeypatch.setattr(desktop_shell, "_rename_dir", deny_live_rename)
 
-    with pytest.raises(desktop_shell.LivePackageRenameBusy):
-        desktop_shell.rebuild_desktop_shell(tmp_path)
+    result = desktop_shell.rebuild_desktop_shell(tmp_path)
 
-    assert (live / "main.js").read_text(encoding="utf-8") == "old"
-    assert (staged / "main.js").read_text(encoding="utf-8") == "new"
+    assert result["rebuilt"] is True
+    assert result["promotedFromStaging"] is True
+    assert _shell_tree_snapshot(live) == before_live
+    published = _active_side_package(tmp_path)
+    assert published != live
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == published / "Vibelution.exe"
+    assert desktop_shell.packaged_asar_path(tmp_path) == published / "resources" / "app.asar"
+    assert desktop_shell.packaged_provenance_path(tmp_path) == (
+        published / "resources" / "app.asar.unpacked" / "package-provenance.json"
+    )
+    assert desktop_shell.packaged_frontend_dist(tmp_path) == published / "resources" / "web-dist"
+    assert (published / "Vibelution.exe").read_bytes() == b"new-mz"
+    assert (published / "main.js").read_text(encoding="utf-8") == "new"
+    assert desktop_shell.packaged_asar_path(tmp_path).read_bytes() == b"asar"
+    assert (desktop_shell.packaged_frontend_dist(tmp_path) / "index.html").read_text(
+        encoding="utf-8"
+    ) == "<main>launcher</main>\n"
+    provenance = json.loads(desktop_shell.packaged_provenance_path(tmp_path).read_text(encoding="utf-8"))
+    assert provenance["electronTreeHash"] == tree
+    assert desktop_shell.inspect_desktop_shell(tmp_path)["stale"] is False
+
+
+@pytest.mark.windows
+def test_direct_package_build_bypasses_persistently_locked_live_package(tmp_path, monkeypatch):
+    tree = "a" * 40
+    live = _write_live_win_unpacked(tmp_path)
+    before_live = _shell_tree_snapshot(live)
+    monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
+    monkeypatch.setattr(desktop_shell, "PACKAGED_SHELL_RENAME_RETRY_SECONDS", 0.0)
+
+    def fake_build(root, *, mode, deadline):
+        assert desktop_shell._desktop_shell_lock_owned_by_current_process(
+            Path(root), lock_relative=desktop_shell.PREBUILD_LOCK_RELATIVE,
+        )
+        return _write_built_shell_release(
+            Path(root), tree_hash=tree, name="direct-busy", marker="built",
+        )
+
+    monkeypatch.setattr(desktop_shell, "_run_desktop_shell_package_build", fake_build)
+    real_rename = desktop_shell._rename_dir
+
+    def deny_live_rename(source, target):
+        if Path(source) == live:
+            error = PermissionError(13, "package directory locked", str(source))
+            error.winerror = 5
+            raise error
+        real_rename(source, target)
+
+    monkeypatch.setattr(desktop_shell, "_rename_dir", deny_live_rename)
+
+    result = desktop_shell.build_desktop_shell_package(tmp_path, mode="dir")
+
+    published = _active_side_package(tmp_path)
+    assert result["built"] is True and result["mode"] == "dir"
+    assert Path(result["output"]) == published
+    assert published != live
+    assert _shell_tree_snapshot(live) == before_live
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == published / "Vibelution.exe"
+    assert desktop_shell.packaged_asar_path(tmp_path) == published / "resources" / "app.asar"
+    assert desktop_shell.packaged_provenance_path(tmp_path) == (
+        published / "resources" / "app.asar.unpacked" / "package-provenance.json"
+    )
+    assert desktop_shell.packaged_frontend_dist(tmp_path) == published / "resources" / "web-dist"
+    assert desktop_shell.packaged_asar_path(tmp_path).read_bytes() == b"asar"
+    assert (desktop_shell.packaged_frontend_dist(tmp_path) / "index.html").read_text(
+        encoding="utf-8"
+    ) == "<main>built</main>\n"
+    assert json.loads(desktop_shell.packaged_provenance_path(tmp_path).read_text(
+        encoding="utf-8"
+    ))["electronTreeHash"] == tree
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("locked_again", [False, True])
+def test_bypassed_active_package_can_be_updated_again(tmp_path, monkeypatch, locked_again):
+    tree = "a" * 40
+    live = _write_live_win_unpacked(tmp_path)
+    before_live = _shell_tree_snapshot(live)
+    monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
+    monkeypatch.setattr(desktop_shell, "PACKAGED_SHELL_RENAME_RETRY_SECONDS", 0.0)
+    builds = []
+
+    def fake_build(root, *, mode, deadline):
+        marker = f"release-{len(builds) + 1}"
+        builds.append(marker)
+        return _write_built_shell_release(
+            Path(root), tree_hash=tree, name=f"repeat-{len(builds)}", marker=marker,
+        )
+
+    monkeypatch.setattr(desktop_shell, "_run_desktop_shell_package_build", fake_build)
+    real_rename = desktop_shell._rename_dir
+    locked = {live}
+
+    def deny_locked_rename(source, target):
+        if Path(source) in locked:
+            error = PermissionError(13, "package directory locked", str(source))
+            error.winerror = 5
+            raise error
+        real_rename(source, target)
+
+    monkeypatch.setattr(desktop_shell, "_rename_dir", deny_locked_rename)
+
+    first = desktop_shell.build_desktop_shell_package(tmp_path, mode="dir")
+    first_package = _active_side_package(tmp_path)
+    assert Path(first["output"]) == first_package
+
+    if locked_again:
+        locked.add(first_package)
+    second = desktop_shell.build_desktop_shell_package(tmp_path, mode="dir")
+
+    published = _active_side_package(tmp_path)
+    if locked_again:
+        assert published != first_package
+        assert (first_package / "main.js").read_text(encoding="utf-8") == "release-1"
+    assert builds == ["release-1", "release-2"]
+    assert Path(second["output"]) == published
+    assert _shell_tree_snapshot(live) == before_live
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == published / "Vibelution.exe"
+    assert (published / "main.js").read_text(encoding="utf-8") == "release-2"
+    assert desktop_shell.packaged_asar_path(tmp_path).read_bytes() == b"asar"
+    assert (desktop_shell.packaged_frontend_dist(tmp_path) / "index.html").read_text(
+        encoding="utf-8"
+    ) == "<main>release-2</main>\n"
+
+
+@pytest.mark.windows
+def test_side_by_side_publish_failure_leaves_old_package_and_active_path_untouched(tmp_path, monkeypatch):
+    tree = "a" * 40
+    live = _write_live_win_unpacked(tmp_path)
+    before_live = _shell_tree_snapshot(live)
+    monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
+    _stub_desktop_shell_package_build(monkeypatch, tmp_path, tree_hash=tree)
+    monkeypatch.setattr(desktop_shell, "PACKAGED_SHELL_RENAME_RETRY_SECONDS", 0.0)
+    real_rename = desktop_shell._rename_dir
+
+    def deny_live_and_side_publish(source, target):
+        source_path, target_path = Path(source), Path(target)
+        if source_path == live or target_path.parent == live.parent:
+            error = PermissionError(13, "package directory locked", str(source_path))
+            error.winerror = 5
+            raise error
+        real_rename(source, target)
+
+    monkeypatch.setattr(desktop_shell, "_rename_dir", deny_live_and_side_publish)
+
+    with pytest.raises(OSError):
+        desktop_shell.build_desktop_shell_package(tmp_path, mode="dir")
+
+    assert _shell_tree_snapshot(live) == before_live
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == live / "Vibelution.exe"
+    active = live.parent / "active-package.txt"
+    assert not active.exists() or active.read_text(encoding="ascii").strip() == "win-unpacked"
 
 
 @pytest.mark.windows
@@ -4000,6 +4234,8 @@ def test_rebuild_desktop_shell_refuses_to_promote_over_live_owner(tmp_path, monk
     assert raised.value.holder["pid"] == 999
     assert (live / "main.js").read_text(encoding="utf-8") == "old"
     assert (staged / "main.js").read_text(encoding="utf-8") == "new"
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == live / "Vibelution.exe"
+    assert not list(live.parent.glob("pkg-*"))
     assert "rebuild.blocked_live_owner" in events
     assert "rebuild.failed" not in events
     assert desktop_shell.recent_desktop_shell_refresh_failure(tmp_path) is None
@@ -4023,6 +4259,8 @@ def test_rebuild_desktop_shell_refuses_publish_when_owner_appears_during_build(t
         desktop_shell.rebuild_desktop_shell(tmp_path)
 
     assert (live / "main.js").read_text(encoding="utf-8") == "old"
+    assert desktop_shell.packaged_desktop_exe(tmp_path) == live / "Vibelution.exe"
+    assert not list(live.parent.glob("pkg-*"))
     assert "rebuild.blocked_live_owner" in events
     assert "rebuild.failed" not in events
     assert not (tmp_path / desktop_shell.PREVIOUS_WIN_UNPACKED_RELATIVE).exists()

@@ -31,6 +31,7 @@ from core.infrastructure.no_console_git import run_git
 from core.infrastructure.owned_process import OwnedProcess
 from core.infrastructure.native_runtime import resolve_native_project_root
 from core.infrastructure.windows_process_job import WindowsProcessJob
+from core.launcher import desktop_packages
 from core.launcher.frontend_build import (
     DESKTOP_SHELL_BUILD_DIR_GC_MIN_INTERVAL_SECONDS,
     ensure_frontend_build,
@@ -179,19 +180,19 @@ SCHEDULED_HELPER_LOCK_CLAIM_POLL_SECONDS = 0.025
 
 
 def packaged_desktop_exe(project_root: Path | str = PROJECT_ROOT) -> Path:
-    return Path(project_root) / PACKAGED_EXE_RELATIVE
+    return desktop_packages.active_package_dir(project_root) / desktop_packages.PACKAGE_EXE_NAME
 
 
 def packaged_provenance_path(project_root: Path | str = PROJECT_ROOT) -> Path:
-    return Path(project_root) / PROVENANCE_RELATIVE
+    return desktop_packages.active_package_dir(project_root) / desktop_packages.PACKAGE_PROVENANCE_RELATIVE
 
 
 def packaged_asar_path(project_root: Path | str = PROJECT_ROOT) -> Path:
-    return Path(project_root) / ASAR_RELATIVE
+    return desktop_packages.active_package_dir(project_root) / desktop_packages.PACKAGE_ASAR_RELATIVE
 
 
 def packaged_frontend_dist(project_root: Path | str = PROJECT_ROOT) -> Path:
-    return Path(project_root) / PACKAGED_FRONTEND_RELATIVE
+    return desktop_packages.active_package_dir(project_root) / desktop_packages.PACKAGE_FRONTEND_RELATIVE
 
 
 def unpackaged_electron_executable(project_root: Path | str = PROJECT_ROOT) -> Path | None:
@@ -1097,8 +1098,13 @@ def _electron_package_block_reason(
     root: Path, *, current_tree: str, packaged_tree: str, source_newer: bool,
     package_root: Path | None = None,
 ) -> str:
-    exe = packaged_desktop_exe(root) if package_root is None else package_root / "Vibelution.exe"
-    asar = packaged_asar_path(root) if package_root is None else package_root / "resources/app.asar"
+    package = (
+        Path(package_root)
+        if package_root is not None
+        else desktop_packages.active_package_dir(root)
+    )
+    exe = package / desktop_packages.PACKAGE_EXE_NAME
+    asar = package / desktop_packages.PACKAGE_ASAR_RELATIVE
     if not exe.is_file() or not asar.is_file():
         return "missing_package"
     if not packaged_tree:
@@ -1194,13 +1200,18 @@ def _inspect_desktop_shell_package(
 
     current_tree = _git_tree_hash(root, "HEAD:desktop/electron")
     current_commit = _git_tree_hash(root, "HEAD")
-    provenance_path = packaged_provenance_path(root) if package_root is None else package_root / "resources/app.asar.unpacked/package-provenance.json"
+    package = (
+        Path(package_root)
+        if package_root is not None
+        else desktop_packages.active_package_dir(root)
+    )
+    provenance_path = package / desktop_packages.PACKAGE_PROVENANCE_RELATIVE
     provenance = _read_json(provenance_path)
     packaged_tree = str(provenance.get("electronTreeHash") or "").strip()
-    exe_path = packaged_desktop_exe(root) if package_root is None else package_root / "Vibelution.exe"
-    asar_path = packaged_asar_path(root) if package_root is None else package_root / "resources/app.asar"
+    exe_path = package / desktop_packages.PACKAGE_EXE_NAME
+    asar_path = package / desktop_packages.PACKAGE_ASAR_RELATIVE
     source_newer = _electron_sources_newer_than_asar(root) if package_root is None else _electron_sources_newer_than(root, asar_path)
-    packaged_frontend_path = packaged_frontend_dist(root) if package_root is None else package_root / "resources/web-dist"
+    packaged_frontend_path = package / desktop_packages.PACKAGE_FRONTEND_RELATIVE
     packaged_frontend_hash = _frontend_directory_content_sha256(packaged_frontend_path)
     expected_frontend_hash = str(provenance.get("frontendContentSha256") or "").strip().lower()
     packaged_frontend_tree = str(provenance.get("frontendTreeHash") or "").strip()
@@ -1274,7 +1285,7 @@ def _inspect_desktop_shell_package(
 
     package_block_reason = _electron_package_block_reason(
         root, current_tree=current_tree, packaged_tree=packaged_tree, source_newer=source_newer,
-        package_root=package_root,
+        package_root=package,
     )
     if not package_block_reason and for_reuse:
         # Provenance records the build's original commit. Reuse is decided by
@@ -1288,7 +1299,7 @@ def _inspect_desktop_shell_package(
         # assistant payload. This early rejection never establishes freshness.
         package_block_reason = frontend_block_reason()
     if not package_block_reason:
-        package_block_reason = _assistant_package_block_reason(root, exe_path.parent, full=for_reuse)
+        package_block_reason = _assistant_package_block_reason(root, package, full=for_reuse)
     if not package_block_reason:
         # Preserve the live inspection order and the post-verification checks;
         # package directories and the active release can change during reads.
@@ -1371,15 +1382,17 @@ def inspect_desktop_shell_launch_readiness(project_root: Path | str = PROJECT_RO
             "currentElectronTree": str(status.get("currentElectronTree") or ""),
         }
     current_tree = _git_tree_hash(root, "HEAD:desktop/electron")
-    provenance = _read_json(packaged_provenance_path(root))
+    package = desktop_packages.active_package_dir(root)
+    provenance = _read_json(package / desktop_packages.PACKAGE_PROVENANCE_RELATIVE)
     reason = _electron_package_block_reason(
         root,
         current_tree=current_tree,
         packaged_tree=str(provenance.get("electronTreeHash") or "").strip(),
         source_newer=_electron_sources_newer_than_asar(root),
+        package_root=package,
     )
     if not reason:
-        reason = _assistant_package_block_reason(root, packaged_desktop_exe(root).parent)
+        reason = _assistant_package_block_reason(root, package)
     # Admission may outlive an active-pointer change. Do not skip the packaged
     # frontend proof if the workspace release disappeared during the shell read.
     if not reason and not _usable_active_frontend_release(root):
@@ -2265,15 +2278,25 @@ def build_desktop_shell_package(
         published_output = (
             root / STAGING_WIN_UNPACKED_RELATIVE
             if mode == "staging"
-            else root / PACKAGED_EXE_RELATIVE.parent
+            else desktop_packages.active_package_dir(root)
         )
-        previous = root / STAGING_OUTPUT_DIR_RELATIVE / ".win-unpacked-previous" if mode == "staging" else root / PREVIOUS_WIN_UNPACKED_RELATIVE
+        previous = (
+            root / STAGING_OUTPUT_DIR_RELATIVE / ".win-unpacked-previous"
+            if mode == "staging"
+            else root / PREVIOUS_WIN_UNPACKED_RELATIVE
+        )
         if mode == "dir":
+            _raise_if_live_owner_holds_shell(root)
             _wait_for_live_package_processes(root, deadline=deadline)
-        _publish_built_shell_tree(
-            built, published_output, previous=previous,
-            live_package_root=root if mode == "dir" else None, deadline=deadline,
+        published = _publish_built_shell_tree(
+            built,
+            published_output,
+            previous=previous,
+            live_package_root=root if mode == "dir" else None,
+            deadline=deadline,
         )
+        if published is not None:
+            published_output = published
         return {"built": True, "mode": mode, "output": str(published_output)}
     except Exception as exc:
         # Once a build session exists, every later failure is publish-side
@@ -2353,19 +2376,22 @@ def _try_promote_staged_desktop_shell_locked(root: Path, *, deadline: float | No
                                   deadline=deadline or time.monotonic() + DESKTOP_SHELL_BUILD_DEADLINE_SECONDS)
     except (OSError, ValueError, RuntimeError):
         return False
-    live = root / "dist" / "desktop" / "win-unpacked"
+    live = desktop_packages.active_package_dir(root)
     previous = root / PREVIOUS_WIN_UNPACKED_RELATIVE
+    _raise_if_live_owner_holds_shell(root)
     _wait_for_live_package_processes(root, deadline=deadline)
     try:
         _publish_built_shell_tree(
-            staging_unpacked, live, previous=previous, live_package_root=root, deadline=deadline,
+            staging_unpacked,
+            live,
+            previous=previous,
+            live_package_root=root,
+            deadline=deadline,
         )
     except LivePackageRenameBusy:
-        # Rebuilding a valid staged package cannot unlock its destination.
         raise
     except OSError:
-        # A sharing violation here means something still holds the live tree
-        # open; leave staging and the old package untouched for a later retry.
+        # Leave staging and the old package untouched for a later retry.
         return False
     _remove_owned_shell_tree(root / STAGING_OUTPUT_DIR_RELATIVE, within=root / "dist")
     return True
@@ -2475,10 +2501,42 @@ def _rename_live_package_dir(root: Path, source: Path, target: Path, *, deadline
             time.sleep(min(remaining, PACKAGED_SHELL_EXIT_POLL_SECONDS))
 
 
+def _publish_versioned_shell_package(root: Path, source: Path) -> Path:
+    """Leave the busy installation alone and commit a sibling package atomically."""
+    _raise_if_live_owner_holds_shell(root)
+    provenance = _read_json(source / desktop_packages.PACKAGE_PROVENANCE_RELATIVE)
+    reason = _electron_package_block_reason(
+        root, current_tree=_git_tree_hash(root, "HEAD:desktop/electron"),
+        packaged_tree=str(provenance.get("electronTreeHash") or "").strip(),
+        source_newer=_electron_sources_newer_than(root, source / desktop_packages.PACKAGE_ASAR_RELATIVE),
+        package_root=source,
+    )
+    if reason:
+        raise RuntimeError(f"Cannot activate desktop package: {reason}")
+    slot = desktop_packages.fresh_slot(desktop_packages.active_package_dir(root).parent)
+    _rename_dir(source, slot)
+    try:
+        _raise_if_live_owner_holds_shell(root)
+        desktop_packages.activate(slot)
+    except BaseException:
+        # The active marker has not changed. Restore staging for a later attempt.
+        try:
+            _rename_dir(slot, source)
+        except OSError:
+            _append_refresh_log(root, "rebuild.package_rollback_failed", backup=slot.name, target=source.name)
+        raise
+    _append_refresh_log(root, "rebuild.published_versioned_package", package=slot.name)
+    return slot
+
+
 def _publish_built_shell_tree(
     source: Path, destination: Path, *, previous: Path,
     live_package_root: Path | None = None, deadline: float | None = None,
-) -> None:
+) -> Path:
+    if live_package_root is not None:
+        if destination != desktop_packages.active_package_dir(live_package_root):
+            raise ValueError("Active desktop package changed before publication")
+        _assistant_payload_builder()._trusted_root(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
     previous.parent.mkdir(parents=True, exist_ok=True)
     moved_previous = False
@@ -2492,6 +2550,10 @@ def _publish_built_shell_tree(
                 _rename_live_package_dir(live_package_root, destination, previous, deadline=deadline)
             moved_previous = True
         _rename_dir(source, destination)
+    except LivePackageRenameBusy:
+        if live_package_root is None or moved_previous:
+            raise
+        return _publish_versioned_shell_package(live_package_root, source)
     except OSError:
         if moved_previous and not destination.exists():
             try:
@@ -2501,6 +2563,7 @@ def _publish_built_shell_tree(
         raise
     if moved_previous:
         _remove_owned_shell_tree(previous, within=destination.parent)
+    return destination
 
 
 def _raise_if_live_owner_holds_shell(root: Path) -> None:
@@ -2521,7 +2584,7 @@ def _live_package_process_ids(root: Path) -> tuple[int, ...]:
         return ()
     import psutil
 
-    package = (root / PACKAGED_EXE_RELATIVE.parent).resolve()
+    package = desktop_packages.active_package_dir(root).resolve()
     process_ids = []
     for process in psutil.process_iter(("exe",)):
         executable = process.info["exe"]
@@ -2532,7 +2595,7 @@ def _live_package_process_ids(root: Path) -> tuple[int, ...]:
 
 def _wait_for_live_package_processes(root: Path, *, deadline: float | None) -> None:
     # Electron renderers and utility processes can outlive the registered
-    # owner and still map files in win-unpacked on Windows.
+    # owner and still map files in the active package on Windows.
     started = time.monotonic()
     pids = _live_package_process_ids(root)
     if not pids:
@@ -2624,7 +2687,7 @@ def rebuild_desktop_shell(project_root: Path | str = PROJECT_ROOT) -> dict[str, 
             _wait_for_live_package_processes(root, deadline=deadline)
             _publish_built_shell_tree(
                 built,
-                root / PACKAGED_EXE_RELATIVE.parent,
+                desktop_packages.active_package_dir(root),
                 previous=root / PREVIOUS_WIN_UNPACKED_RELATIVE,
                 live_package_root=root,
                 deadline=deadline,

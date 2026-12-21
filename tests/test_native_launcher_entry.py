@@ -552,6 +552,29 @@ def _seed_native_start(root, projects):
     return metadata, record, put
 
 
+def _run_native_start_target(native_start_harness, root, projects):
+    result = subprocess.run(
+        [str(native_start_harness), str(root), "eligible"], env={**os.environ, "VIBELUTION_PROJECTS_HOME": str(projects)},
+        capture_output=True, text=True, timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def _create_directory_reparse_point(link, target):
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+        return
+    except (ImportError, AttributeError, OSError):
+        pass
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory reparse point unavailable on this host: {exc}")
+
+
 @pytest.mark.parametrize("mode", [
     "eligible", "pid-reused", "wrong-server", "same-basename", "wrong-root", "unknown-protocol",
     "missing-identity", "unsafe-pipe", "missing-token", "old-shell", "malformed", "branch", "worktree",
@@ -577,6 +600,85 @@ def test_native_start_metadata_and_connected_identity_fail_closed(native_start_h
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == ("eligible" if mode == "eligible" else "fallback")
+
+
+@pytest.mark.parametrize("marker,executable", [
+    (None, "dist/desktop/win-unpacked/Vibelution.exe"),
+    (b"win-unpacked", "dist/desktop/win-unpacked/Vibelution.exe"),
+    (b"pkg-0123abcd", "dist/desktop/pkg-0123abcd/Vibelution.exe"),
+])
+def test_native_start_accepts_default_and_selected_package(native_start_harness, tmp_path, marker, executable):
+    root, projects = tmp_path / "project with spaces", tmp_path / "projects"
+    metadata, record, put = _seed_native_start(root, projects)
+    record["executable"] = str(root / executable)
+    put(metadata, record)
+    if marker is not None:
+        pointer = root / "dist/desktop/active-package.txt"
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_bytes(marker)
+    assert _run_native_start_target(native_start_harness, root, projects) == "eligible"
+
+
+@pytest.mark.parametrize("marker", [
+    b"", b"pkg-0123ABCD", b"pkg-0123abc", b"pkg-0123abcde", b"../pkg-0123abcd",
+    b"..\\pkg-0123abcd", b"pkg-0123abcd/..", b"pkg-0123abcd-extra", b"pkg-0123abcd\n",
+    b"win-unpacked\r\n", b"pkg-0123abc\xff",
+])
+def test_native_start_rejects_invalid_active_package_marker(native_start_harness, tmp_path, marker):
+    root, projects = tmp_path / "project", tmp_path / "projects"
+    metadata, record, put = _seed_native_start(root, projects)
+    record["executable"] = str(root / "dist/desktop/pkg-0123abcd/Vibelution.exe")
+    put(metadata, record)
+    pointer = root / "dist/desktop/active-package.txt"
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    pointer.write_bytes(marker)
+    assert _run_native_start_target(native_start_harness, root, projects) == "fallback"
+
+
+def test_native_start_rejects_directory_active_package_marker(native_start_harness, tmp_path):
+    root, projects = tmp_path / "project", tmp_path / "projects"
+    _seed_native_start(root, projects)
+    (root / "dist/desktop/active-package.txt").mkdir(parents=True)
+    assert _run_native_start_target(native_start_harness, root, projects) == "fallback"
+
+
+@pytest.mark.parametrize("marker,executable", [
+    (None, "dist/desktop/pkg-0123abcd/Vibelution.exe"),
+    (b"win-unpacked", "dist/desktop/pkg-0123abcd/Vibelution.exe"),
+    (b"pkg-11111111", "dist/desktop/win-unpacked/Vibelution.exe"),
+    (b"pkg-11111111", "dist/desktop/pkg-0123abcd/Vibelution.exe"),
+])
+def test_native_start_rejects_inactive_package(native_start_harness, tmp_path, marker, executable):
+    root, projects = tmp_path / "project", tmp_path / "projects"
+    metadata, record, put = _seed_native_start(root, projects)
+    record["executable"] = str(root / executable)
+    put(metadata, record)
+    if marker is not None:
+        pointer = root / "dist/desktop/active-package.txt"
+        pointer.parent.mkdir(parents=True, exist_ok=True)
+        pointer.write_bytes(marker)
+    assert _run_native_start_target(native_start_harness, root, projects) == "fallback"
+
+
+@pytest.mark.parametrize("placement", ["desktop", "package"])
+def test_native_start_rejects_reparse_points_in_package_path(native_start_harness, tmp_path, placement):
+    root, projects = tmp_path / "project", tmp_path / "projects"
+    metadata, record, put = _seed_native_start(root, projects)
+    target = tmp_path / f"outside-{placement}"
+    target.mkdir()
+    desktop = root / "dist/desktop"
+    if placement == "desktop":
+        desktop.parent.mkdir(parents=True)
+        _create_directory_reparse_point(desktop, target)
+        (target / "active-package.txt").write_bytes(b"pkg-0123abcd")
+        (target / "pkg-0123abcd").mkdir()
+    else:
+        desktop.mkdir(parents=True)
+        (desktop / "active-package.txt").write_bytes(b"pkg-0123abcd")
+        _create_directory_reparse_point(desktop / "pkg-0123abcd", target)
+    record["executable"] = str(desktop / "pkg-0123abcd/Vibelution.exe")
+    put(metadata, record)
+    assert _run_native_start_target(native_start_harness, root, projects) == "fallback"
 
 
 @pytest.mark.parametrize("mode,expected", [

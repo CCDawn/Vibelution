@@ -98,6 +98,8 @@ def test_bad_source_keeps_existing_pointer(package, tmp_path, capsys, fault):
 
 
 def _fake_build(monkeypatch, result):
+    from core.launcher.desktop_shell import packaged_desktop_exe
+
     calls = []
     module = ModuleType("core.launcher.desktop_shell")
     def build(project, *, mode):
@@ -107,6 +109,7 @@ def _fake_build(monkeypatch, result):
             raise result
         return result
     module.build_desktop_shell_package = build
+    module.packaged_desktop_exe = packaged_desktop_exe
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return calls
 
@@ -190,9 +193,13 @@ def test_success_receipt_schema_is_unchanged_by_failure_transparency(tmp_path, m
     assert out == '{"schemaVersion":1,"status":"installed","packageId":"' + "c" * 64 + '"}\n'
 
 
-def test_project_apply_only_publishes_canonical_producer_output(tmp_path, monkeypatch, capsys):
-    expected = tmp_path / "dist/desktop/win-unpacked"
+@pytest.mark.parametrize("name", ["win-unpacked", "pkg-0123abcd"])
+def test_project_apply_only_publishes_canonical_producer_output(tmp_path, monkeypatch, capsys, name):
+    expected = tmp_path / "dist/desktop" / name
     expected.mkdir(parents=True)
+    (expected / "Vibelution.exe").touch()
+    if name != "win-unpacked":
+        (expected.parent / "active-package.txt").write_bytes(name.encode("ascii"))
     calls = _fake_build(monkeypatch, {"built": True, "mode": "dir", "output": str(tmp_path / "untrusted-output")})
     installed = []
     def install(source, **kwargs):

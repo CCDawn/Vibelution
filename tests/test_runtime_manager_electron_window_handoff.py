@@ -8,11 +8,30 @@ import pytest
 from core.runtime_manager import workbench_controller
 
 
+def test_first_open_checks_the_active_package_even_if_default_exists(tmp_path, monkeypatch):
+    from core.launcher import desktop_shell
+
+    desktop = tmp_path / "dist/desktop"
+    for name in ("win-unpacked", "pkg-456789ab"):
+        (desktop / name).mkdir(parents=True)
+        (desktop / name / "Vibelution.exe").touch()
+    (desktop / "active-package.txt").write_bytes(b"pkg-456789ab")
+    selected = desktop / "pkg-456789ab/Vibelution.exe"
+    monkeypatch.setattr(workbench_controller, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(desktop_shell, "inspect_desktop_shell", lambda root: {"launchBlocking": True})
+    if workbench_controller.os.name == "nt":
+        assert workbench_controller._packaged_electron_desktop_executable() == selected
+    else:
+        monkeypatch.setattr(workbench_controller, "_packaged_electron_desktop_executable", lambda: selected)
+    assert not workbench_controller._packaged_electron_is_current_checkout()
+
+
 def _active_electron_session() -> dict[str, str]:
     return {"desktopSessionId": "electron-session-1"}
 
 
 def test_open_workbench_uses_desktop_action_without_restarting_healthy_backend(monkeypatch):
+    monkeypatch.setattr(workbench_controller, "_backend_runs_current_code", lambda: True)
     submitted: list[dict] = []
     events: list[tuple[str, dict]] = []
 

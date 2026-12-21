@@ -1244,6 +1244,73 @@ internal static class VibelutionLauncher
     // This is transport admission, never a freshness or lifecycle verdict.
     // A ready Electron main performs those checks and returns the original
     // command result; cold/old/branch layouts retain the existing Python bridge.
+    private static string ResolveNativeStartExecutable(string root)
+    {
+        string desktop = Path.Combine(root, "dist", "desktop");
+        if (NativePathIsReparsePoint(Path.Combine(root, "dist")) || NativePathIsReparsePoint(desktop)) return null;
+        string packageName = ReadNativeActivePackageName(desktop);
+        if (packageName == null) return null;
+        string packageDir = Path.Combine(desktop, packageName);
+        string executable = Path.Combine(packageDir, "Vibelution.exe");
+        if (NativePathIsReparsePoint(packageDir) || NativePathIsReparsePoint(executable)) return null;
+        return executable;
+    }
+
+    // Missing active-package.txt selects win-unpacked. A present marker must
+    // contain only the exact ASCII directory name selected by the publisher.
+    private static string ReadNativeActivePackageName(string desktop)
+    {
+        string marker = Path.Combine(desktop, "active-package.txt");
+        FileAttributes attributes;
+        if (!TryNativeFileAttributes(marker, out attributes)) return "win-unpacked";
+        if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return null;
+        var bytes = new byte[13];
+        int length = 0;
+        using (var stream = new FileStream(marker, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            while (length < bytes.Length)
+            {
+                int count = stream.Read(bytes, length, bytes.Length - length);
+                if (count <= 0) break;
+                length += count;
+            }
+            if (stream.ReadByte() >= 0) return null;
+        }
+        if (length > 12) return null;
+        for (int index = 0; index < length; index++)
+        {
+            if (bytes[index] > 0x7f) return null;
+        }
+        string packageName = Encoding.ASCII.GetString(bytes, 0, length);
+        if (packageName != "win-unpacked" && !Regex.IsMatch(packageName, "\\Apkg-[0-9a-f]{8}\\z")) return null;
+        return packageName;
+    }
+
+    private static bool TryNativeFileAttributes(string path, out FileAttributes attributes)
+    {
+        try
+        {
+            attributes = File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            attributes = 0;
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            attributes = 0;
+            return false;
+        }
+    }
+
+    private static bool NativePathIsReparsePoint(string path)
+    {
+        FileAttributes attributes;
+        return TryNativeFileAttributes(path, out attributes) && (attributes & FileAttributes.ReparsePoint) != 0;
+    }
+
     internal static NativeStartTarget ReadNativeStartTarget(string projectDir)
     {
         try
@@ -1270,12 +1337,13 @@ internal static class VibelutionLauncher
             string executable = NativeJsonText(record, "executable");
             string pipeName = NativeJsonText(record, "pipeName");
             string token = NativeJsonText(record, "token");
+            string expectedExecutable = ResolveNativeStartExecutable(root);
             if (NativeJsonText(record, "schemaVersion") != "1" || NativeJsonText(record, "protocolVersion") != "1"
                 || !SameNativePath(NativeJsonText(record, "workspaceRoot"), root)
                 || !int.TryParse(NativeJsonText(record, "pid"), out pid) || pid <= 0
                 || !double.TryParse(NativeJsonText(record, "createTime"), NumberStyles.Float, CultureInfo.InvariantCulture, out created)
                 || double.IsNaN(created) || double.IsInfinity(created) || created <= 0
-                || !SameNativePath(executable, Path.Combine(root, "dist", "desktop", "win-unpacked", "Vibelution.exe"))
+                || expectedExecutable == null || !SameNativePath(executable, expectedExecutable)
                 || !Regex.IsMatch(pipeName, "^vibelution-native-start-[0-9]+-[a-f0-9-]{16,64}$")
                 || !Regex.IsMatch(token, "^[a-f0-9]{64}$"))
             {
