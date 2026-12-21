@@ -209,6 +209,7 @@ def env(tmp_path, monkeypatch):
         }
 
     monkeypatch.setattr(dispatch_tasks, "_service", lambda: fake)
+    monkeypatch.setattr(queued_turns, "_service", lambda: fake)
     monkeypatch.setattr(runtime_tasks, "default_store", lambda: store)
     monkeypatch.setattr(queued_turns, "enqueue_session_runtime_notice", _enqueue_notice)
     return SimpleNamespace(

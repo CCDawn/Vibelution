@@ -2460,6 +2460,8 @@ def _patch_supervised_session_model_choice(monkeypatch, *, provider_id: str) -> 
     )
 
 def test_supervised_agent_session_is_hidden_and_preserves_prompt_with_mental_override(tmp_path, monkeypatch):
+    # Simulate historical sessions before the fixed roles were archived.
+    monkeypatch.setattr(agent_directory_service, "_retired_self_evolution_role", lambda agent: "")
     _seed_chat_state(tmp_path, conversations=[])
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -2626,6 +2628,8 @@ def test_supervised_agent_session_is_hidden_and_preserves_prompt_with_mental_ove
 
 
 def test_supervised_session_workspace_override_routes_tool_workspace_to_candidate_worktree(tmp_path, monkeypatch):
+    # Simulate historical sessions before the fixed roles were archived.
+    monkeypatch.setattr(agent_directory_service, "_retired_self_evolution_role", lambda agent: "")
     _seed_chat_state(tmp_path, conversations=[])
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -2768,6 +2772,8 @@ def test_supervised_session_workspace_override_routes_tool_workspace_to_candidat
 
 
 def test_self_observation_message_source_disables_tools(tmp_path, monkeypatch):
+    # Simulate historical sessions before the fixed roles were archived.
+    monkeypatch.setattr(agent_directory_service, "_retired_self_evolution_role", lambda agent: "")
     _seed_chat_state(tmp_path, conversations=[])
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -2875,6 +2881,8 @@ def test_self_observation_message_source_disables_tools(tmp_path, monkeypatch):
 
 
 def test_self_observation_message_source_does_not_route_recent_image_reference(tmp_path, monkeypatch):
+    # Simulate historical sessions before the fixed roles were archived.
+    monkeypatch.setattr(agent_directory_service, "_retired_self_evolution_role", lambda agent: "")
     _seed_chat_state(tmp_path, conversations=[])
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
