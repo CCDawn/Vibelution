@@ -1010,6 +1010,10 @@ def enqueue_session_runtime_notice(
     return row
 
 
+def _session_task_return_source_id(task_id: str, turn_id: str) -> str:
+    return f"session-task-return:{str(task_id or '').strip()}:{str(turn_id or '').strip()}"
+
+
 def enqueue_session_task_result(
     session_id: str,
     *,
@@ -1032,11 +1036,43 @@ def enqueue_session_task_result(
         session_id,
         kind=KIND_TASK_NOTIFICATION,
         content=content,
-        source_id=f"session-task-return:{normalized_task_id}:{normalized_turn_id}",
+        source_id=_session_task_return_source_id(normalized_task_id, normalized_turn_id),
         branch_generation=branch_generation,
         task_id=normalized_task_id,
         lang=lang,
     )
+
+
+def consume_session_task_result(session_id: str, *, task_id: str, turn_id: str) -> bool:
+    """Drop an accepted task return only while it is still waiting to start."""
+
+    s = _service()
+    normalized_session_id = str(session_id or "").strip()
+    normalized_task_id = str(task_id or "").strip()
+    normalized_turn_id = str(turn_id or "").strip()
+    if not normalized_session_id or not normalized_task_id or not normalized_turn_id:
+        return False
+    source_id = _session_task_return_source_id(normalized_task_id, normalized_turn_id)
+    removed = False
+    with s._CHAT_STATE_LOCK:
+        conversation = s.load_session_chat_state(s.PROJECT_ROOT, normalized_session_id)
+        if conversation is None:
+            return False
+        rows = session_queued_turn_rows(conversation)
+        remaining = [
+            row for row in rows
+            if not (
+                row["status"] == "queued"
+                and row["kind"] == KIND_TASK_NOTIFICATION
+                and str(row.get("sourceId") or "").strip() == source_id
+            )
+        ]
+        if len(remaining) != len(rows):
+            _write_queued_turn_rows(s, normalized_session_id, conversation, remaining)
+            removed = True
+    if removed:
+        s._publish_session_detail_snapshot(normalized_session_id)
+    return removed
 
 
 def _sealed_child_return_drop(child_session_id: str, turn_id: str) -> dict[str, Any] | None:

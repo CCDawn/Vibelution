@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ class _FakeSessions:
 
     def __init__(self, root):
         self.PROJECT_ROOT = root
+        self._CHAT_STATE_LOCK = threading.RLock()
         self.conversations = {
             PARENT: {"conversation_id": PARENT, "agent_id": "source-agent"},
             OTHER: {"conversation_id": OTHER, "agent_id": "other-agent"},
@@ -61,6 +63,12 @@ class _FakeSessions:
     def load_session_chat_state(self, _root, session_id):
         value = self.conversations.get(session_id)
         return dict(value) if isinstance(value, dict) else None
+
+    def save_session_chat_state(self, _root, session_id, conversation):
+        self.conversations[session_id] = dict(conversation)
+
+    def _publish_session_detail_snapshot(self, _session_id):
+        return None
 
     def _ensure_session_mutable(self, _session_id, *, conversation=None):
         return None
@@ -209,6 +217,41 @@ def env(tmp_path, monkeypatch):
         notices=notices,
         generations=generations,
     )
+
+
+def _queue_row(
+    env,
+    row_id,
+    *,
+    kind=queued_turns.KIND_USER,
+    source_id="",
+    content="",
+    status="queued",
+    task_id="",
+):
+    conversation = env.fake.load_session_chat_state(env.fake.PROJECT_ROOT, PARENT)
+    rows = list(conversation.get(queued_turns.QUEUED_TURN_STATE_KEY) or [])
+    rows.append(
+        {
+            "id": row_id,
+            "kind": kind,
+            "sourceId": source_id,
+            "content": content,
+            "status": status,
+            "taskId": task_id,
+            "createdAt": "2026-01-01T00:00:00+00:00",
+            "updatedAt": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    conversation[queued_turns.QUEUED_TURN_STATE_KEY] = rows
+    env.fake.save_session_chat_state(env.fake.PROJECT_ROOT, PARENT, conversation)
+
+
+def _queued_row_ids(env):
+    return [
+        row["id"]
+        for row in queued_turns.list_session_queued_turns(PARENT)
+    ]
 
 
 def test_dispatch_creates_hidden_ordinary_session_and_is_request_idempotent(env):
@@ -583,6 +626,166 @@ def test_queued_turn_adapter_preserves_task_and_turn_source_identity(env):
             "lang": "",
         }
     ]
+
+
+def test_consume_task_result_matches_only_exact_queued_return(env):
+    source_id = "session-task-return:task-a:turn-1"
+    shared_content = "任务 task-a 已完成\n同一段结果"
+    _queue_row(
+        env,
+        "exact",
+        kind=queued_turns.KIND_TASK_NOTIFICATION,
+        source_id=source_id,
+        content=shared_content,
+        task_id="task-a",
+    )
+    _queue_row(
+        env,
+        "other-turn",
+        kind=queued_turns.KIND_TASK_NOTIFICATION,
+        source_id="session-task-return:task-a:turn-0",
+        content=shared_content,
+        task_id="task-a",
+    )
+    _queue_row(
+        env,
+        "other-task",
+        kind=queued_turns.KIND_TASK_NOTIFICATION,
+        source_id="session-task-return:task-b:turn-1",
+        content=shared_content,
+        task_id="task-b",
+    )
+    _queue_row(env, "user-message", content=shared_content)
+    _queue_row(
+        env,
+        "other-kind",
+        kind=queued_turns.KIND_SUBAGENT_MESSAGE,
+        source_id=source_id,
+        content=shared_content,
+    )
+    _queue_row(
+        env,
+        "other-notice",
+        kind=queued_turns.KIND_TASK_NOTIFICATION,
+        source_id="task-notification:other",
+        content=shared_content,
+    )
+
+    assert queued_turns.consume_session_task_result(
+        PARENT, task_id="task-a", turn_id="turn-1"
+    ) is True
+    assert _queued_row_ids(env) == [
+        "other-turn",
+        "other-task",
+        "user-message",
+        "other-kind",
+        "other-notice",
+    ]
+    assert queued_turns.consume_session_task_result(
+        PARENT, task_id="task-a", turn_id="turn-1"
+    ) is False
+    assert _queued_row_ids(env) == [
+        "other-turn",
+        "other-task",
+        "user-message",
+        "other-kind",
+        "other-notice",
+    ]
+
+
+@pytest.mark.parametrize("status", ["starting", "blocked", "paused"])
+def test_consume_task_result_preserves_return_that_left_queued(env, status):
+    _queue_row(
+        env,
+        "claimed",
+        kind=queued_turns.KIND_TASK_NOTIFICATION,
+        source_id="session-task-return:task-a:turn-1",
+        content="同一段结果",
+        status=status,
+        task_id="task-a",
+    )
+
+    assert queued_turns.consume_session_task_result(
+        PARENT, task_id="task-a", turn_id="turn-1"
+    ) is False
+    assert _queued_row_ids(env) == ["claimed"]
+
+
+def test_finish_task_consumes_own_queued_return_and_preserves_result(env, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(env.fake, "delete_chat_session_lightweight", deleted.append, raising=False)
+    first = dispatch_tasks.dispatch_task(
+        PARENT, agent_id=AGENT, instruction="第一个任务", request_id="req-first"
+    )
+    second = dispatch_tasks.dispatch_task(
+        PARENT, agent_id=AGENT, instruction="第二个任务", request_id="req-second"
+    )
+    env.fake.settle(first["sessionId"], first["turnId"], assistant_text="第一个结果")
+    env.fake.settle(second["sessionId"], second["turnId"], assistant_text="第二个结果")
+    assert dispatch_tasks.notify_dispatch_task_return(
+        first["sessionId"], turn_id=first["turnId"]
+    )["notificationStatus"] == "sent"
+    assert dispatch_tasks.notify_dispatch_task_return(
+        second["sessionId"], turn_id=second["turnId"]
+    )["notificationStatus"] == "sent"
+    first_notice, second_notice = env.notices
+    _queue_row(
+        env,
+        "first-return",
+        kind=first_notice["kind"],
+        source_id=first_notice["source_id"],
+        content=first_notice["content"],
+        task_id=first_notice["task_id"],
+    )
+    _queue_row(
+        env,
+        "second-return",
+        kind=second_notice["kind"],
+        source_id=second_notice["source_id"],
+        content=second_notice["content"],
+        task_id=second_notice["task_id"],
+    )
+    _queue_row(env, "user-message", content=first_notice["content"])
+
+    accepted = dispatch_tasks.finish_task(PARENT, first["taskId"])
+    assert accepted["accepted"] is True
+    assert accepted["result"] == "第一个结果"
+    assert deleted == [first["sessionId"]]
+    assert _queued_row_ids(env) == ["second-return", "user-message"]
+
+    replay = dispatch_tasks.finish_task(PARENT, first["taskId"])
+    assert replay["accepted"] is True
+    assert replay["result"] == "第一个结果"
+    assert deleted == [first["sessionId"]]
+    assert _queued_row_ids(env) == ["second-return", "user-message"]
+
+
+def test_rejected_finish_task_preserves_queued_return_until_accepted(env, monkeypatch):
+    deleted = []
+    monkeypatch.setattr(env.fake, "delete_chat_session_lightweight", deleted.append, raising=False)
+    task = dispatch_tasks.dispatch_task(PARENT, agent_id=AGENT, instruction="待验收")
+    env.fake.settle(task["sessionId"], task["turnId"], assistant_text="自动回传结果")
+    dispatch_tasks.notify_dispatch_task_return(task["sessionId"], turn_id=task["turnId"])
+    notice = env.notices[0]
+    _queue_row(
+        env,
+        "auto-return",
+        kind=notice["kind"],
+        source_id=notice["source_id"],
+        content=notice["content"],
+        task_id=notice["task_id"],
+    )
+
+    rejected = dispatch_tasks.finish_task(OTHER, task["taskId"])
+    assert rejected["accepted"] is False
+    assert deleted == []
+    assert _queued_row_ids(env) == ["auto-return"]
+
+    accepted = dispatch_tasks.finish_task(PARENT, task["taskId"])
+    assert accepted["accepted"] is True
+    assert accepted["result"] == "自动回传结果"
+    assert deleted == [task["sessionId"]]
+    assert _queued_row_ids(env) == []
 
 
 def test_finish_retires_only_own_settled_target_and_keeps_result(env, monkeypatch):

@@ -261,4 +261,7 @@ def finish_task(source_session_id: str, task_id: str) -> dict:
                 pass  # A retry after a lost deletion acknowledgement.
             state["closedAt"] = datetime.now(timezone.utc).isoformat()
             store.save_state(state)
+        queued_turns.consume_session_task_result(
+            state["sourceSessionId"], task_id=state["taskId"], turn_id=state["turnId"]
+        )
         return {**_view(state), "accepted": True}
