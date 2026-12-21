@@ -1430,7 +1430,19 @@ def _role_policy_projection(*, agent: Mapping[str, Any], raw_policy: Any, regist
         primary_mode=primary_mode,
         metadata=metadata,
     ):
-        return role_policy
+        # Keep fixed-role restrictions while preserving common session tools
+        # already granted by the runtime. Extra inline tools stay excluded.
+        from dataclasses import replace
+        from core.web.services.agent_directory_service import (
+            SESSION_IMPROVEMENT_TOOLS, TASK_DISPATCH_DEFAULT_TOOL_NAMES,
+        )
+
+        shared = set(TASK_DISPATCH_DEFAULT_TOOL_NAMES + SESSION_IMPROVEMENT_TOOLS)
+        allowed = set(policy.get("allowedTools") or ())
+        common = shared.intersection(allowed, registered_names).difference(
+            role_policy.blocked_tools, policy.get("blockedTools") or (),
+        )
+        return replace(role_policy, allowed_tools=tuple(sorted(set(role_policy.allowed_tools) | common)))
     if role_key == "personal_assistant" and isinstance(raw_policy, Mapping):
         from core.infrastructure.native_runtime import is_launcher_assistant_process
 

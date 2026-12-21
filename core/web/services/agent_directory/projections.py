@@ -1136,10 +1136,6 @@ def active_agent_runtime(
         grants = s._tool_name_list(runtime_tool_grants)
     elif normalized_supervised_role:
         grants = s.supervised_role_runtime_tools(normalized_supervised_role)
-    elif agent_snapshot and s._fixed_role_tool_policy_kind(agent_snapshot) == "no_tools":
-        # Fixed evolution roles have no persistent tools. In an ordinary chat
-        # they use the same collaboration tools as their peers.
-        grants = list(s.TASK_DISPATCH_DEFAULT_TOOL_NAMES)
     else:
         grants = []
     metadata = (
@@ -1170,17 +1166,16 @@ def active_agent_runtime(
         session_id=session_id,
         turn_id=turn_id,
     )
-    policy_id = str(tool_policy.get("policyId") or tool_policy.get("id") or "")
-    if policy_id.startswith("tool-"):
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+
+    # A dedicated runtime supplies its own explicit grants (including an
+    # intentionally empty set). A project session uses the ordinary tool set.
+    if (agent_snapshot and session_id and runtime_tool_grants is None
+            and not normalized_supervised_role and not is_launcher_assistant_process()):
         from core.authorization.collaboration_mode import with_collaboration_controls
 
-        from core.infrastructure.native_runtime import is_launcher_assistant_process
-
-        # The standalone Launcher owns no project sessions. It dispatches via
-        # the project API. Project tasks use the current session's own registry.
-        tool_policy = with_collaboration_controls(
-            tool_policy, session_tools=() if is_launcher_assistant_process() else s.TASK_DISPATCH_DEFAULT_TOOL_NAMES,
-        )
+        tool_policy = with_collaboration_controls(tool_policy)
+        grants = [*s.TASK_DISPATCH_DEFAULT_TOOL_NAMES, *s.SESSION_IMPROVEMENT_TOOLS]
     tool_policy = s._with_runtime_tool_grants(
         tool_policy,
         grants,

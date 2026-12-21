@@ -508,48 +508,6 @@ def test_shared_llm_key_env_sync_uses_public_config_without_leaking_values(monke
     assert canonical_secret not in json.dumps(payload)
 
 
-def test_start_supervised_run_syncs_llm_key_env_before_launch(monkeypatch):
-    calls: list[object] = []
-    monkeypatch.setattr(
-        daemon,
-        "_require_fresh_source_for_supervised_run",
-        lambda: calls.append("fresh") or {"sourceFresh": True},
-    )
-    monkeypatch.setattr(
-        daemon,
-        "_sync_llm_key_env_from_persisted_user_env",
-        lambda *, command_type: calls.append(("sync", command_type)) or {"ok": True, "syncedCount": 1},
-    )
-    monkeypatch.setattr(
-        daemon.supervised_control_service,
-        "_LOCAL_START_SUPERVISED_RUN",
-        lambda payload: calls.append(("start", payload)) or {"runId": "web-supervised-unit"},
-    )
-    monkeypatch.setattr(
-        daemon.RuntimeManagerDaemon,
-        "_finish_command",
-        lambda self, command_id, ok, message, result_data=None, **kwargs: {
-            "commandId": command_id,
-            "ok": ok,
-            "message": message,
-            **(result_data or {}),
-        },
-    )
-
-    result = daemon.RuntimeManagerDaemon()._handle_start_supervised_run(
-        command_id="cmd-unit",
-        args={"payload": {"sourceKind": "bundle", "bundleName": "unit_bundle"}},
-    )
-
-    assert calls == [
-        "fresh",
-        ("sync", "start_supervised_run"),
-        ("start", {"sourceKind": "bundle", "bundleName": "unit_bundle"}),
-    ]
-    assert result["ok"] is True
-    assert result["llmKeyEnvSync"] == {"ok": True, "syncedCount": 1}
-
-
 def test_backend_health_probe_treats_connection_reset_as_unhealthy(monkeypatch):
     def fake_open_backend_health_url(*args, **kwargs):
         raise ConnectionResetError(10054, "An existing connection was forcibly closed")
@@ -1512,64 +1470,6 @@ def test_load_runtime_snapshot_recovers_failed_non_lifecycle_error_when_observat
     assert "Workbench is open" in snapshot["workbench"]["statusLine"]
 
 
-def test_handle_start_supervised_run_returns_snapshot(monkeypatch):
-    runtime_daemon = daemon.RuntimeManagerDaemon()
-    scene_events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(daemon, "load_state", lambda: {"command": {}, "workbench": {}})
-    monkeypatch.setattr(daemon, "save_state", lambda state: state)
-    monkeypatch.setattr(daemon, "now_iso", lambda: "2026-05-19T08:00:00+00:00")
-    monkeypatch.setattr(daemon, "observe_workbench", lambda: {"observedState": "closed"})
-    monkeypatch.setattr(daemon, "build_evolution_summary", lambda: {"self": {}, "supervised": {}})
-    monkeypatch.setattr(daemon, "_process_source_signature", lambda: "sig-current")
-    monkeypatch.setattr(daemon, "_disk_source_signature", lambda: "sig-current")
-    monkeypatch.setattr(
-        daemon,
-        "record_runtime_manager_scene_event",
-        lambda event_type, payload, **kwargs: scene_events.append((event_type, payload)),
-    )
-    monkeypatch.setattr(
-        daemon,
-        "_sync_llm_key_env_from_persisted_user_env",
-        lambda *, command_type: {"ok": True, "commandType": command_type, "syncedCount": 0},
-    )
-    # Command finalization reconciles the runtime snapshot; without this stub
-    # the reconcile scans real host processes and can emit
-    # workbench.consistency.closed_residual_cleanup_* events on machines that
-    # host unmanaged dev servers, making the expected event stream ambiguous.
-    monkeypatch.setattr(
-        daemon,
-        "residual_process_payload",
-        lambda *args, **kwargs: {"count": 0, "items": []},
-    )
-    monkeypatch.setattr(
-        daemon.supervised_control_service,
-        "_LOCAL_START_SUPERVISED_RUN",
-        lambda payload: {"runId": "web-supervised-managed", "status": "queued", "payload": payload},
-    )
-
-    result = runtime_daemon._handle_start_supervised_run(
-        command_id="cmd-1",
-        args={"payload": {"sourceKind": "bundle", "bundleName": "managed_bundle"}},
-    )
-
-    assert result["ok"] is True
-    assert result["runId"] == "web-supervised-managed"
-    assert result["snapshot"]["status"] == "queued"
-    assert result["sourceFreshness"]["sourceFresh"] is True
-    assert result["llmKeyEnvSync"] == {"ok": True, "commandType": "start_supervised_run", "syncedCount": 0}
-    assert scene_events == [
-        (
-            "supervised_run.preflight.source_fresh",
-            {
-                "processSourceSignature": "sig-current",
-                "diskSourceSignature": "sig-current",
-                "sourceFresh": True,
-                "signaturePathsCount": len(daemon._SOURCE_SIGNATURE_PATHS),
-            },
-        )
-    ]
-
-
 def test_runtime_manager_source_signature_includes_supervised_harness_files():
     paths = set(daemon._SOURCE_SIGNATURE_PATHS)
 
@@ -1580,41 +1480,6 @@ def test_runtime_manager_source_signature_includes_supervised_harness_files():
     assert Path("core/evaluation/supervised_workbench.py") in paths
     assert Path("core/evaluation/dataset_registry.py") in paths
     assert Path("core/orchestration/turn_runtime.py") in paths
-
-
-def test_handle_start_supervised_run_blocks_stale_supervised_source(monkeypatch):
-    runtime_daemon = daemon.RuntimeManagerDaemon()
-    scene_events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(daemon, "_process_source_signature", lambda: "sig-old")
-    monkeypatch.setattr(daemon, "_disk_source_signature", lambda: "sig-new")
-    monkeypatch.setattr(
-        daemon,
-        "record_runtime_manager_scene_event",
-        lambda event_type, payload, **kwargs: scene_events.append((event_type, payload)),
-    )
-
-    def fail_if_called(payload):
-        raise AssertionError("_LOCAL_START_SUPERVISED_RUN should not run with stale runtime manager source")
-
-    monkeypatch.setattr(daemon.supervised_control_service, "_LOCAL_START_SUPERVISED_RUN", fail_if_called)
-
-    with pytest.raises(daemon.RuntimeManagerStaleSourceError, match="源码已过期"):
-        runtime_daemon._handle_start_supervised_run(
-            command_id="cmd-stale",
-            args={"payload": {"sourceKind": "bundle", "bundleName": "managed_bundle"}},
-        )
-
-    assert scene_events == [
-        (
-            "supervised_run.preflight.stale_runtime_manager_source",
-            {
-                "processSourceSignature": "sig-old",
-                "diskSourceSignature": "sig-new",
-                "sourceFresh": False,
-                "signaturePathsCount": len(daemon._SOURCE_SIGNATURE_PATHS),
-            },
-        )
-    ]
 
 
 def test_runtime_manager_active_work_runs_collects_destructive_guard_sources(tmp_path, monkeypatch):
@@ -1683,99 +1548,6 @@ def test_runtime_manager_active_work_runs_fails_closed_for_missing_active_snapsh
 
     assert error.value.source == "work_run_store:chat_turn"
     assert error.value.error_type == "MissingActiveWorkSnapshot"
-
-
-def test_handle_retry_supervised_run_returns_new_snapshot(monkeypatch):
-    runtime_daemon = daemon.RuntimeManagerDaemon()
-    scene_events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(daemon, "load_state", lambda: {"command": {}, "workbench": {}})
-    monkeypatch.setattr(daemon, "save_state", lambda state: state)
-    monkeypatch.setattr(daemon, "now_iso", lambda: "2026-05-19T08:00:00+00:00")
-    monkeypatch.setattr(daemon, "observe_workbench", lambda: {"observedState": "closed"})
-    monkeypatch.setattr(daemon, "build_evolution_summary", lambda: {"self": {}, "supervised": {}})
-    monkeypatch.setattr(daemon, "_process_source_signature", lambda: "sig-current")
-    monkeypatch.setattr(daemon, "_disk_source_signature", lambda: "sig-current")
-    monkeypatch.setattr(
-        daemon,
-        "record_runtime_manager_scene_event",
-        lambda event_type, payload, **kwargs: scene_events.append((event_type, payload)),
-    )
-    monkeypatch.setattr(
-        daemon,
-        "_sync_llm_key_env_from_persisted_user_env",
-        lambda *, command_type: {"ok": True, "commandType": command_type, "syncedCount": 0},
-    )
-    # Command finalization reconciles the runtime snapshot; without this stub
-    # the reconcile scans real host processes and can emit
-    # workbench.consistency.closed_residual_cleanup_* events on machines that
-    # host unmanaged dev servers, making the expected event stream ambiguous.
-    monkeypatch.setattr(
-        daemon,
-        "residual_process_payload",
-        lambda *args, **kwargs: {"count": 0, "items": []},
-    )
-    monkeypatch.setattr(
-        daemon.supervised_control_service,
-        "_LOCAL_RETRY_SUPERVISED_RUN",
-        lambda run_id: {"runId": "web-supervised-retry", "status": "queued", "retryOfRunId": run_id},
-    )
-
-    result = runtime_daemon._handle_retry_supervised_run(
-        command_id="cmd-retry",
-        args={"runId": "web-supervised-old"},
-    )
-
-    assert result["ok"] is True
-    assert result["runId"] == "web-supervised-retry"
-    assert result["snapshot"]["retryOfRunId"] == "web-supervised-old"
-    assert result["sourceFreshness"]["sourceFresh"] is True
-    assert result["llmKeyEnvSync"] == {"ok": True, "commandType": "retry_supervised_run", "syncedCount": 0}
-    assert scene_events == [
-        (
-            "supervised_run.preflight.source_fresh",
-            {
-                "processSourceSignature": "sig-current",
-                "diskSourceSignature": "sig-current",
-                "sourceFresh": True,
-                "signaturePathsCount": len(daemon._SOURCE_SIGNATURE_PATHS),
-            },
-        )
-    ]
-
-
-def test_handle_retry_supervised_run_blocks_stale_supervised_source(monkeypatch):
-    runtime_daemon = daemon.RuntimeManagerDaemon()
-    scene_events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(daemon, "_process_source_signature", lambda: "sig-old")
-    monkeypatch.setattr(daemon, "_disk_source_signature", lambda: "sig-new")
-    monkeypatch.setattr(
-        daemon,
-        "record_runtime_manager_scene_event",
-        lambda event_type, payload, **kwargs: scene_events.append((event_type, payload)),
-    )
-
-    def fail_if_called(run_id):
-        raise AssertionError("_LOCAL_RETRY_SUPERVISED_RUN should not run with stale runtime manager source")
-
-    monkeypatch.setattr(daemon.supervised_control_service, "_LOCAL_RETRY_SUPERVISED_RUN", fail_if_called)
-
-    with pytest.raises(daemon.RuntimeManagerStaleSourceError, match="源码已过期"):
-        runtime_daemon._handle_retry_supervised_run(
-            command_id="cmd-retry-stale",
-            args={"runId": "web-supervised-old"},
-        )
-
-    assert scene_events == [
-        (
-            "supervised_run.preflight.stale_runtime_manager_source",
-            {
-                "processSourceSignature": "sig-old",
-                "diskSourceSignature": "sig-new",
-                "sourceFresh": False,
-                "signaturePathsCount": len(daemon._SOURCE_SIGNATURE_PATHS),
-            },
-        )
-    ]
 
 
 def test_run_forever_refreshes_manager_started_at(monkeypatch):
@@ -4733,12 +4505,12 @@ def test_handle_command_reports_exception_type(monkeypatch):
     def boom(*, command_id: str, args: dict):
         raise ValueError("bad payload")
 
-    monkeypatch.setattr(runtime_daemon, "_handle_start_supervised_run", boom)
+    monkeypatch.setattr(runtime_daemon, "_handle_pause_supervised_run", boom)
 
     result = runtime_daemon._handle_command(
         {
             "commandId": "cmd-err",
-            "type": "start_supervised_run",
+            "type": "pause_supervised_run",
             "requestedBy": "test",
             "args": {},
         }
@@ -10672,60 +10444,6 @@ def test_handle_close_workbench_claims_deferred_reopen_intent(monkeypatch):
     assert ("workbench.reopen_after_close.claimed", daemon._workbench_reopen_intent_event_payload(intent, command_id="cmd-close")) in events
 
 
-def test_handle_restart_self_evolution_run_creates_restart_intent(monkeypatch):
-    runtime_daemon = daemon.RuntimeManagerDaemon()
-    state = {
-        "command": {"activeCommandId": "cmd-restart"},
-        "workbench": {
-            "desiredState": "open",
-            "observedState": "open",
-            "phase": "steady",
-        },
-    }
-
-    monkeypatch.setattr(daemon, "load_state", lambda: state)
-    monkeypatch.setattr(daemon, "save_state", lambda next_state: next_state)
-    monkeypatch.setattr(
-        daemon,
-        "observe_workbench",
-        lambda: {
-            "observedState": "open",
-            "backendPid": 28888,
-            "backendAlive": True,
-            "backendHealthy": True,
-            "backendObserved": True,
-            "backendPortListening": True,
-            "backendPortOwnerPid": 28888,
-            "browserManaged": True,
-            "browserWindowAlive": True,
-            "windowProvider": "electron",
-            "windowManaged": True,
-            "browserWindowPid": 29999,
-        },
-    )
-    monkeypatch.setattr(daemon, "build_evolution_summary", lambda: {"self": {}, "supervised": {}})
-    monkeypatch.setattr(
-        daemon.self_evolution_control_service,
-        "_LOCAL_REQUEST_SELF_EVOLUTION_RESTART",
-        lambda run_id="", reason="": {
-            "intentId": "intent-self",
-            "target": "self_evolution_run",
-            "reason": reason,
-            "snapshot": {"runId": run_id, "status": "running"},
-        },
-    )
-
-    result = runtime_daemon._handle_restart_self_evolution_run(
-        command_id="cmd-restart",
-        args={"runId": "web-self-123", "payload": {"reason": "code_update"}},
-    )
-
-    assert result["ok"] is True
-    assert result["runId"] == "web-self-123"
-    assert result["restartIntent"]["intentId"] == "intent-self"
-    assert result["restartIntent"]["reason"] == "code_update"
-
-
 def test_daemon_processes_pending_self_evolution_restart_intent(monkeypatch):
     runtime_daemon = daemon.RuntimeManagerDaemon()
     events: list[tuple[str, dict]] = []
@@ -12986,3 +12704,8 @@ def test_forward_close_workbench_with_stop_manager_maps_to_stop(monkeypatch):
         "1",
     ]
     assert call["env"]["VIBELUTION_LIFECYCLE_STOP_MANAGER"] == "1"
+
+
+def test_retired_evolution_commands_have_no_daemon_entrypoint():
+    for command in ('start_self_evolution_run', 'start_supervised_run', 'retry_supervised_run', 'restart_self_evolution_run', 'resume_supervised_run', 'resume_self_evolution_run'):
+        assert not hasattr(daemon.RuntimeManagerDaemon, "_handle_" + command)

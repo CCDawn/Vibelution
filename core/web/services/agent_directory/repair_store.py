@@ -2190,18 +2190,30 @@ def _resolve_project_path(path_value: str) -> Path:
     return path.resolve()
 
 
+_RETIRED_EVOLUTION_FIXED_ROLES: dict[str, frozenset[str]] = {
+    "selfEvolutionRole": frozenset({"executor", "reviewer", "observer", "summarizer"}),
+    "supervisedRole": frozenset({"baseline", "candidate", "reviewer", "auditor", "judge"}),
+}
+
+
 def _retired_self_evolution_role(agent: dict[str, Any]) -> str:
+    """Identify legacy fixed evolution Agents by machine ownership only.
+
+    Display names and generic mode/role fields are user-editable and must never
+    mark an Agent for retirement. The former dedicated services wrote an
+    explicit system role key into metadata; only those records are migrated.
+    """
+
     s = _service()
-    primary_mode = s._normalize_primary_mode(agent.get("primaryMode") or s._infer_agent_primary_mode(agent))
     metadata = agent.get("metadata") if isinstance(agent.get("metadata"), dict) else {}
-    self_role = s._normalize_role_key(metadata.get("selfEvolutionRole") or agent.get("roleKey") or "")
+    for metadata_key, fixed_roles in _RETIRED_EVOLUTION_FIXED_ROLES.items():
+        role = s._normalize_role_key(metadata.get(metadata_key) or "")
+        if role and role in fixed_roles:
+            return role
+    primary_mode = s._normalize_primary_mode(agent.get("primaryMode") or s._infer_agent_primary_mode(agent))
     prompt_template_id = s._normalize_prompt_template_id(agent.get("promptTemplateId"))
-    if primary_mode != "self_evolution" and not self_role:
-        return ""
-    if self_role in s.SELF_EVOLUTION_RETIRED_ROLES:
-        return self_role
     if primary_mode == "self_evolution" and prompt_template_id in s.SELF_EVOLUTION_RETIRED_PROMPT_TEMPLATE_IDS:
-        return self_role or "summarizer"
+        return s._normalize_role_key(metadata.get("selfEvolutionRole") or agent.get("roleKey") or "") or "summarizer"
     return ""
 
 

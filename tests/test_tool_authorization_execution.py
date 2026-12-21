@@ -550,7 +550,7 @@ def test_long_wait_rechecks_real_registered_task_authority(monkeypatch, tmp_path
         unregister_external_session(task_id=task_id, session_id="session-1", agent_id="coder")
 
 
-def test_delegation_constraint_is_enforced_by_canonical_authorization(monkeypatch):
+def test_retired_spawn_cannot_be_invoked_even_with_explicit_tool_grant(monkeypatch):
     _runtime(monkeypatch, allowed_tools=("spawn_agent_tool",))
     monkeypatch.setattr(
         agent_directory_service,
@@ -575,8 +575,8 @@ def test_delegation_constraint_is_enforced_by_canonical_authorization(monkeypatc
 
     result, _ = executor.execute("spawn_agent_tool", {"goal": "probe"}, tool_call_id="call-delegate")
 
-    assert "DelegationPolicy" in result
-    assert "关闭子 agent 派发权限" in result
+    assert "spawn_agent_tool 仅允许" in result
+    assert "不能直接作为普通工具发起" in result
     assert calls == []
 
 
@@ -605,7 +605,7 @@ def test_string_false_delegation_flag_still_blocks_subagents(monkeypatch):
 
         result, _ = executor.execute("spawn_agent_tool", {"goal": "probe"}, tool_call_id="call-delegate")
 
-        assert "DelegationPolicy" in result, flag
+        assert "spawn_agent_tool 仅允许" in result, flag
         assert calls == []
 
 

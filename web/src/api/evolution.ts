@@ -16,7 +16,6 @@ import type {
   SelfEvolutionHistoryDeleteResponse,
   SelfEvolutionWorkspaceSnapshot,
   SelfObservationRun,
-  SelfEvolutionCampaignStartRequest,
   SelfEvolutionCampaignRun,
   SupervisedWorktreeRun,
 } from "./types";
@@ -27,10 +26,6 @@ function sendJson<T>(url: string, method: string, body?: unknown): Promise<T> {
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-}
-
-export function startSelfEvolutionCampaign(body: SelfEvolutionCampaignStartRequest): Promise<SelfEvolutionCampaignRun> {
-  return sendJson("/api/evolution/self/campaigns", "POST", body);
 }
 
 export function fetchActiveSelfEvolutionCampaign(): Promise<SelfEvolutionCampaignRun | null> {
@@ -95,22 +90,6 @@ export function bulkDeleteEvolutionProposals<T = EvolutionProposalBulkDeleteResp
   sessionIds: string[],
 ): Promise<T> {
   return sendJson<T>("/api/evolution/proposals/delete", "POST", { sessionIds });
-}
-
-export function createEvolutionWorktreeRun<T = SupervisedWorktreeRun>(
-  body: unknown,
-): Promise<T> {
-  return sendJson<T>("/api/evolution/worktree-runs", "POST", body);
-}
-
-export function createSelfEvolutionWorktreeRun<T = SupervisedWorktreeRun>(
-  body: unknown,
-): Promise<T> {
-  return sendJson<T>("/api/evolution/self/worktree-runs", "POST", body);
-}
-
-export function startSelfObservationRun<T = SelfObservationRun>(body: unknown): Promise<T> {
-  return sendJson<T>("/api/evolution/self/observation-runs", "POST", body);
 }
 
 export function postSelfObservationRunAction<T = SelfObservationRun>(
@@ -229,20 +208,8 @@ export function fetchEvolutionWorktreeRun<T>(runId: string): Promise<T> {
   return fetchJson<T>(`/api/evolution/worktree-runs/${encodeURIComponent(runId)}`);
 }
 
-export function startEvolutionRun<T>(body: unknown): Promise<T> {
-  return sendJson<T>("/api/evolution/runs", "POST", body);
-}
-
 export function pauseEvolutionRun<T>(runId: string): Promise<T> {
   return sendJson<T>(`/api/evolution/runs/${encodeURIComponent(runId)}/pause`, "POST");
-}
-
-export function resumeEvolutionRun<T>(runId: string): Promise<T> {
-  return sendJson<T>(`/api/evolution/runs/${encodeURIComponent(runId)}/resume`, "POST");
-}
-
-export function retryEvolutionRun<T>(runId: string): Promise<T> {
-  return sendJson<T>(`/api/evolution/runs/${encodeURIComponent(runId)}/retry`, "POST");
 }
 
 export function terminateEvolutionRun<T>(runId: string): Promise<T> {

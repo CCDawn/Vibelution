@@ -5795,16 +5795,6 @@ class RuntimeManagerDaemon:
         return self._finish_command(command_id, ok=True, message="Native evolution control accepted.",
             result_data={"operation": row, "revisionCheck": "native_cas"}, reconcile=False)
 
-    def _handle_start_self_evolution_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        payload = args.get("payload") if isinstance(args.get("payload"), dict) else {}
-        snapshot = self_evolution_control_service._LOCAL_START_SELF_EVOLUTION_RUN(payload)
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Self-evolution run started.",
-            result_data={"runId": str(snapshot.get("runId") or ""), "snapshot": snapshot},
-        )
-
     def _handle_pause_self_evolution_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
         run_id = str(args.get("runId") or "").strip()
         snapshot = self_evolution_control_service._LOCAL_REQUEST_PAUSE_SELF_EVOLUTION_RUN(run_id)
@@ -5812,16 +5802,6 @@ class RuntimeManagerDaemon:
             command_id,
             ok=True,
             message="Self-evolution pause requested.",
-            result_data={"runId": run_id, "snapshot": snapshot},
-        )
-
-    def _handle_resume_self_evolution_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        run_id = str(args.get("runId") or "").strip()
-        snapshot = self_evolution_control_service._LOCAL_RESUME_SELF_EVOLUTION_RUN(run_id)
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Self-evolution run resumed.",
             result_data={"runId": run_id, "snapshot": snapshot},
         )
 
@@ -5835,57 +5815,6 @@ class RuntimeManagerDaemon:
             result_data={"runId": run_id, "snapshot": snapshot},
         )
 
-    def _handle_restart_self_evolution_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        run_id = str(args.get("runId") or "").strip()
-        payload = args.get("payload") if isinstance(args.get("payload"), dict) else {}
-        reason = str(args.get("reason") or payload.get("reason") or "self_evolution_restart").strip() or "self_evolution_restart"
-        intent = self_evolution_control_service._LOCAL_REQUEST_SELF_EVOLUTION_RESTART(run_id=run_id, reason=reason)
-        snapshot = intent.get("snapshot") if isinstance(intent.get("snapshot"), dict) else {}
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Self-evolution restart requested.",
-            result_data={
-                "runId": str(snapshot.get("runId") or run_id),
-                "snapshot": snapshot,
-                "restartIntent": {key: value for key, value in intent.items() if key != "snapshot"},
-            },
-        )
-
-    def _handle_start_supervised_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        freshness = _require_fresh_source_for_supervised_run()
-        llm_key_env_sync = _sync_llm_key_env_from_persisted_user_env(command_type="start_supervised_run")
-        payload = args.get("payload") if isinstance(args.get("payload"), dict) else {}
-        snapshot = supervised_control_service._LOCAL_START_SUPERVISED_RUN(payload)
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Supervised run started.",
-            result_data={
-                "runId": str(snapshot.get("runId") or ""),
-                "snapshot": snapshot,
-                "sourceFreshness": freshness,
-                "llmKeyEnvSync": llm_key_env_sync,
-            },
-        )
-
-    def _handle_retry_supervised_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        freshness = _require_fresh_source_for_supervised_run()
-        llm_key_env_sync = _sync_llm_key_env_from_persisted_user_env(command_type="retry_supervised_run")
-        run_id = str(args.get("runId") or "").strip()
-        snapshot = supervised_control_service._LOCAL_RETRY_SUPERVISED_RUN(run_id)
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Supervised run retry started.",
-            result_data={
-                "runId": str(snapshot.get("runId") or ""),
-                "snapshot": snapshot,
-                "sourceFreshness": freshness,
-                "llmKeyEnvSync": llm_key_env_sync,
-            },
-        )
-
     def _handle_pause_supervised_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
         run_id = str(args.get("runId") or "").strip()
         snapshot = supervised_control_service._LOCAL_REQUEST_PAUSE_SUPERVISED_RUN(run_id)
@@ -5893,16 +5822,6 @@ class RuntimeManagerDaemon:
             command_id,
             ok=True,
             message="Supervised run pause requested.",
-            result_data={"runId": run_id, "snapshot": snapshot},
-        )
-
-    def _handle_resume_supervised_run(self, *, command_id: str, args: dict[str, Any]) -> dict[str, Any]:
-        run_id = str(args.get("runId") or "").strip()
-        snapshot = supervised_control_service._LOCAL_REQUEST_RESUME_SUPERVISED_RUN(run_id)
-        return self._finish_command(
-            command_id,
-            ok=True,
-            message="Supervised run resumed.",
             result_data={"runId": run_id, "snapshot": snapshot},
         )
 

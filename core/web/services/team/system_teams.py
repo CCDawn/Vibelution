@@ -185,45 +185,8 @@ def apply_challenge_cup_research_team_copy_refresh(*, reason: str = "") -> dict[
 
 
 def evolution_system_teams_missing() -> bool:
-    """Return whether the evolution system Teams need (re)bootstrap.
+    """Retired evolution Teams never trigger bootstrap or automatic materialization."""
 
-    Mirrors the strict ``ai_search_system_team_missing`` probe shape: a team
-    counts as missing when its id is absent from the active roster, its
-    kind/source contract drifted from the spec, or its roster is empty or
-    references unavailable agents. The empty-roster check is the pull-back
-    for the derived prune: legacy members=0 records self-heal on the next
-    bootstrap without waiting for a fresh team id.
-    """
-
-    s = _service()
-    with s._TEAM_LOCK:
-        state = s._load_index()
-        if s._repair_index_shape(state):
-            s._save_index(state)
-        active_agent_ids: set[str] | None = None
-        for spec in s.EVOLUTION_SYSTEM_TEAM_SPECS:
-            team_id = str(spec.get("teamId") or "").strip()
-            source = str(spec.get("source") or "").strip()
-            team = s._find_team(state, team_id)
-            if not isinstance(team, dict):
-                return True
-            if str(team.get("status") or s.DEFAULT_TEAM_STATUS).strip() == "archived":
-                return True
-            if str(team.get("teamKind") or s._infer_team_kind(team)).strip() != str(spec.get("teamKind") or source).strip():
-                return True
-            if str(team.get("teamSource") or "").strip() != str(spec.get("teamSource") or source).strip():
-                return True
-            members = [
-                member
-                for member in list(team.get("members") or [])
-                if isinstance(member, dict) and str(member.get("agentId") or "").strip()
-            ]
-            if not members:
-                return True
-            if active_agent_ids is None:
-                active_agent_ids = set(s._agent_reference_maps().get("active_by_id") or {})
-            if any(str(member.get("agentId") or "").strip() not in active_agent_ids for member in members):
-                return True
     return False
 
 
@@ -579,31 +542,24 @@ def ensure_knowledge_expansion_team_agents(*, purge_stale: bool = True) -> dict[
 
 
 def ensure_evolution_system_teams() -> dict[str, Any]:
-    """Ensure self-evolution and supervised-evolution roles are visible as Teams."""
+    """Reversibly retire legacy evolution Teams without creating replacements."""
 
     s = _service()
-    ensured_agents = s._ensure_evolution_system_agents()
-    agent_refs = s._merged_agent_reference_maps(
-        s._load_lightweight_agent_references(),
-        [agent for agents in ensured_agents.values() for agent in list(agents or []) if isinstance(agent, dict)],
-    )
-    teams: list[dict[str, Any]] = []
+    project_root = Path(s.PROJECT_ROOT).resolve()
+    with agent_directory_service.scoped_project_root(project_root):
+        agent_directory_service.repair_agent_directory()
     with s._TEAM_LOCK:
         state = s._load_index()
-        changed = s._repair_index_state(state, agent_refs=agent_refs)
-        for spec in s.EVOLUTION_SYSTEM_TEAM_SPECS:
-            team, team_changed = s._ensure_evolution_system_team_in_state(
-                state,
-                spec,
-                ensured_agents,
-                agent_refs=agent_refs,
-            )
-            changed = changed or team_changed
-            if team:
-                teams.append(dict(team))
+        changed = s._repair_index_state(state)
+        teams = [
+            dict(team)
+            for spec in s.EVOLUTION_SYSTEM_TEAM_SPECS
+            if (team := s._find_team(state, str(spec.get("teamId") or "").strip()))
+        ]
         if changed:
             state["updatedAt"] = s.utc_now_iso()
             s._save_index(state)
+    agent_refs = s._agent_reference_maps()
     return {
         "schemaVersion": s.SCHEMA_VERSION,
         "teams": [s._team_detail_to_api(team, agent_refs=agent_refs) for team in teams],
@@ -728,40 +684,9 @@ def ensure_ai_search_system_team() -> dict[str, Any]:
 
 
 def _ensure_evolution_system_agents() -> dict[str, list[dict[str, Any]]]:
-    """Ensure fixed-role agents exist for both evolution modes.
+    """Retired materialization hook: fixed evolution roles are never auto-created."""
 
-    Fail-soft per source: a materialization failure is recorded and leaves
-    that source's list empty. Callers must treat an empty list as "not
-    ensured" and never derive an empty roster from it (see
-    ``_ensure_evolution_system_team_in_state``).
-    """
-
-    s = _service()
-    project_root = Path(s.PROJECT_ROOT).resolve()
-    ensured: dict[str, list[dict[str, Any]]] = {"self_evolution": [], "supervised_evolution": []}
-    try:
-        from .. import self_evolution_control_service
-
-        previous_root = self_evolution_control_service.PROJECT_ROOT
-        self_evolution_control_service.PROJECT_ROOT = project_root
-        try:
-            ensured["self_evolution"] = list(self_evolution_control_service.ensure_self_evolution_agent_instances())
-        finally:
-            self_evolution_control_service.PROJECT_ROOT = previous_root
-    except Exception as exc:
-        s._record_system_team_sync_failed("self_evolution", exc)
-    try:
-        from .. import supervised_agent_service
-
-        previous_root = supervised_agent_service.PROJECT_ROOT
-        supervised_agent_service.PROJECT_ROOT = project_root
-        try:
-            ensured["supervised_evolution"] = list(supervised_agent_service.ensure_supervised_agent_instances())
-        finally:
-            supervised_agent_service.PROJECT_ROOT = previous_root
-    except Exception as exc:
-        s._record_system_team_sync_failed("supervised_evolution", exc)
-    return ensured
+    return {"self_evolution": [], "supervised_evolution": []}
 
 
 def _ensure_ai_search_system_agents() -> list[dict[str, Any]]:

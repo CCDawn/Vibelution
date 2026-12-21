@@ -214,8 +214,6 @@ def _run_system_team_bootstrap_discovery(request_id: str, reason: str) -> None:
 def _system_team_bootstrap_required_steps() -> list[str]:
     s = _service()
     required_steps: list[str] = []
-    if s.evolution_system_teams_missing():
-        required_steps.append("evolution_system_teams")
     if s.ai_search_system_team_missing():
         required_steps.append("ai_search_system_team")
     if s.challenge_cup_research_team_missing():
@@ -350,7 +348,6 @@ def _run_system_team_bootstrap(request_id: str, required_steps: list[str], reaso
             ("challenge_cup_research_team", s.bootstrap_challenge_cup_research_team),
             ("ai_search_system_team", s.ensure_ai_search_system_team),
             ("knowledge_expansion_team_agents", lambda: s.ensure_knowledge_expansion_team_agents(purge_stale=True)),
-            ("evolution_system_teams", s.ensure_evolution_system_teams),
         )
         for step, action in actions:
             if step not in required_steps:

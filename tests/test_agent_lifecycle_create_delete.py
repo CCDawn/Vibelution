@@ -386,6 +386,70 @@ def test_repair_archives_retired_self_evolution_summarizer_agent(tmp_path, monke
     assert repaired_agent["metadata"]["retiredReason"] == "self_evolution_role_retired"
 
 
+def test_repair_retires_legacy_evolution_fixed_roles_without_touching_user_assets(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(config_service, "get_config_workspace", _fake_config_workspace)
+    legacy_roles = [
+        ("selfEvolutionRole", "executor", "self_evolution", "prompt-self-executor"),
+        ("selfEvolutionRole", "reviewer", "self_evolution", "prompt-self-reviewer"),
+        ("selfEvolutionRole", "observer", "self_evolution", ""),
+        ("supervisedRole", "baseline", "supervised_evolution", "prompt-supervised-baseline"),
+        ("supervisedRole", "candidate", "supervised_evolution", "prompt-supervised-candidate"),
+        ("supervisedRole", "reviewer", "supervised_evolution", "prompt-supervised-reviewer"),
+        ("supervisedRole", "auditor", "supervised_evolution", "prompt-supervised-auditor"),
+        ("supervisedRole", "judge", "supervised_evolution", "prompt-supervised-judge"),
+    ]
+    legacy_agents = [
+        agent_directory_service.create_agent_instance(
+            display_name=f"legacy-{metadata_key}-{role}",
+            llm_bindings={"dialogue": {"modelId": "model-primary"}},
+            primary_mode=primary_mode,
+            role_key=role,
+            prompt_template_id=prompt_template_id or "prompt-chat-default",
+            metadata={metadata_key: role},
+        )
+        for metadata_key, role, primary_mode, prompt_template_id in legacy_roles
+    ]
+    user_agent = agent_directory_service.create_agent_instance(
+        display_name="自进化执行 Agent",
+        llm_bindings={"dialogue": {"modelId": "model-primary"}},
+        primary_mode="self_evolution",
+        role_key="executor",
+        prompt_template_id="prompt-self-executor",
+        metadata={"fixedRole": True, "protected": True, "userOwned": True},
+    )
+    for agent in [*legacy_agents, user_agent]:
+        workspace = tmp_path / str(agent.get("workspacePath") or "")
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "user-asset.txt").write_text("keep", encoding="utf-8")
+
+    repaired = agent_directory_service.repair_agent_directory()
+    by_id = {item["agentId"]: item for item in repaired["agents"]}
+
+    for agent, (_, role, _, _) in zip(legacy_agents, legacy_roles):
+        archived = by_id[agent["agentId"]]
+        assert archived["status"] == "archived"
+        assert archived["metadata"]["retiredRole"] == role
+        assert archived["metadata"]["retiredReason"] == "self_evolution_role_retired"
+    assert by_id[user_agent["agentId"]]["status"] == "active"
+    active_ids = {item["agentId"] for item in agent_directory_service.list_agents()}
+    archived_ids = {item["agentId"] for item in agent_directory_service.list_agents(include_archived=True)}
+    assert user_agent["agentId"] in active_ids
+    assert all(agent["agentId"] not in active_ids for agent in legacy_agents)
+    assert all(agent["agentId"] in archived_ids for agent in legacy_agents)
+    for agent in [*legacy_agents, user_agent]:
+        assert (tmp_path / str(agent["workspacePath"]) / "user-asset.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_retired_evolution_ensure_entrypoints_never_create_agents(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(config_service, "get_config_workspace", _fake_config_workspace)
+
+    assert supervised_agent_service.ensure_supervised_agent_instances() == []
+    assert self_evolution_control_service.ensure_self_evolution_agent_instances() == []
+    assert agent_directory_service.load_state()["agents"] == []
+
+
 def test_repair_tightens_ai_search_source_role_tool_policy(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(config_service, "get_config_workspace", _fake_config_workspace)

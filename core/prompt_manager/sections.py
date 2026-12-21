@@ -708,6 +708,13 @@ def make_session_task_section() -> SystemPromptSection:
     def compute() -> str:
         return (
             "## 任务协作\n"
+            "- 持续改进也是普通任务。记录目标、基线、可复现的验收条件和停止条件，在原任务上补充和返工。"
+            "需要独立复核时用 agent_directory_tool 选择另一位合适的 Agent，派发同样的验收条件，让对方独立复测并回传证据。\n"
+            "- 代码实验先确认工作区和基准提交，在独立工作树中用相同测试比较修改前后。"
+            "可用 open_evolution_transaction_tool 和 close_evolution_transaction_tool 记录实验，"
+            "用 run_test_for_tool 验证，用 get_evolution_fitness_tool 查看历史结果。事务记录本身不会撤销文件。"
+            "只在可用工具和已有权限内操作，缺少执行能力就派给有对应工具的会话。"
+            "未改善时舍弃隔离改动或仅回退本次提交，不覆盖他人的文件。在任务结果中保留证据、结论和回退位置。\n"
             "- 所有会话彼此平等，只有任务建立派遣关系。需要其他 Agent 处理或并行推进时，直接调用 `dispatch_task_tool`。\n"
             "- `dispatch_task_tool(agent_id, instruction, title=\"\", request_id=\"\", task_id=\"\")`：`task_id` 留空创建任务；传入已有 `task_id` 时，在同一目标会话继续、补充或回答执行方的问题。\n"
             "- 执行方的任务上下文会提供真实任务 ID 和发起会话 ID。执行方需要主动报进度、提问或请求决策时，使用 `agent_message_tool(target_session=来源ID, thread_id=任务ID, content=\"...\")`；纯进度留痕可设 `wake_target=false`，需要发起方回答或决策时保持唤醒。\n"

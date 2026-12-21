@@ -465,12 +465,14 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["transaction", "evolution"],
         "riskTags": ["runtime_governance"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
     },
     "close_evolution_transaction_tool": {
         "category": "git_evolution",
         "capabilityTags": ["transaction", "evolution"],
         "riskTags": ["runtime_governance"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
     },
     "get_evolution_fitness_tool": {
         "category": "git_evolution",

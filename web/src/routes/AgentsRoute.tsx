@@ -371,7 +371,7 @@ export {
   resolveAgentWorkspaceSource,
 } from "./agents/agentWorkspaceQuery";
 
-const AGENT_PRIMARY_MODE_OPTIONS = ["chat", "research", "supervised_evolution", "self_evolution", "general"];
+const AGENT_PRIMARY_MODE_OPTIONS = ["chat", "research", "general"];
 const EMPTY_TOOL_BUNDLES: ToolBundle[] = [];
 const EMPTY_TOOL_REGISTRY_ITEMS: ToolRegistryItem[] = [];
 const EMPTY_AGENT_CONFIG_GROUPS: AgentConfigWorkspaceGroup[] = [];

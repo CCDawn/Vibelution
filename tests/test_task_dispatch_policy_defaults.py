@@ -82,3 +82,29 @@ def test_existing_configured_session_loads_dispatch_at_runtime_without_rewriting
         assert set(TASK_TOOLS) - {"agent_message_tool"} <= set(policy["allowedTools"])
         assert "agent_message_tool" not in policy["allowedTools"]
     assert agent["toolPolicy"]["allowedTools"] == ["read_file_tool"]
+
+
+def test_peer_improvement_runtime_uses_common_tools_without_changing_role_or_storage(monkeypatch):
+    from core.authorization.tool_authorization_service import resolve_enforced_authorization
+    from core.infrastructure import native_runtime
+
+    d = agent_directory_service
+    monkeypatch.setattr(native_runtime, "is_launcher_assistant_process", lambda: False)
+    monkeypatch.setattr(d, "_with_temporary_tool_grants", lambda policy, **kwargs: policy)
+    agent = _ordinary_agent(["read_file_tool"])
+    agent["toolPolicy"]["mutationAccess"] = "none"
+    agent["toolPolicy"]["blockedTools"] = ["run_test_for_tool"]
+    monkeypatch.setattr(d, "get_agent", lambda _: agent)
+    for mode in ("chat", "general", "research"):
+        agent["primaryMode"] = mode
+        with d.active_agent_runtime(agent["agentId"], session_id="peer", turn_id="turn") as rt:
+            decision = resolve_enforced_authorization(runtime=rt).decision
+            expected = set(TASK_TOOLS + d.SESSION_IMPROVEMENT_TOOLS) - {"run_test_for_tool"}
+            assert expected <= set(decision.executable_tools)
+            assert not {"run_test_for_tool", "apply_patch_tool", "cli_tool"}.intersection(decision.executable_tools)
+            assert all(approval == "never" for name, approval, _ in decision.approval_requirements
+                       if name in {"dispatch_task_tool", "open_evolution_transaction_tool", "close_evolution_transaction_tool"})
+        assert agent["toolPolicy"]["allowedTools"] == ["read_file_tool"]
+        with d.active_agent_runtime(agent["agentId"], session_id="peer", runtime_tool_grants=[],
+                                    runtime_tool_source="launcher_assistant_task:read_only") as rt:
+            assert rt["toolPolicy"]["allowedTools"] == []

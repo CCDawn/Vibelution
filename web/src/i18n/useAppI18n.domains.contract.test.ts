@@ -25,7 +25,8 @@ describe("useAppI18n domain wiring (D1 follow-up)", () => {
       'useAppI18n({ domains: ["chat", "agents", "evolution"] })',
     );
     expect(conversationViewSource).toContain('useAppI18n({ domains: ["chat"] })');
-    expect(evolutionRouteSource).toContain('useAppI18n({ domains: ["evolution"] })');
+    expect(evolutionRouteSource).toContain("useShellI18n()");
+    expect(evolutionRouteSource).not.toContain('useAppI18n({ domains: ["evolution"] })');
     expect(toolsRouteSource).toContain('useAppI18n({ domains: ["tools"] })');
     expect(logsRouteSource).toContain('useAppI18n({ domains: ["logs"] })');
     expect(petRouteSource).toContain('useAppI18n({ domains: ["pet"] })');

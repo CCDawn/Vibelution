@@ -1755,40 +1755,38 @@ def test_prompt_template_route_rejects_deactivating_template_used_by_active_agen
     assert "active Agent" in response.json()["detail"]
 
 
-def test_agent_configuration_api_exposes_self_evolution_role_agents(tmp_path, monkeypatch):
+def test_agent_configuration_api_does_not_autocreate_retired_evolution_agents(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(agents_route, "_CONFIG_PRESENCE_GATE_SIGNATURE", None)
 
     agents_response = client.get("/api/agents")
 
     assert agents_response.status_code == 200, agents_response.text
-    self_agents = [
-        item
-        for item in agents_response.json()
-        if item.get("primaryMode") == "self_evolution"
-    ]
-    assert {item["roleKey"] for item in self_agents} == {"executor", "reviewer", "observer"}
-    by_role = {item["roleKey"]: item for item in self_agents}
-    assert by_role["executor"]["promptTemplateId"] == "prompt-self-executor"
-    assert by_role["reviewer"]["promptTemplateId"] == "prompt-self-reviewer"
-    assert by_role["observer"]["promptTemplateId"] == ""
+    payload = agents_response.json()
+    assert not any(
+        item.get("primaryMode") in {"self_evolution", "supervised_evolution"}
+        for item in payload
+    )
+    assert all(
+        not str((item.get("metadata") or {}).get("selfEvolutionRole") or "").strip()
+        and not str((item.get("metadata") or {}).get("supervisedRole") or "").strip()
+        for item in payload
+    )
 
-    monkeypatch.setattr(agents_route, "_ensure_config_agent_instances", lambda: None)
     bindings_response = client.get("/api/agent-mode-bindings")
 
     assert bindings_response.status_code == 200, bindings_response.text
-    slots = bindings_response.json()["modes"]["self_evolution"]["slots"]
-    role_to_agent_id = {item["roleKey"]: item["agentId"] for item in self_agents}
-    assert slots == {
-        "executor": role_to_agent_id["executor"],
-        "reviewer": role_to_agent_id["reviewer"],
-        "observer": role_to_agent_id["observer"],
-    }
+    modes = bindings_response.json()["modes"]
+    assert all(not value for value in modes["self_evolution"]["slots"].values())
+    assert all(not value for value in modes["supervised_evolution"]["slots"].values())
 
 
-def test_agents_api_skips_config_agent_sync_when_fixed_roles_are_present(tmp_path, monkeypatch):
+def test_agents_api_migrates_legacy_fixed_roles_without_recreating_them(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(agents_route, "_CONFIG_PRESENCE_GATE_SIGNATURE", None)
+    created_roles: dict[str, str] = {}
     for role in supervised_agent_service.SUPERVISED_AGENT_ROLES:
-        agent_directory_service.create_agent_instance(
+        agent = agent_directory_service.create_agent_instance(
             display_name=role.label,
             llm_bindings={"dialogue": {"modelId": f"model-{role.role.replace('_', '-')}"}},
             primary_mode="supervised_evolution",
@@ -1796,9 +1794,10 @@ def test_agents_api_skips_config_agent_sync_when_fixed_roles_are_present(tmp_pat
             prompt_template_id=f"prompt-supervised-{role.role}",
             metadata={"supervisedRole": role.role, "supervisedRoleLabel": role.label},
         )
+        created_roles[agent["agentId"]] = role.role
     for role in self_evolution_control_service.SELF_EVOLUTION_AGENT_ROLES:
         role_key = role["role"]
-        agent_directory_service.create_agent_instance(
+        agent = agent_directory_service.create_agent_instance(
             display_name=role["label"],
             llm_bindings={"dialogue": {"modelId": f"model-{role_key.replace('_', '-')}"}},
             primary_mode="self_evolution",
@@ -1806,29 +1805,30 @@ def test_agents_api_skips_config_agent_sync_when_fixed_roles_are_present(tmp_pat
             prompt_template_id=role["promptTemplateId"],
             metadata={"selfEvolutionRole": role_key, "selfEvolutionRoleLabel": role["label"]},
         )
-
-    def fail_sync(*args, **kwargs):
-        raise AssertionError("fixed role sync should be skipped when registry is already complete")
-
-    monkeypatch.setattr(agents_route, "ensure_supervised_agent_instances", fail_sync)
-    monkeypatch.setattr(agents_route, "ensure_self_evolution_agent_instances", fail_sync)
+        created_roles[agent["agentId"]] = role_key
 
     response = client.get("/api/agents")
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert len(payload) == 9
+    assert created_roles.keys().isdisjoint(item["agentId"] for item in payload)
     assert any(item["agentId"] == "agent-knowledge-steward" for item in payload)
-    assert {
-        item["roleKey"]
-        for item in payload
-        if item["primaryMode"] == "supervised_evolution"
-    } == {role.role for role in supervised_agent_service.SUPERVISED_AGENT_ROLES}
-    assert {
-        item["roleKey"]
-        for item in payload
-        if item["primaryMode"] == "self_evolution"
-    } == {role["role"] for role in self_evolution_control_service.SELF_EVOLUTION_AGENT_ROLES}
+    state = agent_directory_service.load_state()
+    stored = {
+        item["agentId"]: item
+        for item in state.get("agents") or []
+        if item.get("agentId") in created_roles
+    }
+    assert set(stored) == set(created_roles)
+    for agent_id, role_key in created_roles.items():
+        assert stored[agent_id]["status"] == "archived"
+        assert stored[agent_id]["metadata"]["retiredRole"] == role_key
+
+    repeated_response = client.get("/api/agents")
+    assert repeated_response.status_code == 200, repeated_response.text
+    assert created_roles.keys().isdisjoint(
+        item["agentId"] for item in repeated_response.json()
+    )
 
 
 def test_chat_room_completion_syncs_group_context_events_to_participant_agents_only(tmp_path, monkeypatch):

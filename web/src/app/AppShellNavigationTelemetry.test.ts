@@ -193,7 +193,7 @@ describe("AppShell navigation telemetry", () => {
     expect(
       collectRouteLinksUsingDocumentReload(
         source,
-        new Set(["/chat", "/companions", "/evolution/workspace", "/supervised-evolution", "/self-evolution", "/teams", "/memory", "/agents", "/logs", "/git", "/config"]),
+        new Set(["/chat", "/companions", "/teams", "/memory", "/agents", "/logs", "/git", "/config"]),
       ),
     ).toEqual([]);
     expect(appShellSource).toContain('chrome="shell-nav"');
@@ -234,13 +234,15 @@ describe("AppShell navigation telemetry", () => {
     expect(appShellSource).toContain("loadPrimaryRouteChunk(primaryRoutePreloadLoaders[key])");
     // Event codes follow the browser.chat_route.preload_* pattern per route key.
     expect(appShellSource).toContain('`browser.${key}_route.preload_${kind}`');
-    expect(appShellSource).toContain('"teams" | "companions" | "evolution" | "memory" | "agents"');
+    expect(appShellSource).toContain('"teams" | "companions" | "memory" | "agents"');
+    expect(appShellSource).not.toContain("loadEvolutionRouteChunk");
     // The companions nav slot is a SpecialistAgentMenu (no shell-level link to
     // hang handlers on), so its chunk is warmed by the idle pass below instead.
-    for (const route of ["teams", "evolution", "memory", "agents"]) {
+    for (const route of ["teams", "memory", "agents"]) {
       expect(appShellSource).toContain(`preloadPrimaryRouteChunkForNav("${route}", "pointerenter")`);
       expect(appShellSource).toContain(`preloadPrimaryRouteChunkForNav("${route}", "focus")`);
     }
+    expect(appShellSource).not.toContain('preloadPrimaryRouteChunkForNav("evolution"');
     // Agents keeps its dictionary warm alongside the chunk preload.
     expect(appShellSource).toContain('import("../i18n/loadAgentsWorkbenchCopy")');
     // Failure clears the memo so a later trigger can retry.

@@ -27,17 +27,21 @@ def test_missing_challenge_assets_do_not_block_other_system_teams(monkeypatch, b
     monkeypatch.setattr(service, "bootstrap_challenge_cup_research_team", missing_challenge)
     monkeypatch.setattr(service, "ensure_ai_search_system_team", lambda: calls.append("ai_search"))
     monkeypatch.setattr(service, "ensure_knowledge_expansion_team_agents", lambda **kwargs: calls.append("knowledge"))
-    monkeypatch.setattr(service, "ensure_evolution_system_teams", lambda: calls.append("evolution"))
+    monkeypatch.setattr(
+        service,
+        "ensure_evolution_system_teams",
+        lambda: pytest.fail("retired evolution Teams must not be bootstrapped"),
+    )
     monkeypatch.setattr(system_bootstrap, "_apply_challenge_cup_context_policy_migration", lambda **kwargs: None)
     monkeypatch.setattr(system_bootstrap, "_apply_challenge_cup_team_copy_refresh", lambda **kwargs: None)
     monkeypatch.setattr(system_bootstrap, "_system_team_bootstrap_required_steps", lambda: ["challenge_cup_research_team"])
 
     system_bootstrap._run_system_team_bootstrap(
         "failed-assets", ["challenge_cup_research_team", "ai_search_system_team",
-                          "knowledge_expansion_team_agents", "evolution_system_teams"], "team_list",
+                          "knowledge_expansion_team_agents"], "team_list",
     )
 
-    assert calls == ["challenge", "ai_search", "knowledge", "evolution"]
+    assert calls == ["challenge", "ai_search", "knowledge"]
     assert bootstrap_state["status"] == "failed"
     assert bootstrap_state["requiredSteps"] == ["challenge_cup_research_team"]
     assert "asset is missing" in bootstrap_state["lastError"]
@@ -58,7 +62,8 @@ def test_fresh_directory_initializes_independent_teams_without_creating_challeng
     team_ids = {team["teamId"] for team in teams}
     assert service.AI_SEARCH_TEAM_ID in team_ids
     assert service.KNOWLEDGE_EXPANSION_TEAM_ID in team_ids
-    assert service.EVOLUTION_SYSTEM_TEAM_IDS <= team_ids
+    assert not (service.EVOLUTION_SYSTEM_TEAM_IDS & team_ids)
+    assert service.evolution_system_teams_missing() is False
     assert service.CHALLENGE_CUP_RESEARCH_TEAM_ID not in team_ids
 
 

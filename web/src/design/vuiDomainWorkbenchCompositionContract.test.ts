@@ -106,7 +106,6 @@ describe("Wave 7A remaining workbench domain recipes", () => {
     { file: "LogsRoute.tsx", recipe: "logs-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.logs" },
     { file: "GitRoute.tsx", recipe: "git-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.git" },
     { file: "ToolsRoute.tsx", recipe: "tools-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.tools" },
-    { file: "EvolutionRoute.tsx", recipe: "evolution-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.evolution" },
     { file: "LauncherRoute.tsx", recipe: "launcher-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.launcher" },
     { file: "SupervisedReviewRoute.tsx", recipe: "supervised-review-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.supervisedReview" },
     { file: "SelfEvolutionTrack.tsx", recipe: "evolution-self-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.evolutionSelf" },
@@ -129,5 +128,13 @@ describe("Wave 7A remaining workbench domain recipes", () => {
     expect(kernel).toContain("WORKBENCH_LAYOUT_IDS.kernelTaskCenter");
     expect(prompts).toContain('data-vui-domain-recipe="prompt-templates-workbench"');
     expect(prompts).toContain("WORKBENCH_LAYOUT_IDS.promptTemplates");
+  });
+
+  it("keeps retired evolution history on a plain read-only recipe without persisted panes", () => {
+    const history = readFileSync(resolve(routesRoot, "EvolutionRoute.tsx"), "utf8");
+    expect(history).toContain('data-vui-recipe="task-improvement-history"');
+    expect(history).toContain('domainRecipe="task-improvement-history"');
+    expect(history).not.toContain("data-vui-layout-id");
+    expect(history).not.toContain("WORKBENCH_LAYOUT_IDS.evolution");
   });
 });

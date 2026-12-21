@@ -490,6 +490,15 @@ TASK_DISPATCH_DEFAULT_TOOL_NAMES = (
     "finish_task_tool",
     "agent_message_tool",
 )
+# Ordinary sessions share these capabilities regardless of the role profile.
+# Experiments use existing tests and Git transactions, not a second scheduler.
+SESSION_IMPROVEMENT_TOOLS = (
+    "open_evolution_transaction_tool",
+    "close_evolution_transaction_tool",
+    "get_evolution_fitness_tool",
+    "explain_current_worktree_tool",
+    "run_test_for_tool",
+)
 _PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS = tuple(
     [
         *[

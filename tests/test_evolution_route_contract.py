@@ -58,26 +58,18 @@ JSON_ROUTE_FUNCTIONS = {
     "evolution_run_command_status",
     "evolution_worktree_runs",
     "evolution_worktree_active_run",
-    "evolution_start_worktree_run",
-    "self_evolution_start_worktree_run",
-    "self_observation_start_run",
     "self_observation_run",
     "self_observation_run_action",
-    "self_evolution_start_autonomous_run",
     "self_evolution_active_autonomous_run",
     "self_evolution_latest_autonomous_run",
     "self_evolution_autonomous_run",
     "self_evolution_autonomous_run_action",
-    "self_evolution_start_campaign",
     "self_evolution_active_campaign",
     "self_evolution_campaign",
     "self_evolution_campaign_action",
     "evolution_worktree_run",
     "evolution_worktree_run_action",
-    "evolution_start_run",
     "evolution_pause_run",
-    "evolution_resume_run",
-    "evolution_retry_run",
     "evolution_terminate_run",
     "evolution_delete_run",
     "evolution_run_action",
@@ -298,12 +290,5 @@ def test_evolution_json_routes_keep_unknown_fields(monkeypatch) -> None:
     assert active.status_code == 200
     assert active.json() is None
 
-    expected_run = {"runId": "run-1", "status": "running", "customRun": True}
-    monkeypatch.setattr(
-        evolution_routes,
-        "start_supervised_run",
-        lambda *_args, **_kwargs: expected_run,
-    )
-    started = client.post("/api/evolution/runs", json={"sourceKind": "dataset"})
-    assert started.status_code == 202
-    assert started.json() == expected_run
+    removed = client.post("/api/evolution/runs", json={"sourceKind": "dataset"})
+    assert removed.status_code == 405

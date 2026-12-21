@@ -13,7 +13,6 @@ import {
   Bell,
   BookOpen,
   Bot,
-  ChartNoAxesCombined,
   MessagesSquare,
   UsersRound,
   GitBranch,
@@ -153,7 +152,7 @@ import {
 import { hydrateWorkbenchUiPreferencesSync, startWorkbenchUiPreferencesSync } from "./workbenchUiPreferencesSync";
 import { WorkbenchStartupReadyContext } from "./workbenchStartupReady";
 import { startWorkbenchWindowMemory } from "./workbenchWindowMemory";
-import { isWorkbenchDomainEnabled, isWorkbenchModeEnabled } from "./workbenchContract";
+import { isWorkbenchDomainEnabled } from "./workbenchContract";
 import {
   appendReturnNavigationEntry,
   consumeReturnNavigationTarget,
@@ -228,26 +227,12 @@ const LazyAppShellSettingsMenu = lazy(() =>
     }),
 );
 
-/**
- * Prefix-active match for primary shell routes (/agents covers /agents/prompts).
- * P2 nav collapse: the aggregated Evolution entry also owns the legacy
- * supervised/self-evolution deep links.
- */
+/** Prefix-active match for primary shell routes (/agents covers /agents/prompts). */
 export function isShellPrimaryNavActive(pathname: string, to: string): boolean {
   const path = String(pathname || "").trim() || "/";
   const target = String(to || "").trim() || "/";
   if (target === "/") {
     return path === "/";
-  }
-  if (target === "/evolution/workspace") {
-    return (
-      path === "/evolution/workspace"
-      || path.startsWith("/evolution/workspace/")
-      || path === "/supervised-evolution"
-      || path.startsWith("/supervised-evolution/")
-      || path === "/self-evolution"
-      || path.startsWith("/self-evolution/")
-    );
   }
   return path === target || path.startsWith(`${target}/`);
 }
@@ -397,7 +382,7 @@ function preloadChatRouteForNav(trigger: "pointerenter" | "focus" | "click") {
   }
 }
 
-type PrimaryRoutePreloadKey = "teams" | "companions" | "evolution" | "memory" | "agents";
+type PrimaryRoutePreloadKey = "teams" | "companions" | "memory" | "agents";
 type PrimaryRoutePreloadTrigger = "pointerenter" | "focus";
 
 /**
@@ -415,7 +400,6 @@ function routerRouteChunkLoaders(): Promise<typeof import("./router")> {
 const primaryRoutePreloadLoaders: Record<PrimaryRoutePreloadKey, () => Promise<() => Promise<unknown>>> = {
   teams: () => routerRouteChunkLoaders().then((module) => module.loadTeamsRouteChunk),
   companions: () => routerRouteChunkLoaders().then((module) => module.loadCompanionsRouteChunk),
-  evolution: () => routerRouteChunkLoaders().then((module) => module.loadEvolutionRouteChunk),
   memory: () => routerRouteChunkLoaders().then((module) => module.loadMemoryRouteChunk),
   agents: () => routerRouteChunkLoaders().then((module) => module.loadAgentsRouteChunk),
 };
@@ -1380,8 +1364,6 @@ export function AppShell() {
   backendPidAtRestartRef.current = Number(backendHealthQuery.data?.pid || workbench?.backendPid || 0);
   const shutdownInFlight = workbench?.desiredState === "closed" && workbench?.observedState !== "closed";
   const chatEnabled = isWorkbenchDomainEnabled(configQuery.data, "chat");
-  const supervisedEvolutionEnabled = isWorkbenchModeEnabled(configQuery.data, "supervised_evolution");
-  const selfEvolutionEnabled = isWorkbenchModeEnabled(configQuery.data, "self_evolution");
   const settingsLabel = lang === "en" ? "Settings" : "设置";
   const settingsAndToolsLabel = settingsLabel;
   const activeConversationsLabel = lang === "en" ? "Active conversations" : "进行中的会话";
@@ -1410,9 +1392,7 @@ export function AppShell() {
     if (pathname.startsWith("/finance")) return lang === "en" ? "Investment assistant" : "炒股智能体";
     if (pathname.startsWith("/companions")) return t("navCompanions");
     if (pathname.startsWith("/chat")) return t("navChat");
-    if (pathname.startsWith("/supervised-evolution")) return t("navEvolution");
-    if (pathname.startsWith("/self-evolution")) return t("navEvolution");
-    if (pathname.startsWith("/evolution/workspace")) return t("navEvolution");
+    if (pathname.startsWith("/evolution/workspace")) return lang === "en" ? "Task improvement history" : "任务改进历史";
     if (pathname.startsWith("/teams")) return t("navTeams");
     if (pathname.startsWith("/platform-version")) return t("navPlatformVersion");
     if (pathname.startsWith("/kernel")) return "Kernel";
@@ -3246,24 +3226,6 @@ export function AppShell() {
           >
             {t("navTeams")}
           </VRouteLinkButton>
-          {supervisedEvolutionEnabled || selfEvolutionEnabled ? (
-            <VRouteLinkButton
-              chrome="shell-nav"
-              icon={<ChartNoAxesCombined size={16} aria-hidden="true" className="primaryNavIcon" />}
-              to="/evolution/workspace"
-              className={shellPrimaryNavClass(location.pathname, "/evolution/workspace")}
-              aria-current={isShellPrimaryNavActive(location.pathname, "/evolution/workspace") ? "page" : undefined}
-              onPointerEnter={() => preloadPrimaryRouteChunkForNav("evolution", "pointerenter")}
-              onFocus={() => preloadPrimaryRouteChunkForNav("evolution", "focus")}
-              onClick={(event) => handlePrimaryNavClick(event, "/evolution/workspace")}
-            >
-              {t("navEvolution")}
-            </VRouteLinkButton>
-          ) : (
-            <span className={`${styles.navLink} ${styles.navLinkDisabled}`} aria-disabled="true" title={lang === "en" ? "Evolution is disabled" : "进化未启用"}>
-              <ChartNoAxesCombined size={16} aria-hidden="true" className="primaryNavIcon" />{t("navEvolution")}
-            </span>
-          )}
           <VRouteLinkButton
             chrome="shell-nav"
             icon={<BookOpen size={16} aria-hidden="true" className="primaryNavIcon" />}
@@ -3582,11 +3544,6 @@ export function AppShell() {
                 }}
               />
               <VRouteLinkButton chrome="shell-nav" to="/teams" className={shellMobileNavClass(location.pathname, "/teams")} aria-current={isShellPrimaryNavActive(location.pathname, "/teams") ? "page" : undefined} onClick={closeUtilityMenu}>{t("navTeams")}</VRouteLinkButton>
-              {supervisedEvolutionEnabled || selfEvolutionEnabled ? (
-                <VRouteLinkButton chrome="shell-nav" to="/evolution/workspace" className={shellMobileNavClass(location.pathname, "/evolution/workspace")} aria-current={isShellPrimaryNavActive(location.pathname, "/evolution/workspace") ? "page" : undefined} onClick={closeUtilityMenu}>
-                  {t("navEvolution")}
-                </VRouteLinkButton>
-              ) : <span className={styles.mobileRouteLink} aria-disabled="true">{t("navEvolution")}</span>}
               <VRouteLinkButton chrome="shell-nav" to="/memory" className={shellMobileNavClass(location.pathname, "/memory")} aria-current={isShellPrimaryNavActive(location.pathname, "/memory") ? "page" : undefined} onClick={closeUtilityMenu}>{t("navMemory")}</VRouteLinkButton>
               <VRouteLinkButton chrome="shell-nav" to="/agents" className={shellMobileNavClass(location.pathname, "/agents")} aria-current={isShellPrimaryNavActive(location.pathname, "/agents") ? "page" : undefined} onClick={closeUtilityMenu}>{t("navAgents")}</VRouteLinkButton>
             </nav>

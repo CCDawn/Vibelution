@@ -39,7 +39,6 @@ describe("workbenchLayoutIds", () => {
       { file: "routes/ToolsRoute.tsx", token: "WORKBENCH_LAYOUT_IDS.tools" },
       { file: "routes/GitRoute.tsx", token: "WORKBENCH_LAYOUT_IDS.git" },
       { file: "routes/SupervisedReviewRoute.tsx", token: "WORKBENCH_LAYOUT_IDS.supervisedReview" },
-      { file: "routes/EvolutionRoute.tsx", token: "WORKBENCH_LAYOUT_IDS.evolution" },
       { file: "routes/SelfEvolutionTrack.tsx", token: "WORKBENCH_LAYOUT_IDS.evolutionSelf" },
       { file: "routes/chat/ChatSessionWorkbenchShell.tsx", token: "WORKBENCH_LAYOUT_IDS.chat" },
       { file: "routes/RuntimeScenesPane.tsx", token: "WORKBENCH_LAYOUT_IDS.logsRuntimeScenes" },

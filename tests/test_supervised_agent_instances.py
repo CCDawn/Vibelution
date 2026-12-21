@@ -22,6 +22,16 @@ from tests.helpers.system_agent_state import _seed_supervised_fixed_role_agents
 client = TestClient(create_app(), headers={CONTROL_TOKEN_HEADER: get_control_token()})
 
 
+@pytest.fixture
+def legacy_supervised_fixture(monkeypatch):
+    # Explicit historical rows for binding/model compatibility coverage.
+    monkeypatch.setattr(
+        agent_directory_service,
+        "_retired_self_evolution_role",
+        lambda _agent: "",
+    )
+
+
 def _use_tmp_project_root(tmp_path, monkeypatch):
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
@@ -123,58 +133,16 @@ def _stored_agent_allowed_tools(agent_id: str) -> list[str]:
     return list(policy.get("allowedTools") or [])
 
 
-def test_ensure_supervised_agent_instances_creates_fixed_role_agents_without_stealing_active_session(tmp_path, monkeypatch):
+def test_ensure_supervised_agent_instances_does_not_create_fixed_roles_or_steal_active_session(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(supervised_agent_service, "_current_config", lambda: _model_config())
     _seed_active_chat(tmp_path)
 
     agents = supervised_agent_service.ensure_supervised_agent_instances()
 
-    by_role = {agent["metadata"]["supervisedRole"]: agent for agent in agents}
-    assert set(by_role) == {"baseline", "candidate", "reviewer", "auditor", "judge"}
-    assert "profileId" not in by_role["baseline"]
-    assert by_role["baseline"]["llmBindings"]["dialogue"]["modelId"]
-    assert by_role["baseline"]["llmBindings"]["dialogue"]["modelId"] == "xiaomi_mimo_v2_5_pro_token_plan"
-    assert by_role["candidate"]["llmBindings"]["dialogue"]["modelId"] == "xiaomi_mimo_v2_5_pro_token_plan"
-    assert by_role["baseline"]["primaryMode"] == "supervised_evolution"
-    assert by_role["baseline"]["roleKey"] == "baseline"
-    assert by_role["baseline"]["promptTemplateId"] == "prompt-supervised-baseline"
-    assert "profileId" not in by_role["candidate"]
-    assert "profileId" not in by_role["reviewer"]
-    assert all(agent["directSessionId"] for agent in agents)
-    assert all(agent["metadata"]["agentMode"] == "supervised_evolution" for agent in agents)
-    assert all(agent["metadata"]["configSurface"] == "model_config" for agent in agents)
-    assert by_role["judge"]["metadata"]["protected"] is True
-    assert by_role["baseline"]["metadata"]["protected"] is False
-    assert "open_evolution_transaction_tool" in by_role["baseline"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "close_evolution_transaction_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "apply_patch_tool" not in by_role["baseline"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "write_file_tool" not in by_role["baseline"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "apply_patch_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "write_file_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "read_file_tool" not in by_role["baseline"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "read_file_tool" in by_role["candidate"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    for role_name in ("baseline", "candidate", "reviewer", "auditor", "judge"):
-        runtime_tools = by_role[role_name]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-        assert "agent_message_tool" in runtime_tools
-        assert "agent_directory_tool" in runtime_tools
-    judge_runtime_tools = by_role["judge"]["metadata"]["supervisedRoleContract"]["effectiveRuntimeTools"]
-    assert "cli_tool" not in judge_runtime_tools
-    assert "apply_patch_tool" not in judge_runtime_tools
-    assert "可复现" in by_role["baseline"]["personaProfile"]["personality"]
-    assert "spawn_agent_tool" in by_role["judge"]["taskProfile"]["avoidTasks"]
-
-    bindings = supervised_agent_service.supervised_agent_bindings()
-    assert "python_lint_tool" in bindings["baseline"]["effectiveRuntimeTools"]
-    assert "apply_patch_tool" not in bindings["baseline"]["effectiveRuntimeTools"]
-    assert "apply_patch_tool" in bindings["candidate"]["effectiveRuntimeTools"]
-    assert bindings["baseline"]["runtimeToolContract"]["persistentToolPolicy"] == "system_no_tools"
-    assert "agent_message_tool" in bindings["judge"]["effectiveRuntimeTools"]
-    assert "agent_directory_tool" in bindings["judge"]["effectiveRuntimeTools"]
-    assert "cli_tool" not in bindings["judge"]["effectiveRuntimeTools"]
-
-    state = load_chat_state(tmp_path)
-    assert state["active_conversation_id"] == "session-user"
+    assert agents == []
+    assert agent_directory_service.load_state()["agents"] == []
+    assert load_chat_state(tmp_path)["active_conversation_id"] == "session-user"
 
 
 def test_baseline_self_edit_grants_apply_patch_only_for_the_improvement_turn():
@@ -327,7 +295,7 @@ def test_supervised_runtime_grants_bypass_approval_without_overriding_persistent
     assert dict(
         (name, approval)
         for name, approval, _risk in non_supervised_authorization.decision.approval_requirements
-    )["open_evolution_transaction_tool"] == "on_request"
+    )["open_evolution_transaction_tool"] == "never"
 
 
 def test_self_evolution_runtime_grant_bypasses_approval_for_preallowed_tool():
@@ -367,10 +335,10 @@ def test_self_evolution_runtime_grant_bypasses_approval_for_preallowed_tool():
     assert persistent_policy["approvalOverrides"] == {}
 
 
-def test_supervised_runtime_tools_are_granted_only_during_role_runtime(tmp_path, monkeypatch):
+def test_supervised_runtime_tools_are_granted_only_during_role_runtime(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(supervised_agent_service, "_current_config", lambda: _model_config())
-    agents = supervised_agent_service.ensure_supervised_agent_instances()
+    agents = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "baseline")
     judge = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "judge")
     runtime_agents = {}
@@ -507,35 +475,21 @@ def test_default_session_and_empty_policies_keep_communication_contract():
     assert "approvalOverrides" not in runtime_empty
 
 
-def test_ensure_supervised_agent_instances_repairs_legacy_config_identity_without_persisting_tools(
-    tmp_path,
-    monkeypatch,
+def test_legacy_supervised_binding_runtime_uses_config_identity_without_persisting_tools(
+    tmp_path, monkeypatch, legacy_supervised_fixture,
 ):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    agents = supervised_agent_service.ensure_supervised_agent_instances()
+    agents = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "baseline")
     baseline_id = baseline["agentId"]
-
-    state = agent_directory_service.load_state()
-    stored_baseline = next(agent for agent in state["agents"] if agent["agentId"] == baseline_id)
-    stored_baseline["configRevision"] = 0
-    stored_baseline["configHash"] = ""
-    stored_baseline["permissionPreset"] = ""
-    agent_directory_service.save_state(state)
-
-    repaired_agents = supervised_agent_service.ensure_supervised_agent_instances()
-    repaired = next(
-        agent for agent in repaired_agents if agent["metadata"]["supervisedRole"] == "baseline"
-    )
-    repaired_state = agent_directory_service.load_state()
-    repaired_stored = next(
-        agent for agent in repaired_state["agents"] if agent["agentId"] == baseline_id
+    stored_baseline = next(
+        agent for agent in agent_directory_service.load_state()["agents"]
+        if agent["agentId"] == baseline_id
     )
 
-    assert repaired["agentId"] == baseline_id
-    assert repaired_stored["configRevision"] >= 1
-    assert repaired_stored["permissionPreset"] == "request_approval"
-    assert repaired_stored["configHash"] == agent_config_hash(repaired_stored)
+    assert stored_baseline["configRevision"] >= 1
+    assert stored_baseline["permissionPreset"] == "request_approval"
+    assert stored_baseline["configHash"] == agent_config_hash(stored_baseline)
     assert _stored_agent_allowed_tools(baseline_id) == []
 
     with agent_directory_service.active_agent_runtime(
@@ -548,53 +502,46 @@ def test_ensure_supervised_agent_instances_repairs_legacy_config_identity_withou
         authorization = tool_authorization_service.install_execution_authorization(report)
         try:
             assert authorization.config_revision >= 1
-            assert authorization.config_hash == repaired_stored["configHash"]
+            assert authorization.config_hash == stored_baseline["configHash"]
             assert authorization.permission_preset == "request_approval"
             assert "open_evolution_transaction_tool" in authorization.executable_tools
         finally:
             tool_authorization_service.clear_execution_authorization()
 
-    supervised_agent_service.ensure_supervised_agent_instances()
-    final_state = agent_directory_service.load_state()
-    final_stored = next(agent for agent in final_state["agents"] if agent["agentId"] == baseline_id)
-    assert final_stored["configRevision"] == repaired_stored["configRevision"]
-    assert final_stored["configHash"] == repaired_stored["configHash"]
+    assert supervised_agent_service.ensure_supervised_agent_instances() == []
+    final_stored = next(
+        agent for agent in agent_directory_service.load_state()["agents"]
+        if agent["agentId"] == baseline_id
+    )
+    assert final_stored["configRevision"] == stored_baseline["configRevision"]
+    assert final_stored["configHash"] == stored_baseline["configHash"]
     assert _stored_agent_allowed_tools(baseline_id) == []
 
 
-def test_ensure_supervised_agent_instances_preserves_agent_center_llm_binding(tmp_path, monkeypatch):
+def test_ensure_supervised_agent_instances_leaves_explicit_agent_binding_untouched(
+    tmp_path, monkeypatch, legacy_supervised_fixture,
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(supervised_agent_service, "_current_config", lambda: _model_config())
-    events = []
-    monkeypatch.setattr(
-        agent_directory_service,
-        "record_runtime_scene_event",
-        lambda *args, **kwargs: events.append((args, kwargs)) or {"accepted": True},
-    )
-
     first = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in first if agent["metadata"]["supervisedRole"] == "baseline")
     agent_directory_service.update_agent_instance(
         baseline["agentId"],
-        display_name="旧名称",
+        display_name="自定义绑定 Agent",
         llm_bindings={"dialogue": {"modelId": "model-primary"}},
-        metadata={"supervisedRoleLabel": "旧标签"},
     )
 
-    second = supervised_agent_service.ensure_supervised_agent_instances()
+    result = supervised_agent_service.ensure_supervised_agent_instances()
 
-    assert len(second) == len(first)
-    assert {agent["agentId"] for agent in second} == {agent["agentId"] for agent in first}
-    repaired = next(agent for agent in second if agent["metadata"]["supervisedRole"] == "baseline")
-    assert repaired["displayName"] != "监督进化基线 Agent"
-    assert "profileId" not in repaired
-    assert repaired["status"] == "active"
-    assert repaired["metadata"]["supervisedRoleLabel"] == "监督进化基线 Agent"
-    assert repaired["metadata"]["functionalDisplayName"] == "监督进化基线 Agent"
-    assert repaired["llmBindings"]["dialogue"]["modelId"] == "model-primary"
+    assert result == []
+    stored = agent_directory_service.get_agent(baseline["agentId"])
+    assert stored["displayName"] == "自定义绑定 Agent"
+    assert stored["llmBindings"]["dialogue"]["modelId"] == "model-primary"
 
 
-def test_ensure_supervised_agent_instances_uses_primary_profile_when_role_profile_missing(tmp_path, monkeypatch):
+def test_supervised_role_model_resolution_uses_primary_profile_when_role_profile_missing(
+    tmp_path, monkeypatch,
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(
         supervised_agent_service,
@@ -602,55 +549,37 @@ def test_ensure_supervised_agent_instances_uses_primary_profile_when_role_profil
         lambda: _model_config(include_supervised_profiles=False),
     )
 
-    agents = supervised_agent_service.ensure_supervised_agent_instances()
-
-    assert {
-        agent["llmBindings"]["dialogue"]["modelId"]
-        for agent in agents
-    } == {"deepseek_v4_pro"}
+    assert supervised_agent_service._supervised_role_model_id("baseline") == "deepseek_v4_pro"
 
 
-def test_ensure_supervised_agent_instances_cleans_stale_exclusions_before_slot_sync(tmp_path, monkeypatch):
+def test_ensure_supervised_agent_instances_does_not_rewrite_stale_mode_bindings(
+    tmp_path, monkeypatch,
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
-
-    agents = _seed_supervised_fixed_role_agents()
     mode = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
-    mode["slots"] = {role.role: "" for role in supervised_agent_service.SUPERVISED_AGENT_ROLES}
-    mode["excludedAgentIds"] = [
-        *(agent["agentId"] for agent in agents),
-        "agent-missing-supervised",
-    ]
+    stale = dict(mode)
+    stale["slots"] = {role.role: "" for role in supervised_agent_service.SUPERVISED_AGENT_ROLES}
+    stale["excludedAgentIds"] = ["agent-missing-supervised"]
+    stale["excludedSlots"] = ["baseline"]
     agent_mode_binding_service.save_mode_binding_state(
-        {
-            "schemaVersion": 1,
-            "modes": {"supervised_evolution": mode},
-        }
+        {"schemaVersion": 1, "modes": {"supervised_evolution": stale}}
     )
 
-    repaired = supervised_agent_service.ensure_supervised_agent_instances()
-    repaired_mode = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
-
-    assert {
-        role: agent_id
-        for role, agent_id in repaired_mode["slots"].items()
-        if role in {item.role for item in supervised_agent_service.SUPERVISED_AGENT_ROLES}
-    } == {
-        agent["metadata"]["supervisedRole"]: agent["agentId"]
-        for agent in repaired
-    }
-    assert all(agent["agentId"] not in repaired_mode["excludedAgentIds"] for agent in repaired)
-    assert "agent-missing-supervised" not in repaired_mode["excludedAgentIds"]
+    assert supervised_agent_service.ensure_supervised_agent_instances() == []
+    preserved = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
+    assert preserved["slots"]["baseline"] == ""
+    assert preserved["excludedAgentIds"] == ["agent-missing-supervised"]
+    assert "baseline" in preserved["excludedSlots"]
+    assert not any(
+        (agent.get("metadata") or {}).get("supervisedRole")
+        for agent in agent_directory_service.load_state()["agents"]
+    )
 
 
-def test_ensure_supervised_agent_instances_does_not_reactivate_archived_fixed_role(tmp_path, monkeypatch):
+def test_ensure_supervised_agent_instances_does_not_reactivate_archived_fixed_role(
+    tmp_path, monkeypatch, legacy_supervised_fixture,
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    events = []
-    monkeypatch.setattr(
-        supervised_agent_service,
-        "record_runtime_scene_event",
-        lambda *args, **kwargs: events.append((args, kwargs)) or {"accepted": True},
-    )
-
     first = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in first if agent["metadata"]["supervisedRole"] == "baseline")
     agent_mode_binding_service.remove_agent_from_mode_bindings(baseline["agentId"])
@@ -662,22 +591,16 @@ def test_ensure_supervised_agent_instances_does_not_reactivate_archived_fixed_ro
 
     second = supervised_agent_service.ensure_supervised_agent_instances()
 
+    assert second == []
     assert baseline["agentId"] not in {agent["agentId"] for agent in second}
     archived = agent_directory_service.get_agent(baseline["agentId"], include_archived=True)
     assert archived["status"] == "archived"
-    payload = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
-    assert payload["slots"]["baseline"] == ""
-    assert "baseline" in payload["excludedSlots"]
-    assert baseline["agentId"] not in payload["availableAgentIds"]
-    skipped_events = [
-        item for item in events if item[0][2] == "supervised.agent_instance.sync_skipped_excluded_slot"
-    ]
-    assert skipped_events[-1][1]["fields"]["agentId"] == baseline["agentId"]
 
 
-def test_ensure_supervised_agent_instances_restores_core_judge_without_duplicates(tmp_path, monkeypatch):
+def test_ensure_supervised_agent_instances_does_not_restore_archived_core_judge(
+    tmp_path, monkeypatch, legacy_supervised_fixture,
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
-
     first = _seed_supervised_fixed_role_agents()
     judge = next(agent for agent in first if agent["metadata"]["supervisedRole"] == "judge")
     agent_mode_binding_service.remove_agent_from_mode_bindings(judge["agentId"])
@@ -685,30 +608,20 @@ def test_ensure_supervised_agent_instances_restores_core_judge_without_duplicate
     for item in state["agents"]:
         if item["agentId"] == judge["agentId"]:
             item["status"] = "archived"
-            item["metadata"]["protected"] = False
     agent_directory_service.save_state(state)
-    tombstoned = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
-    assert tombstoned["slots"]["judge"] == ""
-    assert "judge" in tombstoned["excludedSlots"]
 
     second = supervised_agent_service.ensure_supervised_agent_instances()
 
+    assert second == []
     judges = [
-        agent
-        for agent in agent_directory_service.list_agents(include_archived=True)
+        agent for agent in agent_directory_service.list_agents(include_archived=True)
         if agent.get("metadata", {}).get("supervisedRole") == "judge"
     ]
     assert [agent["agentId"] for agent in judges] == [judge["agentId"]]
-    restored = next(agent for agent in second if agent["metadata"]["supervisedRole"] == "judge")
-    assert restored["agentId"] == judge["agentId"]
-    assert restored["status"] == "active"
-    assert restored["metadata"]["protected"] is True
-    payload = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["supervised_evolution"]
-    assert payload["slots"]["judge"] == judge["agentId"]
-    assert "judge" not in payload["excludedSlots"]
+    assert judges[0]["status"] == "archived"
 
 
-def test_agents_api_auto_syncs_supervised_agent_instances(tmp_path, monkeypatch):
+def test_agents_api_does_not_auto_create_supervised_agent_instances(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
 
     response = client.get("/api/agents")
@@ -719,10 +632,10 @@ def test_agents_api_auto_syncs_supervised_agent_instances(tmp_path, monkeypatch)
         for item in response.json()
         if isinstance(item.get("metadata"), dict) and item["metadata"].get("supervisedRole")
     }
-    assert roles == {"baseline", "candidate", "reviewer", "auditor", "judge"}
+    assert roles == set()
 
 
-def test_supervised_agent_bindings_are_run_safe_payloads(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_are_run_safe_payloads(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     _seed_supervised_fixed_role_agents()
 
@@ -748,7 +661,7 @@ def test_supervised_agent_bindings_are_run_safe_payloads(tmp_path, monkeypatch):
     assert all(binding["agentId"] for binding in bindings.values())
 
 
-def test_current_supervised_agent_bindings_snapshot_reads_current_config_without_sync(tmp_path, monkeypatch):
+def test_current_supervised_agent_bindings_snapshot_reads_current_config_without_sync(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     agents = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "baseline")
@@ -772,7 +685,7 @@ def test_current_supervised_agent_bindings_snapshot_reads_current_config_without
     assert snapshot["agentBindings"]["baseline"]["dialogueModelLabel"] == "model-primary"
 
 
-def test_supervised_agent_bindings_follow_mode_binding_slot_replacement(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_follow_mode_binding_slot_replacement(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     _seed_supervised_fixed_role_agents()
     replacement = agent_directory_service.create_agent_instance(
@@ -796,7 +709,7 @@ def test_supervised_agent_bindings_follow_mode_binding_slot_replacement(tmp_path
     assert agent_directory_service.get_agent(replacement["agentId"])["llmBindings"]["dialogue"]["modelId"] == "model-primary"
 
 
-def test_supervised_agent_bindings_ignore_stale_slot_warning_for_previous_agent(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_ignore_stale_slot_warning_for_previous_agent(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     agents = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "baseline")
@@ -820,7 +733,7 @@ def test_supervised_agent_bindings_ignore_stale_slot_warning_for_previous_agent(
     assert bindings["baseline"]["agentId"] == baseline["agentId"]
 
 
-def test_supervised_agent_bindings_block_archived_slot_replacement(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_block_archived_slot_replacement(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     _seed_supervised_fixed_role_agents()
     replacement = agent_directory_service.create_agent_instance(
@@ -840,7 +753,7 @@ def test_supervised_agent_bindings_block_archived_slot_replacement(tmp_path, mon
         supervised_agent_service.supervised_agent_bindings()
 
 
-def test_supervised_agent_bindings_block_missing_dialogue_model(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_block_missing_dialogue_model(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     agents = _seed_supervised_fixed_role_agents()
     baseline = next(agent for agent in agents if agent["metadata"]["supervisedRole"] == "baseline")
@@ -854,7 +767,7 @@ def test_supervised_agent_bindings_block_missing_dialogue_model(tmp_path, monkey
         supervised_agent_service.supervised_agent_bindings()
 
 
-def test_supervised_agent_bindings_repair_stale_fixed_role_models_to_current_profiles(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_repair_stale_fixed_role_models_to_current_profiles(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(
         supervised_agent_service,
@@ -886,7 +799,7 @@ def test_supervised_agent_bindings_repair_stale_fixed_role_models_to_current_pro
     } == {"deepseek_v4_pro"}
 
 
-def test_supervised_agent_bindings_block_unregistered_dialogue_model_on_custom_slot(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_block_unregistered_dialogue_model_on_custom_slot(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.setattr(
         supervised_agent_service,
@@ -920,7 +833,7 @@ def test_supervised_agent_bindings_block_unregistered_dialogue_model_on_custom_s
         supervised_agent_service.supervised_agent_bindings()
 
 
-def test_supervised_agent_bindings_block_missing_dialogue_model_api_key(tmp_path, monkeypatch):
+def test_supervised_agent_bindings_block_missing_dialogue_model_api_key(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     monkeypatch.delenv("SUPERVISED_MODEL_KEY", raising=False)
     monkeypatch.delenv("VIBELUTION_ENABLE_USER_ENV_FALLBACK", raising=False)
@@ -977,15 +890,16 @@ def test_supervised_agent_bindings_block_missing_dialogue_model_api_key(tmp_path
         supervised_agent_service.supervised_agent_bindings()
 
 
-def test_child_process_agent_runtime_injects_supervised_env_tool_grants(tmp_path, monkeypatch):
+def test_child_process_agent_runtime_injects_supervised_env_tool_grants(tmp_path, monkeypatch, legacy_supervised_fixture):
     _use_tmp_project_root(tmp_path, monkeypatch)
     baseline = next(
         agent
-        for agent in supervised_agent_service.ensure_supervised_agent_instances()
+        for agent in _seed_supervised_fixed_role_agents()
         if agent["metadata"]["supervisedRole"] == "baseline"
     )
     agent_directory_service.update_agent_instance(
         baseline["agentId"],
+        direct_session_id="session-supervised-baseline",
         tool_policy={"allowedTools": ["read_file_tool"]},
         supervision_policy={
             "supervisionEnabled": True,
@@ -994,6 +908,7 @@ def test_child_process_agent_runtime_injects_supervised_env_tool_grants(tmp_path
             "evidenceLevel": "strict",
         },
     )
+    baseline = agent_directory_service.get_agent(baseline["agentId"])
     monkeypatch.setenv("VIBELUTION_AGENT_ID", baseline["agentId"])
     monkeypatch.setenv("VIBELUTION_AGENT_DIRECT_SESSION_ID", baseline["directSessionId"])
     monkeypatch.setenv("VIBELUTION_SUPERVISED_ROLE", "baseline")

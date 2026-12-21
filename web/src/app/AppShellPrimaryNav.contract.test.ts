@@ -6,18 +6,17 @@ import menuSource from "./SpecialistAgentMenu.tsx?raw";
 import settingsMenuSource from "./AppShellSettingsMenu.tsx?raw";
 import paletteSource from "./GlobalCommandSurfaces.tsx?raw";
 
-/** Top bar stays six slots. The companions slot is the specialist menu. */
+/** Top bar keeps five slots. The companions slot is the specialist menu. */
 const PRIMARY_NAV_SLOTS = [
   'to="/chat"',
   "<SpecialistAgentMenu",
   'to="/teams"',
-  'to="/evolution/workspace"',
   'to="/memory"',
   'to="/agents"',
 ];
 
-describe("AppShell primary nav collapse (P2: 8 -> 6 entries)", () => {
-  it("renders the six primary entries in the approved order", () => {
+describe("AppShell primary nav after standalone evolution retirement", () => {
+  it("renders the five primary entries in the approved order", () => {
     let cursor = -1;
     for (const token of [...PRIMARY_NAV_SLOTS, ...PRIMARY_NAV_SLOTS]) {
       const found = appShellSource.indexOf(token, cursor + 1);
@@ -38,37 +37,35 @@ describe("AppShell primary nav collapse (P2: 8 -> 6 entries)", () => {
     }
   });
 
-  it("retires the supervised/self-evolution and kernel top-level entries", () => {
+  it("retires evolution and kernel top-level entries", () => {
+    expect(appShellSource).not.toContain('to="/evolution/workspace"');
     expect(appShellSource).not.toContain('to="/supervised-evolution"');
     expect(appShellSource).not.toContain('to="/self-evolution"');
     expect(appShellSource).not.toContain('to="/kernel"');
+    expect(appShellSource).not.toContain("ChartNoAxesCombined");
+    expect(appShellSource).not.toContain("supervisedEvolutionEnabled");
+    expect(appShellSource).not.toContain("selfEvolutionEnabled");
     // Kernel survives as a settings-gear entry instead of disappearing.
     expect(settingsMenuSource).toContain('to="/kernel"');
     expect(settingsMenuSource).toContain("<Cpu size={16} />");
   });
 
-  it("gates the aggregated Evolution entry on either evolution mode flag", () => {
-    expect(appShellSource).toContain("supervisedEvolutionEnabled || selfEvolutionEnabled");
-    expect(appShellSource).toContain('t("navEvolution")');
-  });
-
-  it("keeps the legacy supervised/self deep links active under the Evolution entry", () => {
-    expect(isShellPrimaryNavActive("/evolution/workspace", "/evolution/workspace")).toBe(true);
-    expect(isShellPrimaryNavActive("/supervised-evolution", "/evolution/workspace")).toBe(true);
-    expect(isShellPrimaryNavActive("/supervised-evolution/library", "/evolution/workspace")).toBe(true);
-    expect(isShellPrimaryNavActive("/self-evolution", "/evolution/workspace")).toBe(true);
+  it("does not make legacy evolution links active under ordinary navigation", () => {
+    expect(isShellPrimaryNavActive("/supervised-evolution", "/chat")).toBe(false);
+    expect(isShellPrimaryNavActive("/supervised-evolution/library", "/teams")).toBe(false);
+    expect(isShellPrimaryNavActive("/self-evolution", "/chat")).toBe(false);
     expect(isShellPrimaryNavActive("/teams", "/evolution/workspace")).toBe(false);
     expect(isShellPrimaryNavActive("/chat", "/evolution/workspace")).toBe(false);
   });
 
   it("keeps palette order with finance beside companions", () => {
-    expect(paletteSource).toContain('to: "/evolution/workspace"');
+    expect(paletteSource).not.toContain('to: "/evolution/workspace"');
     expect(paletteSource).not.toContain('to: "/supervised-evolution"');
     expect(paletteSource).not.toContain('to: "/self-evolution"');
-    expect(paletteSource).toContain('t("navEvolution")');
+    expect(paletteSource).not.toContain('t("navEvolution")');
     // Palette order mirrors the primary nav order (Kernel stays palette-only).
     let cursor = -1;
-    for (const to of ["/chat", "/finance", "/companions", "/teams", "/evolution/workspace", "/memory", "/agents"]) {
+    for (const to of ["/chat", "/finance", "/companions", "/teams", "/memory", "/agents"]) {
       const found = paletteSource.indexOf(`to: "${to}"`, cursor + 1);
       expect(found, `palette entry ${to} order`).toBeGreaterThan(cursor);
       cursor = found;

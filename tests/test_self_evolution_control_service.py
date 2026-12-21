@@ -13,7 +13,6 @@ from core.infrastructure.feature_gate import FeatureDecision
 from core.orchestration.turn_runtime import prepare_agent_turn_runtime
 from core.web.app import create_app
 from core.web.control import CONTROL_TOKEN_HEADER, get_control_token
-from core.web.routes import evolution as evolution_routes
 from core.web.services import (
     agent_directory_service,
     agent_mode_binding_service,
@@ -26,6 +25,47 @@ pytestmark = pytest.mark.serial
 
 
 client = TestClient(create_app(), headers={CONTROL_TOKEN_HEADER: get_control_token()})
+
+
+def _seed_legacy_self_evolution_agents(monkeypatch):
+    """Create explicit historical role rows for binding/control compatibility."""
+
+    monkeypatch.setattr(
+        agent_directory_service,
+        "_retired_self_evolution_role",
+        lambda _agent: "",
+    )
+    agents = {}
+    for role_info in service.SELF_EVOLUTION_AGENT_ROLES:
+        role = str(role_info["role"])
+        label = str(role_info["label"])
+        agent = agent_directory_service.create_agent_instance(
+            display_name=label,
+            llm_bindings=session_service.llm_bindings_for_profile_id("primary"),
+            primary_mode="self_evolution",
+            role_key=role,
+            prompt_template_id=str(role_info.get("promptTemplateId") or ""),
+            direct_session_id=service.self_evolution_role_direct_session_id(role),
+            created_by="self_evolution",
+            metadata={
+                "agentMode": "self_evolution",
+                "configSurface": "model_config",
+                "fixedRole": True,
+                "selfEvolutionRole": role,
+                "selfEvolutionRoleLabel": label,
+                "functionalDisplayName": label,
+            },
+        )
+        agents[role] = agent
+    slots = {role: str(agent["agentId"]) for role, agent in agents.items()}
+    agent_mode_binding_service.update_mode_binding(
+        "self_evolution",
+        default_agent_id=slots["executor"],
+        available_agent_ids=list(slots.values()),
+        slots=slots,
+        excluded_slots=[],
+    )
+    return agents
 
 
 @pytest.fixture(autouse=True)
@@ -766,32 +806,29 @@ def test_runtime_manager_start_self_evolution_allows_readonly_chat_session(monke
     ]
 
 
-def test_self_evolution_agent_bindings_create_fixed_role_slots(tmp_path, monkeypatch):
+def test_self_evolution_agent_bindings_resolve_explicit_legacy_role_slots(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
 
+    seeded = _seed_legacy_self_evolution_agents(monkeypatch)
     bindings = service.self_evolution_agent_bindings()
 
     assert set(bindings) == {"executor", "reviewer", "observer"}
     assert bindings["executor"]["promptTemplateId"] == "prompt-self-executor"
     assert bindings["reviewer"]["promptTemplateId"] == "prompt-self-reviewer"
     assert bindings["observer"]["promptTemplateId"] == ""
+    assert bindings["executor"]["agentId"] == seeded["executor"]["agentId"]
     payload = agent_mode_binding_service.get_mode_bindings_payload()
     assert payload["modes"]["self_evolution"]["slots"]["executor"] == bindings["executor"]["agentId"]
     assert payload["modes"]["self_evolution"]["slots"]["observer"] == bindings["observer"]["agentId"]
 
 
 def test_first_self_evolution_config_read_preserves_explicitly_selected_session(tmp_path, monkeypatch):
-    """First-time background role seeding must not steal the active session pointer.
+    """Reading self-evolution bindings must not seed roles or steal the active chat."""
 
-    A user with an explicitly selected chat session reads the self-evolution
-    role config; the seed session creation behind that read runs with
-    ``activate=False`` so the server-side active session stays on the user's
-    chat (ISS-048 regression).
-    """
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
@@ -801,9 +838,14 @@ def test_first_self_evolution_config_read_preserves_explicitly_selected_session(
     user_session = session_service.create_chat_session(title="User chat", created_by="user")
     assert session_service.load_active_conversation_id(tmp_path) == user_session["id"]
 
-    service.self_evolution_agent_bindings()
+    assert service.ensure_self_evolution_agent_instances() == []
+    with pytest.raises(service.SelfEvolutionRunValidationError):
+        service.self_evolution_agent_bindings()
 
-    assert set(service.self_evolution_agent_bindings()) == {"executor", "reviewer", "observer"}
+    assert not any(
+        (agent.get("metadata") or {}).get("selfEvolutionRole")
+        for agent in agent_directory_service.load_state()["agents"]
+    )
     assert session_service.load_active_conversation_id(tmp_path) == user_session["id"]
 
 
@@ -813,11 +855,12 @@ def test_self_evolution_agent_bindings_reuse_valid_slots_without_full_role_repai
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
     expected = service.self_evolution_agent_bindings()
 
     def fail_full_repair():
-        raise AssertionError("valid fixed-role bindings must not enter the full repair path")
+        raise AssertionError("valid role bindings must not enter the retired repair path")
 
     monkeypatch.setattr(service, "ensure_self_evolution_agent_instances", fail_full_repair)
 
@@ -832,6 +875,7 @@ def test_self_observation_agent_binding_ignores_stale_non_observer_and_retired_s
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
     bindings = service.self_evolution_agent_bindings()
     observer_id = bindings["observer"]["agentId"]
@@ -850,14 +894,15 @@ def test_self_observation_agent_binding_ignores_stale_non_observer_and_retired_s
     assert "summarizer" not in repaired["slots"]
 
 
-def test_self_evolution_agent_repair_preserves_all_fixed_roles(tmp_path, monkeypatch):
+def test_ensure_self_evolution_agent_instances_preserves_explicit_legacy_roles(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
-    service.ensure_self_evolution_agent_instances()
+    assert service.ensure_self_evolution_agent_instances() == []
     session_service.list_sessions()
     agents = [
         agent
@@ -878,8 +923,8 @@ def test_self_evolution_fixed_roles_get_executable_and_observer_tool_policies(tm
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
-    service.ensure_self_evolution_agent_instances()
     state = agent_directory_service.load_state()
     agents = {
         agent["roleKey"]: agent
@@ -887,7 +932,10 @@ def test_self_evolution_fixed_roles_get_executable_and_observer_tool_policies(tm
         if agent.get("primaryMode") == "self_evolution"
     }
 
-    for role in ("executor", "reviewer"):
+    reviewer = state["toolPolicies"][agents["reviewer"]["toolPolicyId"]]
+    assert reviewer["mutationAccess"] == "none"
+    assert {"cli_tool", "apply_patch_tool"}.isdisjoint(reviewer["allowedTools"])
+    for role in ("executor",):
         policy = state["toolPolicies"][agents[role]["toolPolicyId"]]
         assert {"cli_tool", "apply_patch_tool", "run_test_for_tool"}.issubset(policy["allowedTools"])
         assert "cli_agent_run_tool" not in policy["allowedTools"]
@@ -900,125 +948,94 @@ def test_self_evolution_fixed_roles_get_executable_and_observer_tool_policies(tm
     assert observer_policy["mutationAccess"] == "none"
 
 
-def test_self_evolution_fixed_roles_get_stable_direct_session_ids(tmp_path, monkeypatch):
+def test_self_evolution_fixed_roles_expose_stable_direct_session_ids(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
-    service.ensure_self_evolution_agent_instances()
-    by_role = {
-        agent["roleKey"]: agent
-        for agent in agent_directory_service.load_state()["agents"]
-        if agent.get("primaryMode") == "self_evolution"
-    }
+    bindings = service.self_evolution_agent_bindings()
     expected = {
         role: service.self_evolution_role_direct_session_id(role)
         for role in ("executor", "reviewer", "observer")
     }
 
-    # Tool authorization requires a non-empty sessionId; background fixed roles
-    # use a stable per-role direct-session domain.
     for role, expected_id in expected.items():
-        assert by_role[role]["directSessionId"] == expected_id
-
-    # Empty legacy values are repaired on the next ensure, and valid values stay put.
-    agent_directory_service.update_agent_instance(by_role["observer"]["agentId"], direct_session_id="")
-    service.ensure_self_evolution_agent_instances()
-    repaired = {
-        agent["roleKey"]: agent
-        for agent in agent_directory_service.load_state()["agents"]
-        if agent.get("primaryMode") == "self_evolution"
-    }
-    for role, expected_id in expected.items():
-        assert repaired[role]["directSessionId"] == expected_id
+        assert bindings[role]["directSessionId"] == expected_id
+    assert service.self_evolution_agent_bindings() == bindings
 
 
-def test_self_evolution_bindings_repair_missing_direct_session_ids(tmp_path, monkeypatch):
+def test_self_evolution_bindings_surface_missing_direct_session_id_without_provisioning(
+    tmp_path, monkeypatch,
+):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
+    seeded = _seed_legacy_self_evolution_agents(monkeypatch)
+    executor_id = seeded["executor"]["agentId"]
+    agent_directory_service.update_agent_instance(executor_id, direct_session_id="")
 
-    service.ensure_self_evolution_agent_instances()
-    by_role = {
-        agent["roleKey"]: agent
-        for agent in agent_directory_service.load_state()["agents"]
-        if agent.get("primaryMode") == "self_evolution"
-    }
-    # Simulate fixed-role Agents created before direct-session domains existed.
-    agent_directory_service.update_agent_instance(by_role["executor"]["agentId"], direct_session_id="")
-
-    # Resolving bindings must repair the missing domain instead of reusing the slot.
     bindings = service.self_evolution_agent_bindings()
 
-    assert bindings["executor"]["directSessionId"] == service.self_evolution_role_direct_session_id("executor")
-    repaired = {
-        agent["roleKey"]: agent
+    assert bindings["executor"]["directSessionId"] == ""
+    stored = agent_directory_service.get_agent(executor_id, include_archived=False)
+    assert stored["directSessionId"] == ""
+    assert {
+        (agent.get("metadata") or {}).get("selfEvolutionRole")
         for agent in agent_directory_service.load_state()["agents"]
-        if agent.get("primaryMode") == "self_evolution"
-    }
-    for role in ("executor", "reviewer", "observer"):
-        assert repaired[role]["directSessionId"] == service.self_evolution_role_direct_session_id(role)
+        if (agent.get("metadata") or {}).get("selfEvolutionRole")
+    } == {"executor", "reviewer", "observer"}
 
 
-def test_self_observation_agent_binding_repairs_missing_direct_session_id(tmp_path, monkeypatch):
+def test_self_observation_agent_binding_surfaces_missing_direct_session_id(
+    tmp_path, monkeypatch,
+):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
-
-    service.self_evolution_agent_bindings()
-    by_role = {
-        agent["roleKey"]: agent
-        for agent in agent_directory_service.load_state()["agents"]
-        if agent.get("primaryMode") == "self_evolution"
-    }
-    agent_directory_service.update_agent_instance(by_role["observer"]["agentId"], direct_session_id="")
+    seeded = _seed_legacy_self_evolution_agents(monkeypatch)
+    observer_id = seeded["observer"]["agentId"]
+    agent_directory_service.update_agent_instance(observer_id, direct_session_id="")
 
     observer_binding = service.self_observation_agent_binding()
 
-    assert observer_binding["directSessionId"] == service.self_evolution_role_direct_session_id("observer")
+    assert observer_binding["directSessionId"] == ""
+    stored = agent_directory_service.get_agent(observer_id, include_archived=False)
+    assert stored["directSessionId"] == ""
+    assert {
+        (agent.get("metadata") or {}).get("selfEvolutionRole")
+        for agent in agent_directory_service.load_state()["agents"]
+        if (agent.get("metadata") or {}).get("selfEvolutionRole")
+    } == {"executor", "reviewer", "observer"}
 
 
-def test_self_evolution_agent_repair_does_not_reactivate_archived_fixed_role(tmp_path, monkeypatch):
+def test_self_evolution_ensure_does_not_reactivate_archived_fixed_role(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(service, "ROLLBACK_ROOT", tmp_path / "workspace" / "web_self_evolution")
     monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
-    events = []
-    monkeypatch.setattr(
-        service,
-        "record_runtime_scene_event",
-        lambda *args, **kwargs: events.append((args, kwargs)) or {"accepted": True},
-    )
-
-    first = service.ensure_self_evolution_agent_instances()
-    executor = next(agent for agent in first if agent["roleKey"] == "executor")
-    agent_mode_binding_service.remove_agent_from_mode_bindings(executor["agentId"])
-    state = agent_directory_service.load_state()
-    for agent in state["agents"]:
-        if agent["agentId"] == executor["agentId"]:
-            agent["status"] = "archived"
-            agent["archivedAt"] = "2026-06-20T00:00:00+00:00"
-            break
-    agent_directory_service.save_state(state)
+    with monkeypatch.context() as legacy:
+        executor = _seed_legacy_self_evolution_agents(legacy)["executor"]
+    # Simulate a process restart after upgrading the old registry.
+    monkeypatch.setattr(agent_directory_service, "_REPAIRED_RECORD_SHAS", {})
+    agent_directory_service.repair_agent_directory()
 
     second = service.ensure_self_evolution_agent_instances()
 
-    assert executor["agentId"] not in {agent["agentId"] for agent in second}
-    assert agent_directory_service.get_agent(executor["agentId"], include_archived=True)["status"] == "archived"
-    payload = agent_mode_binding_service.get_mode_bindings_payload()["modes"]["self_evolution"]
-    assert payload["slots"]["executor"] == ""
-    assert "executor" in payload["excludedSlots"]
-    assert executor["agentId"] not in payload["availableAgentIds"]
-    skipped_events = [item for item in events if item[0][2] == "self_evolution.agent_instance.sync_skipped"]
-    assert skipped_events[-1][1]["fields"]["agentId"] == executor["agentId"]
-    assert skipped_events[-1][1]["fields"]["reason"] == "mode_binding_slot_excluded"
+    assert second == []
+    archived = agent_directory_service.get_agent(executor["agentId"], include_archived=True)
+    assert archived["status"] == "archived"
+    assert executor["agentId"] not in {
+        agent["agentId"]
+        for agent in agent_directory_service.list_agents(include_archived=False)
+    }
 
 
 def test_self_evolution_agent_bindings_block_archived_slot_replacement(tmp_path, monkeypatch):
@@ -1066,6 +1083,7 @@ def test_start_self_evolution_run_snapshot_includes_agent_bindings(tmp_path, mon
     monkeypatch.setattr(service, "get_active_supervised_worktree_run", lambda: None)
     monkeypatch.setattr(service, "_capture_preflight_state", lambda run_id: {"runDir": "", "backupDir": "", "manifestPath": "", "baseRev": ""})
     monkeypatch.setattr(service._RUN_EXECUTOR, "submit", lambda *args, **kwargs: None)
+    _seed_legacy_self_evolution_agents(monkeypatch)
 
     snapshot = service.start_self_evolution_run({"goal": "只读观察"})
 
@@ -1210,6 +1228,7 @@ def test_self_evolution_turn_runs_executor_then_reviewer_with_context_packets(tm
         ),
     )
 
+    _seed_legacy_self_evolution_agents(monkeypatch)
     bindings = service.self_evolution_agent_bindings()
     agent_directory_service.update_agent_instance(
         bindings["executor"]["agentId"],
@@ -1383,16 +1402,7 @@ def test_start_self_evolution_worktree_run_routes_any_goal_to_reviewed_worktree(
     assert calls[0]["requiresSupervisedReview"] is True
 
 
-def test_self_evolution_worktree_run_route_forwards_to_service(monkeypatch):
-    calls: list[dict] = []
-    snapshot = {"runId": "swte-route", "status": "queued"}
-
-    monkeypatch.setattr(
-        evolution_routes,
-        "start_self_evolution_worktree_run",
-        lambda payload: calls.append(copy.deepcopy(payload)) or snapshot,
-    )
-
+def test_self_evolution_worktree_run_route_is_removed():
     response = client.post(
         "/api/evolution/self/worktree-runs",
         json={
@@ -1402,11 +1412,7 @@ def test_self_evolution_worktree_run_route_forwards_to_service(monkeypatch):
         },
     )
 
-    assert response.status_code == 202
-    assert response.json() == snapshot
-    assert calls[0]["goal"] == "修复自进化候选回流并提交"
-    assert calls[0]["bundleName"] == "closed_loop_v1"
-    assert calls[0]["mode"] == "manual"
+    assert response.status_code == 405
 
 
 @pytest.mark.parametrize(

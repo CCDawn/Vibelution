@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import apiSource from "./evolution.ts?raw";
 import proposalSource from "../routes/evolution/useEvolutionProposalMutations.ts?raw";
-import runSource from "../routes/evolution/useEvolutionRunMutations.ts?raw";
 import routeSource from "../routes/EvolutionRoute.tsx?raw";
 import reviewSource from "../routes/SupervisedReviewRoute.tsx?raw";
 import controlsSource from "../routes/SupervisedWorkspaceControls.tsx?raw";
@@ -17,9 +16,9 @@ describe("evolution catalog API", () => {
     expect(apiSource).toContain("export function updateEvolutionProposal");
     expect(apiSource).toContain("export function deleteEvolutionProposal");
     expect(apiSource).toContain("export function bulkDeleteEvolutionProposals");
-    expect(apiSource).toContain("export function createEvolutionWorktreeRun");
-    expect(apiSource).toContain("export function createSelfEvolutionWorktreeRun");
-    expect(apiSource).toContain("export function startSelfObservationRun");
+    expect(apiSource).not.toContain("export function createEvolutionWorktreeRun");
+    expect(apiSource).not.toContain("export function createSelfEvolutionWorktreeRun");
+    expect(apiSource).not.toContain("export function startSelfObservationRun");
     expect(apiSource).toContain("export function postSelfObservationRunAction");
     expect(apiSource).toContain("export function deleteSelfEvolutionHistory");
     expect(apiSource).toContain("export function postEvolutionRunAction");
@@ -35,31 +34,30 @@ describe("evolution catalog API", () => {
     expect(apiSource).toContain('"/api/evolution/self/workspace-snapshot"');
     expect(apiSource).toContain("/api/evolution/self/observation-runs/${encodeURIComponent(runId)}");
     expect(apiSource).toContain("export function fetchEvolutionLibrary");
-    expect(apiSource).toContain("export function startEvolutionRun");
+    expect(apiSource).not.toContain("export function startEvolutionRun");
     expect(apiSource).toContain("export function fetchSelfEvolutionOverview");
   });
 
-  it("keeps EvolutionRoute and mutations free of evolution JSON paths", () => {
-    expect(routeSource).toContain("fetchEvolutionWorkspaceSnapshot<");
+  it("keeps EvolutionRoute on read-only history transports and mutations on named transports", () => {
+    expect(routeSource).toContain("listEvolutionWorktreeRuns<");
+    expect(routeSource).toContain("fetchEvolutionRuns<");
+    expect(routeSource).toContain("fetchEvolutionLibrary<");
+    expect(routeSource).toContain("fetchSelfEvolutionTransactions<");
+    expect(routeSource).toContain("fetchSelfEvolutionAutonomousLatestRun<");
+    expect(routeSource).toContain("fetchEvolutionWorktreeRun<");
     expect(routeSource).toContain("fetchEvolutionWorkbench<");
-    expect(routeSource).toContain("fetchSelfEvolutionWorkspaceSnapshot<");
-    expect(routeSource).toContain("fetchSelfObservationRun<");
-    expect(routeSource).toContain("fetchEvolutionProposalDetail<");
-    expect(routeSource).toContain('new EventSource("/api/evolution/active-run/events")');
+    expect(routeSource).not.toContain("fetchEvolutionWorkspaceSnapshot");
+    expect(routeSource).not.toContain("fetchSelfEvolutionWorkspaceSnapshot");
+    expect(routeSource).not.toContain("fetchSelfObservationRun");
+    expect(routeSource).not.toContain("EventSource");
+    expect(routeSource).not.toContain("useEvolutionRunMutations");
     expect(routeSource).not.toContain("/api/evolution/workspace-snapshot");
     expect(routeSource).not.toContain("/api/evolution/workbench");
+    expect(routeSource).not.toContain("/api/evolution/");
     expect(proposalSource).toContain("updateEvolutionProposal<");
     expect(proposalSource).toContain("deleteEvolutionProposal<");
     expect(proposalSource).toContain("bulkDeleteEvolutionProposals<");
     expect(proposalSource).not.toContain("/api/evolution/");
-    expect(runSource).toContain("createEvolutionWorktreeRun<");
-    expect(runSource).toContain("createSelfEvolutionWorktreeRun<");
-    expect(runSource).toContain("startSelfObservationRun<");
-    expect(runSource).toContain("postSelfObservationRunAction<");
-    expect(runSource).toContain("deleteSelfEvolutionHistory<");
-    expect(runSource).toContain("postEvolutionRunAction<");
-    expect(runSource).toContain("postEvolutionWorktreeRunAction<");
-    expect(runSource).not.toContain("/api/evolution/");
   });
 
   it("keeps supervised review and workspace controls on named evolution transports", () => {
@@ -73,16 +71,11 @@ describe("evolution catalog API", () => {
     expect(controlsSource).not.toContain("/api/evolution/");
   });
 
-  it("polls the full workbench payload at low frequency instead of every cycle", () => {
+  it("keeps review polling low-frequency while the history viewer stays one-shot", () => {
     expect(apiSource).toContain("export const EVOLUTION_WORKBENCH_POLL_INTERVAL_MS = 60_000");
-    expect(routeSource).toContain(
-      "refetchInterval: resolvePollingInterval(pageVisible, EVOLUTION_WORKBENCH_POLL_INTERVAL_MS)",
-    );
+    expect(routeSource).not.toContain("refetchInterval");
     expect(reviewSource).toContain(
       "refetchInterval: resolvePollingInterval(pageVisible, EVOLUTION_WORKBENCH_POLL_INTERVAL_MS)",
-    );
-    expect(routeSource).not.toMatch(
-      /queryKeys\.evolutionWorkbench\(\)[\s\S]{0,400}refetchInterval: resolvePollingInterval\(pageVisible, (8_000|15_000)\)/,
     );
     expect(reviewSource).not.toMatch(
       /queryKeys\.evolutionWorkbench\(\)[\s\S]{0,400}refetchInterval: resolvePollingInterval\(pageVisible, (8_000|15_000)\)/,

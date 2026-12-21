@@ -1388,33 +1388,16 @@ def test_evolution_workbench_exposes_formal_supervised_evidence_root(tmp_path, m
     assert payload["storage"]["activeEvidenceRoot"] != str(repo_evidence_root.resolve())
     assert payload["savedState"]["storage"]["formalEvidenceRoot"] == str(formal_evidence_root.resolve())
     assert payload["savedState"]["bundleName"] == "formal_launchable_bundle"
-
-
-def test_supervised_worktree_run_route_returns_validation_error_for_missing_bundle(tmp_path, monkeypatch):
-    formal_workspace = tmp_path / "formal_workspace"
-    monkeypatch.setattr(developer_sandbox, "resolve_workspace_home", lambda *args, **kwargs: formal_workspace)
-    monkeypatch.setattr(supervised_worktree_evolution_service, "PROJECT_ROOT", Path(__file__).resolve().parents[1])
-    monkeypatch.setattr(
-        supervised_worktree_evolution_service,
-        "_raise_if_lease_conflict",
-        lambda *, lang: None,
-    )
-
+def test_supervised_worktree_start_route_is_removed():
     response = client.post(
         "/api/evolution/worktree-runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "missing_bundle_v1",
-            "executionMode": "simulation",
-            "mode": "manual",
-        },
+        json={"sourceKind": "bundle", "bundleName": "missing_bundle_v1"},
     )
+    assert response.status_code == 405
 
-    assert response.status_code == 422
-    assert "missing_bundle_v1" in response.json()["detail"]
 
 @pytest.mark.slow
-def test_supervised_worktree_run_routes_start_and_list_simulation(tmp_path, monkeypatch):
+def test_supervised_worktree_history_routes_serve_simulation_started_by_service(tmp_path, monkeypatch):
     scene_dir = _seed_runtime_scene_bundle(tmp_path, scene_id="scene-worktree-start", status="running")
     launcher_state_path = tmp_path / ".runtime" / "launcher" / "state.json"
     launcher_state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1487,19 +1470,24 @@ def test_supervised_worktree_run_routes_start_and_list_simulation(tmp_path, monk
     monkeypatch.setattr(supervised_worktree_evolution_service, "_RUN_EXECUTOR", ImmediateExecutor())
     monkeypatch.setattr(supervised_worktree_evolution_service, "_default_worktree_factory", fake_worktree_factory)
 
-    start_response = client.post(
-        "/api/evolution/worktree-runs",
-        json={
+    start_payload = supervised_worktree_evolution_service.start_supervised_worktree_run(
+        {
             "sourceKind": "bundle",
+            "datasetName": "",
+            "datasetLimit": None,
             "bundleName": "closed_loop_v1",
+            "keepWorktree": True,
             "mode": "auto",
+            "approvalMode": "human",
+            "executionMode": "simulation",
+            "confirmRealLlmCost": False,
+            "mentalModelMode": "follow",
             "uiRoute": "/evolution?view=overview",
             "clientAction": "start_closed_loop_button",
-        },
+            "requestSource": "api:evolution.worktree-runs",
+            "initiator": "user",
+        }
     )
-
-    assert start_response.status_code == 202
-    start_payload = start_response.json()
     run_id = start_payload["runId"]
     detail_response = client.get(f"/api/evolution/worktree-runs/{run_id}")
     list_response = client.get("/api/evolution/worktree-runs")
@@ -1640,27 +1628,8 @@ def test_supervised_worktree_run_action_route_terminates_active_run(tmp_path, mo
     assert active_response.json() is None
 
 
-def test_supervised_worktree_run_route_requires_real_llm_cost_confirmation(tmp_path, monkeypatch):
-    bundle_dir = tmp_path / "workspace" / "evaluation" / "bundles"
-    bundle_dir.mkdir(parents=True, exist_ok=True)
-    (bundle_dir / "closed_loop_v1.json").write_text(
-        json.dumps(
-            {
-                "bundle_name": "closed_loop_v1",
-                "benchmark": "unit",
-                "cases": [{"case_id": "one", "prompt": "one"}],
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(supervised_worktree_evolution_service, "PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(
-        supervised_worktree_evolution_service,
-        "_raise_if_lease_conflict",
-        lambda *, lang: None,
-    )
 
+def test_supervised_worktree_start_route_rejects_real_llm_request():
     response = client.post(
         "/api/evolution/worktree-runs",
         json={
@@ -1670,9 +1639,7 @@ def test_supervised_worktree_run_route_requires_real_llm_cost_confirmation(tmp_p
             "confirmRealLlmCost": False,
         },
     )
-
-    assert response.status_code == 422
-    assert "tokens" in response.json()["detail"]
+    assert response.status_code == 405
 
 def test_chat_review_routes_list_and_approve_candidate(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_review_service, "PROJECT_ROOT", tmp_path)
@@ -2000,19 +1967,17 @@ def test_start_supervised_run_from_dataset_exposes_active_snapshot_and_sse(tmp_p
     )
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    response = client.post(
-        "/api/evolution/runs",
-        json={
+    payload = supervised_control_service.start_supervised_run(
+        {
             "sourceKind": "dataset",
             "datasetName": "custom_prompt_jsonl",
             "datasetLimit": 2,
+            "bundleName": "",
             "keepWorktree": True,
             "mentalModelMode": "enabled",
-        },
+        }
     )
     active_response = client.get("/api/evolution/active-run")
-    assert response.status_code == 202
-    payload = response.json()
     assert payload["status"] == "queued"
     assert payload["sourceKind"] == "dataset"
     assert payload["datasetName"] == "custom_prompt_jsonl"
@@ -2078,27 +2043,13 @@ def test_start_supervised_run_from_dataset_exposes_active_snapshot_and_sse(tmp_p
     _reset_supervised_live_state()
 
 
-def test_self_observation_start_route_returns_no_tool_snapshot(monkeypatch):
-    monkeypatch.setattr(
-        self_evolution_control_service,
-        "get_workbench_contract",
-        lambda: {"modeAvailability": {"self_evolution": True}},
-    )
-    monkeypatch.setattr(self_evolution_control_service, "_run_self_observation_turn", lambda context: None)
-    self_evolution_control_service.force_cancel_active_self_observation_runs_for_shutdown("test cleanup")
 
+def test_self_observation_start_route_is_removed():
     response = client.post(
         "/api/evolution/self/observation-runs",
         json={"goal": "", "durationSeconds": 60, "inputMode": "blank"},
     )
-
-    assert response.status_code == 202
-    payload = response.json()
-    assert payload["runKind"] == "self_observation_run"
-    assert payload["inputMode"] == "blank"
-    assert payload["goal"] == ""
-    assert payload["allowedTools"] == []
-    assert payload["worktreeCreated"] is False
+    assert response.status_code == 405
 
 
 def test_self_observation_terminate_route(monkeypatch):
@@ -2197,20 +2148,14 @@ def test_autonomous_run_route_maps_corrupt_record_to_404_not_500(monkeypatch):
     assert "corrupt" in response.json()["detail"]
 
 
-def test_autonomous_self_evolution_routes_expose_start_and_read_models(monkeypatch):
+
+def test_autonomous_start_route_is_removed_and_read_models_still_work(monkeypatch):
     queued = {
         "runId": "self-loop-web",
         "runKind": "self_evolution_autonomous_loop",
         "status": "queued",
         "phase": "queued",
     }
-    calls: list[dict] = []
-    monkeypatch.setattr(
-        evolution_routes,
-        "start_autonomous_self_evolution",
-        lambda payload: calls.append(payload) or queued,
-        raising=False,
-    )
     monkeypatch.setattr(
         evolution_routes,
         "get_autonomous_self_evolution_run",
@@ -2238,9 +2183,7 @@ def test_autonomous_self_evolution_routes_expose_start_and_read_models(monkeypat
     active = client.get("/api/evolution/self/autonomous-runs/active")
     latest = client.get("/api/evolution/self/autonomous-runs/latest")
 
-    assert started.status_code == 202
-    assert started.json() == queued
-    assert calls == [{"goal": "整理自进化流程", "maxIterations": 2}]
+    assert started.status_code == 405
     assert detail.status_code == 200
     assert detail.json()["runId"] == "self-loop-web"
     assert active.status_code == 200
@@ -2292,39 +2235,42 @@ def test_autonomous_self_evolution_action_route_enforces_user_actor(monkeypatch)
     ]
 
 
-def test_autonomous_local_integration_uses_trusted_http_operator(monkeypatch):
-    from core.web.services.team_workflow.research_runtime.operator_authorization import current_server_operator
 
-    calls = []
-
-    def start(payload):
-        calls.append((payload, current_server_operator()))
-        return {"runId": "local-authorized", "status": "queued"}
-
-    monkeypatch.setattr(evolution_routes, "start_autonomous_self_evolution", start)
-    request = {"goal": "bounded repair", "localIntegration": {
-        "acknowledge": True, "allowedFiles": ["core/example.py"],
-        "teamId": "existing-team", "validForSeconds": 300,
-    }}
-    response = client.post("/api/evolution/self/autonomous-runs", json=request,
-                           headers={"X-Vibelution-Operator-Id": "forged"})
-    assert response.status_code == 202
-    assert calls[0][0]["localIntegration"] == request["localIntegration"]
-    assert calls[0][1].operator_id != "forged"
-    assert current_server_operator() is None
+def test_removed_autonomous_start_route_ignores_supplied_operator():
+    response = client.post(
+        "/api/evolution/self/autonomous-runs",
+        json={
+            "goal": "bounded repair",
+            "localIntegration": {
+                "acknowledge": True,
+                "allowedFiles": ["core/example.py"],
+                "teamId": "existing-team",
+                "validForSeconds": 300,
+            },
+        },
+        headers={"X-Vibelution-Operator-Id": "forged"},
+    )
+    assert response.status_code == 405
 
 
-def test_autonomous_local_integration_rejects_client_identity_and_forbidden_operator(monkeypatch):
+
+def test_removed_autonomous_start_route_ignores_forbidden_operator_role(monkeypatch):
     from core.web.services.team_workflow.research_runtime import operator_authorization
 
-    def start(_payload):
-        raise PermissionError("command_forbidden")
-
-    monkeypatch.setattr(evolution_routes, "start_autonomous_self_evolution", start)
-    response = client.post("/api/evolution/self/autonomous-runs", json={
-        "goal": "repair", "localIntegration": {"acknowledge": True,
-            "allowedFiles": ["core/example.py"], "teamId": "team", "validForSeconds": 300}})
-    assert response.status_code == 403
+    monkeypatch.setenv("VIBELUTION_RESEARCH_OPERATOR_ROLES", "reader")
+    response = client.post(
+        "/api/evolution/self/autonomous-runs",
+        json={
+            "goal": "repair",
+            "localIntegration": {
+                "acknowledge": True,
+                "allowedFiles": ["core/example.py"],
+                "teamId": "team",
+                "validForSeconds": 300,
+            },
+        },
+    )
+    assert response.status_code == 405
     assert operator_authorization.current_server_operator() is None
 
 
@@ -2345,12 +2291,22 @@ def test_autonomous_local_integration_revoke_binds_operator(monkeypatch):
     assert calls[0][1].operator_id
 
 
+
 @pytest.mark.parametrize("scope", ["../outside.py", "core/*.py", "/absolute.py"])
-def test_autonomous_local_integration_rejects_unsafe_scope(scope):
-    response = client.post("/api/evolution/self/autonomous-runs", json={
-        "goal": "repair", "localIntegration": {"acknowledge": True,
-            "allowedFiles": [scope], "teamId": "team", "validForSeconds": 300}})
-    assert response.status_code == 422
+def test_removed_autonomous_start_route_rejects_unsafe_scope(scope):
+    response = client.post(
+        "/api/evolution/self/autonomous-runs",
+        json={
+            "goal": "repair",
+            "localIntegration": {
+                "acknowledge": True,
+                "allowedFiles": [scope],
+                "teamId": "team",
+                "validForSeconds": 300,
+            },
+        },
+    )
+    assert response.status_code == 405
 
 
 def test_active_supervised_run_events_is_quiet_when_no_active_run():
@@ -2438,20 +2394,21 @@ def test_start_supervised_run_reports_stale_agent_slot_as_validation_error(tmp_p
     agent_mode_binding_service.update_mode_binding("supervised_evolution", slots=slots)
     agent_directory_service.archive_agent_instance(replacement["agentId"], repair_mode_bindings=False)
 
-    response = client.post(
-        "/api/evolution/runs",
-        json={
+    request_payload = {
             "sourceKind": "dataset",
             "datasetName": "custom_prompt_jsonl",
             "datasetLimit": 1,
             "keepWorktree": True,
-        },
-    )
-
-    assert response.status_code == 422
-    detail = response.json()["detail"]
+            "bundleName": "",
+            "mentalModelMode": "follow",
+    }
+    with pytest.raises(supervised_agent_service.SupervisedAgentBindingError) as exc_info:
+        supervised_control_service.start_supervised_run(request_payload)
+    detail = str(exc_info.value)
     assert "baseline" in detail
     assert replacement["agentId"] in detail
+    removed = client.post("/api/evolution/runs", json=request_payload)
+    assert removed.status_code == 405
 
 def test_start_supervised_run_from_web_does_not_write_real_runtime_manager_store(tmp_path, monkeypatch):
     _use_test_supervised_workspace(tmp_path, monkeypatch)
@@ -2471,16 +2428,17 @@ def test_start_supervised_run_from_web_does_not_write_real_runtime_manager_store
     monkeypatch.setattr(supervised_control_service, "_publish_run_snapshot", lambda run_id, terminal=False: None)
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    response = client.post(
-        "/api/evolution/runs",
-        json={
+    start_payload = {
             "sourceKind": "bundle",
             "bundleName": "manual_bundle",
             "keepWorktree": False,
-        },
-    )
-    assert response.status_code == 202
-    run_id = response.json()["runId"]
+            "datasetName": "",
+            "datasetLimit": None,
+            "mentalModelMode": "follow",
+    }
+    payload = supervised_control_service.start_supervised_run(start_payload)
+    run_id = payload["runId"]
+    assert client.post("/api/evolution/runs", json=start_payload).status_code == 405
     run_path, index_path = _real_runtime_manager_evolution_paths("supervised", run_id)
     original_index_text = _read_optional_text(index_path)
 
@@ -2516,17 +2474,15 @@ def test_start_supervised_run_live_manager_route_returns_accepted_without_waitin
         lambda command_id: calls.append(("immediate", command_id)) or None,
     )
 
-    response = client.post(
-        "/api/evolution/runs",
-        json={
+    start_payload = {
             "sourceKind": "bundle",
             "bundleName": "manual_bundle",
             "keepWorktree": False,
-        },
-    )
-
-    assert response.status_code == 202
-    payload = response.json()
+            "datasetName": "",
+            "datasetLimit": None,
+            "mentalModelMode": "follow",
+    }
+    payload = supervised_control_service.start_supervised_run(start_payload)
     assert payload["accepted"] is True
     assert payload["commandId"] == "cmd-web-start"
     assert payload["commandType"] == "start_supervised_run"
@@ -2547,6 +2503,7 @@ def test_start_supervised_run_live_manager_route_returns_accepted_without_waitin
         "web_ui",
     )
     assert calls[2] == ("immediate", "cmd-web-start")
+    assert client.post("/api/evolution/runs", json=start_payload).status_code == 405
 
 def test_supervised_run_command_status_surfaces_live_manager_failure(tmp_path, monkeypatch):
     results_dir = tmp_path / ".runtime" / "runtime-manager" / "results"
@@ -2646,21 +2603,20 @@ def test_start_supervised_run_from_bundle_uses_launchable_file_stem(tmp_path, mo
     )
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    response = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "launchable_bundle",
-            "keepWorktree": False,
-        },
-    )
-
-    assert response.status_code == 202
-    payload = response.json()
+    request_payload = {
+        "sourceKind": "bundle",
+        "bundleName": "launchable_bundle",
+        "keepWorktree": False,
+        "datasetName": "",
+        "datasetLimit": None,
+        "mentalModelMode": "follow",
+    }
+    payload = supervised_control_service.start_supervised_run(request_payload)
     assert payload["bundleName"] == "launchable_bundle"
     state_path = tmp_path / "workspace" / "supervised_evolution" / "workbench_state.json"
     saved_state = json.loads(state_path.read_text(encoding="utf-8"))
     assert saved_state["bundle_name"] == "launchable_bundle"
+    assert client.post("/api/evolution/runs", json=request_payload).status_code == 405
 
     _reset_supervised_live_state()
 
@@ -2678,42 +2634,26 @@ def test_start_supervised_run_rejects_second_active_run(tmp_path, monkeypatch):
     )
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    first = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
-    second = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
-
-    assert first.status_code == 202
-    assert second.status_code == 409
+    request_payload = {
+        "sourceKind": "bundle",
+        "bundleName": "manual_bundle",
+        "keepWorktree": False,
+        "datasetName": "",
+        "datasetLimit": None,
+        "mentalModelMode": "follow",
+    }
+    first = supervised_control_service.start_supervised_run(request_payload)
+    assert first["status"] == "queued"
+    with pytest.raises(supervised_control_service.SupervisedRunBusyError):
+        supervised_control_service.start_supervised_run(request_payload)
+    assert client.post("/api/evolution/runs", json=request_payload).status_code == 405
 
     _reset_supervised_live_state()
 
-def test_retry_supervised_run_route_returns_new_retry_snapshot(monkeypatch):
-    _reset_supervised_live_state()
-    monkeypatch.setattr(evolution_routes, "retry_supervised_run", lambda run_id: {
-        "runId": "web-supervised-retry",
-        "status": "queued",
-        "retryOfRunId": run_id,
-    })
-
+def test_retry_supervised_run_route_is_removed():
     response = client.post("/api/evolution/runs/web-supervised-old/retry")
+    assert response.status_code == 405
 
-    assert response.status_code == 202
-    payload = response.json()
-    assert payload["runId"] == "web-supervised-retry"
-    assert payload["retryOfRunId"] == "web-supervised-old"
 
 def test_start_supervised_run_rejects_when_self_evolution_lease_active(tmp_path, monkeypatch):
     _use_test_supervised_workspace(tmp_path, monkeypatch)
@@ -2738,23 +2678,25 @@ def test_start_supervised_run_rejects_when_self_evolution_lease_active(tmp_path,
     original_index_text = _read_optional_text(index_path)
 
     try:
-        response = client.post(
-            "/api/evolution/runs",
-            json={
-                "sourceKind": "bundle",
-                "bundleName": "manual_bundle",
-                "keepWorktree": False,
-            },
-        )
-
-        assert response.status_code == 409
-        assert "resource" in response.json()["detail"].lower() or "资源" in response.json()["detail"]
+        request_payload = {
+            "sourceKind": "bundle",
+            "bundleName": "manual_bundle",
+            "keepWorktree": False,
+            "datasetName": "",
+            "datasetLimit": None,
+            "mentalModelMode": "follow",
+        }
+        with pytest.raises(supervised_control_service.SupervisedRunBusyError) as exc_info:
+            supervised_control_service.start_supervised_run(request_payload)
+        detail = str(exc_info.value)
+        assert "resource" in detail.lower() or "资源" in detail
+        assert client.post("/api/evolution/runs", json=request_payload).status_code == 405
     finally:
         _restore_real_runtime_index_if_touched("self", self_snapshot["runId"], original_index_text)
         _reset_supervised_live_state()
         _reset_self_evolution_live_state()
 
-def test_supervised_run_control_routes_pause_resume_and_terminate(tmp_path, monkeypatch):
+def test_supervised_run_control_routes_pause_and_terminate_without_start_or_resume(tmp_path, monkeypatch):
     _use_test_supervised_workspace(tmp_path, monkeypatch)
     bundle_path = tmp_path / "workspace" / "evaluation" / "bundles" / "manual_bundle.json"
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2768,40 +2710,33 @@ def test_supervised_run_control_routes_pause_resume_and_terminate(tmp_path, monk
     )
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    start_response = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
-    run_id = start_response.json()["runId"]
+    request_payload = {
+        "sourceKind": "bundle",
+        "bundleName": "manual_bundle",
+        "keepWorktree": False,
+        "datasetName": "",
+        "datasetLimit": None,
+        "mentalModelMode": "follow",
+    }
+    started = supervised_control_service.start_supervised_run(request_payload)
+    run_id = started["runId"]
 
     pause_response = client.post(f"/api/evolution/runs/{run_id}/pause")
     active_after_pause = client.get("/api/evolution/active-run")
-    blocked_start = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
+    blocked_start = client.post("/api/evolution/runs", json=request_payload)
     resume_response = client.post(f"/api/evolution/runs/{run_id}/resume")
+    active_after_removed_resume = client.get("/api/evolution/active-run")
     terminate_response = client.post(f"/api/evolution/runs/{run_id}/terminate")
     active_after_terminate = client.get("/api/evolution/active-run")
 
-    assert start_response.status_code == 202
     assert pause_response.status_code == 200
     assert pause_response.json()["status"] == "paused"
     assert pause_response.json()["pauseRequested"] is True
     assert active_after_pause.status_code == 200
     assert active_after_pause.json()["status"] == "paused"
-    assert blocked_start.status_code == 409
-    assert resume_response.status_code == 200
-    assert resume_response.json()["status"] == "queued"
-    assert resume_response.json()["pauseRequested"] is False
+    assert blocked_start.status_code == 405
+    assert resume_response.status_code == 405
+    assert active_after_removed_resume.json()["status"] == "paused"
     assert terminate_response.status_code == 200
     assert terminate_response.json()["status"] == "cancelled"
     assert terminate_response.json()["stopRequested"] is True
@@ -2810,7 +2745,8 @@ def test_supervised_run_control_routes_pause_resume_and_terminate(tmp_path, monk
 
     _reset_supervised_live_state()
 
-def test_supervised_run_delete_route_clears_queued_run_and_unlocks_start(tmp_path, monkeypatch):
+
+def test_supervised_run_delete_route_clears_queued_run_without_start_route(tmp_path, monkeypatch):
     _use_test_supervised_workspace(tmp_path, monkeypatch)
     bundle_path = tmp_path / "workspace" / "evaluation" / "bundles" / "manual_bundle.json"
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2824,37 +2760,30 @@ def test_supervised_run_delete_route_clears_queued_run_and_unlocks_start(tmp_pat
     )
     _use_test_supervised_agent_bindings(monkeypatch)
 
-    start_response = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
-    run_id = start_response.json()["runId"]
+    request_payload = {
+        "sourceKind": "bundle",
+        "bundleName": "manual_bundle",
+        "keepWorktree": False,
+        "datasetName": "",
+        "datasetLimit": None,
+        "mentalModelMode": "follow",
+    }
+    started = supervised_control_service.start_supervised_run(request_payload)
+    run_id = started["runId"]
 
     delete_response = client.delete(f"/api/evolution/runs/{run_id}")
     active_after_delete = client.get("/api/evolution/active-run")
-    restart_response = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
+    restart_response = client.post("/api/evolution/runs", json=request_payload)
 
-    assert start_response.status_code == 202
     assert delete_response.status_code == 200, delete_response.json()
     assert delete_response.json()["deleted"] is True
     assert delete_response.json()["clearedActive"] is True
     assert active_after_delete.status_code == 200
     assert active_after_delete.json() is None
-    assert restart_response.status_code == 202
-    assert restart_response.json()["runId"] != run_id
+    assert restart_response.status_code == 405
 
     _reset_supervised_live_state()
+
 
 def test_supervised_run_delete_live_manager_route_returns_accepted_without_waiting(monkeypatch):
     calls: list[object] = []
@@ -2973,20 +2902,22 @@ def test_supervised_run_action_route_executes_and_respects_active_lock(tmp_path,
         lambda fn, *args, **kwargs: object(),
     )
     _use_test_supervised_agent_bindings(monkeypatch)
-    start_response = client.post(
-        "/api/evolution/runs",
-        json={
-            "sourceKind": "bundle",
-            "bundleName": "manual_bundle",
-            "keepWorktree": False,
-        },
-    )
+    request_payload = {
+        "sourceKind": "bundle",
+        "bundleName": "manual_bundle",
+        "keepWorktree": False,
+        "datasetName": "",
+        "datasetLimit": None,
+        "mentalModelMode": "follow",
+    }
+    started = supervised_control_service.start_supervised_run(request_payload)
     blocked_response = client.post(
         "/api/evolution/runs/web_action_run/actions",
         json={"action": "activate"},
     )
 
-    assert start_response.status_code == 202
+    assert started["runId"]
+    assert client.post("/api/evolution/runs", json=request_payload).status_code == 405
     assert blocked_response.status_code == 409
 
     _reset_supervised_live_state()

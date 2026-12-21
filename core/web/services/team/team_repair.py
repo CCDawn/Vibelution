@@ -11,7 +11,10 @@ from typing import Any
 
 from core.chat.chat_task_types import trim_lines
 from core.web.services import agent_directory_service
-from core.web.services.team.kind_helpers import team_is_system_managed
+from core.web.services.team.kind_helpers import (
+    evolution_system_team_owner,
+    team_is_system_managed,
+)
 
 
 def _service():
@@ -20,6 +23,34 @@ def _service():
     from core.web.services import team_service
 
     return team_service
+
+
+def _retire_legacy_evolution_system_team(team: dict[str, Any]) -> bool:
+    """Reversibly archive a legacy evolution system Team without removing assets."""
+
+    s = _service()
+    owner = evolution_system_team_owner(team)
+    if not owner:
+        return False
+    now = s.utc_now_iso()
+    changed = False
+    if str(team.get("status") or s.DEFAULT_TEAM_STATUS).strip() != "archived":
+        team["status"] = "archived"
+        changed = True
+    expected = {
+        "retiredReason": "evolution_system_team_retired",
+        "retiredSystemTeam": owner,
+    }
+    for key, value in expected.items():
+        if team.get(key) != value:
+            team[key] = value
+            changed = True
+    if not str(team.get("retiredAt") or "").strip():
+        team["retiredAt"] = now
+        changed = True
+    if changed:
+        team["updatedAt"] = now
+    return changed
 
 
 def _ensure_team_member_agents_can_archive(team: dict[str, Any], agent_ids: list[str]) -> None:
@@ -258,6 +289,8 @@ def _repair_team_contract_only(
         changed = True
     if s._apply_team_contract(team):
         changed = True
+    if _retire_legacy_evolution_system_team(team):
+        changed = True
     if s._sync_compact_team_chat_room_metadata(team, compact_rooms_by_id=compact_rooms_by_id):
         changed = True
     return changed
@@ -305,6 +338,8 @@ def _repair_team(
         team["linkedChatRoomId"] = ""
         changed = True
     if s._apply_team_contract(team):
+        changed = True
+    if _retire_legacy_evolution_system_team(team):
         changed = True
     members = team.get("members") if isinstance(team.get("members"), list) else []
     stale_member_agent_ids = s._stale_member_agent_ids(members)

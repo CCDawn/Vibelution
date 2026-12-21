@@ -1,6 +1,5 @@
 import json
 import threading
-from typing import Any
 
 import pytest
 
@@ -18,7 +17,6 @@ from core.web.services.team.team_format import MEMBER_ROW_FIELDS
 from core.web.services.team.dev_task_board import list_dev_tasks
 from core.web.services.team.ephemeral_team_service import EphemeralTeamError, create_ephemeral_team
 from tests.helpers.system_agent_state import (
-    _evolution_system_agent_payloads,
     _mark_config_agent_instances_present,
     _seed_ai_search_system_team_ready,
     _seed_challenge_cup_agent_assets,
@@ -1002,65 +1000,23 @@ def test_team_chat_room_sync_preserves_existing_config_extensions(tmp_path, monk
     assert room["config"]["teamId"] == team["teamId"]
 
 
-def test_ensure_evolution_system_teams_materializes_mode_roles(tmp_path, monkeypatch):
+def test_retired_evolution_team_entrypoint_never_materializes_missing_teams(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(team_service, "_ensure_evolution_system_agents", _evolution_system_agent_payloads)
-    expected_counts = {
-        "self_evolution": len(_evolution_system_agent_payloads()["self_evolution"]),
-        "supervised_evolution": len(_evolution_system_agent_payloads()["supervised_evolution"]),
-    }
 
     result = team_service.ensure_evolution_system_teams()
-    teams = {team["teamId"]: team for team in result["teams"]}
+    assert result["teams"] == []
+    team_ids = {team["teamId"] for team in team_service.list_teams(include_archived=True)["teams"]}
+    assert not (team_service.EVOLUTION_SYSTEM_TEAM_IDS & team_ids)
+    assert team_service.evolution_system_teams_missing() is False
 
-    assert set(teams) == {"self-evolution-team", "supervised-evolution-team"}
-    # Managed materialization no longer writes the retired systemTeamKind
-    # field; managed-ness is projected via the systemManaged flag instead.
-    assert "systemTeamKind" not in teams["self-evolution-team"]
-    assert "systemTeamKind" not in teams["supervised-evolution-team"]
-    assert teams["self-evolution-team"]["systemManaged"] is True
-    assert teams["supervised-evolution-team"]["systemManaged"] is True
-    assert teams["self-evolution-team"]["teamKind"] == "self_evolution"
-    assert teams["self-evolution-team"]["teamCategory"] == "自进化系统团队"
-    assert teams["self-evolution-team"]["teamSource"] == "self_evolution"
-    assert teams["supervised-evolution-team"]["teamKind"] == "supervised_evolution"
-    assert teams["supervised-evolution-team"]["teamCategory"] == "监督进化系统团队"
-    assert teams["supervised-evolution-team"]["teamSource"] == "supervised_evolution"
-    assert teams["self-evolution-team"]["memberCount"] == expected_counts["self_evolution"]
-    assert teams["supervised-evolution-team"]["memberCount"] == expected_counts["supervised_evolution"]
-    stored = {
-        str(item.get("teamId") or ""): item
-        for item in team_service._load_index()["teams"]
-        if isinstance(item, dict)
-    }
-    for team_id in ("self-evolution-team", "supervised-evolution-team"):
-        members = stored[team_id]["members"]
-        assert len(members) == expected_counts[stored[team_id]["teamKind"]]
-        for member in members:
-            assert set(member) == set(MEMBER_ROW_FIELDS)
-            assert member["responsibilities"] == []
-            assert member["agentStatus"] == "active"
-            assert member["agentName"]
-    assert teams["self-evolution-team"]["linkedChatRoomId"]
-    assert teams["supervised-evolution-team"]["linkedChatRoomId"]
-    assert len(chat_room_service.list_chat_rooms()) == 2
-    rooms = {room["config"]["teamId"]: room for room in chat_room_service.list_chat_rooms()}
-    assert rooms["self-evolution-team"]["purpose"] == "self_evolution"
-    assert rooms["supervised-evolution-team"]["purpose"] == "supervised_evolution"
-    self_canvas = team_service.get_team_canvas("self-evolution-team")
-    supervised_canvas = team_service.get_team_canvas("supervised-evolution-team")
-    assert self_canvas["canvasKind"] == team_service.CANVAS_KIND
-    assert supervised_canvas["canvasKind"] == team_service.CANVAS_KIND
-    assert [(edge["source"], edge["target"]) for edge in self_canvas["edges"]] == [
-        ("node-1", "node-2"),
-        ("node-2", "node-3"),
-    ]
-    assert [(edge["source"], edge["target"]) for edge in supervised_canvas["edges"]] == [
-        ("node-1", "node-3"),
-        ("node-2", "node-3"),
-        ("node-3", "node-4"),
-        ("node-4", "node-5"),
-    ]
+
+def test_retired_evolution_team_entrypoint_preserves_same_name_user_team(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    user_team = team_service.create_team(name="自进化团队")
+
+    team_service.ensure_evolution_system_teams()
+
+    assert team_service.get_team(user_team["teamId"])["status"] == "active"
 
 
 def test_ensure_ai_search_system_team_materializes_source_scope_roles(tmp_path, monkeypatch):
@@ -1302,79 +1258,63 @@ def test_start_ai_search_source_scope_run_falls_back_to_source_page(tmp_path, mo
     assert index["runs"][0]["cards"][0]["searchMode"] == "source_page_fallback"
 
 
-def test_ensure_evolution_system_teams_preserves_existing_team_member_status(tmp_path, monkeypatch):
+def test_retired_evolution_entrypoint_preserves_custom_team_member_status(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(team_service, "_ensure_evolution_system_agents", _evolution_system_agent_payloads)
     agent = agent_directory_service.create_agent_instance(display_name="Research Lead", direct_session_id="session-research-lead")
     team = team_service.create_team(name="Research Team", members=[{"agentId": agent["agentId"], "role": "lead"}])
 
     team_service.ensure_evolution_system_teams()
 
     reloaded = team_service.get_team(team["teamId"])
+    assert reloaded["status"] == "active"
     assert reloaded["members"][0]["agentStatus"] == "active"
 
 
-def test_ensure_evolution_system_teams_refreshes_stale_chat_room_participant_context(tmp_path, monkeypatch):
+def test_retired_evolution_team_migration_archives_and_preserves_linked_chat_room(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
-
-    def create_self_agent(role: str, label: str) -> dict:
-        prompt_id = "" if role == "observer" else f"prompt-self-{role}"
-        return agent_directory_service.create_agent_instance(
-            display_name=label,
-            direct_session_id=f"session-self-{role}",
-            primary_mode="self_evolution",
-            role_key=role,
-            prompt_template_id=prompt_id,
-            metadata={
-                "fixedRole": True,
-                "protected": True,
-                "agentMode": "self_evolution",
-                "selfEvolutionRole": role,
-                "selfEvolutionRoleLabel": label,
-                "functionalDisplayName": label,
-            },
-        )
-
-    agents = [
-        create_self_agent("executor", "自进化执行 Agent"),
-        create_self_agent("reviewer", "自进化评审 Agent"),
-        create_self_agent("observer", "自进化观察 Agent"),
-    ]
-    monkeypatch.setattr(
-        team_service,
-        "_ensure_evolution_system_agents",
-        lambda: {"self_evolution": agents, "supervised_evolution": []},
-    )
-    initial = team_service.ensure_evolution_system_teams()
-    team = next(item for item in initial["teams"] if item["teamId"] == "self-evolution-team")
-    room_id = team["linkedChatRoomId"]
-
-    state = chat_room_service._store().load()
-    room = next(item for item in state["rooms"] if item["roomId"] == room_id)
-    observer_agent_id = agents[2]["agentId"]
-    observer_participant = next(item for item in room["participants"] if item["agentId"] == observer_agent_id)
-    observer_participant["teamPurpose"] = "承接自进化执行、评审与总结角色的团队通讯。"
-    observer_participant["teamRole"] = "summarizer"
-    observer_participant["teamMemberPurpose"] = "自进化总结 Agent"
-    chat_room_service._store().save(state)
-
-    team_service.ensure_evolution_system_teams()
-    repaired_room = chat_room_service.get_chat_room_detail(room_id)
-    repaired_observer = next(item for item in repaired_room["participants"] if item["agentId"] == observer_agent_id)
-
-    assert repaired_observer["teamRole"] == "observer"
-    assert repaired_observer["teamMemberPurpose"] == "自进化观察 Agent"
-    assert "观察" in repaired_observer["teamPurpose"]
-    assert "总结" not in repaired_observer["teamPurpose"]
-
-
-def test_compact_team_list_repairs_legacy_team_contract_without_full_hydration(tmp_path, monkeypatch):
-    _use_tmp_project_root(tmp_path, monkeypatch)
+    _seed_members_zero_evolution_teams()
     room = chat_room_service.create_chat_room(
         title="旧自进化团队群聊",
         allow_empty_participants=True,
         purpose="discussion",
         config={"source": "team", "teamId": "self-evolution-team"},
+    )
+    state = team_service._load_index()
+    legacy_self_team = team_service._find_team(state, "self-evolution-team")
+    legacy_self_team["linkedChatRoomId"] = room["roomId"]
+    team_service._save_index(state)
+
+    result = team_service.ensure_evolution_system_teams()
+
+    stored = {
+        str(item.get("teamId") or ""): item
+        for item in team_service._load_index()["teams"]
+        if item.get("teamId") in team_service.EVOLUTION_SYSTEM_TEAM_IDS
+    }
+    expected_owners = {
+        "self-evolution-team": "self_evolution",
+        "supervised-evolution-team": "supervised_evolution",
+    }
+    for team_id, owner in expected_owners.items():
+        assert stored[team_id]["status"] == "archived"
+        assert stored[team_id]["retiredReason"] == "evolution_system_team_retired"
+        assert stored[team_id]["retiredSystemTeam"] == owner
+    assert stored["self-evolution-team"]["linkedChatRoomId"] == room["roomId"]
+    room_after = chat_room_service.get_chat_room_detail(room["roomId"])
+    assert room_after["roomId"] == room["roomId"]
+    assert room_after["purpose"] == "discussion"
+    assert room_after["config"]["teamId"] == "self-evolution-team"
+    assert {item["teamId"] for item in result["teams"]} == set(expected_owners)
+    assert all(item["status"] == "archived" for item in result["teams"])
+
+
+def test_compact_team_list_repairs_legacy_research_contract_without_full_hydration(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    room = chat_room_service.create_chat_room(
+        title="旧科研团队群聊",
+        allow_empty_participants=True,
+        purpose="discussion",
+        config={"source": "team", "teamId": "legacy-research-team"},
     )
     teams_path = tmp_path / "workspace" / "teams" / "teams.json"
     teams_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1385,17 +1325,17 @@ def test_compact_team_list_repairs_legacy_team_contract_without_full_hydration(t
   "updatedAt": "2026-06-01T00:00:00+00:00",
   "teams": [
     {
-      "teamId": "self-evolution-team",
-      "name": "自进化团队",
-      "description": "由自进化固定角色自动同步的系统团队。",
-      "purpose": "承接自进化执行、评审与总结角色的团队通讯。",
-      "status": "active",
-      "systemTeamKind": "self_evolution",
-      "members": [],
-      "linkedChatRoomId": "%s",
-      "canvasPath": "workspace/teams/self-evolution-team/canvas.json",
-      "createdAt": "2026-06-01T00:00:00+00:00",
-      "updatedAt": "2026-06-01T00:00:00+00:00"
+        "teamId": "legacy-research-team",
+        "name": "旧科研团队",
+        "description": "由科研组织同步的工作团队。",
+        "purpose": "组织科研分工与证据复核。",
+        "status": "active",
+        "systemTeamKind": "research_organization",
+        "members": [],
+        "linkedChatRoomId": "%s",
+        "canvasPath": "workspace/teams/legacy-research-team/canvas.json",
+        "createdAt": "2026-06-01T00:00:00+00:00",
+        "updatedAt": "2026-06-01T00:00:00+00:00"
     }
   ]
 }
@@ -1412,23 +1352,23 @@ def test_compact_team_list_repairs_legacy_team_contract_without_full_hydration(t
     payload = team_service.list_teams_compact()
 
     team = payload["teams"][0]
-    assert team["teamKind"] == "self_evolution"
-    assert team["teamCategory"] == "自进化系统团队"
-    assert team["teamSource"] == "self_evolution"
+    assert team["teamKind"] == "research"
+    assert team["teamCategory"] == "科研组织团队"
+    assert team["teamSource"] == "research_organization"
     repaired = team_service._load_index()["teams"][0]
-    assert repaired["teamKind"] == "self_evolution"
-    assert repaired["teamCategory"] == "自进化系统团队"
-    assert repaired["teamSource"] == "self_evolution"
-    assert chat_room_service.get_chat_room_compact(room["roomId"])["purpose"] == "self_evolution"
+    assert repaired["teamKind"] == "research"
+    assert repaired["teamCategory"] == "科研组织团队"
+    assert repaired["teamSource"] == "research_organization"
+    assert chat_room_service.get_chat_room_compact(room["roomId"])["purpose"] == "research_coordination"
 
 
 def test_compact_team_list_skips_busy_linked_chat_room_metadata_repair(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     room = chat_room_service.create_chat_room(
-        title="运行中的自进化团队群聊",
+        title="运行中的科研团队群聊",
         allow_empty_participants=True,
         purpose="discussion",
-        config={"source": "team", "teamId": "self-evolution-team"},
+        config={"source": "team", "teamId": "active-research-team"},
     )
     teams_path = tmp_path / "workspace" / "teams" / "teams.json"
     teams_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1439,16 +1379,18 @@ def test_compact_team_list_skips_busy_linked_chat_room_metadata_repair(tmp_path,
   "updatedAt": "2026-06-01T00:00:00+00:00",
   "teams": [
     {
-      "teamId": "self-evolution-team",
-      "name": "自进化团队",
-      "purpose": "承接自进化执行、评审与总结角色的团队通讯。",
-      "status": "active",
-      "systemTeamKind": "self_evolution",
-      "members": [],
-      "linkedChatRoomId": "%s",
-      "canvasPath": "workspace/teams/self-evolution-team/canvas.json",
-      "createdAt": "2026-06-01T00:00:00+00:00",
-      "updatedAt": "2026-06-01T00:00:00+00:00"
+        "teamId": "active-research-team",
+        "name": "运行中的科研团队",
+        "purpose": "组织科研分工与证据复核。",
+        "status": "active",
+        "teamKind": "research",
+        "teamCategory": "科研组织团队",
+        "teamSource": "research_organization",
+        "members": [],
+        "linkedChatRoomId": "%s",
+        "canvasPath": "workspace/teams/active-research-team/canvas.json",
+        "createdAt": "2026-06-01T00:00:00+00:00",
+        "updatedAt": "2026-06-01T00:00:00+00:00"
     }
   ]
 }
@@ -1473,7 +1415,7 @@ def test_compact_team_list_skips_busy_linked_chat_room_metadata_repair(tmp_path,
     payload = team_service.list_teams_compact()
 
     assert payload["summary"]["activeTeamCount"] == 1
-    assert payload["teams"][0]["teamKind"] == "self_evolution"
+    assert payload["teams"][0]["teamKind"] == "research"
     assert chat_room_service.get_chat_room_compact(room["roomId"])["purpose"] == "discussion"
     assert any(
         args[2] == "team.compact_chat_room_sync_skipped_busy"
@@ -2123,9 +2065,9 @@ def test_archive_system_team_is_rejected(tmp_path, monkeypatch):
     _seed_system_team_bootstrap_ready()
 
     with pytest.raises(team_service.TeamServiceError, match="System Team cannot be archived"):
-        team_service.archive_team("self-evolution-team")
+        team_service.archive_team("ai-search-team")
 
-    assert team_service.get_team("self-evolution-team")["status"] == "active"
+    assert team_service.get_team("ai-search-team")["status"] == "active"
 
 
 def test_archived_template_team_prunes_missing_member_refs(tmp_path, monkeypatch):
@@ -2323,9 +2265,9 @@ def test_get_team_prunes_missing_members_from_derived_team_and_room(tmp_path, mo
 
     state = team_service._load_index()
     stored = next(item for item in state["teams"] if item["teamId"] == team["teamId"])
-    stored["teamKind"] = "self_evolution"
-    stored["teamSource"] = "self_evolution"
-    stored["systemTeamKind"] = "self_evolution"
+    stored["teamKind"] = "research"
+    stored["teamCategory"] = "科研组织团队"
+    stored["teamSource"] = "research_organization"
     stored["members"].append(
         {
             "memberId": "missing-member",
@@ -2575,41 +2517,6 @@ def test_team_detail_members_include_model_summary(tmp_path, monkeypatch):
     assert refreshed_models[beta["agentId"]]["dialogueModelId"] == "test-provider/other-model"
 
 
-def _real_evolution_agents_for_source(source: str) -> list[dict]:
-    """Materialize real fixed-role Directory agents for one evolution source."""
-
-    if source == "self_evolution":
-        from core.web.services.self_evolution_control_service import SELF_EVOLUTION_AGENT_ROLES
-
-        roles: list[Any] = list(SELF_EVOLUTION_AGENT_ROLES)
-        metadata_key, metadata_label_key = "selfEvolutionRole", "selfEvolutionRoleLabel"
-    else:
-        from core.web.services import supervised_agent_service
-
-        roles = list(supervised_agent_service.SUPERVISED_AGENT_ROLES)
-        metadata_key, metadata_label_key = "supervisedRole", "supervisedRoleLabel"
-    agents: list[dict] = []
-    for role in roles:
-        role_name = str((role.get("role") if isinstance(role, dict) else role.role) or "").strip()
-        label = str((role.get("label") if isinstance(role, dict) else role.label) or role_name).strip()
-        agents.append(
-            agent_directory_service.create_agent_instance(
-                display_name=label,
-                primary_mode=source,
-                role_key=role_name,
-                metadata={
-                    "fixedRole": True,
-                    "protected": True,
-                    "agentMode": source,
-                    metadata_key: role_name,
-                    metadata_label_key: label,
-                    "functionalDisplayName": label,
-                },
-            )
-        )
-    return agents
-
-
 def _seed_members_zero_evolution_teams() -> None:
     """Write the legacy defect state: managed teams present but rosters empty."""
 
@@ -2638,77 +2545,62 @@ def _seed_members_zero_evolution_teams() -> None:
     team_service._save_index(state)
 
 
-def test_evolution_members_zero_teams_self_heal_via_bootstrap_probe(tmp_path, monkeypatch):
+def test_retired_evolution_teams_do_not_self_heal_or_drop_legacy_records(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     _seed_members_zero_evolution_teams()
-    # The upgraded probe treats the empty roster as bootstrap-required even
-    # though both team ids exist with the right kind/source contract.
-    assert team_service.evolution_system_teams_missing() is True
+    assert team_service.evolution_system_teams_missing() is False
 
-    real_agents = {
-        "self_evolution": _real_evolution_agents_for_source("self_evolution"),
-        "supervised_evolution": _real_evolution_agents_for_source("supervised_evolution"),
+    result = team_service.ensure_evolution_system_teams()
+
+    expected_owners = {
+        "self-evolution-team": "self_evolution",
+        "supervised-evolution-team": "supervised_evolution",
     }
-    monkeypatch.setattr(
-        team_service,
-        "_ensure_evolution_system_agents",
-        lambda: {source: list(agents) for source, agents in real_agents.items()},
+    stored = {
+        str(item.get("teamId") or ""): item
+        for item in team_service._load_index()["teams"]
+        if item.get("teamId") in expected_owners
+    }
+    assert set(stored) == set(expected_owners)
+    for team_id, owner in expected_owners.items():
+        assert stored[team_id]["status"] == "archived"
+        assert stored[team_id]["retiredReason"] == "evolution_system_team_retired"
+        assert stored[team_id]["retiredSystemTeam"] == owner
+    assert {item["teamId"] for item in result["teams"]} == set(expected_owners)
+    assert all(item["status"] == "archived" for item in result["teams"])
+    assert team_service.evolution_system_teams_missing() is False
+    assert not any(
+        item.get("primaryMode") in {"self_evolution", "supervised_evolution"}
+        for item in agent_directory_service.list_agents()
     )
 
-    team_service.ensure_evolution_system_teams()
 
-    assert team_service.evolution_system_teams_missing() is False
-    for source, agents in real_agents.items():
-        team = team_service.get_team(f"{'self' if source == 'self_evolution' else 'supervised'}-evolution-team")
-        assert team["memberCount"] == len(agents)
-        assert [member["agentId"] for member in team["members"]] == [
-            str(agent["agentId"]) for agent in agents
-        ]
-        assert team["systemManaged"] is True
-
-
-def test_evolution_agent_materialization_failure_preserves_existing_members(tmp_path, monkeypatch):
+def test_retired_evolution_ensure_services_preserve_user_agent_without_recreating_fixed_roles(
+    tmp_path, monkeypatch
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     from core.web.services import self_evolution_control_service, supervised_agent_service
 
-    self_agents = _real_evolution_agents_for_source("self_evolution")
-    supervised_agents = _real_evolution_agents_for_source("supervised_evolution")
-    ensure_state = {"self_agents": list(self_agents)}
-
-    def ensure_self_agents():
-        if ensure_state["self_agents"] is None:
-            raise team_service.TeamServiceError("self evolution directory unavailable")
-        return list(ensure_state["self_agents"])
-
-    monkeypatch.setattr(self_evolution_control_service, "ensure_self_evolution_agent_instances", ensure_self_agents)
-    monkeypatch.setattr(
-        supervised_agent_service,
-        "ensure_supervised_agent_instances",
-        lambda: list(supervised_agents),
+    user_agent = agent_directory_service.create_agent_instance(
+        display_name="自建执行 Agent",
+        primary_mode="self_evolution",
+        role_key="executor",
+        prompt_template_id="prompt-self-executor",
     )
 
-    team_service.ensure_evolution_system_teams()
-    before = team_service._find_team(team_service._load_index(), "self-evolution-team")["members"]
-    assert before
+    assert self_evolution_control_service.ensure_self_evolution_agent_instances() == []
+    assert supervised_agent_service.ensure_supervised_agent_instances() == []
 
-    events = []
-
-    def record_event(*args, **kwargs):
-        events.append((args, kwargs))
-        return {"accepted": True}
-
-    monkeypatch.setattr(team_service, "record_runtime_scene_event", record_event)
-    # Next bootstrap: self-evolution materialization fails; supervised syncs.
-    ensure_state["self_agents"] = None
-    team_service.ensure_evolution_system_teams()
-
-    after = team_service._find_team(team_service._load_index(), "self-evolution-team")["members"]
-    assert after == before, "a failed agent ensure must never clear an existing managed roster"
-    assert any(args[2] == "team.system_evolution_sync_failed" for args, _ in events)
-    # A preserved, resolvable roster stays healthy: the probe must not flap
-    # bootstrap for a transient materialization failure. Actual gaps (missing
-    # team, empty roster, stale agent ids) keep probing True and retry.
-    assert team_service.evolution_system_teams_missing() is False
+    active = {item["agentId"]: item for item in agent_directory_service.list_agents()}
+    assert active[user_agent["agentId"]]["status"] == "active"
+    user_metadata = active[user_agent["agentId"]].get("metadata") or {}
+    assert not user_metadata.get("selfEvolutionRole")
+    assert not user_metadata.get("supervisedRole")
+    assert all(
+        agent_id == user_agent["agentId"]
+        or item.get("primaryMode") not in {"self_evolution", "supervised_evolution"}
+        for agent_id, item in active.items()
+    )
 
 
 @pytest.mark.parametrize(
@@ -2717,8 +2609,7 @@ def test_evolution_agent_materialization_failure_preserves_existing_members(tmp_
         ("research", "research_organization"),
         ("knowledge_expansion", "knowledge_expansion"),
         ("ai_search", "ai_search"),
-        ("self_evolution", "self_evolution"),
-        ("supervised_evolution", "supervised_evolution"),
+        ("financial", "financial"),
     ],
 )
 def test_system_managed_protection_matrix_is_kind_independent(tmp_path, monkeypatch, team_kind, team_source):
@@ -2742,7 +2633,7 @@ def test_system_managed_predicate_covers_source_only_legacy_rows(tmp_path, monke
     stored = next(item for item in state["teams"] if item["teamId"] == team["teamId"])
     stored["teamKind"] = ""
     stored["teamCategory"] = ""
-    stored["teamSource"] = "self_evolution"
+    stored["teamSource"] = "research_organization"
     team_service._save_index(state)
 
     # No kind anywhere: teamSource alone keeps the managed protection.

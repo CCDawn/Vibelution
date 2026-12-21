@@ -228,8 +228,8 @@ const routeShellTargets = [
   },
   {
     path: "routes/EvolutionRoute.tsx",
-    expected: ["VTrackWorkbenchPage", "VTabs", 'data-vui-recipe="evolution-workbench"', 'domainRecipe="evolution-multi-rail"'],
-    forbidden: ["styles.segmentButton", "styles.segmented", "VWorkbenchPage"],
+    expected: ["VTrackWorkbenchPage", "VButton", 'data-vui-recipe="task-improvement-history"', 'domainRecipe="task-improvement-history"'],
+    forbidden: ["VTabs", "styles.segmentButton", "styles.segmented", "VWorkbenchPage"],
   },
   {
     path: "routes/ToolsRoute.tsx",

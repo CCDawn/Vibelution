@@ -114,42 +114,39 @@ describe("router route contracts", () => {
     expect(topPaths).not.toContain("/personal-assistant");
   });
 
-  it("guards split evolution routes with loading fallback and error boundary elements", () => {
-    [
-      "supervised-evolution",
-      "supervised-evolution/runs",
-      "supervised-evolution/library",
-      "self-evolution",
-    ].forEach((path) => {
+  it("redirects retired evolution routes to ordinary chat or existing history", () => {
+    const redirects: Record<string, string> = {
+      "supervised-evolution": "/chat",
+      "self-evolution": "/chat",
+      "supervised-evolution/runs": "/evolution/workspace",
+      "supervised-evolution/library": "/evolution/workspace",
+    };
+    for (const [path, to] of Object.entries(redirects)) {
       const route = findWorkbenchRoute(path);
-      expectRouteErrorSurface(route, "workbench");
-      expectLazyFallback(route, "正在打开工作台", "workbench");
-    });
+      expect(isValidElement(route.element)).toBe(true);
+      expect((route.element as ReactElement<{ to?: string; replace?: boolean }>).props).toMatchObject({ to, replace: true });
+    }
   });
 
-  it("keeps the aggregated Evolution entry and the retired-nav deep links reachable", () => {
-    // P2 nav collapse: the aggregate plus the four legacy paths must all stay
-    // registered so existing deep links and bookmarks never 404.
-    [
-      "evolution/workspace",
-      "supervised-evolution",
-      "self-evolution",
-      "kernel",
-      "memory",
-    ].forEach((path) => {
-      expect(findWorkbenchRoute(path)).toBeTruthy();
-    });
+  it("keeps read-only improvement history and review reachable without evolution mode gates", () => {
+    const history = findWorkbenchRoute("evolution/workspace");
+    const historySuspense = history.element as ReactElement<{ children?: ReactNode }>;
+    const historyDomainGate = historySuspense.props.children as ReactElement<{ children?: ReactNode }>;
+    expect(isValidElement(historyDomainGate)).toBe(true);
+    expect((historyDomainGate as ReactElement<{ domain?: string }>).props.domain).toBe("chat");
+    const historyRouteElement = historyDomainGate.props.children as ReactElement<Record<string, unknown>>;
+    expect(isValidElement(historyRouteElement)).toBe(true);
+    expect(Object.keys(historyRouteElement.props)).toEqual([]);
 
-    // The aggregate renders the unforced EvolutionRoute: no forcedTrack/forcedView,
-    // so the in-page track toggle owns the supervised/self split.
-    const aggregate = findWorkbenchRoute("evolution/workspace");
-    const suspense = aggregate.element as ReactElement<{ children?: ReactNode }>;
-    const domainGate = suspense.props.children as ReactElement<{ children?: ReactNode }>;
-    expect(isValidElement(domainGate)).toBe(true);
-    expect((domainGate as ReactElement<{ domain?: string }>).props.domain).toBe("evolution");
-    const evolutionRouteElement = domainGate.props.children as ReactElement<Record<string, unknown>>;
-    expect(isValidElement(evolutionRouteElement)).toBe(true);
-    expect(Object.keys(evolutionRouteElement.props)).toEqual([]);
+    const review = findWorkbenchRoute("supervised-evolution/review");
+    const reviewSuspense = review.element as ReactElement<{ children?: ReactNode }>;
+    const reviewDomainGate = reviewSuspense.props.children as ReactElement<{ children?: ReactNode; domain?: string }>;
+    expect(isValidElement(reviewDomainGate)).toBe(true);
+    expect(reviewDomainGate.props.domain).toBe("chat");
+    expect(isValidElement(reviewDomainGate.props.children)).toBe(true);
+    expect(routerSource).not.toContain("WorkbenchModeRoute");
+    expect(routerSource).not.toContain("forcedTrack");
+    expect(routerSource).not.toMatch(/<EvolutionRoute\s+[^>]*forcedView/);
   });
 
   it("guards the usage route with workbench fallback and error boundary elements", () => {
@@ -233,11 +230,7 @@ describe("router route contracts", () => {
       "agents/tools": "tools-workspace",
       "agents/skills": "skills-workspace",
       "evolution/workspace": "evolution-workspace",
-      "supervised-evolution": "evolution-workspace",
-      "supervised-evolution/runs": "evolution-runs",
-      "supervised-evolution/library": "evolution-library",
       "supervised-evolution/review": "review-workspace",
-      "self-evolution": "evolution-workspace",
       memory: "memory-personal",
       "memory/agents": "memory-personal",
       "memory/team": "memory-cards",

@@ -676,29 +676,13 @@ def _self_child_log_path(run_id: str) -> str:
 
 
 def ensure_self_evolution_agent_instances() -> list[dict[str, Any]]:
-    """Ensure self-evolution fixed roles are persistent AgentInstances."""
+    """Retired compatibility entrypoint; fixed self-evolution roles are not auto-created.
 
-    project_root = Path(PROJECT_ROOT).resolve()
-    # 与 supervised 同形收口：agent_directory / mode binding 走 scoped 上下文与
-    # 显式传根；session_service 翻转保留至 ContextVar 二期。
-    previous_session_root = session_service.PROJECT_ROOT
-    session_service.PROJECT_ROOT = project_root
-    ensured: list[dict[str, Any]] = []
-    try:
-        with agent_directory_service.scoped_project_root(project_root):
-            for role in SELF_EVOLUTION_AGENT_ROLES:
-                agent = _ensure_self_evolution_role(role)
-                if agent:
-                    ensured.append(agent)
-            _retire_stale_self_evolution_roles()
-            _sync_self_evolution_mode_binding(
-                ensured,
-                preserve_existing_slots=True,
-                project_root=project_root,
-            )
-            return ensured
-    finally:
-        session_service.PROJECT_ROOT = previous_session_root
+    Legacy system-owned Agents are archived reversibly by the Agent Directory
+    repair pass. List/read and binding lookups must never provision replacements.
+    """
+
+    return []
 
 
 def self_evolution_agent_bindings() -> dict[str, dict[str, Any]]:

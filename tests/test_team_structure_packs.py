@@ -110,7 +110,7 @@ def test_facade_reexports_system_bootstrap_control_plane() -> None:
     assert facade.TEAM_SYSTEM_BOOTSTRAP_READY_CACHE_TTL_SECONDS == 30.0
 
 
-def test_evolution_system_agent_sync_imports_parent_service_modules(
+def test_retired_evolution_system_agent_sync_never_invokes_legacy_materializers(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -129,10 +129,10 @@ def test_evolution_system_agent_sync_imports_parent_service_modules(
 
     ensured = system_teams._ensure_evolution_system_agents()
 
-    assert calls == ["self", "supervised"]
+    assert calls == []
     assert ensured == {
-        "self_evolution": [{"agentId": "self-agent"}],
-        "supervised_evolution": [{"agentId": "supervised-agent"}],
+        "self_evolution": [],
+        "supervised_evolution": [],
     }
 
 
@@ -323,17 +323,21 @@ def test_challenge_cup_team_constants_project_the_v3_role_contract() -> None:
 def test_system_bootstrap_required_steps_orders_missing_checks(monkeypatch) -> None:
     calls: list[str] = []
 
-    monkeypatch.setattr(facade, "evolution_system_teams_missing", lambda: calls.append("evolution") or True)
+    monkeypatch.setattr(
+        facade,
+        "evolution_system_teams_missing",
+        lambda: (_ for _ in ()).throw(AssertionError("retired evolution probe must not run")),
+    )
     monkeypatch.setattr(facade, "ai_search_system_team_missing", lambda: calls.append("ai_search") or False)
     monkeypatch.setattr(facade, "challenge_cup_research_team_missing", lambda: calls.append("challenge") or True)
     monkeypatch.setattr(facade, "knowledge_expansion_team_agents_need_repair", lambda: calls.append("knowledge") or False)
 
     steps = system_bootstrap._system_team_bootstrap_required_steps()
-    assert steps == ["evolution_system_teams", "challenge_cup_research_team"]
-    assert calls == ["evolution", "ai_search", "challenge", "knowledge"]
+    assert steps == ["challenge_cup_research_team"]
+    assert calls == ["ai_search", "challenge", "knowledge"]
 
 
-def test_system_bootstrap_materializes_challenge_team_before_slow_evolution(
+def test_system_bootstrap_materializes_challenge_team_without_retired_evolution(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
@@ -370,7 +374,7 @@ def test_system_bootstrap_materializes_challenge_team_before_slow_evolution(
     monkeypatch.setattr(
         facade,
         "ensure_evolution_system_teams",
-        lambda: calls.append("evolution"),
+        lambda: (_ for _ in ()).throw(AssertionError("retired evolution Teams must not bootstrap")),
     )
 
     system_bootstrap._run_system_team_bootstrap(
@@ -384,7 +388,7 @@ def test_system_bootstrap_materializes_challenge_team_before_slow_evolution(
         "test",
     )
 
-    assert calls == ["challenge", "ai_search", "knowledge", "evolution"]
+    assert calls == ["challenge", "ai_search", "knowledge"]
 
 
 def test_ai_search_ranking_filters_and_scores() -> None:

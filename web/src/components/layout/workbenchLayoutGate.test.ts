@@ -141,18 +141,13 @@ describe("workbench layout gate (Wave 5)", () => {
     expect(browse).not.toMatch(/import\s*\{[^}]*usePersistedPaneResize/);
   });
 
-  it("keeps Evolution multi-rail on registry layoutId (domain resize exception)", () => {
+  it("keeps retired evolution history free of legacy resizable rails", () => {
     const evolution = readFileSync(resolve(webSrc, "routes/EvolutionRoute.tsx"), "utf-8");
     expect(evolution).toContain("VTrackWorkbenchPage");
-    expect(evolution).toContain("WORKBENCH_LAYOUT_IDS.evolution");
-    expect(evolution).toContain("usePersistedPaneResize");
-    expect(evolution).toContain('domainRecipe="evolution-multi-rail"');
-    expect(evolution).toContain('data-vui-recipe="evolution-workbench"');
-    expect(evolution).toContain("runs-queue");
-    expect(evolution).toContain("library-list");
-    expect(evolution).toContain("live-launch");
-    expect(evolution).toContain("live-run");
-    expect(evolution).toContain("EvolutionSupervisedConversationEvidencePanel");
+    expect(evolution).not.toContain("WORKBENCH_LAYOUT_IDS.evolution");
+    expect(evolution).not.toContain("usePersistedPaneResize");
+    expect(evolution).not.toContain("evolution-multi-rail");
+    expect(evolution).toContain('data-vui-recipe="task-improvement-history"');
   });
 
   it("documents collapse-capable workbenches keep usePersistedPaneResize (not forced VSplit)", () => {
@@ -272,10 +267,11 @@ describe("workbench layout gate (Wave 5)", () => {
     expect(policy).toContain("usePersistedPaneHeight");
   });
 
-  it("keeps Evolution conversation evidence on the shared persisted split", () => {
+  it("reuses ordinary chat links instead of mounting legacy evolution conversation rails", () => {
     const evolution = readFileSync(resolve(webSrc, "routes/EvolutionRoute.tsx"), "utf-8");
     const workspace = readFileSync(resolve(webSrc, "routes/SupervisedConversationWorkspace.tsx"), "utf-8");
-    expect(evolution).toContain("<SupervisedConversationWorkspace");
+    expect(evolution).not.toContain("<SupervisedConversationWorkspace");
+    expect(evolution).toContain("supervisedMemberChatRoute");
     expect(workspace).toContain("<VSplitWorkspace");
     expect(workspace).toContain("WORKBENCH_LAYOUT_IDS.evolution");
     expect(workspace).toContain('id: "live-run"');
@@ -339,7 +335,7 @@ describe("workbench layout gate (Wave 5)", () => {
       { file: "routes/LogsRoute.tsx", recipe: "logs-workbench" },
       { file: "routes/GitRoute.tsx", recipe: "git-workbench" },
       { file: "routes/ToolsRoute.tsx", recipe: "tools-workbench" },
-      { file: "routes/EvolutionRoute.tsx", recipe: "evolution-workbench" },
+      { file: "routes/EvolutionRoute.tsx", recipe: "task-improvement-history" },
       { file: "routes/LauncherRoute.tsx", recipe: "launcher-workbench" },
       { file: "routes/SupervisedReviewRoute.tsx", recipe: "supervised-review-workbench" },
       { file: "routes/SelfEvolutionTrack.tsx", recipe: "evolution-self-workbench" },

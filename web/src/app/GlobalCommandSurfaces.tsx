@@ -35,7 +35,7 @@ import { useGlobalShortcuts } from "../shortcuts/useGlobalShortcuts";
 import { requestSessionIndexSearch } from "../shortcuts/sessionSearchDispatch";
 import { serializeChatRouteSelection } from "../routes/chat/chatSelectionProjection";
 import { useSessionSearchQuery } from "../routes/useSessionSearchQuery";
-import { isWorkbenchDomainEnabled, isWorkbenchModeEnabled } from "./workbenchContract";
+import { isWorkbenchDomainEnabled } from "./workbenchContract";
 import {
   isCommandItem,
   readRecentCommandIds,
@@ -53,8 +53,6 @@ export function GlobalCommandSurfaces() {
     queryFn: fetchConfigBootstrap,
   });
   const chatEnabled = isWorkbenchDomainEnabled(configQuery.data, "chat");
-  const supervisedEvolutionEnabled = isWorkbenchModeEnabled(configQuery.data, "supervised_evolution");
-  const selfEvolutionEnabled = isWorkbenchModeEnabled(configQuery.data, "self_evolution");
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -158,9 +156,6 @@ export function GlobalCommandSurfaces() {
         ? [{ to: "/finance", label: lang === "zh" ? "炒股智能体" : "Investment assistant", keywords: "finance 金融 炒股" }, { to: "/companions", label: t("navCompanions"), keywords: "companions 伴侣 虚拟人" }]
         : []),
       { to: "/teams", label: t("navTeams"), keywords: "teams 团队" },
-      ...(supervisedEvolutionEnabled || selfEvolutionEnabled
-        ? [{ to: "/evolution/workspace", label: t("navEvolution"), keywords: "evolution 进化 supervised 监督进化 self 自进化" }]
-        : []),
       { to: "/kernel", label: "Kernel", keywords: "kernel 内核 任务" },
       { to: "/memory", label: t("navMemory"), keywords: "memory 记忆" },
       { to: "/agents", label: t("navAgents"), keywords: "agents 智能体 助手 prompts skills tools" },
@@ -201,8 +196,6 @@ export function GlobalCommandSurfaces() {
     return withRecentGroupTop(scopedItems, recentCommandIds, lang === "en" ? "Recent" : "最近使用");
   }, [
     chatEnabled,
-    supervisedEvolutionEnabled,
-    selfEvolutionEnabled,
     lang,
     navigate,
     t,

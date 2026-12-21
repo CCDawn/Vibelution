@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from "react";
-import { createBrowserRouter } from "react-router-dom";
+import { createBrowserRouter, Navigate } from "react-router-dom";
 
 import { AppShell } from "./AppShell";
 import { GlobalCommandSurfaces } from "./GlobalCommandSurfaces";
@@ -10,7 +10,6 @@ import { RouteErrorBoundary, type RouteErrorSurface } from "./RouteErrorBoundary
 import { HomeRedirect } from "../routes/HomeRedirect";
 import { PlatformVersionRoute } from "../routes/PlatformVersionRoute";
 import { WorkbenchDomainRoute } from "../routes/WorkbenchDomainRoute";
-import { WorkbenchModeRoute } from "../routes/WorkbenchModeRoute";
 import { postBrowserTelemetry } from "./browserTelemetry";
 import { createReloadGracePromise, recoverFromDynamicImportFetchError } from "./routeChunkRecovery";
 
@@ -232,12 +231,11 @@ export const router = createBrowserRouter([
         ),
       },
       {
-        // P2 nav collapse: aggregated Evolution entry (supervised + self sections via
-        // the in-page track toggle). `/evolution` itself stays a retired legacy URL;
-        // forced deep links below keep /supervised-evolution and /self-evolution alive.
+        // Retired standalone evolution systems. The remaining page is a read-only
+        // history viewer inside the ordinary chat/task record surface.
         path: "evolution/workspace",
         ...guardedLazyElement(
-          <WorkbenchDomainRoute domain="evolution">
+          <WorkbenchDomainRoute domain="chat">
             <EvolutionRoute />
           </WorkbenchDomainRoute>,
           "workbench",
@@ -246,40 +244,22 @@ export const router = createBrowserRouter([
       },
       {
         path: "supervised-evolution",
-        ...guardedLazyElement(
-          <WorkbenchModeRoute mode="supervised_evolution">
-            <EvolutionRoute forcedTrack="supervised" forcedView="live" />
-          </WorkbenchModeRoute>,
-          "workbench",
-          "evolution",
-        ),
+        element: <Navigate to="/chat" replace />,
       },
       {
         path: "supervised-evolution/runs",
-        ...guardedLazyElement(
-          <WorkbenchModeRoute mode="supervised_evolution">
-            <EvolutionRoute forcedTrack="supervised" forcedView="runs" />
-          </WorkbenchModeRoute>,
-          "workbench",
-          "evolution-runs",
-        ),
+        element: <Navigate to="/evolution/workspace" replace />,
       },
       {
         path: "supervised-evolution/library",
-        ...guardedLazyElement(
-          <WorkbenchModeRoute mode="supervised_evolution">
-            <EvolutionRoute forcedTrack="supervised" forcedView="library" />
-          </WorkbenchModeRoute>,
-          "workbench",
-          "evolution-library",
-        ),
+        element: <Navigate to="/evolution/workspace" replace />,
       },
       {
         path: "supervised-evolution/review",
         ...guardedLazyElement(
-          <WorkbenchModeRoute mode="supervised_evolution">
+          <WorkbenchDomainRoute domain="chat">
             <SupervisedReviewRoute />
-          </WorkbenchModeRoute>,
+          </WorkbenchDomainRoute>,
           "workbench",
           "review",
         ),
@@ -290,13 +270,7 @@ export const router = createBrowserRouter([
       },
       {
         path: "self-evolution",
-        ...guardedLazyElement(
-          <WorkbenchModeRoute mode="self_evolution">
-            <EvolutionRoute forcedTrack="self" />
-          </WorkbenchModeRoute>,
-          "workbench",
-          "evolution",
-        ),
+        element: <Navigate to="/chat" replace />,
       },
       { path: "agents", ...guardedLazyElement(<AgentsRoute />, "workbench", "agents") },
       { path: "agents/prompts", ...guardedLazyElement(<PromptTemplatesRoute />, "workbench", "prompts") },

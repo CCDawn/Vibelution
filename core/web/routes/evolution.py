@@ -28,17 +28,11 @@ from core.web.routes.evolution_models import (
     ProposalUpdatePayload,
     PromptReflectionGeneratePayload,
     SelfEvolutionAutonomousRunActionPayload,
-    SelfEvolutionAutonomousRunStartPayload,
-    SelfEvolutionCampaignStartPayload,
     SelfEvolutionCampaignActionPayload,
     SelfEvolutionHistoryDeletePayload,
-    SelfEvolutionWorktreeRunStartPayload,
     SelfObservationRunActionPayload,
-    SelfObservationRunStartPayload,
     SupervisedRunActionPayload,
-    SupervisedRunStartPayload,
     SupervisedWorktreeRunActionPayload,
-    SupervisedWorktreeRunStartPayload,
 )
 
 from core.web.services.chat_review_service import (
@@ -94,8 +88,6 @@ from core.web.services.self_evolution_control_service import (
     execute_self_observation_action,
     get_active_self_observation_run,
     get_self_observation_run_snapshot,
-    start_self_evolution_worktree_run,
-    start_self_observation_run,
     stream_self_observation_run_events,
 )
 from core.web.services.self_evolution_autonomous_loop_orchestrator import (
@@ -107,7 +99,6 @@ from core.web.services.self_evolution_autonomous_loop_orchestrator import (
     reject_autonomous_self_evolution,
     revoke_autonomous_local_integration,
     retry_autonomous_self_evolution_cleanup,
-    start_autonomous_self_evolution,
 )
 from core.web.services.self_evolution_autonomous_loop_service import (
     AutonomousLoopConflictError,
@@ -128,26 +119,20 @@ from core.web.services.supervised_control_service import (
     get_supervised_runtime_manager_command_status,
     get_supervised_workbench,
     request_pause_supervised_run,
-    retry_supervised_run,
-    request_resume_supervised_run,
     request_stop_supervised_run,
-    start_supervised_run,
     stream_active_supervised_run_events,
 )
 from core.web.services.supervised_agent_service import (
-    SupervisedAgentBindingError,
     current_supervised_agent_bindings_snapshot,
 )
 from core.web.services.supervised_worktree_evolution_service import (
     SupervisedWorktreeRunActionError,
-    SupervisedWorktreeRunBusyError,
     SupervisedWorktreeRunNotFoundError,
     SupervisedWorktreeRunValidationError,
     execute_supervised_worktree_action,
     get_active_supervised_worktree_run,
     get_supervised_worktree_run,
     list_supervised_worktree_runs,
-    start_supervised_worktree_run,
     stream_supervised_worktree_run_events,
 )
 
@@ -663,54 +648,6 @@ def evolution_worktree_active_run() -> dict | None:
     return get_active_supervised_worktree_run()
 
 
-@router.post(
-    "/evolution/worktree-runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def evolution_start_worktree_run(payload: SupervisedWorktreeRunStartPayload) -> dict:
-    try:
-        data = payload.model_dump()
-        data["requestSource"] = "api:evolution.worktree-runs"
-        data["initiator"] = "user"
-        return start_supervised_worktree_run(data)
-    except SupervisedWorktreeRunBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SupervisedWorktreeRunValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
-    "/evolution/self/worktree-runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def self_evolution_start_worktree_run(payload: SelfEvolutionWorktreeRunStartPayload) -> dict:
-    try:
-        return start_self_evolution_worktree_run(payload.model_dump())
-    except (SelfEvolutionRunBusyError, SupervisedWorktreeRunBusyError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except (SelfEvolutionRunValidationError, SupervisedWorktreeRunValidationError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
-    "/evolution/self/observation-runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def self_observation_start_run(payload: SelfObservationRunStartPayload) -> dict:
-    try:
-        return start_self_observation_run(payload.model_dump())
-    except SelfEvolutionRunBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SelfEvolutionRunValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get(
     "/evolution/self/observation-runs/{run_id}",
     response_model=EvolutionRunResponse,
@@ -767,24 +704,6 @@ def self_observation_run_action(run_id: str, payload: SelfObservationRunActionPa
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/evolution/self/campaigns", status_code=status.HTTP_202_ACCEPTED,
-             response_model=EvolutionRunResponse, response_model_exclude_unset=True)
-def self_evolution_start_campaign(payload: SelfEvolutionCampaignStartPayload, request: Request) -> dict:
-    from core.web.services.team_workflow.research_runtime.operator_authorization import server_operator_scope_from_http
-    from core.web.services.team_workflow.research_runtime.operator_permissions import operator_has_privileged_role
-    try:
-        with server_operator_scope_from_http(request) as operator:
-            if not operator_has_privileged_role(operator.roles):
-                raise PermissionError("command_forbidden")
-            return default_orchestrator().start_campaign(payload.model_dump())
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="command_forbidden") from exc
-    except AutonomousLoopConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get("/evolution/self/campaigns/active", response_model=EvolutionRunResponse | None,
             response_model_exclude_unset=True)
 def self_evolution_active_campaign() -> dict | None:
@@ -827,32 +746,6 @@ def self_evolution_campaign_action(campaign_id: str, payload: SelfEvolutionCampa
     except AutonomousLoopConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
-    "/evolution/self/autonomous-runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def self_evolution_start_autonomous_run(
-    payload: SelfEvolutionAutonomousRunStartPayload,
-    request: Request,
-) -> dict:
-    try:
-        body = payload.model_dump(exclude_none=True)
-        if payload.localIntegration is not None:
-            from core.web.services.team_workflow.research_runtime.operator_authorization import server_operator_scope_from_http
-
-            with server_operator_scope_from_http(request):
-                return start_autonomous_self_evolution(body)
-        return start_autonomous_self_evolution(body)
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="command_forbidden") from exc
-    except AutonomousLoopConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except AutonomousLoopValidationError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -983,23 +876,6 @@ def evolution_worktree_run_action(run_id: str, payload: SupervisedWorktreeRunAct
 
 
 @router.post(
-    "/evolution/runs",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def evolution_start_run(payload: SupervisedRunStartPayload) -> dict:
-    try:
-        return start_supervised_run(payload.model_dump())
-    except SupervisedRunBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SupervisedAgentBindingError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except SupervisedRunValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
     "/evolution/runs/{run_id}/pause",
     response_model=EvolutionRunResponse,
     response_model_exclude_unset=True,
@@ -1009,41 +885,6 @@ def evolution_pause_run(run_id: str) -> dict:
         return request_pause_supervised_run(run_id)
     except SupervisedRunNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SupervisedRunStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SupervisedRunValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
-    "/evolution/runs/{run_id}/resume",
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def evolution_resume_run(run_id: str) -> dict:
-    try:
-        return request_resume_supervised_run(run_id)
-    except SupervisedRunNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SupervisedRunStateError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except SupervisedRunValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post(
-    "/evolution/runs/{run_id}/retry",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=EvolutionRunResponse,
-    response_model_exclude_unset=True,
-)
-def evolution_retry_run(run_id: str) -> dict:
-    try:
-        return retry_supervised_run(run_id)
-    except SupervisedRunNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SupervisedRunBusyError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SupervisedRunStateError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except SupervisedRunValidationError as exc:

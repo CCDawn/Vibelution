@@ -122,63 +122,13 @@ SUPERVISED_ROLE_TASK_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def ensure_supervised_agent_instances() -> list[dict[str, Any]]:
-    """Ensure supervised evolution roles are visible as persistent AgentInstances."""
+    """Retired compatibility entrypoint; fixed supervised roles are not auto-created.
 
-    project_root = Path(PROJECT_ROOT).resolve()
-    # agent_directory / mode binding 走 scoped 上下文与显式传根（对齐 research
-    # 窗口收口）；session_service 尚无根参数，创建会话仍保留短暂翻转，
-    # 待 session_service ContextVar 二期一并移除。
-    previous_session_root = session_service.PROJECT_ROOT
-    session_service.PROJECT_ROOT = project_root
-    original_active_session_id = _active_session_id(project_root)
-    ensured: list[dict[str, Any]] = []
-    changed_roles: list[str] = []
-    try:
-        with agent_directory_service.scoped_project_root(project_root):
-            for role in SUPERVISED_AGENT_ROLES:
-                try:
-                    agent, changed = _ensure_supervised_role(role)
-                except Exception as exc:
-                    _record_supervised_agent_event(
-                        "supervised.agent_instance.sync_failed",
-                        role=role,
-                        level="warning",
-                        outcome="failed",
-                        fields={"errorType": type(exc).__name__, "message": str(exc)},
-                    )
-                    continue
-                if not agent:
-                    continue
-                ensured.append(agent)
-                if changed:
-                    changed_roles.append(role.role)
-            if changed_roles:
-                _restore_active_session(project_root, original_active_session_id)
-                try:
-                    record_runtime_scene_event(
-                        "agent_directory",
-                        "agent",
-                        "supervised.agent_instance.synced",
-                        message="Supervised evolution agent instances synced",
-                        level="info",
-                        outcome="written",
-                        fields={
-                            "roleCount": len(SUPERVISED_AGENT_ROLES),
-                            "changedRoles": changed_roles,
-                            "agentIds": [str(agent.get("agentId") or "") for agent in ensured],
-                        },
-                        lifecycle=True,
-                    )
-                except Exception:
-                    pass
-            _sync_supervised_mode_binding(
-                ensured,
-                preserve_existing_slots=True,
-                project_root=project_root,
-            )
-    finally:
-        session_service.PROJECT_ROOT = previous_session_root
-    return ensured
+    Legacy system-owned Agents are archived reversibly by the Agent Directory
+    repair pass. List/read callers must never provision replacements here.
+    """
+
+    return []
 
 
 def _supervised_role_llm_bindings(role: str) -> dict[str, dict[str, str]]:

@@ -12,6 +12,7 @@ from typing import Any
 
 from core.chat.chat_task_types import trim_lines
 from core.web.services import chat_room_service
+from core.web.services.team.kind_helpers import evolution_system_team_owner
 
 
 def _service():
@@ -424,6 +425,13 @@ def _repair_archived_team_linked_chat_room(team: dict[str, Any], *, reason: str)
 
 def _delete_team_linked_chat_rooms(team: dict[str, Any], *, reason: str, strict_busy: bool = False) -> list[str]:
     s = _service()
+    if (
+        evolution_system_team_owner(team)
+        and str(team.get("status") or s.DEFAULT_TEAM_STATUS).strip() == "archived"
+    ):
+        # Retired evolution Teams keep their linked conversation and history
+        # readable; retirement is a reversible status transition only.
+        return []
     team_id = str(team.get("teamId") or "").strip()
     if not team_id:
         return []

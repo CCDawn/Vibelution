@@ -10,6 +10,7 @@ from typing import Any
 AI_SEARCH_TEAM_ID = "ai-search-team"
 KNOWLEDGE_EXPANSION_TEAM_ID = "knowledge-expansion-team"
 EVOLUTION_SYSTEM_TEAM_IDS = {"self-evolution-team", "supervised-evolution-team"}
+EVOLUTION_SYSTEM_TEAM_SOURCES = frozenset({"self_evolution", "supervised_evolution"})
 
 TEAM_KIND_DEFAULTS = {
     "custom": {"teamCategory": "自定义团队", "teamSource": "manual", "chatRoomPurpose": "discussion"},
@@ -159,6 +160,20 @@ def team_is_system_managed(team: dict[str, Any] | None) -> bool:
     if str(team.get("teamSource") or "").strip() in SYSTEM_MANAGED_TEAM_SOURCES:
         return True
     return infer_team_kind(team) in DERIVED_TEAM_KINDS
+
+
+def evolution_system_team_owner(team: dict[str, Any] | None) -> str:
+    """Return the retired evolution system owner from explicit IDs/sources only."""
+
+    if not isinstance(team, dict):
+        return ""
+    team_id = str(team.get("teamId") or "").strip()
+    if team_id in EVOLUTION_SYSTEM_TEAM_IDS:
+        return str(TEAM_ID_TO_KIND.get(team_id) or "")
+    team_source = str(team.get("teamSource") or "").strip()
+    if team_source in EVOLUTION_SYSTEM_TEAM_SOURCES:
+        return team_source
+    return ""
 
 
 def team_kind_allows_member_agent_cascade(team: dict[str, Any]) -> bool:
