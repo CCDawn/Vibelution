@@ -116,7 +116,18 @@ _LAUNCHER_COMPUTER_TOOLS = (
     "personal_assistant_computer_action_tool",
 )
 _PRE_KNOWLEDGE_TOOLS = (*_PRE_DEV_TOOLS, *DEV_TOOLS)
-KNOWLEDGE_TOOLS = ("unified_memory_search_tool", "read_knowledge_item_tool", "knowledge_ingestion_tool")
+_LEGACY_KNOWLEDGE_TOOLS = (
+    "unified_memory_search_tool",
+    "read_knowledge_item_tool",
+    "knowledge_ingestion_tool",
+)
+KNOWLEDGE_TOOLS = (
+    "unified_memory_search_tool",
+    "read_knowledge_item_tool",
+    "write_agent_private_knowledge_tool",
+)
+# Frozen 8.0.1 private assistant default for exact historical upgrades.
+_PRE_PRIVATE_WRITE_TOOLS = (*_PRE_KNOWLEDGE_TOOLS, *_LEGACY_KNOWLEDGE_TOOLS)
 TOOLS = (*_PRE_KNOWLEDGE_TOOLS, *KNOWLEDGE_TOOLS)
 # Older provisioning toolsets that may still live in persisted snapshots; each
 # generation stays recognizable so explicit re-provisioning upgrades it to TOOLS.
@@ -455,10 +466,10 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         )
     # The immediately preceding default used restricted networking. A custom
     # denial on that same toolset must not be mistaken for a system default.
-    # Bases must reproduce the exact shape each era really provisioned: none of
-    # them carry approvalOverrides, which only current_policy adds — including
-    # the first agent_message_tool generation below, whose toolset already
-    # equals TOOLS but whose stored snapshots predate the override key.
+    # Pre-override bases must reproduce the exact shape those eras provisioned
+    # and carry no approvalOverrides. Defaults that persisted overrides are
+    # matched explicitly below (agent_message-only first, then the full 8.0.1
+    # default with both overrides).
     for toolset in (
         _COMPUTER_TOOLS,
         _PRE_AFFAIRS_TOOLS,
@@ -482,6 +493,18 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",
             "allowedTools": list(toolset), "preferredTools": list(toolset),
             "approvalOverrides": {"agent_message_tool": "never"}})
+    # 8.0.1 shipped the old private-write default with both current approval
+    # overrides. Match only that exact snapshot so edited policies stay intact.
+    bases.append({
+        **PRIVATE_V2_POLICY,
+        "networkAccess": "restricted",
+        "allowedTools": list(_PRE_PRIVATE_WRITE_TOOLS),
+        "preferredTools": list(_PRE_PRIVATE_WRITE_TOOLS),
+        "approvalOverrides": {
+            "agent_message_tool": "never",
+            "run_test_for_tool": "on_request",
+        },
+    })
     return tuple(bases)
 
 

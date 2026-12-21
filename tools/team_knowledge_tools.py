@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Agent-facing tools for team-scoped knowledge bases."""
+"""Agent-facing tools for team and private knowledge bases."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from core.logging.memory_events import audit_memory_tool, record_memory_event
 UNIFIED_MEMORY_SEARCH_TOOL_NAME = "unified_memory_search_tool"
 AGENT_PRIVATE_MEMORY_SEARCH_TOOL_NAME = "search_agent_private_memory_tool"
 READ_KNOWLEDGE_ITEM_TOOL_NAME = "read_knowledge_item_tool"
+WRITE_AGENT_PRIVATE_KNOWLEDGE_TOOL_NAME = "write_agent_private_knowledge_tool"
 SESSION_ATTACHMENT_STAGE_TOOL_NAME = "knowledge_stage_session_attachment_tool"
 KNOWLEDGE_PROPOSAL_TOOL_NAME = "knowledge_proposal_tool"
 KNOWLEDGE_PROPOSAL_REVIEW_TOOL_NAME = "knowledge_proposal_review_tool"
@@ -876,6 +877,33 @@ def knowledge_proposal_review_tool(
 
 
 @audit_memory_tool("team_knowledge")
+def write_agent_private_knowledge_tool(
+    title: str,
+    content: str,
+    knowledge_base_id: str = "",
+    tags: str = "",
+) -> str:
+    """
+    Write an authored note to the current Agent's own active private knowledge base.
+
+    Identity comes only from the active runtime agentId. The target is always the
+    current Agent's own active private library: knowledge_base_id may narrow the
+    target to one of those libraries, otherwise an existing library is reused or
+    created on first write. The note is staged in the Agent's own source inbox,
+    self-reviewed and direct-ingested through the existing private workflow.
+    Identical active content is deduplicated. Disabled personal memory blocks the
+    write, and the receipt never echoes the note body.
+    """
+    return _ingest_personal_private_knowledge(
+        runtime=_current_runtime(),
+        title=title,
+        content=content,
+        knowledge_base_id=knowledge_base_id,
+        tags=tags,
+    )
+
+
+@audit_memory_tool("team_knowledge")
 def knowledge_ingestion_tool(
     knowledge_base_id: str = "",
     source_type: str = "",
@@ -896,7 +924,6 @@ def knowledge_ingestion_tool(
     review_decision: str = "accepted",
     resolution_note: str = "",
     content_mode: str = "authored",
-    personal: bool = False,
 ) -> str:
     """
     Submit a knowledge ingestion package, or direct-ingest a screened inbox source.
@@ -908,44 +935,12 @@ def knowledge_ingestion_tool(
     For a complete staged session document, use content_mode="source_document"
     and omit proposal_content and excerpt: the service copies its verified text.
     The default "authored" mode keeps caller-written summaries/proposals.
-
-    personal=True is the explicit own-private-library mode for ordinary Agents
-    and the personal assistant. It resolves an existing active private library
-    or creates one on demand for the bound runtime agentId, stages the authored
-    note into that agent's owner inbox, self-reviews the owner inbox source and
-    direct-ingests it as a formal KnowledgeItem. It never accepts another
-    owner/base, never uses Team review permissions, and returns an existing
-    active item when identical content is already present. It cannot be mixed
-    with inbox_source_id or central_source_id and does not change the legacy
-    team/package or explicit inbox modes.
+    This tool handles team or explicitly authorized knowledge bases. Use
+    write_agent_private_knowledge_tool for the current Agent's own private library.
     """
 
     runtime = _current_runtime()
     agent_id = str(runtime.get("agentId") or "").strip()
-    if personal:
-        return _ingest_personal_private_knowledge(
-            runtime=runtime,
-            agent_id=agent_id,
-            knowledge_base_id=knowledge_base_id,
-            source_type=source_type,
-            source_ref_json=source_ref_json,
-            proposal_title=proposal_title,
-            excerpt=excerpt,
-            proposal_content=proposal_content,
-            central_source_id=central_source_id,
-            source_title=source_title,
-            source_summary=source_summary,
-            proposal_summary=proposal_summary,
-            tags=tags,
-            evidence_range_json=evidence_range_json,
-            source_created_at=source_created_at,
-            inbox_source_id=inbox_source_id,
-            owner_type=owner_type,
-            owner_id=owner_id,
-            review_decision=review_decision,
-            resolution_note=resolution_note,
-            content_mode=content_mode,
-        )
     base_id = str(knowledge_base_id or "").strip()
     normalized_inbox_source_id = str(inbox_source_id or "").strip()
     memory_policy = runtime.get("memoryPolicy") if isinstance(runtime.get("memoryPolicy"), dict) else {}
@@ -1488,27 +1483,12 @@ def _find_personal_item_by_content(
 def _ingest_personal_private_knowledge(
     *,
     runtime: dict[str, Any],
-    agent_id: str,
+    title: str,
+    content: str,
     knowledge_base_id: str = "",
-    source_type: str = "",
-    source_ref_json: str = "{}",
-    proposal_title: str = "",
-    excerpt: str = "",
-    proposal_content: str = "",
-    central_source_id: str = "",
-    source_title: str = "",
-    source_summary: str = "",
-    proposal_summary: str = "",
     tags: str = "",
-    evidence_range_json: str = "{}",
-    source_created_at: str = "",
-    inbox_source_id: str = "",
-    owner_type: str = "",
-    owner_id: str = "",
-    review_decision: str = "accepted",
-    resolution_note: str = "",
-    content_mode: str = "authored",
 ) -> str:
+    agent_id = str(runtime.get("agentId") or "").strip()
     if not agent_id:
         return _json_result(_blocked_result("", "agent_identity_required"))
     memory_policy = runtime.get("memoryPolicy") if isinstance(runtime.get("memoryPolicy"), dict) else {}
@@ -1518,77 +1498,34 @@ def _ingest_personal_private_knowledge(
             "personal_memory_disabled",
             "当前 Agent 的个人记忆已关闭，不能写入个人正式知识。",
         )
-    requested_owner_type = str(owner_type or "").strip().lower()
-    requested_owner_id = str(owner_id or "").strip()
-    if (
-        (requested_owner_type and requested_owner_type != "agent")
-        or (requested_owner_id and requested_owner_id != agent_id)
-    ):
-        return _personal_result_error(
-            agent_id,
-            "personal_write_target_forbidden",
-            "personal=True 只能写入当前 Agent 自己的私有知识库，不能代写他人或团队知识库。",
-        )
-    if str(inbox_source_id or "").strip() or str(central_source_id or "").strip():
-        return _personal_result_error(
-            agent_id,
-            "personal_mode_conflict",
-            "personal=True 用于直接写入本人私库，不能与 inbox_source_id 或 central_source_id 混用。",
-            status="failed",
-        )
-    if str(review_decision or "accepted").strip().lower() not in {"", "accepted"}:
-        return _personal_result_error(
-            agent_id,
-            "personal_mode_requires_accepted",
-            "personal=True 无独立审批流程，只接受 accepted 直入库。",
-            status="failed",
-        )
-    if str(content_mode or "authored").strip().lower() != "authored":
-        return _personal_result_error(
-            agent_id,
-            "personal_mode_requires_authored",
-            "personal=True 仅支持 authored 正文写入；完整文档请使用既有 Owner source inbox 直入库模式。",
-            status="failed",
-        )
-    source_ref = _parse_json_object(source_ref_json, "source_ref_json")
-    if isinstance(source_ref, str):
-        return _json_result(_invalid_json_result(agent_id, source_ref))
-    evidence_range = _parse_json_object(evidence_range_json, "evidence_range_json")
-    if isinstance(evidence_range, str):
-        return _json_result(_invalid_json_result(agent_id, evidence_range))
-    source_ref_agent_id = str(source_ref.get("agentId") or "").strip()
-    if source_ref_agent_id and source_ref_agent_id != agent_id:
-        return _personal_result_error(
-            agent_id,
-            "personal_source_ref_agent_mismatch",
-            "source_ref_json.agentId 必须与当前 Agent 一致。",
-        )
-    source_ref = {**source_ref, "agentId": agent_id}
+    source_ref = {"agentId": agent_id}
+    evidence_range: dict[str, Any] = {}
+    normalized_source_type = "agent_authored"
+    summary = ""
+    normalized_source_created_at = ""
     requested_base_id = str(knowledge_base_id or "").strip()
     try:
         from core.web.services import team_knowledge_service
 
-        title = trim_lines(str(proposal_title or source_title or ""), max_lines=1).strip()
-        if not title:
+        normalized_title = trim_lines(str(title or ""), max_lines=1).strip()
+        if not normalized_title:
             return _personal_result_error(
                 agent_id,
                 "personal_knowledge_title_required",
-                "写入个人正式知识需要非空的 proposal_title。",
+                "写入个人正式知识需要非空的 title。",
                 status="failed",
             )
-        content = team_knowledge_service._normalize_formal_knowledge_content(
-            str(proposal_content or excerpt or "")
+        normalized_content = team_knowledge_service._normalize_formal_knowledge_content(
+            str(content or "")
         )
-        if not content:
+        if not normalized_content:
             return _personal_result_error(
                 agent_id,
                 "personal_knowledge_content_required",
-                "写入个人正式知识需要非空的 proposal_content 或 excerpt。",
+                "写入个人正式知识需要非空的 content。",
                 status="failed",
             )
-        summary = trim_lines(str(proposal_summary or source_summary or ""), max_lines=6).strip()
         normalized_tags = _split_tags(tags)
-        normalized_source_type = str(source_type or "agent_authored").strip() or "agent_authored"
         base, knowledge_base_created = _resolve_personal_knowledge_base(
             team_knowledge_service,
             agent_id,
@@ -1598,7 +1535,7 @@ def _ingest_personal_private_knowledge(
             return _personal_result_error(
                 agent_id,
                 "personal_knowledge_base_forbidden",
-                "personal=True 只能使用当前 Agent 自己的活动私有知识库。",
+                "只能使用当前 Agent 自己的活动私有知识库。",
             )
         raw_base_id = str(base.get("knowledgeBaseId") or "").strip()
         scoped_base_id = str(base.get("scopedKnowledgeBaseId") or "").strip()
@@ -1618,20 +1555,24 @@ def _ingest_personal_private_knowledge(
             })
 
         def existing_item():
-            return _find_personal_item_by_content(team_knowledge_service, scoped_base_id, agent_id, content)
+            return _find_personal_item_by_content(
+                team_knowledge_service,
+                scoped_base_id,
+                agent_id,
+                normalized_content,
+            )
 
         match = existing_item()
         if match:
             return receipt(match, deduplicated=True)
-        normalized_source_created_at = trim_lines(str(source_created_at or ""), max_lines=1).strip()
         fingerprint_payload = {
             "agentId": agent_id,
             "knowledgeBaseId": scoped_base_id,
             "sourceType": normalized_source_type,
             "sourceRef": source_ref,
-            "title": title,
+            "title": normalized_title,
             "summary": summary,
-            "content": content,
+            "content": normalized_content,
             "tags": normalized_tags,
             "evidenceRange": evidence_range,
             "sourceCreatedAt": normalized_source_created_at,
@@ -1649,12 +1590,12 @@ def _ingest_personal_private_knowledge(
             agent_id,
             source_type=normalized_source_type,
             source_ref=source_ref,
-            original_content=content,
+            original_content=normalized_content,
             original_filename="personal-knowledge.txt",
             source_created_at=normalized_source_created_at,
             captured_by=agent_id,
             evidence_range=evidence_range,
-            title=title,
+            title=normalized_title,
             summary=summary,
             actor_agent_id=agent_id,
             _idempotency_key=idempotency_key,
@@ -1683,12 +1624,12 @@ def _ingest_personal_private_knowledge(
                 inbox_source_id_value,
                 decision="accepted",
                 reviewed_by_agent_id=agent_id,
-                resolution_note=trim_lines(str(resolution_note or ""), max_lines=6).strip(),
+                resolution_note="",
                 ingest_on_accept=True,
                 knowledge_base_id=scoped_base_id,
-                knowledge_title=title,
+                knowledge_title=normalized_title,
                 knowledge_summary=summary,
-                knowledge_content=content,
+                knowledge_content=normalized_content,
                 knowledge_content_mode="authored",
                 tags=normalized_tags,
             )

@@ -21,8 +21,10 @@ TurnSource = Literal["session", "team", "research", "supervised", "self_evolutio
 # 审计事务不授予工作区写或权限管理；混合这类标签的工具仍受闸门约束。写类标签全部落在此
 # 集合内的工具（如 agent_message_tool / dev_task_board_tool）不受「声明空
 # 写范围即硬禁」影响，仍受 allowedTools / mutationAccess 等其他闸门管辖。
+# 本人私库仅可写入运行时身份绑定的独立存储，不授予项目文件、团队来源或其他 Agent 的写权限。
 WRITE_SCOPE_EXEMPT_RISK_TAGS = frozenset(
-    {"cross_agent_message", "can_wake_agent", "team_workflow_state_write", "runtime_governance"}
+    {"cross_agent_message", "can_wake_agent", "team_workflow_state_write", "runtime_governance",
+     "private_knowledge_write"}
 )
 
 

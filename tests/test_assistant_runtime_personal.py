@@ -43,7 +43,7 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
         expected = {'personal_assistant_action_tool', 'personal_assistant_manage_tool', 'personal_affairs_tool',
             'append_personal_memory_tool', 'supersede_personal_memory_tool', 'search_agent_private_memory_tool', 'compress_context_tool',
             'personal_assistant_computer_observe_tool', 'personal_assistant_computer_action_tool',
-            'knowledge_ingestion_tool', 'read_knowledge_item_tool', 'unified_memory_search_tool'}
+            'write_agent_private_knowledge_tool', 'read_knowledge_item_tool', 'unified_memory_search_tool'}
         try:
             identity = native.bootstrap(root)['assistant']
             aid, sid = identity['agentId'], identity['directSessionId']
@@ -100,10 +100,11 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
                 assert kb._central_knowledge_root() == developer_sandbox.sandboxed_workspace_path(root, 'knowledge')
                 assert kb._central_knowledge_root().is_relative_to(root)
                 assert index._index_root() == kb._central_knowledge_root() / 'rag'
-                receipt = invoke('knowledge_ingestion_tool', {
-                    'personal': True, 'proposal_title': 'Fixture', 'proposal_content': '原生助理正式知识_FIXTURE',
+                receipt = invoke('write_agent_private_knowledge_tool', {
+                    'title': 'Fixture', 'content': '原生助理正式知识_FIXTURE', 'tags': 'native,fixture',
                 })
                 assert receipt['status'] == 'ingested'
+                assert receipt['mode'] == 'personal_private'
                 hit = invoke('unified_memory_search_tool', {'query': '原生助理正式知识_FIXTURE', 'query_mode': 'exact'})
                 assert hit['results'][0]['knowledgeItemId'] == receipt['knowledgeItemId']
                 # Compression stays bound to this Session through its existing

@@ -988,7 +988,7 @@ def review_owner_inbox_source(
             from .semantic import sync_reviewed_item
 
             direct_ingestion["semanticIndex"] = sync_reviewed_item(
-                direct_ingestion["knowledgeBaseId"],
+                direct_ingestion["scopedKnowledgeBaseId"],
                 direct_ingestion["item"],
                 agent_id=reviewer_id,
             )

@@ -142,6 +142,7 @@ from tools.team_knowledge_tools import (
     read_knowledge_item_tool as _read_knowledge_item_impl,
     search_agent_private_memory_tool as _search_agent_private_memory_impl,
     unified_memory_search_tool as _unified_memory_search_impl,
+    write_agent_private_knowledge_tool as _write_agent_private_knowledge_impl,
 )
 from tools.skill_library_tools import skill_library_search_tool as _skill_library_search_impl
 from tools.github_project_library_tools import (
@@ -3496,6 +3497,35 @@ def _build_key_tools() -> List[BaseTool]:
         )
 
     @tool
+    def write_agent_private_knowledge_tool(
+        title: str,
+        content: str,
+        knowledge_base_id: str = "",
+        tags: str = "",
+    ) -> str:
+        """
+        【写入本人私库】把一条自写笔记写入当前 Agent 自己的活动私有正式知识库。
+
+        身份只取当前运行时 Agent，不能代写他人或团队知识库；knowledge_base_id 仅可指定本人的活动私库，留空时复用已有私库或首次自动建库。
+        相同正文已存在时直接返回已有条目。个人记忆关闭时拒绝写入，回执不回显正文；长文可用 read_knowledge_item_tool 按 nextOffset 分页续读。
+
+        Args:
+            title: 知识标题，不能为空
+            content: 知识正文，不能为空
+            knowledge_base_id: 可选本人的活动私有知识库 ID；留空时自动选择或创建
+            tags: 可选逗号分隔标签
+
+        Returns:
+            JSON 格式结果，包含 knowledgeBaseId、knowledgeItemId、deduplicated 与 status
+        """
+        return _write_agent_private_knowledge_impl(
+            title=title,
+            content=content,
+            knowledge_base_id=knowledge_base_id,
+            tags=tags,
+        )
+
+    @tool
     def knowledge_stage_session_attachment_tool(
         attachment_id: str,
         team_id: str = "",
@@ -3731,14 +3761,14 @@ def _build_key_tools() -> List[BaseTool]:
         review_decision: str = "accepted",
         resolution_note: str = "",
         content_mode: str = "authored",
-        personal: bool = False,
     ) -> str:
         """
-        【知识摄取】写本人私库用 personal=True、proposal_title、proposal_content（或 excerpt）、可选逗号分隔 tags。
-        首次自动建库，相同正文去重，返回 knowledgeBaseId 和 knowledgeItemId。不能代写他人，不能混用已有来源 ID。
+        【团队知识摄取】基于已审核来源直接入库，或基于中央来源提交待审摄取包。
+
         团队或指定库需 knowledge_base_id。提供 inbox_source_id、owner_type（team/agent）、owner_id 可审核收件箱；
         review_decision=accepted 时直接入库。完整保留已暂存文档用 content_mode=source_document，省略正文和摘录。
         仅提供 central_source_id 时，按 source_type、source_ref_json 和标题生成来源与待审提案。遵循库权限和记忆策略。
+        写入本人私库请改用 write_agent_private_knowledge_tool。
         """
         return _knowledge_ingestion_impl(
             knowledge_base_id=knowledge_base_id,
@@ -3760,7 +3790,6 @@ def _build_key_tools() -> List[BaseTool]:
             content_mode=content_mode,
             review_decision=review_decision,
             resolution_note=resolution_note,
-            personal=personal,
         )
 
     @tool
@@ -4103,6 +4132,7 @@ def _build_key_tools() -> List[BaseTool]:
         research_knowledge_request_tool,
         search_agent_private_memory_tool,
         read_knowledge_item_tool,
+        write_agent_private_knowledge_tool,
         knowledge_stage_session_attachment_tool,
         unified_memory_search_tool,
         skill_library_search_tool,

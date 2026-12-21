@@ -161,6 +161,7 @@ def _without_personal_memory_write_tools(policy: dict[str, Any]) -> dict[str, An
     """
     s = _service()
     blocked_tools = {
+        "write_agent_private_knowledge_tool",
         s.PERSONAL_MEMORY_APPEND_TOOL_NAME,
         s.PERSONAL_MEMORY_SUPERSEDE_TOOL_NAME,
         *s.LEGACY_PERSONAL_MEMORY_TOOL_RENAMES,

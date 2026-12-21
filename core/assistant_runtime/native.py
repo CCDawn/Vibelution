@@ -156,6 +156,13 @@ def _services():
     return agent_directory_service, personal_assistant_service, session_service, directory_runtime
 
 
+_PRIVATE_WRITE_INSTRUCTION = (
+    "写入本人私库用 write_agent_private_knowledge_tool，传 title 和 content，可选 knowledge_base_id、tags；"
+    "knowledge_base_id 留空时复用或自动创建本人私库；"
+)
+_LEGACY_WRITE_INSTRUCTION = "写入本人私库用 knowledge_ingestion_tool，传 personal=True、proposal_title 和 proposal_content；"
+
+
 def _initial_tools() -> tuple[str, ...]:
     """Resolve the current provisioning tool surface without a module import cycle."""
     _, personal, _, _ = _services()
@@ -312,7 +319,7 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         "自己的待办、日程和目标用 personal_affairs_tool；"
                         "私人偏好和事实用 append_personal_memory_tool 记录、supersede_personal_memory_tool 更新；"
                         "自己的私有正式知识用 search_agent_private_memory_tool 查询，长文用 read_knowledge_item_tool 按 nextOffset 续读；"
-                        "写入本人私库用 knowledge_ingestion_tool，传 personal=True、proposal_title 和 proposal_content；"
+                        f"{_PRIVATE_WRITE_INSTRUCTION}"
                         "上下文需要整理时用 compress_context_tool，不删除或改写原生历史。"
                         "开发与调试工具默认只提供目录：先用 personal_assistant_dev_toolbox_tool 的 index 查看，"
                         "再用 load 激活本轮要用的工具子集；加载只让工具对本轮模型可见，不扩大授权，"
@@ -372,6 +379,9 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     # user-edited policies never match and stay intact.
                     pre_lazy_dev = (*pre_dev, *personal.DEV_TOOLS)
                     pre_knowledge = (*pre_lazy_dev, LAUNCHER_DEV_TOOLBOX_TOOL_NAME)
+                    # 8.0.1 Launcher default shipped the old ingestion surface
+                    # with both current approval overrides.
+                    pre_private_write = (*pre_knowledge, *personal._LEGACY_KNOWLEDGE_TOOLS)
                     legacy_defaults = (
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
@@ -382,7 +392,8 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset)}
-                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, pre_lazy_dev, pre_knowledge)
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue,
+                                            pre_lazy_dev, pre_knowledge, pre_private_write)
                         ),
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
@@ -401,7 +412,15 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         != target_policy["maxCallsPerTurn"]
                     )
                     if matches_legacy or matches_stale_budget:
+                        task = existing.get("taskProfile") or {}
+                        responsibilities = str(task.get("responsibilities") or "")
+                        updated_task = None
+                        if _LEGACY_WRITE_INSTRUCTION in responsibilities:
+                            updated_task = {**task, "responsibilities": responsibilities.replace(
+                                _LEGACY_WRITE_INSTRUCTION, _PRIVATE_WRITE_INSTRUCTION,
+                            )}
                         directory.update_agent_instance(agent_id,
+                            task_profile=updated_task,
                             tool_policy=target_policy,
                             expected_tool_policy_fingerprint=directory.tool_policy_fingerprint(policy))
             # Reuse native direct-Session provisioning/repair and its existing

@@ -499,12 +499,12 @@ SESSION_IMPROVEMENT_TOOLS = (
     "explain_current_worktree_tool",
     "run_test_for_tool",
 )
-SESSION_KNOWLEDGE_TOOLS = (
-    "unified_memory_search_tool",
+SESSION_PRIVATE_KNOWLEDGE_TOOLS = (
     "search_agent_private_memory_tool",
     "read_knowledge_item_tool",
-    "knowledge_ingestion_tool",
+    "write_agent_private_knowledge_tool",
 )
+SESSION_KNOWLEDGE_TOOLS = ("unified_memory_search_tool", *SESSION_PRIVATE_KNOWLEDGE_TOOLS)
 _PRE_TASK_DISPATCH_SESSION_AGENT_ALLOWED_TOOLS = tuple(
     [
         *[

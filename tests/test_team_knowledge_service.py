@@ -2060,13 +2060,14 @@ def test_permission_audit_reports_effective_default_blocked_and_agent_tool_diffe
         "unified_memory_search_tool",
         "search_agent_private_memory_tool",
         "read_knowledge_item_tool",
-        "knowledge_ingestion_tool",
+        "write_agent_private_knowledge_tool",
     )
     lead_id = knowledge_env["lead"]["agentId"]
     member_id = knowledge_env["member"]["agentId"]
     member_policy = agent_directory_service.resolve_tool_policy_for_agent(member_id)
     member_allowed = [
         *default_tools,
+        "knowledge_ingestion_tool",
         "knowledge_proposal_tool",
         "knowledge_proposal_review_tool",
     ]
@@ -2095,6 +2096,7 @@ def test_permission_audit_reports_effective_default_blocked_and_agent_tool_diffe
         assert tool["denied"] is False
         assert tool["reason"] == "available"
     for tool_name in (
+        "knowledge_ingestion_tool",
         "knowledge_proposal_tool",
         "knowledge_proposal_review_tool",
         "knowledge_rating_suggestion_tool",

@@ -30,6 +30,41 @@ _LEGACY_NINE_TOOLS = [
     "personal_assistant_computer_observe_tool",
     "personal_assistant_computer_action_tool",
 ]
+_LEGACY_801_DEFAULT_TOOLS = [
+    "personal_assistant_overview_tool",
+    "personal_assistant_manage_tool",
+    "append_personal_memory_tool",
+    "supersede_personal_memory_tool",
+    "personal_assistant_desktop_observe_tool",
+    "personal_assistant_desktop_action_tool",
+    "search_agent_private_memory_tool",
+    "compress_context_tool",
+    "personal_assistant_computer_observe_tool",
+    "personal_assistant_computer_action_tool",
+    "personal_assistant_query_tool",
+    "personal_affairs_tool",
+    "personal_assistant_platform_api_tool",
+    "agent_message_tool",
+    "personal_assistant_action_tool",
+    "grep_search_tool",
+    "glob_tool",
+    "code_symbol_tool",
+    "read_file_tool",
+    "apply_patch_tool",
+    "apply_diff_edit_tool",
+    "write_file_tool",
+    "cli_tool",
+    "python_lint_tool",
+    "run_test_for_tool",
+    "dev_task_board_tool",
+    "get_git_status_summary_tool",
+    "get_recent_changes_tool",
+    "personal_assistant_git_tool",
+    "personal_assistant_startup_diagnosis_tool",
+    "unified_memory_search_tool",
+    "read_knowledge_item_tool",
+    "knowledge_ingestion_tool",
+]
 
 
 @pytest.fixture
@@ -61,6 +96,30 @@ def _stored_fifteen_key_legacy_policy(policy_id: str) -> dict:
         "maxCallsPerTurnByModelFamily": {},
         "perToolRules": {},
         "approvalOverrides": {},
+        "policyVersion": 2,
+    }
+
+
+def _stored_801_default_policy(policy_id: str) -> dict:
+    """Synthetic replica of the untouched 8.0.1 private assistant default."""
+    return {
+        "policyId": policy_id,
+        "allowedTools": list(_LEGACY_801_DEFAULT_TOOLS),
+        "preferredTools": list(_LEGACY_801_DEFAULT_TOOLS),
+        "blockedTools": [],
+        "readScopes": [],
+        "writeScopes": ["private"],
+        "allowedCommandKinds": [],
+        "blockedCommandPatterns": [],
+        "networkAccess": "restricted",
+        "mutationAccess": "controlled",
+        "maxCallsPerTurn": 16,
+        "maxCallsPerTurnByModelFamily": {},
+        "perToolRules": {},
+        "approvalOverrides": {
+            "agent_message_tool": "never",
+            "run_test_for_tool": "on_request",
+        },
         "policyVersion": 2,
     }
 
@@ -118,6 +177,41 @@ def test_persisted_fifteen_key_nine_tool_policy_upgrades_to_current_policy(
     assert service._needs_default_policy_upgrade(upgraded_agent) is False
 
 
+def test_801_default_private_writer_upgrade_is_explicit_and_preserves_search_read(
+    personal_env,
+):
+    row = service.create_personal_assistant()["assistant"]
+    agent_id = row["agentId"]
+    policy_id = f"tool-{agent_id}"
+    legacy_801 = _stored_801_default_policy(policy_id)
+
+    _persist_policy(agent_id, legacy_801)
+    before = directory.load_state()
+    agent = directory.get_agent(agent_id)
+    assert service._needs_default_policy_upgrade(agent) is True
+    assert service.get_personal_assistant()["assistant"]["setupStatus"] == "setup_required"
+    assert directory.load_state() == before
+
+    assert service.create_personal_assistant()["assistant"]["setupStatus"] == "ready"
+    upgraded_agent = directory.get_agent(agent_id)
+    upgraded = upgraded_agent["toolPolicy"]
+    expected = directory.normalize_tool_policy(service.current_policy(), policy_id)
+    assert {k: v for k, v in upgraded.items() if k != "policyVersion"} == {
+        k: v for k, v in expected.items() if k != "policyVersion"
+    }
+    assert "write_agent_private_knowledge_tool" in upgraded["allowedTools"]
+    assert "knowledge_ingestion_tool" not in upgraded["allowedTools"]
+    assert {"unified_memory_search_tool", "read_knowledge_item_tool"} <= set(
+        upgraded["allowedTools"]
+    )
+    assert upgraded["writeScopes"] == ["private"]
+    assert service._needs_default_policy_upgrade(upgraded_agent) is False
+
+    after = directory.load_state()
+    service.create_personal_assistant()
+    assert directory.load_state() == after
+
+
 def test_normalized_compare_handles_minimal_unnormalized_and_budget_variants(personal_env):
     row = service.create_personal_assistant()["assistant"]
     agent_id = row["agentId"]
@@ -171,8 +265,8 @@ def test_all_historical_provisioning_bases_upgrade_after_normalization(personal_
             "add_tool_to_legacy",
             lambda p: {
                 **p,
-                "allowedTools": [*p["allowedTools"], "read_file_tool"],
-                "preferredTools": [*p["preferredTools"], "read_file_tool"],
+                "allowedTools": [*p["allowedTools"], "shell_tool"],
+                "preferredTools": [*p["preferredTools"], "shell_tool"],
             },
         ),
         (
@@ -210,10 +304,10 @@ def test_user_edited_policies_never_upgrade(personal_env, mutation_name, mutate)
     agent_id = row["agentId"]
     policy_id = f"tool-{agent_id}"
 
-    # Verify protection both when user started from the 9-tool legacy default
-    # and when user edited the current default.
+    # Verify protection for legacy, 8.0.1, and current defaults.
     for seed in (
         _stored_fifteen_key_legacy_policy(policy_id),
+        _stored_801_default_policy(policy_id),
         directory.normalize_tool_policy(service.current_policy(), policy_id),
     ):
         edited = mutate(copy.deepcopy(seed))

@@ -2425,6 +2425,7 @@ _KNOWLEDGE_PERMISSION_AUDIT_TOOL_NAMES = (
     "unified_memory_search_tool",
     "search_agent_private_memory_tool",
     "read_knowledge_item_tool",
+    "write_agent_private_knowledge_tool",
     "knowledge_ingestion_tool",
     "knowledge_proposal_tool",
     "knowledge_proposal_review_tool",

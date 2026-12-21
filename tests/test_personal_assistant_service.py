@@ -683,6 +683,24 @@ def test_created_assistant_can_execute_personal_memory_tools(personal_env):
     assert agent["toolPolicy"]["writeScopes"] == ["private"]
 
 
+def test_default_private_knowledge_surface_uses_agent_private_writer(personal_env):
+    row = service.create_personal_assistant()["assistant"]
+    agent = directory.get_agent(row["agentId"])
+    policy = agent["toolPolicy"]
+
+    assert service.KNOWLEDGE_TOOLS == (
+        "unified_memory_search_tool",
+        "read_knowledge_item_tool",
+        "write_agent_private_knowledge_tool",
+    )
+    assert set(service.KNOWLEDGE_TOOLS) <= set(policy["allowedTools"])
+    assert set(service.KNOWLEDGE_TOOLS) <= set(policy["preferredTools"])
+    assert "knowledge_ingestion_tool" not in policy["allowedTools"]
+    assert "knowledge_ingestion_tool" not in policy["preferredTools"]
+    assert policy["writeScopes"] == ["private"]
+    assert service._needs_default_policy_upgrade(agent) is False
+
+
 def test_legacy_default_upgrade_is_explicit_and_preserves_user_profiles(personal_env):
     row = service.create_personal_assistant()["assistant"]
     agent = directory.get_agent(row["agentId"])

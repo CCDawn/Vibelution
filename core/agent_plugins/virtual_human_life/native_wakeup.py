@@ -27,12 +27,12 @@ def _services():
     return get_virtual_human_life_service(), agent_directory_service, session_service
 
 
-def _allowed(policy: dict[str, Any]) -> set[str]:
-    return set(policy.get("allowedTools") or []) - set(policy.get("blockedTools") or [])
+def _allowed(policy: dict[str, Any], shared: tuple[str, ...] = ()) -> set[str]:
+    return (set(policy.get("allowedTools") or []) | set(shared)) - set(policy.get("blockedTools") or [])
 
 
 def resolve_worker(
-    agent_id: str, *, session_id: str = "", require_enabled: bool = True
+    agent_id: str, *, session_id: str = "", require_enabled: bool = True, tool_name: str = ""
 ) -> str:
     """Verify the persisted owner/worker/session triple, never trust a caller alias."""
     service, directory, sessions = _services()
@@ -61,7 +61,9 @@ def resolve_worker(
             or (
                 binding
                 and binding.get("enabled")
-                and binding.get("autonomyLevel") == "autonomous"
+                and (binding.get("autonomyLevel") == "autonomous"
+                     or (binding.get("autonomyLevel") == "assisted"
+                         and tool_name in directory.SESSION_PRIVATE_KNOWLEDGE_TOOLS))
             )
         )
         and (not require_enabled or worker.get("status") == "active")
@@ -216,8 +218,8 @@ def execution_denial(runtime: dict[str, Any], tool_name: str) -> str | None:
     try:
         runtime_id = str(runtime.get("agentId") or "")
         session_id = str(runtime.get("sessionId") or "")
-        owner_id = resolve_worker(runtime_id, session_id=session_id)
-        service, _directory, _sessions = _services()
+        owner_id = resolve_worker(runtime_id, session_id=session_id, tool_name=tool_name)
+        service, directory, _sessions = _services()
         if (
             service.runtime_acceptance_provider is not None
             and not service.runtime_acceptance_provider()
@@ -227,9 +229,8 @@ def execution_denial(runtime: dict[str, Any], tool_name: str) -> str | None:
         owner = service._agent(owner_id, include_archived=False) or {}
         if reference.get("ownerToolPolicyStamp") != _policy_stamp(owner):
             return "人物授权已变化，请结束当前自主回合并重新规划。"
-        if tool_name not in authorized_tool_names(
-            runtime_id, [tool_name], session_id=session_id
-        ):
+        worker = directory.get_agent(runtime_id, include_archived=False) or {}
+        if tool_name not in _permitted_tool_names(owner, worker):
             return "该工具不在人物当前授权与本次自主行动的交集中。"
     except Exception:  # noqa: BLE001 - unresolved autonomous identity denies execution
         return "自主行动身份或当前授权无法验证。"
@@ -332,10 +333,18 @@ def authorized_tool_names(
     service, directory, _sessions = _services()
     owner = service._agent(owner_id, include_archived=False) or {}
     worker = directory.get_agent(runtime_id, include_archived=False) or {}
-    permitted = _allowed(owner.get("toolPolicy") or {}) & _allowed(
-        worker.get("toolPolicy") or {}
-    )
+    permitted = _permitted_tool_names(owner, worker)
     return [name for name in names if name in permitted]
+
+
+def _permitted_tool_names(owner: dict[str, Any], worker: dict[str, Any]) -> set[str]:
+    from core.web.services.agent_directory_service import SESSION_PRIVATE_KNOWLEDGE_TOOLS
+
+    # These tools are provided by the session and absent from stored role
+    # profiles. Neither party's explicit blocks may be lost in the intersection.
+    return _allowed(owner["toolPolicy"], SESSION_PRIVATE_KNOWLEDGE_TOOLS) & _allowed(
+        worker["toolPolicy"], SESSION_PRIVATE_KNOWLEDGE_TOOLS
+    )
 
 
 def context_owner(context: dict[str, Any]) -> str:

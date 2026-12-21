@@ -29,6 +29,6 @@
 
 ## 个人正式知识
 
-普通项目会话和个人助理默认可用统一检索、本人私库检索、条目续读和知识摄取。专用任务、显式禁用和团队权限继续生效。调用 `knowledge_ingestion_tool` 时传入 `personal=true`、`proposal_title` 和 `proposal_content` 可写入本人私库。首次写入按需建库，复用来源收件箱和正式入库流程。写入回执和审计事件仅保留标识及状态。读取长文时使用 `read_knowledge_item_tool`，将上次的 `nextOffset` 传给 `offset`，直到 `hasMore` 为假。
+普通项目会话和个人助理默认可用统一检索、本人私库检索、条目续读和知识摄取。专用任务、显式禁用和团队权限继续生效。调用 `write_agent_private_knowledge_tool` 时传入 `title` 和 `content` 可写入本人私库，身份取自当前会话。团队摄取 `knowledge_ingestion_tool` 仅由已有的团队权限授予。首次写入按需建库，复用来源收件箱和正式入库流程。写入回执和审计事件仅保留标识及状态。读取长文时使用 `read_knowledge_item_tool`，将上次的 `nextOffset` 传给 `offset`，直到 `hasMore` 为假。
 
 权限审计表示新开普通会话的可见和可执行状态。语义索引的 `missingItemCount` 为总覆盖缺口，过期、失败和维度不匹配是其中的分类，不能重复加总。个人助理使用独立资料目录，工作台项目继续遵循开发者模式的写入约束。

@@ -249,7 +249,7 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
         expected_tools = [*legacy_tools, 'personal_assistant_computer_observe_tool',
             'personal_assistant_computer_action_tool', *DEV_TOOLS,
             'personal_assistant_dev_toolbox_tool', 'unified_memory_search_tool',
-            'read_knowledge_item_tool', 'knowledge_ingestion_tool']
+            'read_knowledge_item_tool', 'write_agent_private_knowledge_tool']
         original_create = directory.create_agent_instance
         def checked_create(**kwargs):
             assert kwargs['initial_tool_policy']['allowedTools'] == expected_tools
@@ -292,6 +292,9 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
             assert 'project_id' in agent['taskProfile']['constraints']
             for capability in ('personal_affairs_tool', 'append_personal_memory_tool', 'supersede_personal_memory_tool', 'search_agent_private_memory_tool', 'compress_context_tool'):
                 assert capability in agent['taskProfile']['responsibilities']
+            responsibilities = agent['taskProfile']['responsibilities']
+            assert 'write_agent_private_knowledge_tool' in responsibilities
+            assert 'knowledge_ingestion_tool' not in responsibilities
             agents = directory.list_agents(detail='summary')
             assert len(agents) == 1, [(row['displayName'], row.get('createdBy')) for row in agents]
             assert native.bootstrap(root)['assistant']['agentId'] == first['agentId']

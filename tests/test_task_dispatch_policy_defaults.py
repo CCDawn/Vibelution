@@ -14,7 +14,7 @@ KNOWLEDGE_TOOLS = (
     "unified_memory_search_tool",
     "search_agent_private_memory_tool",
     "read_knowledge_item_tool",
-    "knowledge_ingestion_tool",
+    "write_agent_private_knowledge_tool",
 )
 
 
@@ -86,6 +86,28 @@ def test_knowledge_tools_are_shared_session_defaults_without_repeated_approval()
         assert descriptor.approval == "never"
 
 
+def test_private_knowledge_write_is_independent_of_workspace_write_scope(monkeypatch):
+    from core.authorization.tool_authorization_service import resolve_enforced_authorization
+
+    d = agent_directory_service
+    private = "write_agent_private_knowledge_tool"
+    team = "knowledge_ingestion_tool"
+    agent = _ordinary_agent([team])
+    agent["toolPolicy"].update(writeScopes=[], mutationAccess="restricted")
+    monkeypatch.setattr(d, "get_agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr(d, "_with_temporary_tool_grants", lambda policy, **kwargs: policy)
+    descriptor = tool_catalog.build_tool_descriptor(private, args_schema={})
+    assert descriptor.risk == "write" and not descriptor.write_scope_gated
+    assert tool_catalog.build_tool_descriptor(team, args_schema={}).write_scope_gated
+    with d.active_agent_runtime(agent["agentId"], session_id="private", turn_id="note") as runtime:
+        decision = resolve_enforced_authorization(runtime=runtime).decision
+        assert private in decision.executable_tools
+        assert team not in decision.executable_tools
+    agent["toolPolicy"]["blockedTools"] = [private]
+    with d.active_agent_runtime(agent["agentId"], session_id="private", turn_id="blocked") as runtime:
+        assert private not in resolve_enforced_authorization(runtime=runtime).decision.executable_tools
+
+
 def test_project_ordinary_and_fixed_roles_inherit_knowledge_tools(monkeypatch):
     from core.authorization.tool_authorization_service import resolve_enforced_authorization
     from core.infrastructure import native_runtime
@@ -132,7 +154,7 @@ def test_project_ordinary_and_fixed_roles_inherit_knowledge_tools(monkeypatch):
 
     with d.active_agent_runtime(coordinator["agentId"], session_id="coordinator", turn_id="turn") as runtime:
         coordinator_decision = resolve_enforced_authorization(runtime=runtime).decision
-    assert set(KNOWLEDGE_TOOLS) - {"knowledge_ingestion_tool"} <= set(coordinator_decision.executable_tools)
+    assert set(KNOWLEDGE_TOOLS) <= set(coordinator_decision.executable_tools)
     assert "knowledge_ingestion_tool" not in set(coordinator_decision.executable_tools)
 
     with d.active_agent_runtime(

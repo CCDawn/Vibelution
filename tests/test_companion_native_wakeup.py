@@ -406,3 +406,79 @@ def test_prompt_provider_still_warns_when_steward_pair_is_broken(native_world, c
     ]
     assert len(matching) == 1
     assert matching[0].levelno == logging.WARNING
+
+
+def test_native_worker_private_knowledge_guard_uses_verified_pair_across_modes(
+    native_world,
+):
+    from core.agent_plugins.virtual_human_life import native_wakeup
+
+    service, owner_id, now, _scheduled = native_world
+    private_tools = (
+        "write_agent_private_knowledge_tool",
+        "search_agent_private_memory_tool",
+        "read_knowledge_item_tool",
+    )
+    denied_tools = (
+        "knowledge_ingestion_tool",
+        "unified_memory_search_tool",
+        "file_read_tool",
+    )
+    directory.update_agent_instance(
+        owner_id,
+        tool_policy={
+            "allowedTools": [
+                "virtual_human_schedule_tool",
+                *private_tools,
+                *denied_tools,
+            ],
+        },
+    )
+    now[0] += timedelta(minutes=1)
+    service.self_continuity.tick(owner_id, now=now[0])
+    ref = service.store.read_json(owner_id, "autonomy/native_session.json")
+    worker = directory.get_agent(ref["runtimeAgentId"])
+    assert worker["agentId"] != owner_id
+    assert worker["directSessionId"] == ref["sessionId"]
+    runtime = {
+        "agentId": worker["agentId"],
+        "sessionId": ref["sessionId"],
+        "agent": worker,
+    }
+    owner_chat = directory.get_agent(owner_id)["directSessionId"]
+    assert owner_chat != ref["sessionId"]
+    mismatched = {**runtime, "sessionId": owner_chat}
+
+    def denials(runtime_context, names):
+        return {
+            name: native_wakeup.execution_denial(runtime_context, name)
+            for name in names
+        }
+
+    for mode in ("autonomous", "assisted"):
+        if mode == "assisted":
+            binding = service.binding_for(owner_id)
+            service.set_binding(
+                owner_id,
+                enabled=True,
+                expected_version=binding["configVersion"],
+                config={"autonomyLevel": "assisted"},
+            )
+            assert service.binding_for(owner_id)["autonomyLevel"] == "assisted"
+            assert service.store.read_json(
+                owner_id, "autonomy/native_session.json"
+            ) == ref
+        allowed = denials(runtime, private_tools)
+        assert all(value is None for value in allowed.values()), (mode, allowed)
+        other_denied = denials(runtime, denied_tools)
+        assert all(other_denied.values()), (mode, other_denied)
+        mismatched_denied = denials(mismatched, private_tools)
+        assert all(mismatched_denied.values()), (mode, mismatched_denied)
+
+    owner = directory.get_agent(owner_id)
+    directory.update_agent_instance(
+        owner_id,
+        tool_policy={**owner["toolPolicy"], "maxCallsPerTurn": 2},
+    )
+    stale_denied = denials(runtime, private_tools)
+    assert all(stale_denied.values()), stale_denied

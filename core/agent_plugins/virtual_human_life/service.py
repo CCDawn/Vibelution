@@ -2564,7 +2564,9 @@ class VirtualHumanLifeService:
         )
         plugin_tools = set(VIRTUAL_HUMAN_TOOL_NAMES)
         if enabled:
-            allowed_tools = set(plugin_tools)
+            from core.web.services.agent_directory_service import SESSION_PRIVATE_KNOWLEDGE_TOOLS
+
+            allowed_tools = plugin_tools.union(SESSION_PRIVATE_KNOWLEDGE_TOOLS)
             runtime_metadata = (
                 runtime_context.get("runtimeMetadata")
                 if isinstance(runtime_context, dict)

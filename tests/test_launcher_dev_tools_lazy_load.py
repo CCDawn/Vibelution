@@ -405,6 +405,13 @@ def test_launcher_bootstrap_registers_loader_and_upgrades_old_24_tool_default(tm
             'personal_assistant_computer_action_tool',
             *personal.DEV_TOOLS,
         ]
+        old_801 = [
+            *old_24,
+            lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME,
+            'unified_memory_search_tool',
+            'read_knowledge_item_tool',
+            'knowledge_ingestion_tool',
+        ]
         expected_tools = list(native._initial_tools())
         try:
             first = native.bootstrap(root)['assistant']
@@ -422,11 +429,12 @@ def test_launcher_bootstrap_registers_loader_and_upgrades_old_24_tool_default(tm
             assert lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME in agent['toolPolicy']['allowedTools']
             assert 'personal_assistant_dev_toolbox_tool' in agent['taskProfile']['responsibilities']
 
-            # Old untouched 24-tool default snapshots upgrade to include the loader.
+            # Untouched 24-tool and 8.0.1 defaults upgrade to the current toolset.
             assert set(personal.KNOWLEDGE_TOOLS) <= set(expected_tools)
             for previous, overrides in (
                 (old_24, {}), (old_24, None), (old_24, {'agent_message_tool': 'never'}),
                 ((*old_24, lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME), None),
+                (old_801, None),
             ):
                 old_policy = {**personal.current_policy(), 'allowedTools': list(previous),
                               'preferredTools': list(previous)}
@@ -443,24 +451,46 @@ def test_launcher_bootstrap_registers_loader_and_upgrades_old_24_tool_default(tm
                 native.bootstrap(root)
                 upgraded = directory.get_agent(agent_id)['toolPolicy']
                 assert upgraded['allowedTools'] == expected_tools
+                assert 'write_agent_private_knowledge_tool' in upgraded['allowedTools']
+                assert 'knowledge_ingestion_tool' not in upgraded['allowedTools']
+                assert {'unified_memory_search_tool', 'read_knowledge_item_tool'} <= set(upgraded['allowedTools'])
                 assert personal._needs_default_policy_upgrade(directory.get_agent(agent_id)) is False
 
-            # User-edited old snapshot (missing one tool) is preserved byte-for-byte.
+            # User-edited old snapshots stay byte-for-byte intact.
             edited_tools = [name for name in old_24 if name != 'cli_tool']
             edited = directory.normalize_tool_policy(
                 {**personal.current_policy(), 'allowedTools': edited_tools,
                  'preferredTools': edited_tools},
                 policy_id,
             )
-            state = directory.load_state()
-            for row in state['agents']:
-                if row['agentId'] == agent_id:
-                    row['toolPolicy'] = copy.deepcopy(edited)
-            state['toolPolicies'][policy_id] = copy.deepcopy(edited)
-            directory.save_state(state)
-            assert native.shutdown()['closed']
-            native.bootstrap(root)
-            assert directory.get_agent(agent_id)['toolPolicy']['allowedTools'] == edited_tools
+            edited_801_tools = [name for name in old_801 if name != 'cli_tool']
+            edited_801 = directory.normalize_tool_policy(
+                {**personal.current_policy(), 'allowedTools': edited_801_tools,
+                 'preferredTools': edited_801_tools},
+                policy_id,
+            )
+            edited_801_overrides = directory.normalize_tool_policy(
+                {**personal.current_policy(), 'allowedTools': list(old_801),
+                 'preferredTools': list(old_801),
+                 'approvalOverrides': {'agent_message_tool': 'never'}},
+                policy_id,
+            )
+            for custom_tools, custom_policy in (
+                (edited_tools, edited),
+                (edited_801_tools, edited_801),
+                (old_801, edited_801_overrides),
+            ):
+                state = directory.load_state()
+                for row in state['agents']:
+                    if row['agentId'] == agent_id:
+                        row['toolPolicy'] = copy.deepcopy(custom_policy)
+                state['toolPolicies'][policy_id] = copy.deepcopy(custom_policy)
+                directory.save_state(state)
+                assert native.shutdown()['closed']
+                native.bootstrap(root)
+                preserved = directory.get_agent(agent_id)['toolPolicy']
+                assert preserved['allowedTools'] == custom_tools
+                assert preserved['approvalOverrides'] == custom_policy['approvalOverrides']
 
             # Restore the default target snapshot before exercising the loader
             # against a real authorization decision.
@@ -513,6 +543,69 @@ def test_launcher_bootstrap_registers_loader_and_upgrades_old_24_tool_default(tm
                     assert lazy.active_dev_tool_names(
                         (agent_id, session_id, 'lazy-e2e-removed')
                     ) == frozenset()
+        finally:
+            native.shutdown()
+        """,
+        config_text=TEST_MODEL_CONFIG,
+    )
+
+
+def test_launcher_offline_migration_keeps_old_801_default_policy_read_only(tmp_path):
+    _run_native_isolated(
+        tmp_path,
+        """
+        import copy, os
+        from pathlib import Path
+        from core.assistant_runtime import native
+        from core.orchestration import dev_tool_lazy_loading as lazy
+        from core.web.services import agent_directory_service as directory
+        from core.web.services import personal_assistant_service as personal
+
+        root = Path(os.environ['VIBELUTION_ASSISTANT_NATIVE_ROOT'])
+        old_801 = [
+            *native._LEGACY_LAUNCHER_TOOLS,
+            'personal_assistant_computer_observe_tool',
+            'personal_assistant_computer_action_tool',
+            *personal.DEV_TOOLS,
+            lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME,
+            'unified_memory_search_tool',
+            'read_knowledge_item_tool',
+            'knowledge_ingestion_tool',
+        ]
+        expected_tools = list(native._initial_tools())
+        try:
+            first = native.bootstrap(root)['assistant']
+            agent_id = first['agentId']
+            policy_id = f'tool-{agent_id}'
+            old_policy = directory.normalize_tool_policy(
+                {**personal.current_policy(), 'allowedTools': old_801,
+                 'preferredTools': old_801},
+                policy_id,
+            )
+            state = directory.load_state()
+            for row in state['agents']:
+                if row['agentId'] == agent_id:
+                    row['metadata']['taskProfile']['responsibilities'] = '保留配置。' + native._LEGACY_WRITE_INSTRUCTION
+                    row['toolPolicy'] = copy.deepcopy(old_policy)
+            state['toolPolicies'][policy_id] = copy.deepcopy(old_policy)
+            directory.save_state(state)
+            assert native.shutdown()['closed']
+
+            native.bootstrap_for_offline_migration(root)
+            observed = directory.get_agent(agent_id)['toolPolicy']
+            assert observed == old_policy
+            assert 'knowledge_ingestion_tool' in observed['allowedTools']
+            assert 'write_agent_private_knowledge_tool' not in observed['allowedTools']
+            assert native.shutdown()['closed']
+
+            # The same untouched 8.0.1 snapshot upgrades on the next normal bootstrap.
+            native.bootstrap(root)
+            task = directory.get_agent(agent_id)['taskProfile']
+            assert task['responsibilities'] == '保留配置。' + native._PRIVATE_WRITE_INSTRUCTION
+            upgraded = directory.get_agent(agent_id)['toolPolicy']
+            assert upgraded['allowedTools'] == expected_tools
+            assert 'knowledge_ingestion_tool' not in upgraded['allowedTools']
+            assert 'write_agent_private_knowledge_tool' in upgraded['allowedTools']
         finally:
             native.shutdown()
         """,
