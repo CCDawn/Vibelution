@@ -1,7 +1,7 @@
 {
   "name": "vibelution-web-workbench",
   "private": true,
-  "version": "8.0.0",
+  "version": "8.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite --config vite.config.ts",
