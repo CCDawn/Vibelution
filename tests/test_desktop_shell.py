@@ -3994,7 +3994,10 @@ def test_active_package_marker_failure_restores_staging(tmp_path, monkeypatch):
     marker.write_bytes(old.name.encode("ascii"))
     tree = "a" * 40
     monkeypatch.setattr(desktop_shell, "_git_tree_hash", lambda root, spec: tree)
-    staged = _write_staged_shell(tmp_path, tree_hash=tree)
+    staged = tmp_path / desktop_shell.STAGING_WIN_UNPACKED_RELATIVE
+    provenance = staged / "resources/app.asar.unpacked/package-provenance.json"
+    provenance.parent.mkdir(parents=True)
+    provenance.write_text(json.dumps({"electronTreeHash": tree}), encoding="utf-8")
     (staged / "Vibelution.exe").write_bytes(b"new")
     with pytest.raises(RuntimeError, match="missing_package"):
         desktop_shell._publish_versioned_shell_package(tmp_path, staged)

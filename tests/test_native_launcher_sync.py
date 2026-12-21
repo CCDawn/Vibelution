@@ -19,6 +19,7 @@ def _write_fake_project(project_root: Path) -> Path:
     entry_dir.mkdir(parents=True)
     (project_root / "assets" / "icons").mkdir(parents=True)
     (entry_dir / "VibelutionLauncher.cs").write_text("source", encoding="utf-8")
+    (entry_dir / "ManagedDesktopAssistant.cs").write_text("assistant", encoding="utf-8")
     (project_root / "assets" / "icons" / "vibelution.ico").write_text("icon", encoding="utf-8")
     (entry_dir / "build_vibelution_launcher_entry.ps1").write_text(
         """
