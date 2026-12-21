@@ -23,9 +23,9 @@ describe("supervised workspace controls", () => {
     expect(supervisedStageTabTitle("基线评测", "已完成")).toBe("基线评测 · 已完成");
     expect(supervisedStageTabTitle("合入审批")).toBe("合入审批");
     expect(tabsSource).not.toContain("summary?.detail");
-    expect(evolutionRouteSource).toContain("isSupervisedStartLocked");
-    expect(evolutionRouteSource).toContain("startLocked");
-    expect(evolutionRouteSource).toContain("supervisedActivationLockHint");
+    expect(evolutionRouteSource).not.toContain("isSupervisedStartLocked");
+    expect(evolutionRouteSource).not.toContain("startLocked");
+    expect(evolutionRouteSource).not.toContain("supervisedActivationLockHint");
   });
 
   it("keeps the saved manual mode authoritative over a stale auto overview", () => {
@@ -149,23 +149,17 @@ describe("supervised workspace controls", () => {
     expect(tabsStylesSource).toContain("data-step-index");
   });
 
-  it("feeds workflow step summaries into the supervised flow tabs", () => {
-    expect(evolutionRouteSource).toContain("supervisedTabSummaries");
-    expect(evolutionRouteSource).toContain("supervisedWorkflowTabSummary");
-    expect(evolutionRouteSource).toContain("supervisedWorkflowCards[0]");
-    expect(evolutionRouteSource).toContain("supervisedWorkflowCards[2]");
-    expect(evolutionRouteSource).toContain("supervisedWorkflowCards[4]");
-    expect(evolutionRouteSource).toContain("supervisedWorkflowCards[5]");
-    expect(evolutionRouteSource).toContain("handleSupervisedWorkflowStepSelect");
-    expect(evolutionRouteSource).toContain("activeWorkflowStepId={supervisedWorkspaceActiveStepId}");
-    expect(evolutionRouteSource).toContain("onWorkflowStepSelect={handleSupervisedWorkflowStepSelect}");
-    expect(evolutionRouteSource).toContain("tabSummaries={supervisedTabSummaries}");
+  it("shows step summaries and session links directly in the historical record", () => {
+    expect(evolutionRouteSource).toContain("run.workflowSteps.map");
+    expect(evolutionRouteSource).toContain("step.summary");
+    expect(evolutionRouteSource).toContain("sessionId={step.conversationSessionId}");
+    expect(evolutionRouteSource).not.toContain("handleSupervisedWorkflowStepSelect");
     expect(controlsSource).toContain("onWorkflowStepSelect ?");
     expect(controlsSource).toContain("{t(\"supervisedRunStage\")}");
   });
 
   it("keeps supervised workspace style maps in the Evolution lazy CSS entry", () => {
-    // EvolutionRoute mounts SupervisedWorkspaceControls/Tabs; if those style maps are only
+    // Historical review still shares the same CSS entry.
     // scanned by workbench-secondary CSS, supervised evolution loads without layout utilities
     // and the flow tabs collapse into a tall unstyled vertical stack.
     expect(evolutionRouteSource).toContain('import "../design/route-css/evolution.tailwind.css"');
