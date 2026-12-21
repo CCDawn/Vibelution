@@ -243,7 +243,8 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
             'search_agent_private_memory_tool', 'compress_context_tool']
         expected_tools = [*legacy_tools, 'personal_assistant_computer_observe_tool',
             'personal_assistant_computer_action_tool', *DEV_TOOLS,
-            'personal_assistant_dev_toolbox_tool']
+            'personal_assistant_dev_toolbox_tool', 'unified_memory_search_tool',
+            'read_knowledge_item_tool', 'knowledge_ingestion_tool']
         original_create = directory.create_agent_instance
         def checked_create(**kwargs):
             assert kwargs['initial_tool_policy']['allowedTools'] == expected_tools
@@ -275,6 +276,7 @@ def test_native_bootstrap_uses_real_directory_and_keeps_custom_policy(tmp_path, 
             with directory.active_agent_runtime(first['agentId'], session_id=sid, turn_id='dispatch-policy') as runtime:
                 before = tuple(runtime['toolPolicy']['allowedTools'])
                 decision = resolve_enforced_authorization(runtime=runtime).decision
+                assert set(expected_tools[-3:]) <= set(decision.executable_tools)
                 assert 'personal_assistant_action_tool' in decision.visible_tools, [
                     reason for name, reason in decision.denied if name == 'personal_assistant_action_tool'
                 ]

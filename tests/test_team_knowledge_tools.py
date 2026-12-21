@@ -147,6 +147,7 @@ def _create_approved_owner_knowledge_item(
 
 
 _LLM_FACING_KNOWLEDGE_TOOL_NAMES = {
+    "knowledge_ingestion_tool",
     "unified_memory_search_tool",
     "read_knowledge_item_tool",
     "knowledge_proposal_tool",
@@ -175,7 +176,7 @@ def _llm_facing_knowledge_tools():
     ]
 
 
-def test_team_knowledge_tools_are_hidden_without_explicit_allow(tmp_path, monkeypatch):
+def test_default_session_exposes_personal_knowledge_but_not_governance_tools(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_directory_service, "PROJECT_ROOT", tmp_path)
     agent = agent_directory_service.create_agent_instance(display_name="Default Agent")
     tools = _llm_facing_knowledge_tools()
@@ -188,8 +189,8 @@ def test_team_knowledge_tools_are_hidden_without_explicit_allow(tmp_path, monkey
         _LLM_FACING_COMMUNICATION_TOOL_NAMES
         | _LLM_FACING_PRIVATE_MEMORY_TOOL_NAMES
         | _LLM_FACING_ATTACHMENT_STAGE_TOOL_NAMES
+        | {"knowledge_ingestion_tool", "unified_memory_search_tool", "read_knowledge_item_tool"}
     )
-    assert not ({tool.name for tool in visible} & _LLM_FACING_KNOWLEDGE_TOOL_NAMES)
 
 
 def test_search_agent_private_memory_tool_reads_only_current_agents_private_knowledge(tmp_path, monkeypatch):
@@ -1050,6 +1051,213 @@ def test_knowledge_ingestion_tool_reports_partial_when_experiment_reconciliation
         "errorType": "OSError",
     }
     assert items["summary"]["itemCount"] == 1
+
+
+def test_knowledge_ingestion_tool_personal_mode_creates_own_library_and_deduplicates(tmp_path, monkeypatch):
+    env = _seed_team_knowledge(tmp_path, monkeypatch)
+    agent_id = env["member"]["agentId"]
+    content = "personal-library-auto-create-and-deduplicate"
+
+    with agent_directory_service.active_agent_runtime(agent_id, session_id="session-personal-create"):
+        first = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                proposal_title="Personal auto-created note",
+                proposal_content=content,
+                tags="personal,auto-create",
+            )
+        )
+        repeated = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                proposal_title="Personal auto-created note",
+                proposal_content=content,
+                tags="personal,auto-create",
+            )
+        )
+
+    assert first["ok"] is True
+    assert first["status"] == "ingested"
+    assert first["mode"] == "personal_private"
+    assert first["agentId"] == agent_id
+    assert first["knowledgeBaseCreated"] is True
+    assert first["deduplicated"] is False
+    assert content not in json.dumps(first)
+    assert first["inboxSourceId"]
+    assert repeated["ok"] is True
+    assert repeated["status"] == "deduplicated"
+    assert repeated["deduplicated"] is True
+    assert repeated["knowledgeBaseCreated"] is False
+    assert repeated["knowledgeBaseId"] == first["knowledgeBaseId"]
+    assert repeated["knowledgeItemId"] == first["knowledgeItemId"]
+
+    agent_bases = team_knowledge_service.list_agent_knowledge_bases(agent_id, actor_agent_id=agent_id)
+    own_bases = [
+        row
+        for row in agent_bases["knowledgeBases"]
+        if row["ownerType"] == "agent" and row["ownerId"] == agent_id
+    ]
+    items = team_knowledge_service.list_knowledge_items(first["knowledgeBaseId"], agent_id=agent_id)
+    team_items = team_knowledge_service.list_knowledge_items(_kb_ref(env), agent_id=agent_id)
+    inbox = team_knowledge_service.list_owner_source_inbox("agent", agent_id, agent_id=agent_id)
+
+    assert len(own_bases) == 1
+    assert own_bases[0]["knowledgeBaseId"] == first["rawKnowledgeBaseId"]
+    assert own_bases[0]["scopedKnowledgeBaseId"] == first["scopedKnowledgeBaseId"]
+    assert items["ownerType"] == "agent"
+    assert items["ownerId"] == agent_id
+    assert items["summary"]["itemCount"] == 1
+    assert items["items"][0]["knowledgeItemId"] == first["knowledgeItemId"]
+    assert items["items"][0]["content"] == content
+    assert items["items"][0]["title"] == "Personal auto-created note"
+    assert team_items["summary"]["itemCount"] == 0
+    assert len(inbox["sources"]) == 1
+    assert inbox["sources"][0]["status"] == "accepted"
+
+
+def test_knowledge_ingestion_tool_personal_mode_reads_long_item_by_id_in_pages(tmp_path, monkeypatch):
+    env = _seed_team_knowledge(tmp_path, monkeypatch)
+    agent_id = env["member"]["agentId"]
+    content = "personal-continuation-0123456789-" * 100
+
+    with agent_directory_service.active_agent_runtime(agent_id, session_id="session-personal-pages"):
+        ingested = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                proposal_title="Long personal note",
+                proposal_content=content,
+            )
+        )
+        assert ingested["ok"] is True
+        assert len(content) > 2400
+
+        offset = 0
+        pages = []
+        for _ in range(10):
+            page = json.loads(
+                team_knowledge_tools.read_knowledge_item_tool(
+                    knowledge_base_id=ingested["knowledgeBaseId"],
+                    knowledge_item_id=ingested["knowledgeItemId"],
+                    offset=offset,
+                    max_chars=900,
+                )
+            )
+            assert page["ok"] is True
+            assert page["knowledgeItemId"] == ingested["knowledgeItemId"]
+            assert page["ownerType"] == "agent"
+            assert page["ownerId"] == agent_id
+            pages.append(page)
+            if not page["hasMore"]:
+                assert page["nextOffset"] is None
+                break
+            assert page["nextOffset"] == offset + len(page["content"])
+            offset = page["nextOffset"]
+        else:
+            pytest.fail("personal item pagination did not reach the final page")
+
+    assert len(pages) >= 3
+    assert pages[0]["offset"] == 0
+    assert pages[0]["content"] == content[:900]
+    assert pages[0]["contentLength"] == len(content)
+    assert pages[0]["hasMore"] is True
+    assert pages[1]["offset"] == pages[0]["nextOffset"]
+    assert pages[1]["content"] == content[900:1800]
+    assert "".join(page["content"] for page in pages) == content
+
+
+def test_knowledge_ingestion_tool_personal_mode_rejects_cross_library_and_other_owner_writes(tmp_path, monkeypatch):
+    env = _seed_team_knowledge(tmp_path, monkeypatch)
+    agent_id = env["member"]["agentId"]
+    other = agent_directory_service.create_agent_instance(display_name="Personal Write Other Agent")
+    other_id = other["agentId"]
+    own_base = team_knowledge_service.create_agent_knowledge_base(
+        agent_id,
+        name="Own Personal Target",
+        actor_agent_id=agent_id,
+    )
+    other_base = team_knowledge_service.create_agent_knowledge_base(
+        other_id,
+        name="Other Personal Target",
+        actor_agent_id=other_id,
+    )
+
+    with agent_directory_service.active_agent_runtime(agent_id, session_id="session-personal-forbidden"):
+        team_blocked = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                knowledge_base_id=_kb_ref(env),
+                proposal_title="Blocked team target",
+                proposal_content="personal mode must not write into the team library",
+            )
+        )
+        other_base_blocked = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                knowledge_base_id=other_base["scopedKnowledgeBaseId"],
+                proposal_title="Blocked other base",
+                proposal_content="personal mode must not write into another agent library",
+            )
+        )
+        other_owner_blocked = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                knowledge_base_id=own_base["scopedKnowledgeBaseId"],
+                owner_type="agent",
+                owner_id=other_id,
+                proposal_title="Blocked other owner",
+                proposal_content="personal mode must not impersonate another agent",
+            )
+        )
+
+    assert team_blocked["ok"] is False
+    assert team_blocked["status"] == "blocked"
+    assert team_blocked["error"] == "personal_knowledge_base_forbidden"
+    assert other_base_blocked["ok"] is False
+    assert other_base_blocked["status"] == "blocked"
+    assert other_base_blocked["error"] == "personal_knowledge_base_forbidden"
+    assert other_owner_blocked["ok"] is False
+    assert other_owner_blocked["status"] == "blocked"
+    assert other_owner_blocked["error"] == "personal_write_target_forbidden"
+
+    assert team_knowledge_service.list_knowledge_items(_kb_ref(env), agent_id=agent_id)["summary"]["itemCount"] == 0
+    assert team_knowledge_service.list_knowledge_items(
+        own_base["scopedKnowledgeBaseId"], agent_id=agent_id
+    )["summary"]["itemCount"] == 0
+    assert team_knowledge_service.list_knowledge_items(
+        other_base["scopedKnowledgeBaseId"], agent_id=other_id
+    )["summary"]["itemCount"] == 0
+    assert team_knowledge_service.list_owner_source_inbox("agent", agent_id, agent_id=agent_id)["sources"] == []
+    assert team_knowledge_service.list_owner_source_inbox("agent", other_id, agent_id=other_id)["sources"] == []
+
+
+def test_knowledge_ingestion_tool_personal_mode_blocks_when_memory_is_disabled(tmp_path, monkeypatch):
+    env = _seed_team_knowledge(tmp_path, monkeypatch)
+    agent_id = env["member"]["agentId"]
+    base_ref = _kb_ref(env)
+    agent_directory_service.update_agent_instance(
+        agent_id,
+        memory_policy={
+            "enabled": False,
+            "readKnowledgeBaseIds": [base_ref],
+            "proposeKnowledgeBaseIds": [base_ref],
+            "rateKnowledgeBaseIds": [base_ref],
+        },
+    )
+
+    with agent_directory_service.active_agent_runtime(agent_id, session_id="session-personal-disabled"):
+        blocked = json.loads(
+            team_knowledge_tools.knowledge_ingestion_tool(
+                personal=True,
+                proposal_title="Disabled personal memory note",
+                proposal_content="memory disabled must block personal formal knowledge writes",
+            )
+        )
+
+    assert blocked["ok"] is False
+    assert blocked["status"] == "blocked"
+    assert blocked["error"] == "personal_memory_disabled"
+    assert team_knowledge_service.list_agent_knowledge_bases(agent_id, actor_agent_id=agent_id)["knowledgeBases"] == []
+    assert team_knowledge_service.list_owner_source_inbox("agent", agent_id, agent_id=agent_id)["sources"] == []
 
 
 def test_knowledge_governance_tasks_tool_reads_open_queue(tmp_path, monkeypatch):

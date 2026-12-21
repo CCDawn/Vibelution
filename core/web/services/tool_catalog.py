@@ -815,12 +815,14 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["agent_private_memory", "read_only", "citations"],
         "riskTags": ["agent_private_memory_access", "prompt_context_candidate"],
         "permissionTier": LOW_PERMISSION_TIER,
+        "approval": "never",
     },
     "read_knowledge_item_tool": {
         "category": "memory_context",
         "capabilityTags": ["team_knowledge", "agent_private_memory", "item_read", "bounded_read", "citations", "read_only"],
         "riskTags": ["team_knowledge_access", "agent_private_memory_access", "prompt_context_candidate"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
     },
     "knowledge_stage_session_attachment_tool": {
         "category": "memory_context",
@@ -1054,6 +1056,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["agent_memory", "team_knowledge", "unified_search", "rag_retrieval", "citations", "read_only"],
         "riskTags": ["team_knowledge_access", "prompt_context_candidate"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
         "argDescriptors": [
             {
                 "name": "research_project_id",
@@ -1116,6 +1119,7 @@ TOOL_CATALOG: dict[str, dict[str, Any]] = {
         "capabilityTags": ["team_knowledge", "source_review", "direct_ingestion", "knowledge_item_write", "central_source_attachment"],
         "riskTags": ["team_knowledge_write", "formal_knowledge_mutation"],
         "permissionTier": HIGH_PERMISSION_TIER,
+        "approval": "never",
     },
     "knowledge_governance_tasks_tool": {
         "category": "memory_context",

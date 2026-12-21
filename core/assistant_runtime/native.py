@@ -165,6 +165,7 @@ def _initial_tools() -> tuple[str, ...]:
         "personal_assistant_computer_action_tool",
         *personal.DEV_TOOLS,
         LAUNCHER_DEV_TOOLBOX_TOOL_NAME,
+        *personal.KNOWLEDGE_TOOLS,
     )
 
 
@@ -310,7 +311,8 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                         "不允许在参数中自行声明已获批准。"
                         "自己的待办、日程和目标用 personal_affairs_tool；"
                         "私人偏好和事实用 append_personal_memory_tool 记录、supersede_personal_memory_tool 更新；"
-                        "自己的私有正式知识用 search_agent_private_memory_tool 查询；"
+                        "自己的私有正式知识用 search_agent_private_memory_tool 查询，长文用 read_knowledge_item_tool 按 nextOffset 续读；"
+                        "写入本人私库用 knowledge_ingestion_tool，传 personal=True、proposal_title 和 proposal_content；"
                         "上下文需要整理时用 compress_context_tool，不删除或改写原生历史。"
                         "开发与调试工具默认只提供目录：先用 personal_assistant_dev_toolbox_tool 的 index 查看，"
                         "再用 load 激活本轮要用的工具子集；加载只让工具对本轮模型可见，不扩大授权，"
@@ -369,23 +371,24 @@ def _bootstrap(root: Path | str, *, offline_migration: bool,
                     # so untouched Launcher defaults gain the loader on upgrade while
                     # user-edited policies never match and stay intact.
                     pre_lazy_dev = (*pre_dev, *personal.DEV_TOOLS)
+                    pre_knowledge = (*pre_lazy_dev, LAUNCHER_DEV_TOOLBOX_TOOL_NAME)
                     legacy_defaults = (
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset), "approvalOverrides": {}}
                             for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue,
-                                            pre_lazy_dev, tuple(target_tools))
+                                            pre_lazy_dev, pre_knowledge, tuple(target_tools))
                         ),
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset)}
-                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, pre_lazy_dev)
+                            for toolset in (_LEGACY_LAUNCHER_TOOLS, pre_dev, pre_rescue, pre_lazy_dev, pre_knowledge)
                         ),
                         *(
                             {**personal.current_policy(), "allowedTools": list(toolset),
                              "preferredTools": list(toolset),
                              "approvalOverrides": {"agent_message_tool": "never"}}
-                            for toolset in (pre_lazy_dev,)
+                            for toolset in (pre_lazy_dev, pre_knowledge)
                         ),
                     )
                     matches_legacy = any(

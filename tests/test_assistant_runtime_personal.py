@@ -42,7 +42,8 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
         root = Path(os.environ['VIBELUTION_ASSISTANT_NATIVE_ROOT']).resolve()
         expected = {'personal_assistant_action_tool', 'personal_assistant_manage_tool', 'personal_affairs_tool',
             'append_personal_memory_tool', 'supersede_personal_memory_tool', 'search_agent_private_memory_tool', 'compress_context_tool',
-            'personal_assistant_computer_observe_tool', 'personal_assistant_computer_action_tool'}
+            'personal_assistant_computer_observe_tool', 'personal_assistant_computer_action_tool',
+            'knowledge_ingestion_tool', 'read_knowledge_item_tool', 'unified_memory_search_tool'}
         try:
             identity = native.bootstrap(root)['assistant']
             aid, sid = identity['agentId'], identity['directSessionId']
@@ -94,6 +95,15 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
                 empty = invoke('search_agent_private_memory_tool', {'query': '不存在的正式知识'})
                 assert empty['status'] == 'empty' and empty['summary']['resultCount'] == 0
                 assert empty['results'] == [] and empty['citations'] == []
+                from core.web.services import rag_vector_index_service as index, team_knowledge_service as kb
+                assert kb._central_knowledge_root() == root / 'data' / 'workspace' / 'knowledge'
+                assert index._index_root() == kb._central_knowledge_root() / 'rag'
+                receipt = invoke('knowledge_ingestion_tool', {
+                    'personal': True, 'proposal_title': 'Fixture', 'proposal_content': '原生助理正式知识_FIXTURE',
+                })
+                assert receipt['status'] == 'ingested'
+                hit = invoke('unified_memory_search_tool', {'query': '原生助理正式知识_FIXTURE', 'query_mode': 'exact'})
+                assert hit['results'][0]['knowledgeItemId'] == receipt['knowledgeItemId']
                 # Compression stays bound to this Session through its existing
                 # native descriptor. No model-backed compression is run here.
                 assert directory.current_agent_runtime()['agentId'] == aid
@@ -119,6 +129,12 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
             current = native.bootstrap(root)['assistant']
             assert (current['agentId'], current['directSessionId']) == (old['agentId'], old['sessionId'])
             with directory.active_agent_runtime(old['agentId'], session_id=old['sessionId'], turn_id='personal-recovery-test'):
+                from tools.team_knowledge_tools import search_agent_private_memory_tool, read_knowledge_item_tool
+                found = json.loads(search_agent_private_memory_tool(query='原生助理正式知识_FIXTURE', query_mode='exact'))
+                hit = found['results'][0]
+                page = json.loads(read_knowledge_item_tool(
+                    knowledge_base_id=hit['scopedKnowledgeBaseId'], knowledge_item_id=hit['knowledgeItemId']))
+                assert page['content'] == '原生助理正式知识_FIXTURE', page.get('error')
                 rows = json.loads(personal_affairs_tool(action='list', kind=''))['affairs']['items']
                 assert len(rows) == 1 and rows[0]['itemId'] == old['itemId'] and rows[0]['status'] == 'open'
                 assert rows[0]['dueAt'] == '2030-01-01T19:04:05+00:00'

@@ -107,15 +107,15 @@ KNOWLEDGE_STEWARD_ROLE_TOTAL_TOKEN_CAP = 29_200
 
 # ── 工具面常量（bound_tools 口径：单工具 canonical JSON 字符数求和）──────────
 # default session agent 绑定面 = DEFAULT_SESSION_AGENT_ALLOWED_TOOLS ∩ Key_Tools，
-# 实测 41 个工具、45388 chars；×1.05=47657.4 → 47700。
-DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP = 47_700
+# 实测 加上会话公共工具后为 53 个工具、57893 chars；×1.05 → 60800。
+DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP = 60_800
 # knowledge_steward 绑定面 = ROLE_TOOL_PROFILES["knowledge_steward"]["allowedTools"]
 # ∩ Key_Tools，实测 19 个工具、28844 chars；×1.05=30286.2 → 30300。
 KNOWLEDGE_STEWARD_TOOL_SCHEMA_CHARS_CAP = 30_300
-# Launcher personal-assistant initial bound surface = 9 base tools + loader
+# Launcher personal-assistant initial bound surface = 12 base tools + loader
 # (the 15 DEV_TOOLS stay in policy/authorization but are lazily loaded), measured
-# 10 tools / 10740 chars; ×1.05=11277 → 11300.
-LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP = 11_300
+# 13 tools / 18101 chars; ×1.05 → 19100.
+LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP = 19_100
 
 
 def _build_default_role_face() -> str:
@@ -232,12 +232,14 @@ def test_default_session_agent_tool_surface_within_budget() -> None:
     选型依据：新建会话 Agent 的 ToolPolicy = default_session_agent_tool_policy，
     allowedTools 即 ``DEFAULT_SESSION_AGENT_ALLOWED_TOOLS``；agent.py 将
     ``decision.visible_tools`` 物化为 ``key_tools`` 并 ``bind_tools``，因此这组
-    41 个工具就是 default 会话 Agent 每轮真实发给模型的 tools 数组。
+    基础集合与会话公共工具去重后一起计入预算。
     """
-    from core.web.services.agent_directory_service import DEFAULT_SESSION_AGENT_ALLOWED_TOOLS
+    from core.web.services.agent_directory_service import (
+        DEFAULT_SESSION_AGENT_ALLOWED_TOOLS, SESSION_IMPROVEMENT_TOOLS, SESSION_KNOWLEDGE_TOOLS,
+    )
 
     resolved, total_chars = _bound_tools_schema_chars(
-        DEFAULT_SESSION_AGENT_ALLOWED_TOOLS,
+        tuple(dict.fromkeys(DEFAULT_SESSION_AGENT_ALLOWED_TOOLS + SESSION_IMPROVEMENT_TOOLS + SESSION_KNOWLEDGE_TOOLS)),
         profile_label="default_session_agent",
     )
     assert resolved >= 30, (
@@ -247,7 +249,7 @@ def test_default_session_agent_tool_surface_within_budget() -> None:
     assert total_chars <= DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP, (
         f"default session agent tool surface grew to {total_chars} schema chars "
         f"({resolved} tools; cap {DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP}, "
-        "measured baseline 45388). Raise DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP "
+        "measured baseline 57893). Raise DEFAULT_SESSION_AGENT_TOOL_SCHEMA_CHARS_CAP "
         "in the same PR with the new measurement."
     )
 
@@ -281,7 +283,7 @@ def test_knowledge_steward_tool_surface_within_budget() -> None:
 
 
 def test_launcher_initial_tool_surface_within_budget() -> None:
-    """Launcher 初始工具面棘轮：默认 bind 只含 9 个基础工具 + 目录工具，15 个 DEV_TOOLS 延迟加载。"""
+    """Launcher 初始工具面棘轮：默认 bind 含 12 个基础工具 + 目录工具，15 个 DEV_TOOLS 延迟加载。"""
     from core.assistant_runtime import native as launcher_native
     from core.infrastructure import native_runtime
     from core.orchestration import dev_tool_lazy_loading as lazy
@@ -295,16 +297,16 @@ def test_launcher_initial_tool_surface_within_budget() -> None:
         assert lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME in policy_tools
         assert set(lazy.LAZY_DEV_TOOL_NAMES) <= set(policy_tools)
         visible = tuple(name for name in policy_tools if name not in lazy.LAZY_DEV_TOOL_NAME_SET)
-        assert len(visible) == 10, visible
+        assert len(visible) == 13, visible
         resolved, total_chars = _bound_tools_schema_chars(
             visible,
             profile_label="launcher_personal_assistant_initial",
         )
-        assert resolved == 10
+        assert resolved == 13
         assert total_chars <= LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP, (
             f"launcher initial tool surface grew to {total_chars} schema chars "
             f"({resolved} tools; cap {LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP}, "
-            "measured baseline 10740). Raise LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP "
+            "measured baseline 18101). Raise LAUNCHER_INITIAL_TOOL_SCHEMA_CHARS_CAP "
             "in the same PR with the new measurement."
         )
     finally:

@@ -3712,10 +3712,10 @@ def _build_key_tools() -> List[BaseTool]:
 
     @tool
     def knowledge_ingestion_tool(
-        knowledge_base_id: str,
-        source_type: str,
-        source_ref_json: str,
-        proposal_title: str,
+        knowledge_base_id: str = "",
+        source_type: str = "",
+        source_ref_json: str = "{}",
+        proposal_title: str = "",
         excerpt: str = "",
         proposal_content: str = "",
         central_source_id: str = "",
@@ -3731,39 +3731,14 @@ def _build_key_tools() -> List[BaseTool]:
         review_decision: str = "accepted",
         resolution_note: str = "",
         content_mode: str = "authored",
+        personal: bool = False,
     ) -> str:
         """
-        【团队知识摄取】基于已筛选来源直接入库，或基于中央来源提交待审摄取包。
-
-        如果提供 inbox_source_id、owner_type、owner_id，本工具会审核该 Owner source inbox 来源；
-        accepted 来源会通过 Team Knowledge 治理门禁直接生成 SourceArtifact 和正式 KnowledgeItem。
-        如果不提供 inbox_source_id，则保留旧路径：基于 central_source_id 生成 SourceArtifact + pending RefinementProposal。
-        该工具不联网搜索、不解析 PDF、不收集原始来源；parser/searcher 需要先把原始材料交给 Owner source inbox。
-        是否能向目标知识库提交由团队访问边界和 MemoryPolicy 决定。
-
-        Args:
-            knowledge_base_id: 目标团队知识库 ID
-            source_type: 来源类型，需要与 central_source_id 指向的中央来源一致
-            source_ref_json: 调用方上下文 JSON；正式 SourceArtifact 溯源以中央来源为准
-            proposal_title: 直接入库时的知识标题；旧摄取包路径中作为待审提案标题
-            excerpt: 已提取的来源摘录
-            proposal_content: 可选候选知识正文；为空时使用 excerpt/source_summary
-            central_source_id: 已由 Steward 审核通过的中央来源 ID
-            source_title: 可选来源标题
-            source_summary: 可选来源摘要
-            proposal_summary: 可选候选摘要
-            tags: 逗号分隔标签
-            evidence_range_json: 可选证据范围 JSON
-            source_created_at: 可选来源产生时间
-            inbox_source_id: 可选 Owner source inbox 来源 ID；提供后进入筛选直接入库路径
-            owner_type: inbox source 所属 owner 类型，team 或 agent
-            owner_id: inbox source 所属 owner ID
-            review_decision: inbox source 审核结论，默认 accepted
-            resolution_note: 审核说明
-            content_mode: 默认 authored 为自写摘要/提案；完整保留已暂存的会话文档用 source_document，省略 proposal_content 和 excerpt，由服务校验并复制正文
-
-        Returns:
-            JSON 格式结果；直接入库路径包含 directIngestion，旧路径包含 SourceArtifact 和 pending RefinementProposal
+        【知识摄取】写本人私库用 personal=True、proposal_title、proposal_content（或 excerpt）、可选逗号分隔 tags。
+        首次自动建库，相同正文去重，返回 knowledgeBaseId 和 knowledgeItemId。不能代写他人，不能混用已有来源 ID。
+        团队或指定库需 knowledge_base_id。提供 inbox_source_id、owner_type（team/agent）、owner_id 可审核收件箱；
+        review_decision=accepted 时直接入库。完整保留已暂存文档用 content_mode=source_document，省略正文和摘录。
+        仅提供 central_source_id 时，按 source_type、source_ref_json 和标题生成来源与待审提案。遵循库权限和记忆策略。
         """
         return _knowledge_ingestion_impl(
             knowledge_base_id=knowledge_base_id,
@@ -3785,6 +3760,7 @@ def _build_key_tools() -> List[BaseTool]:
             content_mode=content_mode,
             review_decision=review_decision,
             resolution_note=resolution_note,
+            personal=personal,
         )
 
     @tool

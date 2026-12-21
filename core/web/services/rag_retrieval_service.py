@@ -32,6 +32,7 @@ def get_rag_retrieval_health(*, agent_id: str = "", internal: bool = False) -> d
     from .team_knowledge_service import get_semantic_index_health
 
     semantic_health = get_semantic_index_health(agent_id=normalized_agent_id, internal=internal)
+    semantic_vector_enabled = bool(semantic_health.get("vectorEnabled"))
     return {
         "schemaVersion": SCHEMA_VERSION,
         "agentId": normalized_agent_id,
@@ -40,16 +41,24 @@ def get_rag_retrieval_health(*, agent_id: str = "", internal: bool = False) -> d
         "providers": [
             {
                 "provider": "local",
+                # Local BM25 stays ready when semantic vectors are unavailable.
                 "status": "ready",
-                "vectorEnabled": semantic_health["vectorEnabled"],
+                "vectorEnabled": semantic_vector_enabled,
                 "bm25Enabled": True,
                 "semanticBackend": "fastembed",
-                "embeddingEnabled": semantic_health["vectorEnabled"],
-                "semanticStatus": semantic_health["status"],
-                "embeddingModel": semantic_health["embeddingModel"],
-                "modelPrepared": semantic_health["modelPrepared"],
-                "indexedItemCount": semantic_health["indexedItemCount"],
-                "staleItemCount": 0,
+                "embeddingEnabled": semantic_vector_enabled,
+                "semanticStatus": str(semantic_health.get("status") or "unavailable"),
+                "semanticReason": str(semantic_health.get("reason") or ""),
+                "embeddingProvider": str(semantic_health.get("embeddingProvider") or "fastembed"),
+                "embeddingModel": str(semantic_health.get("embeddingModel") or ""),
+                "modelPrepared": bool(semantic_health.get("modelPrepared")),
+                "modelLoaded": bool(semantic_health.get("modelLoaded")),
+                "indexedItemCount": int(semantic_health.get("indexedItemCount") or 0),
+                "staleItemCount": int(semantic_health.get("staleItemCount") or 0),
+                "missingItemCount": int(semantic_health.get("missingItemCount") or 0),
+                "failedItemCount": int(semantic_health.get("failedItemCount") or 0),
+                "dimensionMismatchCount": int(semantic_health.get("dimensionMismatchCount") or 0),
+                "indexableItemCount": int(semantic_health.get("indexableItemCount") or 0),
             },
             {
                 "provider": "vector",
@@ -65,7 +74,7 @@ def get_rag_retrieval_health(*, agent_id: str = "", internal: bool = False) -> d
                 "lastIndexedAt": str(vector_health.get("lastIndexedAt") or ""),
             },
         ],
-        "retrievalPolicy": _retrieval_policy("local", embedding_enabled=semantic_health["vectorEnabled"]),
+        "retrievalPolicy": _retrieval_policy("local", embedding_enabled=semantic_vector_enabled),
         "updatedAt": utc_now_iso(),
     }
 

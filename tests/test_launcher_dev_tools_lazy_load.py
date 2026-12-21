@@ -423,9 +423,13 @@ def test_launcher_bootstrap_registers_loader_and_upgrades_old_24_tool_default(tm
             assert 'personal_assistant_dev_toolbox_tool' in agent['taskProfile']['responsibilities']
 
             # Old untouched 24-tool default snapshots upgrade to include the loader.
-            for overrides in ({}, None, {'agent_message_tool': 'never'}):
-                old_policy = {**personal.current_policy(), 'allowedTools': list(old_24),
-                              'preferredTools': list(old_24)}
+            assert set(personal.KNOWLEDGE_TOOLS) <= set(expected_tools)
+            for previous, overrides in (
+                (old_24, {}), (old_24, None), (old_24, {'agent_message_tool': 'never'}),
+                ((*old_24, lazy.LAUNCHER_DEV_TOOLBOX_TOOL_NAME), None),
+            ):
+                old_policy = {**personal.current_policy(), 'allowedTools': list(previous),
+                              'preferredTools': list(previous)}
                 if overrides is not None:
                     old_policy['approvalOverrides'] = dict(overrides)
                 old_policy = directory.normalize_tool_policy(old_policy, policy_id)

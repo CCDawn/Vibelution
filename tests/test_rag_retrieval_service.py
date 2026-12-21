@@ -486,6 +486,117 @@ def test_rag_retrieval_health_reports_local_provider_ready(rag_knowledge_env):
     assert payload["updatedAt"]
 
 
+def test_rag_health_keeps_semantic_and_vector_backend_counts_separate(monkeypatch):
+    from core.web.services import rag_retrieval_service
+    from core.web.services.team_knowledge import semantic as knowledge_semantic_service
+
+    calls = {"semantic": 0, "vector": 0}
+
+    def semantic_health(**kwargs):
+        calls["semantic"] += 1
+        assert kwargs == {"agent_id": "owner", "internal": False}
+        return {
+            "status": "degraded",
+            "reason": "missing_or_stale_vectors",
+            "embeddingProvider": "fastembed",
+            "embeddingModel": "semantic-model",
+            "modelPrepared": True,
+            "modelLoaded": False,
+            "vectorEnabled": True,
+            "indexedItemCount": 2,
+            "staleItemCount": 1,
+            "missingItemCount": 3,
+            "failedItemCount": 1,
+            "dimensionMismatchCount": 1,
+            "indexableItemCount": 5,
+        }
+
+    def vector_health(**kwargs):
+        calls["vector"] += 1
+        assert kwargs == {"agent_id": "owner", "internal": False}
+        return {
+            "status": "degraded",
+            "vectorEnabled": True,
+            "indexedItemCount": 9,
+            "staleItemCount": 4,
+            "missingItemCount": 2,
+            "failedItemCount": 1,
+            "indexableItemCount": 16,
+            "embeddingProvider": "vector-backend",
+            "embeddingModel": "vector-model",
+            "lastIndexedAt": "2026-01-02T03:04:05+00:00",
+        }
+
+    monkeypatch.setattr(rag_retrieval_service.rag_vector_index_service, "get_vector_index_health", vector_health)
+    monkeypatch.setattr(knowledge_semantic_service, "get_semantic_index_health", semantic_health)
+
+    health = rag_retrieval_service.get_rag_retrieval_health(agent_id="owner")
+    providers = {provider["provider"]: provider for provider in health["providers"]}
+    local = providers["local"]
+    vector = providers["vector"]
+
+    assert calls == {"semantic": 1, "vector": 1}
+    assert health["status"] == "ready"
+    assert local["status"] == "ready"
+    assert local["bm25Enabled"] is True
+    assert local["semanticStatus"] == "degraded"
+    assert local["semanticReason"] == "missing_or_stale_vectors"
+    assert local["embeddingEnabled"] is True
+    assert local["vectorEnabled"] is True
+    assert local["embeddingProvider"] == "fastembed"
+    assert local["embeddingModel"] == "semantic-model"
+    assert local["modelLoaded"] is False
+    assert local["indexedItemCount"] == 2
+    assert local["staleItemCount"] == 1
+    assert local["missingItemCount"] == 3
+    assert local["failedItemCount"] == 1
+    assert local["dimensionMismatchCount"] == 1
+    assert local["indexableItemCount"] == 5
+    assert health["retrievalPolicy"]["embeddingEnabled"] is True
+    assert vector["status"] == "degraded"
+    assert vector["indexedItemCount"] == 9
+    assert vector["staleItemCount"] == 4
+    assert vector["missingItemCount"] == 2
+    assert vector["failedItemCount"] == 1
+    assert vector["indexableItemCount"] == 16
+    assert vector["embeddingProvider"] == "vector-backend"
+    assert vector["embeddingModel"] == "vector-model"
+    assert vector["lastIndexedAt"] == "2026-01-02T03:04:05+00:00"
+
+
+def test_rag_health_reports_real_stale_semantic_vectors(rag_knowledge_env, monkeypatch):
+    from core.web.services import rag_retrieval_service
+    from core.web.services.team_knowledge import semantic
+
+    env = rag_knowledge_env
+    base_id = env["readableBase"]["knowledgeBaseId"]
+    actor_id = env["lead"]["agentId"]
+    monkeypatch.setattr(semantic.embeddings, "readiness", lambda **_: {"status": "ready", "cached": True, "dimension": 2})
+    monkeypatch.setattr(semantic.embeddings, "encode", lambda texts, **_: [[1.0, 0.0] for _ in texts])
+
+    built = semantic.build_knowledge_index(base_id, agent_id=actor_id)
+    assert built["status"] == "ready"
+    assert built["indexedItemCount"] == 2
+
+    owner, _ = team_knowledge_service._require_base_with_owner(base_id)
+    rows = team_knowledge_service._read_jsonl(team_knowledge_service._items_path_for_owner(owner))
+    rows[0]["content"] += " Changed without rebuilding the semantic index."
+    team_knowledge_service._write_jsonl(team_knowledge_service._items_path_for_owner(owner), rows)
+
+    health = rag_retrieval_service.get_rag_retrieval_health(agent_id=actor_id)
+    local = next(provider for provider in health["providers"] if provider["provider"] == "local")
+
+    assert health["status"] == "ready"
+    assert local["status"] == "ready"
+    assert local["semanticStatus"] == "degraded"
+    assert local["indexedItemCount"] == 1
+    assert local["staleItemCount"] == 1
+    assert local["missingItemCount"] == 1
+    assert local["indexableItemCount"] == 2
+    assert local["vectorEnabled"] is True
+    assert local["embeddingEnabled"] is True
+
+
 def test_rag_policy_reports_actual_embedding_readiness(monkeypatch):
     from core.web.services import rag_retrieval_service
     from core.web.services.team_knowledge import semantic as knowledge_semantic_service

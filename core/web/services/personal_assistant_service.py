@@ -115,13 +115,16 @@ _LAUNCHER_COMPUTER_TOOLS = (
     "personal_assistant_computer_observe_tool",
     "personal_assistant_computer_action_tool",
 )
-TOOLS = (*_PRE_DEV_TOOLS, *DEV_TOOLS)
+_PRE_KNOWLEDGE_TOOLS = (*_PRE_DEV_TOOLS, *DEV_TOOLS)
+KNOWLEDGE_TOOLS = ("unified_memory_search_tool", "read_knowledge_item_tool", "knowledge_ingestion_tool")
+TOOLS = (*_PRE_KNOWLEDGE_TOOLS, *KNOWLEDGE_TOOLS)
 # Older provisioning toolsets that may still live in persisted snapshots; each
 # generation stays recognizable so explicit re-provisioning upgrades it to TOOLS.
 _TOOLSET_GENERATIONS = (
     _LEGACY_TOOLS + _DESKTOP_TOOLS,
     _PRE_COMPUTER_TOOLS,
     _PRE_DEV_TOOLS,
+    _PRE_KNOWLEDGE_TOOLS,
 )
 
 
@@ -462,6 +465,7 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         _PRE_PLATFORM_TOOLS,
         _PRE_MESSAGES_TOOLS,
         _PRE_ACTIONS_TOOLS,
+        _PRE_KNOWLEDGE_TOOLS,
         TOOLS,
         _LAUNCHER_LEGACY_TOOLS,
         _LAUNCHER_COMPUTER_TOOLS,
@@ -472,6 +476,7 @@ def _provisioning_snapshot_bases() -> tuple[dict, ...]:
         _PRE_ACTIONS_TOOLS,
         _PRE_DEV_TOOLS,
         (*_PRE_DEV_TOOLS, *_PRE_RESCUE_DEV_TOOLS),
+        _PRE_KNOWLEDGE_TOOLS,
         TOOLS,
     ):
         bases.append({**PRIVATE_V2_POLICY, "networkAccess": "restricted",

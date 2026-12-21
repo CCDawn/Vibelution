@@ -112,7 +112,7 @@ def test_persisted_fifteen_key_nine_tool_policy_upgrades_to_current_policy(
     assert {k: v for k, v in upgraded_policy.items() if k != "policyVersion"} == {
         k: v for k, v in expected.items() if k != "policyVersion"
     }
-    assert len(upgraded_policy["allowedTools"]) == len(service.TOOLS) == 30
+    assert len(upgraded_policy["allowedTools"]) == len(service.TOOLS) == 33
     assert set(service.DEV_TOOLS) <= set(upgraded_policy["allowedTools"])
     assert upgraded_policy["maxCallsPerTurn"] == service.current_policy()["maxCallsPerTurn"]
     assert service._needs_default_policy_upgrade(upgraded_agent) is False

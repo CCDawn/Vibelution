@@ -879,6 +879,8 @@ def review_owner_inbox_source(
             # Creating the downstream source artifact also requires propose.
             # Reject before central promotion rather than leaving a partial review.
             s._require_permission(target_owner, target_base, reviewer_id, "propose")
+            if str(target_base.get("status") or "active") != "active":
+                raise s.TeamKnowledgeError("An archived knowledge base cannot receive proposals.")
         # Speculative staging plan: for accepted decisions, peek the central
         # hash dedupe under the lock so hashes already centrally promoted skip
         # the lock-free staging round. The authoritative dedupe re-check stays

@@ -702,6 +702,60 @@ def test_source_reviewer_without_base_review_cannot_direct_ingest_team_knowledge
     assert items["summary"]["itemCount"] == 0
 
 
+def _archive_knowledge_base_for_test(tmp_path, knowledge_env):
+    state_path = (
+        tmp_path / "workspace" / "teams" / knowledge_env["team"]["teamId"] / "knowledge" / "knowledge_bases.json"
+    )
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    for base in state.get("knowledgeBases") or []:
+        if base.get("knowledgeBaseId") == knowledge_env["base"]["knowledgeBaseId"]:
+            base["status"] = "archived"
+    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _snapshot_runtime_tree(root):
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_direct_ingestion_rejects_archived_knowledge_base_without_residuals(knowledge_env, tmp_path):
+    team_id = knowledge_env["team"]["teamId"]
+    inbox_source = team_knowledge_service.collect_source_to_inbox(
+        "team",
+        team_id,
+        source_type="manual_user_entry",
+        source_ref={"note": "archived-direct-ingest"},
+        original_content="Archived targets must not receive reviewed source content.",
+        title="Archived direct ingestion target",
+        actor_agent_id=knowledge_env["member"]["agentId"],
+    )
+    _archive_knowledge_base_for_test(tmp_path, knowledge_env)
+    before = _snapshot_runtime_tree(tmp_path)
+
+    with pytest.raises(team_knowledge_service.TeamKnowledgeError, match="archived knowledge base"):
+        team_knowledge_service.review_owner_inbox_source(
+            "team",
+            team_id,
+            inbox_source["inboxSourceId"],
+            decision="accepted",
+            reviewed_by_agent_id=knowledge_env["lead"]["agentId"],
+            ingest_on_accept=True,
+            knowledge_base_id=knowledge_env["base"]["knowledgeBaseId"],
+            knowledge_title="Must not be ingested",
+            knowledge_content="An archived knowledge base must reject direct ingestion without side effects.",
+        )
+
+    assert _snapshot_runtime_tree(tmp_path) == before
+    inbox = team_knowledge_service.list_owner_source_inbox(
+        "team", team_id, agent_id=knowledge_env["lead"]["agentId"]
+    )
+    assert inbox["sources"][0]["status"] == "pending"
+    assert not team_knowledge_service.list_central_sources(agent_id=knowledge_env["lead"]["agentId"])["centralSources"]
+
+
 def test_agent_owner_can_direct_ingest_and_read_private_knowledge(knowledge_env):
     owner_id = knowledge_env["outsider"]["agentId"]
     private_base = team_knowledge_service.create_agent_knowledge_base(
@@ -2001,21 +2055,112 @@ def test_search_filters_only_visible_formal_items(knowledge_env):
     assert outsider_results["summary"]["resultCount"] == 0
 
 
-def test_permission_audit_explains_tool_memory_and_team_boundaries(knowledge_env):
+def test_permission_audit_reports_effective_default_blocked_and_agent_tool_differences(knowledge_env):
+    default_tools = (
+        "unified_memory_search_tool",
+        "search_agent_private_memory_tool",
+        "read_knowledge_item_tool",
+        "knowledge_ingestion_tool",
+    )
+    lead_id = knowledge_env["lead"]["agentId"]
+    member_id = knowledge_env["member"]["agentId"]
+    member_policy = agent_directory_service.resolve_tool_policy_for_agent(member_id)
+    member_allowed = [
+        *default_tools,
+        "knowledge_proposal_tool",
+        "knowledge_proposal_review_tool",
+    ]
+    member_policy.update(
+        {
+            "allowedTools": member_allowed,
+            "preferredTools": [name for name in member_policy.get("preferredTools") or [] if name in member_allowed],
+            "blockedTools": ["read_knowledge_item_tool"],
+        }
+    )
     agent_directory_service.update_agent_instance(
-        knowledge_env["member"]["agentId"],
-        tool_policy={"allowedTools": ["unified_memory_search_tool"]},
+        member_id,
+        tool_policy=member_policy,
         memory_policy={"readKnowledgeBaseIds": [knowledge_env["base"]["knowledgeBaseId"]]},
     )
 
-    audit = team_knowledge_service.knowledge_permission_audit(agent_id=knowledge_env["member"]["agentId"])
+    lead_audit = team_knowledge_service.knowledge_permission_audit(agent_id=lead_id)
+    member_audit = team_knowledge_service.knowledge_permission_audit(agent_id=member_id)
 
-    assert audit["tools"]["unified_memory_search_tool"]["visible"] is True
-    assert audit["tools"]["knowledge_proposal_tool"]["reason"] == "available"
-    row = audit["knowledgeBases"][0]
+    for tool_name in default_tools:
+        tool = lead_audit["tools"][tool_name]
+        assert tool["visible"] is True
+        assert tool["executable"] is True
+        assert tool["allowedByToolPolicy"] is True
+        assert tool["blockedByToolPolicy"] is False
+        assert tool["denied"] is False
+        assert tool["reason"] == "available"
+    for tool_name in (
+        "knowledge_proposal_tool",
+        "knowledge_proposal_review_tool",
+        "knowledge_rating_suggestion_tool",
+    ):
+        assert lead_audit["tools"][tool_name]["visible"] is False
+        assert lead_audit["tools"][tool_name]["executable"] is False
+        assert lead_audit["tools"][tool_name]["blockedByToolPolicy"] is False
+        assert lead_audit["tools"][tool_name]["denied"] is True
+        assert lead_audit["tools"][tool_name]["reason"] == "not_assigned"
+
+    blocked_read = member_audit["tools"]["read_knowledge_item_tool"]
+    assert blocked_read["visible"] is False
+    assert blocked_read["executable"] is False
+    assert blocked_read["allowedByToolPolicy"] is False
+    assert blocked_read["blockedByToolPolicy"] is True
+    assert blocked_read["denied"] is True
+    assert blocked_read["reason"] == "agent_blocked"
+    assert member_audit["tools"]["knowledge_ingestion_tool"]["executable"] is True
+    assert member_audit["tools"]["knowledge_proposal_tool"]["executable"] is True
+    assert member_audit["tools"]["knowledge_proposal_review_tool"]["executable"] is True
+    assert member_audit["tools"]["knowledge_rating_suggestion_tool"]["executable"] is False
+
+    row = member_audit["knowledgeBases"][0]
     assert row["permissions"]["read"]["allowed"] is True
     assert row["permissions"]["review"]["allowed"] is False
     assert row["permissions"]["review"]["reason"] == "team_acl_blocked"
+
+
+def test_memory_readiness_uses_effective_authorization_for_default_and_blocked_tools(knowledge_env):
+    outsider_id = knowledge_env["outsider"]["agentId"]
+    outsider_policy = agent_directory_service.resolve_tool_policy_for_agent(outsider_id)
+    outsider_allowed = [
+        "unified_memory_search_tool",
+        "search_agent_private_memory_tool",
+        "read_knowledge_item_tool",
+        "knowledge_ingestion_tool",
+    ]
+    outsider_policy.update(
+        {
+            "allowedTools": outsider_allowed,
+            "preferredTools": [name for name in outsider_policy.get("preferredTools") or [] if name in outsider_allowed],
+            "blockedTools": ["unified_memory_search_tool"],
+        }
+    )
+    agent_directory_service.update_agent_instance(
+        outsider_id,
+        tool_policy=outsider_policy,
+    )
+
+    audit = team_knowledge_service.knowledge_permission_audit(agent_id=outsider_id)
+    blocked = audit["tools"]["unified_memory_search_tool"]
+    assert blocked["blockedByToolPolicy"] is True
+    assert blocked["executable"] is False
+    assert blocked["reason"] == "agent_blocked"
+
+    report = team_knowledge_service.get_agent_memory_readiness_report(agent_id=knowledge_env["lead"]["agentId"])
+    rows = {item["agentId"]: item for item in report["agents"]}
+    lead_row = rows[knowledge_env["lead"]["agentId"]]
+    outsider_row = rows[outsider_id]
+    assert lead_row["readinessStatus"] == "ready"
+    assert lead_row["memorySearch"]["hasUnifiedMemorySearchTool"] is True
+    assert lead_row["memorySearch"]["primarySearchTool"] == "unified_memory_search_tool"
+    assert outsider_row["readinessStatus"] == "missing_unified_memory_search_tool"
+    assert outsider_row["memorySearch"]["hasUnifiedMemorySearchTool"] is False
+    assert outsider_row["memorySearch"]["primarySearchTool"] == ""
+    assert "unified_memory_search_tool" not in outsider_row["memorySearch"]["allowedSearchTools"]
 
 
 def test_ingestion_package_creates_source_and_pending_proposal_only(knowledge_env):
@@ -2051,6 +2196,32 @@ def test_ingestion_package_creates_source_and_pending_proposal_only(knowledge_en
     assert package["proposal"]["status"] == "pending"
     assert package["proposal"]["sourceArtifactIds"] == [package["sourceArtifact"]["sourceArtifactId"]]
     assert items["summary"]["itemCount"] == 0
+
+
+def test_ingestion_package_rejects_archived_knowledge_base_without_residuals(knowledge_env, tmp_path):
+    central_source = _promote_central_source(
+        owner_type="team",
+        owner_id=knowledge_env["team"]["teamId"],
+        actor_agent_id=knowledge_env["member"]["agentId"],
+        reviewer_agent_id=knowledge_env["lead"]["agentId"],
+        title="Archived package target source",
+    )
+    _archive_knowledge_base_for_test(tmp_path, knowledge_env)
+    before = _snapshot_runtime_tree(tmp_path)
+
+    with pytest.raises(team_knowledge_service.TeamKnowledgeError, match="archived knowledge base"):
+        team_knowledge_service.create_ingestion_package(
+            knowledge_env["base"]["knowledgeBaseId"],
+            source_type="manual_user_entry",
+            source_ref={"note": "archived-package"},
+            source_title="Archived package target",
+            source_summary="Archived targets must not receive ingestion packages.",
+            excerpt="An archived knowledge base must reject package creation without side effects.",
+            proposed_by_agent_id=knowledge_env["member"]["agentId"],
+            central_source_id=central_source["centralSourceId"],
+        )
+
+    assert _snapshot_runtime_tree(tmp_path) == before
 
 
 def test_governance_tasks_adapters_and_trace_are_readable(knowledge_env):

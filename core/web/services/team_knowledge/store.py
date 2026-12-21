@@ -760,6 +760,12 @@ def _developer_sandbox_module():
 
 def _route_team_knowledge_workspace_path(*parts: str, intent: str = "state", seed: bool = True) -> Path:
     s = _service()
+    from core.infrastructure.native_runtime import assistant_native_root, is_launcher_assistant_process
+
+    # The Launcher owns a separate profile, including its source registry.
+    # Workbench developer-mode routing applies only to project data.
+    if is_launcher_assistant_process():
+        return assistant_native_root().joinpath("data", "workspace", *parts)
     return s._developer_sandbox_module().route_workspace_path(
         s._project_root(),
         "team_knowledge",

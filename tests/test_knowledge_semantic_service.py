@@ -75,8 +75,60 @@ def test_health_marks_non_model_dimension_vectors_degraded(knowledge_env, monkey
     assert health["status"] == "degraded"
     assert health["reason"] == "embedding_dimension_mismatch"
     assert health["indexedItemCount"] == 0
+    assert health["staleItemCount"] == 0
+    assert health["failedItemCount"] == 0
     assert health["missingItemCount"] == 1
     assert health["dimensionMismatchCount"] == 1
+    assert health["indexableItemCount"] == 1
+
+
+def test_health_reports_hash_changes_missing_and_failed_items(knowledge_env, monkeypatch):
+    env = knowledge_env
+    item, _ = _item(env)
+    _adapter(monkeypatch)
+    actor_id = env["lead"]["agentId"]
+    base_id = env["base"]["knowledgeBaseId"]
+
+    missing = semantic.get_semantic_index_health(agent_id=actor_id)
+    assert missing["status"] == "unavailable"
+    assert missing["indexedItemCount"] == 0
+    assert missing["staleItemCount"] == 0
+    assert missing["failedItemCount"] == 0
+    assert missing["missingItemCount"] == 1
+    assert missing["indexableItemCount"] == 1
+
+    built = semantic.build_knowledge_index(base_id, agent_id=actor_id)
+    assert built["status"] == "ready"
+
+    owner, _ = knowledge._require_base_with_owner(base_id)
+    rows = knowledge._read_jsonl(knowledge._items_path_for_owner(owner))
+    rows[0]["content"] += " Revised without rebuilding the semantic index."
+    knowledge._write_jsonl(knowledge._items_path_for_owner(owner), rows)
+
+    stale = semantic.get_semantic_index_health(agent_id=actor_id)
+    assert stale["indexedItemCount"] == 0
+    assert stale["staleItemCount"] == 1
+    assert stale["failedItemCount"] == 0
+    assert stale["missingItemCount"] == 1
+    assert stale["indexableItemCount"] == 1
+
+    second, _ = _item(env)
+    candidates = index.list_indexable_knowledge_items(agent_id=actor_id)
+    second_candidate = next(row for row in candidates if row["knowledgeItemId"] == second["knowledgeItemId"])
+    index.write_index_record(
+        second_candidate,
+        embedding_provider="fastembed",
+        embedding_model=semantic.embeddings.DEFAULT_MODEL_NAME,
+        status="failed",
+        error_type="injected_embedding_failure",
+    )
+
+    failed = semantic.get_semantic_index_health(agent_id=actor_id)
+    assert failed["indexableItemCount"] == 2
+    assert failed["indexedItemCount"] == 0
+    assert failed["staleItemCount"] == 1
+    assert failed["failedItemCount"] == 1
+    assert failed["missingItemCount"] == 2
 
 
 def test_health_reports_known_offline_model_load_failure(knowledge_env, monkeypatch):

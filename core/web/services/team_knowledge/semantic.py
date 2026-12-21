@@ -59,6 +59,35 @@ def _validated_model_chunks(raw_chunks: list[dict], expected_dimension: int) -> 
     return chunks, False
 
 
+def _semantic_record_state(
+    candidate: dict,
+    record: dict | None,
+    expected_dimension: int,
+    *,
+    hash_key: str = "contentHash",
+) -> tuple[str, list[dict] | None]:
+    """Classify one derived record against the active semantic model."""
+    if not isinstance(record, dict) or not record:
+        return "missing", None
+    status = str(record.get("status") or "indexed").strip().lower()
+    if status == "failed":
+        return "failed", None
+    if status != "indexed":
+        return "stale", None
+    expected_hash = str(candidate.get(hash_key) or "").strip()
+    record_hash = str(record.get("contentHash") or "").strip()
+    if not expected_hash or record_hash != expected_hash:
+        return "stale", None
+    if str(record.get("embeddingModel") or "").strip() != embeddings.DEFAULT_MODEL_NAME:
+        return "stale", None
+    chunks, dimension_mismatch = _validated_model_chunks(record.get("chunks") or [], expected_dimension)
+    if dimension_mismatch:
+        return "dimension_mismatch", None
+    if not chunks:
+        return "missing", None
+    return "indexed", chunks
+
+
 def _scope_candidates(owner: dict, base: dict, *, agent_id: str) -> list[dict]:
     return [row for row in index.list_indexable_knowledge_items(agent_id=agent_id)
             if row["ownerType"] == owner["ownerType"] and row["ownerId"] == owner["ownerId"]
@@ -73,13 +102,10 @@ def _scope_index_coverage(candidates: list[dict], expected_dimension: int) -> tu
         for candidate in candidates:
             record_id = index._record_id_for_item(candidate)
             record = index._read_json(index._item_record_path(record_id)) or {}
-            if (record.get("status") != "indexed" or record.get("embeddingModel") != embeddings.DEFAULT_MODEL_NAME
-                    or record.get("contentHash") != candidate.get("contentHash")):
-                continue
-            chunks, dimension_mismatch = _validated_model_chunks(record.get("chunks") or [], expected_dimension)
-            if dimension_mismatch:
+            record_state, _ = _semantic_record_state(candidate, record, expected_dimension)
+            if record_state == "dimension_mismatch":
                 dimension_mismatches += 1
-            elif chunks:
+            elif record_state == "indexed":
                 indexed += 1
     return indexed, dimension_mismatches
 
@@ -97,19 +123,23 @@ def _chunks(body: str) -> list[dict]:
 def get_semantic_index_health(*, agent_id: str = "", internal: bool = False) -> dict:
     state = embeddings.readiness(cache_dir=_cache_dir())
     candidates = index.list_indexable_knowledge_items(agent_id=agent_id, internal=internal)
-    records = {index._record_id_for_item(row): index._read_json(index._item_record_path(index._record_id_for_item(row))) for row in candidates}
     indexed = 0
+    stale = 0
+    failed = 0
     dimension_mismatches = 0
     expected_dimension = _model_dimension(state)
     for candidate in candidates:
-        row = records.get(index._record_id_for_item(candidate), {})
-        if (row.get("status") == "indexed" and row.get("embeddingModel") == embeddings.DEFAULT_MODEL_NAME
-                and row.get("contentHash") == candidate["contentHash"]):
-            chunks, dimension_mismatch = _validated_model_chunks(row.get("chunks") or [], expected_dimension)
-            if dimension_mismatch:
-                dimension_mismatches += 1
-            elif chunks:
-                indexed += 1
+        record_id = index._record_id_for_item(candidate)
+        record = index._read_json(index._item_record_path(record_id)) or {}
+        record_state, _ = _semantic_record_state(candidate, record, expected_dimension)
+        if record_state == "indexed":
+            indexed += 1
+        elif record_state == "stale":
+            stale += 1
+        elif record_state == "failed":
+            failed += 1
+        elif record_state == "dimension_mismatch":
+            dimension_mismatches += 1
     ready = _model_ready(state)
     prepared = bool(state.get("prepared", state.get("cached", ready)))
     loaded = bool(state.get("loaded", state.get("status") == "loaded"))
@@ -123,7 +153,10 @@ def get_semantic_index_health(*, agent_id: str = "", internal: bool = False) -> 
             "reason": reason,
             "embeddingModel": embeddings.DEFAULT_MODEL_NAME, "embeddingProvider": "fastembed",
             "modelPrepared": prepared, "modelLoaded": loaded,
-            "indexedItemCount": indexed, "missingItemCount": len(candidates)-indexed,
+            # missingItemCount is the total semantic coverage gap; stale, failed,
+            # and dimension counts are diagnostic subsets and are not additive.
+            "indexedItemCount": indexed, "staleItemCount": stale,
+            "missingItemCount": len(candidates)-indexed, "failedItemCount": failed,
             "dimensionMismatchCount": dimension_mismatches,
             "indexableItemCount": len(candidates), "vectorEnabled": ready and indexed > 0}
 
@@ -261,18 +294,20 @@ def rank_candidates(candidates: list[dict], query: str, *, mode: str) -> tuple[l
     if not candidates or (not _model_ready(state) and not offline_retryable):
         return (lexical if mode == "hybrid" else []), info
     expected_dimension = _model_dimension(state)
-    records = {index._record_id_for_item(row): index._read_json(index._item_record_path(index._record_id_for_item(row))) for row in candidates}
     current = []
     dimension_mismatches = 0
     for candidate in candidates:
-        record = records.get(index._record_id_for_item(candidate), {})
-        if (record.get("status") != "indexed" or record.get("embeddingModel") != embeddings.DEFAULT_MODEL_NAME
-                or not candidate.get("_indexContentHash") or record.get("contentHash") != candidate["_indexContentHash"]):
-            continue
-        chunks, dimension_mismatch = _validated_model_chunks(record.get("chunks") or [], expected_dimension)
-        if dimension_mismatch:
+        record_id = index._record_id_for_item(candidate)
+        record = index._read_json(index._item_record_path(record_id)) or {}
+        record_state, chunks = _semantic_record_state(
+            candidate,
+            record,
+            expected_dimension,
+            hash_key="_indexContentHash",
+        )
+        if record_state == "dimension_mismatch":
             dimension_mismatches += 1
-        elif chunks:
+        elif record_state == "indexed" and chunks:
             current.append((candidate, chunks))
     if not current:
         if dimension_mismatches:

@@ -1081,6 +1081,7 @@ def _with_runtime_tool_grants(
         "preferredTools": preferred,
         "temporaryAllowedTools": temporary_allowed,
         "runtimeToolSource": runtime_source,
+        "exclusiveRuntimeTools": exclusive_runtime_tools,
         "mutationAccess": runtime_mutation_access,
         "maxCallsPerTurn": runtime_max_calls_per_turn,
         "approvalOverrides": approval_overrides,

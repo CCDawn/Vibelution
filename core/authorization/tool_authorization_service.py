@@ -1434,15 +1434,24 @@ def _role_policy_projection(*, agent: Mapping[str, Any], raw_policy: Any, regist
         # already granted by the runtime. Extra inline tools stay excluded.
         from dataclasses import replace
         from core.web.services.agent_directory_service import (
-            SESSION_IMPROVEMENT_TOOLS, TASK_DISPATCH_DEFAULT_TOOL_NAMES,
+            SESSION_IMPROVEMENT_TOOLS, SESSION_KNOWLEDGE_TOOLS, TASK_DISPATCH_DEFAULT_TOOL_NAMES,
         )
 
-        shared = set(TASK_DISPATCH_DEFAULT_TOOL_NAMES + SESSION_IMPROVEMENT_TOOLS)
+        shared = set(TASK_DISPATCH_DEFAULT_TOOL_NAMES + SESSION_IMPROVEMENT_TOOLS + SESSION_KNOWLEDGE_TOOLS)
         allowed = set(policy.get("allowedTools") or ())
         common = shared.intersection(allowed, registered_names).difference(
             role_policy.blocked_tools, policy.get("blockedTools") or (),
         )
-        return replace(role_policy, allowed_tools=tuple(sorted(set(role_policy.allowed_tools) | common)))
+        effective = set(role_policy.allowed_tools) | common
+        if policy.get("exclusiveRuntimeTools"):
+            effective.intersection_update(allowed)
+        effective.difference_update(policy.get("blockedTools") or ())
+        return replace(
+            role_policy,
+            allowed_tools=tuple(sorted(effective)),
+            preferred_tools=tuple(name for name in role_policy.preferred_tools if name in effective),
+            approval_overrides=tuple(pair for pair in role_policy.approval_overrides if pair[0] in effective),
+        )
     if role_key == "personal_assistant" and isinstance(raw_policy, Mapping):
         from core.infrastructure.native_runtime import is_launcher_assistant_process
 

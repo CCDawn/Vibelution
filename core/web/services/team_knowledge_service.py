@@ -1225,6 +1225,8 @@ def create_ingestion_package(
     owner, base = _require_base_with_owner(knowledge_base_id)
     actor_agent_id = str(proposed_by_agent_id or captured_by or "").strip()
     _require_permission(owner, base, actor_agent_id, "propose")
+    if str(base.get("status") or "active") != "active":
+        raise TeamKnowledgeError("An archived knowledge base cannot receive proposals.")
     normalized_type = str(source_type or "").strip()
     if normalized_type not in SOURCE_TYPES:
         raise TeamKnowledgeError(f"Unsupported source type: {source_type}")
@@ -2419,9 +2421,80 @@ def get_knowledge_dashboard_snapshot(
     }
 
 
+_KNOWLEDGE_PERMISSION_AUDIT_TOOL_NAMES = (
+    "unified_memory_search_tool",
+    "search_agent_private_memory_tool",
+    "read_knowledge_item_tool",
+    "knowledge_ingestion_tool",
+    "knowledge_proposal_tool",
+    "knowledge_proposal_review_tool",
+    "knowledge_rating_suggestion_tool",
+)
+
+
+def _resolve_knowledge_tool_authorization(agent_id: str) -> Any | None:
+    """Resolve one fresh ordinary-session authorization snapshot fail-closed."""
+
+    normalized_agent_id = str(agent_id or "").strip()
+    if not normalized_agent_id:
+        return None
+    try:
+        from core.authorization.tool_authorization_service import resolve_enforced_authorization
+
+        with agent_directory_service.active_agent_runtime(
+            normalized_agent_id,
+            session_id=f"knowledge-permission-audit:{normalized_agent_id}",
+            turn_id="knowledge-permission-audit",
+        ) as runtime:
+            return resolve_enforced_authorization(runtime=runtime).decision
+    except Exception:
+        return None
+
+
+def _knowledge_tool_audit_entry(tool_name: str, decision: Any | None) -> dict[str, Any]:
+    if decision is None:
+        return {
+            "toolName": tool_name,
+            "visible": False,
+            "executable": False,
+            "allowedByToolPolicy": False,
+            "blockedByToolPolicy": False,
+            "denied": True,
+            "reason": "authorization_unavailable",
+        }
+    visible = tool_name in set(getattr(decision, "visible_tools", ()) or ())
+    executable = tool_name in set(getattr(decision, "executable_tools", ()) or ())
+    deny_reason = None
+    for name, reason in tuple(getattr(decision, "denied", ()) or ()):
+        if name == tool_name:
+            deny_reason = reason
+            break
+    raw_code = getattr(deny_reason, "code", "") if deny_reason is not None else ""
+    deny_code = str(getattr(raw_code, "value", raw_code) or "").strip()
+    denied = not executable
+    if executable:
+        reason = "available"
+    elif deny_code:
+        reason = deny_code
+    elif visible:
+        reason = "visible_not_executable"
+    else:
+        reason = "not_registered_or_unavailable"
+    return {
+        "toolName": tool_name,
+        "visible": visible,
+        "executable": executable,
+        "allowedByToolPolicy": visible,
+        "blockedByToolPolicy": deny_code == "agent_blocked",
+        "denied": denied,
+        "reason": reason,
+    }
+
+
 def knowledge_permission_audit(*, agent_id: str = "") -> dict[str, Any]:
     _sync_roots()
     normalized_agent_id = str(agent_id or "").strip()
+    tool_authorization = _resolve_knowledge_tool_authorization(normalized_agent_id)
     try:
         from core.web.services import agent_directory_service
 
@@ -2459,14 +2532,8 @@ def knowledge_permission_audit(*, agent_id: str = "") -> dict[str, Any]:
                 }
             )
     tools = {
-        name: {
-            "toolName": name,
-            "visible": True,
-            "allowedByToolPolicy": True,
-            "blockedByToolPolicy": False,
-            "reason": "available",
-        }
-        for name in ("unified_memory_search_tool", "knowledge_proposal_tool", "knowledge_rating_suggestion_tool")
+        name: _knowledge_tool_audit_entry(name, tool_authorization)
+        for name in _KNOWLEDGE_PERMISSION_AUDIT_TOOL_NAMES
     }
     _record_event(
         "knowledge.permission.audit.viewed",
@@ -2560,28 +2627,26 @@ def _agent_memory_readiness_row(agent: dict[str, Any]) -> dict[str, Any]:
     if not agent_id_value:
         return {}
     try:
-        tool_policy = agent.get("toolPolicy") if isinstance(agent.get("toolPolicy"), dict) else agent_directory_service.resolve_tool_policy_for_agent(agent_id_value)
-    except Exception:
-        tool_policy = {}
-    try:
         memory_policy = agent.get("memoryPolicy") if isinstance(agent.get("memoryPolicy"), dict) else agent_directory_service.resolve_memory_policy_for_agent(agent_id_value)
     except Exception:
         memory_policy = {}
-    allowed_tools = _unique_strings((tool_policy or {}).get("allowedTools") or [])
-    preferred_tools = _unique_strings((tool_policy or {}).get("preferredTools") or [])
-    allowed_set = set(allowed_tools)
-    preferred_set = set(preferred_tools)
+    tool_authorization = _resolve_knowledge_tool_authorization(agent_id_value)
+    executable_set = set(getattr(tool_authorization, "executable_tools", ()) or ())
+    preferred_set = set(getattr(tool_authorization, "preferred_tools", ()) or ())
     search_tool_priority = (
         "unified_memory_search_tool",
         "skill_library_search_tool",
         "research_knowledge_query_tool",
         "search_memory_tool",
     )
-    primary_search_tool = next((tool for tool in preferred_tools if tool in search_tool_priority), "")
+    primary_search_tool = next(
+        (tool for tool in search_tool_priority if tool in preferred_set and tool in executable_set),
+        "",
+    )
     if not primary_search_tool:
-        primary_search_tool = next((tool for tool in search_tool_priority if tool in allowed_set), "")
+        primary_search_tool = next((tool for tool in search_tool_priority if tool in executable_set), "")
     formal_visibility = _agent_formal_knowledge_visibility(agent_id_value, memory_policy if isinstance(memory_policy, dict) else {})
-    has_unified = "unified_memory_search_tool" in allowed_set
+    has_unified = "unified_memory_search_tool" in executable_set
     readiness_status = "ready"
     if not has_unified:
         readiness_status = "missing_unified_memory_search_tool"
@@ -2594,18 +2659,22 @@ def _agent_memory_readiness_row(agent: dict[str, Any]) -> dict[str, Any]:
         "primaryMode": str(agent.get("primaryMode") or ""),
         "roleKey": str(agent.get("roleKey") or ""),
         "status": str(agent.get("status") or ""),
-        "toolPolicyId": str((tool_policy or {}).get("policyId") or agent.get("toolPolicyId") or ""),
+        "toolPolicyId": str(getattr(tool_authorization, "policy_id", "") or agent.get("toolPolicyId") or ""),
         "memoryPolicyId": str((memory_policy or {}).get("policyId") or agent.get("memoryPolicyId") or ""),
         "readinessStatus": readiness_status,
         "memorySearch": {
             "hasUnifiedMemorySearchTool": has_unified,
-            "hasResearchKnowledgeQueryTool": "research_knowledge_query_tool" in allowed_set,
-            "hasSearchMemoryTool": "search_memory_tool" in allowed_set,
-            "hasSkillLibrarySearchTool": "skill_library_search_tool" in allowed_set,
-            "unifiedMemorySearchPreferred": "unified_memory_search_tool" in preferred_set,
+            "hasResearchKnowledgeQueryTool": "research_knowledge_query_tool" in executable_set,
+            "hasSearchMemoryTool": "search_memory_tool" in executable_set,
+            "hasSkillLibrarySearchTool": "skill_library_search_tool" in executable_set,
+            "unifiedMemorySearchPreferred": (
+                "unified_memory_search_tool" in preferred_set and "unified_memory_search_tool" in executable_set
+            ),
             "primarySearchTool": primary_search_tool,
-            "allowedSearchTools": [tool for tool in search_tool_priority if tool in allowed_set],
-            "preferredSearchTools": [tool for tool in preferred_tools if tool in search_tool_priority],
+            "allowedSearchTools": [tool for tool in search_tool_priority if tool in executable_set],
+            "preferredSearchTools": [
+                tool for tool in search_tool_priority if tool in preferred_set and tool in executable_set
+            ],
         },
         "formalKnowledge": formal_visibility,
     }

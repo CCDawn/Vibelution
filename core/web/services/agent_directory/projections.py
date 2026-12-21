@@ -1183,7 +1183,7 @@ def active_agent_runtime(
         from core.authorization.collaboration_mode import with_collaboration_controls
 
         tool_policy = with_collaboration_controls(tool_policy)
-        grants = [*s.TASK_DISPATCH_DEFAULT_TOOL_NAMES, *s.SESSION_IMPROVEMENT_TOOLS]
+        grants = [*s.TASK_DISPATCH_DEFAULT_TOOL_NAMES, *s.SESSION_IMPROVEMENT_TOOLS, *s.SESSION_KNOWLEDGE_TOOLS]
     tool_policy = s._with_runtime_tool_grants(
         tool_policy,
         grants,
