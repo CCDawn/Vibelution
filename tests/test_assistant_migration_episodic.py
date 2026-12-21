@@ -220,10 +220,25 @@ def test_target_corruption_limits_and_noncanonical_policy_are_untouched(tmp_path
             # Even an in-root link must not change the native authority path.
             actual = ledger.with_name('another-file.jsonl')
             actual.write_bytes(b'')
-            ledger.symlink_to(actual)
-            fails('linked_source', lambda: run(lease))
-            assert ledger.is_symlink() and actual.read_bytes() == b''
-            ledger.unlink()
+            try:
+                ledger.symlink_to(actual)
+            except OSError as error:
+                if getattr(error, 'winerror', None) != 1314:
+                    raise
+                # A junction exercises the same reparse-point rejection on
+                # Windows hosts without the symbolic-link privilege.
+                import _winapi
+                target = actual.with_name('other-directory')
+                target.mkdir()
+                _winapi.CreateJunction(str(target), str(ledger))
+                fails('linked_source', lambda: run(lease))
+                assert ledger.is_junction() and actual.read_bytes() == b''
+                ledger.rmdir()
+                target.rmdir()
+            else:
+                fails('linked_source', lambda: run(lease))
+                assert ledger.is_symlink() and actual.read_bytes() == b''
+                ledger.unlink()
             actual.unlink()
             original = directory.resolve_memory_policy_for_agent
             directory.resolve_memory_policy_for_agent = lambda agent_id: {
