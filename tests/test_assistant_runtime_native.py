@@ -114,7 +114,12 @@ def _audit(event, args):
         # It is not a persisted file; every other outside write stays forbidden.
         if event == 'open' and os.path.normcase(os.fsdecode(path)) == os.path.normcase(os.devnull):
             continue
-        resolved = Path(os.fsdecode(path)).resolve()
+        raw = os.fsdecode(path)
+        # Native knowledge storage uses extended drive paths on Windows.
+        # Resolve both spellings against the same isolated write root.
+        if os.name == 'nt' and Path(raw).as_posix().startswith('//?/') and raw[5:6] == ':':
+            raw = raw[4:]
+        resolved = Path(raw).resolve()
         if (resolved.name == 'active.json' and resolved.is_relative_to(_write_root / 'projects')
                 and event == 'open'):
             import traceback
