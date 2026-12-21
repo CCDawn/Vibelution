@@ -146,7 +146,7 @@ def search_agent_private_memory_tool(
     limit: int = 8,
     max_context_chars: int = 1200,
 ) -> str:
-    """只读检索当前 Agent 自己的正式私有知识库与当前有效、未被替代且未失效的通用情景记忆（金融验证类记录除外）；默认 query_mode=auto 仅非空查询供个人情景查找，显式 query_mode 用于正式私有知识库，不混入情景记忆；情景记忆来自个人记录，不代表正式引用，也不读取 Team 知识库、其他 Agent 私有知识或用户内容。"""
+    """只读检索当前 Agent 自己的正式私有知识库与个人情景记忆，受当前 Agent 身份、个人记忆开关、知识库访问权限及既有策略限制；默认 query_mode=auto 时，非空查询同时检索本人正式私有知识库和情景记忆，空查询仅检索本人正式私有知识库，显式指定其他 query_mode 时只查本人正式私有知识库，不混入情景记忆。情景记忆仅包含该 Agent 自己当前有效、未被替代且未失效的通用情景记忆（金融验证类记录除外），来自个人记录，不代表正式引用；不会读取 Team 知识库、其他 Agent 私有知识或用户内容。"""
 
     runtime = _current_runtime()
     agent_id = str(runtime.get("agentId") or "").strip()
@@ -884,15 +884,12 @@ def write_agent_private_knowledge_tool(
     tags: str = "",
 ) -> str:
     """
-    Write an authored note to the current Agent's own active private knowledge base.
+    把一条自写笔记写入当前 Agent 自己的活动私有正式知识库。
 
-    Identity comes only from the active runtime agentId. The target is always the
-    current Agent's own active private library: knowledge_base_id may narrow the
-    target to one of those libraries, otherwise an existing library is reused or
-    created on first write. The note is staged in the Agent's own source inbox,
-    self-reviewed and direct-ingested through the existing private workflow.
-    Identical active content is deduplicated. Disabled personal memory blocks the
-    write, and the receipt never echoes the note body.
+    遇到确定且可跨会话复用的流程、结论等，应主动调用保存，无需等用户说“保存”；不要保存临时信息、用户偏好、秘密或凭据等敏感信息，也不要写入重复内容。
+    身份只取当前运行时 Agent，不能代写他人或团队知识库；knowledge_base_id 仅可指定本人的活动私库，留空时复用已有私库或首次自动建库。
+    相同正文已存在时直接返回已有条目。个人记忆关闭时拒绝写入，回执不回显正文。
+    笔记仍经本人来源收件箱暂存、自审并走既有私库流程直接入库。
     """
     return _ingest_personal_private_knowledge(
         runtime=_current_runtime(),

@@ -304,7 +304,7 @@ def test_search_agent_private_memory_tool_reads_only_current_agents_private_know
     assert all(item.get("ownerType") == "agent" and item.get("ownerId") == owner_id for item in payload["results"])
 
 
-def test_search_agent_private_memory_tool_descriptions_cover_episodic_scope_and_retention():
+def test_search_agent_private_memory_tool_descriptions_define_auto_explicit_modes_and_scope():
     from core.web.services.tool_registry_service import MAX_DESCRIPTION_CHARS
 
     tool = next(
@@ -320,22 +320,44 @@ def test_search_agent_private_memory_tool_descriptions_cover_episodic_scope_and_
         for expected in (
             "正式私有知识",
             "情景记忆",
+            "既有策略限制",
+            "默认 query_mode=auto",
+            "非空查询同时检索本人正式私有知识库和情景记忆",
+            "空查询仅检索本人正式私有知识库",
+            "显式指定其他 query_mode",
+            "只查本人正式私有知识库",
+            "不混入情景记忆",
             "个人记录",
             "不代表正式引用",
             "当前有效",
             "未被替代",
             "未失效",
-            "默认 query_mode=auto",
-            "非空查询",
-            "个人情景查找",
-            "显式 query_mode",
-            "正式私有知识库",
-            "不混入情景记忆",
+            "通用情景记忆",
+            "金融验证类记录除外",
             "Team 知识库",
             "其他 Agent",
             "用户内容",
         ):
             assert expected in description
+
+
+def test_write_agent_private_knowledge_tool_descriptions_cover_proactive_save_and_constraints():
+    from core.web.services.tool_registry_service import MAX_DESCRIPTION_CHARS
+
+    tool = next(
+        item for item in create_llm_facing_tools()
+        if getattr(item, "name", "") == "write_agent_private_knowledge_tool"
+    )
+    descriptions = (
+        str(tool.description or ""),
+        str(team_knowledge_tools.write_agent_private_knowledge_tool.__doc__ or ""),
+    )
+    assert len(descriptions[0]) <= MAX_DESCRIPTION_CHARS
+    for description in descriptions:
+        assert "主动调用保存" in description and "跨会话复用" in description
+        assert "临时信息" in description and "敏感信息" in description
+        assert "不能代写他人或团队知识库" in description
+        assert "重复内容" in description and "回执不回显正文" in description
 
 
 def test_search_agent_private_memory_tool_empty_message_mentions_personal_records(tmp_path, monkeypatch):
