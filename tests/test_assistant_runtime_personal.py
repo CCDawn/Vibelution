@@ -96,7 +96,9 @@ def test_native_personal_tools_persist_own_affairs_and_private_memory_across_pro
                 assert empty['status'] == 'empty' and empty['summary']['resultCount'] == 0
                 assert empty['results'] == [] and empty['citations'] == []
                 from core.web.services import rag_vector_index_service as index, team_knowledge_service as kb
-                assert kb._central_knowledge_root() == root / 'data' / 'workspace' / 'knowledge'
+                from core.infrastructure import developer_sandbox
+                assert kb._central_knowledge_root() == developer_sandbox.sandboxed_workspace_path(root, 'knowledge')
+                assert kb._central_knowledge_root().is_relative_to(root)
                 assert index._index_root() == kb._central_knowledge_root() / 'rag'
                 receipt = invoke('knowledge_ingestion_tool', {
                     'personal': True, 'proposal_title': 'Fixture', 'proposal_content': '原生助理正式知识_FIXTURE',

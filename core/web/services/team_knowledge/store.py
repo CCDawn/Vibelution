@@ -760,12 +760,6 @@ def _developer_sandbox_module():
 
 def _route_team_knowledge_workspace_path(*parts: str, intent: str = "state", seed: bool = True) -> Path:
     s = _service()
-    from core.infrastructure.native_runtime import assistant_native_root, is_launcher_assistant_process
-
-    # The Launcher owns a separate profile, including its source registry.
-    # Workbench developer-mode routing applies only to project data.
-    if is_launcher_assistant_process():
-        return assistant_native_root().joinpath("data", "workspace", *parts)
     return s._developer_sandbox_module().route_workspace_path(
         s._project_root(),
         "team_knowledge",
@@ -777,7 +771,18 @@ def _route_team_knowledge_workspace_path(*parts: str, intent: str = "state", see
 
 def _assert_central_source_write_allowed() -> None:
     s = _service()
-    s._route_team_knowledge_workspace_path("knowledge", "sources", intent="central_promotion", seed=False)
+    from core.infrastructure.native_runtime import is_launcher_assistant_process
+
+    # A live assistant owns only its profile. In developer mode its notes,
+    # registry and index stay in the same sandbox. Offline project imports
+    # retain the original promotion restriction and cannot seed that sandbox.
+    intent = "central_promotion"
+    if is_launcher_assistant_process():
+        from core.assistant_runtime import native
+
+        if native._STARTED and not native._OFFLINE_MIGRATION:
+            intent = "state"
+    s._route_team_knowledge_workspace_path("knowledge", "sources", intent=intent, seed=False)
 
 
 def _central_knowledge_root() -> Path:

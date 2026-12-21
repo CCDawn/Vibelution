@@ -522,12 +522,9 @@ def _target(lease, state, s):
 
 
 def _promotion_allowed(s):
-    from core.infrastructure.developer_sandbox import DeveloperSandboxWriteBlocked, route_workspace_path
+    from core.infrastructure.developer_sandbox import DeveloperSandboxWriteBlocked
     try:
-        # Importing project data remains a promotion even when the live
-        # assistant stores its own notes directly in the native profile.
-        route_workspace_path(s._project_root(), "team_knowledge", "knowledge", "sources",
-                             intent="central_promotion", seed=False)
+        s._assert_central_source_write_allowed()
     except DeveloperSandboxWriteBlocked:
         _fail("native_promotion_blocked")
 

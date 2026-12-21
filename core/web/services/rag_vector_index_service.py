@@ -388,10 +388,7 @@ def _items_dir() -> Path:
 
 def _index_root() -> Path:
     from core.infrastructure import developer_sandbox
-    from core.infrastructure.native_runtime import is_launcher_assistant_process
 
-    if is_launcher_assistant_process():
-        return team_knowledge_service._central_knowledge_root() / "rag"
     return developer_sandbox.route_workspace_path(
         _project_root(),
         "rag",
