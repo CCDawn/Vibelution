@@ -2534,14 +2534,8 @@ def test_update_agent_instance_keeps_responsibility_name_when_functional_title_s
 def test_repair_agent_directory_migrates_legacy_generated_person_to_responsibility(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     agent = agent_directory_service.create_agent_instance(
-        display_name="自进化执行 Agent",
-        primary_mode="self_evolution",
-        role_key="executor",
-        metadata={
-            "agentMode": "self_evolution",
-            "selfEvolutionRole": "executor",
-            "selfEvolutionRoleLabel": "自进化执行 Agent",
-        },
+        display_name="科研 Agent",
+        primary_mode="research",
     )
     state = agent_directory_service.load_state()
     raw_agent = next(item for item in state["agents"] if item["agentId"] == agent["agentId"])
@@ -2553,8 +2547,8 @@ def test_repair_agent_directory_migrates_legacy_generated_person_to_responsibili
 
     repaired = agent_directory_service.get_agent(agent["agentId"])
 
-    assert repaired["displayName"] == "自进化执行 Agent"
-    assert repaired["metadata"]["functionalDisplayName"] == "自进化执行 Agent"
+    assert repaired["displayName"] == "科研 Agent"
+    assert repaired["metadata"]["functionalDisplayName"] == "科研 Agent"
     assert repaired["metadata"]["displayNameSource"] == "responsibility"
 
 

@@ -1170,8 +1170,14 @@ def active_agent_runtime(
 
     # A dedicated runtime supplies its own explicit grants (including an
     # intentionally empty set). A project session uses the ordinary tool set.
-    if (agent_snapshot and session_id and runtime_tool_grants is None
-            and not normalized_supervised_role and not is_launcher_assistant_process()):
+    policy_id = str(tool_policy.get("policyId") or tool_policy.get("id") or "")
+    if (
+        policy_id.startswith("tool-")
+        and session_id
+        and runtime_tool_grants is None
+        and not normalized_supervised_role
+        and not is_launcher_assistant_process()
+    ):
         from core.authorization.collaboration_mode import with_collaboration_controls
 
         tool_policy = with_collaboration_controls(tool_policy)

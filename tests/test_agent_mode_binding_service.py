@@ -11,6 +11,16 @@ def _use_tmp_project_root(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_mode_binding_service, "PROJECT_ROOT", tmp_path)
 
 
+@pytest.fixture
+def legacy_supervised_binding_fixture(monkeypatch):
+    # Explicit historical rows for binding compatibility coverage.
+    monkeypatch.setattr(
+        agent_directory_service,
+        "_retired_self_evolution_role",
+        lambda _agent: "",
+    )
+
+
 def test_mode_binding_repairs_chat_and_research_agent_refs(tmp_path, monkeypatch):
     _use_tmp_project_root(tmp_path, monkeypatch)
     chat_agent = agent_directory_service.create_agent_instance(
@@ -308,7 +318,9 @@ def test_mode_binding_repair_removes_coordinator_session_from_chat_pool(tmp_path
     assert payload["modes"]["chat"]["pool"] == []
 
 
-def test_mode_binding_repairs_supervised_slots_from_agent_instances(tmp_path, monkeypatch):
+def test_mode_binding_repairs_supervised_slots_from_agent_instances(
+    tmp_path, monkeypatch, legacy_supervised_binding_fixture
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     baseline = agent_directory_service.create_agent_instance(
         display_name="监督进化基线 Agent",
@@ -325,7 +337,9 @@ def test_mode_binding_repairs_supervised_slots_from_agent_instances(tmp_path, mo
     assert payload["modes"]["supervised_evolution"]["slots"]["baseline"] == baseline["agentId"]
 
 
-def test_mode_binding_repair_drops_stale_slot_warning_after_current_slot_is_valid(tmp_path, monkeypatch):
+def test_mode_binding_repair_drops_stale_slot_warning_after_current_slot_is_valid(
+    tmp_path, monkeypatch, legacy_supervised_binding_fixture
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     baseline = agent_directory_service.create_agent_instance(
         display_name="当前监督进化基线 Agent",
@@ -432,7 +446,9 @@ def test_mode_binding_update_rejects_archived_agent(tmp_path, monkeypatch):
         raise AssertionError("Expected archived agent binding update to fail")
 
 
-def test_remove_agent_from_mode_bindings_excludes_removed_fixed_slot(tmp_path, monkeypatch):
+def test_remove_agent_from_mode_bindings_excludes_removed_fixed_slot(
+    tmp_path, monkeypatch, legacy_supervised_binding_fixture
+):
     _use_tmp_project_root(tmp_path, monkeypatch)
     agent = agent_directory_service.create_agent_instance(
         display_name="监督进化裁决 Agent",

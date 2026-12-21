@@ -5538,6 +5538,11 @@ def test_self_evolution_control_paths_record_child_log_before_agent_turn(tmp_pat
     )
     monkeypatch.setattr(self_evolution_control_service._RUN_EXECUTOR, "submit", lambda *args, **kwargs: None)
 
+    # Historical log replay must not provision retired agents.
+    monkeypatch.setattr(self_evolution_control_service, "self_evolution_agent_bindings", lambda: {
+        role: {"agentId": f"historical-{role}", "roleKey": role}
+        for role in ("executor", "reviewer", "observer")
+    })
     started = self_evolution_control_service.start_self_evolution_run({"goal": "只验证日志包"})
     paused = self_evolution_control_service.request_pause_self_evolution_run(started["runId"])
 
