@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import pytest
@@ -20,6 +23,7 @@ from core.web.services.research_knowledge_service import (
     ResearchKnowledgeSchemaError,
     ResearchKnowledgeService,
     ResearchKnowledgeValidationError,
+    _prepare_snapshot,
 )
 from core.web.services.research_ledger_service import (
     Actor,
@@ -640,6 +644,91 @@ def test_snapshot_bytes_hashing_dedup_limits_and_sanitization(
     assert len(service.list_sources(TEAM, ASSISTANT)) == 2
 
 
+def test_snapshot_sanitization_decodes_entities_once_and_preserves_flags() -> None:
+    encoded = _prepare_snapshot(
+        "&lt;script&gt;alert('xss')&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;"
+    )
+    assert encoded.cleaned_text == ""
+    assert {
+        "html_script_removed",
+        "html_event_handler_removed",
+    }.issubset(encoded.safety_flags)
+
+    decoded_once = _prepare_snapshot(
+        "&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;"
+    )
+    assert decoded_once.cleaned_text == "&lt;script&gt;alert(1)&lt;/script&gt;"
+    assert "html_script_removed" not in decoded_once.safety_flags
+
+    blocks = _prepare_snapshot(
+        "Alpha<!-- comment -->Beta<script>script()</script>Gamma"
+        "<style>body{display:none}</style>Delta"
+        "<a href='javascript:alert(1)'>Link</a>"
+    )
+    assert blocks.cleaned_text == "Alpha Beta Gamma Delta Link"
+    assert {
+        "html_comment_removed",
+        "html_script_removed",
+        "html_style_removed",
+        "javascript_uri_removed",
+    }.issubset(blocks.safety_flags)
+
+    access_tokens = _prepare_snapshot(
+        "ghp_ABCDEFGHIJKLmnopqrstuvwx xoxb-1234567890-abcdefghijkl"
+    )
+    assert access_tokens.cleaned_text == (
+        "[REDACTED_ACCESS_TOKEN] [REDACTED_ACCESS_TOKEN]"
+    )
+    assert "secret_access_token" in access_tokens.safety_flags
+
+
+def test_snapshot_sanitization_is_linear_for_adversarial_markers() -> None:
+    cases = (
+        ("<!--" * 8000, "html_comment_removed", ""),
+        ("<script>" * 8000, "html_script_removed", ""),
+        ("<style>" * 8000, "html_style_removed", ""),
+        ("<" * 32000, None, "<"),
+        (
+            "-----BEGIN PRIVATE KEY-----" * 3000,
+            "secret_private_key",
+            "[REDACTED_PRIVATE_KEY]",
+        ),
+    )
+    started = perf_counter()
+    for payload, flag, prefix in cases:
+        prepared = _prepare_snapshot(payload)
+        if flag is not None:
+            assert flag in prepared.safety_flags
+        if not prefix:
+            assert prepared.cleaned_text == ""
+        elif prefix == "<":
+            assert prepared.cleaned_text == payload
+        else:
+            assert prepared.cleaned_text.startswith(prefix)
+    assert perf_counter() - started < 2.0
+
+    private_key = _prepare_snapshot(
+        "Before-----BEGIN RSA PRIVATE KEY-----\nsecret\n"
+        "-----END RSA PRIVATE KEY-----After"
+    )
+    assert private_key.cleaned_text == "Before[REDACTED_PRIVATE_KEY]After"
+    assert "secret_private_key" in private_key.safety_flags
+
+    for unclosed, flag, expected in (
+        ("Keep<!-- open", "html_comment_removed", "Keep"),
+        ("Keep<script>open", "html_script_removed", "Keep"),
+        ("Keep<style>open", "html_style_removed", "Keep"),
+        (
+            "Keep-----BEGIN PRIVATE KEY-----\nleak",
+            "secret_private_key",
+            "Keep[REDACTED_PRIVATE_KEY]",
+        ),
+    ):
+        prepared = _prepare_snapshot(unclosed)
+        assert flag in prepared.safety_flags
+        assert prepared.cleaned_text == expected
+
+
 def test_rebuild_index_preserves_citations_and_supports_cjk_and_casefold(
     service: ResearchKnowledgeService,
 ) -> None:
@@ -686,6 +775,89 @@ def test_rebuild_index_preserves_citations_and_supports_cjk_and_casefold(
     assert service.rebuild_index(TEAM)["chunkCount"] == 1
     repeated = service.search_knowledge(TEAM, ASSISTANT, "持续学习")
     assert _citation_signature(repeated["sourceResults"][0]) == signature
+
+
+def test_evidence_quote_resolves_only_to_a_fully_containing_chunk(
+    service: ResearchKnowledgeService,
+) -> None:
+    _provision_default_team(service)
+    text = "".join(chr(0x4E00 + index) for index in range(1000))
+    source = _ingest_default(service, title="Chunk boundaries", raw_content=text)
+    connection = sqlite3.connect(service.database_path)
+    try:
+        chunk_rows = connection.execute(
+            "SELECT chunk_id, char_start, char_end FROM research_knowledge_chunks "
+            "WHERE source_id=? ORDER BY chunk_index ASC",
+            (source["sourceId"],),
+        ).fetchall()
+    finally:
+        connection.close()
+    assert [(row[1], row[2]) for row in chunk_rows] == [(0, 800), (700, 1000)]
+    first_chunk_id = chunk_rows[0][0]
+    second_chunk_id = chunk_rows[1][0]
+
+    cross_quote = text[650:850]
+    with pytest.raises(ResearchKnowledgeValidationError) as cross_error:
+        service.propose_knowledge(
+            TEAM,
+            MENTOR,
+            title="Cross chunk quote",
+            claim="crosschunkclaim",
+            evidence=[{"sourceId": source["sourceId"], "quote": cross_quote}],
+        )
+    assert "拆分" in str(cross_error.value) or "缩短" in str(cross_error.value)
+
+    overlap_quote = text[750:850]
+    overlap_proposal = service.propose_knowledge(
+        TEAM,
+        MENTOR,
+        title="Overlap quote",
+        claim="overlapclaim",
+        evidence=[{"sourceId": source["sourceId"], "quote": overlap_quote}],
+    )
+    overlap_evidence = overlap_proposal["evidence"][0]
+    assert overlap_evidence["chunkId"] == second_chunk_id
+    assert overlap_evidence["charStart"] == 750
+    assert overlap_evidence["charEnd"] == 850
+    assert 700 <= overlap_evidence["charStart"] < overlap_evidence["charEnd"] <= 1000
+    assert (
+        source["cleanedText"][
+            overlap_evidence["charStart"] : overlap_evidence["charEnd"]
+        ]
+        == overlap_quote
+    )
+
+    with pytest.raises(ResearchKnowledgeValidationError):
+        service.propose_knowledge(
+            TEAM,
+            MENTOR,
+            title="Wrong chunk quote",
+            claim="wrongchunkclaim",
+            evidence=[
+                {
+                    "sourceId": source["sourceId"],
+                    "chunkId": first_chunk_id,
+                    "quote": overlap_quote,
+                }
+            ],
+        )
+
+    repeated_source = _ingest_default(
+        service,
+        title="Repeated quote",
+        raw_content=text[:700] + text[100:200] + text[700:900],
+    )
+    repeated_quote = text[100:160]
+    repeated_proposal = service.propose_knowledge(
+        TEAM,
+        MENTOR,
+        title="Repeated quote resolution",
+        claim="repeatedquoteclaim",
+        evidence=[{"sourceId": repeated_source["sourceId"], "quote": repeated_quote}],
+    )
+    repeated_evidence = repeated_proposal["evidence"][0]
+    assert repeated_evidence["charStart"] == 100
+    assert repeated_evidence["charEnd"] == 160
 
 
 def test_proposals_reviews_formal_versions_and_rejections(
@@ -1383,3 +1555,68 @@ def test_business_failures_roll_back_database_and_snapshot_file(
     old = service.get_knowledge(TEAM, ASSISTANT, knowledge_id, version=1)
     assert old["status"] == "superseded"
     assert old["supersededByVersion"] == 2
+
+
+def test_snapshot_cleanup_respects_write_lock_and_removes_orphans(
+    tmp_path: Path,
+) -> None:
+    service = ResearchKnowledgeService(
+        tmp_path / "knowledge.sqlite3",
+        tmp_path / "snapshots",
+        busy_timeout_ms=100,
+    )
+    referenced_sha = "a" * 64
+    referenced_relative = service._snapshot_relative_path(referenced_sha)
+    referenced_path = service.content_root / referenced_relative
+    referenced_path.parent.mkdir(parents=True, exist_ok=True)
+    referenced_path.write_bytes(b"referenced")
+
+    writer = sqlite3.connect(service.database_path, isolation_level=None)
+    started = threading.Event()
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute(
+            "INSERT INTO research_knowledge_snapshots "
+            "(sha256, byte_size, relative_path, created_at) VALUES (?, ?, ?, ?)",
+            (
+                referenced_sha,
+                len(b"referenced"),
+                referenced_relative,
+                "2026-01-02T03:04:05Z",
+            ),
+        )
+
+        def cleanup_referenced() -> None:
+            started.set()
+            service._remove_snapshot_file_if_unreferenced(referenced_sha)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            cleanup = executor.submit(cleanup_referenced)
+            assert started.wait(timeout=5)
+            cleanup.result(timeout=5)
+            assert referenced_path.exists()
+            writer.execute("COMMIT")
+            assert referenced_path.exists()
+    finally:
+        if writer.in_transaction:
+            writer.execute("ROLLBACK")
+        writer.close()
+
+    connection = sqlite3.connect(service.database_path)
+    try:
+        snapshot_count = connection.execute(
+            "SELECT COUNT(*) FROM research_knowledge_snapshots WHERE sha256=?",
+            (referenced_sha,),
+        ).fetchone()[0]
+    finally:
+        connection.close()
+    assert snapshot_count == 1
+    service._remove_snapshot_file_if_unreferenced(referenced_sha)
+    assert referenced_path.exists()
+
+    orphan_sha = "b" * 64
+    orphan_path = service.content_root / service._snapshot_relative_path(orphan_sha)
+    orphan_path.parent.mkdir(parents=True, exist_ok=True)
+    orphan_path.write_bytes(b"orphan")
+    service._remove_snapshot_file_if_unreferenced(orphan_sha)
+    assert not orphan_path.exists()

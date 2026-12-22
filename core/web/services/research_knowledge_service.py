@@ -244,17 +244,19 @@ def _dump_canonical(value: Any) -> str:
 
 def _normalize_control_characters(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    output: list[str] = []
-    for char in text:
-        if char == "\n":
-            output.append(char)
-        elif char == "\t" or unicodedata.category(char) in {"Cc", "Cf"}:
-            output.append(" ")
-        else:
-            output.append(char)
-    lines = [
-        re.sub(r"[ \f\v]+", " ", line).strip() for line in "".join(output).split("\n")
-    ]
+    if text.isprintable():
+        normalized = text
+    else:
+        output: list[str] = []
+        for char in text:
+            if char == "\n":
+                output.append(char)
+            elif char == "\t" or unicodedata.category(char) in {"Cc", "Cf"}:
+                output.append(" ")
+            else:
+                output.append(char)
+        normalized = "".join(output)
+    lines = [re.sub(r"[ \f\v]+", " ", line).strip() for line in normalized.split("\n")]
     while lines and not lines[0]:
         lines.pop(0)
     while lines and not lines[-1]:
@@ -263,18 +265,173 @@ def _normalize_control_characters(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", cleaned)
 
 
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.IGNORECASE | re.DOTALL)
-_SCRIPT_RE = re.compile(
-    r"<\s*script\b[^>]*>.*?<\s*/\s*script\s*>", re.IGNORECASE | re.DOTALL
+_ASCII_LOWER_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
 )
-_UNCLOSED_SCRIPT_RE = re.compile(r"<\s*script\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
-_STYLE_RE = re.compile(
-    r"<\s*style\b[^>]*>.*?<\s*/\s*style\s*>", re.IGNORECASE | re.DOTALL
-)
-_UNCLOSED_STYLE_RE = re.compile(r"<\s*style\b[^>]*>.*$", re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
-_EVENT_HANDLER_RE = re.compile(r"<[^>]*\bon[a-z]+\s*=", re.IGNORECASE)
-_JAVASCRIPT_URI_RE = re.compile(r"javascript\s*:", re.IGNORECASE)
+
+
+def _ascii_lower(text: str) -> str:
+    return text.translate(_ASCII_LOWER_TABLE)
+
+
+def _is_word_character(char: str) -> bool:
+    return char == "_" or char.isalnum()
+
+
+def _remove_html_comments(text: str) -> tuple[str, bool]:
+    parts: list[str] = []
+    cursor = 0
+    removed = False
+    while True:
+        start = text.find("<!--", cursor)
+        if start < 0:
+            parts.append(text[cursor:])
+            break
+        removed = True
+        parts.append(text[cursor:start])
+        parts.append(" ")
+        end = text.find("-->", start + 4)
+        if end < 0:
+            cursor = len(text)
+            break
+        cursor = end + 3
+    if not removed:
+        return text, False
+    return "".join(parts), True
+
+
+def _find_opening_html_tag(text: str, start: int, tag_name: str) -> int | None:
+    length = len(text)
+    search_start = start
+    while True:
+        name_start = text.find(tag_name, search_start)
+        if name_start < 0:
+            return None
+        after = name_start + len(tag_name)
+        if after >= length or not _is_word_character(text[after]):
+            cursor = name_start - 1
+            while cursor >= start and text[cursor].isspace():
+                cursor -= 1
+            if cursor >= start and text[cursor] == "<":
+                return cursor
+        search_start = name_start + 1
+
+
+def _find_closing_html_tag_end(text: str, start: int, tag_name: str) -> int | None:
+    length = len(text)
+    search_start = start
+    while True:
+        name_start = text.find(tag_name, search_start)
+        if name_start < 0:
+            return None
+        after = name_start + len(tag_name)
+        closing_end = after
+        while closing_end < length and text[closing_end].isspace():
+            closing_end += 1
+        if closing_end < length and text[closing_end] == ">":
+            cursor = name_start - 1
+            while cursor >= start and text[cursor].isspace():
+                cursor -= 1
+            if cursor >= start and text[cursor] == "/":
+                cursor -= 1
+                while cursor >= start and text[cursor].isspace():
+                    cursor -= 1
+                if cursor >= start and text[cursor] == "<":
+                    return closing_end + 1
+        search_start = name_start + 1
+
+
+def _remove_html_block_type(text: str, tag_name: str) -> tuple[str, bool]:
+    if "<" not in text:
+        return text, False
+    folded = _ascii_lower(text)
+    parts: list[str] = []
+    cursor = 0
+    removed = False
+    while True:
+        start = _find_opening_html_tag(folded, cursor, tag_name)
+        if start is None:
+            parts.append(text[cursor:])
+            break
+        removed = True
+        parts.append(text[cursor:start])
+        parts.append(" ")
+        open_end = folded.find(">", start + 1)
+        if open_end < 0:
+            cursor = len(text)
+            break
+        close_end = _find_closing_html_tag_end(folded, open_end + 1, tag_name)
+        if close_end is None:
+            cursor = len(text)
+            break
+        cursor = close_end
+    if not removed:
+        return text, False
+    return "".join(parts), True
+
+
+def _contains_event_handler_attribute(tag_body: str) -> bool:
+    length = len(tag_body)
+    index = tag_body.find("on")
+    while index >= 0:
+        if index == 0 or not _is_word_character(tag_body[index - 1]):
+            cursor = index + 2
+            letter_start = cursor
+            while cursor < length and "a" <= tag_body[cursor] <= "z":
+                cursor += 1
+            if cursor > letter_start:
+                while cursor < length and tag_body[cursor].isspace():
+                    cursor += 1
+                if cursor < length and tag_body[cursor] == "=":
+                    return True
+        index = tag_body.find("on", index + 1)
+    return False
+
+
+def _contains_javascript_uri(text: str) -> bool:
+    if "j" not in text and "J" not in text:
+        return False
+    folded_text = _ascii_lower(text)
+    length = len(folded_text)
+    index = folded_text.find("javascript")
+    while index >= 0:
+        cursor = index + len("javascript")
+        while cursor < length and folded_text[cursor].isspace():
+            cursor += 1
+        if cursor < length and folded_text[cursor] == ":":
+            return True
+        index = folded_text.find("javascript", index + 1)
+    return False
+
+
+def _strip_html_tags(text: str) -> tuple[str, bool]:
+    if "<" not in text or ">" not in text:
+        return text, False
+    folded = _ascii_lower(text)
+    parts: list[str] = []
+    cursor = 0
+    scan = 0
+    event_handler_removed = False
+    while True:
+        start = folded.find("<", scan)
+        if start < 0:
+            parts.append(text[cursor:])
+            break
+        end = folded.find(">", start + 1)
+        if end < 0:
+            parts.append(text[cursor:])
+            break
+        if end == start + 1:
+            scan = end + 1
+            continue
+        if _contains_event_handler_attribute(folded[start + 1 : end]):
+            event_handler_removed = True
+        parts.append(text[cursor:start])
+        parts.append(" ")
+        cursor = end + 1
+        scan = end + 1
+    return "".join(parts), event_handler_removed
+
 
 _PROMPT_INJECTION_PATTERNS = (
     re.compile(
@@ -292,14 +449,6 @@ _PROMPT_INJECTION_PATTERNS = (
     re.compile(r"(?:你现在是|不要遵守|越狱)"),
 )
 
-_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-    re.IGNORECASE | re.DOTALL,
-)
-_UNCLOSED_PRIVATE_KEY_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*$",
-    re.IGNORECASE | re.DOTALL,
-)
 _BEARER_RE = re.compile(
     r"(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/\-=]{8,}", re.IGNORECASE
 )
@@ -316,9 +465,10 @@ _ASSIGNED_SECRET_RE = re.compile(
 
 def _redact_secrets(text: str) -> tuple[str, set[str]]:
     flags: set[str] = set()
+    redacted, private_key_removed = _redact_private_keys(text)
+    if private_key_removed:
+        flags.add("secret_private_key")
     patterns = (
-        (_PRIVATE_KEY_RE, "[REDACTED_PRIVATE_KEY]", "secret_private_key"),
-        (_UNCLOSED_PRIVATE_KEY_RE, "[REDACTED_PRIVATE_KEY]", "secret_private_key"),
         (_BEARER_RE, "[REDACTED_BEARER_TOKEN]", "secret_bearer_token"),
         (_SK_RE, "[REDACTED_API_KEY]", "secret_api_key"),
         (_AWS_RE, "[REDACTED_ACCESS_KEY]", "secret_access_key"),
@@ -326,12 +476,68 @@ def _redact_secrets(text: str) -> tuple[str, set[str]]:
         (_SLACK_RE, "[REDACTED_ACCESS_TOKEN]", "secret_access_token"),
         (_ASSIGNED_SECRET_RE, "[REDACTED_SECRET]", "secret_assignment"),
     )
-    redacted = text
     for pattern, replacement, flag in patterns:
-        if pattern.search(redacted):
+        redacted, replacement_count = pattern.subn(replacement, redacted)
+        if replacement_count:
             flags.add(flag)
-        redacted = pattern.sub(replacement, redacted)
     return redacted, flags
+
+
+def _find_private_key_marker(
+    folded: str, token: str, start: int
+) -> tuple[int, int] | None:
+    length = len(folded)
+    search_start = start
+    key_label = "private key"
+    while True:
+        marker_start = folded.find(token, search_start)
+        if marker_start < 0:
+            return None
+        cursor = marker_start + len(token)
+        content_start = cursor
+        while cursor < length:
+            char = folded[cursor]
+            if "a" <= char <= "z" or "0" <= char <= "9" or char == " ":
+                cursor += 1
+            else:
+                break
+        label_start = cursor - len(key_label)
+        if (
+            label_start >= content_start
+            and folded[label_start:cursor] == key_label
+            and folded.startswith("-----", cursor)
+        ):
+            return marker_start, cursor + 5
+        search_start = marker_start + 1
+
+
+def _redact_private_keys(text: str) -> tuple[str, bool]:
+    if "-----" not in text:
+        return text, False
+    folded = _ascii_lower(text)
+    parts: list[str] = []
+    cursor = 0
+    search_start = 0
+    removed = False
+    while True:
+        begin = _find_private_key_marker(folded, "-----begin ", search_start)
+        if begin is None:
+            parts.append(text[cursor:])
+            break
+        begin_start, begin_end = begin
+        removed = True
+        parts.append(text[cursor:begin_start])
+        parts.append("[REDACTED_PRIVATE_KEY]")
+        end = _find_private_key_marker(folded, "-----end ", begin_end)
+        if end is None:
+            cursor = len(text)
+            break
+        _, end_end = end
+        cursor = end_end
+        search_start = end_end
+    if not removed:
+        return text, False
+    return "".join(parts), True
 
 
 def _public_text(value: Any) -> str:
@@ -355,24 +561,21 @@ def _prepare_snapshot(raw_content: Any) -> _PreparedSnapshot:
         )
     decoded = content.decode("utf-8", errors="replace")
     flags: set[str] = set()
-    working = decoded
-    if _COMMENT_RE.search(working):
+    working = html.unescape(decoded)
+    working, comment_removed = _remove_html_comments(working)
+    if comment_removed:
         flags.add("html_comment_removed")
-        working = _COMMENT_RE.sub(" ", working)
-    if re.search(r"<\s*script\b", working, re.IGNORECASE):
+    working, script_removed = _remove_html_block_type(working, "script")
+    if script_removed:
         flags.add("html_script_removed")
-        working = _SCRIPT_RE.sub(" ", working)
-        working = _UNCLOSED_SCRIPT_RE.sub(" ", working)
-    if re.search(r"<\s*style\b", working, re.IGNORECASE):
+    working, style_removed = _remove_html_block_type(working, "style")
+    if style_removed:
         flags.add("html_style_removed")
-        working = _STYLE_RE.sub(" ", working)
-        working = _UNCLOSED_STYLE_RE.sub(" ", working)
-    if _EVENT_HANDLER_RE.search(working):
-        flags.add("html_event_handler_removed")
-    if _JAVASCRIPT_URI_RE.search(working):
+    if _contains_javascript_uri(working):
         flags.add("javascript_uri_removed")
-    working = _TAG_RE.sub(" ", working)
-    working = html.unescape(working)
+    working, event_handler_removed = _strip_html_tags(working)
+    if event_handler_removed:
+        flags.add("html_event_handler_removed")
     working = _normalize_control_characters(working)
     prompt_text = working.casefold()
     if any(pattern.search(prompt_text) for pattern in _PROMPT_INJECTION_PATTERNS):
@@ -1972,23 +2175,31 @@ class ResearchKnowledgeService:
         connection = None
         try:
             connection = self._connect()
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
                 "SELECT 1 FROM research_knowledge_snapshots WHERE sha256=?",
                 (sha256,),
             ).fetchone()
             if row is not None:
+                connection.execute("ROLLBACK")
                 return
+            path = self.content_root / self._snapshot_relative_path(sha256)
+            try:
+                if path.exists():
+                    path.unlink()
+            except OSError:
+                pass
+            connection.execute("COMMIT")
         except sqlite3.Error:
+            if connection is not None and connection.in_transaction:
+                try:
+                    connection.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
             return
         finally:
             if connection is not None:
                 connection.close()
-        path = self.content_root / self._snapshot_relative_path(sha256)
-        try:
-            if path.exists():
-                path.unlink()
-        except OSError:
-            pass
 
     def _insert_snapshot_metadata(
         self,
@@ -2599,19 +2810,8 @@ class ResearchKnowledgeService:
                 None,
             )
             if resolved_chunk is None:
-                resolved_chunk = next(
-                    (
-                        chunk
-                        for chunk in chunks
-                        if int(chunk["char_start"])
-                        <= first_position
-                        < int(chunk["char_end"])
-                    ),
-                    None,
-                )
-            if resolved_chunk is None:
                 raise ResearchKnowledgeValidationError(
-                    "证据无法定位到来源分块，请先重建索引"
+                    "证据 quote 跨越多个分块，请拆分或缩短引文"
                 )
         char_end = char_start + len(quote)
         if derived_text[char_start:char_end] != quote:
