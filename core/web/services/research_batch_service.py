@@ -1160,7 +1160,12 @@ class ResearchBatchService:
         return self._execute_read(read)
 
     def list_jobs(
-        self, *, team_id: str, status: str | None = None, limit: int = 100
+        self,
+        *,
+        team_id: str,
+        status: str | None = None,
+        limit: int = 100,
+        after_job_id: str | None = None,
     ) -> list[dict[str, Any]]:
         team = _clean_identifier(team_id, "team_id")
         page_limit = _clean_positive_int(limit, "limit")
@@ -1168,19 +1173,48 @@ class ResearchBatchService:
             raise ResearchBatchValidationError("limit 不能超过 500")
         if status is not None and status not in _JOB_STATUSES:
             raise ResearchBatchValidationError("status 不合法")
+        cursor = (
+            _clean_identifier(after_job_id, "after_job_id")
+            if after_job_id is not None
+            else None
+        )
 
         def read(connection: sqlite3.Connection) -> list[dict[str, Any]]:
-            if status is None:
+            anchor: tuple[str, str] | None = None
+            if cursor is not None:
+                cursor_row = connection.execute(
+                    "SELECT created_at, job_id FROM research_batch_jobs "
+                    "WHERE team_id=? AND job_id=?",
+                    (team, cursor),
+                ).fetchone()
+                if cursor_row is None:
+                    raise ResearchBatchNotFoundError("分页游标作业不存在")
+                anchor = (str(cursor_row["created_at"]), str(cursor_row["job_id"]))
+            if anchor is None and status is None:
                 rows = connection.execute(
                     "SELECT * FROM research_batch_jobs WHERE team_id=? "
                     "ORDER BY created_at ASC, job_id ASC LIMIT ?",
                     (team, page_limit),
                 ).fetchall()
-            else:
+            elif anchor is None:
                 rows = connection.execute(
                     "SELECT * FROM research_batch_jobs WHERE team_id=? AND status=? "
                     "ORDER BY created_at ASC, job_id ASC LIMIT ?",
                     (team, status, page_limit),
+                ).fetchall()
+            elif status is None:
+                rows = connection.execute(
+                    "SELECT * FROM research_batch_jobs WHERE team_id=? "
+                    "AND (created_at>? OR (created_at=? AND job_id>?)) "
+                    "ORDER BY created_at ASC, job_id ASC LIMIT ?",
+                    (team, anchor[0], anchor[0], anchor[1], page_limit),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT * FROM research_batch_jobs WHERE team_id=? AND status=? "
+                    "AND (created_at>? OR (created_at=? AND job_id>?)) "
+                    "ORDER BY created_at ASC, job_id ASC LIMIT ?",
+                    (team, status, anchor[0], anchor[0], anchor[1], page_limit),
                 ).fetchall()
             return [self._job_snapshot(row) for row in rows]
 

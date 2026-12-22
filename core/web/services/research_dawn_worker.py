@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -57,6 +58,10 @@ class DawnCpuFixtureTimeout(TimeoutError):
 
 class DawnCpuFixtureProcessError(RuntimeError):
     """Raised when the child process cannot start or exits unsuccessfully."""
+
+
+class DawnCpuFixtureCancelled(DawnCpuFixtureProcessError):
+    """Raised after the parent cancels a running child (for example, lease loss)."""
 
 
 class DawnCpuFixtureProtocolError(RuntimeError):
@@ -267,6 +272,7 @@ class DawnCpuFixtureRunner:
         *,
         dawn_root: str | os.PathLike[str] | None = None,
         python_executable: str | os.PathLike[str] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> DawnCpuFixtureRun:
         """Execute exactly ``steps`` runtime boundaries and return evidence.
 
@@ -311,6 +317,7 @@ class DawnCpuFixtureRunner:
                 steps,
                 timeout,
                 result_file,
+                cancel_event=cancel_event,
             )
             raw_result = self._read_result_file(result_file, stderr)
             payload = self._decode_json(raw_result)
@@ -436,6 +443,8 @@ class DawnCpuFixtureRunner:
         steps: int,
         timeout_seconds: float,
         result_file: Path,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[str, str]:
         worker_path = Path(__file__).resolve()
         command = [
@@ -485,22 +494,60 @@ class DawnCpuFixtureRunner:
             ) from exc
 
         timed_out = False
-        try:
-            stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        cancelled = False
+        if cancel_event is None:
             try:
-                if process.poll() is None:
-                    process.kill()
-            finally:
-                stdout, stderr = process.communicate()
-        except BaseException:
-            try:
-                if process.poll() is None:
-                    process.kill()
-            finally:
-                process.communicate()
-            raise
+                stdout, stderr = process.communicate(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try:
+                    if process.poll() is None:
+                        process.kill()
+                finally:
+                    stdout, stderr = process.communicate()
+            except BaseException:
+                try:
+                    if process.poll() is None:
+                        process.kill()
+                finally:
+                    process.communicate()
+                raise
+        else:
+            # A cancellable child is polled in short slices so lease loss can
+            # stop it promptly instead of letting a stale epoch keep writing
+            # into the shared Dawn workspace.
+            deadline = time.monotonic() + timeout_seconds
+            stdout, stderr = "", ""
+            while True:
+                if cancel_event.is_set():
+                    cancelled = True
+                    try:
+                        if process.poll() is None:
+                            process.kill()
+                    finally:
+                        stdout, stderr = process.communicate()
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    try:
+                        if process.poll() is None:
+                            process.kill()
+                    finally:
+                        stdout, stderr = process.communicate()
+                    break
+                try:
+                    stdout, stderr = process.communicate(timeout=min(0.1, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except BaseException:
+                    try:
+                        if process.poll() is None:
+                            process.kill()
+                    finally:
+                        process.communicate()
+                    raise
 
         if timed_out:
             detail = _error_detail(stderr)
@@ -508,6 +555,12 @@ class DawnCpuFixtureRunner:
             if detail:
                 message += f": {detail}"
             raise DawnCpuFixtureTimeout(message)
+        if cancelled:
+            detail = _error_detail(stderr)
+            message = "Dawn CPU fixture worker was cancelled by its parent"
+            if detail:
+                message += f": {detail}"
+            raise DawnCpuFixtureCancelled(message)
         if process.returncode != 0:
             detail = _error_detail(stderr) or _error_detail(stdout)
             message = f"Dawn CPU fixture worker exited with code {process.returncode}"
@@ -932,7 +985,6 @@ def _run_fixed_steps(
         dict[str, Any],
         dict[str, Any],
         list[dict[str, Any]],
-        list[dict[str, Any]],
         list[str],
     ]:
         with contextlib.ExitStack() as stack:
@@ -1016,21 +1068,25 @@ def _run_fixed_steps(
             after = _state_evidence(session, stream_state_digest)
             if after["revision"] <= before["revision"]:
                 raise RuntimeError("Dawn session revision did not increase")
-            artifacts = _collect_artifacts(workspace, session_root, archive_root)
-            snapshots = [
-                item
-                for item in artifacts
-                if item["path"].startswith("session/snapshots/")
-                and item["path"].endswith(".pt")
-            ]
-            if not snapshots or any(item["size"] < 1 for item in snapshots):
-                raise RuntimeError("Dawn did not persist a nonempty committed snapshot")
-            if not any(item["path"] == "session/session.sqlite3" for item in artifacts):
-                raise RuntimeError("Dawn did not persist session/session.sqlite3")
-            return before, after, step_evidence, artifacts, event_ids
+            return before, after, step_evidence, event_ids
 
     with contextlib.redirect_stdout(sys.stderr):
-        before, after, step_evidence, artifacts, event_ids = asyncio.run(execute())
+        before, after, step_evidence, event_ids = asyncio.run(execute())
+    # SQLite connections own WAL/SHM files until ExitStack closes them. Collect
+    # evidence only after close/checkpoint so every hash matches the files the
+    # parent actually receives; otherwise the main database looks like a
+    # 4 KiB WAL header and transient -wal/-shm files are reported as artifacts.
+    artifacts = _collect_artifacts(workspace, session_root, archive_root)
+    snapshots = [
+        item
+        for item in artifacts
+        if item["path"].startswith("session/snapshots/")
+        and item["path"].endswith(".pt")
+    ]
+    if not snapshots or any(item["size"] < 1 for item in snapshots):
+        raise RuntimeError("Dawn did not persist a nonempty committed snapshot")
+    if not any(item["path"] == "session/session.sqlite3" for item in artifacts):
+        raise RuntimeError("Dawn did not persist session/session.sqlite3")
     elapsed_ms = max(0, round((time.perf_counter() - started) * 1000))
     return {
         "schema": SCHEMA,

@@ -296,6 +296,36 @@ def test_job_spec_canonical_immutable_and_idempotency(tmp_path: Path) -> None:
     assert len(service.list_jobs(team_id=TEAM)) == 1
 
 
+def test_list_jobs_keyset_pagination_is_complete_and_deterministic(
+    tmp_path: Path,
+) -> None:
+    clock = FakeClock()
+    service = _make_service(tmp_path, clock=clock, ledger=PublicLedger())
+    created = [
+        _create_job(service, idempotency_key=f"pagination-key-{index}")
+        for index in range(7)
+    ]
+    expected = [
+        job["jobId"]
+        for job in sorted(created, key=lambda item: (item["createdAt"], item["jobId"]))
+    ]
+
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        page = service.list_jobs(team_id=TEAM, limit=3, after_job_id=cursor)
+        if not page:
+            break
+        assert len(page) <= 3
+        seen.extend(item["jobId"] for item in page)
+        cursor = page[-1]["jobId"]
+
+    assert seen == expected
+    assert len(set(seen)) == len(created)
+    with pytest.raises(ResearchBatchNotFoundError):
+        service.list_jobs(team_id=TEAM, after_job_id="missing-cursor")
+
+
 def test_ledger_binding_uses_only_public_get_experiment(tmp_path: Path) -> None:
     clock = FakeClock()
     running_ledger = PublicLedger(status="running", revision=4)
