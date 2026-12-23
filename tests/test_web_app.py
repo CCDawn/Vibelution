@@ -7046,8 +7046,8 @@ def test_submit_session_message_captures_chat_review_candidate(tmp_path, monkeyp
         def run_single_turn(self, initial_prompt=None):
             return {
                 "status": "completed",
-                "summary": "结论：已经定位到网页聊天提交流程。下一步我会把采样和审核接上。",
-                "raw_output": "结论：已经定位到网页聊天提交流程。下一步我会把采样和审核接上。",
+                "summary": "结论：已经定位并接通网页聊天提交流程，采样和审核已经可用。",
+                "raw_output": "结论：已经定位并接通网页聊天提交流程，采样和审核已经可用。",
                 "tool_call_count": 2,
                 "tool_trace": [
                     {"name": "read_file_tool"},
