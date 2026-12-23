@@ -1505,8 +1505,9 @@ def test_workdir_must_be_local_private_and_not_remote(tmp_path: Path, fake_runti
         assert code != 0 and payload["error"]["code"] in {"invalid_work_dir", "work_dir_not_private"}
     if os.name == "posix":
         work = tmp_path / "work"
+        argv = _base_args(tmp_path, batch, fake_runtime)
         work.chmod(0o755)
-        code, payload = _run_cli(_base_args(tmp_path, batch, fake_runtime), capsys, monkeypatch)
+        code, payload = _run_cli(argv, capsys, monkeypatch)
         assert code != 0 and payload["error"]["code"] == "work_dir_not_private"
     assert _calls(fake_runtime["log"]) == []
 
@@ -1759,14 +1760,6 @@ def test_real_power_transport_billing_interop_offline(
         .replace("__FAKE__", repr(str(fake_ssh))),
         encoding="utf-8",
     )
-    if os.name == "posix":
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        xvfb = bin_dir / "xvfb-run"
-        xvfb.write_text('#!/bin/sh\nshift\nexec "$@"\n', encoding="utf-8")
-        xvfb.chmod(0o755)
-        monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
-
     argv = _base_args(tmp_path, batch, fake_runtime)
     argv[argv.index("--power-script") + 1] = str(power_path)
     argv[argv.index("--transport-module") + 1] = str(transport_wrapper)
@@ -1834,9 +1827,9 @@ def test_real_power_transport_billing_interop_offline(
 
 
 def test_real_neighbor_contracts_are_compatible_offline(tmp_path: Path) -> None:
-    assert scheduler._default_power_script() == ROOT / "scripts" / "research_autodl_power.mjs"
-    assert scheduler._default_billing_module() == ROOT / "scripts" / "research_autodl_billing.py"
-    assert scheduler._default_transport_module() == ROOT / "scripts" / "research_msa2_transport.py"
+    assert scheduler._default_power_script().resolve() == (ROOT / "scripts" / "research_autodl_power.mjs").resolve()
+    assert scheduler._default_billing_module().resolve() == (ROOT / "scripts" / "research_autodl_billing.py").resolve()
+    assert scheduler._default_transport_module().resolve() == (ROOT / "scripts" / "research_msa2_transport.py").resolve()
     transport_path = scheduler._default_transport_module()
     billing_path = scheduler._default_billing_module()
     if not transport_path.is_file() or not billing_path.is_file():
