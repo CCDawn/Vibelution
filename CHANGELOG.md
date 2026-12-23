@@ -1,9 +1,17 @@
 # Changelog
 
 ## Unreleased
+
+## 8.1.3 - 2026-12-23
 - feat: expose the research R3 batch worker, Dawn CPU fixture runtime, model registry, independent review, and atomic promotion/rollback through the product API and lifespan
 - fix: keep deactivated research R3 workers revoked across runtime ticks and restarts and expose the lead-only worker deactivation API
 - fix: continue Research R3 background ledger reconciliation across succeeded job pages so unsynced jobs beyond the first page are retried automatically
+- feat: add a supervised resident Dawn CPU synthetic fixture runner with durable journal recovery and cancellation.
+- fix: bind resident recovery steps to Dawn receipts, enforce atomic workspace ownership and strict protocol limits, and make cancellation, timeout, reclamation, and replay watermark APIs deterministic.
+- fix: close the second resident Dawn review findings while keeping the identity boundary `real_ling=false`, `synthetic_fixture=true`: recover subsequent wake receipts after neural-before-runtime faults (including restarts after the recovery record), bind every material/wake receipt to its unique Dawn neural post-state transition, replay unprojected durable journal gaps before live frames, stop idle timers after normal process exit, enforce the declared event budget, apply and verify exclusive workspace ACLs and custom stop-file reuse, require the exact unforgeable writer lock for journal repair, retain spawned-process ownership through failed reclamation, and serve bounded journal pages plus applied watermarks from a durable index without scanning the full prefix.
+- fix: close the third resident Dawn review findings: recover Dawn's exact pending/final generation-publication hardlink pair under the journal writer lock and reset only a proven-uncommitted initial head, prevalidate complete workspace trees before handle-bound Windows DACL updates, preserve generation-scoped process ownership across start/terminate interleavings, cap durable callback compensation at the ready watermark, rebuild index entries that disagree with authoritative journal line boundaries, stop idle timers once the child exits, and return a structured stop result before the first ready frame.
+- fix: close the fourth resident Dawn review findings: make generation-publication recovery retryable across repeated crashes by resetting only the proven-uncommitted session before unlinking pending, bind first Windows DACL changes to the pinned handle without automatic child propagation, preserve session-owned workspace locks when terminate races a launch handoff, encode literal SQLite paths with reserved URI characters, and close index descriptors when authoritative journal validation raises.
+- fix: close the fifth resident Dawn review findings: coordinate pending and session termination ownership before signaling so explicit stops inherit safely across launch handoff without masking real nonzero exits, and keep Windows-only SQLite URI prefix assertions conditional while retaining cross-platform database behavior coverage.
 
 ## 8.1.2 - 2026-12-23
 - feat: 新增 Dawn 科研平台 R3 批处理作业与内容寻址产物服务，提供不可变作业规格、幂等创建、双 Worker 并发认领、租约 TTL 与 epoch fencing、终态约束、产物校验清理及 R1 账本公共 API 显式同步。
