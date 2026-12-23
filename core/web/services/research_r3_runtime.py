@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = resolve_native_project_root(Path(__file__).resolve().parents[3])
 _RUNNER_CAPABILITIES = ("cpu", "dawn-cpu-fixture", "research-r3")
+_RECONCILE_PAGE_SIZE = 100
 _ACTIVE_RUNTIME: "ResearchR3Runtime | None" = None
 _ACTIVE_RUNTIME_LOCK = threading.Lock()
 
@@ -222,6 +223,7 @@ class ResearchR3Runtime:
         self._lease_ttl_ms = int(getattr(config, "lease_ttl_ms", 60_000))
         self._poll_interval = max(0.05, float(getattr(config, "poll_interval_seconds", 2.0)))
         self._contexts: dict[str, ResearchR3TeamContext] = {}
+        self._reconcile_cursors: dict[str, str | None] = {}
         self._tick_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._state: dict[str, Any] = {
@@ -290,8 +292,14 @@ class ResearchR3Runtime:
         return bool(existing.get("active"))
 
     def _reconcile_succeeded(self, context: ResearchR3TeamContext) -> None:
-        jobs = context.batch.list_jobs(team_id=context.team_id, status="succeeded", limit=100)
-        for job in reversed(jobs):
+        after_job_id = self._reconcile_cursors.get(context.team_id)
+        jobs = context.batch.list_jobs(
+            team_id=context.team_id,
+            status="succeeded",
+            limit=_RECONCILE_PAGE_SIZE,
+            after_job_id=after_job_id,
+        )
+        for job in jobs:
             sync = job.get("ledgerSync") if isinstance(job.get("ledgerSync"), dict) else {}
             start = sync.get("start") if isinstance(sync.get("start"), dict) else {}
             submit = sync.get("submit") if isinstance(sync.get("submit"), dict) else {}
@@ -305,6 +313,10 @@ class ResearchR3Runtime:
                 )
             except Exception as exc:  # noqa: BLE001 - cross-store sync is retried next tick
                 self._record_error(exc)
+        if len(jobs) < _RECONCILE_PAGE_SIZE:
+            self._reconcile_cursors[context.team_id] = None
+        else:
+            self._reconcile_cursors[context.team_id] = str(jobs[-1]["jobId"])
 
     @staticmethod
     def _operation_id(job: dict[str, Any]) -> str:
