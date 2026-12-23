@@ -22,14 +22,15 @@ import os
 import re
 import sqlite3
 import stat
+import types
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, Self
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_EVENT_PAGE_SIZE = 500
 MAX_SEMANTIC_BYTES = 16_384
 MAX_SEMANTIC_SCALARS = 128
@@ -38,6 +39,7 @@ MAX_SEMANTIC_STRING = 2048
 MAX_MANIFEST_BYTES = 65_536
 MAX_INT64 = 2**63 - 1
 MAX_ISO_TIME_MS = 253_402_300_799_000
+_WINDOWS_REPARSE_POINT_ATTRIBUTE = 0x400
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _COMPATIBILITY_FIELDS = (
@@ -139,6 +141,7 @@ class DawnRuntimeSnapshot:
     fencing_epoch: int
     created_at: str
     updated_at: str
+    loaded_artifact_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +285,50 @@ class DawnSleepRequestSnapshot:
     new_runtime_generation: int | None
     new_parameter_epoch: int | None
     reason: str | None
+    adoption_state: str = "none"
+    adoption_checkpoint_id: str | None = None
+    adoption_runtime_generation: int | None = None
+    adoption_parameter_epoch: int | None = None
+    adoption_receipt_id: str | None = None
+    adoption_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DawnSleepAdoptionReceipt:
+    """运行实例在真实加载完成后提交给控制面的围栏回执。"""
+
+    receipt_id: str
+    decision_id: str
+    checkpoint_id: str
+    runtime_generation: int
+    parameter_epoch: int
+    loaded_version: str
+    checkpoint_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifiedCheckpointFile:
+    path: Path
+    relative_path: str
+    path_key: str
+    device: int
+    inode: int
+    size_bytes: int
+    mtime_ns: int
+    sha256: str
+
+
+class DawnArtifactAuthorizer(Protocol):
+    """可选的 R3 版本/产物授权窄接口，产品层按团队与模型注入。"""
+
+    def authorize_artifact(
+        self,
+        *,
+        team_id: str,
+        model_id: str,
+        version_id: str,
+        artifact_digest: str | None,
+    ) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,6 +418,9 @@ class ResearchDawnLeaseError(ResearchDawnRuntimeError):
         fencing_epoch: int | None = None,
         current_epoch: int | None = None,
         end_reason: str | None = None,
+        observed_expiration_ms: int | None = None,
+        team_id: str | None = None,
+        lease_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.reason = reason
@@ -378,6 +428,9 @@ class ResearchDawnLeaseError(ResearchDawnRuntimeError):
         self.fencing_epoch = fencing_epoch
         self.current_epoch = current_epoch
         self.end_reason = end_reason
+        self.observed_expiration_ms = observed_expiration_ms
+        self.team_id = team_id
+        self.lease_id = lease_id
 
 
 class ResearchDawnCompatibilityError(ResearchDawnValidationError):
@@ -440,8 +493,34 @@ class ResearchDawnSleepError(ResearchDawnConflictError):
         self.decision_id = decision_id
 
 
+class ResearchDawnArtifactAuthorizationError(ResearchDawnRuntimeError):
+    """注入的 R3 授权回调拒绝版本或产物摘要。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "artifact_not_authorized",
+        team_id: str | None = None,
+        version_id: str | None = None,
+        artifact_digest: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.team_id = team_id
+        self.version_id = version_id
+        self.artifact_digest = artifact_digest
+
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _sqlite_int64(value: int) -> int:
+    """把 Windows 上可能超过有符号 64 位的文件标识映射为稳定 SQLite 整数。"""
+
+    unsigned = int(value) & ((1 << 64) - 1)
+    return unsigned - (1 << 64) if unsigned >= (1 << 63) else unsigned
 
 
 def _clean_identifier(value: Any, field: str, *, max_length: int = 128) -> str:
@@ -903,7 +982,7 @@ def _manifest_digest(manifest: DawnCheckpointManifest) -> str:
     )
 
 
-_SCHEMA_STATEMENTS: list[str] = [
+_SCHEMA_V1_STATEMENTS: list[str] = [
     """
     CREATE TABLE research_dawn_runtimes (
         team_id TEXT NOT NULL,
@@ -1245,7 +1324,127 @@ _SCHEMA_STATEMENTS: list[str] = [
     """,
 ]
 
-_REQUIRED_TABLES = frozenset(
+_SCHEMA_V2_ADDITIONS: list[str] = [
+    "ALTER TABLE research_dawn_runtimes ADD COLUMN loaded_artifact_digest TEXT",
+    """
+    CREATE TABLE research_dawn_checkpoint_files (
+        path_key TEXT NOT NULL,
+        file_device INTEGER NOT NULL,
+        file_inode INTEGER NOT NULL,
+        team_id TEXT NOT NULL,
+        runtime_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (path_key),
+        UNIQUE (team_id, runtime_id, checkpoint_id),
+        FOREIGN KEY (team_id, runtime_id, checkpoint_id)
+            REFERENCES research_dawn_checkpoints (team_id, runtime_id, checkpoint_id)
+            ON DELETE CASCADE
+    )
+    """,
+    (
+        "CREATE UNIQUE INDEX research_dawn_checkpoint_files_inode_uidx "
+        "ON research_dawn_checkpoint_files (file_device, file_inode) "
+        "WHERE file_inode <> 0"
+    ),
+    """
+    CREATE TRIGGER research_dawn_checkpoint_files_immutable
+    BEFORE UPDATE ON research_dawn_checkpoint_files
+    BEGIN SELECT RAISE(ABORT, 'checkpoint file ownership is immutable'); END
+    """,
+    """
+    CREATE TABLE research_dawn_checkpoint_sleep_bindings (
+        team_id TEXT NOT NULL,
+        runtime_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        source_revision INTEGER NOT NULL CHECK (source_revision >= 0),
+        manifest_digest TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (team_id, runtime_id, checkpoint_id),
+        FOREIGN KEY (team_id, runtime_id, checkpoint_id)
+            REFERENCES research_dawn_checkpoints (team_id, runtime_id, checkpoint_id)
+            ON DELETE CASCADE
+    )
+    """,
+    """
+    CREATE TRIGGER research_dawn_checkpoint_sleep_bindings_no_update
+    BEFORE UPDATE ON research_dawn_checkpoint_sleep_bindings
+    BEGIN SELECT RAISE(ABORT, 'checkpoint sleep binding is immutable'); END
+    """,
+    """
+    CREATE TABLE research_dawn_sleep_adoptions (
+        team_id TEXT NOT NULL,
+        runtime_id TEXT NOT NULL,
+        decision_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        target_runtime_generation INTEGER NOT NULL CHECK (target_runtime_generation >= 0),
+        target_parameter_epoch INTEGER NOT NULL CHECK (target_parameter_epoch >= 0),
+        target_loaded_version TEXT NOT NULL,
+        target_checkpoint_sha256 TEXT NOT NULL,
+        checkpoint_manifest_digest TEXT NOT NULL,
+        sleep_request_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('loading','confirmed','failed','cancelled')),
+        started_at TEXT NOT NULL,
+        started_by TEXT NOT NULL,
+        started_holder_id TEXT NOT NULL,
+        started_lease_id TEXT NOT NULL,
+        started_fencing_epoch INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        receipt_id TEXT,
+        confirmed_at TEXT,
+        confirmed_holder_id TEXT,
+        confirmed_lease_id TEXT,
+        confirmed_fencing_epoch INTEGER,
+        failure_reason TEXT,
+        PRIMARY KEY (team_id, runtime_id, decision_id),
+        FOREIGN KEY (team_id, runtime_id, decision_id)
+            REFERENCES research_dawn_sleep_requests (team_id, runtime_id, decision_id)
+    )
+    """,
+    """
+    CREATE TRIGGER research_dawn_sleep_adoptions_identity_immutable
+    BEFORE UPDATE ON research_dawn_sleep_adoptions
+    WHEN NEW.team_id IS NOT OLD.team_id
+      OR NEW.runtime_id IS NOT OLD.runtime_id
+      OR NEW.decision_id IS NOT OLD.decision_id
+    BEGIN SELECT RAISE(ABORT, 'sleep adoption identity is immutable'); END
+    """,
+    """
+    CREATE TRIGGER research_dawn_sleep_adoptions_terminal_immutable
+    BEFORE UPDATE ON research_dawn_sleep_adoptions
+    WHEN OLD.state IN ('confirmed','cancelled')
+    BEGIN SELECT RAISE(ABORT, 'terminal sleep adoption is immutable'); END
+    """,
+    """
+    CREATE TABLE research_dawn_checkpoint_gc_orphans (
+        orphan_id TEXT PRIMARY KEY,
+        team_id TEXT NOT NULL,
+        runtime_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        relative_path TEXT NOT NULL,
+        path_key TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
+        mtime_ns INTEGER NOT NULL,
+        file_device INTEGER NOT NULL,
+        file_inode INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+        last_error TEXT
+    )
+    """,
+    (
+        "CREATE INDEX research_dawn_checkpoint_gc_orphans_team_idx "
+        "ON research_dawn_checkpoint_gc_orphans (team_id, created_at)"
+    ),
+]
+
+_SCHEMA_STATEMENTS = [*_SCHEMA_V1_STATEMENTS, *_SCHEMA_V2_ADDITIONS]
+
+_V1_REQUIRED_TABLES = frozenset(
     {
         "research_dawn_runtimes",
         "research_dawn_leases",
@@ -1262,6 +1461,15 @@ _REQUIRED_TABLES = frozenset(
     }
 )
 
+_REQUIRED_TABLES = _V1_REQUIRED_TABLES | frozenset(
+    {
+        "research_dawn_checkpoint_files",
+        "research_dawn_checkpoint_sleep_bindings",
+        "research_dawn_sleep_adoptions",
+        "research_dawn_checkpoint_gc_orphans",
+    }
+)
+
 
 class ResearchDawnRuntimeService:
     """SQLite 持久化的 Dawn 常驻运行时控制面服务。"""
@@ -1273,6 +1481,9 @@ class ResearchDawnRuntimeService:
         *,
         clock: Callable[[], datetime] | None = None,
         busy_timeout_ms: int = 10_000,
+        artifact_authorizer: (
+            DawnArtifactAuthorizer | Callable[..., bool] | None
+        ) = None,
     ) -> None:
         raw_database = str(database_path).strip() if database_path is not None else ""
         if not raw_database or raw_database.lower() == ":memory:":
@@ -1285,6 +1496,14 @@ class ResearchDawnRuntimeService:
         timeout = _clean_positive_int(busy_timeout_ms, "busy_timeout_ms")
         self._busy_timeout_ms = timeout
         self._clock = clock or (lambda: datetime.now(UTC))
+        if artifact_authorizer is not None and not (
+            callable(getattr(artifact_authorizer, "authorize_artifact", None))
+            or callable(artifact_authorizer)
+        ):
+            raise ResearchDawnValidationError(
+                "artifact_authorizer 必须提供 authorize_artifact 方法或可调用"
+            )
+        self._artifact_authorizer = artifact_authorizer
         raw_checkpoint_root = Path(checkpoint_root)
         if raw_checkpoint_root.exists() and not raw_checkpoint_root.is_dir():
             raise ResearchDawnValidationError("checkpoint_root 必须是目录路径")
@@ -1302,11 +1521,16 @@ class ResearchDawnRuntimeService:
 
         self._closed = True
 
-    def __enter__(self) -> ResearchDawnRuntimeService:
+    def __enter__(self) -> Self:
         self._assert_open()
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: types.TracebackType | None,
+    ) -> None:
         self.close()
 
     def _assert_open(self) -> None:
@@ -1351,8 +1575,27 @@ class ResearchDawnRuntimeService:
                         raise ResearchDawnSchemaError(
                             "不能把已有未版本化数据库当作 Dawn 运行时库"
                         )
-                    for statement in _SCHEMA_STATEMENTS:
+                    for statement in _SCHEMA_V1_STATEMENTS:
                         connection.execute(statement)
+                    for statement in _SCHEMA_V2_ADDITIONS:
+                        connection.execute(statement)
+                    connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                elif version == 1:
+                    missing_v1 = _V1_REQUIRED_TABLES - names
+                    if missing_v1:
+                        raise ResearchDawnSchemaError(
+                            "v1 Dawn 运行时库缺少数据表: "
+                            f"{sorted(missing_v1)}"
+                        )
+                    try:
+                        for statement in _SCHEMA_V2_ADDITIONS:
+                            connection.execute(statement)
+                        self._backfill_v2_data(connection)
+                    except sqlite3.IntegrityError as error:
+                        raise ResearchDawnSchemaError(
+                            "v1 Dawn 运行时库存在同一物理检查点文件被多个清单引用，"
+                            "无法安全迁移到 v2"
+                        ) from error
                     connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 elif version == SCHEMA_VERSION:
                     missing = _REQUIRED_TABLES - names
@@ -1372,6 +1615,87 @@ class ResearchDawnRuntimeService:
         finally:
             connection.close()
 
+    @staticmethod
+    def _path_key_for_path(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(str(path)))
+
+    def _backfill_v2_data(self, connection: sqlite3.Connection) -> None:
+        checkpoint_rows = connection.execute(
+            "SELECT team_id, runtime_id, checkpoint_id, relative_path, "
+            "created_at FROM research_dawn_checkpoints "
+            "ORDER BY team_id, runtime_id, created_at, checkpoint_id"
+        ).fetchall()
+        for row in checkpoint_rows:
+            relative_path = str(row["relative_path"])
+            candidate = self.checkpoint_root.joinpath(*relative_path.split("/"))
+            device = 0
+            inode = 0
+            try:
+                resolved_path = self._resolve_checkpoint_file(relative_path)
+                info = resolved_path.lstat()
+                device = _sqlite_int64(info.st_dev)
+                inode = _sqlite_int64(info.st_ino)
+                path_key = self._path_key_for_path(
+                    resolved_path.resolve(strict=True)
+                )
+            except ResearchDawnCheckpointError as error:
+                if error.reason != "path_missing":
+                    raise ResearchDawnSchemaError(
+                        f"v1 检查点 {row['checkpoint_id']} 路径无法安全迁移: {error}"
+                    ) from error
+                path_key = self._path_key_for_path(candidate)
+            except OSError as error:
+                raise ResearchDawnSchemaError(
+                    f"v1 检查点 {row['checkpoint_id']} 无法访问: {error}"
+                ) from error
+            connection.execute(
+                "INSERT INTO research_dawn_checkpoint_files ("
+                "path_key, file_device, file_inode, team_id, runtime_id, "
+                "checkpoint_id, relative_path, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    path_key,
+                    device,
+                    inode,
+                    row["team_id"],
+                    row["runtime_id"],
+                    row["checkpoint_id"],
+                    relative_path,
+                    row["created_at"],
+                ),
+            )
+        binding_rows = connection.execute(
+            "SELECT r.team_id, r.runtime_id, r.checkpoint_id, r.decision_id, "
+            "s.request_digest, s.source_revision, c.manifest_digest, "
+            "MIN(r.created_at) AS created_at "
+            "FROM research_dawn_recovery_references r "
+            "JOIN research_dawn_sleep_requests s "
+            "ON s.team_id=r.team_id AND s.runtime_id=r.runtime_id "
+            "AND s.decision_id=r.decision_id "
+            "JOIN research_dawn_checkpoints c "
+            "ON c.team_id=r.team_id AND c.runtime_id=r.runtime_id "
+            "AND c.checkpoint_id=r.checkpoint_id "
+            "GROUP BY r.team_id, r.runtime_id, r.checkpoint_id, r.decision_id, "
+            "s.request_digest, s.source_revision, c.manifest_digest"
+        ).fetchall()
+        for row in binding_rows:
+            connection.execute(
+                "INSERT INTO research_dawn_checkpoint_sleep_bindings ("
+                "team_id, runtime_id, checkpoint_id, decision_id, request_digest, "
+                "source_revision, manifest_digest, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    row["team_id"],
+                    row["runtime_id"],
+                    row["checkpoint_id"],
+                    row["decision_id"],
+                    row["request_digest"],
+                    int(row["source_revision"]),
+                    row["manifest_digest"],
+                    row["created_at"],
+                ),
+            )
+
     def _assert_schema(self, connection: sqlite3.Connection) -> None:
         version = int(connection.execute("PRAGMA user_version").fetchone()[0])
         if version != SCHEMA_VERSION:
@@ -1387,6 +1711,45 @@ class ResearchDawnRuntimeService:
             value = value.replace(tzinfo=UTC)
         now_ms = int(value.astimezone(UTC).timestamp() * 1000)
         return now_ms, _format_time(now_ms)
+
+    def _authorize_artifact(
+        self,
+        *,
+        team_id: str,
+        model_id: str,
+        version_id: str,
+        artifact_digest: str | None,
+    ) -> None:
+        authorizer = self._artifact_authorizer
+        if authorizer is None:
+            return
+        method = getattr(authorizer, "authorize_artifact", None)
+        if callable(method):
+            allowed = method(
+                team_id=team_id,
+                model_id=model_id,
+                version_id=version_id,
+                artifact_digest=artifact_digest,
+            )
+        else:
+            allowed = authorizer(
+                team_id=team_id,
+                model_id=model_id,
+                version_id=version_id,
+                artifact_digest=artifact_digest,
+            )
+        if not isinstance(allowed, bool):
+            raise ResearchDawnValidationError(
+                "artifact_authorizer 必须返回 bool"
+            )
+        if not allowed:
+            raise ResearchDawnArtifactAuthorizationError(
+                f"R3 授权拒绝版本 {version_id} 或产物摘要",
+                reason="artifact_not_authorized",
+                team_id=team_id,
+                version_id=version_id,
+                artifact_digest=artifact_digest,
+            )
 
     def _execute_read(self, operation: Callable[[sqlite3.Connection], Any]) -> Any:
         connection = self._connect()
@@ -1416,6 +1779,100 @@ class ResearchDawnRuntimeService:
                 result = mutation(connection, now_ms, now_iso)
                 connection.execute("COMMIT")
                 return result
+            except ResearchDawnLeaseError as error:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                if (
+                    error.observed_expiration_ms is not None
+                    and error.team_id is not None
+                    and error.lease_id is not None
+                ):
+                    self._record_lease_expiration(
+                        team_id=error.team_id,
+                        runtime_id=error.runtime_id,
+                        lease_id=error.lease_id,
+                        expired_at_ms=error.observed_expiration_ms,
+                    )
+                raise
+            except BaseException:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        finally:
+            connection.close()
+
+    def _record_lease_expiration(
+        self,
+        *,
+        team_id: str,
+        runtime_id: str,
+        lease_id: str,
+        expired_at_ms: int,
+    ) -> None:
+        """把已观察到的到期边界持久化为不可逆标记，防止时钟回拨后复活。"""
+
+        connection = self._connect()
+        try:
+            self._assert_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                lease_row = connection.execute(
+                    "SELECT * FROM research_dawn_leases "
+                    "WHERE team_id=? AND runtime_id=? AND lease_id=?",
+                    (team_id, runtime_id, lease_id),
+                ).fetchone()
+                if (
+                    lease_row is not None
+                    and lease_row["ended_at_ms"] is None
+                    and int(lease_row["expires_at_ms"]) <= expired_at_ms
+                ):
+                    now_ms, now_iso = self._now_parts()
+                    connection.execute(
+                        "UPDATE research_dawn_leases SET ended_at_ms=?, "
+                        "end_reason='expired' WHERE team_id=? AND lease_id=? "
+                        "AND ended_at_ms IS NULL",
+                        (expired_at_ms, team_id, lease_id),
+                    )
+                    runtime_row = self._load_runtime(
+                        connection, team_id=team_id, runtime_id=runtime_id
+                    )
+                    new_revision = int(runtime_row["revision"]) + 1
+                    connection.execute(
+                        "UPDATE research_dawn_runtimes SET revision=?, updated_at=? "
+                        "WHERE team_id=? AND runtime_id=?",
+                        (new_revision, now_iso, team_id, runtime_id),
+                    )
+                    self._append_history(
+                        connection,
+                        team_id=team_id,
+                        runtime_id=runtime_id,
+                        revision=new_revision,
+                        event_type="lease_expired",
+                        status=str(runtime_row["status"]),
+                        actor_id=str(lease_row["holder_id"]),
+                        holder_id=str(lease_row["holder_id"]),
+                        lease_id=lease_id,
+                        fencing_epoch=int(lease_row["fencing_epoch"]),
+                        details={"expiredAtMs": expired_at_ms},
+                        occurred_at=now_iso,
+                    )
+                    self._append_audit(
+                        connection,
+                        team_id=team_id,
+                        runtime_id=runtime_id,
+                        command="expire_lease",
+                        actor_id="system",
+                        holder_id=str(lease_row["holder_id"]),
+                        lease_id=lease_id,
+                        fencing_epoch=int(lease_row["fencing_epoch"]),
+                        details={
+                            "expiredAtMs": expired_at_ms,
+                            "reason": "observed_expiration_boundary",
+                        },
+                        occurred_at=now_iso,
+                    )
+                    del now_ms
+                connection.execute("COMMIT")
             except BaseException:
                 if connection.in_transaction:
                     connection.execute("ROLLBACK")
@@ -1438,6 +1895,7 @@ class ResearchDawnRuntimeService:
             raise ResearchDawnSchemaError("runtime 缺少兼容清单")
         loaded_manifest = _manifest_from_json(row["loaded_manifest_json"])
         loaded_version = row["loaded_version"]
+        loaded_artifact_digest = row["loaded_artifact_digest"]
         return DawnRuntimeSnapshot(
             team_id=str(row["team_id"]),
             runtime_id=str(row["runtime_id"]),
@@ -1467,6 +1925,11 @@ class ResearchDawnRuntimeService:
             fencing_epoch=int(row["fencing_epoch"]),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
+            loaded_artifact_digest=(
+                str(loaded_artifact_digest)
+                if loaded_artifact_digest is not None
+                else None
+            ),
         )
 
     @staticmethod
@@ -1593,7 +2056,24 @@ class ResearchDawnRuntimeService:
         )
 
     @staticmethod
-    def _sleep_snapshot(row: sqlite3.Row) -> DawnSleepRequestSnapshot:
+    def _sleep_snapshot(
+        row: sqlite3.Row, adoption_row: sqlite3.Row | None = None
+    ) -> DawnSleepRequestSnapshot:
+        adoption_state = "none"
+        adoption_checkpoint_id = None
+        adoption_generation = None
+        adoption_parameter_epoch = None
+        adoption_receipt_id = None
+        adoption_reason = None
+        if adoption_row is not None:
+            adoption_state = str(adoption_row["state"])
+            adoption_checkpoint_id = str(adoption_row["checkpoint_id"])
+            adoption_generation = int(adoption_row["target_runtime_generation"])
+            adoption_parameter_epoch = int(adoption_row["target_parameter_epoch"])
+            if adoption_row["receipt_id"] is not None:
+                adoption_receipt_id = str(adoption_row["receipt_id"])
+            if adoption_row["failure_reason"] is not None:
+                adoption_reason = str(adoption_row["failure_reason"])
         return DawnSleepRequestSnapshot(
             team_id=str(row["team_id"]),
             runtime_id=str(row["runtime_id"]),
@@ -1636,6 +2116,12 @@ class ResearchDawnRuntimeService:
                 else None
             ),
             reason=str(row["reason"]) if row["reason"] is not None else None,
+            adoption_state=adoption_state,
+            adoption_checkpoint_id=adoption_checkpoint_id,
+            adoption_runtime_generation=adoption_generation,
+            adoption_parameter_epoch=adoption_parameter_epoch,
+            adoption_receipt_id=adoption_receipt_id,
+            adoption_reason=adoption_reason,
         )
 
     @staticmethod
@@ -1786,6 +2272,9 @@ class ResearchDawnRuntimeService:
                 runtime_id=runtime_id,
                 fencing_epoch=fencing_epoch,
                 current_epoch=current_epoch,
+                observed_expiration_ms=int(lease_row["expires_at_ms"]),
+                team_id=team_id,
+                lease_id=str(lease_row["lease_id"]),
             )
         if not allow_consolidating and str(runtime["status"]) != "awake":
             raise ResearchDawnSleepError(
@@ -1884,7 +2373,10 @@ class ResearchDawnRuntimeService:
                 raise ResearchDawnCheckpointError(
                     f"无法访问检查点文件: {error}", reason="path_invalid"
                 ) from error
-            if stat.S_ISLNK(info.st_mode):
+            if stat.S_ISLNK(info.st_mode) or (
+                getattr(info, "st_file_attributes", 0)
+                & _WINDOWS_REPARSE_POINT_ATTRIBUTE
+            ):
                 raise ResearchDawnCheckpointError(
                     "拒绝符号链接检查点路径", reason="symlink_rejected"
                 )
@@ -1911,42 +2403,91 @@ class ResearchDawnRuntimeService:
             ) from error
         return current
 
-    def _verify_checkpoint_file(
+    def _verify_checkpoint_file_identity(
         self, *, relative_path: str, sha256: str, size_bytes: int
-    ) -> Path:
+    ) -> _VerifiedCheckpointFile:
         path = self._resolve_checkpoint_file(relative_path)
         try:
-            actual_size = path.lstat().st_size
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(self.checkpoint_root)
+        except ValueError as error:
+            raise ResearchDawnCheckpointError(
+                "检查点路径逃逸出受控 root", reason="path_outside_root"
+            ) from error
+        except OSError as error:
+            raise ResearchDawnCheckpointError(
+                f"检查点路径无法解析: {error}", reason="path_invalid"
+            ) from error
+        try:
+            before_info = path.lstat()
         except OSError as error:
             raise ResearchDawnCheckpointError(
                 f"读取检查点大小失败: {error}", reason="path_invalid"
             ) from error
-        if actual_size != size_bytes:
+        if stat.S_ISLNK(before_info.st_mode) or (
+            getattr(before_info, "st_file_attributes", 0)
+            & _WINDOWS_REPARSE_POINT_ATTRIBUTE
+        ):
             raise ResearchDawnCheckpointError(
-                f"检查点大小不匹配: 期望 {size_bytes}，实际 {actual_size}",
+                "拒绝符号链接检查点路径", reason="symlink_rejected"
+            )
+        if not stat.S_ISREG(before_info.st_mode):
+            raise ResearchDawnCheckpointError(
+                "检查点必须是普通文件", reason="not_regular_file"
+            )
+        if int(before_info.st_size) != size_bytes:
+            raise ResearchDawnCheckpointError(
+                f"检查点大小不匹配: 期望 {size_bytes}，实际 {before_info.st_size}",
                 reason="size_mismatch",
             )
-        digest = hashlib.sha256()
-        read_size = 0
+        open_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        if os.name == "posix":
+            open_flags |= getattr(os, "O_NOFOLLOW", 0)
         try:
-            with path.open("rb") as handle:
-                while True:
-                    chunk = handle.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    read_size += len(chunk)
-                    if read_size > size_bytes:
-                        raise ResearchDawnCheckpointError(
-                            "检查点读取期间大小增长", reason="size_mismatch"
-                        )
-                    digest.update(chunk)
+            file_descriptor = os.open(path, open_flags)
         except OSError as error:
             raise ResearchDawnCheckpointError(
                 f"读取检查点失败: {error}", reason="path_invalid"
             ) from error
-        if read_size != size_bytes:
+        try:
+            opened_info = os.fstat(file_descriptor)
+            if not stat.S_ISREG(opened_info.st_mode):
+                raise ResearchDawnCheckpointError(
+                    "检查点必须是普通文件", reason="not_regular_file"
+                )
+            if (
+                int(opened_info.st_dev) != int(before_info.st_dev)
+                or int(opened_info.st_ino) != int(before_info.st_ino)
+            ):
+                raise ResearchDawnCheckpointError(
+                    "检查点文件在打开前被替换", reason="file_changed"
+                )
+            digest = hashlib.sha256()
+            read_size = 0
+            while True:
+                chunk = os.read(file_descriptor, 1024 * 1024)
+                if not chunk:
+                    break
+                read_size += len(chunk)
+                if read_size > size_bytes:
+                    raise ResearchDawnCheckpointError(
+                        "检查点读取期间大小增长", reason="size_mismatch"
+                    )
+                digest.update(chunk)
+            after_info = os.fstat(file_descriptor)
+        finally:
+            os.close(file_descriptor)
+        if read_size != size_bytes or int(after_info.st_size) != size_bytes:
             raise ResearchDawnCheckpointError(
                 "检查点读取期间大小发生变化", reason="size_mismatch"
+            )
+        if (
+            int(after_info.st_dev) != int(opened_info.st_dev)
+            or int(after_info.st_ino) != int(opened_info.st_ino)
+            or int(after_info.st_mtime_ns) != int(opened_info.st_mtime_ns)
+        ):
+            raise ResearchDawnCheckpointError(
+                "检查点读取期间文件身份发生变化", reason="file_changed"
             )
         actual_sha256 = digest.hexdigest()
         if actual_sha256 != sha256:
@@ -1954,7 +2495,45 @@ class ResearchDawnRuntimeService:
                 f"检查点 SHA-256 不匹配: 期望 {sha256}，实际 {actual_sha256}",
                 reason="hash_mismatch",
             )
-        return path
+        return _VerifiedCheckpointFile(
+            path=path,
+            relative_path=_clean_relative_checkpoint_path(relative_path),
+            path_key=self._path_key_for_path(resolved),
+            device=_sqlite_int64(opened_info.st_dev),
+            inode=_sqlite_int64(opened_info.st_ino),
+            size_bytes=int(opened_info.st_size),
+            mtime_ns=int(opened_info.st_mtime_ns),
+            sha256=sha256,
+        )
+
+    def _recheck_verified_checkpoint_file(
+        self, token: _VerifiedCheckpointFile
+    ) -> None:
+        """在短事务中复核已验证文件的身份，避免整文件哈希占用写锁。"""
+
+        try:
+            path = self._resolve_checkpoint_file(token.relative_path)
+            resolved = path.resolve(strict=True)
+            info = path.lstat()
+        except (OSError, ResearchDawnCheckpointError) as error:
+            raise ResearchDawnCheckpointError(
+                f"检查点文件在校验后发生变化: {error}", reason="file_changed"
+            ) from error
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0)
+            & _WINDOWS_REPARSE_POINT_ATTRIBUTE
+            or not stat.S_ISREG(info.st_mode)
+            or self._path_key_for_path(resolved) != token.path_key
+            or _sqlite_int64(info.st_dev) != token.device
+            or _sqlite_int64(info.st_ino) != token.inode
+            or int(info.st_size) != token.size_bytes
+            or int(info.st_mtime_ns) != token.mtime_ns
+        ):
+            raise ResearchDawnCheckpointError(
+                "检查点文件在校验后被替换或修改，拒绝继续提交",
+                reason="file_changed",
+            )
 
     # ------------------------------------------------------------------
     # 运行时登记、有效版本与已加载版本
@@ -1982,6 +2561,12 @@ class ResearchDawnRuntimeService:
         )
         manifest_json = self._compatibility_json(manifest)
         manifest_digest = _sha256_text(manifest_json)
+        self._authorize_artifact(
+            team_id=team,
+            model_id=model,
+            version_id=desired,
+            artifact_digest=None,
+        )
 
         def mutate(
             connection: sqlite3.Connection, now_ms: int, now_iso: str
@@ -2078,6 +2663,20 @@ class ResearchDawnRuntimeService:
             if expected_revision is not None
             else None
         )
+        if self._artifact_authorizer is not None:
+            model_id = self._execute_read(
+                lambda connection: str(
+                    self._load_runtime(
+                        connection, team_id=team, runtime_id=runtime
+                    )["model_id"]
+                )
+            )
+            self._authorize_artifact(
+                team_id=team,
+                model_id=model_id,
+                version_id=desired,
+                artifact_digest=None,
+            )
 
         def mutate(
             connection: sqlite3.Connection, now_ms: int, now_iso: str
@@ -2144,6 +2743,7 @@ class ResearchDawnRuntimeService:
         parameter_epoch: int,
         runtime_generation: int,
         compatibility_manifest: DawnCompatibilityManifest | Mapping[str, Any],
+        artifact_digest: str | None = None,
     ) -> DawnRuntimeSnapshot:
         team = _clean_identifier(team_id, "team_id")
         runtime = _clean_identifier(runtime_id, "runtime_id")
@@ -2160,6 +2760,25 @@ class ResearchDawnRuntimeService:
             compatibility_manifest, "compatibility_manifest"
         )
         loaded_manifest_json = self._compatibility_json(loaded_manifest)
+        normalized_artifact_digest = (
+            _normalize_sha256(artifact_digest, "artifact_digest")
+            if artifact_digest is not None
+            else None
+        )
+        if self._artifact_authorizer is not None:
+            model_id = self._execute_read(
+                lambda connection: str(
+                    self._load_runtime(
+                        connection, team_id=team, runtime_id=runtime
+                    )["model_id"]
+                )
+            )
+            self._authorize_artifact(
+                team_id=team,
+                model_id=model_id,
+                version_id=loaded,
+                artifact_digest=normalized_artifact_digest,
+            )
 
         def mutate(
             connection: sqlite3.Connection, now_ms: int, now_iso: str
@@ -2193,11 +2812,13 @@ class ResearchDawnRuntimeService:
             new_revision = int(runtime_row["revision"]) + 1
             connection.execute(
                 "UPDATE research_dawn_runtimes SET loaded_version=?, "
-                "loaded_manifest_json=?, runtime_generation=?, parameter_epoch=?, "
+                "loaded_manifest_json=?, loaded_artifact_digest=?, "
+                "runtime_generation=?, parameter_epoch=?, "
                 "revision=?, updated_at=? WHERE team_id=? AND runtime_id=?",
                 (
                     loaded,
                     loaded_manifest_json,
+                    normalized_artifact_digest,
                     new_generation,
                     new_parameter_epoch,
                     new_revision,
@@ -2652,6 +3273,7 @@ class ResearchDawnRuntimeService:
         team = _clean_identifier(team_id, "team_id")
         runtime = _clean_identifier(runtime_id, "runtime_id")
         lease = _clean_identifier(lease_id, "lease_id", max_length=256)
+        expired_observations: list[tuple[str, str, str, int]] = []
 
         def read(connection: sqlite3.Connection) -> DawnLeaseSnapshot:
             self._load_runtime(connection, team_id=team, runtime_id=runtime)
@@ -2663,15 +3285,28 @@ class ResearchDawnRuntimeService:
             if row is None:
                 raise ResearchDawnNotFoundError("租约不存在或不属于当前 runtime")
             now_ms, _ = self._now_parts()
+            if row["ended_at_ms"] is None and now_ms >= int(row["expires_at_ms"]):
+                expired_observations.append(
+                    (team, runtime, lease, int(row["expires_at_ms"]))
+                )
             return self._lease_snapshot(row, now_ms=now_ms)
 
-        return self._execute_read(read)
+        result = self._execute_read(read)
+        for expired_team, expired_runtime, expired_lease, expired_at in expired_observations:
+            self._record_lease_expiration(
+                team_id=expired_team,
+                runtime_id=expired_runtime,
+                lease_id=expired_lease,
+                expired_at_ms=expired_at,
+            )
+        return result
 
     def get_active_lease(
         self, *, team_id: str, runtime_id: str
     ) -> DawnLeaseSnapshot | None:
         team = _clean_identifier(team_id, "team_id")
         runtime = _clean_identifier(runtime_id, "runtime_id")
+        expired_observation: list[tuple[str, str, str, int]] = []
 
         def read(connection: sqlite3.Connection) -> DawnLeaseSnapshot | None:
             self._load_runtime(connection, team_id=team, runtime_id=runtime)
@@ -2684,16 +3319,28 @@ class ResearchDawnRuntimeService:
                 return None
             now_ms, _ = self._now_parts()
             if now_ms >= int(row["expires_at_ms"]):
+                expired_observation.append(
+                    (team, runtime, str(row["lease_id"]), int(row["expires_at_ms"]))
+                )
                 return None
             return self._lease_snapshot(row, now_ms=now_ms)
 
-        return self._execute_read(read)
+        result = self._execute_read(read)
+        for expired_team, expired_runtime, expired_lease, expired_at in expired_observation:
+            self._record_lease_expiration(
+                team_id=expired_team,
+                runtime_id=expired_runtime,
+                lease_id=expired_lease,
+                expired_at_ms=expired_at,
+            )
+        return result
 
     def list_leases(
         self, *, team_id: str, runtime_id: str
     ) -> tuple[DawnLeaseSnapshot, ...]:
         team = _clean_identifier(team_id, "team_id")
         runtime = _clean_identifier(runtime_id, "runtime_id")
+        expired_observations: list[tuple[str, str, str, int]] = []
 
         def read(connection: sqlite3.Connection) -> tuple[DawnLeaseSnapshot, ...]:
             self._load_runtime(connection, team_id=team, runtime_id=runtime)
@@ -2703,9 +3350,27 @@ class ResearchDawnRuntimeService:
                 (team, runtime),
             ).fetchall()
             now_ms, _ = self._now_parts()
+            for row in rows:
+                if row["ended_at_ms"] is None and now_ms >= int(row["expires_at_ms"]):
+                    expired_observations.append(
+                        (
+                            team,
+                            runtime,
+                            str(row["lease_id"]),
+                            int(row["expires_at_ms"]),
+                        )
+                    )
             return tuple(self._lease_snapshot(row, now_ms=now_ms) for row in rows)
 
-        return self._execute_read(read)
+        result = self._execute_read(read)
+        for expired_team, expired_runtime, expired_lease, expired_at in expired_observations:
+            self._record_lease_expiration(
+                team_id=expired_team,
+                runtime_id=expired_runtime,
+                lease_id=expired_lease,
+                expired_at_ms=expired_at,
+            )
+        return result
 
     # ------------------------------------------------------------------
     # 离线语义观察缓冲、ack 与重放
@@ -3093,23 +3758,20 @@ class ResearchDawnRuntimeService:
             ).fetchall()
             has_more = len(rows) > page_limit
             page_rows = rows[:page_limit]
-            sequence_rows = connection.execute(
-                "SELECT local_sequence FROM research_dawn_observations "
-                "WHERE team_id=? AND runtime_id=? AND holder_id=? "
-                "AND local_sequence>? AND local_sequence<=? "
-                "ORDER BY local_sequence",
-                (team, runtime, holder, after, effective_through),
-            ).fetchall()
-            missing = self._missing_ranges(
-                [int(row["local_sequence"]) for row in sequence_rows],
-                start=after + 1,
-                end=effective_through,
-            )
             observations = tuple(
                 self._observation_snapshot(row) for row in page_rows
             )
             next_after = (
                 observations[-1].local_sequence if observations else after
+            )
+            # 每页的 missing_ranges 仅覆盖本页已推进到的序号前缀；剩余区间由后续页继续报告。
+            missing_end = (
+                next_after if has_more and observations else effective_through
+            )
+            missing = self._missing_ranges(
+                [item.local_sequence for item in observations],
+                start=after + 1,
+                end=missing_end,
             )
             return DawnReplayBatch(
                 team_id=team,
@@ -3282,6 +3944,21 @@ class ResearchDawnRuntimeService:
                 (team, runtime, start_ms, end_ms),
             ).fetchone()
             if existing_aggregate is not None:
+                integer_increments = {
+                    "batch_count": 1,
+                    "ticks": normalized_metrics["ticks"],
+                    "neural_updates": normalized_metrics["neuralUpdates"],
+                    "nanbeige_calls": normalized_metrics["nanbeigeCalls"],
+                    "sleep_requests": normalized_metrics["sleepRequests"],
+                    "errors": normalized_metrics["errors"],
+                    "checkpoint_count": normalized_metrics["checkpointCount"],
+                }
+                for column, increment in integer_increments.items():
+                    if int(existing_aggregate[column]) + increment > MAX_INT64:
+                        raise ResearchDawnTelemetryError(
+                            f"遥测聚合 {column} 超过 64 位整数上限",
+                            reason="integer_overflow",
+                        )
                 new_latency_sum = (
                     float(existing_aggregate["latency_ms_sum"])
                     + normalized_metrics["latencyMsSum"]
@@ -3417,6 +4094,25 @@ class ResearchDawnRuntimeService:
             )
         compatibility_json = self._compatibility_json(compatibility)
         digest = _manifest_digest(normalized)
+        if self._artifact_authorizer is not None:
+            model_id = self._execute_read(
+                lambda connection: str(
+                    self._load_runtime(
+                        connection, team_id=team, runtime_id=runtime
+                    )["model_id"]
+                )
+            )
+            self._authorize_artifact(
+                team_id=team,
+                model_id=model_id,
+                version_id=normalized.loaded_version,
+                artifact_digest=normalized.sha256,
+            )
+        verified_file = self._verify_checkpoint_file_identity(
+            relative_path=normalized.relative_path,
+            sha256=normalized.sha256,
+            size_bytes=normalized.size_bytes,
+        )
 
         def mutate(
             connection: sqlite3.Connection, now_ms: int, now_iso: str
@@ -3431,6 +4127,7 @@ class ResearchDawnRuntimeService:
                 command="register_checkpoint",
                 allow_consolidating=True,
             )
+            self._recheck_verified_checkpoint_file(verified_file)
             registered_manifest = _manifest_from_json(
                 runtime_row["compatibility_manifest_json"]
             )
@@ -3438,6 +4135,26 @@ class ResearchDawnRuntimeService:
                 raise ResearchDawnSchemaError("runtime 缺少兼容清单")
             _assert_compatible(registered_manifest, compatibility)
             is_consolidating = str(runtime_row["status"]) == "consolidating"
+            sleep_decision_id: str | None = None
+            sleep_row: sqlite3.Row | None = None
+            if is_consolidating:
+                if runtime_row["active_sleep_decision_id"] is None:
+                    raise ResearchDawnSchemaError(
+                        "consolidating runtime 缺少 active_sleep_decision_id"
+                    )
+                sleep_decision_id = str(runtime_row["active_sleep_decision_id"])
+                sleep_row = connection.execute(
+                    "SELECT * FROM research_dawn_sleep_requests "
+                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                    (team, runtime, sleep_decision_id),
+                ).fetchone()
+                if sleep_row is None or str(sleep_row["status"]) != "pending":
+                    raise ResearchDawnSleepError(
+                        "当前睡眠请求不存在或已结束",
+                        reason="no_pending_sleep",
+                        runtime_id=runtime,
+                        decision_id=sleep_decision_id,
+                    )
             existing = connection.execute(
                 "SELECT * FROM research_dawn_checkpoints "
                 "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
@@ -3445,29 +4162,42 @@ class ResearchDawnRuntimeService:
             ).fetchone()
             if existing is not None:
                 if str(existing["manifest_digest"]) == digest:
-                    if is_consolidating and (
-                        int(existing["runtime_generation"])
-                        <= int(runtime_row["runtime_generation"])
-                        or int(existing["parameter_epoch"])
-                        <= int(runtime_row["parameter_epoch"])
-                    ):
-                        raise ResearchDawnSleepError(
-                            "睡眠期间不能重放旧 generation/epoch 的检查点登记",
-                            reason="stale_checkpoint_for_sleep",
-                            runtime_id=runtime,
-                            decision_id=(
-                                str(runtime_row["active_sleep_decision_id"])
-                                if runtime_row["active_sleep_decision_id"] is not None
-                                else None
-                            ),
-                        )
-                    self._verify_checkpoint_file(
-                        relative_path=normalized.relative_path,
-                        sha256=normalized.sha256,
-                        size_bytes=normalized.size_bytes,
-                    )
                     if is_consolidating:
-                        decision_id = str(runtime_row["active_sleep_decision_id"])
+                        assert sleep_row is not None and sleep_decision_id is not None
+                        if (
+                            int(existing["runtime_generation"])
+                            <= int(runtime_row["runtime_generation"])
+                            or int(existing["parameter_epoch"])
+                            <= int(runtime_row["parameter_epoch"])
+                            or int(existing["session_revision"])
+                            < int(sleep_row["source_revision"])
+                        ):
+                            raise ResearchDawnSleepError(
+                                "睡眠期间不能重放旧 generation/epoch/session_revision 的检查点登记",
+                                reason="stale_checkpoint_for_sleep",
+                                runtime_id=runtime,
+                                decision_id=sleep_decision_id,
+                            )
+                        binding = connection.execute(
+                            "SELECT * FROM research_dawn_checkpoint_sleep_bindings "
+                            "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                            (team, runtime, normalized.checkpoint_id),
+                        ).fetchone()
+                        if (
+                            binding is None
+                            or str(binding["decision_id"]) != sleep_decision_id
+                            or str(binding["request_digest"])
+                            != str(sleep_row["request_digest"])
+                            or int(binding["source_revision"])
+                            != int(sleep_row["source_revision"])
+                            or str(binding["manifest_digest"]) != digest
+                        ):
+                            raise ResearchDawnSleepError(
+                                "该检查点已绑定到其他睡眠决议或不是当前决策候选",
+                                reason="checkpoint_bound_to_other_decision",
+                                runtime_id=runtime,
+                                decision_id=sleep_decision_id,
+                            )
                         connection.execute(
                             "INSERT OR IGNORE INTO research_dawn_recovery_references ("
                             "team_id, runtime_id, decision_id, checkpoint_id, "
@@ -3476,7 +4206,7 @@ class ResearchDawnRuntimeService:
                             (
                                 team,
                                 runtime,
-                                decision_id,
+                                sleep_decision_id,
                                 normalized.checkpoint_id,
                                 now_iso,
                             ),
@@ -3492,21 +4222,20 @@ class ResearchDawnRuntimeService:
                     reason="manifest_conflict",
                 )
             if is_consolidating:
+                assert sleep_row is not None and sleep_decision_id is not None
                 if (
                     normalized.runtime_generation
                     <= int(runtime_row["runtime_generation"])
                     or normalized.parameter_epoch
                     <= int(runtime_row["parameter_epoch"])
+                    or normalized.session_revision
+                    < int(sleep_row["source_revision"])
                 ):
                     raise ResearchDawnSleepError(
-                        "睡眠期间只接受新 generation 与新 parameter_epoch 的检查点",
+                        "睡眠期间只接受新 generation、新 parameter_epoch 且 session_revision 不早于 source_revision 的检查点",
                         reason="stale_checkpoint_for_sleep",
                         runtime_id=runtime,
-                        decision_id=(
-                            str(runtime_row["active_sleep_decision_id"])
-                            if runtime_row["active_sleep_decision_id"] is not None
-                            else None
-                        ),
+                        decision_id=sleep_decision_id,
                     )
             else:
                 if runtime_row["loaded_version"] is None:
@@ -3526,11 +4255,21 @@ class ResearchDawnRuntimeService:
                         "检查点 generation/epoch/version 与当前 loaded 状态不一致",
                         reason="checkpoint_state_mismatch",
                     )
-            self._verify_checkpoint_file(
-                relative_path=normalized.relative_path,
-                sha256=normalized.sha256,
-                size_bytes=normalized.size_bytes,
-            )
+            ownership_conflict = connection.execute(
+                "SELECT team_id, runtime_id, checkpoint_id "
+                "FROM research_dawn_checkpoint_files WHERE path_key=? "
+                "OR (file_inode<>0 AND file_device=? AND file_inode=?)",
+                (
+                    verified_file.path_key,
+                    verified_file.device,
+                    verified_file.inode,
+                ),
+            ).fetchone()
+            if ownership_conflict is not None:
+                raise ResearchDawnCheckpointConflictError(
+                    "同一物理检查点文件已被其他清单注册",
+                    reason="file_ownership_conflict",
+                )
             connection.execute(
                 "INSERT INTO research_dawn_checkpoints ("
                 "team_id, runtime_id, checkpoint_id, relative_path, sha256, "
@@ -3560,13 +4299,51 @@ class ResearchDawnRuntimeService:
                     epoch,
                 ),
             )
+            connection.execute(
+                "INSERT INTO research_dawn_checkpoint_files ("
+                "path_key, file_device, file_inode, team_id, runtime_id, "
+                "checkpoint_id, relative_path, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    verified_file.path_key,
+                    verified_file.device,
+                    verified_file.inode,
+                    team,
+                    runtime,
+                    normalized.checkpoint_id,
+                    normalized.relative_path,
+                    now_iso,
+                ),
+            )
             if is_consolidating:
-                decision_id = str(runtime_row["active_sleep_decision_id"])
+                assert sleep_row is not None and sleep_decision_id is not None
+                connection.execute(
+                    "INSERT INTO research_dawn_checkpoint_sleep_bindings ("
+                    "team_id, runtime_id, checkpoint_id, decision_id, "
+                    "request_digest, source_revision, manifest_digest, created_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        team,
+                        runtime,
+                        normalized.checkpoint_id,
+                        sleep_decision_id,
+                        str(sleep_row["request_digest"]),
+                        int(sleep_row["source_revision"]),
+                        digest,
+                        now_iso,
+                    ),
+                )
                 connection.execute(
                     "INSERT INTO research_dawn_recovery_references ("
                     "team_id, runtime_id, decision_id, checkpoint_id, created_at"
                     ") VALUES (?, ?, ?, ?, ?)",
-                    (team, runtime, decision_id, normalized.checkpoint_id, now_iso),
+                    (
+                        team,
+                        runtime,
+                        sleep_decision_id,
+                        normalized.checkpoint_id,
+                        now_iso,
+                    ),
                 )
             new_revision = int(runtime_row["revision"]) + 1
             connection.execute(
@@ -3803,6 +4580,242 @@ class ResearchDawnRuntimeService:
 
         return self._execute_write(mutate)
 
+    @staticmethod
+    def _select_gc_snapshot(
+        connection: sqlite3.Connection,
+        *,
+        team_id: str,
+        runtime_filter: str | None,
+        keep_latest: int,
+        min_age_ms: int,
+        now_ms: int,
+    ) -> tuple[
+        tuple[DawnKeptCheckpoint, ...],
+        list[dict[str, Any]],
+        dict[str, int],
+    ]:
+        if runtime_filter is not None:
+            runtime_row = connection.execute(
+                "SELECT * FROM research_dawn_runtimes "
+                "WHERE team_id=? AND runtime_id=?",
+                (team_id, runtime_filter),
+            ).fetchone()
+            if runtime_row is None:
+                raise ResearchDawnNotFoundError("runtime 不存在或不属于当前团队")
+            runtime_rows = [runtime_row]
+            checkpoint_rows = connection.execute(
+                "SELECT rowid AS registration_order, * "
+                "FROM research_dawn_checkpoints "
+                "WHERE team_id=? AND runtime_id=? "
+                "ORDER BY created_at_ms, rowid",
+                (team_id, runtime_filter),
+            ).fetchall()
+        else:
+            runtime_rows = connection.execute(
+                "SELECT * FROM research_dawn_runtimes WHERE team_id=? "
+                "ORDER BY runtime_id",
+                (team_id,),
+            ).fetchall()
+            checkpoint_rows = connection.execute(
+                "SELECT rowid AS registration_order, * "
+                "FROM research_dawn_checkpoints WHERE team_id=? "
+                "ORDER BY runtime_id, created_at_ms, rowid",
+                (team_id,),
+            ).fetchall()
+        runtimes = {str(row["runtime_id"]): row for row in runtime_rows}
+        if not runtimes:
+            return (), [], {}
+        by_runtime: dict[str, list[sqlite3.Row]] = {}
+        for row in checkpoint_rows:
+            by_runtime.setdefault(str(row["runtime_id"]), []).append(row)
+        kept_items: list[DawnKeptCheckpoint] = []
+        candidates: list[dict[str, Any]] = []
+        kept_by_runtime: dict[str, int] = {}
+        for runtime_id_key, rows in by_runtime.items():
+            runtime_row = runtimes[runtime_id_key]
+            pins = {
+                str(row["checkpoint_id"])
+                for row in connection.execute(
+                    "SELECT checkpoint_id FROM research_dawn_checkpoint_pins "
+                    "WHERE team_id=? AND runtime_id=?",
+                    (team_id, runtime_id_key),
+                ).fetchall()
+            }
+            recovery_refs = {
+                str(row["checkpoint_id"])
+                for row in connection.execute(
+                    "SELECT checkpoint_id FROM research_dawn_recovery_references "
+                    "WHERE team_id=? AND runtime_id=?",
+                    (team_id, runtime_id_key),
+                ).fetchall()
+            }
+            keep_ids = {str(row["checkpoint_id"]) for row in rows[-keep_latest:]}
+            latest_id = str(rows[-1]["checkpoint_id"])
+            effective_versions = {str(runtime_row["desired_active_version"])}
+            if runtime_row["loaded_version"] is not None:
+                effective_versions.add(str(runtime_row["loaded_version"]))
+            current_checkpoint = (
+                str(runtime_row["current_checkpoint_id"])
+                if runtime_row["current_checkpoint_id"] is not None
+                else None
+            )
+            for row in rows:
+                checkpoint_id = str(row["checkpoint_id"])
+                reasons: list[str] = []
+                if checkpoint_id == current_checkpoint:
+                    reasons.append("current")
+                if checkpoint_id == latest_id:
+                    reasons.append("latest")
+                elif checkpoint_id in keep_ids:
+                    reasons.append("keep_latest")
+                if checkpoint_id in pins:
+                    reasons.append("pinned")
+                if str(row["loaded_version"]) in effective_versions:
+                    reasons.append("effective_version")
+                if checkpoint_id in recovery_refs:
+                    reasons.append("incomplete_recovery")
+                age_ms = now_ms - int(row["created_at_ms"])
+                if age_ms < min_age_ms:
+                    reasons.append("too_recent")
+                if reasons:
+                    kept_items.append(
+                        DawnKeptCheckpoint(
+                            checkpoint_id=checkpoint_id,
+                            reasons=tuple(reasons),
+                        )
+                    )
+                    kept_by_runtime[runtime_id_key] = (
+                        kept_by_runtime.get(runtime_id_key, 0) + 1
+                    )
+                else:
+                    candidates.append(dict(row))
+        return tuple(kept_items), candidates, kept_by_runtime
+
+    @staticmethod
+    def _record_orphan_failure(
+        connection: sqlite3.Connection, orphan_id: str, message: str
+    ) -> None:
+        connection.execute(
+            "UPDATE research_dawn_checkpoint_gc_orphans SET "
+            "attempts=attempts+1, last_error=? WHERE orphan_id=?",
+            (message[:500], orphan_id),
+        )
+
+    def _drain_gc_orphans(
+        self, connection: sqlite3.Connection, *, team_id: str
+    ) -> tuple[str, ...]:
+        """尽力删除已提交删除意图的孤儿文件；失败保留队列供重试与报告。"""
+
+        orphaned: list[str] = []
+        orphan_ids = [
+            str(row["orphan_id"])
+            for row in connection.execute(
+                "SELECT orphan_id FROM research_dawn_checkpoint_gc_orphans "
+                "WHERE team_id=? ORDER BY created_at, orphan_id",
+                (team_id,),
+            ).fetchall()
+        ]
+        for orphan_id in orphan_ids:
+            # 与 register_checkpoint 的文件所有权登记用同一写锁串行化，
+            # 避免检查无主后、unlink 前被另一团队重新登记同一物理文件。
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                row = connection.execute(
+                    "SELECT * FROM research_dawn_checkpoint_gc_orphans "
+                    "WHERE orphan_id=? AND team_id=?",
+                    (orphan_id, team_id),
+                ).fetchone()
+                if row is None:
+                    connection.execute("COMMIT")
+                    continue
+                owner = connection.execute(
+                    "SELECT 1 FROM research_dawn_checkpoint_files "
+                    "WHERE path_key=? "
+                    "OR (file_inode<>0 AND file_device=? AND file_inode=?)",
+                    (
+                        str(row["path_key"]),
+                        int(row["file_device"]),
+                        int(row["file_inode"]),
+                    ),
+                ).fetchone()
+                if owner is not None:
+                    connection.execute(
+                        "DELETE FROM research_dawn_checkpoint_gc_orphans "
+                        "WHERE orphan_id=?",
+                        (orphan_id,),
+                    )
+                    connection.execute("COMMIT")
+                    continue
+                relative = str(row["relative_path"])
+                fallback_path = str(
+                    self.checkpoint_root.joinpath(*relative.split("/"))
+                )
+                try:
+                    path = self._resolve_checkpoint_file(relative)
+                    resolved = path.resolve(strict=True)
+                    info = path.lstat()
+                except ResearchDawnCheckpointError as error:
+                    if error.reason == "path_missing":
+                        connection.execute(
+                            "DELETE FROM research_dawn_checkpoint_gc_orphans "
+                            "WHERE orphan_id=?",
+                            (orphan_id,),
+                        )
+                    else:
+                        self._record_orphan_failure(
+                            connection, orphan_id, str(error)
+                        )
+                        orphaned.append(fallback_path)
+                    connection.execute("COMMIT")
+                    continue
+                except OSError as error:
+                    self._record_orphan_failure(connection, orphan_id, str(error))
+                    orphaned.append(fallback_path)
+                    connection.execute("COMMIT")
+                    continue
+                if (
+                    stat.S_ISLNK(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0)
+                    & _WINDOWS_REPARSE_POINT_ATTRIBUTE
+                    or not stat.S_ISREG(info.st_mode)
+                    or self._path_key_for_path(resolved) != str(row["path_key"])
+                    or _sqlite_int64(info.st_dev) != int(row["file_device"])
+                    or _sqlite_int64(info.st_ino) != int(row["file_inode"])
+                    or int(info.st_size) != int(row["size_bytes"])
+                    or int(info.st_mtime_ns) != int(row["mtime_ns"])
+                ):
+                    connection.execute(
+                        "DELETE FROM research_dawn_checkpoint_gc_orphans "
+                        "WHERE orphan_id=?",
+                        (orphan_id,),
+                    )
+                else:
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        connection.execute(
+                            "DELETE FROM research_dawn_checkpoint_gc_orphans "
+                            "WHERE orphan_id=?",
+                            (orphan_id,),
+                        )
+                    except OSError as error:
+                        self._record_orphan_failure(
+                            connection, orphan_id, str(error)
+                        )
+                        orphaned.append(str(path))
+                    else:
+                        connection.execute(
+                            "DELETE FROM research_dawn_checkpoint_gc_orphans "
+                            "WHERE orphan_id=?",
+                            (orphan_id,),
+                        )
+                connection.execute("COMMIT")
+            except BaseException:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        return tuple(orphaned)
+
     def collect_checkpoint_garbage(
         self,
         *,
@@ -3826,237 +4839,178 @@ class ResearchDawnRuntimeService:
         keep_latest = _clean_positive_int(retention.keep_latest, "policy.keep_latest")
         min_age_ms = _clean_non_negative_int(retention.min_age_ms, "policy.min_age_ms")
 
+        initial_now_ms, _ = self._now_parts()
+        kept_items, candidates, _ = self._execute_read(
+            lambda connection: self._select_gc_snapshot(
+                connection,
+                team_id=team,
+                runtime_filter=runtime_filter,
+                keep_latest=keep_latest,
+                min_age_ms=min_age_ms,
+                now_ms=initial_now_ms,
+            )
+        )
+        verified: dict[tuple[str, str, str], _VerifiedCheckpointFile] = {}
+        for candidate in candidates:
+            checkpoint_key = (
+                str(candidate["team_id"]),
+                str(candidate["runtime_id"]),
+                str(candidate["checkpoint_id"]),
+            )
+            try:
+                verified[checkpoint_key] = self._verify_checkpoint_file_identity(
+                    relative_path=str(candidate["relative_path"]),
+                    sha256=str(candidate["sha256"]),
+                    size_bytes=int(candidate["size_bytes"]),
+                )
+            except ResearchDawnCheckpointError as error:
+                raise ResearchDawnRetentionError(
+                    f"GC 候选 {candidate['checkpoint_id']} 复核失败: {error}",
+                    reason="candidate_verification_failed",
+                ) from error
+
         connection = self._connect()
-        staged: list[tuple[sqlite3.Row, Path, Path]] = []
         deleted_ids: list[str] = []
-        kept_items: list[DawnKeptCheckpoint] = []
         orphaned: list[str] = []
         try:
             self._assert_schema(connection)
             connection.execute("BEGIN IMMEDIATE")
-            now_ms, now_iso = self._now_parts()
-            if runtime_filter is not None:
-                self._load_runtime(
-                    connection, team_id=team, runtime_id=runtime_filter
+            try:
+                now_ms, now_iso = self._now_parts()
+                kept_items, current_candidates, kept_by_runtime = (
+                    self._select_gc_snapshot(
+                        connection,
+                        team_id=team,
+                        runtime_filter=runtime_filter,
+                        keep_latest=keep_latest,
+                        min_age_ms=min_age_ms,
+                        now_ms=now_ms,
+                    )
                 )
-                runtime_rows = connection.execute(
-                    "SELECT * FROM research_dawn_runtimes "
-                    "WHERE team_id=? AND runtime_id=?",
-                    (team, runtime_filter),
-                ).fetchall()
-            else:
-                runtime_rows = connection.execute(
-                    "SELECT * FROM research_dawn_runtimes WHERE team_id=? "
-                    "ORDER BY runtime_id",
-                    (team,),
-                ).fetchall()
-            runtimes = {str(row["runtime_id"]): row for row in runtime_rows}
-            if not runtimes:
-                connection.execute("COMMIT")
-                return DawnCheckpointGcResult((), (), ())
-            if runtime_filter is not None:
-                checkpoint_rows = connection.execute(
-                    "SELECT rowid AS registration_order, * "
-                    "FROM research_dawn_checkpoints "
-                    "WHERE team_id=? AND runtime_id=? "
-                    "ORDER BY created_at_ms, rowid",
-                    (team, runtime_filter),
-                ).fetchall()
-            else:
-                checkpoint_rows = connection.execute(
-                    "SELECT rowid AS registration_order, * "
-                    "FROM research_dawn_checkpoints WHERE team_id=? "
-                    "ORDER BY runtime_id, created_at_ms, rowid",
-                    (team,),
-                ).fetchall()
-            by_runtime: dict[str, list[sqlite3.Row]] = {}
-            for row in checkpoint_rows:
-                by_runtime.setdefault(str(row["runtime_id"]), []).append(row)
-            candidates: list[sqlite3.Row] = []
-            kept_by_runtime: dict[str, int] = {}
-            for runtime_id_key, rows in by_runtime.items():
-                runtime_row = runtimes[runtime_id_key]
-                pins = {
-                    str(row["checkpoint_id"])
-                    for row in connection.execute(
-                        "SELECT checkpoint_id FROM research_dawn_checkpoint_pins "
-                        "WHERE team_id=? AND runtime_id=?",
-                        (team, runtime_id_key),
-                    ).fetchall()
-                }
-                recovery_refs = {
-                    str(row["checkpoint_id"])
-                    for row in connection.execute(
-                        "SELECT checkpoint_id FROM research_dawn_recovery_references "
-                        "WHERE team_id=? AND runtime_id=?",
-                        (team, runtime_id_key),
-                    ).fetchall()
-                }
-                keep_ids = {
-                    str(row["checkpoint_id"])
-                    for row in rows[-keep_latest:]
-                }
-                latest_id = str(rows[-1]["checkpoint_id"])
-                effective_versions = {str(runtime_row["desired_active_version"])}
-                if runtime_row["loaded_version"] is not None:
-                    effective_versions.add(str(runtime_row["loaded_version"]))
-                current_checkpoint = (
-                    str(runtime_row["current_checkpoint_id"])
-                    if runtime_row["current_checkpoint_id"] is not None
-                    else None
-                )
-                for row in rows:
-                    checkpoint_id = str(row["checkpoint_id"])
-                    reasons: list[str] = []
-                    if checkpoint_id == current_checkpoint:
-                        reasons.append("current")
-                    if checkpoint_id == latest_id:
-                        reasons.append("latest")
-                    elif checkpoint_id in keep_ids:
-                        reasons.append("keep_latest")
-                    if checkpoint_id in pins:
-                        reasons.append("pinned")
-                    if str(row["loaded_version"]) in effective_versions:
-                        reasons.append("effective_version")
-                    if checkpoint_id in recovery_refs:
-                        reasons.append("incomplete_recovery")
-                    age_ms = now_ms - int(row["created_at_ms"])
-                    if age_ms < min_age_ms:
-                        reasons.append("too_recent")
-                    if reasons:
-                        kept_items.append(
-                            DawnKeptCheckpoint(
-                                checkpoint_id=checkpoint_id,
-                                reasons=tuple(reasons),
+                verified_keys: list[tuple[str, str, str]] = []
+                for candidate in current_candidates:
+                    checkpoint_key = (
+                        str(candidate["team_id"]),
+                        str(candidate["runtime_id"]),
+                        str(candidate["checkpoint_id"]),
+                    )
+                    token = verified.get(checkpoint_key)
+                    if token is None:
+                        raise ResearchDawnRetentionError(
+                            "GC 候选集合在验证后发生变化，请重试",
+                            reason="candidate_set_changed",
+                        )
+                    try:
+                        self._recheck_verified_checkpoint_file(token)
+                    except ResearchDawnCheckpointError as error:
+                        raise ResearchDawnRetentionError(
+                            f"GC 候选 {candidate['checkpoint_id']} 复核失败: {error}",
+                            reason="candidate_verification_failed",
+                        ) from error
+                    verified_keys.append(checkpoint_key)
+                if current_candidates:
+                    deleted_by_runtime: dict[str, list[str]] = {}
+                    for candidate in current_candidates:
+                        checkpoint_key = (
+                            str(candidate["team_id"]),
+                            str(candidate["runtime_id"]),
+                            str(candidate["checkpoint_id"]),
+                        )
+                        token = verified[checkpoint_key]
+                        cursor = connection.execute(
+                            "DELETE FROM research_dawn_checkpoints "
+                            "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                            (
+                                candidate["team_id"],
+                                candidate["runtime_id"],
+                                candidate["checkpoint_id"],
+                            ),
+                        )
+                        if cursor.rowcount != 1:
+                            raise ResearchDawnRetentionError(
+                                "GC 删除检查点清单时未命中唯一记录",
+                                reason="delete_conflict",
                             )
+                        connection.execute(
+                            "INSERT INTO research_dawn_checkpoint_gc_orphans ("
+                            "orphan_id, team_id, runtime_id, checkpoint_id, "
+                            "relative_path, path_key, sha256, size_bytes, "
+                            "mtime_ns, file_device, file_inode, created_at"
+                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                _new_id("orphan"),
+                                candidate["team_id"],
+                                candidate["runtime_id"],
+                                candidate["checkpoint_id"],
+                                candidate["relative_path"],
+                                token.path_key,
+                                token.sha256,
+                                token.size_bytes,
+                                token.mtime_ns,
+                                token.device,
+                                token.inode,
+                                now_iso,
+                            ),
                         )
-                        kept_by_runtime[runtime_id_key] = (
-                            kept_by_runtime.get(runtime_id_key, 0) + 1
+                        deleted_ids.append(str(candidate["checkpoint_id"]))
+                        deleted_by_runtime.setdefault(
+                            str(candidate["runtime_id"]), []
+                        ).append(str(candidate["checkpoint_id"]))
+                    for runtime_id_key in sorted(deleted_by_runtime):
+                        runtime_row = self._load_runtime(
+                            connection, team_id=team, runtime_id=runtime_id_key
                         )
-                    else:
-                        candidates.append(row)
-            if not candidates:
+                        new_revision = int(runtime_row["revision"]) + 1
+                        connection.execute(
+                            "UPDATE research_dawn_runtimes SET revision=?, "
+                            "updated_at=? WHERE team_id=? AND runtime_id=?",
+                            (new_revision, now_iso, team, runtime_id_key),
+                        )
+                        runtime_deleted = deleted_by_runtime[runtime_id_key]
+                        self._append_history(
+                            connection,
+                            team_id=team,
+                            runtime_id=runtime_id_key,
+                            revision=new_revision,
+                            event_type="checkpoint_gc",
+                            status=str(runtime_row["status"]),
+                            actor_id=actor,
+                            details={
+                                "deletedCheckpointIds": runtime_deleted,
+                                "keptCount": kept_by_runtime.get(runtime_id_key, 0),
+                            },
+                            occurred_at=now_iso,
+                        )
+                        self._append_audit(
+                            connection,
+                            team_id=team,
+                            runtime_id=runtime_id_key,
+                            command="collect_checkpoint_garbage",
+                            actor_id=actor,
+                            details={
+                                "deletedCheckpointIds": runtime_deleted,
+                                "policy": {
+                                    "keepLatest": keep_latest,
+                                    "minAgeMs": min_age_ms,
+                                },
+                            },
+                            occurred_at=now_iso,
+                        )
                 connection.execute("COMMIT")
-                return DawnCheckpointGcResult((), tuple(kept_items), ())
-
-            candidate_paths: list[tuple[sqlite3.Row, Path]] = []
-            for row in candidates:
-                try:
-                    path = self._verify_checkpoint_file(
-                        relative_path=str(row["relative_path"]),
-                        sha256=str(row["sha256"]),
-                        size_bytes=int(row["size_bytes"]),
-                    )
-                except ResearchDawnCheckpointError as error:
-                    raise ResearchDawnRetentionError(
-                        f"GC 候选 {row['checkpoint_id']} 复核失败: {error}",
-                        reason="candidate_verification_failed",
-                    ) from error
-                candidate_paths.append((row, path))
-
-            for row, original_path in candidate_paths:
-                temp_path = original_path.with_name(
-                    f".{original_path.name}.gc-{uuid.uuid4().hex}.tmp"
-                )
-                try:
-                    os.replace(original_path, temp_path)
-                except OSError as error:
-                    raise ResearchDawnRetentionError(
-                        f"GC 暂存检查点文件失败: {error}", reason="stage_failed"
-                    ) from error
-                staged.append((row, original_path, temp_path))
-
-            affected_runtimes: set[str] = set()
-            for row, original_path, temp_path in staged:
-                cursor = connection.execute(
-                    "DELETE FROM research_dawn_checkpoints "
-                    "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
-                    (
-                        row["team_id"],
-                        row["runtime_id"],
-                        row["checkpoint_id"],
-                    ),
-                )
-                if cursor.rowcount != 1:
-                    raise ResearchDawnRetentionError(
-                        "GC 删除检查点清单时未命中唯一记录",
-                        reason="delete_conflict",
-                    )
-                deleted_ids.append(str(row["checkpoint_id"]))
-                affected_runtimes.add(str(row["runtime_id"]))
-            for runtime_id_key in sorted(affected_runtimes):
-                runtime_row = runtimes[runtime_id_key]
-                new_revision = int(runtime_row["revision"]) + 1
-                connection.execute(
-                    "UPDATE research_dawn_runtimes SET revision=?, updated_at=? "
-                    "WHERE team_id=? AND runtime_id=?",
-                    (new_revision, now_iso, team, runtime_id_key),
-                )
-                runtime_deleted = [
-                    str(row["checkpoint_id"])
-                    for row, _, _ in staged
-                    if str(row["runtime_id"]) == runtime_id_key
-                ]
-                self._append_history(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime_id_key,
-                    revision=new_revision,
-                    event_type="checkpoint_gc",
-                    status=str(runtime_row["status"]),
-                    actor_id=actor,
-                    details={
-                        "deletedCheckpointIds": runtime_deleted,
-                        "keptCount": kept_by_runtime.get(runtime_id_key, 0),
-                    },
-                    occurred_at=now_iso,
-                )
-                self._append_audit(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime_id_key,
-                    command="collect_checkpoint_garbage",
-                    actor_id=actor,
-                    details={
-                        "deletedCheckpointIds": runtime_deleted,
-                        "policy": {
-                            "keepLatest": keep_latest,
-                            "minAgeMs": min_age_ms,
-                        },
-                    },
-                    occurred_at=now_iso,
-                )
-            connection.execute("COMMIT")
-        except BaseException as error:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-            restore_failures: list[str] = []
-            for _, original_path, temp_path in reversed(staged):
-                try:
-                    os.replace(temp_path, original_path)
-                except OSError:
-                    restore_failures.append(str(temp_path))
-            if restore_failures:
+            except BaseException as error:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                if isinstance(error, ResearchDawnRuntimeError):
+                    raise
                 raise ResearchDawnRetentionError(
-                    "GC 失败且无法恢复暂存文件: " + ", ".join(restore_failures),
-                    reason="restore_failed",
+                    f"GC 事务失败: {error}", reason="gc_failed"
                 ) from error
-            if isinstance(error, ResearchDawnRuntimeError):
-                raise
-            raise ResearchDawnRetentionError(
-                f"GC 事务失败: {error}", reason="gc_failed"
-            ) from error
+            orphaned = list(self._drain_gc_orphans(connection, team_id=team))
         finally:
             connection.close()
-
-        for _, _, temp_path in staged:
-            try:
-                temp_path.unlink()
-            except OSError:
-                orphaned.append(str(temp_path))
         return DawnCheckpointGcResult(
             deleted_checkpoint_ids=tuple(deleted_ids),
-            kept=tuple(kept_items),
+            kept=kept_items,
             orphaned_files=tuple(orphaned),
         )
 
@@ -4227,6 +5181,958 @@ class ResearchDawnRuntimeService:
 
         return self._execute_write(mutate)
 
+    @staticmethod
+    def _load_adoption_row(
+        connection: sqlite3.Connection,
+        *,
+        team_id: str,
+        runtime_id: str,
+        decision_id: str,
+    ) -> sqlite3.Row | None:
+        return connection.execute(
+            "SELECT * FROM research_dawn_sleep_adoptions "
+            "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+            (team_id, runtime_id, decision_id),
+        ).fetchone()
+
+    @staticmethod
+    def _require_pending_sleep_row(
+        connection: sqlite3.Connection,
+        *,
+        team_id: str,
+        runtime_id: str,
+        decision_id: str,
+    ) -> tuple[sqlite3.Row, sqlite3.Row]:
+        runtime_row = ResearchDawnRuntimeService._load_runtime(
+            connection, team_id=team_id, runtime_id=runtime_id
+        )
+        if (
+            str(runtime_row["status"]) != "consolidating"
+            or runtime_row["active_sleep_decision_id"] is None
+            or str(runtime_row["active_sleep_decision_id"]) != decision_id
+        ):
+            raise ResearchDawnSleepError(
+                "当前没有与该 decision_id 匹配的未完成睡眠",
+                reason="no_pending_sleep",
+                runtime_id=runtime_id,
+                decision_id=decision_id,
+            )
+        sleep_row = connection.execute(
+            "SELECT * FROM research_dawn_sleep_requests "
+            "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+            (team_id, runtime_id, decision_id),
+        ).fetchone()
+        if sleep_row is None:
+            raise ResearchDawnSleepError(
+                "睡眠决议不存在",
+                reason="decision_not_found",
+                runtime_id=runtime_id,
+                decision_id=decision_id,
+            )
+        if str(sleep_row["status"]) != "pending":
+            raise ResearchDawnSleepError(
+                f"睡眠决议已结束: {sleep_row['status']}",
+                reason="already_resolved",
+                runtime_id=runtime_id,
+                decision_id=decision_id,
+            )
+        return runtime_row, sleep_row
+
+    def _sleep_snapshot_for_decision(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        team_id: str,
+        runtime_id: str,
+        decision_id: str,
+    ) -> DawnSleepRequestSnapshot:
+        sleep_row = connection.execute(
+            "SELECT * FROM research_dawn_sleep_requests "
+            "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+            (team_id, runtime_id, decision_id),
+        ).fetchone()
+        if sleep_row is None:
+            raise ResearchDawnNotFoundError("睡眠决议不存在或不属于当前 runtime")
+        adoption = self._load_adoption_row(
+            connection,
+            team_id=team_id,
+            runtime_id=runtime_id,
+            decision_id=decision_id,
+        )
+        return self._sleep_snapshot(sleep_row, adoption)
+
+    @staticmethod
+    def _validate_adoption_target(
+        connection: sqlite3.Connection,
+        *,
+        runtime_row: sqlite3.Row,
+        sleep_row: sqlite3.Row,
+        checkpoint_row: sqlite3.Row,
+        decision_id: str,
+        target_generation: int,
+        target_epoch: int,
+    ) -> None:
+        if str(sleep_row["status"]) != "pending":
+            raise ResearchDawnSleepError(
+                f"睡眠决议已结束: {sleep_row['status']}",
+                reason="already_resolved",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        checkpoint_id = str(checkpoint_row["checkpoint_id"])
+        binding = connection.execute(
+            "SELECT * FROM research_dawn_checkpoint_sleep_bindings "
+            "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+            (
+                str(checkpoint_row["team_id"]),
+                str(checkpoint_row["runtime_id"]),
+                checkpoint_id,
+            ),
+        ).fetchone()
+        if (
+            binding is None
+            or str(binding["decision_id"]) != decision_id
+            or str(binding["request_digest"]) != str(sleep_row["request_digest"])
+            or int(binding["source_revision"]) != int(sleep_row["source_revision"])
+            or str(binding["manifest_digest"])
+            != str(checkpoint_row["manifest_digest"])
+        ):
+            raise ResearchDawnSleepError(
+                "检查点不属于当前睡眠决议的不可变候选绑定",
+                reason="checkpoint_bound_to_other_decision",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        if int(checkpoint_row["session_revision"]) < int(
+            sleep_row["source_revision"]
+        ):
+            raise ResearchDawnSleepError(
+                "检查点 session_revision 早于睡眠 source_revision",
+                reason="stale_checkpoint_for_sleep",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        if (
+            target_generation <= int(runtime_row["runtime_generation"])
+            or target_epoch <= int(runtime_row["parameter_epoch"])
+        ):
+            raise ResearchDawnSleepError(
+                "adopted 的 generation 与 parameter_epoch 必须严格增长",
+                reason="stale_parameter_epoch",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        if (
+            int(checkpoint_row["runtime_generation"]) != target_generation
+            or int(checkpoint_row["parameter_epoch"]) != target_epoch
+        ):
+            raise ResearchDawnSleepError(
+                "决议给出的 generation/parameter_epoch 与检查点不一致",
+                reason="checkpoint_state_mismatch",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        reference = connection.execute(
+            "SELECT 1 FROM research_dawn_recovery_references "
+            "WHERE team_id=? AND runtime_id=? AND decision_id=? "
+            "AND checkpoint_id=?",
+            (
+                str(checkpoint_row["team_id"]),
+                str(checkpoint_row["runtime_id"]),
+                decision_id,
+                checkpoint_id,
+            ),
+        ).fetchone()
+        if reference is None:
+            raise ResearchDawnSleepError(
+                "checkpoint 未关联到当前未完成恢复",
+                reason="checkpoint_not_associated",
+                runtime_id=str(runtime_row["runtime_id"]),
+                decision_id=decision_id,
+            )
+        checkpoint_manifest = _manifest_from_json(
+            checkpoint_row["compatibility_manifest_json"]
+        )
+        registered_manifest = _manifest_from_json(
+            runtime_row["compatibility_manifest_json"]
+        )
+        if checkpoint_manifest is None or registered_manifest is None:
+            raise ResearchDawnSchemaError("runtime 或 checkpoint 缺少兼容清单")
+        _assert_compatible(registered_manifest, checkpoint_manifest)
+
+    @staticmethod
+    def _normalize_adoption_receipt(
+        receipt: DawnSleepAdoptionReceipt | Mapping[str, Any],
+    ) -> DawnSleepAdoptionReceipt:
+        if isinstance(receipt, DawnSleepAdoptionReceipt):
+            raw: Mapping[str, Any] = {
+                "receipt_id": receipt.receipt_id,
+                "decision_id": receipt.decision_id,
+                "checkpoint_id": receipt.checkpoint_id,
+                "runtime_generation": receipt.runtime_generation,
+                "parameter_epoch": receipt.parameter_epoch,
+                "loaded_version": receipt.loaded_version,
+                "checkpoint_sha256": receipt.checkpoint_sha256,
+            }
+        elif isinstance(receipt, Mapping):
+            raw = receipt
+        else:
+            raise ResearchDawnValidationError(
+                "receipt 必须是 DawnSleepAdoptionReceipt 或对象"
+            )
+        required = {
+            "receipt_id",
+            "decision_id",
+            "checkpoint_id",
+            "runtime_generation",
+            "parameter_epoch",
+            "loaded_version",
+            "checkpoint_sha256",
+        }
+        missing = sorted(required - set(raw))
+        if missing:
+            raise ResearchDawnValidationError(f"receipt 缺少字段: {missing}")
+        unknown = sorted(set(raw) - required)
+        if unknown:
+            raise ResearchDawnValidationError(f"receipt 含未知字段: {unknown}")
+        return DawnSleepAdoptionReceipt(
+            receipt_id=_clean_identifier(
+                raw["receipt_id"], "receipt.receipt_id", max_length=256
+            ),
+            decision_id=_clean_identifier(
+                raw["decision_id"], "receipt.decision_id", max_length=256
+            ),
+            checkpoint_id=_clean_identifier(
+                raw["checkpoint_id"], "receipt.checkpoint_id"
+            ),
+            runtime_generation=_clean_positive_int(
+                raw["runtime_generation"], "receipt.runtime_generation"
+            ),
+            parameter_epoch=_clean_positive_int(
+                raw["parameter_epoch"], "receipt.parameter_epoch"
+            ),
+            loaded_version=_clean_identifier(
+                raw["loaded_version"], "receipt.loaded_version", max_length=256
+            ),
+            checkpoint_sha256=_normalize_sha256(
+                raw["checkpoint_sha256"], "receipt.checkpoint_sha256"
+            ),
+        )
+
+    @staticmethod
+    def _assert_receipt_matches_adoption(
+        receipt: DawnSleepAdoptionReceipt,
+        adoption_row: sqlite3.Row,
+        *,
+        runtime_id: str,
+    ) -> None:
+        if (
+            receipt.decision_id != str(adoption_row["decision_id"])
+            or receipt.checkpoint_id != str(adoption_row["checkpoint_id"])
+            or receipt.runtime_generation
+            != int(adoption_row["target_runtime_generation"])
+            or receipt.parameter_epoch
+            != int(adoption_row["target_parameter_epoch"])
+            or receipt.loaded_version
+            != str(adoption_row["target_loaded_version"])
+            or receipt.checkpoint_sha256
+            != str(adoption_row["target_checkpoint_sha256"])
+        ):
+            raise ResearchDawnSleepError(
+                "加载回执的 decision/checkpoint/generation/epoch/version/摘要与采纳目标不一致",
+                reason="receipt_mismatch",
+                runtime_id=runtime_id,
+                decision_id=receipt.decision_id,
+            )
+
+    def begin_sleep_adoption(
+        self,
+        *,
+        team_id: str,
+        runtime_id: str,
+        holder_id: str,
+        fencing_epoch: int,
+        decision_id: str,
+        checkpoint_id: str,
+        new_runtime_generation: int,
+        new_parameter_epoch: int,
+    ) -> DawnSleepRequestSnapshot:
+        """阶段一：记录加载目标并保持 consolidating，等待真实加载回执。"""
+
+        team = _clean_identifier(team_id, "team_id")
+        runtime = _clean_identifier(runtime_id, "runtime_id")
+        holder = _clean_identifier(holder_id, "holder_id", max_length=256)
+        epoch = _clean_positive_int(fencing_epoch, "fencing_epoch")
+        decision_key = _clean_identifier(decision_id, "decision_id", max_length=256)
+        checkpoint = _clean_identifier(checkpoint_id, "checkpoint_id")
+        target_generation = _clean_positive_int(
+            new_runtime_generation, "new_runtime_generation"
+        )
+        target_epoch = _clean_positive_int(
+            new_parameter_epoch, "new_parameter_epoch"
+        )
+
+        def preflight(
+            connection: sqlite3.Connection,
+        ) -> tuple[str, int, str, str, str]:
+            runtime_row = self._load_runtime(
+                connection, team_id=team, runtime_id=runtime
+            )
+            sleep_row = connection.execute(
+                "SELECT * FROM research_dawn_sleep_requests "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (team, runtime, decision_key),
+            ).fetchone()
+            if (
+                str(runtime_row["status"]) != "consolidating"
+                or runtime_row["active_sleep_decision_id"] is None
+                or str(runtime_row["active_sleep_decision_id"]) != decision_key
+            ):
+                raise ResearchDawnSleepError(
+                    "当前没有与该 decision_id 匹配的未完成睡眠",
+                    reason="no_pending_sleep",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            if sleep_row is None:
+                raise ResearchDawnSleepError(
+                    "睡眠决议不存在",
+                    reason="decision_not_found",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            checkpoint_row = connection.execute(
+                "SELECT * FROM research_dawn_checkpoints "
+                "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                (team, runtime, checkpoint),
+            ).fetchone()
+            if checkpoint_row is None:
+                raise ResearchDawnSleepError(
+                    "采纳决议引用的 checkpoint 不存在",
+                    reason="checkpoint_not_found",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            self._validate_adoption_target(
+                connection,
+                runtime_row=runtime_row,
+                sleep_row=sleep_row,
+                checkpoint_row=checkpoint_row,
+                decision_id=decision_key,
+                target_generation=target_generation,
+                target_epoch=target_epoch,
+            )
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is not None:
+                state = str(adoption["state"])
+                if state in {"confirmed", "cancelled"}:
+                    raise ResearchDawnSleepError(
+                        f"采纳流程已结束: {state}",
+                        reason="already_resolved",
+                        runtime_id=runtime,
+                        decision_id=decision_key,
+                    )
+                if state == "loading":
+                    same_target = (
+                        str(adoption["checkpoint_id"]) == checkpoint
+                        and int(adoption["target_runtime_generation"])
+                        == target_generation
+                        and int(adoption["target_parameter_epoch"]) == target_epoch
+                        and str(adoption["checkpoint_manifest_digest"])
+                        == str(checkpoint_row["manifest_digest"])
+                    )
+                    if not same_target:
+                        raise ResearchDawnSleepError(
+                            "已有另一个加载目标正在等待回执",
+                            reason="adoption_in_progress",
+                            runtime_id=runtime,
+                            decision_id=decision_key,
+                        )
+            return (
+                str(checkpoint_row["relative_path"]),
+                int(checkpoint_row["size_bytes"]),
+                str(checkpoint_row["sha256"]),
+                str(checkpoint_row["loaded_version"]),
+                str(runtime_row["model_id"]),
+            )
+
+        relative_path, size_bytes, sha256, loaded_version, model_id = (
+            self._execute_read(preflight)
+        )
+        self._authorize_artifact(
+            team_id=team,
+            model_id=model_id,
+            version_id=loaded_version,
+            artifact_digest=sha256,
+        )
+        verified_file = self._verify_checkpoint_file_identity(
+            relative_path=relative_path,
+            sha256=sha256,
+            size_bytes=size_bytes,
+        )
+
+        def mutate(
+            connection: sqlite3.Connection, now_ms: int, now_iso: str
+        ) -> DawnSleepRequestSnapshot:
+            _, lease_row = self._require_active_lease(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                holder_id=holder,
+                fencing_epoch=epoch,
+                now_ms=now_ms,
+                command="begin_sleep_adoption",
+                allow_consolidating=True,
+            )
+            self._recheck_verified_checkpoint_file(verified_file)
+            runtime_row, sleep_row = self._require_pending_sleep_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            checkpoint_row = connection.execute(
+                "SELECT * FROM research_dawn_checkpoints "
+                "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                (team, runtime, checkpoint),
+            ).fetchone()
+            if checkpoint_row is None:
+                raise ResearchDawnSleepError(
+                    "采纳决议引用的 checkpoint 不存在",
+                    reason="checkpoint_not_found",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            self._validate_adoption_target(
+                connection,
+                runtime_row=runtime_row,
+                sleep_row=sleep_row,
+                checkpoint_row=checkpoint_row,
+                decision_id=decision_key,
+                target_generation=target_generation,
+                target_epoch=target_epoch,
+            )
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is not None:
+                state = str(adoption["state"])
+                if state in {"confirmed", "cancelled"}:
+                    raise ResearchDawnSleepError(
+                        f"采纳流程已结束: {state}",
+                        reason="already_resolved",
+                        runtime_id=runtime,
+                        decision_id=decision_key,
+                    )
+                if state == "loading":
+                    same_target = (
+                        str(adoption["checkpoint_id"]) == checkpoint
+                        and int(adoption["target_runtime_generation"])
+                        == target_generation
+                        and int(adoption["target_parameter_epoch"]) == target_epoch
+                        and str(adoption["checkpoint_manifest_digest"])
+                        == str(checkpoint_row["manifest_digest"])
+                    )
+                    if not same_target:
+                        raise ResearchDawnSleepError(
+                            "已有另一个加载目标正在等待回执",
+                            reason="adoption_in_progress",
+                            runtime_id=runtime,
+                            decision_id=decision_key,
+                        )
+                    if (
+                        str(adoption["started_holder_id"]) == holder
+                        and str(adoption["started_lease_id"])
+                        == str(lease_row["lease_id"])
+                        and int(adoption["started_fencing_epoch"]) == epoch
+                    ):
+                        return self._sleep_snapshot(sleep_row, adoption)
+            target_values = (
+                checkpoint,
+                target_generation,
+                target_epoch,
+                str(checkpoint_row["loaded_version"]),
+                str(checkpoint_row["sha256"]),
+                str(checkpoint_row["manifest_digest"]),
+                str(sleep_row["request_digest"]),
+                now_iso,
+                holder,
+                holder,
+                str(lease_row["lease_id"]),
+                epoch,
+                now_iso,
+            )
+            if adoption is None:
+                connection.execute(
+                    "INSERT INTO research_dawn_sleep_adoptions ("
+                    "team_id, runtime_id, decision_id, checkpoint_id, "
+                    "target_runtime_generation, target_parameter_epoch, "
+                    "target_loaded_version, target_checkpoint_sha256, "
+                    "checkpoint_manifest_digest, sleep_request_digest, state, "
+                    "started_at, started_by, started_holder_id, started_lease_id, "
+                    "started_fencing_epoch, updated_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'loading', ?, ?, ?, ?, ?, ?)",
+                    (team, runtime, decision_key, *target_values),
+                )
+            else:
+                connection.execute(
+                    "UPDATE research_dawn_sleep_adoptions SET checkpoint_id=?, "
+                    "target_runtime_generation=?, target_parameter_epoch=?, "
+                    "target_loaded_version=?, target_checkpoint_sha256=?, "
+                    "checkpoint_manifest_digest=?, sleep_request_digest=?, "
+                    "state='loading', started_at=?, started_by=?, "
+                    "started_holder_id=?, started_lease_id=?, "
+                    "started_fencing_epoch=?, updated_at=?, receipt_id=NULL, "
+                    "confirmed_at=NULL, confirmed_holder_id=NULL, "
+                    "confirmed_lease_id=NULL, confirmed_fencing_epoch=NULL, "
+                    "failure_reason=NULL "
+                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                    (*target_values, team, runtime, decision_key),
+                )
+            connection.execute(
+                "INSERT OR IGNORE INTO research_dawn_recovery_references ("
+                "team_id, runtime_id, decision_id, checkpoint_id, created_at"
+                ") VALUES (?, ?, ?, ?, ?)",
+                (team, runtime, decision_key, checkpoint, now_iso),
+            )
+            new_revision = int(runtime_row["revision"]) + 1
+            connection.execute(
+                "UPDATE research_dawn_runtimes SET revision=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=?",
+                (new_revision, now_iso, team, runtime),
+            )
+            self._append_history(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                revision=new_revision,
+                event_type="sleep_adoption_started",
+                status="consolidating",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={
+                    "decisionId": decision_key,
+                    "checkpointId": checkpoint,
+                    "runtimeGeneration": target_generation,
+                    "parameterEpoch": target_epoch,
+                },
+                occurred_at=now_iso,
+            )
+            self._append_audit(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                command="begin_sleep_adoption",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={
+                    "decisionId": decision_key,
+                    "checkpointId": checkpoint,
+                    "runtimeGeneration": target_generation,
+                    "parameterEpoch": target_epoch,
+                },
+                occurred_at=now_iso,
+            )
+            return self._sleep_snapshot_for_decision(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+
+        return self._execute_write(mutate)
+
+    def abort_sleep_adoption(
+        self,
+        *,
+        team_id: str,
+        runtime_id: str,
+        holder_id: str,
+        fencing_epoch: int,
+        decision_id: str,
+        reason: str,
+    ) -> DawnSleepRequestSnapshot:
+        """加载失败或取消时保留可重试的 consolidating 状态。"""
+
+        team = _clean_identifier(team_id, "team_id")
+        runtime = _clean_identifier(runtime_id, "runtime_id")
+        holder = _clean_identifier(holder_id, "holder_id", max_length=256)
+        epoch = _clean_positive_int(fencing_epoch, "fencing_epoch")
+        decision_key = _clean_identifier(decision_id, "decision_id", max_length=256)
+        failure_reason = _clean_text(reason, "reason", max_length=512)
+
+        def mutate(
+            connection: sqlite3.Connection, now_ms: int, now_iso: str
+        ) -> DawnSleepRequestSnapshot:
+            _, lease_row = self._require_active_lease(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                holder_id=holder,
+                fencing_epoch=epoch,
+                now_ms=now_ms,
+                command="abort_sleep_adoption",
+                allow_consolidating=True,
+            )
+            runtime_row, sleep_row = self._require_pending_sleep_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is None:
+                raise ResearchDawnSleepError(
+                    "当前没有等待加载回执的采纳流程",
+                    reason="no_loading_adoption",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            state = str(adoption["state"])
+            if state == "failed":
+                if str(adoption["failure_reason"]) == failure_reason:
+                    return self._sleep_snapshot(sleep_row, adoption)
+                raise ResearchDawnSleepError(
+                    "采纳流程已标记为失败，可重新发起 begin_sleep_adoption",
+                    reason="adoption_not_loading",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            if state != "loading":
+                raise ResearchDawnSleepError(
+                    f"采纳流程当前状态不可中止: {state}",
+                    reason="adoption_not_loading",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            connection.execute(
+                "UPDATE research_dawn_sleep_adoptions SET state='failed', "
+                "failure_reason=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (failure_reason, now_iso, team, runtime, decision_key),
+            )
+            new_revision = int(runtime_row["revision"]) + 1
+            connection.execute(
+                "UPDATE research_dawn_runtimes SET revision=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=?",
+                (new_revision, now_iso, team, runtime),
+            )
+            self._append_history(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                revision=new_revision,
+                event_type="sleep_adoption_failed",
+                status="consolidating",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={
+                    "decisionId": decision_key,
+                    "checkpointId": str(adoption["checkpoint_id"]),
+                    "reason": failure_reason,
+                },
+                occurred_at=now_iso,
+            )
+            self._append_audit(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                command="abort_sleep_adoption",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={
+                    "decisionId": decision_key,
+                    "checkpointId": str(adoption["checkpoint_id"]),
+                    "reason": failure_reason,
+                },
+                occurred_at=now_iso,
+            )
+            return self._sleep_snapshot_for_decision(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+
+        return self._execute_write(mutate)
+
+    def confirm_sleep_adoption(
+        self,
+        *,
+        team_id: str,
+        runtime_id: str,
+        holder_id: str,
+        fencing_epoch: int,
+        decision_id: str,
+        receipt: DawnSleepAdoptionReceipt | Mapping[str, Any],
+    ) -> DawnSleepRequestSnapshot:
+        """阶段二：只有当前围栏持有者提交匹配目标的加载成功回执才提交 awake。"""
+
+        team = _clean_identifier(team_id, "team_id")
+        runtime = _clean_identifier(runtime_id, "runtime_id")
+        holder = _clean_identifier(holder_id, "holder_id", max_length=256)
+        epoch = _clean_positive_int(fencing_epoch, "fencing_epoch")
+        decision_key = _clean_identifier(decision_id, "decision_id", max_length=256)
+        normalized_receipt = self._normalize_adoption_receipt(receipt)
+
+        def preflight(
+            connection: sqlite3.Connection,
+        ) -> tuple[str, int, str, str, str]:
+            runtime_row, _ = self._require_pending_sleep_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is None or str(adoption["state"]) != "loading":
+                raise ResearchDawnSleepError(
+                    "当前没有等待加载回执的采纳流程",
+                    reason="no_loading_adoption",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            self._assert_receipt_matches_adoption(
+                normalized_receipt, adoption, runtime_id=runtime
+            )
+            checkpoint_row = connection.execute(
+                "SELECT * FROM research_dawn_checkpoints "
+                "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                (team, runtime, str(adoption["checkpoint_id"])),
+            ).fetchone()
+            if checkpoint_row is None:
+                raise ResearchDawnSleepError(
+                    "采纳目标 checkpoint 不存在",
+                    reason="checkpoint_not_found",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            return (
+                str(checkpoint_row["relative_path"]),
+                int(checkpoint_row["size_bytes"]),
+                str(checkpoint_row["sha256"]),
+                str(checkpoint_row["loaded_version"]),
+                str(runtime_row["model_id"]),
+            )
+
+        (
+            relative_path,
+            size_bytes,
+            checkpoint_sha256,
+            loaded_version,
+            model_id,
+        ) = self._execute_read(preflight)
+        self._authorize_artifact(
+            team_id=team,
+            model_id=model_id,
+            version_id=loaded_version,
+            artifact_digest=checkpoint_sha256,
+        )
+        verified_file = self._verify_checkpoint_file_identity(
+            relative_path=relative_path,
+            sha256=checkpoint_sha256,
+            size_bytes=size_bytes,
+        )
+
+        def mutate(
+            connection: sqlite3.Connection, now_ms: int, now_iso: str
+        ) -> DawnSleepRequestSnapshot:
+            _, lease_row = self._require_active_lease(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                holder_id=holder,
+                fencing_epoch=epoch,
+                now_ms=now_ms,
+                command="confirm_sleep_adoption",
+                allow_consolidating=True,
+            )
+            self._recheck_verified_checkpoint_file(verified_file)
+            runtime_row, sleep_row = self._require_pending_sleep_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is None or str(adoption["state"]) != "loading":
+                raise ResearchDawnSleepError(
+                    "当前没有等待加载回执的采纳流程",
+                    reason="no_loading_adoption",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            if (
+                str(adoption["started_holder_id"]) != holder
+                or str(adoption["started_lease_id"]) != str(lease_row["lease_id"])
+                or int(adoption["started_fencing_epoch"]) != epoch
+            ):
+                raise ResearchDawnSleepError(
+                    "加载回执必须由发起本次采纳目标的当前租约持有者提交",
+                    reason="adoption_lease_mismatch",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            self._assert_receipt_matches_adoption(
+                normalized_receipt, adoption, runtime_id=runtime
+            )
+            checkpoint_row = connection.execute(
+                "SELECT * FROM research_dawn_checkpoints "
+                "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
+                (team, runtime, str(adoption["checkpoint_id"])),
+            ).fetchone()
+            if checkpoint_row is None:
+                raise ResearchDawnSleepError(
+                    "采纳目标 checkpoint 不存在",
+                    reason="checkpoint_not_found",
+                    runtime_id=runtime,
+                    decision_id=decision_key,
+                )
+            self._validate_adoption_target(
+                connection,
+                runtime_row=runtime_row,
+                sleep_row=sleep_row,
+                checkpoint_row=checkpoint_row,
+                decision_id=decision_key,
+                target_generation=int(adoption["target_runtime_generation"]),
+                target_epoch=int(adoption["target_parameter_epoch"]),
+            )
+            connection.execute(
+                "UPDATE research_dawn_sleep_adoptions SET state='confirmed', "
+                "receipt_id=?, confirmed_at=?, confirmed_holder_id=?, "
+                "confirmed_lease_id=?, confirmed_fencing_epoch=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (
+                    normalized_receipt.receipt_id,
+                    now_iso,
+                    holder,
+                    lease_row["lease_id"],
+                    epoch,
+                    now_iso,
+                    team,
+                    runtime,
+                    decision_key,
+                ),
+            )
+            connection.execute(
+                "UPDATE research_dawn_sleep_requests SET status='adopted', "
+                "resolved_at=?, resolved_holder_id=?, "
+                "resolved_fencing_epoch=?, resolution_checkpoint_id=?, "
+                "new_runtime_generation=?, new_parameter_epoch=?, reason=? "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (
+                    now_iso,
+                    holder,
+                    epoch,
+                    str(adoption["checkpoint_id"]),
+                    int(adoption["target_runtime_generation"]),
+                    int(adoption["target_parameter_epoch"]),
+                    None,
+                    team,
+                    runtime,
+                    decision_key,
+                ),
+            )
+            connection.execute(
+                "DELETE FROM research_dawn_recovery_references "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (team, runtime, decision_key),
+            )
+            new_revision = int(runtime_row["revision"]) + 1
+            connection.execute(
+                "UPDATE research_dawn_runtimes SET loaded_version=?, "
+                "loaded_manifest_json=?, loaded_artifact_digest=?, "
+                "runtime_generation=?, parameter_epoch=?, status='awake', "
+                "active_sleep_decision_id=NULL, current_checkpoint_id=?, "
+                "revision=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=?",
+                (
+                    str(checkpoint_row["loaded_version"]),
+                    str(checkpoint_row["compatibility_manifest_json"]),
+                    str(checkpoint_row["sha256"]),
+                    int(adoption["target_runtime_generation"]),
+                    int(adoption["target_parameter_epoch"]),
+                    str(adoption["checkpoint_id"]),
+                    new_revision,
+                    now_iso,
+                    team,
+                    runtime,
+                ),
+            )
+            details = {
+                "decisionId": decision_key,
+                "checkpointId": str(adoption["checkpoint_id"]),
+                "loadedVersion": str(checkpoint_row["loaded_version"]),
+                "runtimeGeneration": int(adoption["target_runtime_generation"]),
+                "parameterEpoch": int(adoption["target_parameter_epoch"]),
+                "receiptId": normalized_receipt.receipt_id,
+            }
+            self._append_history(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                revision=new_revision,
+                event_type="sleep_adopted",
+                status="awake",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details=details,
+                occurred_at=now_iso,
+            )
+            self._append_audit(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                command="confirm_sleep_adoption",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details=details,
+                occurred_at=now_iso,
+            )
+            return self._sleep_snapshot_for_decision(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+
+        return self._execute_write(mutate)
+
     def resolve_sleep(
         self,
         *,
@@ -4249,43 +6155,26 @@ class ResearchDawnRuntimeService:
         normalized_decision = _clean_identifier(decision, "decision").lower()
         if normalized_decision not in {"adopted", "rejected"}:
             raise ResearchDawnValidationError("decision 必须是 adopted 或 rejected")
-        normalized_checkpoint = (
-            _clean_identifier(checkpoint_id, "checkpoint_id")
-            if checkpoint_id is not None
-            else None
-        )
-        new_generation = (
-            _clean_positive_int(new_runtime_generation, "new_runtime_generation")
-            if new_runtime_generation is not None
-            else None
-        )
-        new_epoch = (
-            _clean_positive_int(new_parameter_epoch, "new_parameter_epoch")
-            if new_parameter_epoch is not None
-            else None
-        )
-        normalized_reason = _clean_optional_text(reason, "reason")
         if normalized_decision == "adopted":
-            if (
-                normalized_checkpoint is None
-                or new_generation is None
-                or new_epoch is None
-            ):
-                raise ResearchDawnValidationError(
-                    "adopted 决议必须提供 checkpoint_id、新 generation 与新 parameter_epoch"
-                )
-        elif any(
+            raise ResearchDawnSleepError(
+                "adopted 必须通过 begin_sleep_adoption 与 confirm_sleep_adoption 两阶段完成",
+                reason="two_phase_adoption_required",
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+        if any(
             value is not None
-            for value in (normalized_checkpoint, new_generation, new_epoch)
+            for value in (checkpoint_id, new_runtime_generation, new_parameter_epoch)
         ):
             raise ResearchDawnValidationError(
                 "rejected 决议不能携带 adopted 检查点或新 epoch"
             )
+        normalized_reason = _clean_optional_text(reason, "reason")
 
         def mutate(
             connection: sqlite3.Connection, now_ms: int, now_iso: str
         ) -> DawnSleepRequestSnapshot:
-            runtime_row, lease_row = self._require_active_lease(
+            _, lease_row = self._require_active_lease(
                 connection,
                 team_id=team,
                 runtime_id=runtime,
@@ -4295,245 +6184,99 @@ class ResearchDawnRuntimeService:
                 command="resolve_sleep",
                 allow_consolidating=True,
             )
-            if (
-                str(runtime_row["status"]) != "consolidating"
-                or runtime_row["active_sleep_decision_id"] is None
-                or str(runtime_row["active_sleep_decision_id"]) != decision_key
-            ):
-                raise ResearchDawnSleepError(
-                    "当前没有与该 decision_id 匹配的未完成睡眠",
-                    reason="no_pending_sleep",
-                    runtime_id=runtime,
-                    decision_id=decision_key,
-                )
-            sleep_row = connection.execute(
-                "SELECT * FROM research_dawn_sleep_requests "
+            runtime_row, _ = self._require_pending_sleep_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            final_reason = normalized_reason or "rejected"
+            adoption = self._load_adoption_row(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
+            if adoption is not None:
+                state = str(adoption["state"])
+                if state == "confirmed":
+                    raise ResearchDawnSleepError(
+                        "采纳流程已确认，不能再拒绝",
+                        reason="already_resolved",
+                        runtime_id=runtime,
+                        decision_id=decision_key,
+                    )
+                if state in {"loading", "failed"}:
+                    connection.execute(
+                        "UPDATE research_dawn_sleep_adoptions SET "
+                        "state='cancelled', failure_reason=COALESCE("
+                        "failure_reason, ?), updated_at=? "
+                        "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                        (final_reason, now_iso, team, runtime, decision_key),
+                    )
+            connection.execute(
+                "UPDATE research_dawn_sleep_requests SET status='rejected', "
+                "resolved_at=?, resolved_holder_id=?, "
+                "resolved_fencing_epoch=?, reason=? "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (
+                    now_iso,
+                    holder,
+                    epoch,
+                    final_reason,
+                    team,
+                    runtime,
+                    decision_key,
+                ),
+            )
+            connection.execute(
+                "DELETE FROM research_dawn_recovery_references "
                 "WHERE team_id=? AND runtime_id=? AND decision_id=?",
                 (team, runtime, decision_key),
-            ).fetchone()
-            if sleep_row is None:
-                raise ResearchDawnSleepError(
-                    "睡眠决议不存在",
-                    reason="decision_not_found",
-                    runtime_id=runtime,
-                    decision_id=decision_key,
-                )
-            if str(sleep_row["status"]) != "pending":
-                raise ResearchDawnSleepError(
-                    f"睡眠决议已结束: {sleep_row['status']}",
-                    reason="already_resolved",
-                    runtime_id=runtime,
-                    decision_id=decision_key,
-                )
+            )
             new_revision = int(runtime_row["revision"]) + 1
-            if normalized_decision == "rejected":
-                final_reason = normalized_reason or "rejected"
-                connection.execute(
-                    "UPDATE research_dawn_sleep_requests SET status='rejected', "
-                    "resolved_at=?, resolved_holder_id=?, "
-                    "resolved_fencing_epoch=?, reason=? "
-                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
-                    (
-                        now_iso,
-                        holder,
-                        epoch,
-                        final_reason,
-                        team,
-                        runtime,
-                        decision_key,
-                    ),
-                )
-                connection.execute(
-                    "DELETE FROM research_dawn_recovery_references "
-                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
-                    (team, runtime, decision_key),
-                )
-                connection.execute(
-                    "UPDATE research_dawn_runtimes SET status='awake', "
-                    "active_sleep_decision_id=NULL, revision=?, updated_at=? "
-                    "WHERE team_id=? AND runtime_id=?",
-                    (new_revision, now_iso, team, runtime),
-                )
-                self._append_history(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime,
-                    revision=new_revision,
-                    event_type="sleep_rejected",
-                    status="awake",
-                    actor_id=holder,
-                    holder_id=holder,
-                    lease_id=str(lease_row["lease_id"]),
-                    fencing_epoch=epoch,
-                    details={
-                        "decisionId": decision_key,
-                        "reason": final_reason,
-                        "parameterEpoch": int(runtime_row["parameter_epoch"]),
-                    },
-                    occurred_at=now_iso,
-                )
-                self._append_audit(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime,
-                    command="resolve_sleep_rejected",
-                    actor_id=holder,
-                    holder_id=holder,
-                    lease_id=str(lease_row["lease_id"]),
-                    fencing_epoch=epoch,
-                    details={"decisionId": decision_key, "reason": final_reason},
-                    occurred_at=now_iso,
-                )
-            else:
-                checkpoint_row = connection.execute(
-                    "SELECT * FROM research_dawn_checkpoints "
-                    "WHERE team_id=? AND runtime_id=? AND checkpoint_id=?",
-                    (team, runtime, normalized_checkpoint),
-                ).fetchone()
-                if checkpoint_row is None:
-                    raise ResearchDawnSleepError(
-                        "adopted 决议引用的 checkpoint 不存在",
-                        reason="checkpoint_not_found",
-                        runtime_id=runtime,
-                        decision_id=decision_key,
-                    )
-                reference = connection.execute(
-                    "SELECT 1 FROM research_dawn_recovery_references "
-                    "WHERE team_id=? AND runtime_id=? AND decision_id=? "
-                    "AND checkpoint_id=?",
-                    (team, runtime, decision_key, normalized_checkpoint),
-                ).fetchone()
-                if reference is None:
-                    raise ResearchDawnSleepError(
-                        "checkpoint 未关联到当前未完成恢复",
-                        reason="checkpoint_not_associated",
-                        runtime_id=runtime,
-                        decision_id=decision_key,
-                    )
-                if (
-                    int(checkpoint_row["runtime_generation"]) != new_generation
-                    or int(checkpoint_row["parameter_epoch"]) != new_epoch
-                ):
-                    raise ResearchDawnSleepError(
-                        "决议给出的 generation/parameter_epoch 与检查点不一致",
-                        reason="checkpoint_state_mismatch",
-                        runtime_id=runtime,
-                        decision_id=decision_key,
-                    )
-                if (
-                    new_generation <= int(runtime_row["runtime_generation"])
-                    or new_epoch <= int(runtime_row["parameter_epoch"])
-                ):
-                    raise ResearchDawnSleepError(
-                        "adopted 的 generation 与 parameter_epoch 必须严格增长",
-                        reason="stale_parameter_epoch",
-                        runtime_id=runtime,
-                        decision_id=decision_key,
-                    )
-                checkpoint_manifest = _manifest_from_json(
-                    checkpoint_row["compatibility_manifest_json"]
-                )
-                registered_manifest = _manifest_from_json(
-                    runtime_row["compatibility_manifest_json"]
-                )
-                if checkpoint_manifest is None or registered_manifest is None:
-                    raise ResearchDawnSchemaError("runtime 或 checkpoint 缺少兼容清单")
-                _assert_compatible(registered_manifest, checkpoint_manifest)
-                self._verify_checkpoint_file(
-                    relative_path=str(checkpoint_row["relative_path"]),
-                    sha256=str(checkpoint_row["sha256"]),
-                    size_bytes=int(checkpoint_row["size_bytes"]),
-                )
-                checkpoint_manifest_json = self._compatibility_json(
-                    checkpoint_manifest
-                )
-                connection.execute(
-                    "UPDATE research_dawn_sleep_requests SET status='adopted', "
-                    "resolved_at=?, resolved_holder_id=?, "
-                    "resolved_fencing_epoch=?, resolution_checkpoint_id=?, "
-                    "new_runtime_generation=?, new_parameter_epoch=?, reason=? "
-                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
-                    (
-                        now_iso,
-                        holder,
-                        epoch,
-                        normalized_checkpoint,
-                        new_generation,
-                        new_epoch,
-                        normalized_reason,
-                        team,
-                        runtime,
-                        decision_key,
-                    ),
-                )
-                connection.execute(
-                    "DELETE FROM research_dawn_recovery_references "
-                    "WHERE team_id=? AND runtime_id=? AND decision_id=?",
-                    (team, runtime, decision_key),
-                )
-                connection.execute(
-                    "UPDATE research_dawn_runtimes SET loaded_version=?, "
-                    "loaded_manifest_json=?, runtime_generation=?, "
-                    "parameter_epoch=?, status='awake', "
-                    "active_sleep_decision_id=NULL, current_checkpoint_id=?, "
-                    "revision=?, updated_at=? "
-                    "WHERE team_id=? AND runtime_id=?",
-                    (
-                        checkpoint_row["loaded_version"],
-                        checkpoint_manifest_json,
-                        new_generation,
-                        new_epoch,
-                        normalized_checkpoint,
-                        new_revision,
-                        now_iso,
-                        team,
-                        runtime,
-                    ),
-                )
-                self._append_history(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime,
-                    revision=new_revision,
-                    event_type="sleep_adopted",
-                    status="awake",
-                    actor_id=holder,
-                    holder_id=holder,
-                    lease_id=str(lease_row["lease_id"]),
-                    fencing_epoch=epoch,
-                    details={
-                        "decisionId": decision_key,
-                        "checkpointId": normalized_checkpoint,
-                        "loadedVersion": str(checkpoint_row["loaded_version"]),
-                        "runtimeGeneration": new_generation,
-                        "parameterEpoch": new_epoch,
-                    },
-                    occurred_at=now_iso,
-                )
-                self._append_audit(
-                    connection,
-                    team_id=team,
-                    runtime_id=runtime,
-                    command="resolve_sleep_adopted",
-                    actor_id=holder,
-                    holder_id=holder,
-                    lease_id=str(lease_row["lease_id"]),
-                    fencing_epoch=epoch,
-                    details={
-                        "decisionId": decision_key,
-                        "checkpointId": normalized_checkpoint,
-                        "loadedVersion": str(checkpoint_row["loaded_version"]),
-                        "runtimeGeneration": new_generation,
-                        "parameterEpoch": new_epoch,
-                    },
-                    occurred_at=now_iso,
-                )
-            updated_sleep = connection.execute(
-                "SELECT * FROM research_dawn_sleep_requests "
-                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
-                (team, runtime, decision_key),
-            ).fetchone()
-            return self._sleep_snapshot(updated_sleep)
+            connection.execute(
+                "UPDATE research_dawn_runtimes SET status='awake', "
+                "active_sleep_decision_id=NULL, revision=?, updated_at=? "
+                "WHERE team_id=? AND runtime_id=?",
+                (new_revision, now_iso, team, runtime),
+            )
+            self._append_history(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                revision=new_revision,
+                event_type="sleep_rejected",
+                status="awake",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={
+                    "decisionId": decision_key,
+                    "reason": final_reason,
+                    "parameterEpoch": int(runtime_row["parameter_epoch"]),
+                },
+                occurred_at=now_iso,
+            )
+            self._append_audit(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                command="resolve_sleep_rejected",
+                actor_id=holder,
+                holder_id=holder,
+                lease_id=str(lease_row["lease_id"]),
+                fencing_epoch=epoch,
+                details={"decisionId": decision_key, "reason": final_reason},
+                occurred_at=now_iso,
+            )
+            return self._sleep_snapshot_for_decision(
+                connection,
+                team_id=team,
+                runtime_id=runtime,
+                decision_id=decision_key,
+            )
 
         return self._execute_write(mutate)
 
@@ -4553,7 +6296,10 @@ class ResearchDawnRuntimeService:
             ).fetchone()
             if row is None:
                 raise ResearchDawnNotFoundError("睡眠决议不存在或不属于当前 runtime")
-            return self._sleep_snapshot(row)
+            adoption = self._load_adoption_row(
+                connection, team_id=team, runtime_id=runtime, decision_id=decision
+            )
+            return self._sleep_snapshot(row, adoption)
 
         return self._execute_read(read)
 
@@ -4584,7 +6330,18 @@ class ResearchDawnRuntimeService:
                 params.append(normalized_status)
             query += " ORDER BY created_at, rowid"
             rows = connection.execute(query, tuple(params)).fetchall()
-            return tuple(self._sleep_snapshot(row) for row in rows)
+            adoption_rows = connection.execute(
+                "SELECT * FROM research_dawn_sleep_adoptions "
+                "WHERE team_id=? AND runtime_id=?",
+                (team, runtime),
+            ).fetchall()
+            adoptions = {
+                str(item["decision_id"]): item for item in adoption_rows
+            }
+            return tuple(
+                self._sleep_snapshot(row, adoptions.get(str(row["decision_id"])))
+                for row in rows
+            )
 
         return self._execute_read(read)
 
