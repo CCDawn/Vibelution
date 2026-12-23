@@ -76,6 +76,7 @@ STATE_KEYS = frozenset(
         "team_id",
         "batch_id",
         "batch_key",
+        "sub_user",
         "spec",
         "spec_digest",
         "status",
@@ -541,7 +542,7 @@ class _StateLock:
             self._handle = None
 
 
-def _new_state(request: dict[str, Any], now: datetime) -> dict[str, Any]:
+def _new_state(request: dict[str, Any], now: datetime, sub_user: bool) -> dict[str, Any]:
     key = _batch_key(request["team_id"], request["batch_id"])
     timestamp = _format_utc(now)
     jobs = []
@@ -567,6 +568,7 @@ def _new_state(request: dict[str, Any], now: datetime) -> dict[str, Any]:
         "team_id": request["team_id"],
         "batch_id": request["batch_id"],
         "batch_key": key,
+        "sub_user": sub_user,
         "spec": request,
         "spec_digest": _sha256_json(request),
         "status": "initializing",
@@ -603,6 +605,8 @@ def _load_state(path: Path, root: Path) -> dict[str, Any]:
     batch_id = _identifier(doc.get("batch_id"), field="batch_id", code="state_invalid")
     if team_id != request["team_id"] or batch_id != request["batch_id"]:
         raise BridgeError("state_invalid", "state_identity_mismatch")
+    if not isinstance(doc.get("sub_user"), bool):
+        raise BridgeError("state_invalid", "state_account_invalid")
     expected_key = _batch_key(team_id, batch_id)
     if doc.get("batch_key") != expected_key or doc.get("spec_digest") != _sha256_json(request):
         raise BridgeError("state_invalid", "state_digest_mismatch")
@@ -674,6 +678,8 @@ def _load_quote(path: Path) -> tuple[str, dict[str, Any]]:
     quote = doc.get("quote")
     if not isinstance(quote, dict) or _sha256_json(quote) != digest:
         raise BridgeError("quote_digest_mismatch")
+    if not isinstance(quote.get("sub_user"), bool):
+        raise BridgeError("quote_invalid", "quote_account_missing")
     return digest, quote
 
 
@@ -930,7 +936,7 @@ def _run_node_file(
     return returncode, bytes(buffers[0])
 
 
-def _init_payload(spec: dict[str, Any]) -> dict[str, Any]:
+def _init_payload(spec: dict[str, Any], sub_user: bool) -> dict[str, Any]:
     return {
         "operation": "create",
         "regionName": spec["region"],
@@ -942,7 +948,7 @@ def _init_payload(spec: dict[str, Any]) -> dict[str, Any]:
         "imagePreference": spec["image"],
         "baseImageUuid": spec["base_image_uuid"],
         "sourceInstanceUuid": "",
-        "subUser": False,
+        "subUser": sub_user,
         "minGpuMemoryGb": 0,
         "minCpuCores": 0,
         "minMemoryGb": 0,
@@ -965,6 +971,34 @@ def _safe_job_dir(batch_dir: Path, job: dict[str, Any]) -> Path:
     if candidate.is_symlink() or not resolved.is_dir():
         raise BridgeError("state_invalid", "job_directory_invalid")
     return resolved
+
+
+def _verify_job_config_file(job_dir: Path, spec_job: dict[str, Any], sub_user: bool) -> None:
+    path = job_dir / "config.json"
+    try:
+        raw = _read_bounded_file(path, MAX_STATE_BYTES, code="job_config_mismatch")
+        config = _strict_json_bytes(raw, MAX_STATE_BYTES, code="job_config_mismatch")
+    except BridgeError as exc:
+        if exc.detail == "read_failed":
+            raise BridgeError("job_config_mismatch", "config_file_unavailable") from exc
+        raise BridgeError("job_config_mismatch", "config_document_invalid") from exc
+    if not _config_matches(config, spec_job, sub_user):
+        raise BridgeError("job_config_mismatch", "current_job_config_differs_from_approved_spec")
+
+
+def _verify_job_account(job_dir: Path, sub_user: bool) -> None:
+    path = job_dir / "account.json"
+    try:
+        raw = _read_bounded_file(path, 4096, code="job_account_mismatch")
+        account = _strict_json_bytes(raw, 4096, code="job_account_mismatch")
+    except BridgeError as exc:
+        if exc.detail == "read_failed":
+            raise BridgeError("job_account_mismatch", "account_file_unavailable") from exc
+        raise BridgeError("job_account_mismatch", "account_document_invalid") from exc
+    if not isinstance(account, dict) or set(account) != {"subUser"}:
+        raise BridgeError("job_account_mismatch", "account_schema_mismatch")
+    if account.get("subUser") is not sub_user:
+        raise BridgeError("job_account_mismatch", "account_mode_mismatch")
 
 
 def _parse_check_output(raw: bytes, spec: dict[str, Any]) -> dict[str, Any]:
@@ -1059,6 +1093,7 @@ def _find_state_job(state: dict[str, Any], job_id: str) -> dict[str, Any]:
 
 
 def _init_command(args: argparse.Namespace) -> dict[str, Any]:
+    sub_user = args.sub_user is True
     timeout_seconds = _integer(
         args.timeout_seconds,
         field="timeout_seconds",
@@ -1080,6 +1115,8 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
             state = _load_state(state_path, root)
             if state["spec_digest"] != _sha256_json(request):
                 raise BridgeError("batch_identity_conflict", "batch_request_immutable")
+            if state["sub_user"] is not sub_user:
+                raise BridgeError("batch_identity_conflict", "batch_account_mode_immutable")
         else:
             if batch_dir.exists() and any(batch_dir.iterdir()):
                 raise BridgeError("state_invalid", "unmanaged_batch_directory")
@@ -1087,7 +1124,7 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
                 batch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             except OSError as exc:
                 raise BridgeError("state_io_error", "batch_directory_create_failed", exit_code=3) from exc
-            state = _new_state(request, now)
+            state = _new_state(request, now, sub_user)
             _atomic_write_json(state_path, state)
 
         if state["status"] in {"starting", "started", "unknown"}:
@@ -1103,7 +1140,9 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
             job_dir = job_parent / "autodl"
             init_path = job_parent / "init-input.json"
             if state_job["initialized"]:
-                _safe_job_dir(batch_dir, state_job)
+                existing_dir = _safe_job_dir(batch_dir, state_job)
+                _verify_job_config_file(existing_dir, spec, state["sub_user"])
+                _verify_job_account(existing_dir, state["sub_user"])
                 continue
             if job_dir.exists() or job_dir.is_symlink():
                 state_job["status"] = "blocked"
@@ -1121,7 +1160,7 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
                 job_parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             except OSError as exc:
                 raise BridgeError("state_io_error", "job_directory_create_failed", exit_code=3) from exc
-            _atomic_write_json(init_path, _init_payload(spec))
+            _atomic_write_json(init_path, _init_payload(spec, state["sub_user"]))
 
             failure: BridgeError | None = None
             try:
@@ -1142,6 +1181,9 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
                         exit_code=3,
                         next_action="inspect_job_directory_manually",
                     )
+                else:
+                    _verify_job_config_file(job_dir, spec, state["sub_user"])
+                    _verify_job_account(job_dir, state["sub_user"])
             except BridgeError as exc:
                 failure = exc
 
@@ -1180,6 +1222,7 @@ def _init_command(args: argparse.Namespace) -> dict[str, Any]:
         "status": state["status"],
         "team_id": state["team_id"],
         "batch_id": state["batch_id"],
+        "sub_user": state["sub_user"],
         "batch_spec_digest": state["spec_digest"],
         "jobs": [
             {
@@ -1234,7 +1277,10 @@ def _quote_command(args: argparse.Namespace) -> dict[str, Any]:
         if state["status"] == "initializing" or not all(job["initialized"] for job in state["jobs"]):
             raise BridgeError("init_required", "run_init_before_quote")
         for state_job in state["jobs"]:
-            _safe_job_dir(batch_dir, state_job)
+            job_dir = _safe_job_dir(batch_dir, state_job)
+            spec_job = next(item for item in state["spec"]["jobs"] if item["job_id"] == state_job["job_id"])
+            _verify_job_config_file(job_dir, spec_job, state["sub_user"])
+            _verify_job_account(job_dir, state["sub_user"])
 
         if auth_path.exists():
             _, existing_auth = _load_authorization(auth_path)
@@ -1289,6 +1335,7 @@ def _quote_command(args: argparse.Namespace) -> dict[str, Any]:
             "team_id": request["team_id"],
             "batch_id": request["batch_id"],
             "batch_spec_digest": state["spec_digest"],
+            "sub_user": state["sub_user"],
             "concurrency": len(quoted_jobs),
             "total_cents": total_cents,
             "total_cny": _cents_to_cny(total_cents),
@@ -1382,11 +1429,18 @@ def _authorize_command(args: argparse.Namespace) -> dict[str, Any]:
             raise BridgeError("quote_digest_mismatch")
         if quote.get("batch_spec_digest") != state["spec_digest"]:
             raise BridgeError("quote_digest_mismatch", "batch_spec_changed")
+        if quote.get("sub_user") is not state["sub_user"]:
+            raise BridgeError("quote_digest_mismatch", "quote_account_mismatch")
         if any(
             not job["initialized"] or job["status"] != "quoted" or job["quote_digest"] != quote_digest
             for job in state["jobs"]
         ):
             raise BridgeError("state_invalid", "job_quote_binding_mismatch")
+        for state_job in state["jobs"]:
+            spec_job = next(item for item in state["spec"]["jobs"] if item["job_id"] == state_job["job_id"])
+            job_dir = _safe_job_dir(batch_dir, state_job)
+            _verify_job_config_file(job_dir, spec_job, state["sub_user"])
+            _verify_job_account(job_dir, state["sub_user"])
         if quote.get("max_total_cents") != requested_max_total_cents:
             raise BridgeError("authorization_limit_mismatch", "batch_max_total_cents_must_match_quote")
         if _is_expired(now, quote.get("expires_at")):
@@ -1420,6 +1474,7 @@ def _authorize_command(args: argparse.Namespace) -> dict[str, Any]:
         "authorization_digest": envelope["authorization_digest"],
         "team_id": team_id,
         "batch_id": batch_id,
+        "sub_user": state["sub_user"],
         "quote_digest": quote_digest,
         "operator": record["operator"],
         "authorized_at": record["authorized_at"],
@@ -1482,6 +1537,8 @@ def _paid_start_ready(
         if quote.get("batch_spec_digest") != state["spec_digest"] or auth.get("batch_spec_digest") != state["spec_digest"]:
             return False
         if quote.get("team_id") != state["team_id"] or quote.get("batch_id") != state["batch_id"]:
+            return False
+        if quote.get("sub_user") is not state.get("sub_user"):
             return False
         if auth.get("team_id") != state["team_id"] or auth.get("batch_id") != state["batch_id"]:
             return False
@@ -1558,6 +1615,9 @@ def _build_once_plan(
     deadline_epoch_ms: int,
     created_at: str,
 ) -> dict[str, Any]:
+    sub_user = state.get("sub_user")
+    if not isinstance(sub_user, bool):
+        raise BridgeError("state_invalid", "state_account_invalid")
     if not isinstance(quote_job, dict):
         raise BridgeError("quote_invalid", "quote_job_missing")
     machine_id = quote_job.get("machine_id")
@@ -1589,7 +1649,7 @@ def _build_once_plan(
     max_total_cents = max_hourly_cents * spec_job["duration_hours"]
     if quote_job.get("max_total_cents") != max_total_cents:
         raise BridgeError("quote_invalid", "quote_job_max_total_mismatch")
-    return {
+    plan = {
         "schema_version": SCHEMA_VERSION,
         "team_id": state["team_id"],
         "batch_id": state["batch_id"],
@@ -1614,6 +1674,9 @@ def _build_once_plan(
         "deadline_epoch_ms": deadline_epoch_ms,
         "created_at": created_at,
     }
+    if sub_user:
+        plan["sub_user"] = True
+    return plan
 
 
 def _adapter_failure_result(plan: dict[str, Any], error_code: str, *, paid_submission_attempted: bool | None = None) -> dict[str, Any]:
@@ -1741,6 +1804,8 @@ def _prepare_paid_attempt(
 ) -> tuple[list[dict[str, Any]], str, int]:
     if _is_expired(now_dt, quote.get("expires_at")) or _is_expired(now_dt, auth.get("expires_at")):
         raise BridgeError("quote_or_authorization_expired", "reauthorization_required", exit_code=3)
+    if quote.get("sub_user") is not state.get("sub_user"):
+        raise BridgeError("quote_digest_mismatch", "quote_account_mismatch")
     now_ms = int(time.time() * 1000)
     authorization_expires_ms = int(_parse_utc(auth["expires_at"]).timestamp() * 1000)
     quote_expires_ms = int(_parse_utc(quote["expires_at"]).timestamp() * 1000)
@@ -1909,6 +1974,7 @@ def _run_paid_attempts(
     common = {
         "team_id": state["team_id"],
         "batch_id": state["batch_id"],
+        "sub_user": state["sub_user"],
         "quote_digest": quote_digest,
         "authorization_id": auth["authorization_id"],
         "paid_start_available": False,
@@ -1987,6 +2053,8 @@ def _start_command(args: argparse.Namespace) -> dict[str, Any]:
             raise BridgeError("quote_digest_mismatch")
         if quote.get("batch_spec_digest") != state["spec_digest"]:
             raise BridgeError("quote_digest_mismatch", "batch_spec_changed")
+        if quote.get("sub_user") is not state["sub_user"]:
+            raise BridgeError("quote_digest_mismatch", "quote_account_mismatch")
         if not auth_path.exists():
             raise BridgeError("approval_required", "authorization_file_missing")
         auth_digest, auth = _load_authorization(auth_path)
@@ -2060,7 +2128,7 @@ def _start_command(args: argparse.Namespace) -> dict[str, Any]:
                     exit_code=3,
                     extra={"job_id": state_job["job_id"]},
                 )
-            checked = _validate_status_document(stdout, spec_job)
+            checked = _validate_status_document(stdout, spec_job, state["sub_user"])
             if checked["verification"] == "config_mismatch":
                 raise BridgeError(
                     "job_config_mismatch",
@@ -2083,6 +2151,16 @@ def _start_command(args: argparse.Namespace) -> dict[str, Any]:
                     exit_code=3,
                     extra={"job_id": state_job["job_id"]},
                 )
+            try:
+                _verify_job_config_file(job_dir, spec_job, state["sub_user"])
+                _verify_job_account(job_dir, state["sub_user"])
+            except BridgeError as exc:
+                raise BridgeError(
+                    exc.code,
+                    exc.detail,
+                    exit_code=3,
+                    extra={"job_id": state_job["job_id"]},
+                ) from exc
             if checked["job_state"] != "none":
                 raise BridgeError(
                     "manual_reconciliation_required",
@@ -2161,7 +2239,7 @@ def _decimal_number(value: Any) -> Decimal | None:
         return None
 
 
-def _config_matches(config: Any, spec_job: dict[str, Any]) -> bool:
+def _config_matches(config: Any, spec_job: dict[str, Any], sub_user: bool) -> bool:
     if not isinstance(config, dict):
         return False
     expected_keys = {
@@ -2181,7 +2259,7 @@ def _config_matches(config: Any, spec_job: dict[str, Any]) -> bool:
         "createTimeoutMs": 30000,
         "imagePreference": spec_job["image"],
         "baseImageUuid": spec_job["base_image_uuid"],
-        "subUser": False,
+        "subUser": sub_user,
     }
     if set(config) != set(expected_keys) | {"maxGpuHourlyCny", "maxDiskDailyCny", "machineIds"}:
         return False
@@ -2216,7 +2294,7 @@ def _safe_token_field(value: Any, limit: int = 64) -> str | None:
     return None
 
 
-def _validate_status_document(raw: bytes, spec_job: dict[str, Any]) -> dict[str, Any]:
+def _validate_status_document(raw: bytes, spec_job: dict[str, Any], sub_user: bool) -> dict[str, Any]:
     try:
         doc = _strict_json_bytes(raw, MAX_CHILD_STDOUT_BYTES, code="status_invalid")
     except BridgeError:
@@ -2241,7 +2319,7 @@ def _validate_status_document(raw: bytes, spec_job: dict[str, Any]) -> dict[str,
             "requires_manual_reconciliation": True,
             "error_code": "status_invalid",
         }
-    if not _config_matches(doc.get("config"), spec_job):
+    if not _config_matches(doc.get("config"), spec_job, sub_user):
         return {
             "verification": "config_mismatch",
             "job_state": "unknown",
@@ -2355,7 +2433,7 @@ def _status_command(args: argparse.Namespace) -> dict[str, Any]:
             if quote_path.is_file():
                 try:
                     loaded_digest, candidate_quote = _load_quote(quote_path)
-                    if loaded_digest == quote_digest:
+                    if loaded_digest == quote_digest and candidate_quote.get("sub_user") is state["sub_user"]:
                         quote = candidate_quote
                 except BridgeError:
                     quote = None
@@ -2408,7 +2486,10 @@ def _status_command(args: argparse.Namespace) -> dict[str, Any]:
             )
             if returncode != 0:
                 raise BridgeError("status_failed", exit_code=3)
-            verified = _validate_status_document(stdout, spec_job)
+            verified = _validate_status_document(stdout, spec_job, state["sub_user"])
+            if verified["verification"] == "verified":
+                _verify_job_config_file(job_dir, spec_job, state["sub_user"])
+                _verify_job_account(job_dir, state["sub_user"])
         except BridgeError as exc:
             verified = {
                 "verification": "unavailable",
@@ -2434,6 +2515,7 @@ def _status_command(args: argparse.Namespace) -> dict[str, Any]:
         "status": state["status"],
         "team_id": state["team_id"],
         "batch_id": state["batch_id"],
+        "sub_user": state["sub_user"],
         "quote_digest": state["latest_quote_digest"],
         "authorization": auth_summary,
         "requires_manual_reconciliation": manual or state["status"] in {"starting", "unknown"},
@@ -2458,6 +2540,7 @@ def _build_parser() -> argparse.ArgumentParser:
     init.add_argument("--state-dir", required=True)
     init.add_argument("--scripts-dir", required=True)
     init.add_argument("--request", required=True)
+    init.add_argument("--sub-user", action="store_true")
     init.add_argument("--timeout-seconds", type=int, default=30)
     init.set_defaults(handler=_init_command)
 

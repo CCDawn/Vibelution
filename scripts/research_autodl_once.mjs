@@ -8,15 +8,19 @@ const SCHEMA_VERSION = 1;
 const MAX_PLAN_BYTES = 64 * 1024;
 const MAX_JOB_FILE_BYTES = 256 * 1024;
 const MAX_AUTH_BYTES = 8 * 1024;
-const CREATE_URL = 'https://www.autodl.com/api/v1/order/instance/create/payg';
-const QUOTE_URL = 'https://www.autodl.com/api/v1/order/price/preview';
-const ALLOWED_ENDPOINTS = new Map([
-  ['https://fe-config-backend.autodl.com/api/v1/autodl/region/tag', 'GET'],
-  ['https://www.autodl.com/api/v1/image/all', 'POST'],
-  ['https://www.autodl.com/api/v1/user/machine/list', 'POST'],
-  [QUOTE_URL, 'POST'],
-  [CREATE_URL, 'POST'],
-]);
+const PUBLIC_REGION_URL = 'https://fe-config-backend.autodl.com/api/v1/autodl/region/tag';
+const MAIN_ENDPOINTS = Object.freeze({
+  images: 'https://www.autodl.com/api/v1/image/all',
+  machines: 'https://www.autodl.com/api/v1/user/machine/list',
+  quote: 'https://www.autodl.com/api/v1/order/price/preview',
+  create: 'https://www.autodl.com/api/v1/order/instance/create/payg',
+});
+const SUB_USER_ENDPOINTS = Object.freeze({
+  images: 'https://www.autodl.com/api/v1/sub_user/image/all',
+  machines: 'https://www.autodl.com/api/v1/sub_user/user/machine/list',
+  quote: 'https://www.autodl.com/api/v1/sub_user/order/price/preview',
+  create: 'https://www.autodl.com/api/v1/sub_user/order/instance/create/payg',
+});
 const PLAN_KEYS = new Set([
   'schema_version', 'team_id', 'batch_id', 'job_id', 'authorization_id',
   'authorization_digest', 'quote_digest', 'machine_id', 'region', 'region_sign',
@@ -25,6 +29,16 @@ const PLAN_KEYS = new Set([
   'duration_hours', 'max_total_cents', 'authorization_expires_epoch_ms',
   'quote_expires_epoch_ms', 'deadline_epoch_ms', 'created_at',
 ]);
+function allowedEndpoints(subUser) {
+  const endpoints = subUser ? SUB_USER_ENDPOINTS : MAIN_ENDPOINTS;
+  return new Map([
+    [PUBLIC_REGION_URL, 'GET'],
+    [endpoints.images, 'POST'],
+    [endpoints.machines, 'POST'],
+    [endpoints.quote, 'POST'],
+    [endpoints.create, 'POST'],
+  ]);
+}
 const HEX64 = /^[0-9a-f]{64}$/;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -95,10 +109,19 @@ function parseArgs(argv) {
 }
 
 function validatePlan(plan) {
-  if (!plan || typeof plan !== 'object' || Array.isArray(plan) || Object.keys(plan).length !== PLAN_KEYS.size) {
+  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
     throw new Blocked('plan_invalid');
   }
-  if (Object.keys(plan).some(key => !PLAN_KEYS.has(key))) throw new Blocked('plan_invalid');
+  const keys = Object.keys(plan);
+  const hasSubUser = Object.hasOwn(plan, 'sub_user');
+  if (hasSubUser) {
+    if (plan.sub_user !== true || keys.length !== PLAN_KEYS.size + 1
+        || keys.some(key => key !== 'sub_user' && !PLAN_KEYS.has(key))) {
+      throw new Blocked('plan_invalid');
+    }
+  } else if (keys.length !== PLAN_KEYS.size || keys.some(key => !PLAN_KEYS.has(key))) {
+    throw new Blocked('plan_invalid');
+  }
   if (plan.schema_version !== SCHEMA_VERSION) throw new Blocked('plan_invalid');
   for (const field of ['team_id', 'batch_id', 'job_id', 'authorization_id']) {
     if (!safeText(plan[field], 64, SAFE_ID)) throw new Blocked('plan_invalid');
@@ -167,7 +190,7 @@ function configMatches(config, plan) {
     createTimeoutMs: 30000,
     imagePreference: plan.image_preference,
     baseImageUuid: plan.base_image_uuid,
-    subUser: false,
+    subUser: plan.sub_user === true,
     machineIds: [],
   };
   const expectedKeys = [...Object.keys(expected), 'maxGpuHourlyCny', 'maxDiskDailyCny'].sort();
@@ -185,6 +208,22 @@ function configMatches(config, plan) {
   if (typeof config.maxGpuHourlyCny !== 'number' || !Number.isFinite(config.maxGpuHourlyCny)) return false;
   if (config.maxGpuHourlyCny !== plan.max_hourly_cents / 100) return false;
   return typeof config.maxDiskDailyCny === 'number' && Number.isFinite(config.maxDiskDailyCny) && config.maxDiskDailyCny === 0;
+}
+
+async function loadAccount(accountFile, expectedSubUser, mismatchCode) {
+  let raw;
+  try {
+    raw = await readBounded(accountFile, MAX_PLAN_BYTES);
+  } catch {
+    throw new Blocked('job_account_unavailable');
+  }
+  const account = parseJson(raw, 'job_account_invalid');
+  if (!account || typeof account !== 'object' || Array.isArray(account)
+      || Object.keys(account).length !== 1 || typeof account.subUser !== 'boolean') {
+    throw new Blocked('job_account_invalid');
+  }
+  if (account.subUser !== expectedSubUser) throw new Blocked(mismatchCode);
+  return account;
 }
 
 function parseJson(raw, code) {
@@ -314,6 +353,9 @@ async function main() {
   const planDigest = args['--plan-digest'];
   const plan = await loadPlan(planPath, planDigest);
   activePlan = plan;
+  const subUser = plan.sub_user === true;
+  const endpoints = subUser ? SUB_USER_ENDPOINTS : MAIN_ENDPOINTS;
+  const allowed = allowedEndpoints(subUser);
   const now = Date.now();
   if (now >= plan.authorization_expires_epoch_ms) throw new Blocked('authorization_expired');
   if (now >= plan.quote_expires_epoch_ms) throw new Blocked('quote_expired');
@@ -376,12 +418,7 @@ async function main() {
     }
     if (!configMatches(originalConfig, plan)) throw new Blocked('job_config_mismatch');
 
-    if (await exists(accountPath)) {
-      const account = parseJson(await readBounded(accountPath, MAX_PLAN_BYTES), 'account_config_invalid');
-      if (!account || typeof account !== 'object' || Array.isArray(account) || account.subUser === true) {
-        throw new Blocked('sub_user_not_supported');
-      }
-    }
+    await loadAccount(accountPath, subUser, 'job_account_mismatch');
 
     let priorState;
     try {
@@ -442,13 +479,13 @@ async function main() {
       try {
         const url = String(target);
         const method = String(init.method ?? 'GET').toUpperCase();
-        if (!ALLOWED_ENDPOINTS.has(url)) throw new Blocked('unexpected_endpoint');
-        if (ALLOWED_ENDPOINTS.get(url) !== method) throw new Blocked('unexpected_endpoint_method');
+        if (!allowed.has(url)) throw new Blocked('unexpected_endpoint');
+        if (allowed.get(url) !== method) throw new Blocked('unexpected_endpoint_method');
         await checkLive();
-        if (url === QUOTE_URL) {
+        if (url === endpoints.quote) {
           if (liveQuote !== null) throw new Blocked('duplicate_quote_blocked');
         }
-        if (url === CREATE_URL) {
+        if (url === endpoints.create) {
           if (createRequests !== 0) throw new Blocked('duplicate_post_blocked');
           if (typeof init.body !== 'string') throw new Blocked('create_payload_mismatch');
           verifyCreatePayload(init.body, plan);
@@ -464,6 +501,7 @@ async function main() {
           if (!pendingStateMatches(pending, plan)) throw new Blocked('pending_state_mismatch');
           const current = parseJson(await readBounded(configPath, MAX_JOB_FILE_BYTES), 'job_config_invalid');
           if (!configMatches(current, plan)) throw new Blocked('job_config_changed');
+          await loadAccount(accountPath, subUser, 'job_account_changed');
           await verifyPlanAndToken();
           await checkLive();
           createRequests += 1;
@@ -477,7 +515,7 @@ async function main() {
       }
     }
 
-    const baseApi = lib.createApi(token, runConfig, { fetchImpl: guardedFetch, subUser: false });
+    const baseApi = lib.createApi(token, runConfig, { fetchImpl: guardedFetch, subUser });
     for (const name of ['regions', 'images', 'machines', 'quote', 'create']) {
       if (typeof baseApi?.[name] !== 'function') throw new Blocked('library_contract_invalid');
     }

@@ -61,6 +61,7 @@ def _sha_json(value: Any) -> str:
 def _make_batch(
     tmp_path: Path,
     *,
+    sub_user: bool = False,
     duration_hours: int = 2,
     max_hourly_cents: int = 200,
     hourly_price_cny: str = "1.5",
@@ -137,6 +138,7 @@ def _make_batch(
         "team_id": TEAM,
         "batch_id": BATCH,
         "batch_spec_digest": _sha_json(request),
+        "sub_user": sub_user,
         "concurrency": 1,
         "total_cents": 300,
         "total_cny": "3.00",
@@ -179,7 +181,12 @@ def _make_batch(
     }
     auth_envelope = {"schema_version": 1, "authorization_digest": _sha_json(auth_record), "authorization": auth_record}
     plan = bridge._build_once_plan(
-        state={"team_id": TEAM, "batch_id": BATCH, "spec_digest": _sha_json(request)},
+        state={
+            "team_id": TEAM,
+            "batch_id": BATCH,
+            "spec_digest": _sha_json(request),
+            "sub_user": sub_user,
+        },
         quote_digest=quote_digest,
         quote_job=qjob,
         spec_job=spec_job,
@@ -195,6 +202,30 @@ def _make_batch(
     state_dir = tmp_path / "state"
     batch_dir = state_dir / "batches" / batch_key
     job_dir = batch_dir / "jobs" / job_key / "autodl"
+    config = {
+        "operation": "create",
+        "sourceInstanceUuid": "",
+        "copyDataDisk": True,
+        "optimizeSparseFiles": True,
+        "regionName": "westB",
+        "gpuModel": "RTX 4090",
+        "gpuCount": 1,
+        "maxGpuHourlyCny": max_hourly_cents / 100,
+        "maxDiskDailyCny": 0,
+        "extraDataDiskGb": 0,
+        "minGpuMemoryGb": 0,
+        "minCpuCores": 0,
+        "minMemoryGb": 0,
+        "machineIds": [],
+        "pollIntervalMs": 2000,
+        "requestTimeoutMs": 15000,
+        "createTimeoutMs": 30000,
+        "imagePreference": "ubuntu",
+        "baseImageUuid": "img-uuid-123",
+        "subUser": sub_user,
+    }
+    _write_json(job_dir / "config.json", config)
+    _write_json(job_dir / "account.json", {"subUser": sub_user})
     _write_json(batch_dir / "quotes" / f"{quote_digest}.json", {"schema_version": 1, "quote_digest": quote_digest, "quote": quote})
     _write_json(batch_dir / "authorization.json", auth_envelope)
     _write_json(batch_dir / "attempts" / f"{job_key}.json", plan)
@@ -222,6 +253,7 @@ def _make_batch(
         "team_id": TEAM,
         "batch_id": BATCH,
         "batch_key": batch_key,
+        "sub_user": sub_user,
         "spec": request,
         "spec_digest": _sha_json(request),
         "status": batch_status,
@@ -285,6 +317,139 @@ def _make_batch(
         "hourlyMills": int(float(hourly_price_cny) * 1000),
         "maxTotalCents": max_total_cents,
     }
+
+
+def _verify_batch(tmp_path: Path, *, sub_user: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    batch = _make_batch(tmp_path, sub_user=sub_user)
+    verified = scheduler.verify_order_and_build_binding(
+        state_dir=batch["stateDir"],
+        team_id=TEAM,
+        batch_id=BATCH,
+        job_id=JOB,
+        now_ms=int(time.time() * 1000),
+    )
+    return batch, verified
+
+
+def test_scheduler_rebuilds_and_accepts_bound_sub_user_plan_without_changing_main_plan(tmp_path: Path) -> None:
+    main_dir = tmp_path / "main"
+    sub_dir = tmp_path / "sub"
+    main_dir.mkdir()
+    sub_dir.mkdir()
+    main_batch, main_verified = _verify_batch(main_dir, sub_user=False)
+    sub_batch, sub_verified = _verify_batch(sub_dir, sub_user=True)
+
+    main_plan = json.loads(Path(main_verified["planPath"]).read_text(encoding="utf-8"))
+    sub_plan = json.loads(Path(sub_verified["planPath"]).read_text(encoding="utf-8"))
+    assert "sub_user" not in main_plan
+    assert sub_plan["sub_user"] is True
+    assert set(sub_plan) == set(main_plan) | {"sub_user"}
+    assert sub_plan["max_total_cents"] == main_plan["max_total_cents"] == sub_batch["maxTotalCents"]
+    assert main_verified["binding"]["maxTotalCents"] == main_batch["maxTotalCents"]
+    assert sub_verified["binding"]["maxTotalCents"] == sub_batch["maxTotalCents"]
+    assert sub_batch["quoteDigest"] == sub_verified["binding"]["quoteDigest"]
+
+
+@pytest.mark.parametrize("sub_user", [False, True], ids=["main", "sub_user"])
+def test_scheduler_rejects_quote_state_account_mode_mismatch(tmp_path: Path, sub_user: bool) -> None:
+    batch = _make_batch(tmp_path, sub_user=sub_user)
+    state_path = batch["batchDir"] / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["sub_user"] = not sub_user
+    _write_json(state_path, state)
+
+    with pytest.raises(scheduler.SchedulerError) as exc:
+        scheduler.verify_order_and_build_binding(
+            state_dir=batch["stateDir"],
+            team_id=TEAM,
+            batch_id=BATCH,
+            job_id=JOB,
+            now_ms=int(time.time() * 1000),
+        )
+    assert exc.value.code == "quote_invalid"
+    assert exc.value.detail == "quote_account_mismatch"
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_detail"),
+    [
+        ("missing", "schema_invalid"),
+        ("false", "plan_account_mismatch"),
+        ("budget_tamper", "plan_mismatch"),
+        ("main_with_sub_user_field", "schema_invalid"),
+    ],
+)
+def test_scheduler_rejects_missing_flipped_or_tampered_plan_modes(
+    tmp_path: Path, case: str, expected_detail: str
+) -> None:
+    sub_user = case != "main_with_sub_user_field"
+    batch = _make_batch(tmp_path, sub_user=sub_user)
+    plan_path = batch["batchDir"] / "attempts" / f"{bridge._job_key(JOB)}.json"
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    if case == "missing":
+        plan.pop("sub_user")
+    elif case == "false":
+        plan["sub_user"] = False
+    elif case == "budget_tamper":
+        plan["max_total_cents"] += 1
+    else:
+        plan["sub_user"] = False
+    _write_json(plan_path, plan)
+
+    with pytest.raises(scheduler.SchedulerError) as exc:
+        scheduler.verify_order_and_build_binding(
+            state_dir=batch["stateDir"],
+            team_id=TEAM,
+            batch_id=BATCH,
+            job_id=JOB,
+            now_ms=int(time.time() * 1000),
+        )
+    assert exc.value.code == "plan_invalid"
+    assert exc.value.detail == expected_detail
+
+
+@pytest.mark.parametrize(
+    ("sub_user", "case", "expected_detail"),
+    [
+        (True, "config_false", "current_job_config_differs_from_approved_spec"),
+        (True, "config_missing", "config_file_unavailable"),
+        (True, "account_false", "account_mode_mismatch"),
+        (True, "account_missing", "account_file_unavailable"),
+        (True, "account_extra", "account_schema_mismatch"),
+        (False, "config_true", "current_job_config_differs_from_approved_spec"),
+        (False, "account_true", "account_mode_mismatch"),
+    ],
+)
+def test_scheduler_rejects_job_config_or_account_cross_mode_and_missing_files(
+    tmp_path: Path, sub_user: bool, case: str, expected_detail: str
+) -> None:
+    batch = _make_batch(tmp_path, sub_user=sub_user)
+    job_dir = batch["orderPath"].parent
+    config_path = job_dir / "config.json"
+    account_path = job_dir / "account.json"
+    if case in {"config_false", "config_true"}:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["subUser"] = case == "config_true"
+        _write_json(config_path, config)
+    elif case == "config_missing":
+        config_path.unlink()
+    elif case in {"account_false", "account_true"}:
+        _write_json(account_path, {"subUser": case == "account_true"})
+    elif case == "account_missing":
+        account_path.unlink()
+    else:
+        _write_json(account_path, {"subUser": True, "extra": 1})
+
+    with pytest.raises(scheduler.SchedulerError) as exc:
+        scheduler.verify_order_and_build_binding(
+            state_dir=batch["stateDir"],
+            team_id=TEAM,
+            batch_id=BATCH,
+            job_id=JOB,
+            now_ms=int(time.time() * 1000),
+        )
+    assert exc.value.code == "binding_invalid"
+    assert exc.value.detail == expected_detail
 
 
 POWER_SCRIPT = r'''

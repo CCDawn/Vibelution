@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,31 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_SCRIPT = REPO_ROOT / "scripts" / "research_autodl_msa2.py"
+ADAPTER_SCRIPT = REPO_ROOT / "scripts" / "research_autodl_once.mjs"
 SECRET = "SECRET-TOKEN-DO-NOT-LEAK-7f3a"
+PUBLIC_REGION_URL = "https://fe-config-backend.autodl.com/api/v1/autodl/region/tag"
+MAIN_HTTP_URLS = [
+    PUBLIC_REGION_URL,
+    "https://www.autodl.com/api/v1/image/all",
+    "https://www.autodl.com/api/v1/user/machine/list",
+    "https://www.autodl.com/api/v1/order/price/preview",
+    "https://www.autodl.com/api/v1/order/instance/create/payg",
+]
+SUB_USER_HTTP_URLS = [
+    PUBLIC_REGION_URL,
+    "https://www.autodl.com/api/v1/sub_user/image/all",
+    "https://www.autodl.com/api/v1/sub_user/user/machine/list",
+    "https://www.autodl.com/api/v1/sub_user/order/price/preview",
+    "https://www.autodl.com/api/v1/sub_user/order/instance/create/payg",
+]
+MAIN_PLAN_KEYS = {
+    "schema_version", "team_id", "batch_id", "job_id", "authorization_id",
+    "authorization_digest", "quote_digest", "machine_id", "region", "region_sign",
+    "gpu_model", "image_preference", "base_image_uuid", "observed_image",
+    "observed_price_cny", "observed_price_mills", "max_hourly_cents",
+    "duration_hours", "max_total_cents", "authorization_expires_epoch_ms",
+    "quote_expires_epoch_ms", "deadline_epoch_ms", "created_at",
+}
 
 
 def _node() -> str:
@@ -93,9 +118,13 @@ if (command === 'init') {
     pollIntervalMs: 2000, requestTimeoutMs: 15000, createTimeoutMs: 30000,
     imagePreference: '', baseImageUuid: '', copyDataDisk: true, optimizeSparseFiles: true,
   };
-  const config = {...defaults, ...input};
+  const config = {...defaults, ...input, ...(behavior.init_config_patch || {})};
   fs.writeFileSync(path.join(jobDir, 'config.json'), JSON.stringify(config, null, 2) + '\n', {flag: 'wx'});
-  fs.writeFileSync(path.join(jobDir, 'account.json'), JSON.stringify({subUser: input.subUser === true}) + '\n', {flag: 'wx'});
+  if (!behavior.init_skip_account) {
+    const account = Object.prototype.hasOwnProperty.call(behavior, 'init_account')
+      ? behavior.init_account : {subUser: input.subUser === true};
+    fs.writeFileSync(path.join(jobDir, 'account.json'), JSON.stringify(account) + '\n', {flag: 'wx'});
+  }
   record({script: 'job', command, job: jobDir, config});
   process.stdout.write('任务已初始化：' + jobDir + '\n');
 } else if (command === 'start') {
@@ -231,6 +260,10 @@ const ENDPOINTS = Object.freeze({
   quote: '/api/v1/order/price/preview',
   create: '/api/v1/order/instance/create/payg',
 });
+function endpointPath(name) {
+  const endpoint = ENDPOINTS[name];
+  return activeApiSubUser ? endpoint.replace('/api/v1/', '/api/v1/sub_user/') : endpoint;
+}
 
 function record(entry) {
   fs.appendFileSync(callsPath, JSON.stringify(entry) + '\n');
@@ -280,6 +313,7 @@ function response(status, body, headers = {}) {
 let activeMachineId = null;
 let activeRegionName = '西北B区';
 let activeQuery = null;
+let activeApiSubUser = null;
 
 async function applyHook(hook, signal) {
   if (!hook || typeof hook !== 'object') return;
@@ -290,6 +324,9 @@ async function applyHook(hook, signal) {
       try { content = fs.readFileSync(hook.write_file, 'utf8') + hook.append_text; } catch {}
     }
     fs.writeFileSync(hook.write_file, content);
+  }
+  if (typeof hook.remove_file === 'string' && hook.remove_file) {
+    try { fs.unlinkSync(hook.remove_file); } catch {}
   }
   if (Number(hook.delay_ms) > 0) await delay(Number(hook.delay_ms), hook.ignore_signal ? undefined : signal);
   if (hook.exit_code !== undefined) process.exit(Number(hook.exit_code));
@@ -303,6 +340,7 @@ globalThis.fetch = async (target, init = {}) => {
   record({
     script: 'lib', event: 'http', url, method, machine_id: machineId,
     auth_present: typeof init.headers?.Authorization === 'string' && init.headers.Authorization.length > 0,
+    sub_user_arg: activeApiSubUser,
   });
   const b = behavior();
   const lb = b.lib || {};
@@ -312,7 +350,7 @@ globalThis.fetch = async (target, init = {}) => {
       data: [{ region_name: '西北B区', region_class: 'normal', region_sign: [b.region_sign || 'westb'] }],
     });
   }
-  if (url === SITE + ENDPOINTS.images) {
+  if (url === SITE + endpointPath('images')) {
     const leaf = (uuid, label) => ({ label_name: { uuid, label_name: label, cpu_arch: 'x86', chip_corp: 'nvidia', v: '11.8', is_desktop: false } });
     return response(200, {
       code: 'Success',
@@ -322,7 +360,7 @@ globalThis.fetch = async (target, init = {}) => {
       ],
     });
   }
-  if (url === SITE + ENDPOINTS.machines) {
+  if (url === SITE + endpointPath('machines')) {
     if (lb.machines_empty) return response(200, { code: 'Success', data: { list: [], result_total: 0 } });
     const item = {
       machine_id: activeMachineId,
@@ -343,7 +381,7 @@ globalThis.fetch = async (target, init = {}) => {
     };
     return response(200, { code: 'Success', data: { list: [item], result_total: 1 } });
   }
-  if (url === SITE + ENDPOINTS.quote) {
+  if (url === SITE + endpointPath('quote')) {
     await applyHook(lb.on_quote, init.signal);
     const mills = Number((lb.quotes && lb.quotes[machineId]) ?? 1581);
     return response(200, {
@@ -355,7 +393,7 @@ globalThis.fetch = async (target, init = {}) => {
       },
     });
   }
-  if (url === SITE + ENDPOINTS.create) {
+  if (url === SITE + endpointPath('create')) {
     await applyHook(lb.on_create, init.signal);
     const outcome = (lb.outcomes && lb.outcomes[machineId]) || 'success';
     const createdUuid = (lb.create_uuids && lb.create_uuids[machineId]) || lb.create_uuid || 'inst-00001-abcdefgh';
@@ -509,8 +547,13 @@ export function successData(body) { return body?.code === 'Success' && typeof bo
 export function createApi(token, c, { fetchImpl = globalThis.fetch, subUser = false } = {}) {
   requireTrue(typeof token === 'string' && token.trim().length > 0, 'token');
   const secret = token.trim();
+  activeApiSubUser = subUser;
   async function call(endpoint, payload, { creation = false, publicRequest = false } = {}) {
-    const target = publicRequest ? REGION_URL : SITE + endpoint;
+    const forced = behavior().lib?.endpoint_mode;
+    const endpointSubUser = forced === 'force_sub' ? true : (forced === 'force_main' ? false : subUser);
+    const needsSubPrefix = endpointSubUser && /^\/api\/v1\/(?:instance(?:\/|\?|$)|order\/|user\/machine\/|machine\/|image\/)/.test(endpoint);
+    const actualEndpoint = needsSubPrefix ? endpoint.replace('/api/v1/', '/api/v1/sub_user/') : endpoint;
+    const target = publicRequest ? REGION_URL : SITE + actualEndpoint;
     let res;
     try {
       res = await fetchImpl(target, {
@@ -765,19 +808,245 @@ def _run_cli(args: list[str], *, input_text: str | None = None, timeout: int = 1
     return completed.returncode, json.loads(lines[0]), completed.stderr
 
 
-def _init(fake: FakeBundle, state_dir: Path, request_path: Path, *, timeout_seconds: int = 10) -> tuple[int, dict[str, Any]]:
-    rc, payload, stderr = _run_cli(
+def _valid_plan() -> dict[str, Any]:
+    expires_ms = int(time.time() * 1000) + 600_000
+    return {
+        "schema_version": 1,
+        "team_id": "team-r4",
+        "batch_id": "batch-001",
+        "job_id": "job-a",
+        "authorization_id": "auth-1234567890abcdef12345678",
+        "authorization_digest": "a" * 64,
+        "quote_digest": "b" * 64,
+        "machine_id": "machinea1",
+        "region": "西北B区",
+        "region_sign": "westb",
+        "gpu_model": "vGPU-32GB",
+        "image_preference": "img-a",
+        "base_image_uuid": "img-a-uuid",
+        "observed_image": "img-a",
+        "observed_price_cny": "1.581",
+        "observed_price_mills": 1581,
+        "max_hourly_cents": 159,
+        "duration_hours": 3,
+        "max_total_cents": 477,
+        "authorization_expires_epoch_ms": expires_ms,
+        "quote_expires_epoch_ms": expires_ms,
+        "deadline_epoch_ms": expires_ms,
+        "created_at": "2026-12-23T00:00:00Z",
+    }
+
+
+def _run_adapter(
+    tmp_path: Path,
+    plan: dict[str, Any],
+    *,
+    scripts_dir: Path,
+    job_dir: Path,
+) -> tuple[int, dict[str, Any]]:
+    plan_path = tmp_path / "direct-plan.json"
+    raw = json.dumps(plan, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    plan_path.write_bytes(raw)
+    completed = subprocess.run(
         [
-            "init",
-            "--state-dir",
-            str(state_dir),
+            _node(),
+            str(ADAPTER_SCRIPT),
             "--scripts-dir",
-            str(fake.scripts),
-            "--request",
-            str(request_path),
-            "--timeout-seconds",
-            str(timeout_seconds),
-        ]
+            str(scripts_dir),
+            "--job-dir",
+            str(job_dir),
+            "--plan",
+            str(plan_path),
+            "--plan-digest",
+            hashlib.sha256(raw).hexdigest(),
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+        check=False,
+    )
+    lines = completed.stdout.splitlines()
+    assert len(lines) == 1, f"adapter stdout={completed.stdout!r} stderr={completed.stderr!r}"
+    return completed.returncode, json.loads(lines[0])
+
+
+def _direct_job(
+    tmp_path: Path,
+    *,
+    sub_user: bool = False,
+) -> tuple[FakeBundle, dict[str, Any], Path]:
+    fake = FakeBundle(tmp_path / "fake")
+    plan = _valid_plan()
+    if sub_user:
+        plan["sub_user"] = True
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    config = {
+        "operation": "create",
+        "sourceInstanceUuid": "",
+        "copyDataDisk": True,
+        "optimizeSparseFiles": True,
+        "regionName": plan["region"],
+        "gpuModel": plan["gpu_model"],
+        "gpuCount": 1,
+        "maxGpuHourlyCny": plan["max_hourly_cents"] / 100,
+        "maxDiskDailyCny": 0,
+        "extraDataDiskGb": 0,
+        "minGpuMemoryGb": 0,
+        "minCpuCores": 0,
+        "minMemoryGb": 0,
+        "machineIds": [],
+        "pollIntervalMs": 2000,
+        "requestTimeoutMs": 15000,
+        "createTimeoutMs": 30000,
+        "imagePreference": plan["image_preference"],
+        "baseImageUuid": plan["base_image_uuid"],
+        "subUser": sub_user,
+    }
+    (job_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (job_dir / "account.json").write_text(json.dumps({"subUser": sub_user}), encoding="utf-8")
+    (job_dir / "auth.txt").write_text(SECRET + "\n", encoding="utf-8")
+    return fake, plan, job_dir
+
+
+def test_once_adapter_keeps_main_protocol_and_binds_sub_user_plan_to_exact_api(tmp_path: Path) -> None:
+    for sub_user in (False, True):
+        case_dir = tmp_path / ("sub-user" if sub_user else "main")
+        case_dir.mkdir()
+        fake, plan, job_dir = _direct_job(case_dir, sub_user=sub_user)
+        assert set(plan) == (MAIN_PLAN_KEYS | {"sub_user"} if sub_user else MAIN_PLAN_KEYS)
+
+        rc, result = _run_adapter(case_dir, plan, scripts_dir=fake.scripts, job_dir=job_dir)
+        assert rc == 0 and result["ok"] is True
+        assert result["outcome"] == "completed"
+        assert result["paid_submission_attempted"] is True
+        assert SECRET not in json.dumps(result, ensure_ascii=False)
+        assert SECRET not in fake.calls_path.read_text(encoding="utf-8")
+
+        http_calls = _lib_calls(fake, "http")
+        expected_urls = SUB_USER_HTTP_URLS if sub_user else MAIN_HTTP_URLS
+        assert [call["url"] for call in http_calls] == expected_urls
+        assert all(call["sub_user_arg"] is sub_user for call in http_calls)
+        posts = _create_http_calls(fake)
+        assert len(posts) == 1
+        assert posts[0]["method"] == "POST"
+        assert posts[0]["url"] == expected_urls[-1]
+
+
+@pytest.mark.parametrize("case", ["false", "integer", "string", "sub_extra", "main_extra"])
+def test_once_adapter_rejects_malformed_or_unknown_plan_fields(tmp_path: Path, case: str) -> None:
+    fake, plan, job_dir = _direct_job(tmp_path, sub_user=case != "main_extra")
+    if case == "false":
+        plan["sub_user"] = False
+    elif case == "integer":
+        plan["sub_user"] = 1
+    elif case == "string":
+        plan["sub_user"] = "true"
+    else:
+        plan["unexpected"] = True
+
+    rc, result = _run_adapter(tmp_path, plan, scripts_dir=fake.scripts, job_dir=job_dir)
+    assert rc == 3 and result["outcome"] == "blocked"
+    assert result["error_code"] == "plan_invalid"
+    assert result["paid_submission_attempted"] is False
+    assert fake.calls() == []
+
+
+def test_once_adapter_rejects_sub_job_when_plan_drops_sub_user(tmp_path: Path) -> None:
+    fake, plan, job_dir = _direct_job(tmp_path, sub_user=True)
+    plan.pop("sub_user")
+
+    rc, result = _run_adapter(tmp_path, plan, scripts_dir=fake.scripts, job_dir=job_dir)
+    assert rc == 3 and result["outcome"] == "blocked"
+    assert result["error_code"] == "job_config_mismatch"
+    assert result["paid_submission_attempted"] is False
+    assert _create_http_calls(fake) == []
+    assert _lib_calls(fake, "run") == []
+
+
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("sub_config_false", "job_config_mismatch"),
+        ("main_config_true", "job_config_mismatch"),
+        ("sub_account_false", "job_account_mismatch"),
+        ("main_account_true", "job_account_mismatch"),
+        ("sub_account_missing", "job_account_unavailable"),
+        ("sub_account_extra", "job_account_invalid"),
+    ],
+)
+def test_once_adapter_rejects_cross_mode_or_missing_job_account_files(
+    tmp_path: Path, case: str, expected_error: str
+) -> None:
+    sub_user = not case.startswith("main_")
+    fake, plan, job_dir = _direct_job(tmp_path, sub_user=sub_user)
+    config_path = job_dir / "config.json"
+    account_path = job_dir / "account.json"
+    if case == "sub_config_false":
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["subUser"] = False
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+    elif case == "main_config_true":
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["subUser"] = True
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+    elif case == "sub_account_false":
+        account_path.write_text(json.dumps({"subUser": False}), encoding="utf-8")
+    elif case == "main_account_true":
+        account_path.write_text(json.dumps({"subUser": True}), encoding="utf-8")
+    elif case == "sub_account_missing":
+        account_path.unlink()
+    else:
+        account_path.write_text(json.dumps({"subUser": True, "extra": 1}), encoding="utf-8")
+
+    rc, result = _run_adapter(tmp_path, plan, scripts_dir=fake.scripts, job_dir=job_dir)
+    assert rc == 3 and result["outcome"] == "blocked"
+    assert result["error_code"] == expected_error
+    assert result["paid_submission_attempted"] is False
+    assert _lib_calls(fake, "run") == []
+    assert _create_http_calls(fake) == []
+
+
+@pytest.mark.parametrize(("sub_user", "forced_endpoint"), [(True, "force_main"), (False, "force_sub")])
+def test_once_adapter_rejects_cross_mode_endpoint_and_never_posts(
+    tmp_path: Path, sub_user: bool, forced_endpoint: str
+) -> None:
+    fake, plan, job_dir = _direct_job(tmp_path, sub_user=sub_user)
+    fake.configure_lib(endpoint_mode=forced_endpoint)
+
+    rc, result = _run_adapter(tmp_path, plan, scripts_dir=fake.scripts, job_dir=job_dir)
+    assert rc == 3 and result["outcome"] == "blocked"
+    assert result["error_code"] == "unexpected_endpoint"
+    assert result["paid_submission_attempted"] is False
+    assert result["requires_manual_reconciliation"] is False
+    assert _create_http_calls(fake) == []
+    assert [call["url"] for call in _lib_calls(fake, "http")] == [PUBLIC_REGION_URL]
+
+
+def _init(
+    fake: FakeBundle,
+    state_dir: Path,
+    request_path: Path,
+    *,
+    timeout_seconds: int = 10,
+    sub_user: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    args = [
+        "init",
+        "--state-dir",
+        str(state_dir),
+        "--scripts-dir",
+        str(fake.scripts),
+        "--request",
+        str(request_path),
+        "--timeout-seconds",
+        str(timeout_seconds),
+    ]
+    if sub_user:
+        args.append("--sub-user")
+    rc, payload, stderr = _run_cli(
+        args
     )
     assert stderr == ""
     assert SECRET not in json.dumps(payload, ensure_ascii=False)
@@ -819,8 +1088,15 @@ def _init_and_quote(
     *,
     timeout_seconds: int = 10,
     quote_ttl_seconds: int = 600,
+    sub_user: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    rc, initialized = _init(fake, state_dir, request_path, timeout_seconds=timeout_seconds)
+    rc, initialized = _init(
+        fake,
+        state_dir,
+        request_path,
+        timeout_seconds=timeout_seconds,
+        sub_user=sub_user,
+    )
     assert rc == 0 and initialized["ok"] is True
     assert initialized["command"] == "init" and initialized["status"] == "initialized"
     return _quote(
@@ -984,6 +1260,7 @@ def test_quote_requires_init_and_init_is_idempotent(tmp_path: Path) -> None:
     rc, initialized = _init(fake, state_dir, request_path)
     assert rc == 0 and initialized["ok"] is True
     assert initialized["status"] == "initialized"
+    assert initialized["sub_user"] is False
     assert initialized["jobs"] == [
         {
             "team_id": "team-r4",
@@ -1007,6 +1284,7 @@ def test_quote_requires_init_and_init_is_idempotent(tmp_path: Path) -> None:
 
     rc, quote = _quote(fake, state_dir, request_path)
     assert rc == 0 and quote["ok"] is True
+    assert quote["sub_user"] is False
     assert [call["command"] for call in fake.calls()] == ["init", "check"]
 
     rc, after_quote = _init(fake, state_dir, request_path)
@@ -1082,6 +1360,7 @@ def test_init_quote_authorize_fail_closed_start_and_status_workflow(tmp_path: Pa
 
     rc, authorized = _authorize(fake, state_dir, quote)
     assert rc == 0 and authorized["ok"] is True
+    assert authorized["sub_user"] is False
     assert authorized["quote_digest"] == quote["quote_digest"]
     assert authorized["authorization_id"].startswith("auth-")
     assert authorized["max_total_cents"] == 539
@@ -1170,6 +1449,227 @@ def test_request_rejects_multi_gpu_duplicate_jobs_and_invalid_model(tmp_path: Pa
     rc, payload = _init(fake, tmp_path / "state-c", _request_file(tmp_path, malformed, "bad.json"))
     assert rc != 0 and payload["error"]["code"] == "request_invalid"
     assert fake.calls() == []
+
+
+def test_account_mode_is_local_explicit_init_only_and_immutable(tmp_path: Path) -> None:
+    fake = FakeBundle(tmp_path / "fake")
+    request_path = _request_file(tmp_path, _request())
+
+    rc, main = _init(fake, tmp_path / "main-state", request_path)
+    assert rc == 0 and main["ok"] is True
+    assert main["sub_user"] is False
+    main_call = fake.calls()[-1]
+    assert main_call["config"]["subUser"] is False
+    main_job = Path(main_call["job"])
+    assert json.loads((main_job / "account.json").read_text(encoding="utf-8")) == {"subUser": False}
+
+    rc, switched = _init(
+        fake,
+        tmp_path / "main-state",
+        request_path,
+        sub_user=True,
+    )
+    assert rc != 0 and switched["error"]["code"] == "batch_identity_conflict"
+    assert switched["error"]["detail"] == "batch_account_mode_immutable"
+    assert len([call for call in fake.calls() if call.get("command") == "init"]) == 1
+
+    rc, sub = _init(
+        fake,
+        tmp_path / "sub-state",
+        request_path,
+        sub_user=True,
+    )
+    assert rc == 0 and sub["ok"] is True
+    assert sub["sub_user"] is True
+    sub_call = fake.calls()[-1]
+    assert sub_call["config"]["subUser"] is True
+    sub_job = Path(sub_call["job"])
+    assert json.loads((sub_job / "account.json").read_text(encoding="utf-8")) == {"subUser": True}
+
+    rc, repeated = _init(
+        fake,
+        tmp_path / "sub-state",
+        request_path,
+        sub_user=True,
+    )
+    assert rc == 0 and repeated["sub_user"] is True
+    rc, switched_back = _init(fake, tmp_path / "sub-state", request_path, sub_user=False)
+    assert rc != 0 and switched_back["error"]["code"] == "batch_identity_conflict"
+    assert switched_back["error"]["detail"] == "batch_account_mode_immutable"
+    assert len([call for call in fake.calls() if call.get("command") == "init"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("placement", "field"),
+    [
+        ("request", "sub_user"),
+        ("job", "sub_user"),
+        ("request", "subUser"),
+        ("job", "subUser"),
+    ],
+)
+def test_request_rejects_remote_account_mode(tmp_path: Path, placement: str, field: str) -> None:
+    fake = FakeBundle(tmp_path / "fake")
+    request = _request()
+    if placement == "request":
+        request[field] = True
+    else:
+        request["jobs"][0][field] = True
+    rc, payload = _init(
+        fake,
+        tmp_path / "state",
+        _request_file(tmp_path, request),
+        sub_user=True,
+    )
+    assert rc != 0 and payload["error"]["code"] == "request_invalid"
+    assert fake.calls() == []
+
+
+@pytest.mark.parametrize(
+    "behavior",
+    [
+        {"init_skip_account": True},
+        {"init_account": {"subUser": False}},
+        {"init_account": {"subUser": True, "extra": 1}},
+        {"init_config_patch": {"subUser": False}},
+    ],
+)
+def test_init_rejects_producer_account_or_config_mode_mismatch(
+    tmp_path: Path, behavior: dict[str, Any]
+) -> None:
+    fake = FakeBundle(tmp_path / "fake")
+    fake.configure(**behavior)
+    rc, payload = _init(
+        fake,
+        tmp_path / "state",
+        _request_file(tmp_path, _request()),
+        sub_user=True,
+    )
+    assert rc == 3
+    assert payload["error"]["code"] == "init_unverified"
+    assert payload["error"]["detail"] == "job_directory_created_despite_failure"
+    assert len([call for call in fake.calls() if call.get("command") == "init"]) == 1
+
+
+def test_local_gates_recheck_account_and_config_mode_bindings(tmp_path: Path) -> None:
+    fake = FakeBundle(tmp_path / "fake")
+    state_dir = tmp_path / "state"
+    request_path = _request_file(tmp_path, _request())
+    rc, initialized = _init(fake, state_dir, request_path, sub_user=True)
+    assert rc == 0 and initialized["sub_user"] is True
+    job_dir = _job_dirs(fake)[0]
+    config_path = job_dir / "config.json"
+    account_path = job_dir / "account.json"
+    original_config = config_path.read_text(encoding="utf-8")
+    original_account = account_path.read_text(encoding="utf-8")
+
+    account_path.write_text(json.dumps({"subUser": False}), encoding="utf-8")
+    rc, rejected = _init(fake, state_dir, request_path, sub_user=True)
+    assert rc != 0 and rejected["error"]["code"] == "job_account_mismatch"
+    assert rejected["error"]["detail"] == "account_mode_mismatch"
+    account_path.write_text(original_account, encoding="utf-8")
+
+    changed_config = json.loads(original_config)
+    changed_config["subUser"] = False
+    config_path.write_text(json.dumps(changed_config), encoding="utf-8")
+    rc, rejected = _init(fake, state_dir, request_path, sub_user=True)
+    assert rc != 0 and rejected["error"]["code"] == "job_config_mismatch"
+    config_path.write_text(original_config, encoding="utf-8")
+
+    account_path.unlink()
+    before = len(fake.calls())
+    rc, rejected = _quote(fake, state_dir, request_path)
+    assert rc != 0 and rejected["error"]["code"] == "job_account_mismatch"
+    assert rejected["error"]["detail"] == "account_file_unavailable"
+    assert len(fake.calls()) == before
+    account_path.write_text(original_account, encoding="utf-8")
+
+    config_path.write_text(json.dumps(changed_config), encoding="utf-8")
+    before = len(fake.calls())
+    rc, rejected = _quote(fake, state_dir, request_path)
+    assert rc != 0 and rejected["error"]["code"] == "job_config_mismatch"
+    assert len(fake.calls()) == before
+    config_path.write_text(original_config, encoding="utf-8")
+
+    rc, quote = _quote(fake, state_dir, request_path)
+    assert rc == 0 and quote["sub_user"] is True
+
+    account_path.write_text(json.dumps({"subUser": False}), encoding="utf-8")
+    rc, rejected = _authorize(fake, state_dir, quote)
+    assert rc != 0 and rejected["error"]["code"] == "job_account_mismatch"
+    assert rejected["error"]["detail"] == "account_mode_mismatch"
+    account_path.write_text(original_account, encoding="utf-8")
+
+    config_path.write_text(json.dumps(changed_config), encoding="utf-8")
+    rc, rejected = _authorize(fake, state_dir, quote)
+    assert rc != 0 and rejected["error"]["code"] == "job_config_mismatch"
+    config_path.write_text(original_config, encoding="utf-8")
+
+    rc, authorized = _authorize(fake, state_dir, quote)
+    assert rc == 0 and authorized["sub_user"] is True
+
+    account_path.write_text(json.dumps({"subUser": False}), encoding="utf-8")
+    rc, rejected = _start(fake, state_dir, quote)
+    assert rc == 3 and rejected["error"]["code"] == "job_account_mismatch"
+    _assert_no_paid_submission(fake)
+    account_path.write_text(original_account, encoding="utf-8")
+
+    account_path.unlink()
+    rc, rejected = _start(fake, state_dir, quote)
+    assert rc == 3 and rejected["error"]["code"] == "job_account_mismatch"
+    assert rejected["error"]["detail"] == "account_file_unavailable"
+    _assert_no_paid_submission(fake)
+    account_path.write_text(original_account, encoding="utf-8")
+
+    config_path.write_text(json.dumps(changed_config), encoding="utf-8")
+    rc, rejected = _start(fake, state_dir, quote)
+    assert rc == 3 and rejected["error"]["code"] == "job_config_mismatch"
+    _assert_no_paid_submission(fake)
+
+
+def test_quote_and_authorization_reject_account_mode_mismatch_or_missing_mode(tmp_path: Path) -> None:
+    fake = FakeBundle(tmp_path / "fake")
+    state_dir = tmp_path / "state"
+    request_path = _request_file(tmp_path, _request())
+    rc, initialized = _init(fake, state_dir, request_path, sub_user=True)
+    assert rc == 0
+    rc, quote = _quote(fake, state_dir, request_path)
+    assert rc == 0 and quote["sub_user"] is True
+    batch_dir = _batch_path(state_dir)
+    state_path = batch_dir / "state.json"
+    original_state = json.loads(state_path.read_text(encoding="utf-8"))
+    original_quote = json.loads((batch_dir / "quotes" / f"{quote['quote_digest']}.json").read_text(encoding="utf-8"))
+
+    def install_variant(mutate: Any) -> dict[str, Any]:
+        document = copy.deepcopy(original_quote)
+        mutate(document["quote"])
+        digest = hashlib.sha256(_canonical(document["quote"]).encode("utf-8")).hexdigest()
+        document["quote_digest"] = digest
+        (batch_dir / "quotes" / f"{digest}.json").write_text(json.dumps(document), encoding="utf-8")
+        state = copy.deepcopy(original_state)
+        state["latest_quote_digest"] = digest
+        for item in state["jobs"]:
+            item["quote_digest"] = digest
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        variant = copy.deepcopy(quote)
+        variant["quote_digest"] = digest
+        return variant
+
+    missing = install_variant(lambda value: value.pop("sub_user"))
+    rc, rejected = _authorize(fake, state_dir, missing)
+    assert rc != 0 and rejected["error"]["code"] == "quote_invalid"
+    assert rejected["error"]["detail"] == "quote_account_missing"
+
+    flipped = install_variant(lambda value: value.__setitem__("sub_user", False))
+    rc, rejected = _authorize(fake, state_dir, flipped)
+    assert rc != 0 and rejected["error"]["code"] == "quote_digest_mismatch"
+    assert rejected["error"]["detail"] == "quote_account_mismatch"
+
+    original_state.pop("sub_user")
+    state_path.write_text(json.dumps(original_state), encoding="utf-8")
+    rc, rejected = _status(fake, state_dir)
+    assert rc != 0 and rejected["error"]["code"] == "state_invalid"
+    assert rejected["error"]["detail"] == "state_schema_invalid"
 
 
 def test_strict_bounded_json_rejects_oversize_duplicates_and_nonfinite(tmp_path: Path) -> None:
@@ -1728,11 +2228,12 @@ def _paid_setup(
     *,
     jobs: list[dict[str, Any]] | None = None,
     auth_ttl_seconds: int = 300,
+    sub_user: bool = False,
 ) -> tuple[FakeBundle, Path, dict[str, Any], Path]:
     fake = FakeBundle(tmp_path / "fake")
     state_dir = tmp_path / "state"
     request_path = _request_file(tmp_path, _request(jobs=jobs or [_job()]))
-    rc, quote = _init_and_quote(fake, state_dir, request_path)
+    rc, quote = _init_and_quote(fake, state_dir, request_path, sub_user=sub_user)
     assert rc == 0
     _write_job_auth(fake)
     rc, authorized = _authorize(fake, state_dir, quote, ttl_seconds=auth_ttl_seconds)
@@ -1779,6 +2280,7 @@ def test_execute_approved_single_foreground_purchase_completes_and_persists(tmp_
     rc, started = _start(fake, state_dir, quote, execute_approved=True)
     assert rc == 0 and started["ok"] is True
     assert started["command"] == "start" and started["status"] == "started"
+    assert started["sub_user"] is False
     assert started["paid_start_available"] is False
     assert started["purchase_window_bounded"] is True
     assert started["max_polls"] == 1
@@ -1815,6 +2317,9 @@ def test_execute_approved_single_foreground_purchase_completes_and_persists(tmp_
     assert posts[0]["method"] == "POST"
     assert posts[0]["machine_id"] == "machinea1"
     assert posts[0]["auth_present"] is True
+    http_calls = _lib_calls(fake, "http")
+    assert [call["url"] for call in http_calls] == MAIN_HTTP_URLS
+    assert all(call["sub_user_arg"] is False for call in http_calls)
     pending_writes = [
         index
         for index, call in enumerate(calls)
@@ -1834,6 +2339,8 @@ def test_execute_approved_single_foreground_purchase_completes_and_persists(tmp_
     assert SECRET not in fake.calls_path.read_text(encoding="utf-8")
 
     plan_doc = json.loads(_plan_path(state_dir).read_text(encoding="utf-8"))
+    assert "sub_user" not in plan_doc
+    assert set(plan_doc) == MAIN_PLAN_KEYS
     assert plan_doc["job_id"] == "job-a"
     assert plan_doc["machine_id"] == "machinea1"
     assert plan_doc["base_image_uuid"] == "img-a-uuid"
@@ -1874,6 +2381,56 @@ def test_execute_approved_single_foreground_purchase_completes_and_persists(tmp_
     assert rc != 0 and duplicate["error"]["code"] == "start_duplicate_rejected"
     assert len(fake.calls()) == before_duplicate
     assert len(_lib_calls(fake, "run")) == 1
+
+
+def test_execute_approved_sub_user_single_purchase_uses_only_sub_user_api(tmp_path: Path) -> None:
+    fake, state_dir, quote, _ = _paid_setup(tmp_path, sub_user=True)
+    assert quote["sub_user"] is True
+    job_dir = _job_dirs(fake)[0]
+    assert json.loads((job_dir / "config.json").read_text(encoding="utf-8"))["subUser"] is True
+    assert json.loads((job_dir / "account.json").read_text(encoding="utf-8")) == {"subUser": True}
+
+    rc, started = _start(fake, state_dir, quote, execute_approved=True)
+    assert rc == 0 and started["ok"] is True
+    assert started["sub_user"] is True
+    assert started["paid_submission_attempted"] is True
+    assert started["jobs"][0]["outcome"] == "completed"
+    assert started["jobs"][0]["order_state"] == "accepted"
+    assert SECRET not in json.dumps(started, ensure_ascii=False)
+
+    _assert_no_background_start(fake)
+    http_calls = _lib_calls(fake, "http")
+    assert [call["url"] for call in http_calls] == SUB_USER_HTTP_URLS
+    assert [call["method"] for call in http_calls] == ["GET", "POST", "POST", "POST", "POST"]
+    assert all(call["sub_user_arg"] is True for call in http_calls)
+    assert len(_create_http_calls(fake)) == 1
+    assert _create_http_calls(fake)[0]["url"].endswith("/api/v1/sub_user/order/instance/create/payg")
+    assert not any(
+        "/api/v1/sub_user/" not in call["url"] and call["url"] != PUBLIC_REGION_URL
+        for call in http_calls
+    )
+
+    plan_doc = json.loads(_plan_path(state_dir).read_text(encoding="utf-8"))
+    assert set(plan_doc) == MAIN_PLAN_KEYS | {"sub_user"}
+    assert plan_doc["sub_user"] is True
+    batch_dir = _batch_path(state_dir)
+    quote_doc = json.loads(
+        (batch_dir / "quotes" / f"{quote['quote_digest']}.json").read_text(encoding="utf-8")
+    )
+    assert quote_doc["quote"]["sub_user"] is True
+    state_doc = json.loads((batch_dir / "state.json").read_text(encoding="utf-8"))
+    assert state_doc["sub_user"] is True
+
+    rc, status = _status(fake, state_dir)
+    assert rc == 0 and status["ok"] is True and status["sub_user"] is True
+    assert status["jobs"][0]["job_state"] == "accepted"
+    assert status["requires_manual_reconciliation"] is False
+
+    before_retry = len(fake.calls())
+    rc, retry = _start(fake, state_dir, quote, execute_approved=True)
+    assert rc != 0 and retry["error"]["code"] == "start_duplicate_rejected"
+    assert len(fake.calls()) == before_retry
+    assert len(_create_http_calls(fake)) == 1
 
 
 def test_execute_approved_multi_job_uses_independent_single_card_jobs(tmp_path: Path) -> None:
@@ -1960,16 +2517,20 @@ def test_execute_approved_requires_authorization_and_rejects_tampered_authorizat
         ("price_changed", "price_changed"),
         ("price_above_cap", "price_above_approved_cap"),
         ("config_changed", "job_config_changed"),
+        ("account_changed", "job_account_changed"),
+        ("account_missing", "job_account_unavailable"),
         ("plan_changed", "plan_digest_mismatch"),
         ("auth_changed", "job_auth_changed"),
         ("revoked", "revocation_requested"),
         ("stop_before_start", "stop_request_present"),
     ],
 )
+@pytest.mark.parametrize("sub_user", [False, True], ids=["main", "sub_user"])
 def test_execute_approved_final_post_guards_block_tampering_and_markers(
-    tmp_path: Path, case: str, expected_error: str
+    tmp_path: Path, case: str, expected_error: str, sub_user: bool
 ) -> None:
-    fake, state_dir, quote, _ = _paid_setup(tmp_path)
+    fake, state_dir, quote, _ = _paid_setup(tmp_path, sub_user=sub_user)
+    assert quote["sub_user"] is sub_user
     job_dir = _job_dirs(fake)[0]
     batch_dir = _batch_path(state_dir)
     plan_path = _plan_path(state_dir)
@@ -1984,6 +2545,15 @@ def test_execute_approved_final_post_guards_block_tampering_and_markers(
         fake.configure_lib(
             on_quote={"write_file": str(job_dir / "config.json"), "content": json.dumps(changed)}
         )
+    elif case == "account_changed":
+        fake.configure_lib(
+            on_quote={
+                "write_file": str(job_dir / "account.json"),
+                "content": json.dumps({"subUser": not sub_user}),
+            }
+        )
+    elif case == "account_missing":
+        fake.configure_lib(on_quote={"remove_file": str(job_dir / "account.json")})
     elif case == "plan_changed":
         fake.configure_lib(on_quote={"write_file": str(plan_path), "append_text": " "})
     elif case == "auth_changed":
@@ -2124,8 +2694,9 @@ def test_execute_approved_child_crash_requires_reconciliation_after_restart(tmp_
     assert len(fake.calls()) == before_retry
 
 
-def test_execute_approved_second_create_post_is_blocked(tmp_path: Path) -> None:
-    fake, state_dir, quote, _ = _paid_setup(tmp_path)
+@pytest.mark.parametrize("sub_user", [False, True], ids=["main", "sub_user"])
+def test_execute_approved_second_create_post_is_blocked(tmp_path: Path, sub_user: bool) -> None:
+    fake, state_dir, quote, _ = _paid_setup(tmp_path, sub_user=sub_user)
     fake.configure_lib(double_create=True)
     job_dir = _job_dirs(fake)[0]
 
@@ -2138,6 +2709,10 @@ def test_execute_approved_second_create_post_is_blocked(tmp_path: Path) -> None:
     assert blocked["jobs"][0]["requires_manual_reconciliation"] is True
     _assert_no_background_start(fake)
     assert len(_create_http_calls(fake)) == 1
+    expected_suffix = (
+        "/api/v1/sub_user/order/instance/create/payg" if sub_user else "/api/v1/order/instance/create/payg"
+    )
+    assert _create_http_calls(fake)[0]["url"].endswith(expected_suffix)
     assert json.loads((job_dir / "state.json").read_text(encoding="utf-8"))["status"] == "pending"
 
     before_retry = len(fake.calls())

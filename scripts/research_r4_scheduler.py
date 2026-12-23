@@ -644,6 +644,8 @@ def verify_order_and_build_binding(
         or quote.get("batch_spec_digest") != state["spec_digest"]
     ):
         raise SchedulerError("quote_invalid", "quote_binding_mismatch")
+    if quote.get("sub_user") is not state.get("sub_user"):
+        raise SchedulerError("quote_invalid", "quote_account_mismatch")
     if (
         auth.get("job_caps") != bridge._quote_job_caps(quote)
         or auth.get("job_ids") != [item.get("job_id") for item in quote.get("jobs", [])]
@@ -705,6 +707,12 @@ def verify_order_and_build_binding(
             raise ValueError
     except (OSError, ValueError) as exc:
         raise SchedulerError("order_invalid", "job_directory_invalid") from exc
+    try:
+        bridge._verify_job_config_file(resolved_job_dir, spec_job, state["sub_user"])
+        bridge._verify_job_account(resolved_job_dir, state["sub_user"])
+    except Exception as exc:
+        detail = getattr(exc, "detail", "") or getattr(exc, "code", "")
+        raise SchedulerError("binding_invalid", str(detail) or "job_account_config_mismatch") from exc
     order_path = resolved_job_dir / "state.json"
     try:
         order_info = order_path.lstat()
@@ -819,8 +827,12 @@ def verify_order_and_build_binding(
         "deadline_epoch_ms",
         "created_at",
     }
+    if state["sub_user"]:
+        required_plan_keys.add("sub_user")
     if type(plan) is not dict or set(plan) != required_plan_keys:
         raise SchedulerError("plan_invalid", "schema_invalid")
+    if state["sub_user"] and plan.get("sub_user") is not True:
+        raise SchedulerError("plan_invalid", "plan_account_mismatch")
     try:
         expected_plan = bridge._build_once_plan(
             state=state,
