@@ -3359,6 +3359,378 @@ def test_terminate_waits_for_transferred_session_instead_of_releasing_its_lock(
             process.wait(timeout=5.0)
 
 
+def test_terminate_after_spawn_before_session_creation_returns_structured_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "ready-hang",
+        idle_timeout=30.0,
+        total_timeout=60.0,
+    )
+    init_entered = threading.Event()
+    allow_init = threading.Event()
+    spawned: list[subprocess.Popen[bytes]] = []
+    original_init = resident.DawnResidentSession.__init__
+
+    def paused_init(self, *args, **kwargs):
+        spawned.append(args[1])
+        init_entered.set()
+        assert allow_init.wait(timeout=10.0)
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(resident.DawnResidentSession, "__init__", paused_init)
+    workspace = tmp_path / "terminate-after-popen"
+    results: list[resident.DawnResidentResult] = []
+    errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        try:
+            results.append(
+                supervisor.run(
+                    workspace,
+                    idle_timeout=30.0,
+                    total_timeout=60.0,
+                )
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    runner = threading.Thread(target=run_worker)
+    try:
+        runner.start()
+        assert init_entered.wait(timeout=8.0)
+        process = spawned[0]
+        assert supervisor._pending_process is process
+        assert supervisor._active_session is None
+
+        assert supervisor.terminate() is True
+        assert process.poll() is not None
+
+        allow_init.set()
+        runner.join(timeout=10.0)
+        assert not runner.is_alive()
+        assert errors == []
+        assert len(results) == 1
+        assert results[0].status == "terminated"
+        assert results[0].pid == process.pid
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is None
+        assert supervisor._pending_process_control is None
+        assert supervisor._reserved_token is None
+        with resident.DawnResidentWorkspaceLock(
+            workspace / resident.SUPERVISOR_LOCK_FILENAME
+        ):
+            pass
+    finally:
+        allow_init.set()
+        runner.join(timeout=5.0)
+        for process in spawned:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+
+
+def test_pending_terminate_does_not_mask_preexisting_nonzero_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "exit7",
+        idle_timeout=30.0,
+        total_timeout=60.0,
+    )
+    init_entered = threading.Event()
+    allow_init = threading.Event()
+    spawned: list[subprocess.Popen[bytes]] = []
+    original_init = resident.DawnResidentSession.__init__
+
+    def paused_init(self, *args, **kwargs):
+        spawned.append(args[1])
+        init_entered.set()
+        assert allow_init.wait(timeout=10.0)
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(resident.DawnResidentSession, "__init__", paused_init)
+    errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        try:
+            supervisor.run(
+                tmp_path / "pending-nonzero-exit",
+                idle_timeout=30.0,
+                total_timeout=60.0,
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    runner = threading.Thread(target=run_worker)
+    try:
+        runner.start()
+        assert init_entered.wait(timeout=8.0)
+        process = spawned[0]
+        assert process.wait(timeout=8.0) == 7
+        assert supervisor.terminate() is True
+
+        allow_init.set()
+        runner.join(timeout=10.0)
+        assert not runner.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], resident.DawnResidentProcessError)
+        assert errors[0].returncode == 7
+        assert errors[0].reaped is True
+        assert supervisor._pending_process is None
+        assert supervisor._reserved_token is None
+        with resident.DawnResidentWorkspaceLock(
+            tmp_path / "pending-nonzero-exit" / resident.SUPERVISOR_LOCK_FILENAME
+        ):
+            pass
+    finally:
+        allow_init.set()
+        runner.join(timeout=5.0)
+        for process in spawned:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+
+
+def test_terminate_before_handoff_lets_session_own_explicit_termination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "ready-hang",
+        idle_timeout=30.0,
+        total_timeout=60.0,
+    )
+    init_entered = threading.Event()
+    allow_return = threading.Event()
+    spawned: list[subprocess.Popen[bytes]] = []
+    sessions: list[resident.DawnResidentSession] = []
+    original_init = resident.DawnResidentSession.__init__
+
+    def paused_after_init(self, *args, **kwargs):
+        spawned.append(args[1])
+        original_init(self, *args, **kwargs)
+        sessions.append(self)
+        init_entered.set()
+        assert allow_return.wait(timeout=10.0)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSession, "__init__", paused_after_init
+    )
+    pending_reap_calls: list[subprocess.Popen[bytes]] = []
+
+    def forbidden_pending_reap(process: subprocess.Popen[bytes]) -> bool:
+        pending_reap_calls.append(process)
+        raise AssertionError("a handed-off session must own its reclaim")
+
+    monkeypatch.setattr(
+        resident.DawnResidentSupervisor,
+        "_reap_unmanaged_process",
+        staticmethod(forbidden_pending_reap),
+    )
+    results: list[resident.DawnResidentResult] = []
+    errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        try:
+            results.append(
+                supervisor.run(
+                    tmp_path / "terminate-before-handoff",
+                    idle_timeout=30.0,
+                    total_timeout=60.0,
+                )
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    runner = threading.Thread(target=run_worker)
+    try:
+        runner.start()
+        assert init_entered.wait(timeout=8.0)
+        process = spawned[0]
+        session = sessions[0]
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is process
+        assert session._launch_control is not None
+
+        assert supervisor.terminate() is True
+        assert pending_reap_calls == []
+        assert process.poll() is not None
+        assert session.finished is True
+        assert session.reaped is True
+        assert session.result is not None
+        assert session.result.status == "terminated"
+        assert session._supervisor_lock is None
+
+        allow_return.set()
+        runner.join(timeout=10.0)
+        assert not runner.is_alive()
+        assert errors == []
+        assert len(results) == 1
+        assert results[0].status == "terminated"
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is None
+        assert supervisor._pending_process_control is None
+        assert supervisor._reserved_token is None
+        with resident.DawnResidentWorkspaceLock(
+            tmp_path / "terminate-before-handoff" / resident.SUPERVISOR_LOCK_FILENAME
+        ):
+            pass
+    finally:
+        allow_return.set()
+        runner.join(timeout=5.0)
+        for process in spawned:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+
+
+def test_terminate_racing_handoff_does_not_turn_explicit_stop_into_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "ready-hang",
+        idle_timeout=30.0,
+        total_timeout=60.0,
+    )
+    init_entered = threading.Event()
+    allow_init = threading.Event()
+    spawned: list[subprocess.Popen[bytes]] = []
+    sessions: list[resident.DawnResidentSession] = []
+    original_init = resident.DawnResidentSession.__init__
+
+    def paused_init(self, *args, **kwargs):
+        spawned.append(args[1])
+        init_entered.set()
+        assert allow_init.wait(timeout=10.0)
+        original_init(self, *args, **kwargs)
+        sessions.append(self)
+
+    monkeypatch.setattr(resident.DawnResidentSession, "__init__", paused_init)
+    next_event_entered = threading.Event()
+    original_next_event = resident.DawnResidentSession.next_event
+
+    def recording_next_event(self: resident.DawnResidentSession) -> dict:
+        next_event_entered.set()
+        return original_next_event(self)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSession, "next_event", recording_next_event
+    )
+    session_terminate_calls: list[resident.DawnResidentSession] = []
+    original_session_terminate = resident.DawnResidentSession.terminate
+
+    def recording_session_terminate(
+        self: resident.DawnResidentSession,
+    ) -> None:
+        session_terminate_calls.append(self)
+        original_session_terminate(self)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSession,
+        "terminate",
+        recording_session_terminate,
+    )
+    reap_entered = threading.Event()
+    allow_reap = threading.Event()
+    original_reap = resident.DawnResidentSupervisor._reap_unmanaged_process
+    pending_reap_calls: list[subprocess.Popen[bytes]] = []
+
+    def gated_reap(process: subprocess.Popen[bytes]) -> bool:
+        pending_reap_calls.append(process)
+        reap_entered.set()
+        assert allow_reap.wait(timeout=10.0)
+        return original_reap(process)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSupervisor,
+        "_reap_unmanaged_process",
+        staticmethod(gated_reap),
+    )
+    results: list[resident.DawnResidentResult] = []
+    errors: list[BaseException] = []
+
+    def run_worker() -> None:
+        try:
+            results.append(
+                supervisor.run(
+                    tmp_path / "terminate-during-handoff",
+                    idle_timeout=30.0,
+                    total_timeout=60.0,
+                )
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    terminate_errors: list[BaseException] = []
+    terminate_result: list[bool] = []
+
+    def terminate_worker() -> None:
+        try:
+            terminate_result.append(supervisor.terminate())
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            terminate_errors.append(exc)
+
+    runner = threading.Thread(target=run_worker)
+    terminator = threading.Thread(target=terminate_worker)
+    try:
+        runner.start()
+        assert init_entered.wait(timeout=8.0)
+        process = spawned[0]
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is process
+
+        terminator.start()
+        assert reap_entered.wait(timeout=8.0)
+        allow_init.set()
+        assert _wait_until(lambda: supervisor._active_session is not None)
+        assert next_event_entered.wait(timeout=8.0)
+        session = sessions[0]
+        assert supervisor._active_session is session
+        assert process.poll() is None
+
+        allow_reap.set()
+        terminator.join(timeout=10.0)
+        runner.join(timeout=10.0)
+        assert not terminator.is_alive()
+        assert not runner.is_alive()
+        assert terminate_errors == []
+        assert errors == []
+        assert terminate_result == [True]
+        assert pending_reap_calls == [process]
+        assert session_terminate_calls == [session]
+        assert len(results) == 1
+        assert results[0].status == "terminated"
+        assert session.finished is True
+        assert session.reaped is True
+        assert process.poll() is not None
+        assert session._supervisor_lock is None
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is None
+        assert supervisor._pending_process_control is None
+        assert supervisor._reserved_token is None
+        with resident.DawnResidentWorkspaceLock(
+            tmp_path / "terminate-during-handoff" / resident.SUPERVISOR_LOCK_FILENAME
+        ):
+            pass
+    finally:
+        allow_init.set()
+        allow_reap.set()
+        terminator.join(timeout=5.0)
+        runner.join(timeout=5.0)
+        for process in spawned:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+
+
 def test_committed_head_sqlite_uri_encodes_literal_reserved_characters(
     tmp_path: Path,
 ):
@@ -3381,15 +3753,16 @@ def test_committed_head_sqlite_uri_encodes_literal_reserved_characters(
         connection.close()
     assert resident._dawn_session_has_committed_head(workspace) is True
 
-    synthetic = Path(
-        r"C:\vibelution\literal%41?query#fragment\session.sqlite3"
-    )
-    uri = resident._sqlite_read_write_uri(synthetic)
-    assert uri.startswith("file:///C:/vibelution/")
-    assert "%2541" in uri
-    assert "%3F" in uri
-    assert "%23" in uri
-    assert uri.endswith("?mode=rw")
+    if os.name == "nt":
+        synthetic = Path(
+            r"C:\vibelution\literal%41?query#fragment\session.sqlite3"
+        )
+        uri = resident._sqlite_read_write_uri(synthetic)
+        assert uri.startswith("file:///C:/vibelution/")
+        assert "%2541" in uri
+        assert "%3F" in uri
+        assert "%23" in uri
+        assert uri.endswith("?mode=rw")
 
     external = tmp_path / "external-session.sqlite3"
     external.write_bytes(b"not sqlite")

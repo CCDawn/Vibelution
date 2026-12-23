@@ -5127,6 +5127,95 @@ class _ChildLaunchPlan:
     fault_point: str | None = None
 
 
+class _ResidentLaunchControl:
+    """Coordinate explicit termination across a pending launch and its session."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition(threading.Lock())
+        self._termination_requested = False
+        self._pending_owner = False
+        self._pending_reap_in_progress = False
+        self._raw_reaped = False
+        self._handoff_ready = False
+        self._returncode: int | None = None
+        self._session: DawnResidentSession | None = None
+        self.reclaim_lock = threading.Lock()
+
+    @property
+    def termination_requested(self) -> bool:
+        with self._cond:
+            return self._termination_requested
+
+    @property
+    def session(self) -> DawnResidentSession | None:
+        with self._cond:
+            return self._session
+
+    @property
+    def raw_reaped(self) -> bool:
+        with self._cond:
+            return self._raw_reaped
+
+    def attach_session(self, session: DawnResidentSession) -> None:
+        with self._cond:
+            self._session = session
+
+    def detach_session(self, session: DawnResidentSession) -> None:
+        with self._cond:
+            if self._session is session:
+                self._session = None
+
+    def request_termination(self) -> None:
+        with self._cond:
+            self._termination_requested = True
+            self._cond.notify_all()
+
+    def begin_pending_reclaim(self) -> bool:
+        with self._cond:
+            if self._session is not None:
+                return False
+            self._termination_requested = True
+            self._pending_owner = True
+            self._pending_reap_in_progress = True
+            self._cond.notify_all()
+            return True
+
+    def complete_pending_reclaim(self, returncode: int) -> None:
+        with self._cond:
+            self._pending_reap_in_progress = False
+            self._raw_reaped = True
+            self._returncode = returncode
+            self._cond.notify_all()
+
+    def abandon_pending_reclaim(self) -> None:
+        with self._cond:
+            self._pending_reap_in_progress = False
+            self._pending_owner = False
+            self._cond.notify_all()
+
+    def handoff_pending_owner(self) -> None:
+        with self._cond:
+            if self._pending_owner and self._raw_reaped:
+                self._handoff_ready = True
+                self._cond.notify_all()
+
+    def await_termination_adoption(
+        self, *, handoff: bool = False
+    ) -> tuple[bool, int | None]:
+        with self._cond:
+            while self._pending_reap_in_progress and not self._raw_reaped:
+                self._cond.wait()
+            if self._raw_reaped:
+                if handoff:
+                    self._handoff_ready = True
+                    self._cond.notify_all()
+                while self._pending_owner and not self._handoff_ready:
+                    self._cond.wait()
+                return True, self._returncode
+            self._pending_owner = False
+            return False, None
+
+
 _SAFE_CHILD_ENV_KEYS = (
     "SYSTEMROOT",
     "SYSTEMDRIVE",
@@ -5195,6 +5284,7 @@ class DawnResidentSession:
         supervisor_lock: DawnResidentWorkspaceLock,
         validator: ResidentProtocolValidator,
         launch_token: str | None = None,
+        launch_control: _ResidentLaunchControl | None = None,
     ) -> None:
         self._supervisor = supervisor
         self._process = process
@@ -5208,6 +5298,7 @@ class DawnResidentSession:
         self._cancel_event = cancel_event
         self._supervisor_lock: DawnResidentWorkspaceLock | None = supervisor_lock
         self._launch_token = launch_token
+        self._launch_control = launch_control
         self._started_at = time.monotonic()
         self._last_activity = self._started_at
         self._total_deadline = (
@@ -5245,7 +5336,12 @@ class DawnResidentSession:
         self._kill_timeout = KILL_GRACE_SECONDS
         self._reader_join_timeout = READER_JOIN_TIMEOUT
         self._reader_abort = False
+        if launch_control is not None and launch_control.termination_requested:
+            self._abort_reason = "terminated"
+            self._terminate_requested.set()
         self._start_readers()
+        if launch_control is not None:
+            launch_control.attach_session(self)
 
     # -- readers ---------------------------------------------------------
 
@@ -5331,6 +5427,18 @@ class DawnResidentSession:
         except (OSError, ValueError):
             return
 
+    def _inherit_launch_termination_locked(self) -> None:
+        control = self._launch_control
+        if (
+            self._abort_reason is None
+            and not self._finalized
+            and control is not None
+            and control.termination_requested
+        ):
+            self._abort_reason = "terminated"
+            self._terminate_requested.set()
+            self._cond.notify_all()
+
     def _set_abort(self, reason: str, message: str = "") -> bool:
         with self._cond:
             if self._abort_reason is None and not self._finalized:
@@ -5398,6 +5506,7 @@ class DawnResidentSession:
             with self._cond:
                 if self._finalized:
                     return
+                self._inherit_launch_termination_locked()
                 if self._abort_reason is not None:
                     action = self._abort_reason
                     break
@@ -5722,13 +5831,25 @@ class DawnResidentSession:
             return "timeout"
         return "process_error"
 
-    def _complete_abort(self) -> None:
+    def _complete_abort(self, *, handoff_external: bool = False) -> None:
+        control = self._launch_control
+        external_reaped = False
+        external_returncode: int | None = None
+        if control is not None:
+            external_reaped, external_returncode = (
+                control.await_termination_adoption(handoff=handoff_external)
+            )
         with self._completion_lock:
             with self._cond:
                 if self._finalized:
                     return
                 reason = self._abort_reason or "terminated"
                 message = self._abort_message
+            if external_reaped:
+                with self._reap_lock:
+                    if not self._process_reaped:
+                        self._returncode = external_returncode
+                        self._process_reaped = True
             reaped_ok = self._terminate_and_reap_bounded()
             if not reaped_ok:
                 error = DawnResidentReapError(
@@ -5758,6 +5879,7 @@ class DawnResidentSession:
     def _finish_eof(self) -> None:
         with self._completion_lock:
             with self._cond:
+                self._inherit_launch_termination_locked()
                 if self._terminal_exc_set:
                     exception = self._terminal_exc
                     raise StopIteration if exception is None else exception
@@ -5841,6 +5963,7 @@ class DawnResidentSession:
     def next_event(self) -> dict[str, Any]:
         while True:
             with self._cond:
+                self._inherit_launch_termination_locked()
                 if self._terminal_exc_set:
                     exception = self._terminal_exc
                     raise StopIteration if exception is None else exception
@@ -5878,6 +6001,8 @@ class DawnResidentSession:
         """Hard-stop and reclaim the child from any thread."""
 
         self._terminate_requested.set()
+        if self._launch_control is not None:
+            self._launch_control.request_termination()
         with self._cond:
             if self._finalized:
                 if self._terminal_exc_set and isinstance(
@@ -5888,7 +6013,7 @@ class DawnResidentSession:
             if self._abort_reason is None:
                 self._abort_reason = "terminated"
             self._cond.notify_all()
-        self._complete_abort()
+        self._complete_abort(handoff_external=True)
         with self._cond:
             exception = self._terminal_exc if self._terminal_exc_set else None
         if isinstance(exception, DawnResidentReapError):
@@ -6076,7 +6201,9 @@ class DawnResidentSupervisor:
         self._pending_process: subprocess.Popen[bytes] | None = None
         self._pending_process_token: str | None = None
         self._pending_process_lock: DawnResidentWorkspaceLock | None = None
+        self._pending_process_control: _ResidentLaunchControl | None = None
         self._reserved_token: str | None = None
+        self._launch_generation = 0
         self._retained_sessions: list[DawnResidentSession] = []
         self._active_lock = threading.RLock()
 
@@ -6134,10 +6261,13 @@ class DawnResidentSupervisor:
                     "this supervisor already has an active or starting resident session"
                 )
             self._reserved_token = reservation
+            self._launch_generation += 1
+            launch_generation = self._launch_generation
 
         supervisor_lock: DawnResidentWorkspaceLock | None = None
         process: subprocess.Popen[bytes] | None = None
         session: DawnResidentSession | None = None
+        launch_control = _ResidentLaunchControl()
         try:
             instance_id = _validate_instance_id(instance_id)
             if max_events is not None:
@@ -6255,6 +6385,7 @@ class DawnResidentSupervisor:
                 self._pending_process = process
                 self._pending_process_token = reservation
                 self._pending_process_lock = supervisor_lock
+                self._pending_process_control = launch_control
 
             validator = ResidentProtocolValidator(
                 expected_workspace=resolved_workspace,
@@ -6275,11 +6406,19 @@ class DawnResidentSupervisor:
                 supervisor_lock=supervisor_lock,
                 validator=validator,
                 launch_token=reservation,
+                launch_control=launch_control,
             )
             supervisor_lock = None
             with self._active_lock:
-                if self._reserved_token != reservation:
+                launch_terminated = launch_control.termination_requested
+                reservation_superseded = (
+                    self._launch_generation != launch_generation
+                )
+                if self._reserved_token != reservation and (
+                    not launch_terminated or reservation_superseded
+                ):
                     raise DawnResidentError("supervisor reservation was lost")
+                owns_reservation = self._reserved_token == reservation
                 with session._cond:
                     early_exception = (
                         session._terminal_exc
@@ -6287,7 +6426,7 @@ class DawnResidentSupervisor:
                         else None
                     )
                 if session.finished:
-                    if self._reserved_token == reservation:
+                    if owns_reservation:
                         self._reserved_token = None
                     if (
                         self._pending_process is process
@@ -6296,6 +6435,10 @@ class DawnResidentSupervisor:
                         self._pending_process = None
                         self._pending_process_token = None
                         self._pending_process_lock = None
+                        self._pending_process_control = None
+                    if self._pending_session is session:
+                        self._pending_session = None
+                        self._pending_session_token = None
                     if early_exception is not None:
                         raise early_exception
                     early_result = session.result
@@ -6307,15 +6450,20 @@ class DawnResidentSupervisor:
                     raise DawnResidentError(
                         "Dawn resident finished before start completed"
                     )
-                if (
-                    self._pending_process is process
-                    and self._pending_process_token == reservation
-                ):
-                    self._pending_process = None
-                    self._pending_process_token = None
-                    self._pending_process_lock = None
-                self._active_session = session
-                self._reserved_token = None
+                if owns_reservation:
+                    if (
+                        self._pending_process is process
+                        and self._pending_process_token == reservation
+                    ):
+                        self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
+                        self._pending_process_control = None
+                    if self._pending_session is session:
+                        self._pending_session = None
+                        self._pending_session_token = None
+                    self._active_session = session
+                    self._reserved_token = None
             return session
         except BaseException:
             if session is not None:
@@ -6342,6 +6490,7 @@ class DawnResidentSupervisor:
                         self._pending_process = None
                         self._pending_process_token = None
                         self._pending_process_lock = None
+                        self._pending_process_control = None
                     if self._pending_session is session:
                         self._pending_session = None
                         self._pending_session_token = None
@@ -6370,12 +6519,17 @@ class DawnResidentSupervisor:
                         self._pending_process = None
                         self._pending_process_token = None
                         self._pending_process_lock = None
+                        self._pending_process_control = None
                     if self._reserved_token == reservation:
                         self._reserved_token = None
             else:
                 with self._active_lock:
                     if self._reserved_token == reservation:
                         self._reserved_token = None
+            with self._active_lock:
+                # A rollback invalidates an overlapping launch's pre-rollback
+                # reservation decision instead of letting a stale handoff win.
+                self._launch_generation += 1
             if supervisor_lock is not None:
                 supervisor_lock.__exit__(None, None, None)
                 supervisor_lock = None
@@ -6400,6 +6554,7 @@ class DawnResidentSupervisor:
                 ):
                     self._pending_process = None
                     self._pending_process_token = None
+                    self._pending_process_control = None
 
     @staticmethod
     def _reap_unmanaged_process(process: subprocess.Popen[bytes]) -> bool:
@@ -6499,42 +6654,9 @@ class DawnResidentSupervisor:
     def terminate(self) -> bool:
         """Terminate the currently active child, if any."""
 
-        with self._active_lock:
-            sessions: list[DawnResidentSession] = []
-            for candidate in (
-                self._active_session,
-                self._pending_session,
-                *self._retained_sessions,
-            ):
-                if (
-                    candidate is not None
-                    and not candidate.finished
-                    and not any(item is candidate for item in sessions)
-                ):
-                    sessions.append(candidate)
-            pending_process = self._pending_process
-            pending_token = self._pending_process_token
-        if sessions:
-            first_error: DawnResidentReapError | None = None
-            for candidate in sessions:
-                try:
-                    candidate.terminate()
-                except DawnResidentReapError as exc:
-                    if first_error is None:
-                        first_error = exc
-            if first_error is not None:
-                raise first_error
-            return True
-        if pending_process is not None:
-            if not self._reap_unmanaged_process(pending_process):
-                raise DawnResidentReapError(
-                    "Dawn resident pending child could not be reclaimed",
-                    pid=pending_process.pid,
-                    reaped=False,
-                    finalized=False,
-                )
-            late_owner: DawnResidentSession | None = None
+        while True:
             with self._active_lock:
+                sessions: list[DawnResidentSession] = []
                 for candidate in (
                     self._active_session,
                     self._pending_session,
@@ -6542,31 +6664,168 @@ class DawnResidentSupervisor:
                 ):
                     if (
                         candidate is not None
-                        and candidate._launch_token == pending_token
                         and not candidate.finished
+                        and not any(item is candidate for item in sessions)
                     ):
-                        late_owner = candidate
-                        break
+                        sessions.append(candidate)
+                pending_process = self._pending_process
+                pending_token = self._pending_process_token
+                pending_control = self._pending_process_control
+                if pending_control is not None:
+                    controlled_session = pending_control.session
+                    if (
+                        controlled_session is not None
+                        and not controlled_session.finished
+                        and not any(
+                            item is controlled_session for item in sessions
+                        )
+                    ):
+                        sessions.append(controlled_session)
+            if sessions:
+                first_error: DawnResidentReapError | None = None
+                for candidate in sessions:
+                    try:
+                        candidate.terminate()
+                    except DawnResidentReapError as exc:
+                        if first_error is None:
+                            first_error = exc
+                if first_error is not None:
+                    raise first_error
+                return True
+            if pending_process is None:
+                return False
+            if pending_control is None:
+                if not self._reap_unmanaged_process(pending_process):
+                    raise DawnResidentReapError(
+                        "Dawn resident pending child could not be reclaimed",
+                        pid=pending_process.pid,
+                        reaped=False,
+                        finalized=False,
+                    )
+                with self._active_lock:
+                    if (
+                        self._pending_process is pending_process
+                        and self._pending_process_token == pending_token
+                    ):
+                        self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
+                        if self._reserved_token == pending_token:
+                            self._reserved_token = None
+                return True
+
+            with pending_control.reclaim_lock:
+                with self._active_lock:
+                    current_sessions: list[DawnResidentSession] = []
+                    for candidate in (
+                        self._active_session,
+                        self._pending_session,
+                        *self._retained_sessions,
+                    ):
+                        if (
+                            candidate is not None
+                            and not candidate.finished
+                            and not any(
+                                item is candidate for item in current_sessions
+                            )
+                        ):
+                            current_sessions.append(candidate)
+                    controlled_session = pending_control.session
+                    if (
+                        controlled_session is not None
+                        and not controlled_session.finished
+                        and not any(
+                            item is controlled_session
+                            for item in current_sessions
+                        )
+                    ):
+                        current_sessions.append(controlled_session)
+                    current_pending = self._pending_process
+                    current_token = self._pending_process_token
+                    current_control = self._pending_process_control
+                if current_sessions:
+                    continue
                 if (
-                    self._pending_process is pending_process
-                    and self._pending_process_token == pending_token
+                    current_pending is not pending_process
+                    or current_token != pending_token
+                    or current_control is not pending_control
                 ):
-                    self._pending_process = None
-                    self._pending_process_token = None
-                    self._pending_process_lock = None
-                    if self._reserved_token == pending_token:
-                        self._reserved_token = None
-            # If start transferred this launch to a session while the raw
-            # process was being reaped, only that session may release its lock
-            # after it finalizes.  When start has not returned yet, its local
-            # launch owner retains the same lock and will release it on unwind.
-            if late_owner is not None:
-                late_owner.terminate()
-            return True
-        return False
+                    continue
+                if pending_control.raw_reaped:
+                    pending_control.handoff_pending_owner()
+                    return True
+                if (
+                    not pending_control.termination_requested
+                    and pending_process.poll() is not None
+                ):
+                    # The child exited before this call could claim the
+                    # termination.  Leave normal handoff intact so a real
+                    # nonzero exit is still reported as a process failure.
+                    return True
+                if not pending_control.begin_pending_reclaim():
+                    continue
+                if not self._reap_unmanaged_process(pending_process):
+                    pending_control.abandon_pending_reclaim()
+                    raise DawnResidentReapError(
+                        "Dawn resident pending child could not be reclaimed",
+                        pid=pending_process.pid,
+                        reaped=False,
+                        finalized=False,
+                    )
+                returncode = pending_process.poll()
+                if returncode is None:
+                    pending_control.abandon_pending_reclaim()
+                    raise DawnResidentReapError(
+                        "Dawn resident pending child was not reaped",
+                        pid=pending_process.pid,
+                        reaped=False,
+                        finalized=False,
+                    )
+                pending_control.complete_pending_reclaim(returncode)
+                late_owner: DawnResidentSession | None = None
+                with self._active_lock:
+                    for candidate in (
+                        self._active_session,
+                        self._pending_session,
+                        *self._retained_sessions,
+                    ):
+                        if (
+                            candidate is not None
+                            and candidate._launch_token == pending_token
+                            and not candidate.finished
+                        ):
+                            late_owner = candidate
+                            break
+                    controlled_session = pending_control.session
+                    if (
+                        late_owner is None
+                        and controlled_session is not None
+                        and not controlled_session.finished
+                    ):
+                        late_owner = controlled_session
+                    if (
+                        self._pending_process is pending_process
+                        and self._pending_process_token == pending_token
+                    ):
+                        self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
+                        self._pending_process_control = None
+                        if self._reserved_token == pending_token:
+                            self._reserved_token = None
+                # The pending side has already reclaimed the process.  A
+                # session that owns this launch now records the explicit stop
+                # and finishes with its lock still held; otherwise it inherits
+                # the recorded result when it is constructed.
+                if late_owner is not None:
+                    late_owner.terminate()
+                else:
+                    pending_control.handoff_pending_owner()
+                return True
 
     def _clear_session(self, session: DawnResidentSession) -> None:
         token = session._launch_token
+        control = session._launch_control
         with self._active_lock:
             if self._active_session is session:
                 self._active_session = None
@@ -6586,9 +6845,12 @@ class DawnResidentSupervisor:
                 self._pending_process = None
                 self._pending_process_token = None
                 self._pending_process_lock = None
+                self._pending_process_control = None
             self._retained_sessions = [
                 item for item in self._retained_sessions if item is not session
             ]
+            if control is not None:
+                control.detach_session(session)
 
 
 if __name__ == "__main__":
