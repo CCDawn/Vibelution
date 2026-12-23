@@ -3,6 +3,7 @@
 ## Unreleased
 - feat: expose the research R3 batch worker, Dawn CPU fixture runtime, model registry, independent review, and atomic promotion/rollback through the product API and lifespan
 - fix: keep deactivated research R3 workers revoked across runtime ticks and restarts and expose the lead-only worker deactivation API
+- fix: continue Research R3 background ledger reconciliation across succeeded job pages so unsynced jobs beyond the first page are retried automatically
 
 ## 8.1.2 - 2026-12-23
 - feat: 新增 Dawn 科研平台 R3 批处理作业与内容寻址产物服务，提供不可变作业规格、幂等创建、双 Worker 并发认领、租约 TTL 与 epoch fencing、终态约束、产物校验清理及 R1 账本公共 API 显式同步。
