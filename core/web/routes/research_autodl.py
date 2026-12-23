@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request
@@ -90,19 +91,36 @@ class Submission(Lease):
     report: Report
 
 
+def _worker_key(path: Path) -> str:
+    # An explicit operator file wins. Invalid files must not enable an env fallback.
+    try:
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            return ""
+        with path.open("rb") as f:
+            raw = f.read(129)
+        return raw.decode("ascii").strip() if len(raw) < 129 else ""
+    except (OSError, ValueError):
+        return ""
+
+
 @contextmanager
 def _jobs(request: Request, team_id: str, *, worker: bool = False):
+    fleet = getattr(request.app.state, "research_r4", None)
+    if not fleet or not fleet.config.enabled or team_id not in fleet.config.team_ids:
+        raise HTTPException(403, "R4 team is not enabled")
     if worker:
         # Broker credentials differ from the general product control header.
-        token = os.environ.get("VIBELUTION_MSA2_WORKER_TOKEN", "")
+        key_path = fleet.config.worker_token_file
+        token = (
+            _worker_key(Path(key_path))
+            if key_path
+            else os.environ.get("VIBELUTION_MSA2_WORKER_TOKEN", "")
+        )
         supplied = request.headers.get("X-MSA2-Worker-Token", "")
         if len(token) < 32 or not secrets.compare_digest(
             token.encode(), supplied.encode()
         ):
             raise HTTPException(403, "msa2 worker authentication required")
-    fleet = getattr(request.app.state, "research_r4", None)
-    if not fleet or not fleet.config.enabled or team_id not in fleet.config.team_ids:
-        raise HTTPException(403, "R4 team is not enabled")
     try:
         team_service.get_team(team_id)
         yield AutoDLJobs(team_id)
