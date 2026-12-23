@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 8.1.4 - 2026-12-23
 - feat: 新增 Dawn R4 常驻运行时持久化控制面服务，提供期望有效版本与已加载版本分离、兼容清单校验、按 runtime 单调 fencing 的独占租约、离线语义事件幂等缓冲与 ack/重放、去重聚合遥测、受控检查点清单与安全保留/GC，以及可重启恢复的睡眠输出信号边界。
 - fix (HIGH-1 加载 attempt 围栏): `begin_sleep_adoption` 每次持久化新的不可复用 `attempt_id` 与单调 `attempt_generation`，返回快照携带 `adoption_attempt_id`。`confirm_sleep_adoption` 的 `DawnSleepAdoptionReceipt.attempt_id` 与 `abort_sleep_adoption(..., attempt_id=...)` 必须匹配最新且仍为 `loading` 的 attempt；abort 后重新 begin 会生成新 attempt，旧 attempt 的迟到成功回执、旧 attempt 的 abort、错误或重复 attempt 均拒绝且不改变当前状态。新租约接管时未完成 attempt 标记 `superseded`，旧 epoch 无法再提交。
 - fix (HIGH-2 加载中否决隔离): `resolve_sleep(decision="adopted")` 明确拒绝并提示使用两阶段采纳；仅尚未发起任何加载 attempt 的 rejected 可直接回到 awake。只要存在 adoption 或加载 attempt，`resolve_sleep(decision="rejected")` 将 attempt 置为 `recovery_pending`、写入持久恢复确认记录并保持 `consolidating + isolating`，不推定旧权重已恢复。普通观察、ack、遥测、状态更新在确认前全部拒绝。只有当前围栏持有者提交匹配 decision/attempt 且 loaded version、runtime_generation、parameter_epoch 与隔离前旧模型一致的 `DawnSleepRecoveryReceipt(outcome="cancelled"|"restored")`，调用 `confirm_sleep_recovery` 后才提交 awake；未知结果持续隔离，重启后可继续确认，恢复不推进 parameter_epoch。
