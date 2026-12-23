@@ -1,6 +1,6 @@
 # msa2 AutoDL 抢卡桥接 CLI
 
-`scripts/research_autodl_msa2.py` 是 Vibelution 科研任务的 AutoDL 抢卡调度侧组件，只负责单卡任务的初始化、离线询价、批次本地授权、逐任务复核、单次有界购买尝试和只读状态摘要。它不负责实验执行、平台管理或 SSH。桥接不接受凭据，也不转发子进程原始 stdout/stderr。
+`scripts/research_autodl_msa2.py` 是 Vibelution 科研任务的 AutoDL 抢卡调度侧组件，只负责单卡任务的初始化、联网只读询价、批次本地授权、逐任务复核、单次有界购买尝试和只读状态摘要。它不负责实验执行、平台管理或 SSH。桥接不接受凭据，也不转发子进程原始 stdout/stderr。
 
 ## 能力与付费边界
 
@@ -12,7 +12,7 @@
 - 只支持多台单卡并行。`gpu_count` 只能为 `1`，拒绝单机多卡。
 - 不增加数据盘扩容：`extraDataDiskGb=0`、`maxDiskDailyCny=0`，`max_hourly_cents` 为整数分。
 - 仅由本机可信操作员通过独立 `authorize` 命令逐批批准。请求 JSON 不接受批准字段、命令、路径、凭据或扩容参数，远端请求不能自带批准。
-- 本实现只在离线伪造 Node 与伪造 `lib.mjs` 上验收。本任务未访问真实 AutoDL 服务、凭据或下单，真实 `init`、认证、询价和状态联调由主线程在 msa2 隔离环境完成。
+- 使用真实服务时，先向用户列出本批卡型、并发数、预计时长、预计总价及授权上限。收到对该批报价的明确确认后才可执行本地授权。报价变化或过期须重新确认。
 
 ## 金额披露与授权
 
@@ -102,7 +102,7 @@ python3 scripts/research_autodl_msa2.py start \
   [--timeout-seconds 30] [--execute-approved]
 ```
 
-所有 `start` 调用先做同样的只读预检：批次/quote/授权摘要绑定、quote 与授权有效期；逐任务确认已初始化、目录未逃逸、quote 绑定正确；逐任务显式调用 `node job.mjs status ABS_JOB`，复核当前 config 全部字段（`operation=create`、`sourceInstanceUuid=""`、`gpuCount=1`、`extraDataDiskGb=0`、`maxGpuHourlyCny` 整数分上限、`maxDiskDailyCny=0`、`subUser=false`、镜像偏好/baseImageUuid、地区、GPU 型号、轮询与超时字段、额外未知字段均不得改变），并要求 `state` 为 `null`。任何旧订单状态（`pending`、`accepted`、`confirmed`、`rejected-stock` 或未知）都引导人工对账。每检查一个任务前后都重新核对 quote 与授权有效期，过期立即停止后续检查。
+所有 `start` 调用先做同样的只读预检：批次/quote/授权摘要绑定、quote 与授权有效期。逐任务确认已初始化、目录未逃逸、quote 绑定正确。逐任务显式调用 `node job.mjs status ABS_JOB`，复核当前 config 全部字段（`operation=create`、`sourceInstanceUuid=""`、`gpuCount=1`、`extraDataDiskGb=0`、`maxGpuHourlyCny` 整数分上限、`maxDiskDailyCny=0`、`subUser=false`、镜像偏好/baseImageUuid、地区、GPU 型号、轮询与超时字段、额外未知字段均不得改变），并要求 `state` 为 `null`。任何旧订单状态（`pending`、`accepted`、`confirmed`、`rejected-stock` 或未知）都引导人工对账。每检查一个任务前后都重新核对 quote 与授权有效期，过期立即停止后续检查。
 
 默认不带 `--execute-approved` 时，预检全部通过后仍返回兼容的 `paid_start_blocked` / `purchase_window_unbounded`，`paid_submission_attempted: false`，不消费授权且不调用付费适配器。需要执行时必须由本机操作员重新显式加 `--execute-approved`。
 
@@ -184,7 +184,7 @@ python3 scripts/research_autodl_msa2.py status \
 ## 状态与安全实现
 
 - 状态目录按 `sha256(team_id + NUL + batch_id)` 和 `sha256(job_id)` 隔离。quote、authorization、一次性 attempt plan 均用规范 JSON 的 SHA-256 绑定。状态与授权文件每次写入使用同目录临时文件、`fsync` 与原子替换。
-- 批次级文件锁覆盖状态/授权读写与并发 `start` 闸门；每个 job 另由原库 `run.lock` 独占。重启后仍从磁盘状态、授权状态、摘要与一次性计划复核，已消费或 `unknown`/`starting` 批次不可重放。
+- 批次级文件锁覆盖状态/授权读写与并发 `start` 闸门。每个 job 另由原库 `run.lock` 独占。重启后仍从磁盘状态、授权状态、摘要与一次性计划复核，已消费或 `unknown`/`starting` 批次不可重放。
 - 子进程使用固定 `job.mjs`/`grab.mjs` 或受信适配器路径、`shell=False`、白名单环境变量（不继承 `AUTODL_AUTHORIZATION` 等凭据环境）、有界 stdout/stderr 缓冲与超时。适配器 stdout 仅允许单行白名单 JSON，stderr 不透传。
 - 付费适配器的固定参数只含 scripts 目录、job 目录、计划文件与计划摘要，不接受任意命令、任意 URL、任意凭据或额外参数。错误输出只含白名单安全码与绑定标识，不含令牌、raw state 或平台原始响应。
 - `power_state_known` 始终为 `false`。桥接从不声称实例已关机，也不管理实验进程或 SSH。
@@ -193,7 +193,7 @@ python3 scripts/research_autodl_msa2.py status \
 
 本机伪造 Node（`job.mjs`、`grab.mjs`）和忠实模拟原库接口的伪造 `lib.mjs` 的验收测试位于 `tests/test_research_autodl_msa2.py`，不访问真实 `b` 脚本、凭据或网络。
 
-覆盖范围：显式 `init` 与幂等、严格 JSON 与尺寸/重复键/非有限值拒绝、单卡独立目录与多卡/扩容/命令/路径/凭据拒绝、精确报价与最高金额披露、显式整批上限与估算偏差确认、授权摘要变化/过期/篡改/重放/并发、逐任务 config 篡改与旧订单状态拒绝、预检超时/输出异常脱敏、逐任务有效期重查、默认 `start` 零付费阻断；以及显式 `--execute-approved` 下的模拟受理完成、多任务单卡并行、未授权/认证或授权篡改、标价变化/超上限、quote 后 config/计划/认证篡改、stop/revoke 标记、运行中授权过期、pending/HTTP 失败/拒库存/无库存、硬超时与子进程崩溃后的不确定状态和重启拒绝、二次 POST 阻断、并发单赢家、部分批次人工对账、白名单脱敏，并确认从未调用 `job.mjs start` 或 `grab.mjs buy` 后台路径。
+覆盖范围：显式 `init` 与幂等、严格 JSON 与尺寸/重复键/非有限值拒绝、单卡独立目录与多卡/扩容/命令/路径/凭据拒绝、精确报价与最高金额披露、显式整批上限与估算偏差确认、授权摘要变化/过期/篡改/重放/并发、逐任务 config 篡改与旧订单状态拒绝、预检超时/输出异常脱敏、逐任务有效期重查、默认 `start` 零付费阻断。以及显式 `--execute-approved` 下的模拟受理完成、多任务单卡并行、未授权/认证或授权篡改、标价变化/超上限、quote 后 config/计划/认证篡改、stop/revoke 标记、运行中授权过期、pending/HTTP 失败/拒库存/无库存、硬超时与子进程崩溃后的不确定状态和重启拒绝、二次 POST 阻断、并发单赢家、部分批次人工对账、白名单脱敏，并确认从未调用 `job.mjs start` 或 `grab.mjs buy` 后台路径。
 
 运行（Vibelution 本机虚拟环境）：
 
@@ -202,4 +202,4 @@ $env:PYTEST_DEBUG_TEMPROOT = Join-Path $env:TEMP 'vtmp-research-autodl'
 C:\dev-projects\Vibelution\.venv\Scripts\python.exe -m pytest tests\test_research_autodl_msa2.py -q -p no:cacheprovider
 ```
 
-未验证与限制：真实 `job.mjs init`、本地认证、真实 `check`/`status` 与 AutoDL 服务联调由主线程在 msa2 隔离环境执行。付费适配器依赖当前已核对的公开 `lib.mjs` 契约，若上游字段或行为变化会按 `adapter_result_invalid`/`library_contract_invalid` 等失败关闭。任何 `unknown` 或部分完成批次都不可自动重试，需要人工对账后另行决策。桥接不提供自动关机，时长与总额均含估算性质，实例实际电源状态以 AutoDL 控制台为准。
+已在 msa2 隔离目录用现有工具验证 `job.mjs init` 和 `status`。未使用真实凭据、获取线上报价或下单。付费适配器依赖当前已核对的公开 `lib.mjs` 契约，若上游字段或行为变化会按 `adapter_result_invalid`/`library_contract_invalid` 等失败关闭。任何 `unknown` 或部分完成批次都不可自动重试，需要人工对账后另行决策。桥接不提供自动关机，时长与总额均含估算性质，实例实际电源状态以 AutoDL 控制台为准。
