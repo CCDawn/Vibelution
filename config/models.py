@@ -2129,6 +2129,7 @@ class ResearchR4RuntimeConfig(BaseModel):
     lease_ttl_ms: int = Field(default=30_000, ge=3000, le=300_000)
     idle_timeout_seconds: float = Field(default=60, ge=5, le=600)
     max_parallel: int = Field(default=1, ge=1, le=8)
+    worker_token_file: str = Field(default="", max_length=1024)
 
 
 class ResearchConfig(BaseModel):
