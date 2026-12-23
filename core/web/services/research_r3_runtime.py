@@ -20,8 +20,10 @@ from typing import Any, Callable
 from core.infrastructure.developer_sandbox import formal_workspace_path
 from core.infrastructure.native_runtime import resolve_native_project_root
 from core.web.services.research_batch_service import (
+    ResearchBatchConflictError,
     ResearchBatchError,
     ResearchBatchLeaseError,
+    ResearchBatchNotFoundError,
     ResearchBatchService,
 )
 from core.web.services.research_dawn_worker import DawnCpuFixtureRunner
@@ -267,14 +269,25 @@ class ResearchR3Runtime:
             self._contexts[team_id] = context
         return context
 
-    def _register_worker(self, context: ResearchR3TeamContext) -> None:
-        context.coordinator.register_worker(
-            team_id=context.team_id,
-            worker_id=self._worker_id,
-            actor=Actor(self._worker_actor_id, Role.EXECUTOR),
-            capabilities=_RUNNER_CAPABILITIES,
-            lease_ttl_ms=self._lease_ttl_ms,
-        )
+    def _ensure_worker_active(self, context: ResearchR3TeamContext) -> bool:
+        try:
+            existing = context.batch.get_worker(
+                team_id=context.team_id, worker_id=self._worker_id
+            )
+        except ResearchBatchNotFoundError:
+            registered = context.coordinator.register_worker(
+                team_id=context.team_id,
+                worker_id=self._worker_id,
+                actor=Actor(self._worker_actor_id, Role.EXECUTOR),
+                capabilities=_RUNNER_CAPABILITIES,
+                lease_ttl_ms=self._lease_ttl_ms,
+            )
+            return bool(registered.get("active"))
+        if str(existing.get("actorId") or "") != self._worker_actor_id:
+            raise ResearchBatchConflictError(
+                "worker_id 已绑定其他 actor", reason="worker_actor"
+            )
+        return bool(existing.get("active"))
 
     def _reconcile_succeeded(self, context: ResearchR3TeamContext) -> None:
         jobs = context.batch.list_jobs(team_id=context.team_id, status="succeeded", limit=100)
@@ -413,13 +426,24 @@ class ResearchR3Runtime:
                 if stop():
                     break
                 context = self._context(current_team)
-                self._register_worker(context)
+                worker_active = False
+                try:
+                    worker_active = self._ensure_worker_active(context)
+                except Exception as exc:  # noqa: BLE001 - keep team maintenance running
+                    # A configured actor mismatch or registration race must not claim work.
+                    self._record_error(exc)
                 expired = context.batch.expire_leases(team_id=current_team)
                 if expired:
                     with self._state_lock:
                         self._state["recoveredLeaseCount"] = int(self._state["recoveredLeaseCount"]) + len(expired)
                 self._reconcile_succeeded(context)
-                queued = context.batch.list_jobs(team_id=current_team, status="queued", limit=1)
+                queued = (
+                    context.batch.list_jobs(
+                        team_id=current_team, status="queued", limit=1
+                    )
+                    if worker_active
+                    else []
+                )
                 ticks += 1
                 if not queued or stop():
                     continue

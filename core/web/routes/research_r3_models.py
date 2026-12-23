@@ -53,6 +53,10 @@ class ResearchR3WorkerRegisterPayload(BaseModel):
     leaseTtlMs: int = Field(default=30_000, ge=1_000, le=86_400_000)
 
 
+class ResearchR3WorkerDeactivatePayload(BaseModel):
+    actor: ResearchR3ActorPayload
+
+
 class ResearchR3JobClaimPayload(BaseModel):
     workerId: str = Field(min_length=1, max_length=128)
 

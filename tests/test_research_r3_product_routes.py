@@ -814,7 +814,11 @@ def test_web_lifespan_runs_and_stops_research_r3_runtime(product_env, monkeypatc
             deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
                 status = research_r3_runtime.research_r3_runtime_status()
-                if status.get("started") and int(status.get("executedJobCount", 0)) >= 1:
+                if (
+                    status.get("started")
+                    and int(status.get("executedJobCount", 0)) >= 1
+                    and int(status.get("tickCount", 0)) >= 1
+                ):
                     return status
                 if status.get("lastError"):
                     raise AssertionError(f"R3 runtime failed: {status['lastError']}")
@@ -863,6 +867,7 @@ def test_web_lifespan_runs_and_stops_research_r3_runtime(product_env, monkeypatc
     assert openapi.status_code == 200
     paths = openapi.json()["paths"]
     assert "/api/teams/{team_id}/research-r3/jobs" in paths
+    assert "/api/teams/{team_id}/research-r3/workers/{worker_id}/deactivate" in paths
     assert "/api/research/r3/runtime" in paths
 
 
@@ -1074,3 +1079,139 @@ def test_research_r3_runtime_shutdown_releases_active_lease(product_env):
     alive_names = {thread.name for thread in threading.enumerate()}
     assert f"research-r3-exec-{job_id}" not in alive_names
     assert f"research-r3-dawn-{job_id}" not in alive_names
+
+
+def test_research_r3_worker_deactivation_persists_across_runtime_restart(product_env):
+    env = product_env
+    client = env.client
+    team_id = env.team_id
+    runtime = research_r3_runtime.ResearchR3Runtime(env.config)
+    initial_tick = runtime.tick_once(team_id=team_id)
+    assert initial_tick["ticks"] == 1
+    registered = client.get(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker"
+    )
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["active"] is True
+    assert registered.json()["actorId"] == "lifecycle-worker-actor"
+
+    customized = client.post(
+        f"/api/teams/{team_id}/research-r3/workers",
+        json={
+            "workerId": "lifecycle-worker",
+            "actor": {"actorId": "lifecycle-worker-actor", "role": "executor"},
+            "capabilities": ["cpu", "lead-customized"],
+            "leaseTtlMs": 9_000,
+        },
+    )
+    assert customized.status_code == 201, customized.text
+    assert customized.json()["active"] is True
+    assert customized.json()["capabilities"] == ["cpu", "lead-customized"]
+    assert customized.json()["leaseTtlMs"] == 9_000
+
+    _register_model(client, team_id, "worker-deactivation")
+    blocked_experiment = _approved_experiment(
+        env.context, team_id, "worker-deactivation"
+    )
+    blocked_job_response = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs",
+        json=_job_payload(
+            "worker-deactivation", blocked_experiment, total_steps=1
+        ),
+    )
+    assert blocked_job_response.status_code == 201, blocked_job_response.text
+    blocked_job_id = blocked_job_response.json()["jobId"]
+
+    mismatched = research_r3_runtime.ResearchR3Runtime(
+        env.config.model_copy(update={"worker_actor_id": "different-actor"})
+    )
+    mismatched.tick_once(team_id=team_id)
+    assert mismatched.status()["lastError"]
+    assert (
+        client.get(
+            f"/api/teams/{team_id}/research-r3/jobs/{blocked_job_id}"
+        ).json()["status"]
+        == "queued"
+    )
+
+    denied = client.post(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker/deactivate",
+        json={"actor": EXECUTOR},
+    )
+    assert denied.status_code == 403, denied.text
+    assert (
+        client.get(
+            f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker"
+        ).json()["active"]
+        is True
+    )
+    missing = client.post(
+        f"/api/teams/{team_id}/research-r3/workers/missing-worker/deactivate",
+        json={"actor": LEAD},
+    )
+    assert missing.status_code == 404, missing.text
+    deactivated = client.post(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker/deactivate",
+        json={"actor": LEAD},
+    )
+    assert deactivated.status_code == 200, deactivated.text
+    assert deactivated.json()["active"] is False
+    assert deactivated.json()["capabilities"] == ["cpu", "lead-customized"]
+    assert deactivated.json()["leaseTtlMs"] == 9_000
+
+    maintenance = _create_and_execute(env, "maintenance-operation", total_steps=1)
+    maintenance_job_id = maintenance["job"]["jobId"]
+    before_reconcile = client.get(
+        f"/api/teams/{team_id}/research-r3/jobs/{maintenance_job_id}"
+    ).json()
+    assert not (
+        before_reconcile["ledgerSync"]["start"]["status"] == "synced"
+        and before_reconcile["ledgerSync"]["submit"]["status"] == "synced"
+    )
+
+    same_instance_tick = runtime.tick_once(team_id=team_id)
+    assert same_instance_tick["ticks"] == 1
+    worker_after_tick = client.get(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker"
+    ).json()
+    assert worker_after_tick["active"] is False
+    assert worker_after_tick["capabilities"] == ["cpu", "lead-customized"]
+    assert worker_after_tick["leaseTtlMs"] == 9_000
+    blocked_after_tick = client.get(
+        f"/api/teams/{team_id}/research-r3/jobs/{blocked_job_id}"
+    ).json()
+    assert blocked_after_tick["status"] == "queued"
+    assert int(blocked_after_tick["attemptCount"]) == 0
+    assert blocked_after_tick["workerId"] is None
+    reconciled = client.get(
+        f"/api/teams/{team_id}/research-r3/jobs/{maintenance_job_id}"
+    ).json()
+    assert reconciled["ledgerSync"]["start"]["status"] == "synced"
+    assert reconciled["ledgerSync"]["submit"]["status"] == "synced"
+
+    restarted = research_r3_runtime.ResearchR3Runtime(env.config)
+    restarted.tick_once(team_id=team_id)
+    worker_after_restart = client.get(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker"
+    ).json()
+    assert worker_after_restart["active"] is False
+    assert worker_after_restart["capabilities"] == ["cpu", "lead-customized"]
+    assert worker_after_restart["leaseTtlMs"] == 9_000
+    blocked_after_restart = client.get(
+        f"/api/teams/{team_id}/research-r3/jobs/{blocked_job_id}"
+    ).json()
+    assert blocked_after_restart["status"] == "queued"
+    assert int(blocked_after_restart["attemptCount"]) == 0
+    assert blocked_after_restart["workerId"] is None
+
+    reenabled = client.post(
+        f"/api/teams/{team_id}/research-r3/workers",
+        json={
+            "workerId": "lifecycle-worker",
+            "actor": {"actorId": "lifecycle-worker-actor", "role": "executor"},
+            "capabilities": ["cpu", "dawn-cpu-fixture", "research-r3"],
+            "leaseTtlMs": 5_000,
+        },
+    )
+    assert reenabled.status_code == 201, reenabled.text
+    assert reenabled.json()["active"] is True

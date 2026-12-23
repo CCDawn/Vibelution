@@ -23,6 +23,7 @@ from core.web.routes.research_r3_models import (
     ResearchR3ReconcilePayload,
     ResearchR3ReviewPayload,
     ResearchR3RollbackPayload,
+    ResearchR3WorkerDeactivatePayload,
     ResearchR3WorkerRegisterPayload,
 )
 from core.web.services import research_r3_runtime, team_service
@@ -370,6 +371,25 @@ def research_r3_worker_register(
 def research_r3_worker_get(team_id: str, worker_id: str) -> dict[str, Any]:
     context = _team_context(team_id)
     return _run(lambda: context.batch.get_worker(team_id=team_id, worker_id=worker_id))
+
+
+@router.post(
+    "/teams/{team_id}/research-r3/workers/{worker_id}/deactivate",
+    response_model=dict[str, Any],
+)
+def research_r3_worker_deactivate(
+    team_id: str,
+    worker_id: str,
+    payload: ResearchR3WorkerDeactivatePayload,
+) -> dict[str, Any]:
+    context = _team_context(team_id)
+    return _run(
+        lambda: context.batch.deactivate_worker(
+            team_id=team_id,
+            worker_id=worker_id,
+            actor=_actor(payload.actor),
+        )
+    )
 
 
 @router.post(
