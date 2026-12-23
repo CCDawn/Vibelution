@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 _RUNTIME = "dawn-cpu-fixture"
 _STREAM = "resident-journal"
 _VERSION = "synthetic-fixture-v1"
+_MSA2_LINK_TEAM_ID = "dawn"
+_MSA2_LINK_REMOTE_PORT = 19443
+_MSA2_LINK_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 _MANIFEST = DawnCompatibilityManifest(
     architecture_version=_VERSION,
     state_shape="fixture",
@@ -342,15 +346,85 @@ def load_config() -> ResearchR4RuntimeConfig:
     )
 
 
+def _msa2_link_settings(config: ResearchR4RuntimeConfig) -> tuple[Path, int] | None:
+    if os.name != "nt" or not config.enabled:
+        return None
+    if not config.team_ids or any(
+        team_id != _MSA2_LINK_TEAM_ID for team_id in config.team_ids
+    ):
+        return None
+    port = config.msa2_link_backend_port
+    if port == 0:
+        return None
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError("invalid Dawn msa2 backend port")
+    raw_path = config.worker_token_file
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("invalid Dawn msa2 worker token path")
+    worker_key = Path(raw_path)
+    if not worker_key.is_absolute() or worker_key.name != "worker.key":
+        raise ValueError("invalid Dawn msa2 worker token path")
+    return worker_key.parent, port
+
+
+def _serve_msa2_link(
+    directory: Path, backend_port: int, should_stop: Callable[[], bool]
+) -> None:
+    try:
+        from scripts import research_r4_link
+
+        research_r4_link.serve(
+            directory,
+            backend_port,
+            _MSA2_LINK_REMOTE_PORT,
+            should_stop=should_stop,
+        )
+    except Exception as exc:  # noqa: BLE001 - keep optional relay failures isolated
+        logger.warning("Dawn msa2 relay stopped (%s)", type(exc).__name__)
+
+
 def serve_residents(app: Any, *, should_stop: Callable[[], bool]) -> None:
     config = load_config()
     if not config.enabled or not config.team_ids:
         return
     fleet = ResidentFleet(config)
     app.state.research_r4 = fleet
+    link_stop = threading.Event()
+    link_thread: threading.Thread | None = None
     try:
+        if not should_stop():
+            try:
+                settings = _msa2_link_settings(config)
+            except Exception as exc:  # noqa: BLE001 - reject only the optional relay
+                logger.warning(
+                    "Dawn msa2 relay configuration rejected (%s)",
+                    type(exc).__name__,
+                )
+                settings = None
+            if settings is not None:
+                directory, backend_port = settings
+
+                def _link_should_stop() -> bool:
+                    return link_stop.is_set() or should_stop()
+
+                link_thread = threading.Thread(
+                    target=_serve_msa2_link,
+                    args=(directory, backend_port, _link_should_stop),
+                    name="research-r4-msa2-link",
+                    daemon=True,
+                )
+                try:
+                    link_thread.start()
+                except Exception as exc:  # noqa: BLE001 - keep R4 residents running
+                    logger.warning("Dawn msa2 relay unavailable (%s)", type(exc).__name__)
+                    link_thread = None
         while not should_stop():
             time.sleep(0.05)
     finally:
+        link_stop.set()
+        if link_thread is not None:
+            link_thread.join(timeout=_MSA2_LINK_SHUTDOWN_TIMEOUT_SECONDS)
+            if link_thread.is_alive():
+                logger.warning("Dawn msa2 relay shutdown timed out")
         app.state.research_r4 = None
         fleet.close()

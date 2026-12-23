@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,6 +24,11 @@ JOBS = re.compile(
     + r"/autodl/jobs/[A-Za-z0-9][A-Za-z0-9._:-]{0,63}/(claim|heartbeat|submit|fail)"
 )
 MAX_BYTES = 512 * 1024
+REMOTE_HOST = "127.0.0.1"
+REMOTE_PORT = 19443
+_POLL_INTERVAL_SECONDS = 0.05
+_RECONNECT_DELAY_SECONDS = 15.0
+_TERMINATE_TIMEOUT_SECONDS = 3.0
 
 
 def _get_key(path):
@@ -143,14 +149,49 @@ def handler(directory, port):
     return Handler
 
 
-def serve(directory, backend, remote):
+def _stop_child(child) -> None:
+    if child.poll() is not None:
+        return
+    try:
+        child.terminate()
+    except OSError:
+        pass
+    try:
+        child.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        child.kill()
+    except OSError:
+        pass
+    child.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
+
+
+def _wait_reconnect(should_stop: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + _RECONNECT_DELAY_SECONDS
+    while not should_stop():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
+
+
+def serve(directory, backend, remote=REMOTE_PORT, should_stop=None):
+    stop = should_stop or (lambda: False)
+    if os.name != "nt":
+        raise RuntimeError("research_r4_link is Windows-only")
     directory = Path(directory).resolve(strict=True)
     ssh = Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh.exe"
     for name in ("link.key", "worker.key"):
         _get_key(directory / name)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler(directory, backend)) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": _POLL_INTERVAL_SECONDS},
+            daemon=True,
+        )
+        started = False
         args = [
             str(ssh),
             "-NT",
@@ -171,11 +212,13 @@ def serve(directory, backend, remote):
             "-o",
             "ForwardX11=no",
             "-R",
-            f"127.0.0.1:{remote}:127.0.0.1:{server.server_port}",
+            f"{REMOTE_HOST}:{remote}:127.0.0.1:{server.server_port}",
             "msa2",
         ]
         try:
-            while True:
+            thread.start()
+            started = True
+            while not stop():
                 # No remote shell and no workbench port forwarding. Reconnect after suspend.
                 with subprocess.Popen(
                     args,
@@ -185,19 +228,23 @@ def serve(directory, backend, remote):
                     creationflags=subprocess.CREATE_NO_WINDOW,
                 ) as child:
                     try:
-                        child.wait()
+                        while child.poll() is None and not stop():
+                            time.sleep(_POLL_INTERVAL_SECONDS)
                     finally:
-                        if child.poll() is None:
-                            child.terminate()
-                time.sleep(15)
+                        _stop_child(child)
+                if stop():
+                    break
+                _wait_reconnect(stop)
         finally:
-            server.shutdown()
+            if started:
+                server.shutdown()
+                thread.join(timeout=_TERMINATE_TIMEOUT_SECONDS)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", required=True)
     parser.add_argument("--backend", type=int, required=True)
-    parser.add_argument("--remote", type=int, default=19443)
+    parser.add_argument("--remote", type=int, default=REMOTE_PORT)
     args = parser.parse_args()
     serve(args.directory, args.backend, args.remote)

@@ -2130,6 +2130,15 @@ class ResearchR4RuntimeConfig(BaseModel):
     idle_timeout_seconds: float = Field(default=60, ge=5, le=600)
     max_parallel: int = Field(default=1, ge=1, le=8)
     worker_token_file: str = Field(default="", max_length=1024)
+    msa2_link_backend_port: int = Field(
+        default=0,
+        ge=0,
+        le=65535,
+        description=(
+            "显式设置本机工作台后端端口后，仅在 Windows、R4 已启用且团队白名单"
+            "仅含 dawn 时托管 Dawn 专用 msa2 反向通道；0 为禁用。"
+        ),
+    )
 
 
 class ResearchConfig(BaseModel):
