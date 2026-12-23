@@ -864,3 +864,213 @@ def test_web_lifespan_runs_and_stops_research_r3_runtime(product_env, monkeypatc
     paths = openapi.json()["paths"]
     assert "/api/teams/{team_id}/research-r3/jobs" in paths
     assert "/api/research/r3/runtime" in paths
+
+
+def test_research_r3_routes_explicit_chunks_complete_and_team_isolation(product_env):
+    env = product_env
+    client = env.client
+    team_id = env.team_id
+    operation_id = "chunks-operation"
+    _register_model(client, team_id, operation_id)
+    experiment = _approved_experiment(env.context, team_id, operation_id)
+    created = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs",
+        json=_job_payload(operation_id, experiment, total_steps=2),
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["jobId"]
+    _register_worker(client, team_id, "chunk-worker", actor_id="chunk-worker-actor")
+    claimed = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/claim",
+        json={"workerId": "chunk-worker"},
+    )
+    assert claimed.status_code == 200, claimed.text
+    lease = claimed.json()
+    lease_payload = {
+        "workerId": "chunk-worker",
+        "leaseId": lease["leaseId"],
+        "fencingEpoch": lease["fencingEpoch"],
+    }
+    heartbeat = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/heartbeat",
+        json=lease_payload,
+    )
+    assert heartbeat.status_code == 200, heartbeat.text
+    first = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/dawn-chunks",
+        json={**lease_payload, "chunkIndex": 1},
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["readyToComplete"] is False
+    second = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/dawn-chunks",
+        json={**lease_payload, "chunkIndex": 2},
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["readyToComplete"] is True
+    completed = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/complete",
+        json=lease_payload,
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["job"]["status"] == "succeeded"
+
+    other_team = team_service.create_team(name=f"R3 Other {uuid.uuid4().hex[:8]}")
+    other_team_id = str(other_team["teamId"])
+    cross_team_job = client.get(
+        f"/api/teams/{other_team_id}/research-r3/jobs/{job_id}"
+    )
+    assert cross_team_job.status_code == 404, cross_team_job.text
+    cross_team_model = client.get(
+        f"/api/teams/{other_team_id}/research-r3/models/{MODEL_ID}"
+    )
+    assert cross_team_model.status_code == 404, cross_team_model.text
+
+
+def test_research_r3_runtime_restart_reconciles_succeeded_job(product_env):
+    env = product_env
+    client = env.client
+    team_id = env.team_id
+    operation_id = "restart-reconcile"
+    _register_model(client, team_id, operation_id)
+    run = _create_and_execute(env, operation_id, total_steps=1)
+    job_id = run["job"]["jobId"]
+    before = client.get(f"/api/teams/{team_id}/research-r3/jobs/{job_id}").json()
+    assert not (
+        before["ledgerSync"]["start"]["status"] == "synced"
+        and before["ledgerSync"]["submit"]["status"] == "synced"
+    )
+
+    restarted = research_r3_runtime.ResearchR3Runtime(env.config)
+    result = restarted.tick_once(team_id=team_id)
+    assert result["ticks"] == 1
+    after = client.get(f"/api/teams/{team_id}/research-r3/jobs/{job_id}").json()
+    assert after["status"] == "succeeded"
+    assert after["ledgerSync"]["start"]["status"] == "synced"
+    assert after["ledgerSync"]["submit"]["status"] == "synced"
+    worker = client.get(
+        f"/api/teams/{team_id}/research-r3/workers/lifecycle-worker"
+    )
+    assert worker.status_code == 200, worker.text
+
+
+def test_research_r3_runtime_fails_job_when_runner_cannot_start(product_env):
+    env = product_env
+    client = env.client
+    team_id = env.team_id
+    operation_id = "runtime-failure"
+    _register_model(client, team_id, operation_id)
+    experiment = _approved_experiment(env.context, team_id, operation_id)
+    created = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs",
+        json=_job_payload(operation_id, experiment, total_steps=1),
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["jobId"]
+    bad_config = env.config.model_copy(
+        update={
+            "worker_id": "failure-runtime-worker",
+            "worker_actor_id": "failure-runtime-actor",
+            "dawn_python": str(env.tmp_path / "missing-dawn-python.exe"),
+        }
+    )
+    runtime = research_r3_runtime.ResearchR3Runtime(bad_config)
+    result = runtime.tick_once(team_id=team_id)
+    assert result["ticks"] == 1
+    job = client.get(f"/api/teams/{team_id}/research-r3/jobs/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["workerId"] == "failure-runtime-worker"
+    assert job["failureCode"]
+    status = runtime.status()
+    assert int(status["failedJobCount"]) == 1
+    assert status["lastError"] == ""
+
+    comspec = os.environ.get("COMSPEC")
+    if comspec and Path(comspec).is_file():
+        process_operation = "runtime-process-failure"
+        process_experiment = _approved_experiment(
+            env.context, team_id, process_operation
+        )
+        process_job = client.post(
+            f"/api/teams/{team_id}/research-r3/jobs",
+            json=_job_payload(process_operation, process_experiment, total_steps=1),
+        )
+        assert process_job.status_code == 201, process_job.text
+        process_job_id = process_job.json()["jobId"]
+        process_config = env.config.model_copy(
+            update={
+                "worker_id": "process-failure-worker",
+                "worker_actor_id": "process-failure-actor",
+                "dawn_python": comspec,
+            }
+        )
+        process_runtime = research_r3_runtime.ResearchR3Runtime(process_config)
+        process_runtime.tick_once(team_id=team_id)
+        failed_process_job = client.get(
+            f"/api/teams/{team_id}/research-r3/jobs/{process_job_id}"
+        ).json()
+        assert failed_process_job["status"] == "failed"
+        assert failed_process_job["workerId"] == "process-failure-worker"
+        process_status = process_runtime.status()
+        assert int(process_status["failedJobCount"]) == 1
+        assert process_status["lastError"] == ""
+
+
+def test_research_r3_runtime_shutdown_releases_active_lease(product_env):
+    env = product_env
+    client = env.client
+    team_id = env.team_id
+    operation_id = "runtime-shutdown"
+    _register_model(client, team_id, operation_id)
+    experiment = _approved_experiment(env.context, team_id, operation_id)
+    created = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs",
+        json=_job_payload(operation_id, experiment, total_steps=3),
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["jobId"]
+    runtime = research_r3_runtime.ResearchR3Runtime(env.config)
+    stop = threading.Event()
+    result_holder: dict[str, Any] = {}
+
+    def run_runtime() -> None:
+        result_holder["status"] = runtime.run_until(stop.is_set)
+
+    owner = threading.Thread(target=run_runtime, name="r3-runtime-test-owner")
+    owner.start()
+    active: dict[str, Any] | None = None
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        status = runtime.status()
+        active_candidate = status.get("activeExecution")
+        if isinstance(active_candidate, dict) and active_candidate.get("jobId") == job_id:
+            active = active_candidate
+            break
+        time.sleep(0.01)
+    assert active is not None, runtime.status()
+    stop.set()
+    owner.join(timeout=20.0)
+    assert not owner.is_alive(), runtime.status()
+    assert result_holder["status"]["closed"] is True
+
+    job = client.get(f"/api/teams/{team_id}/research-r3/jobs/{job_id}").json()
+    assert job["status"] == "queued", job
+    assert job["workerId"] is None
+    assert job["leaseId"] is None
+    history = client.get(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/history"
+    ).json()
+    released = [item for item in history if item["event"] == "lease_released"]
+    assert released and released[-1]["details"]["reason"] == "runtime_shutdown"
+    stale_heartbeat = client.post(
+        f"/api/teams/{team_id}/research-r3/jobs/{job_id}/heartbeat",
+        json={
+            "workerId": "lifecycle-worker",
+            "leaseId": active["leaseId"],
+            "fencingEpoch": active["fencingEpoch"],
+        },
+    )
+    assert stale_heartbeat.status_code == 409, stale_heartbeat.text
+    alive_names = {thread.name for thread in threading.enumerate()}
+    assert f"research-r3-exec-{job_id}" not in alive_names
+    assert f"research-r3-dawn-{job_id}" not in alive_names

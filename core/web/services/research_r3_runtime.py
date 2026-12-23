@@ -335,6 +335,20 @@ class ResearchR3Runtime:
             failure_code = type(exc).__name__
             failure_reason = str(exc).strip() or failure_code
             try:
+                current = context.batch.get_job(
+                    team_id=context.team_id, job_id=job_id
+                )
+                if current.get("status") == "failed":
+                    return {
+                        "outcome": "failed",
+                        "jobId": job_id,
+                        "error": str(
+                            current.get("failureReason") or failure_reason
+                        ),
+                    }
+            except ResearchBatchError:
+                pass
+            try:
                 context.coordinator.fail_job(
                     team_id=context.team_id,
                     job_id=job_id,
