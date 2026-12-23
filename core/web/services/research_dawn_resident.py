@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -59,6 +60,7 @@ TERMINATE_GRACE_SECONDS = 1.5
 KILL_GRACE_SECONDS = 5.0
 
 JOURNAL_FILENAME = "resident-journal.jsonl"
+JOURNAL_INDEX_FILENAME = "resident-journal.idx"
 JOURNAL_LOCK_FILENAME = ".resident-journal.lock"
 SUPERVISOR_LOCK_FILENAME = ".resident-supervisor.lock"
 STOP_FILENAME = "resident.stop"
@@ -89,6 +91,12 @@ _VIEW_RE = re.compile(r"[0-9a-f]{64}\.json\Z")
 _GENERATION_RE = re.compile(r"[0-9a-f]{64}\.pt\Z")
 _PENDING_GENERATION_RE = re.compile(r"\.pending-generation-[0-9a-f]{32}\.pt\Z")
 _SESSION_OPERATION_RE = re.compile(r"local-harness/[0-9a-f]{64}\Z")
+JOURNAL_INDEX_MAGIC = b"VDRJIDX1"
+JOURNAL_INDEX_HEADER = struct.Struct("<8sQ")
+_INDEX_ENTRY = struct.Struct("<QI")
+_JOURNAL_INDEX_TEMP_RE = re.compile(
+    r"\.resident-journal-index-[0-9a-f]{32}\.tmp\Z"
+)
 _JOURNAL_FIELDS = frozenset(
     {
         "local_sequence",
@@ -112,6 +120,7 @@ _JOURNAL_FIELDS = frozenset(
 )
 _LOCKED_PATHS: set[str] = set()
 _LOCKED_PATHS_GUARD = threading.Lock()
+_AUTHORIZED_JOURNAL_LOCKS: dict[int, tuple[object, Any]] = {}
 
 
 class DawnResidentError(RuntimeError):
@@ -432,7 +441,9 @@ def _windows_final_path(handle: int) -> str:
     raise OSError("Windows final path exceeds supported length")
 
 
-def _windows_handle_identity(handle: int) -> tuple[int, int]:
+def _windows_handle_identity(
+    handle: int, *, require_single_link: bool = False
+) -> tuple[int, int]:
     import ctypes
     from ctypes import wintypes
 
@@ -459,6 +470,10 @@ def _windows_handle_identity(handle: int) -> tuple[int, int]:
         raise ctypes.WinError(ctypes.get_last_error())
     if info.dwFileAttributes & _WINDOWS_REPARSE_ATTRIBUTE:
         raise DawnResidentValidationError("path must not be a Windows reparse point")
+    if require_single_link and int(info.nNumberOfLinks) != 1:
+        raise DawnResidentValidationError(
+            "regular file must not have additional hard links"
+        )
     file_index = (int(info.nFileIndexHigh) << 32) | int(info.nFileIndexLow)
     return int(info.dwVolumeSerialNumber), file_index
 
@@ -569,7 +584,7 @@ def _open_nofollow_fd(
             f"file cannot be opened safely: {candidate}"
         )
     try:
-        _windows_handle_identity(int(handle))
+        _windows_handle_identity(int(handle), require_single_link=True)
         actual = Path(_windows_final_path(int(handle)))
         actual_text = _normalized_path_text(actual)
         candidate_text = _normalized_path_text(candidate)
@@ -605,6 +620,10 @@ def _open_nofollow_fd(
         entry = os.lstat(candidate)
         if not stat.S_ISREG(opened.st_mode):
             raise DawnResidentValidationError("file must be a regular file")
+        if int(opened.st_nlink) != 1:
+            raise DawnResidentValidationError(
+                "regular file must not have additional hard links"
+            )
         if not os.path.samestat(opened, entry) or _is_reparse_point(candidate):
             raise DawnResidentValidationError(
                 "file identity changed while it was opened"
@@ -811,6 +830,7 @@ def validate_resident_workspace(
     dawn_root: str | os.PathLike[str],
     *,
     workspace_root: str | os.PathLike[str] | None = None,
+    stop_file: str | os.PathLike[str] | None = None,
     create: bool = True,
 ) -> Path:
     """Validate and optionally create an isolated non-reparse workspace."""
@@ -864,6 +884,16 @@ def validate_resident_workspace(
         raise DawnResidentValidationError(
             f"workspace escapes workspace_root: {resolved}"
         )
+    allowed_stop_name: str | None = None
+    if stop_file is not None:
+        raw_stop = Path(stop_file).expanduser()
+        if not any(part == ".." for part in raw_stop.parts):
+            try:
+                candidate_stop = raw_stop.resolve(strict=False)
+            except OSError:
+                candidate_stop = raw_stop.absolute()
+            if candidate_stop.parent == resolved:
+                allowed_stop_name = candidate_stop.name
     if create:
         try:
             resolved.mkdir(parents=True, exist_ok=True)
@@ -880,7 +910,7 @@ def validate_resident_workspace(
             raise DawnResidentValidationError(
                 "workspace must not be a symlink or junction"
             )
-        _precheck_workspace_trust(resolved)
+        _precheck_workspace_trust(resolved, allowed_stop_name=allowed_stop_name)
     return resolved
 
 
@@ -914,6 +944,7 @@ _TOP_FILES = frozenset(
     {
         OWNER_FILENAME,
         JOURNAL_FILENAME,
+        JOURNAL_INDEX_FILENAME,
         JOURNAL_LOCK_FILENAME,
         SUPERVISOR_LOCK_FILENAME,
         STOP_FILENAME,
@@ -938,6 +969,10 @@ def _check_regular_entry(path: Path, *, want_dir: bool) -> None:
         raise DawnResidentValidationError(f"workspace entry is not a directory: {path}")
     if not want_dir and not stat.S_ISREG(info.st_mode):
         raise DawnResidentValidationError(f"workspace entry is not a regular file: {path}")
+    if not want_dir and int(info.st_nlink) != 1:
+        raise DawnResidentValidationError(
+            f"workspace file must not have additional hard links: {path}"
+        )
 
 
 def _workspace_owner_payload(workspace: Path, identity: tuple[int, int]) -> dict[str, Any]:
@@ -948,6 +983,142 @@ def _workspace_owner_payload(workspace: Path, identity: tuple[int, int]) -> dict
         "file_id": str(identity[1]),
         "created_at": _utc_timestamp(),
     }
+
+
+_WINDOWS_EXCLUSIVE_WORKSPACE_SDDL = (
+    "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+)
+
+
+def _windows_workspace_dacl_sddl(workspace: Path) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_info = advapi32.GetNamedSecurityInfoW
+    get_info.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    get_info.restype = wintypes.DWORD
+    convert = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+    convert.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    convert.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    error = get_info(
+        str(workspace),
+        1,
+        0x00000004,
+        None,
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if error:
+        raise DawnResidentValidationError(
+            "workspace DACL cannot be inspected: " + ctypes.FormatError(error).strip()
+        )
+    text = wintypes.LPWSTR()
+    length = wintypes.ULONG()
+    try:
+        if not convert(
+            descriptor,
+            1,
+            0x00000004,
+            ctypes.byref(text),
+            ctypes.byref(length),
+        ):
+            raise DawnResidentValidationError(
+                "workspace DACL cannot be converted to SDDL"
+            )
+        try:
+            return str(text.value)
+        finally:
+            local_free(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        if descriptor.value:
+            local_free(descriptor)
+
+
+def _set_windows_exclusive_workspace_acl(workspace: Path) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    convert.restype = wintypes.BOOL
+    set_security = advapi32.SetFileSecurityW
+    set_security.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
+    set_security.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+    descriptor = ctypes.c_void_p()
+    length = wintypes.ULONG()
+    if not convert(
+        _WINDOWS_EXCLUSIVE_WORKSPACE_SDDL,
+        1,
+        ctypes.byref(descriptor),
+        ctypes.byref(length),
+    ):
+        raise DawnResidentValidationError(
+            "exclusive workspace DACL cannot be constructed"
+        )
+    try:
+        if not set_security(
+            str(workspace),
+            0x00000004 | 0x10000000,
+            descriptor,
+        ):
+            raise DawnResidentValidationError(
+                "workspace exclusive DACL cannot be applied: "
+                + ctypes.FormatError(ctypes.get_last_error()).strip()
+            )
+    finally:
+        local_free(descriptor)
+
+
+def _ensure_windows_exclusive_workspace_acl(
+    workspace: Path, *, newly_owned: bool
+) -> None:
+    if os.name != "nt":
+        return
+    if newly_owned:
+        _set_windows_exclusive_workspace_acl(workspace)
+        with os.scandir(workspace) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    _set_windows_exclusive_workspace_acl(Path(entry.path))
+    observed = _windows_workspace_dacl_sddl(workspace)
+    if observed != _WINDOWS_EXCLUSIVE_WORKSPACE_SDDL:
+        raise DawnResidentValidationError(
+            "owned workspace must keep its service-exclusive DACL"
+        )
 
 
 def _read_workspace_owner(workspace: Path) -> dict[str, Any]:
@@ -993,7 +1164,12 @@ def _read_workspace_owner(workspace: Path) -> dict[str, Any]:
     return payload
 
 
-def _validate_workspace_tree(workspace: Path, *, require_marker: bool = True) -> None:
+def _validate_workspace_tree(
+    workspace: Path,
+    *,
+    require_marker: bool = True,
+    allowed_stop_name: str | None = None,
+) -> None:
     _check_regular_entry(workspace, want_dir=True)
     marker = workspace / OWNER_FILENAME
     if require_marker or marker.exists():
@@ -1010,7 +1186,12 @@ def _validate_workspace_tree(workspace: Path, *, require_marker: bool = True) ->
         if entry.name in ("archive", "session"):
             _check_regular_entry(path, want_dir=True)
             continue
-        if entry.name not in _TOP_FILES and _APPLIED_TEMP_RE.fullmatch(entry.name) is None:
+        if (
+            entry.name not in _TOP_FILES
+            and entry.name != allowed_stop_name
+            and _APPLIED_TEMP_RE.fullmatch(entry.name) is None
+            and _JOURNAL_INDEX_TEMP_RE.fullmatch(entry.name) is None
+        ):
             raise DawnResidentValidationError(
                 f"workspace contains an unowned top-level entry: {entry.name}"
             )
@@ -1078,16 +1259,25 @@ def _validate_workspace_tree(workspace: Path, *, require_marker: bool = True) ->
                     _check_regular_entry(Path(entry.path), want_dir=False)
 
 
-def _precheck_workspace_trust(workspace: Path) -> None:
+def _precheck_workspace_trust(
+    workspace: Path, *, allowed_stop_name: str | None = None
+) -> None:
     if not workspace.exists():
         return
     _check_regular_entry(workspace, want_dir=True)
     entries = {entry.name for entry in os.scandir(workspace)}
     if OWNER_FILENAME in entries:
         _read_workspace_owner(workspace)
-        _validate_workspace_tree(workspace, require_marker=True)
+        _validate_workspace_tree(
+            workspace,
+            require_marker=True,
+            allowed_stop_name=allowed_stop_name,
+        )
         return
-    unexpected = entries - {JOURNAL_LOCK_FILENAME, SUPERVISOR_LOCK_FILENAME}
+    allowed_startup = {JOURNAL_LOCK_FILENAME, SUPERVISOR_LOCK_FILENAME}
+    if allowed_stop_name is not None:
+        allowed_startup.add(allowed_stop_name)
+    unexpected = entries - allowed_startup
     if unexpected:
         raise DawnResidentValidationError(
             "existing workspace has no ownership marker; refusing untrusted tree"
@@ -1097,6 +1287,8 @@ def _precheck_workspace_trust(workspace: Path) -> None:
 def _ensure_owned_workspace(
     workspace: Path,
     lock: DawnResidentWorkspaceLock | None = None,
+    *,
+    allowed_stop_name: str | None = None,
 ) -> dict[str, Any]:
     """Establish or verify service ownership while the workspace lock is held."""
 
@@ -1107,12 +1299,17 @@ def _ensure_owned_workspace(
     else:
         identity = _path_identity(workspace)
     marker = workspace / OWNER_FILENAME
-    if not marker.exists():
+    newly_owned = not marker.exists()
+    if newly_owned:
         entries = {entry.name for entry in os.scandir(workspace)}
-        if entries - {JOURNAL_LOCK_FILENAME, SUPERVISOR_LOCK_FILENAME}:
+        allowed_startup = {JOURNAL_LOCK_FILENAME, SUPERVISOR_LOCK_FILENAME}
+        if allowed_stop_name is not None:
+            allowed_startup.add(allowed_stop_name)
+        if entries - allowed_startup:
             raise DawnResidentValidationError(
                 "refusing to claim a nonempty unowned workspace"
             )
+        _ensure_windows_exclusive_workspace_acl(workspace, newly_owned=True)
         payload = _workspace_owner_payload(workspace, identity)
         encoded = (
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1135,8 +1332,14 @@ def _ensure_owned_workspace(
             os.fsync(fd)
         finally:
             os.close(fd)
+    else:
+        _ensure_windows_exclusive_workspace_acl(workspace, newly_owned=False)
     payload = _read_workspace_owner(workspace)
-    _validate_workspace_tree(workspace, require_marker=True)
+    _validate_workspace_tree(
+        workspace,
+        require_marker=True,
+        allowed_stop_name=allowed_stop_name,
+    )
     if lock is not None:
         lock.verify_workspace()
     return payload
@@ -1176,6 +1379,7 @@ def _validate_child_workspace_entries(workspace: Path) -> None:
                 )
     protected = (
         workspace / JOURNAL_FILENAME,
+        workspace / JOURNAL_INDEX_FILENAME,
         workspace / JOURNAL_LOCK_FILENAME,
         workspace / STOP_FILENAME,
         workspace / APPLIED_FILENAME,
@@ -1213,6 +1417,7 @@ class DawnResidentWorkspaceLock:
         self._pinned: _PinnedDirectory | None = None
         self.directory_identity: tuple[int, int] | None = None
         self._lock_key: str | None = None
+        self._journal_capability: object | None = None
 
     @property
     def held(self) -> bool:
@@ -1258,6 +1463,10 @@ class DawnResidentWorkspaceLock:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             pinned.verify()
             self._pinned = pinned
+            capability = object()
+            with _LOCKED_PATHS_GUARD:
+                _AUTHORIZED_JOURNAL_LOCKS[id(capability)] = (capability, self)
+            self._journal_capability = capability
             return self
         except OSError as exc:
             if self._fd is not None:
@@ -1284,6 +1493,11 @@ class DawnResidentWorkspaceLock:
         self._fd = None
         self._pinned = None
         lock_key = self._lock_key
+        capability = self._journal_capability
+        self._journal_capability = None
+        if capability is not None:
+            with _LOCKED_PATHS_GUARD:
+                _AUTHORIZED_JOURNAL_LOCKS.pop(id(capability), None)
         if lock_key is not None:
             with _LOCKED_PATHS_GUARD:
                 _LOCKED_PATHS.discard(lock_key)
@@ -1371,21 +1585,15 @@ def _validate_journal_record(
             raise ValueError("journal neural head regressed below the prior record")
         if not record["recovery_step"] and previous_neural_head != prior_head:
             raise ValueError("journal neural head chain is discontinuous")
-        if record["recovery_step"]:
+        if record["recovery_step"] and neural_head == prior_head:
             prior_digest = previous_record.get("neural_state_sha256")
-            if (
-                prior_digest is not None
-                and record["neural_state_sha256"] != prior_digest
-            ):
+            if prior_digest is not None and record["neural_state_sha256"] != prior_digest:
                 raise ValueError(
                     "recovery step changed neural_state_sha256 without advancing "
                     "the neural head"
                 )
             prior_epoch = previous_record.get("parameter_epoch")
-            if (
-                prior_epoch is not None
-                and record["parameter_epoch"] != prior_epoch
-            ):
+            if prior_epoch is not None and record["parameter_epoch"] != prior_epoch:
                 raise ValueError(
                     "recovery step changed parameter_epoch without advancing the "
                     "neural head"
@@ -1423,6 +1631,7 @@ def _decode_journal_line(
     line_start: int,
     expected_sequence: int,
     previous_record: dict[str, Any] | None,
+    standalone: bool = False,
 ) -> dict[str, Any]:
     if len(line) > MAX_JOURNAL_LINE_BYTES:
         raise DawnResidentJournalError(
@@ -1442,7 +1651,15 @@ def _decode_journal_line(
         _validate_journal_record(
             candidate,
             expected_sequence=expected_sequence,
-            previous_record=previous_record,
+            previous_record=(
+                {
+                    "neural_head_revision": candidate.get(
+                        "previous_neural_head_revision"
+                    )
+                }
+                if standalone and type(candidate) is dict
+                else previous_record
+            ),
         )
     except ValueError as exc:
         raise DawnResidentJournalError(
@@ -1455,6 +1672,7 @@ def _scan_resident_journal(
     path: str | os.PathLike[str],
     *,
     repair_tail: bool = False,
+    on_line: Callable[[int, int], None] | None = None,
 ) -> JournalScan:
     """Scan journal bytes; only the locked recovery path may trim a tail."""
 
@@ -1504,11 +1722,14 @@ def _scan_resident_journal(
                     expected_sequence=count + 1,
                     previous_record=previous_record,
                 )
+                line_start = position
                 position += len(line)
                 count += 1
                 previous_record = candidate
                 last_record = candidate
                 last_valid_offset = position
+                if on_line is not None:
+                    on_line(line_start, len(line))
             if len(buffer) > MAX_JOURNAL_LINE_BYTES:
                 oversized_incomplete_tail = True
                 buffer.clear()
@@ -1592,12 +1813,224 @@ def _iter_resident_journal_records(path: str | os.PathLike[str]):
         os.close(fd)
 
 
+class _JournalIndexInvalid(ValueError):
+    pass
+
+
+def _write_all_fd(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("short resident journal index write")
+        view = view[written:]
+
+
+def _read_at_fd(fd: int, offset: int, size: int) -> bytes:
+    os.lseek(fd, offset, os.SEEK_SET)
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining > 0:
+        chunk = os.read(fd, remaining)
+        if not chunk:
+            raise _JournalIndexInvalid("resident journal index is truncated")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _validate_journal_index_fd(
+    fd: int,
+    *,
+    expected_count: int | None,
+    journal_size: int,
+    full_validate: bool = True,
+) -> int:
+    size = os.fstat(fd).st_size
+    if size < JOURNAL_INDEX_HEADER.size:
+        raise _JournalIndexInvalid("resident journal index lacks its header")
+    raw_header = _read_at_fd(fd, 0, JOURNAL_INDEX_HEADER.size)
+    magic, reserved = JOURNAL_INDEX_HEADER.unpack(raw_header)
+    if magic != JOURNAL_INDEX_MAGIC or reserved != 0:
+        raise _JournalIndexInvalid("resident journal index header is invalid")
+    payload_size = size - JOURNAL_INDEX_HEADER.size
+    if payload_size % _INDEX_ENTRY.size:
+        raise _JournalIndexInvalid("resident journal index has a partial entry")
+    count = payload_size // _INDEX_ENTRY.size
+    if expected_count is not None and count != expected_count:
+        raise _JournalIndexInvalid("resident journal index count disagrees")
+    if count == 0:
+        if journal_size != 0:
+            raise _JournalIndexInvalid(
+                "resident journal index does not cover the journal"
+            )
+        return 0
+    if not full_validate:
+        first_offset, first_length = _INDEX_ENTRY.unpack(
+            _read_at_fd(fd, JOURNAL_INDEX_HEADER.size, _INDEX_ENTRY.size)
+        )
+        last_offset, last_length = _INDEX_ENTRY.unpack(
+            _read_at_fd(
+                fd,
+                JOURNAL_INDEX_HEADER.size + (count - 1) * _INDEX_ENTRY.size,
+                _INDEX_ENTRY.size,
+            )
+        )
+        if (
+            first_offset != 0
+            or first_length < 1
+            or first_length > MAX_JOURNAL_LINE_BYTES
+            or last_length < 1
+            or last_length > MAX_JOURNAL_LINE_BYTES
+            or last_offset + last_length != journal_size
+        ):
+            raise _JournalIndexInvalid(
+                "resident journal index endpoints do not cover the journal"
+            )
+        return count
+    expected_offset = 0
+    for index in range(count):
+        raw = _read_at_fd(
+            fd,
+            JOURNAL_INDEX_HEADER.size + index * _INDEX_ENTRY.size,
+            _INDEX_ENTRY.size,
+        )
+        offset, length = _INDEX_ENTRY.unpack(raw)
+        if (
+            offset != expected_offset
+            or length < 1
+            or length > MAX_JOURNAL_LINE_BYTES
+            or offset + length > journal_size
+        ):
+            raise _JournalIndexInvalid(
+                "resident journal index entries are not contiguous"
+            )
+        expected_offset = offset + length
+    if expected_offset != journal_size:
+        raise _JournalIndexInvalid("resident journal index does not cover the journal")
+    return count
+
+
+def _rebuild_journal_index(journal_path: Path, index_path: Path) -> None:
+    temp_path = index_path.parent / (
+        ".resident-journal-index-" + uuid.uuid4().hex + ".tmp"
+    )
+    fd: int | None = None
+    try:
+        fd = _open_nofollow_fd(
+            temp_path,
+            write=True,
+            create=True,
+            exclusive=True,
+            expected_parent=index_path.parent,
+        )
+        _write_all_fd(
+            fd,
+            JOURNAL_INDEX_HEADER.pack(JOURNAL_INDEX_MAGIC, 0),
+        )
+
+        def write_entry(offset: int, length: int) -> None:
+            _write_all_fd(fd, _INDEX_ENTRY.pack(offset, length))
+
+        _scan_resident_journal(
+            journal_path,
+            repair_tail=False,
+            on_line=write_entry,
+        )
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        if (index_path.exists() or index_path.is_symlink()) and (
+            _is_reparse_point(index_path) or not index_path.is_file()
+        ):
+            raise DawnResidentValidationError(
+                "resident journal index must be a regular file"
+            )
+        os.replace(temp_path, index_path)
+    finally:
+        if fd is not None:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            if temp_path.exists():
+                temp_path.unlink()
+
+
+def _open_existing_index_validated(
+    index_path: Path,
+    *,
+    expected_count: int | None,
+    journal_size: int,
+    full_validate: bool = True,
+) -> int | None:
+    if not index_path.exists():
+        return None
+    if _is_reparse_point(index_path) or not index_path.is_file():
+        raise DawnResidentValidationError(
+            "resident journal index must be a regular non-reparse file"
+        )
+    fd = _open_nofollow_fd(
+        index_path,
+        read=True,
+        expected_parent=index_path.parent,
+    )
+    try:
+        _validate_journal_index_fd(
+            fd,
+            expected_count=expected_count,
+            journal_size=journal_size,
+            full_validate=full_validate,
+        )
+        return fd
+    except (_JournalIndexInvalid, OSError):
+        os.close(fd)
+        return None
+
+
+def _decode_indexed_journal_record(
+    journal_fd: int,
+    index_fd: int,
+    *,
+    index: int,
+    expected_sequence: int,
+    previous_record: dict[str, Any] | None,
+    standalone: bool = False,
+) -> dict[str, Any]:
+    raw_entry = _read_at_fd(
+        index_fd,
+        JOURNAL_INDEX_HEADER.size + index * _INDEX_ENTRY.size,
+        _INDEX_ENTRY.size,
+    )
+    offset, length = _INDEX_ENTRY.unpack(raw_entry)
+    line = _read_at_fd(journal_fd, offset, length)
+    if not line.endswith(b"\n"):
+        raise DawnResidentJournalError(
+            f"resident journal record at byte {offset} lacks a newline"
+        )
+    return _decode_journal_line(
+        line,
+        line_start=offset,
+        expected_sequence=expected_sequence,
+        previous_record=previous_record,
+        standalone=standalone,
+    )
+
+
 class DawnResidentJournal:
     """Small fsync-before-visible JSONL journal with one writer per workspace."""
 
-    def __init__(self, path: Path, fd: int, scan: JournalScan) -> None:
+    def __init__(
+        self,
+        path: Path,
+        fd: int,
+        scan: JournalScan,
+        *,
+        recovery_lock: DawnResidentWorkspaceLock,
+        index_fd: int,
+    ) -> None:
         self.path = path
         self._fd = fd
+        self._index_fd = index_fd
+        self._recovery_lock = recovery_lock
         self.count = scan.count
         self.last_record = scan.last_record
         self.last_valid_offset = scan.last_valid_offset
@@ -1611,7 +2044,11 @@ class DawnResidentJournal:
         recovery_lock: DawnResidentWorkspaceLock,
     ) -> DawnResidentJournal:
         journal_path = Path(path)
-        if not isinstance(recovery_lock, DawnResidentWorkspaceLock) or not recovery_lock.held:
+        if (
+            not isinstance(recovery_lock, DawnResidentWorkspaceLock)
+            or not recovery_lock.held
+            or not _is_authorized_journal_lock(recovery_lock)
+        ):
             raise DawnResidentWorkspaceBusy(
                 "resident journal requires the held workspace writer lock"
             )
@@ -1620,6 +2057,12 @@ class DawnResidentJournal:
         ):
             raise DawnResidentValidationError(
                 "resident journal lock does not own the journal directory"
+            )
+        if _normalized_path_text(recovery_lock.path) != _normalized_path_text(
+            journal_path.parent / JOURNAL_LOCK_FILENAME
+        ):
+            raise DawnResidentValidationError(
+                "resident journal requires its dedicated writer lock path"
             )
         recovery_lock.verify_workspace()
         scan = _scan_resident_journal(journal_path, repair_tail=True)
@@ -1640,8 +2083,35 @@ class DawnResidentJournal:
             raise DawnResidentJournalError(
                 f"resident journal cannot be opened: {journal_path}"
             ) from exc
+        index_path = journal_path.parent / JOURNAL_INDEX_FILENAME
+        try:
+            existing_index = _open_existing_index_validated(
+                index_path,
+                expected_count=scan.count,
+                journal_size=scan.last_valid_offset,
+            )
+            if existing_index is not None:
+                os.close(existing_index)
+            else:
+                _rebuild_journal_index(journal_path, index_path)
+            index_fd = _open_nofollow_fd(
+                index_path,
+                read=True,
+                write=True,
+                expected_parent=journal_path.parent,
+            )
+            os.lseek(index_fd, 0, os.SEEK_END)
+        except BaseException:
+            os.close(fd)
+            raise
         recovery_lock.verify_workspace()
-        return cls(journal_path, fd, scan)
+        return cls(
+            journal_path,
+            fd,
+            scan,
+            recovery_lock=recovery_lock,
+            index_fd=index_fd,
+        )
 
     @property
     def next_sequence(self) -> int:
@@ -1661,8 +2131,13 @@ class DawnResidentJournal:
         previous_neural_head_revision: int,
         session_operation: str,
         dawn_receipt_sha256: str,
+        recovery_step: bool = False,
         timestamp: str | None = None,
     ) -> dict[str, Any]:
+        if not _is_authorized_journal_lock(self._recovery_lock):
+            raise DawnResidentWorkspaceBusy(
+                "resident journal writer lock is no longer held"
+            )
         advanced = session_revision > previous_neural_head_revision
         record = {
             "local_sequence": self.next_sequence,
@@ -1672,7 +2147,7 @@ class DawnResidentJournal:
             "neural_head_revision": session_revision,
             "applied_step_revision": self.next_sequence,
             "previous_neural_head_revision": previous_neural_head_revision,
-            "recovery_step": not advanced,
+            "recovery_step": recovery_step,
             "neural_advanced": advanced,
             "session_operation": session_operation,
             "dawn_receipt_sha256": dawn_receipt_sha256,
@@ -1706,6 +2181,7 @@ class DawnResidentJournal:
                 "resident journal record exceeds the fixed line limit"
             )
         view = memoryview(encoded)
+        record_offset = self.last_valid_offset
         try:
             written_total = 0
             while view:
@@ -1725,6 +2201,19 @@ class DawnResidentJournal:
             raise DawnResidentJournalError(
                 "resident journal append/fsync failed"
             ) from exc
+        if self._index_fd >= 0:
+            try:
+                _write_all_fd(
+                    self._index_fd,
+                    _INDEX_ENTRY.pack(record_offset, len(encoded)),
+                )
+                os.fsync(self._index_fd)
+            except OSError:
+                # The journal is authoritative and already durable.  A stale
+                # derived index is rebuilt under the writer lock on recovery.
+                with contextlib.suppress(OSError):
+                    os.close(self._index_fd)
+                self._index_fd = -1
         self.count += 1
         self.last_record = record
         self.last_valid_offset += written_total
@@ -1732,10 +2221,17 @@ class DawnResidentJournal:
 
     def close(self) -> None:
         fd = self._fd
+        index_fd = self._index_fd
         self._fd = -1
+        self._index_fd = -1
         if fd is not None and fd >= 0:
             try:
                 os.close(fd)
+            except OSError:
+                pass
+        if index_fd is not None and index_fd >= 0:
+            try:
+                os.close(index_fd)
             except OSError:
                 pass
 
@@ -1764,6 +2260,19 @@ def _existing_resident_workspace_dir(
     return root
 
 
+def _is_authorized_journal_lock(lock: Any) -> bool:
+    capability = getattr(lock, "_journal_capability", None)
+    if capability is None or not getattr(lock, "held", False):
+        return False
+    with _LOCKED_PATHS_GUARD:
+        registered = _AUTHORIZED_JOURNAL_LOCKS.get(id(capability))
+    return (
+        registered is not None
+        and registered[0] is capability
+        and registered[1] is lock
+    )
+
+
 def read_resident_journal_page(
     workspace: str | os.PathLike[str],
     *,
@@ -1782,6 +2291,72 @@ def read_resident_journal_page(
         )
     root = _existing_resident_workspace_dir(workspace)
     journal_path = root / JOURNAL_FILENAME
+    if journal_path.exists():
+        journal_fd = _open_nofollow_fd(
+            journal_path,
+            read=True,
+            expected_parent=root,
+        )
+        try:
+            journal_size = os.fstat(journal_fd).st_size
+            index_path = root / JOURNAL_INDEX_FILENAME
+            index_fd = _open_existing_index_validated(
+                index_path,
+                expected_count=None,
+                journal_size=journal_size,
+                full_validate=False,
+            )
+            if index_fd is not None:
+                try:
+                    total = (os.fstat(index_fd).st_size - JOURNAL_INDEX_HEADER.size) // _INDEX_ENTRY.size
+                    if after_sequence > total:
+                        raise DawnResidentValidationError(
+                            f"after_sequence {after_sequence} exceeds journal count {total}"
+                        )
+                    previous: dict[str, Any] | None = None
+                    if after_sequence > 0:
+                        previous = _decode_indexed_journal_record(
+                            journal_fd,
+                            index_fd,
+                            index=after_sequence - 1,
+                            expected_sequence=after_sequence,
+                            previous_record=None,
+                            standalone=True,
+                        )
+                    start = after_sequence
+                    stop = min(total, start + limit)
+                    page_records: list[dict[str, Any]] = []
+                    for zero_index in range(start, stop):
+                        record = _decode_indexed_journal_record(
+                            journal_fd,
+                            index_fd,
+                            index=zero_index,
+                            expected_sequence=zero_index + 1,
+                            previous_record=previous,
+                        )
+                        page_records.append(record)
+                        previous = record
+                    next_after = (
+                        page_records[-1]["local_sequence"]
+                        if page_records
+                        else after_sequence
+                    )
+                    return ResidentJournalPage(
+                        journal_path=str(journal_path),
+                        after_sequence=after_sequence,
+                        records=tuple(page_records),
+                        next_after_sequence=next_after,
+                        has_more=total > next_after,
+                        total_records=total,
+                    )
+                finally:
+                    os.close(index_fd)
+        except _JournalIndexInvalid as exc:
+            raise DawnResidentJournalError(
+                "resident journal changed while reading its durable index"
+            ) from exc
+        finally:
+            os.close(journal_fd)
     page: list[dict[str, Any]] = []
     total = 0
     for record in _iter_resident_journal_records(journal_path):
@@ -1856,6 +2431,39 @@ def read_resident_applied_watermark(workspace: str | os.PathLike[str]) -> int:
     return payload["applied_sequence"]
 
 
+def _resident_journal_record_count(root: Path) -> int:
+    journal_path = root / JOURNAL_FILENAME
+    if not journal_path.exists():
+        return 0
+    if _is_reparse_point(journal_path) or not journal_path.is_file():
+        raise DawnResidentJournalError(
+            "resident journal must be a regular non-reparse file"
+        )
+    journal_fd = _open_nofollow_fd(
+        journal_path,
+        read=True,
+        expected_parent=root,
+    )
+    try:
+        journal_size = os.fstat(journal_fd).st_size
+        index_fd = _open_existing_index_validated(
+            root / JOURNAL_INDEX_FILENAME,
+            expected_count=None,
+            journal_size=journal_size,
+            full_validate=False,
+        )
+        if index_fd is not None:
+            try:
+                return (
+                    os.fstat(index_fd).st_size - JOURNAL_INDEX_HEADER.size
+                ) // _INDEX_ENTRY.size
+            finally:
+                os.close(index_fd)
+    finally:
+        os.close(journal_fd)
+    return sum(1 for _ in _iter_resident_journal_records(journal_path))
+
+
 def mark_resident_applied(
     workspace: str | os.PathLike[str], sequence: int
 ) -> int:
@@ -1873,9 +2481,7 @@ def mark_resident_applied(
             raise DawnResidentValidationError(
                 "applied watermark cannot move backwards"
             )
-        total = sum(
-            1 for _ in _iter_resident_journal_records(root / JOURNAL_FILENAME)
-        )
+        total = _resident_journal_record_count(root)
         if sequence > total:
             raise DawnResidentJournalError(
                 f"applied sequence {sequence} exceeds durable journal count {total}"
@@ -1934,6 +2540,7 @@ def _validate_state_object(value: Any, *, label: str) -> dict[str, Any]:
     required = {
         "local_sequence",
         "applied_step_revision",
+        "applied_neural_head_revision",
         "session_revision",
         "neural_head_revision",
         "neural_state_sha256",
@@ -1947,6 +2554,7 @@ def _validate_state_object(value: Any, *, label: str) -> dict[str, Any]:
     for name in (
         "local_sequence",
         "applied_step_revision",
+        "applied_neural_head_revision",
         "session_revision",
         "neural_head_revision",
         "parameter_epoch",
@@ -1963,6 +2571,10 @@ def _validate_state_object(value: Any, *, label: str) -> dict[str, Any]:
     if value["session_revision"] != value["neural_head_revision"]:
         raise DawnResidentProtocolError(
             f"{label} session_revision must equal neural_head_revision"
+        )
+    if value["applied_neural_head_revision"] > value["neural_head_revision"]:
+        raise DawnResidentProtocolError(
+            f"{label} applied_neural_head_revision exceeds Dawn's committed head"
         )
     if not _is_sha256_text(value["neural_state_sha256"]):
         raise DawnResidentProtocolError(
@@ -2144,6 +2756,14 @@ class ResidentProtocolValidator:
         assert self.current_state is not None
 
         if event_type == "step":
+            ready_max_events = self.ready.get("max_events") if self.ready else None
+            if (
+                ready_max_events is not None
+                and self.steps_this_run >= ready_max_events
+            ):
+                raise DawnResidentProtocolError(
+                    "Dawn resident exceeded its declared max_events budget"
+                )
             required = _JOURNAL_FIELDS | {"schema", "type"}
             if not required <= set(event):
                 raise DawnResidentProtocolError(
@@ -2172,10 +2792,18 @@ class ResidentProtocolValidator:
                 )
             inline_record = {name: event[name] for name in _JOURNAL_FIELDS}
             previous_record = {
-                "neural_head_revision": self.current_state["neural_head_revision"],
-                "neural_state_sha256": self.current_state["neural_state_sha256"],
-                "parameter_epoch": self.current_state["parameter_epoch"],
+                "neural_head_revision": self.current_state[
+                    "applied_neural_head_revision"
+                ],
             }
+            if (
+                self.current_state["applied_neural_head_revision"]
+                == self.current_state["neural_head_revision"]
+            ):
+                previous_record.update(
+                    neural_state_sha256=self.current_state["neural_state_sha256"],
+                    parameter_epoch=self.current_state["parameter_epoch"],
+                )
             try:
                 _validate_journal_record(
                     inline_record,
@@ -2194,9 +2822,28 @@ class ResidentProtocolValidator:
                 raise DawnResidentProtocolError(
                     "recovery step is only valid as the first step after ready"
                 )
+            if event["recovery_step"] and (
+                event["neural_head_revision"]
+                != self.current_state["neural_head_revision"]
+            ):
+                raise DawnResidentProtocolError(
+                    "recovery step must bind Dawn's already-committed neural head"
+                )
+            if event["recovery_step"] and any(
+                event[field] != self.current_state[field]
+                for field in (
+                    "neural_state_sha256",
+                    "parameter_epoch",
+                    "completed_reads",
+                )
+            ):
+                raise DawnResidentProtocolError(
+                    "recovery step changed neural state without advancing its head"
+                )
             self.current_state = {
                 "local_sequence": event["local_sequence"],
                 "applied_step_revision": event["applied_step_revision"],
+                "applied_neural_head_revision": event["neural_head_revision"],
                 "session_revision": event["session_revision"],
                 "neural_head_revision": event["neural_head_revision"],
                 "neural_state_sha256": event["neural_state_sha256"],
@@ -2287,11 +2934,25 @@ class ResidentProtocolValidator:
                 raise DawnResidentProtocolError("stopped reason is invalid")
             state = _validate_state_object(event.get("state"), label="stopped")
             self._check_state_matches_current(state, label="stopped")
+            if self.ready is None:
+                raise DawnResidentProtocolError("stopped arrived before ready")
+            ready_sequence = self.ready["state"]["local_sequence"]
+            if state["local_sequence"] - ready_sequence != self.steps_this_run:
+                raise DawnResidentProtocolError(
+                    "stopped state disagrees with the number of committed steps"
+                )
             if reason == "max_events" and (
                 self.ready is None or self.ready.get("max_events") is None
             ):
                 raise DawnResidentProtocolError(
                     "max_events stop arrived without a configured event budget"
+                )
+            if (
+                reason == "max_events"
+                and self.steps_this_run != self.ready["max_events"]
+            ):
+                raise DawnResidentProtocolError(
+                    "stopped(max_events) requires exactly max_events committed steps"
                 )
             if reason == "sleep_blocked" and self.sleep_request is None:
                 raise DawnResidentProtocolError(
@@ -2342,17 +3003,25 @@ def _emit_child_error(stream: Any, *, code: str, exc: BaseException) -> None:
 
 @dataclass(frozen=True, slots=True)
 class _DawnAuthority:
-    all_rows: tuple[dict[str, Any], ...]
-    committed: tuple[tuple[dict[str, Any], dict[str, Any], str], ...]
-    active: bool
-    head_revision: int
-    head_state_digest: str
-    head_parameter_epoch: int
-    neural_rows: dict[int, tuple[str, int]]
-    read_boundaries: dict[str, int]
-    view_start_revisions: dict[str, int]
-    covered_boundaries: tuple[int, ...]
-    cursor_operations: dict[str, Any]
+    """Dawn's committed head plus bounded, forward-only authority cursors."""
+
+    all_rows: tuple[dict[str, Any], ...] = ()
+    committed: tuple[tuple[dict[str, Any], dict[str, Any], str], ...] | None = None
+    active: bool = False
+    head_revision: int = 0
+    head_state_digest: str = ""
+    head_parameter_epoch: int = 0
+    neural_rows: dict[int, tuple[str, int]] | None = None
+    read_boundaries: dict[str, int] | None = None
+    view_start_revisions: dict[str, int] | None = None
+    covered_boundaries: tuple[int, ...] = ()
+    cursor_operations: dict[str, Any] | None = None
+    event_rows_factory: Callable[[], Any] | None = None
+    neural_table_rows_factory: Callable[[], Any] | None = None
+    committed_count: int = 0
+    event_count: int = 0
+    active_event_id: str | None = None
+    cursor: dict[str, Any] | None = None
 
     def completed_reads_at(self, revision: int) -> int:
         return bisect.bisect_right(self.covered_boundaries, revision)
@@ -2376,207 +3045,134 @@ def _receipt_result_fields(receipt: Any, label: str) -> tuple[str, bool]:
 
 
 def _load_dawn_authority(runtime: Any, session: Any) -> _DawnAuthority:
-    """Read Dawn's ordered committed events and neural journal authority."""
+    """Build bounded SQLite iterators; no Dawn history is materialized in RAM."""
 
     try:
-        rows = runtime._db.execute(
-            "SELECT sequence,event_id,kind,started_at,receipt FROM events ORDER BY sequence"
-        ).fetchall()
-    except Exception as exc:
-        raise DawnResidentJournalError(
-            "Dawn event table cannot be read for journal reconciliation"
-        ) from exc
-    all_rows: list[dict[str, Any]] = []
-    committed: list[tuple[dict[str, Any], dict[str, Any], str]] = []
-    active = False
-    expected_sequence = 1
-    seen_event_ids: set[str] = set()
-    for raw_row in rows:
-        row = dict(raw_row)
-        if (
-            type(row.get("sequence")) is not int
-            or row["sequence"] != expected_sequence
-        ):
-            raise DawnResidentJournalError(
-                "Dawn event sequence is not a contiguous committed order"
-            )
-        expected_sequence += 1
-        if type(row.get("event_id")) is not str or not row["event_id"]:
-            raise DawnResidentJournalError("Dawn event has an invalid event_id")
-        if row["event_id"] in seen_event_ids:
-            raise DawnResidentJournalError("Dawn event_id is duplicated")
-        seen_event_ids.add(row["event_id"])
-        if row.get("kind") not in ("material", "wake"):
-            raise DawnResidentJournalError("Dawn event has an invalid kind")
-        started_at = row.get("started_at")
-        if started_at is not None and (
-            type(started_at) not in (int, float)
-            or not math.isfinite(float(started_at))
-        ):
-            raise DawnResidentJournalError("Dawn event started_at is invalid")
-        all_rows.append(row)
-        receipt_raw = row.get("receipt")
-        if receipt_raw is None:
-            if started_at is not None:
-                if active:
-                    raise DawnResidentJournalError(
-                        "Dawn has more than one active committed event"
-                    )
-                active = True
-            continue
-        if active:
-            raise DawnResidentJournalError(
-                "Dawn committed a receipt after an active uncommitted event"
-            )
-        if type(receipt_raw) is not str:
-            raise DawnResidentJournalError("Dawn receipt is not text")
-        try:
-            receipt = _strict_json_loads(receipt_raw)
-        except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
-            raise DawnResidentJournalError(
-                f"Dawn receipt for event {row['event_id']} is not valid JSON"
-            ) from exc
-        if type(receipt) is not dict:
-            raise DawnResidentJournalError("Dawn receipt is not an object")
-        if (
-            receipt.get("event_id") != row["event_id"]
-            or receipt.get("kind") != row["kind"]
-        ):
-            raise DawnResidentJournalError(
-                "Dawn receipt identity disagrees with its event row"
-            )
-        operation = receipt.get("session_operation")
-        if (
-            type(operation) is not str
-            or _SESSION_OPERATION_RE.fullmatch(operation) is None
-        ):
-            raise DawnResidentJournalError(
-                "Dawn receipt session_operation is invalid"
-            )
-        _receipt_result_fields(receipt, f"Dawn receipt {row['event_id']}")
-        successor = receipt.get("successor_event_id")
-        if successor is not None and type(successor) is not str:
-            raise DawnResidentJournalError(
-                "Dawn receipt successor_event_id is invalid"
-            )
-        receipt_sha256 = hashlib.sha256(receipt_raw.encode("utf-8")).hexdigest()
-        committed.append((row, receipt, receipt_sha256))
-
-    try:
-        exported = session.export_neural_journal()
         cursor = session.cursor
     except Exception as exc:
-        raise DawnResidentJournalError(
-            "Dawn committed neural journal cannot be exported for reconciliation"
-        ) from exc
-    if type(exported) is not dict or type(exported.get("records")) is not list:
-        raise DawnResidentJournalError("Dawn neural journal export is invalid")
-    neural_rows: dict[int, tuple[str, int]] = {}
-    read_boundaries: dict[str, int] = {}
-    view_start_revisions: dict[str, int] = {}
-    for expected_revision, record in enumerate(exported["records"]):
-        if type(record) is not dict:
-            raise DawnResidentJournalError("Dawn neural journal record is invalid")
-        revision = record.get("revision")
-        digest = record.get("state_digest")
-        epoch = record.get("parameter_epoch")
-        transition = record.get("transition")
-        if (
-            type(revision) is not int
-            or revision != expected_revision
-            or not _is_sha256_text(digest)
-            or type(epoch) is not int
-            or epoch < 0
-            or type(transition) is not dict
-            or type(transition.get("events")) is not list
-        ):
-            raise DawnResidentJournalError(
-                "Dawn neural journal record fields are invalid"
-            )
-        neural_rows[revision] = (digest, epoch)
-        for transition_event in transition["events"]:
-            if (
-                type(transition_event) is not dict
-                or type(transition_event.get("operation")) is not str
-                or type(transition_event.get("payload")) is not dict
-            ):
-                raise DawnResidentJournalError(
-                    "Dawn neural journal transition is invalid"
-                )
-            operation = transition_event["operation"]
-            payload = transition_event["payload"]
-            if operation == "core_agent":
-                kwargs = payload.get("kwargs")
-                if type(kwargs) is not dict:
-                    raise DawnResidentJournalError(
-                        "Dawn core_agent transition lacks kwargs"
-                    )
-                read_event_id = kwargs.get("event_id")
-                if type(read_event_id) is not str or not read_event_id:
-                    raise DawnResidentJournalError(
-                        "Dawn core_agent transition lacks event_id"
-                    )
-                read_boundaries[read_event_id] = revision
-            elif operation == "begin_source":
-                view_id = payload.get("view_id")
-                if type(view_id) is str and view_id:
-                    view_start_revisions.setdefault(view_id, revision)
-
+        raise DawnResidentJournalError("Dawn source cursor cannot be read") from exc
     if type(cursor) is not dict or type(cursor.get("operations")) is not dict:
         raise DawnResidentJournalError("Dawn source cursor is invalid")
     head_revision = cursor.get("revision")
-    if (
-        type(head_revision) is not int
-        or head_revision not in neural_rows
-        or exported.get("revision") != head_revision
+    if type(head_revision) is not int or head_revision < 0:
+        raise DawnResidentJournalError("Dawn cursor revision is invalid")
+    try:
+        counts = runtime._db.execute(
+            "SELECT COUNT(*), "
+            "COALESCE(SUM(CASE WHEN receipt IS NOT NULL THEN 1 ELSE 0 END), 0) "
+            "FROM events"
+        ).fetchone()
+        active_rows = runtime._db.execute(
+            "SELECT event_id FROM events "
+            "WHERE receipt IS NULL AND started_at IS NOT NULL ORDER BY sequence LIMIT 2"
+        ).fetchall()
+        head_row = session._db.execute(
+            "SELECT revision,state_digest,parameter_epoch FROM neural_journal "
+            "ORDER BY revision DESC LIMIT 1"
+        ).fetchone()
+    except Exception as exc:
+        raise DawnResidentJournalError(
+            "Dawn event or neural journal tables cannot be read"
+        ) from exc
+    if len(active_rows) > 1:
+        raise DawnResidentJournalError(
+            "Dawn has more than one active committed event"
+        )
+    active_event_id = (
+        active_rows[0][0]
+        if active_rows
+        else None
+    )
+    if active_event_id is not None and (
+        type(active_event_id) is not str or not active_event_id
     ):
-        raise DawnResidentJournalError(
-            "Dawn cursor revision disagrees with its neural journal"
-        )
-    operations = cursor["operations"]
-    covered = cursor.get("covered")
-    if type(covered) is not list:
-        raise DawnResidentJournalError("Dawn cursor covered reads are invalid")
-    boundaries: list[int] = []
-    for entry in covered:
-        if type(entry) is not dict:
-            raise DawnResidentJournalError("Dawn covered read entry is invalid")
-        read_event_id = entry.get("read_event_id")
-        operation_id = entry.get("operation_id")
-        boundary = (
-            read_boundaries.get(read_event_id)
-            if type(read_event_id) is str
-            else None
-        )
-        if boundary is None and type(operation_id) is str:
-            operation = operations.get(operation_id)
-            if type(operation) is dict:
-                view_id = operation.get("view_id")
-                if type(view_id) is str:
-                    boundary = view_start_revisions.get(view_id)
-        if boundary is None:
+        raise DawnResidentJournalError("Dawn active event identity is invalid")
+    if head_row is None:
+        if head_revision != 0:
             raise DawnResidentJournalError(
-                "Dawn completed read has no neural journal boundary"
+                "Dawn cursor revision disagrees with an empty neural journal"
             )
-        boundaries.append(boundary)
-    ordered_boundaries = sorted(boundaries)
-    if len(set(ordered_boundaries)) != len(ordered_boundaries):
-        raise DawnResidentJournalError(
-            "Dawn completed reads share a neural revision boundary"
+        head_digest = "0" * 64
+        head_epoch = 0
+    else:
+        row_revision, head_digest, head_epoch = (
+            head_row[0],
+            head_row[1],
+            head_row[2],
         )
-    head_digest, head_epoch = neural_rows[head_revision]
+        if (
+            row_revision != head_revision
+            or not _is_sha256_text(head_digest)
+            or type(head_epoch) is not int
+            or head_epoch < 0
+        ):
+            raise DawnResidentJournalError(
+                "Dawn cursor revision disagrees with its neural journal head"
+            )
+    if type(counts[0]) is not int or type(counts[1]) is not int:
+        raise DawnResidentJournalError("Dawn event counts are invalid")
+
+    def event_rows() -> Any:
+        last_sequence = 0
+        while True:
+            try:
+                rows = runtime._db.execute(
+                    "SELECT e.sequence,e.event_id,e.kind,e.started_at,e.receipt,"
+                    "c.context AS runtime_context "
+                    "FROM events e LEFT JOIN runtime_context c "
+                    "ON c.event_id=e.event_id "
+                    "WHERE e.sequence>? ORDER BY e.sequence LIMIT ?",
+                    (last_sequence, 128),
+                ).fetchall()
+            except Exception as exc:
+                raise DawnResidentJournalError(
+                    "Dawn event authority stream cannot be read"
+                ) from exc
+            if not rows:
+                return
+            for raw in rows:
+                row = dict(raw)
+                last_sequence = row["sequence"]
+                yield row
+
+    def neural_rows() -> Any:
+        last_revision = -1
+        while True:
+            try:
+                rows = session._db.execute(
+                    "SELECT revision,transition_json,state_digest,parameter_epoch "
+                    "FROM neural_journal WHERE revision>? "
+                    "ORDER BY revision LIMIT ?",
+                    (last_revision, 128),
+                ).fetchall()
+            except Exception as exc:
+                raise DawnResidentJournalError(
+                    "Dawn neural journal authority stream cannot be read"
+                ) from exc
+            if not rows:
+                return
+            for raw in rows:
+                row = dict(raw)
+                last_revision = row["revision"]
+                yield row
+
     return _DawnAuthority(
-        all_rows=tuple(all_rows),
-        committed=tuple(committed),
-        active=active,
+        committed=None,
+        active=active_event_id is not None,
         head_revision=head_revision,
         head_state_digest=head_digest,
         head_parameter_epoch=head_epoch,
-        neural_rows=neural_rows,
-        read_boundaries=read_boundaries,
-        view_start_revisions=view_start_revisions,
-        covered_boundaries=tuple(ordered_boundaries),
-        cursor_operations=operations,
+        neural_rows=None,
+        read_boundaries=None,
+        view_start_revisions=None,
+        covered_boundaries=(),
+        cursor_operations=cursor["operations"],
+        event_rows_factory=event_rows,
+        neural_table_rows_factory=neural_rows,
+        committed_count=counts[1],
+        event_count=counts[0],
+        active_event_id=active_event_id,
+        cursor=cursor,
     )
 
 
@@ -2663,7 +3259,749 @@ def _validate_record_against_authority(
             )
 
 
+class _DawnCursorBindings:
+    """Identity lookups derived once from Dawn's final committed cursor."""
+
+    def __init__(self, cursor: Mapping[str, Any]) -> None:
+        operations = cursor.get("operations")
+        actors = cursor.get("actors")
+        decisions = cursor.get("decisions")
+        covered = cursor.get("covered")
+        if (
+            type(operations) is not dict
+            or type(actors) is not dict
+            or type(decisions) is not dict
+            or type(covered) is not list
+        ):
+            raise DawnResidentJournalError("Dawn cursor indexes are invalid")
+        self.operations = operations
+        self.decisions = decisions
+        segments: dict[str, tuple[str, str, int]] = {}
+        for actor in actors.values():
+            if type(actor) is not dict:
+                raise DawnResidentJournalError("Dawn actor cursor entry is invalid")
+            decision_id = actor.get("decision_id")
+            actor_segments = actor.get("segments")
+            if (
+                type(decision_id) is not str
+                or not decision_id
+                or type(actor_segments) is not dict
+            ):
+                raise DawnResidentJournalError("Dawn actor cursor entry is invalid")
+            for segment_id, segment in actor_segments.items():
+                if type(segment_id) is not str or type(segment) is not dict:
+                    raise DawnResidentJournalError(
+                        "Dawn actor segment cursor entry is invalid"
+                    )
+                prefix = segment.get("prefix")
+                tokens = segment.get("tokens")
+                if type(prefix) is not str or not prefix or type(tokens) is not list:
+                    raise DawnResidentJournalError(
+                        "Dawn actor segment identity is invalid"
+                    )
+                previous_segment = segments.get(segment_id)
+                value = (decision_id, prefix, len(tokens))
+                if previous_segment is not None and previous_segment != value:
+                    raise DawnResidentJournalError(
+                        "Dawn actor segment identity is duplicated"
+                    )
+                segments[segment_id] = value
+        self.segments = segments
+        covered_ids: set[str] = set()
+        zero_views: dict[str, str] = {}
+        for entry in covered:
+            if type(entry) is not dict:
+                raise DawnResidentJournalError("Dawn covered read entry is invalid")
+            read_event_id = entry.get("read_event_id")
+            operation_id = entry.get("operation_id")
+            if (
+                type(read_event_id) is not str
+                or not read_event_id
+                or type(operation_id) is not str
+                or not operation_id
+            ):
+                raise DawnResidentJournalError("Dawn covered read identity is invalid")
+            operation = operations.get(operation_id)
+            if (
+                type(operation) is not dict
+                or operation.get("complete") is not True
+                or operation.get("event_id") != read_event_id
+            ):
+                raise DawnResidentJournalError(
+                    "Dawn covered read lacks its completed operation"
+                )
+            covered_ids.add(read_event_id)
+            if operation.get("token_offset") == 0:
+                view_id = operation.get("view_id")
+                if type(view_id) is str and view_id:
+                    zero_views[view_id] = read_event_id
+        self.covered_ids = frozenset(covered_ids)
+        self.zero_views = zero_views
+
+    def event_segment(self, event_id: str) -> tuple[str, str, int] | None:
+        segment_id = "event/" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()
+        return self.segments.get(segment_id)
+
+
+class _NeuralEventWalker:
+    """Forward-only validator for Dawn's ordered neural journal rows."""
+
+    def __init__(
+        self,
+        rows: Any,
+        bindings: _DawnCursorBindings,
+        expected_head: int,
+    ) -> None:
+        self._rows = iter(rows)
+        self._bindings = bindings
+        self._expected_head = expected_head
+        self._expected_revision = 0
+        self.completed_reads = 0
+        self._completed_ids: set[str] = set()
+        self.current_revision = -1
+        self.current_digest = ""
+        self.current_epoch = -1
+        self.current_events: list[dict[str, Any]] = []
+        self.previous_digest = ""
+        if not self.advance():
+            raise DawnResidentJournalError("Dawn neural journal lacks revision zero")
+
+    def _apply_row(self, row: Mapping[str, Any]) -> None:
+        revision = row.get("revision")
+        digest = row.get("state_digest")
+        epoch = row.get("parameter_epoch")
+        transition_raw = row.get("transition_json")
+        if (
+            type(revision) is not int
+            or revision != self._expected_revision
+            or not _is_sha256_text(digest)
+            or type(epoch) is not int
+            or epoch < 0
+            or type(transition_raw) is not str
+        ):
+            raise DawnResidentJournalError(
+                "Dawn neural journal row fields are invalid or non-contiguous"
+            )
+        try:
+            transition = _strict_json_loads(transition_raw)
+        except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+            raise DawnResidentJournalError(
+                "Dawn neural journal transition is invalid JSON"
+            ) from exc
+        if type(transition) is not dict or type(transition.get("events")) is not list:
+            raise DawnResidentJournalError(
+                "Dawn neural journal transition schema is invalid"
+            )
+        events: list[dict[str, Any]] = []
+        for raw_event in transition["events"]:
+            if (
+                type(raw_event) is not dict
+                or type(raw_event.get("operation")) is not str
+                or type(raw_event.get("payload")) is not dict
+            ):
+                raise DawnResidentJournalError(
+                    "Dawn neural journal transition event is invalid"
+                )
+            events.append(raw_event)
+            operation = raw_event["operation"]
+            payload = raw_event["payload"]
+            if operation == "core_agent":
+                kwargs = payload.get("kwargs")
+                tokens = payload.get("tokens")
+                if type(kwargs) is not dict or type(tokens) is not list:
+                    raise DawnResidentJournalError(
+                        "Dawn core_agent transition lacks tokens or kwargs"
+                    )
+                event_id = kwargs.get("event_id")
+                offset = kwargs.get("offset")
+                total_tokens = kwargs.get("total_tokens")
+                if (
+                    type(event_id) is str
+                    and type(offset) is int
+                    and offset >= 0
+                    and type(total_tokens) is int
+                    and total_tokens >= 0
+                    and event_id in self._bindings.covered_ids
+                    and event_id not in self._completed_ids
+                    and offset + len(tokens) >= total_tokens
+                ):
+                    self._completed_ids.add(event_id)
+                    self.completed_reads += 1
+            elif operation == "begin_source":
+                view_id = payload.get("view_id")
+                if type(view_id) is str:
+                    read_event_id = self._bindings.zero_views.get(view_id)
+                    if (
+                        read_event_id is not None
+                        and read_event_id not in self._completed_ids
+                    ):
+                        self._completed_ids.add(read_event_id)
+                        self.completed_reads += 1
+        self.previous_digest = self.current_digest
+        self.current_revision = revision
+        self.current_digest = digest
+        self.current_epoch = epoch
+        self.current_events = events
+        self._expected_revision = revision + 1
+
+    def advance(self) -> bool:
+        try:
+            raw = next(self._rows)
+        except StopIteration:
+            return False
+        if type(raw) is not dict:
+            raise DawnResidentJournalError(
+                "Dawn neural journal stream row is invalid"
+            )
+        self._apply_row(raw)
+        return True
+
+    def scan_until(
+        self,
+        predicate: Callable[[Mapping[str, Any], list[dict[str, Any]]], bool],
+        *,
+        label: str,
+    ) -> dict[str, Any]:
+        while self.advance():
+            if predicate(self._row(), self.current_events):
+                return self._row()
+        raise DawnResidentJournalError(
+            f"cannot uniquely bind Dawn event to neural {label}"
+        )
+
+    def require_next_empty(self, *, label: str) -> dict[str, Any]:
+        previous_revision = self.current_revision
+        previous_digest = self.current_digest
+        previous_epoch = self.current_epoch
+        if not self.advance():
+            raise DawnResidentJournalError(
+                f"cannot uniquely bind Dawn {label}: missing cursor commit"
+            )
+        if (
+            self.current_revision != previous_revision + 1
+            or self.current_events
+            or self.current_digest != previous_digest
+            or self.current_epoch != previous_epoch
+        ):
+            raise DawnResidentJournalError(
+                f"cannot uniquely bind Dawn {label}: expected one pure cursor commit"
+            )
+        return self._row()
+
+    def _row(self) -> dict[str, Any]:
+        return {
+            "revision": self.current_revision,
+            "state_digest": self.current_digest,
+            "parameter_epoch": self.current_epoch,
+        }
+
+    def drain(self, *, allow_remaining: bool) -> None:
+        remaining = 0
+        while self.advance():
+            remaining += 1
+        if self.current_revision != self._expected_head:
+            raise DawnResidentJournalError(
+                "Dawn neural journal final revision disagrees with its cursor"
+            )
+        if self._completed_ids != self._bindings.covered_ids:
+            raise DawnResidentJournalError(
+                "Dawn completed read boundaries cannot be reconstructed from "
+                "the neural journal"
+            )
+        if remaining and not allow_remaining:
+            raise DawnResidentJournalError(
+                "Dawn neural journal has revisions not owned by a committed receipt"
+            )
+
+
+def _parse_dawn_event_row(
+    row: Mapping[str, Any], *, expected_sequence: int
+) -> dict[str, Any]:
+    sequence = row.get("sequence")
+    event_id = row.get("event_id")
+    kind = row.get("kind")
+    started_at = row.get("started_at")
+    if (
+        type(sequence) is not int
+        or sequence != expected_sequence
+        or type(event_id) is not str
+        or not event_id
+        or kind not in ("material", "wake")
+    ):
+        raise DawnResidentJournalError(
+            "Dawn event sequence, identity, or kind is invalid"
+        )
+    if started_at is not None and (
+        type(started_at) not in (int, float)
+        or not math.isfinite(float(started_at))
+    ):
+        raise DawnResidentJournalError("Dawn event started_at is invalid")
+    runtime_context_raw = row.get("runtime_context")
+    runtime_context: dict[str, Any] = {}
+    if runtime_context_raw is not None:
+        if type(runtime_context_raw) is not str:
+            raise DawnResidentJournalError("Dawn runtime context is not text")
+        try:
+            parsed_context = _strict_json_loads(runtime_context_raw)
+        except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+            raise DawnResidentJournalError(
+                "Dawn runtime context is invalid JSON"
+            ) from exc
+        if type(parsed_context) is not dict:
+            raise DawnResidentJournalError("Dawn runtime context is invalid")
+        runtime_context = parsed_context
+    receipt_raw = row.get("receipt")
+    if receipt_raw is None:
+        return {
+            "sequence": sequence,
+            "event_id": event_id,
+            "kind": kind,
+            "started_at": started_at,
+            "receipt": None,
+            "runtime_context": runtime_context,
+        }
+    if type(receipt_raw) is not str:
+        raise DawnResidentJournalError("Dawn receipt is not text")
+    try:
+        receipt = _strict_json_loads(receipt_raw)
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+        raise DawnResidentJournalError(
+            f"Dawn receipt for event {event_id} is not valid JSON"
+        ) from exc
+    if type(receipt) is not dict:
+        raise DawnResidentJournalError("Dawn receipt is not an object")
+    if receipt.get("event_id") != event_id or receipt.get("kind") != kind:
+        raise DawnResidentJournalError(
+            "Dawn receipt identity disagrees with its event row"
+        )
+    operation = receipt.get("session_operation")
+    expected_operation = (
+        "local-harness/" + hashlib.sha256(event_id.encode("utf-8")).hexdigest()
+    )
+    if operation != expected_operation:
+        raise DawnResidentJournalError(
+            "Dawn receipt session_operation is not bound to its event identity"
+        )
+    _receipt_result_fields(receipt, f"Dawn receipt {event_id}")
+    successor = receipt.get("successor_event_id")
+    if successor is not None and type(successor) is not str:
+        raise DawnResidentJournalError(
+            "Dawn receipt successor_event_id is invalid"
+        )
+    receipt_sha256 = hashlib.sha256(receipt_raw.encode("utf-8")).hexdigest()
+    return {
+        "sequence": sequence,
+        "event_id": event_id,
+        "kind": kind,
+        "started_at": started_at,
+        "receipt": receipt,
+        "receipt_sha256": receipt_sha256,
+        "runtime_context": runtime_context,
+    }
+
+
+def _core_agent_completes(
+    event: Mapping[str, Any], *, read_event_id: str
+) -> bool:
+    if event.get("operation") != "core_agent":
+        return False
+    payload = event.get("payload")
+    if type(payload) is not dict:
+        return False
+    kwargs = payload.get("kwargs")
+    tokens = payload.get("tokens")
+    if type(kwargs) is not dict or type(tokens) is not list:
+        return False
+    return (
+        kwargs.get("event_id") == read_event_id
+        and type(kwargs.get("offset")) is int
+        and type(kwargs.get("total_tokens")) is int
+        and kwargs["offset"] + len(tokens) >= kwargs["total_tokens"]
+    )
+
+
+def _bind_event_to_neural_boundary(
+    walker: _NeuralEventWalker,
+    event: Mapping[str, Any],
+    bindings: _DawnCursorBindings,
+    *,
+    previous_boundary: int,
+) -> dict[str, Any]:
+    receipt = event["receipt"]
+    result_status, _ = _receipt_result_fields(
+        receipt, f"Dawn receipt {event['event_id']}"
+    )
+    if event["kind"] == "material":
+        operation = bindings.operations.get(receipt["session_operation"])
+        if (
+            type(operation) is not dict
+            or operation.get("complete") is not True
+            or type(operation.get("event_id")) is not str
+            or type(operation.get("view_id")) is not str
+        ):
+            raise DawnResidentJournalError(
+                "Dawn material receipt lacks a completed source operation"
+            )
+        read_event_id = operation["event_id"]
+        view_id = operation["view_id"]
+        token_offset = operation.get("token_offset")
+        if type(token_offset) is not int or token_offset < 0:
+            raise DawnResidentJournalError(
+                "Dawn material operation token offset is invalid"
+            )
+        if token_offset == 0:
+            boundary = walker.scan_until(
+                lambda _row, events: any(
+                    item["operation"] == "begin_source"
+                    and item["payload"].get("view_id") == view_id
+                    for item in events
+                ),
+                label="material source start",
+            )
+        else:
+            boundary = walker.scan_until(
+                lambda _row, events: any(
+                    _core_agent_completes(item, read_event_id=read_event_id)
+                    for item in events
+                ),
+                label="material read completion",
+            )
+        if boundary["revision"] <= previous_boundary:
+            raise DawnResidentJournalError(
+                "Dawn material receipt boundary is duplicated or reversed"
+            )
+        return boundary
+
+    segment = bindings.event_segment(event["event_id"])
+    context_decision = event["runtime_context"].get("decision_id")
+    if context_decision is not None and (
+        type(context_decision) is not str or not context_decision
+    ):
+        raise DawnResidentJournalError(
+            "Dawn runtime context decision_id is invalid"
+        )
+    if segment is not None:
+        decision_id, actor_prefix, actor_token_count = segment
+        if context_decision is not None and context_decision != decision_id:
+            raise DawnResidentJournalError(
+                "Dawn actor segment and runtime context disagree on decision_id"
+            )
+    else:
+        decision_id = context_decision or receipt["session_operation"]
+        actor_prefix = None
+        actor_token_count = 0
+
+    actor_boundary: dict[str, Any] | None = None
+    if actor_prefix is not None:
+        last_seen_index = -1
+
+        def actor_complete(
+            _row: Mapping[str, Any], events: list[dict[str, Any]]
+        ) -> bool:
+            nonlocal last_seen_index
+            for item in events:
+                if item.get("operation") != "core":
+                    continue
+                payload = item.get("payload")
+                kwargs = payload.get("kwargs") if type(payload) is dict else None
+                event_id_value = (
+                    kwargs.get("event_id") if type(kwargs) is dict else None
+                )
+                if type(event_id_value) is not str:
+                    continue
+                prefix = actor_prefix + "/"
+                if not event_id_value.startswith(prefix):
+                    continue
+                suffix = event_id_value[len(prefix):]
+                if suffix.isdecimal():
+                    last_seen_index = max(last_seen_index, int(suffix))
+            return last_seen_index >= actor_token_count - 1
+
+        actor_boundary = walker.scan_until(
+            actor_complete,
+            label="actor segment boundary",
+        )
+
+    if result_status == "actor_partial":
+        if actor_boundary is None:
+            raise DawnResidentJournalError(
+                "Dawn actor_partial receipt lacks its actor segment boundary"
+            )
+        boundary = actor_boundary
+    elif result_status == "internal_successor":
+        boundary = walker.scan_until(
+            lambda _row, events: any(
+                item.get("operation") == "agent_tick" for item in events
+            ),
+            label="internal successor tick",
+        )
+    elif result_status == "read_complete":
+        read_operation = bindings.operations.get(decision_id + "/read")
+        if (
+            type(read_operation) is not dict
+            or read_operation.get("complete") is not True
+            or type(read_operation.get("event_id")) is not str
+        ):
+            raise DawnResidentJournalError(
+                "Dawn wake read_complete receipt lacks its source operation"
+            )
+        read_event_id = read_operation["event_id"]
+        walker.scan_until(
+            lambda _row, events: any(
+                _core_agent_completes(item, read_event_id=read_event_id)
+                for item in events
+            ),
+            label="wake read completion",
+        )
+        boundary = walker.require_next_empty(label="wake read result")
+    elif result_status in ("invalid_actor_text", "scope_required"):
+        failure_operation = bindings.operations.get(
+            decision_id + "/delivery/failure"
+        )
+        if (
+            type(failure_operation) is not dict
+            or failure_operation.get("complete") is not True
+            or type(failure_operation.get("event_id")) is not str
+        ):
+            raise DawnResidentJournalError(
+                "Dawn failed action lacks its public failure read"
+            )
+        read_event_id = failure_operation["event_id"]
+        walker.scan_until(
+            lambda _row, events: any(
+                _core_agent_completes(item, read_event_id=read_event_id)
+                for item in events
+            ),
+            label="failed action observation",
+        )
+        boundary = walker.require_next_empty(label="failed action result")
+    elif result_status in (
+        "local_expression_artifact",
+        "DEFER",
+        "needs_actor_text",
+        "needs_query_actor",
+        "needs_actor_completion",
+    ):
+        if actor_boundary is not None:
+            boundary = walker.require_next_empty(label="actor action result")
+        elif result_status in ("DEFER", "local_expression_artifact"):
+            walker.require_next_empty(label="decision choice cursor")
+            boundary = walker.require_next_empty(label="deferred decision result")
+        else:
+            raise DawnResidentJournalError(
+                "Dawn wake receipt has no uniquely attributable neural boundary"
+            )
+    elif result_status == "selector_rejects_all":
+        if actor_boundary is not None:
+            boundary = walker.require_next_empty(label="selector result")
+        else:
+            walker.require_next_empty(label="selector choice cursor")
+            boundary = walker.require_next_empty(label="selector result")
+    elif result_status == "catalog":
+        metadata_operation = bindings.operations.get(
+            decision_id + "/delivery/metadata"
+        )
+        if (
+            type(metadata_operation) is not dict
+            or metadata_operation.get("complete") is not True
+            or type(metadata_operation.get("event_id")) is not str
+        ):
+            raise DawnResidentJournalError(
+                "Dawn catalog receipt lacks its delivery operation"
+            )
+        read_event_id = metadata_operation["event_id"]
+        walker.scan_until(
+            lambda _row, events: any(
+                _core_agent_completes(item, read_event_id=read_event_id)
+                for item in events
+            ),
+            label="catalog delivery",
+        )
+        boundary = walker.require_next_empty(label="catalog result")
+    else:
+        raise DawnResidentJournalError(
+            "Dawn wake receipt cannot be uniquely bound to one neural post-state: "
+            + str(result_status)
+        )
+    if boundary["revision"] <= previous_boundary:
+        raise DawnResidentJournalError(
+            "Dawn committed receipt boundary is duplicated, jumped, or reversed"
+        )
+    return boundary
+
+
+def _validate_record_at_boundary(
+    record: Mapping[str, Any],
+    *,
+    event: Mapping[str, Any],
+    boundary: Mapping[str, Any],
+    completed_reads: int,
+    previous_head: int,
+) -> None:
+    receipt = event["receipt"]
+    status, sleep_requested = _receipt_result_fields(
+        receipt, f"Dawn receipt {event['event_id']}"
+    )
+    boundary_revision = boundary["revision"]
+    if previous_head >= boundary_revision:
+        raise DawnResidentJournalError(
+            f"journal record {record['local_sequence']} does not advance beyond "
+            "the previously applied Dawn neural head"
+        )
+    # A recovery step applies a receipt whose neural commit already existed in
+    # Dawn before this journal write.  Its recorded previous head is therefore
+    # the committed boundary itself; ordinary steps advance from the prior
+    # journal record's head.  The journal validator requires these two fields
+    # to agree with recovery_step/neural_advanced, so this accepts exactly the
+    # two canonical transitions determined by the Dawn receipt boundary.
+    expected_previous_head = (
+        boundary_revision if record["recovery_step"] else previous_head
+    )
+    expected = {
+        "local_sequence": record["local_sequence"],
+        "event_id": event["event_id"],
+        "kind": event["kind"],
+        "session_revision": boundary_revision,
+        "neural_head_revision": boundary_revision,
+        "applied_step_revision": record["local_sequence"],
+        "previous_neural_head_revision": expected_previous_head,
+        "session_operation": receipt["session_operation"],
+        "dawn_receipt_sha256": event["receipt_sha256"],
+        "neural_state_sha256": boundary["state_digest"],
+        "parameter_epoch": boundary["parameter_epoch"],
+        "completed_reads": completed_reads,
+        "sleep_requested": sleep_requested,
+        "result_status": status,
+    }
+    for name, value in expected.items():
+        if record.get(name) != value:
+            raise DawnResidentJournalError(
+                f"journal record {record['local_sequence']} {name} disagrees "
+                "with Dawn's unique committed receipt boundary"
+            )
+
+
 def _reconcile_journal_with_dawn(
+    journal: DawnResidentJournal,
+    authority: _DawnAuthority,
+) -> bool:
+    """Validate journal against Dawn using bounded forward-only cursors."""
+
+    if authority.committed is not None:
+        return _reconcile_legacy_authority(journal, authority)
+    if (
+        authority.event_rows_factory is None
+        or authority.neural_table_rows_factory is None
+        or authority.cursor is None
+    ):
+        raise DawnResidentJournalError("Dawn authority cursors are unavailable")
+    bindings = _DawnCursorBindings(authority.cursor)
+    walker = _NeuralEventWalker(
+        authority.neural_table_rows_factory(),
+        bindings,
+        authority.head_revision,
+    )
+    records_iter = iter(_iter_resident_journal_records(journal.path))
+    record_count = 0
+    previous_journal_head = 0
+    expected_sequence = 1
+    committed_seen = 0
+    active_seen = False
+    last_boundary = 0
+    missing: tuple[dict[str, Any], dict[str, Any], int] | None = None
+    for raw_row in authority.event_rows_factory():
+        event = _parse_dawn_event_row(
+            raw_row, expected_sequence=expected_sequence
+        )
+        expected_sequence += 1
+        if event["started_at"] is not None and event["receipt"] is None:
+            if active_seen:
+                raise DawnResidentJournalError(
+                    "Dawn has more than one active uncommitted event"
+                )
+            active_seen = True
+            continue
+        if event["receipt"] is None:
+            continue
+        if active_seen:
+            raise DawnResidentJournalError(
+                "Dawn committed a receipt after an active uncommitted event"
+            )
+        committed_seen += 1
+        boundary = _bind_event_to_neural_boundary(
+            walker,
+            event,
+            bindings,
+            previous_boundary=last_boundary,
+        )
+        last_boundary = boundary["revision"]
+        record = next(records_iter, None)
+        if record is None:
+            if missing is not None:
+                raise DawnResidentJournalError(
+                    "resident journal is missing more than one Dawn committed receipt"
+                )
+            missing = (event, boundary, walker.completed_reads)
+            continue
+        _validate_record_at_boundary(
+            record,
+            event=event,
+            boundary=boundary,
+            completed_reads=walker.completed_reads,
+            previous_head=previous_journal_head,
+        )
+        previous_journal_head = record["neural_head_revision"]
+        record_count += 1
+    if next(records_iter, None) is not None:
+        raise DawnResidentJournalError(
+            "resident journal contains records ahead of Dawn's committed receipts"
+        )
+    if record_count != journal.count:
+        raise DawnResidentJournalError(
+            "resident journal scan disagrees with its recovered record count"
+        )
+    if committed_seen != authority.committed_count:
+        raise DawnResidentJournalError(
+            "Dawn committed receipt count disagrees with its event stream"
+        )
+    walker.drain(allow_remaining=authority.active)
+    if not authority.active and walker.current_revision != last_boundary:
+        raise DawnResidentJournalError(
+            "Dawn neural head has uncommitted revisions without an active event"
+        )
+    if authority.active and walker.current_revision < last_boundary:
+        raise DawnResidentJournalError(
+            "Dawn active event neural state regressed behind committed receipts"
+        )
+    if missing is not None:
+        if authority.active:
+            raise DawnResidentJournalError(
+                "resident journal is missing a receipt while a later Dawn "
+                "event remains active; the recovery boundary is not unique"
+            )
+        event, boundary, completed_reads = missing
+        status, sleep_requested = _receipt_result_fields(
+            event["receipt"], f"Dawn receipt {event['event_id']}"
+        )
+        journal.append_step(
+            event_id=event["event_id"],
+            kind=event["kind"],
+            session_revision=boundary["revision"],
+            neural_state_sha256=boundary["state_digest"],
+            parameter_epoch=boundary["parameter_epoch"],
+            completed_reads=completed_reads,
+            sleep_requested=sleep_requested,
+            result_status=status,
+            previous_neural_head_revision=previous_journal_head,
+            session_operation=event["receipt"]["session_operation"],
+            dawn_receipt_sha256=event["receipt_sha256"],
+            recovery_step=boundary["revision"] <= previous_journal_head,
+        )
+        return True
+    return False
+
+
+def _reconcile_legacy_authority(
     journal: DawnResidentJournal,
     authority: _DawnAuthority,
 ) -> bool:
@@ -2677,38 +4015,42 @@ def _reconcile_journal_with_dawn(
     and raises DawnResidentJournalError.
     """
 
-    records = list(_iter_resident_journal_records(journal.path))
-    if len(records) != journal.count:
+    committed = authority.committed
+    records_iter = iter(_iter_resident_journal_records(journal.path))
+    count = 0
+    previous_head = 0
+    for index in range(len(committed)):
+        record = next(records_iter, None)
+        if record is None:
+            break
+        _validate_record_against_authority(record, index=index, authority=authority)
+        count += 1
+        previous_head = record["neural_head_revision"]
+    if next(records_iter, None) is not None:
+        raise DawnResidentJournalError(
+            "resident journal is ahead of Dawn's committed receipts"
+        )
+    if count != journal.count:
         raise DawnResidentJournalError(
             "resident journal scan disagrees with its recovered record count"
         )
-    committed = authority.committed
-    if len(records) > len(committed):
-        raise DawnResidentJournalError(
-            "resident journal is ahead of Dawn's committed receipts: "
-            f"journal={len(records)}, dawn={len(committed)}"
-        )
-    if len(records) < len(committed) - 1:
+    if count < len(committed) - 1:
         raise DawnResidentJournalError(
             "resident journal is missing more than one Dawn committed receipt: "
-            f"journal={len(records)}, dawn={len(committed)}"
+            f"journal={count}, dawn={len(committed)}"
         )
-    for index, record in enumerate(records):
-        _validate_record_against_authority(record, index=index, authority=authority)
 
-    if len(records) == len(committed):
+    if count == len(committed):
         if authority.active:
-            last_head = records[-1]["neural_head_revision"] if records else 0
-            if authority.head_revision < last_head:
+            if authority.head_revision < previous_head:
                 raise DawnResidentJournalError(
                     "Dawn neural head regressed behind the journal prefix"
                 )
             return False
-        last_head = records[-1]["neural_head_revision"] if records else 0
-        if authority.head_revision != last_head:
+        if authority.head_revision != previous_head:
             raise DawnResidentJournalError(
                 "journal tail revision disagrees with Dawn's committed neural "
-                f"head: journal={last_head}, dawn={authority.head_revision}"
+                f"head: journal={previous_head}, dawn={authority.head_revision}"
             )
         return False
 
@@ -2722,7 +4064,6 @@ def _reconcile_journal_with_dawn(
     status, sleep_requested = _receipt_result_fields(
         receipt, f"Dawn receipt {row['event_id']}"
     )
-    previous_head = records[-1]["neural_head_revision"] if records else 0
     head = authority.head_revision
     if head <= previous_head:
         raise DawnResidentJournalError(
@@ -2750,6 +4091,7 @@ def _reconcile_journal_with_dawn(
         previous_neural_head_revision=previous_head,
         session_operation=receipt["session_operation"],
         dawn_receipt_sha256=receipt_sha256,
+        recovery_step=head <= previous_head,
     )
     return True
 
@@ -2759,9 +4101,15 @@ def _state_object(
 ) -> dict[str, Any]:
     cursor = session.cursor
     head_revision = cursor["revision"]
+    applied_neural_head = (
+        0
+        if journal.last_record is None
+        else journal.last_record["neural_head_revision"]
+    )
     return {
         "local_sequence": journal.count,
         "applied_step_revision": journal.count,
+        "applied_neural_head_revision": applied_neural_head,
         "session_revision": head_revision,
         "neural_head_revision": head_revision,
         "neural_state_sha256": digest_fn(session.state),
@@ -2916,7 +4264,7 @@ async def _drive_resident(
         authority = _load_dawn_authority(runtime, session)
         pending = _pending_sleep_requests(runtime)
         recovered_record = _reconcile_journal_with_dawn(journal, authority)
-        fresh = not authority.all_rows and journal.count == 0
+        fresh = authority.event_count == 0 and journal.count == 0
         bootstrap_injected = False
         if fresh:
             ref = archive.register(
@@ -3000,6 +4348,15 @@ async def _drive_resident(
             return
 
         steps_this_run = 0
+        applied_neural_head_before_resume = (
+            0
+            if journal.last_record is None
+            else journal.last_record["neural_head_revision"]
+        )
+        active_neural_recovery = (
+            authority.active
+            and authority.head_revision > applied_neural_head_before_resume
+        )
         while True:
             if max_events is not None and steps_this_run >= max_events:
                 emit_stopped("max_events")
@@ -3008,7 +4365,11 @@ async def _drive_resident(
                 emit_stopped("stop_file")
                 return
 
-            previous_head = session.cursor["revision"]
+            previous_head = (
+                0
+                if journal.last_record is None
+                else journal.last_record["neural_head_revision"]
+            )
             receipt = await runtime.run_next()
             state = _state_object(session, journal, stream_state_digest)
             pending = _pending_sleep_requests(runtime)
@@ -3016,6 +4377,15 @@ async def _drive_resident(
                 receipt, "Dawn runtime receipt"
             )
             sleep_requested = receipt_sleep or bool(pending)
+            recovery_step = (
+                steps_this_run == 0
+                and active_neural_recovery
+                and receipt.get("event_id") == authority.active_event_id
+                and state["neural_head_revision"] == authority.head_revision
+            )
+            previous_neural_head = (
+                authority.head_revision if recovery_step else previous_head
+            )
             record = journal.append_step(
                 event_id=receipt["event_id"],
                 kind=receipt["kind"],
@@ -3025,12 +4395,14 @@ async def _drive_resident(
                 completed_reads=state["completed_reads"],
                 sleep_requested=sleep_requested,
                 result_status=status,
-                previous_neural_head_revision=previous_head,
+                previous_neural_head_revision=previous_neural_head,
                 session_operation=receipt["session_operation"],
                 dawn_receipt_sha256=_dawn_receipt_sha256(receipt),
+                recovery_step=recovery_step,
             )
             state["local_sequence"] = journal.count
             state["applied_step_revision"] = journal.count
+            state["applied_neural_head_revision"] = record["neural_head_revision"]
             result = receipt.get("result") if type(receipt.get("result")) is dict else {}
             activity = result.get("activity")
             successor = receipt.get("successor_event_id")
@@ -3132,7 +4504,12 @@ def _run_child_cli(args: argparse.Namespace, protocol_out: Any) -> int:
         raise DawnResidentValidationError(
             f"Dawn runtime files are missing under: {dawn_root}"
         )
-    workspace = validate_resident_workspace(args.workspace, dawn_root, create=True)
+    workspace = validate_resident_workspace(
+        args.workspace,
+        dawn_root,
+        stop_file=args.stop_file,
+        create=True,
+    )
     _validate_child_workspace_entries(workspace)
     stop_file = (
         workspace / STOP_FILENAME
@@ -3149,7 +4526,12 @@ def _run_child_cli(args: argparse.Namespace, protocol_out: Any) -> int:
     )
 
     with DawnResidentWorkspaceLock(lock_path) as workspace_lock:
-        _ensure_owned_workspace(workspace, workspace_lock)
+        allowed_stop_name = stop_file.name if stop_file.parent == workspace else None
+        _ensure_owned_workspace(
+            workspace,
+            workspace_lock,
+            allowed_stop_name=allowed_stop_name,
+        )
         _validate_child_workspace_entries(workspace)
         with DawnResidentJournal.open(
             journal_path, recovery_lock=workspace_lock
@@ -3499,7 +4881,11 @@ class DawnResidentSession:
                     action = "timeout_total"
                     self._cond.notify_all()
                     break
-                if now - self._last_activity >= self._idle_timeout:
+                process_exited = self._process.poll() is not None
+                if (
+                    not (process_exited and self._stdout_done)
+                    and now - self._last_activity >= self._idle_timeout
+                ):
                     self._abort_reason = "timeout_idle"
                     action = "timeout_idle"
                     self._cond.notify_all()
@@ -4001,6 +5387,116 @@ class DawnResidentSession:
             with contextlib.suppress(DawnResidentError, OSError):
                 self.terminate()
 
+class _ResidentProjection:
+    """Replay durable gaps and acknowledge only completed callback units.
+
+    When both callbacks are supplied, a record is acknowledged only after
+    ``on_step`` handled it and the batch containing it completed in
+    ``on_batch``.  Callbacks therefore observe at-least-once delivery across
+    failures, while the durable watermark never skips an unprocessed sequence.
+    """
+
+    def __init__(
+        self,
+        workspace: Path,
+        *,
+        on_step: Callable[[dict[str, Any]], None] | None,
+        on_batch: Callable[[list[dict[str, Any]]], None] | None,
+        batch_size: int,
+    ) -> None:
+        self.workspace = workspace
+        self._on_step = on_step
+        self._on_batch = on_batch
+        self._batch_size = batch_size
+        self._pending: list[dict[str, Any]] = []
+        self._applied = 0
+        self._highest_fed = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._on_step is not None or self._on_batch is not None
+
+    def compensate_durable_prefix(self, *, ready_sequence: int | None = None) -> None:
+        if not self.enabled:
+            return
+        self._applied = read_resident_applied_watermark(self.workspace)
+        self._highest_fed = self._applied
+        page = read_resident_journal_page(
+            self.workspace,
+            after_sequence=self._applied,
+            limit=MAX_JOURNAL_PAGE_SIZE,
+        )
+        target = page.total_records
+        if ready_sequence is not None:
+            if (
+                type(ready_sequence) is not int
+                or ready_sequence < self._applied
+                or ready_sequence > target
+            ):
+                raise DawnResidentJournalError(
+                    "ready journal sequence disagrees with durable replay bounds"
+                )
+            target = ready_sequence
+        cursor = self._applied
+        while cursor < target:
+            if not page.records:
+                raise DawnResidentJournalError(
+                    "durable journal ended before the callback replay target"
+                )
+            for record in page.records:
+                self.accept(record)
+            cursor = page.next_after_sequence
+            if cursor < target:
+                page = read_resident_journal_page(
+                    self.workspace,
+                    after_sequence=cursor,
+                    limit=min(MAX_JOURNAL_PAGE_SIZE, target - cursor),
+                )
+
+    def accept(self, record: Mapping[str, Any]) -> None:
+        if not self.enabled:
+            return
+        sequence = record.get("local_sequence")
+        if type(sequence) is not int or sequence < 1:
+            raise DawnResidentJournalError(
+                "callback projection received an invalid journal sequence"
+            )
+        if sequence <= self._highest_fed:
+            return
+        if sequence != self._highest_fed + 1:
+            raise DawnResidentJournalError(
+                "callback projection cannot skip an unacknowledged durable record: "
+                f"expected {self._highest_fed + 1}, got {sequence}"
+            )
+        event = dict(record)
+        if self._on_step is not None:
+            self._on_step(event)
+        if self._on_batch is None:
+            self._acknowledge(sequence)
+            self._highest_fed = sequence
+            return
+        self._pending.append(event)
+        self._highest_fed = sequence
+        if len(self._pending) >= self._batch_size:
+            self._flush_batch()
+
+    def _acknowledge(self, sequence: int) -> None:
+        self._applied = mark_resident_applied(self.workspace, sequence)
+
+    def _flush_batch(self) -> None:
+        if not self._pending:
+            return
+        batch = list(self._pending)
+        assert self._on_batch is not None
+        self._on_batch(batch)
+        self._acknowledge(batch[-1]["local_sequence"])
+        self._pending.clear()
+
+    def flush(self) -> None:
+        if self.enabled and self._on_batch is not None:
+            self._flush_batch()
+
+
 class DawnResidentSupervisor:
     """Launch, stream, callback, time out, and terminate resident children."""
 
@@ -4027,6 +5523,9 @@ class DawnResidentSupervisor:
             default_idle_timeout, label="default_idle_timeout"
         )
         self._active_session: DawnResidentSession | None = None
+        self._pending_session: DawnResidentSession | None = None
+        self._pending_process: subprocess.Popen[bytes] | None = None
+        self._pending_process_lock: DawnResidentWorkspaceLock | None = None
         self._reserved_token: str | None = None
         self._active_lock = threading.RLock()
 
@@ -4127,6 +5626,7 @@ class DawnResidentSupervisor:
                 workspace,
                 resolved_dawn,
                 workspace_root=self.workspace_root,
+                stop_file=stop_file,
                 create=True,
             )
             _validate_child_workspace_entries(resolved_workspace)
@@ -4135,9 +5635,6 @@ class DawnResidentSupervisor:
                 resolved_workspace / SUPERVISOR_LOCK_FILENAME
             )
             supervisor_lock.__enter__()
-            _ensure_owned_workspace(resolved_workspace, supervisor_lock)
-            _validate_child_workspace_entries(resolved_workspace)
-
             resolved_stop_file = (
                 _validate_contained_file(
                     resolved_workspace / STOP_FILENAME,
@@ -4149,6 +5646,17 @@ class DawnResidentSupervisor:
                     stop_file, resolved_workspace, label="stop_file"
                 )
             )
+            allowed_stop_name = (
+                resolved_stop_file.name
+                if resolved_stop_file.parent == resolved_workspace
+                else None
+            )
+            _ensure_owned_workspace(
+                resolved_workspace,
+                supervisor_lock,
+                allowed_stop_name=allowed_stop_name,
+            )
+            _validate_child_workspace_entries(resolved_workspace)
             plan = _ChildLaunchPlan(
                 dawn_root=resolved_dawn,
                 python_executable=resolved_python,
@@ -4177,6 +5685,11 @@ class DawnResidentSupervisor:
                 raise DawnResidentProcessError(
                     f"failed to start Dawn resident child: {exc}"
                 ) from exc
+            with self._active_lock:
+                if self._reserved_token != reservation:
+                    raise DawnResidentError("supervisor reservation was lost")
+                self._pending_process = process
+                self._pending_process_lock = supervisor_lock
 
             validator = ResidentProtocolValidator(
                 expected_workspace=resolved_workspace,
@@ -4214,6 +5727,8 @@ class DawnResidentSupervisor:
                     raise DawnResidentError(
                         "Dawn resident finished before start completed"
                     )
+                self._pending_process = None
+                self._pending_process_lock = None
                 self._active_session = session
                 self._reserved_token = None
             return session
@@ -4224,6 +5739,9 @@ class DawnResidentSupervisor:
                     session.terminate()
                 except DawnResidentReapError:
                     reclaimed = False
+                    with self._active_lock:
+                        self._pending_session = session
+                        self._pending_process = None
             elif process is not None:
                 reclaimed = self._reap_unmanaged_process(process)
             if supervisor_lock is not None and reclaimed:
@@ -4237,6 +5755,10 @@ class DawnResidentSupervisor:
                     finalized=False,
                 )
             with self._active_lock:
+                if reclaimed:
+                    self._pending_session = None
+                    self._pending_process = None
+                    self._pending_process_lock = None
                 if self._reserved_token == reservation:
                     self._reserved_token = None
             raise
@@ -4294,28 +5816,32 @@ class DawnResidentSupervisor:
             raise DawnResidentValidationError(
                 f"batch_size must not exceed {MAX_CALLBACK_BATCH_SIZE}"
             )
-        pending_batch: list[dict[str, Any]] = []
+        projection = _ResidentProjection(
+            Path(workspace),
+            on_step=on_step,
+            on_batch=on_batch,
+            batch_size=batch_size,
+        )
         with self.start(workspace, **start_kwargs) as session:
+            projection.workspace = session.workspace
+            first_event = next(session)
+            if first_event.get("type") == "ready":
+                ready_state = first_event.get("state")
+                ready_sequence = (
+                    ready_state.get("local_sequence")
+                    if type(ready_state) is dict
+                    else None
+                )
+                projection.compensate_durable_prefix(
+                    ready_sequence=ready_sequence
+                )
+            if first_event.get("type") == "step":
+                projection.accept(first_event)
             for event in session:
                 if event["type"] != "step":
                     continue
-                if on_step is not None:
-                    on_step(event)
-                    mark_resident_applied(session.workspace, event["local_sequence"])
-                if on_batch is not None:
-                    pending_batch.append(event)
-                    if len(pending_batch) >= batch_size:
-                        batch = list(pending_batch)
-                        on_batch(batch)
-                        mark_resident_applied(
-                            session.workspace, batch[-1]["local_sequence"]
-                        )
-                        pending_batch.clear()
-            if on_batch is not None and pending_batch:
-                batch = list(pending_batch)
-                on_batch(batch)
-                mark_resident_applied(session.workspace, batch[-1]["local_sequence"])
-                pending_batch.clear()
+                projection.accept(event)
+            projection.flush()
             if session.result is None:
                 raise DawnResidentError("resident session ended without a result")
             return session.result
@@ -4325,15 +5851,41 @@ class DawnResidentSupervisor:
 
         with self._active_lock:
             session = self._active_session
-        if session is None or session.finished:
-            return False
-        session.terminate()
-        return True
+            pending_session = self._pending_session
+            pending_process = self._pending_process
+            pending_lock = self._pending_process_lock
+        if session is not None and not session.finished:
+            session.terminate()
+            return True
+        if pending_session is not None:
+            pending_session.terminate()
+            return True
+        if pending_process is not None:
+            if not self._reap_unmanaged_process(pending_process):
+                raise DawnResidentReapError(
+                    "Dawn resident pending child could not be reclaimed",
+                    pid=pending_process.pid,
+                    reaped=False,
+                    finalized=False,
+                )
+            with self._active_lock:
+                if self._pending_process is pending_process:
+                    self._pending_process = None
+                    self._pending_process_lock = None
+                    self._reserved_token = None
+            if pending_lock is not None:
+                pending_lock.__exit__(None, None, None)
+            return True
+        return False
 
     def _clear_session(self, session: DawnResidentSession) -> None:
         with self._active_lock:
             if self._active_session is session:
                 self._active_session = None
+            if self._pending_session is session:
+                self._pending_session = None
+                self._pending_process_lock = None
+                self._reserved_token = None
 
 
 if __name__ == "__main__":

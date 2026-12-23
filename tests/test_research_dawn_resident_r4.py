@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -129,6 +131,7 @@ def _ready_payload(
         "state": {
             "local_sequence": 0,
             "applied_step_revision": 0,
+            "applied_neural_head_revision": 0,
             "session_revision": 0,
             "neural_head_revision": 0,
             "neural_state_sha256": "0" * 64,
@@ -165,6 +168,7 @@ SCHEMA = "vibelution-dawn-resident-protocol-v1"
 state = {
     "local_sequence": 0,
     "applied_step_revision": 0,
+    "applied_neural_head_revision": 0,
     "session_revision": 0,
     "neural_head_revision": 0,
     "neural_state_sha256": "0" * 64,
@@ -248,6 +252,7 @@ def next_step():
     state.update({
         "local_sequence": sequence,
         "applied_step_revision": sequence,
+        "applied_neural_head_revision": revision,
         "session_revision": revision,
         "neural_head_revision": revision,
         "neural_state_sha256": digest,
@@ -275,6 +280,7 @@ elif mode == "bad-type":
     emit(ready_payload(state={
         "local_sequence": True,
         "applied_step_revision": True,
+                "applied_neural_head_revision": True,
         "session_revision": 0,
         "neural_head_revision": 0,
         "neural_state_sha256": "0" * 64,
@@ -327,6 +333,15 @@ elif mode == "stop-file-watcher":
     while not stop_file.exists():
         time.sleep(0.02)
     emit_stopped("stop_file")
+elif mode == "stdout-close-hang":
+    emit(ready_payload())
+    sys.stdout.close()
+    time.sleep(60)
+elif mode == "underreport-maxevents":
+    emit(ready_payload())
+    emit(next_step())
+    emit(next_step())
+    emit_stopped("max_events")
 elif mode == "exit7":
     sys.stderr.write("boom from fake child\n")
     sys.stderr.flush()
@@ -741,10 +756,11 @@ def test_real_fixture_reconciles_single_receipt_without_duplicate_callback(
     assert resumed.ready["state"]["applied_step_revision"] == 1
     assert len(resumed.steps) == 1
     assert resumed.steps[0]["local_sequence"] == 2
+    records = _read_journal(journal_path)
     assert [item["event_id"] for item in delivered] == [
+        records[0]["event_id"],
         resumed.steps[0]["event_id"]
     ]
-    records = _read_journal(journal_path)
     assert [item["local_sequence"] for item in records] == [1, 2]
     assert records[0]["event_id"] == resident.BOOTSTRAP_EVENT_ID
     assert len({item["event_id"] for item in records}) == 2
@@ -956,7 +972,7 @@ def test_single_writer_lock_is_process_wide_and_append_fsyncs(tmp_path: Path):
                 journal.append_step(**_journal_entry(1, 2, 0))
             finally:
                 os.fsync = original_fsync
-            assert len(fsync_calls) == 1
+            assert len(fsync_calls) == 2
 
 
 def test_reconcile_rejects_equal_length_prefix_replacement(
@@ -1878,3 +1894,667 @@ def test_reader_join_timeout_and_process_wait_timeout_retain_ownership(
     assert process_session.finished is True
     assert process_session.reaped is True
     assert supervisor._active_session is None
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_recovers_later_wake_after_neural_commit(tmp_path: Path):
+    workspace = tmp_path / "later-wake-recovery"
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+    first = supervisor.run(
+        workspace,
+        instance_id="r4-real-later-wake",
+        max_events=1,
+        actor_segment_tokens=2,
+    )
+    assert first.status == "max_events"
+    assert resident.read_resident_applied_watermark(workspace) == 0
+    assert resident.mark_resident_applied(workspace, 1) == 1
+    journal_path = workspace / resident.JOURNAL_FILENAME
+    bootstrap_only = journal_path.read_bytes()
+
+    with pytest.raises(resident.DawnResidentProcessError) as failed:
+        supervisor.run(
+            workspace,
+            instance_id="r4-real-later-wake",
+            max_events=1,
+            actor_segment_tokens=2,
+            fault_point="after_neural_before_runtime_commit",
+        )
+    assert failed.value.child_code == "runtime_error"
+    assert journal_path.read_bytes() == bootstrap_only
+    with sqlite3.connect(workspace / "session" / "harness.sqlite3") as db:
+        active = db.execute(
+            "SELECT event_id FROM events WHERE receipt IS NULL "
+            "AND started_at IS NOT NULL ORDER BY sequence"
+        ).fetchall()
+    assert len(active) == 1
+
+    observed: list[dict] = []
+    resumed = supervisor.run(
+        workspace,
+        instance_id="r4-real-later-wake",
+        max_events=2,
+        actor_segment_tokens=2,
+        on_step=observed.append,
+    )
+    assert resumed.status == "max_events"
+    assert resumed.ready is not None
+    ready_state = resumed.ready["state"]
+    assert ready_state["local_sequence"] == 1
+    assert ready_state["applied_neural_head_revision"] == 2
+    assert ready_state["neural_head_revision"] > 2
+    assert [step["local_sequence"] for step in resumed.steps] == [2, 3]
+    recovery = resumed.steps[0]
+    assert recovery["event_id"] == active[0][0]
+    assert recovery["recovery_step"] is True
+    assert recovery["neural_advanced"] is False
+    assert recovery["previous_neural_head_revision"] == ready_state["neural_head_revision"]
+    assert recovery["neural_head_revision"] == ready_state["neural_head_revision"]
+    assert resumed.steps[1]["recovery_step"] is False
+    assert resumed.steps[1]["neural_head_revision"] > recovery["neural_head_revision"]
+    assert [item["local_sequence"] for item in observed] == [2, 3]
+    assert observed[0] == recovery
+    final = _read_journal(journal_path)
+    assert [item["local_sequence"] for item in final] == [1, 2, 3]
+    assert len({item["event_id"] for item in final}) == 3
+    assert resident.read_resident_applied_watermark(workspace) == 3
+
+    # A recovery record must remain valid authority evidence on every later
+    # restart; its previous head binds the already-committed Dawn boundary.
+    continued_observed: list[int] = []
+    restarted = supervisor.run(
+        workspace,
+        instance_id="r4-real-later-wake",
+        max_events=1,
+        actor_segment_tokens=2,
+        on_step=lambda item: continued_observed.append(item["local_sequence"]),
+    )
+    assert restarted.status == "max_events"
+    assert [step["local_sequence"] for step in restarted.steps] == [4]
+    assert continued_observed == [4]
+    assert restarted.steps[0]["recovery_step"] is False
+    assert (
+        restarted.steps[0]["previous_neural_head_revision"]
+        == final[-1]["neural_head_revision"]
+    )
+    continued = _read_journal(journal_path)
+    assert [item["local_sequence"] for item in continued] == [1, 2, 3, 4]
+    assert len({item["event_id"] for item in continued}) == 4
+    assert resident.read_resident_applied_watermark(workspace) == 4
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_reconciles_late_missing_receipt_and_rejects_active_gap(
+    tmp_path: Path,
+):
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+    workspace = tmp_path / "late-receipt-gap"
+    supervisor.run(
+        workspace,
+        instance_id="r4-real-late-receipt",
+        max_events=3,
+        actor_segment_tokens=2,
+    )
+    journal_path = workspace / resident.JOURNAL_FILENAME
+    committed_before_fault = journal_path.read_bytes()
+    assert len(_read_journal(journal_path)) == 3
+    assert resident.mark_resident_applied(workspace, 3) == 3
+
+    with pytest.raises(resident.DawnResidentProcessError):
+        supervisor.run(
+            workspace,
+            instance_id="r4-real-late-receipt",
+            max_events=1,
+            actor_segment_tokens=2,
+            fault_point="after_runtime_commit",
+        )
+    assert journal_path.read_bytes() == committed_before_fault
+
+    observed: list[dict] = []
+    resumed = supervisor.run(
+        workspace,
+        instance_id="r4-real-late-receipt",
+        max_events=1,
+        actor_segment_tokens=2,
+        on_step=observed.append,
+    )
+    assert resumed.ready is not None
+    assert resumed.ready["journal_recovered_record"] is True
+    assert resumed.ready["state"]["local_sequence"] == 4
+    assert len(resumed.steps) == 1
+    assert resumed.steps[0]["local_sequence"] == 5
+    assert [item["local_sequence"] for item in observed] == [4, 5]
+    records = _read_journal(journal_path)
+    assert [item["local_sequence"] for item in records] == [1, 2, 3, 4, 5]
+    assert len({item["event_id"] for item in records}) == 5
+    assert resident.read_resident_applied_watermark(workspace) == 5
+
+    ambiguous = tmp_path / "active-missing-gap"
+    supervisor.run(
+        ambiguous,
+        instance_id="r4-real-ambiguous",
+        max_events=2,
+        actor_segment_tokens=2,
+    )
+    ambiguous_journal = ambiguous / resident.JOURNAL_FILENAME
+    with pytest.raises(resident.DawnResidentProcessError):
+        supervisor.run(
+            ambiguous,
+            instance_id="r4-real-ambiguous",
+            max_events=1,
+            actor_segment_tokens=2,
+            fault_point="after_neural_before_runtime_commit",
+        )
+    lines = ambiguous_journal.read_bytes().splitlines(keepends=True)
+    truncated = lines[0]
+    ambiguous_journal.write_bytes(truncated)
+    with pytest.raises(resident.DawnResidentProcessError) as rejected:
+        supervisor.run(
+            ambiguous,
+            instance_id="r4-real-ambiguous",
+            max_events=1,
+            actor_segment_tokens=2,
+        )
+    assert rejected.value.child_code == "journal_error"
+    assert ambiguous_journal.read_bytes() == truncated
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_rejects_misaligned_and_reordered_wake_poststates(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "wake-poststate-binding"
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+    supervisor.run(
+        workspace,
+        instance_id="r4-real-wake-binding",
+        max_events=3,
+        actor_segment_tokens=2,
+    )
+    journal_path = workspace / resident.JOURNAL_FILENAME
+    original_bytes = journal_path.read_bytes()
+    original = [json.loads(line) for line in original_bytes.splitlines()]
+    assert len(original) == 3
+    assert original[0]["neural_head_revision"] == 2
+    assert original[1]["neural_head_revision"] == 4
+    assert original[2]["neural_head_revision"] == 5
+    with sqlite3.connect(workspace / "session" / "session.sqlite3") as db:
+        misaligned_digest, misaligned_epoch = db.execute(
+            "SELECT state_digest,parameter_epoch FROM neural_journal "
+            "WHERE revision=3"
+        ).fetchone()
+
+    def write_records(records: list[dict]) -> bytes:
+        raw = b"".join(
+            json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            + b"\n"
+            for record in records
+        )
+        journal_path.write_bytes(raw)
+        return raw
+
+    def assert_rejected(raw: bytes) -> None:
+        with pytest.raises(resident.DawnResidentProcessError) as captured:
+            supervisor.run(
+                workspace,
+                instance_id="r4-real-wake-binding",
+                max_events=1,
+                actor_segment_tokens=2,
+            )
+        assert captured.value.child_code == "journal_error"
+        assert journal_path.read_bytes() == raw
+
+    misaligned = copy.deepcopy(original)
+    misaligned[1].update(
+        session_revision=3,
+        neural_head_revision=3,
+        neural_state_sha256=misaligned_digest,
+        parameter_epoch=misaligned_epoch,
+        completed_reads=1,
+    )
+    misaligned[2]["previous_neural_head_revision"] = 3
+    assert_rejected(write_records(misaligned))
+
+    duplicate = copy.deepcopy(original)
+    duplicate[1].update(
+        session_revision=2,
+        neural_head_revision=2,
+        neural_state_sha256=original[0]["neural_state_sha256"],
+        previous_neural_head_revision=2,
+        neural_advanced=False,
+        recovery_step=True,
+    )
+    duplicate[2]["previous_neural_head_revision"] = 2
+    assert_rejected(write_records(duplicate))
+
+    jumped = copy.deepcopy(original)
+    jumped[1].update(
+        session_revision=5,
+        neural_head_revision=5,
+        neural_state_sha256=original[2]["neural_state_sha256"],
+        parameter_epoch=original[2]["parameter_epoch"],
+        completed_reads=original[2]["completed_reads"],
+    )
+    jumped[2].update(
+        previous_neural_head_revision=5,
+        neural_advanced=False,
+        recovery_step=True,
+    )
+    assert_rejected(write_records(jumped))
+
+    reordered = copy.deepcopy(original)
+    for field in (
+        "event_id",
+        "kind",
+        "session_operation",
+        "dawn_receipt_sha256",
+        "result_status",
+        "sleep_requested",
+    ):
+        reordered[1][field], reordered[2][field] = (
+            original[2][field],
+            original[1][field],
+        )
+    assert_rejected(write_records(reordered))
+    journal_path.write_bytes(original_bytes)
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_callback_failure_restart_replays_gap_without_duplicates(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "callback-gap-restart"
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+
+    class CallbackFailure(RuntimeError):
+        pass
+
+    def fail_on_second(event: dict) -> None:
+        if event["local_sequence"] == 2:
+            raise CallbackFailure("projection failed")
+
+    with pytest.raises(CallbackFailure):
+        supervisor.run(
+            workspace,
+            instance_id="r4-real-gap-restart",
+            max_events=2,
+            actor_segment_tokens=2,
+            on_step=fail_on_second,
+        )
+    assert resident.read_resident_applied_watermark(workspace) == 1
+    durable = _read_journal(workspace / resident.JOURNAL_FILENAME)
+    durable_count = len(durable)
+    assert durable_count >= 2
+    before_restart = resident.read_resident_journal_page(
+        workspace, after_sequence=1, limit=100
+    )
+    assert [item["local_sequence"] for item in before_restart.records] == list(
+        range(2, durable_count + 1)
+    )
+    assert resident.read_resident_applied_watermark(workspace) == 1
+
+    observed: list[int] = []
+    batches: list[list[int]] = []
+    resumed = supervisor.run(
+        workspace,
+        instance_id="r4-real-gap-restart",
+        max_events=1,
+        actor_segment_tokens=2,
+        on_step=lambda event: observed.append(event["local_sequence"]),
+        on_batch=lambda batch: batches.append(
+            [event["local_sequence"] for event in batch]
+        ),
+        batch_size=2,
+    )
+    expected = list(range(2, durable_count + 2))
+    assert observed == expected
+    assert [sequence for batch in batches for sequence in batch] == expected
+    assert all(1 <= len(batch) <= 2 for batch in batches)
+    assert resumed.steps[0]["local_sequence"] == durable_count + 1
+    assert resident.read_resident_applied_watermark(workspace) == durable_count + 1
+    first_read = resident.read_resident_journal_page(
+        workspace, after_sequence=1, limit=100
+    )
+    second_read = resident.read_resident_journal_page(
+        workspace, after_sequence=1, limit=100
+    )
+    assert [item["local_sequence"] for item in first_read.records] == expected
+    assert first_read == second_read
+
+
+def test_both_callbacks_ack_only_after_batch_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "steady-steps")
+    workspace = _prepare_owned_workspace(
+        tmp_path, "dual-callback-contract", supervisor.dawn_root
+    )
+    _seed_journal(
+        workspace,
+        [_journal_entry(index, index + 1, index if index > 1 else 0) for index in range(1, 6)],
+    )
+
+    class BatchFailure(RuntimeError):
+        pass
+
+    seen: list[int] = []
+
+    def fail_first_batch(batch: list[dict]) -> None:
+        raise BatchFailure(str([item["local_sequence"] for item in batch]))
+
+    with pytest.raises(BatchFailure):
+        supervisor.run(
+            workspace,
+            max_events=5,
+            on_step=lambda event: seen.append(event["local_sequence"]),
+            on_batch=fail_first_batch,
+            batch_size=2,
+        )
+    assert seen == [1, 2]
+    assert resident.read_resident_applied_watermark(workspace) == 0
+
+    replayed: list[int] = []
+    batches: list[list[int]] = []
+    supervisor.run(
+        workspace,
+        max_events=5,
+        on_step=lambda event: replayed.append(event["local_sequence"]),
+        on_batch=lambda batch: batches.append(
+            [item["local_sequence"] for item in batch]
+        ),
+        batch_size=2,
+    )
+    assert replayed == [1, 2, 3, 4, 5]
+    assert batches == [[1, 2], [3, 4], [5]]
+    assert resident.read_resident_applied_watermark(workspace) == 5
+
+
+def test_normal_exit_stops_idle_clock_while_queue_is_unconsumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "steady-steps")
+    session = supervisor.start(
+        tmp_path / "normal-exit-unconsumed",
+        max_events=5,
+        idle_timeout=0.15,
+        total_timeout=5.0,
+    )
+    assert _wait_until(
+        lambda: session._stdout_done and session._process.poll() is not None
+    )
+    time.sleep(0.35)
+    assert session.finished is False
+    result = session.wait()
+    assert result.status == "max_events"
+    assert result.returncode == 0
+    assert len(result.steps) == 5
+    assert session.reaped is True
+
+    eof_supervisor, _ = _fake_supervisor(
+        tmp_path / "eof-alive", monkeypatch, "stdout-close-hang"
+    )
+    started = time.monotonic()
+    with pytest.raises(resident.DawnResidentTimeout) as timed_out:
+        eof_supervisor.run(
+            tmp_path / "eof-process-alive",
+            idle_timeout=0.2,
+            total_timeout=5.0,
+        )
+    assert timed_out.value.kind == "idle"
+    assert timed_out.value.reaped is True
+    assert time.monotonic() - started < 5.0
+
+
+def test_protocol_budget_rejects_under_report_and_extra_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    workspace = Path(r"C:\resident-budget-workspace")
+    ready = _ready_payload(workspace, max_events=3)
+    validator = resident.ResidentProtocolValidator(expected_max_events=3)
+    validator.accept(ready)
+    steps = [
+        _sample_record(1, 2, "continue/budget-1"),
+        _sample_record(2, 3, "continue/budget-2", previous_revision=2),
+    ]
+    for step in steps:
+        validator.accept(step)
+    underreported = {
+        "schema": resident.PROTOCOL_SCHEMA,
+        "type": "stopped",
+        "reason": "max_events",
+        "state": {
+            "local_sequence": 2,
+            "applied_step_revision": 2,
+            "applied_neural_head_revision": 3,
+            "session_revision": 3,
+            "neural_head_revision": 3,
+            "neural_state_sha256": steps[-1]["neural_state_sha256"],
+            "parameter_epoch": 0,
+            "completed_reads": 1,
+        },
+        "timestamp": "2026-12-23T00:00:00.000Z",
+    }
+    with pytest.raises(resident.DawnResidentProtocolError):
+        validator.accept(underreported)
+
+    fresh = resident.ResidentProtocolValidator(expected_max_events=3)
+    fresh.accept(_ready_payload(workspace, max_events=3))
+    for step in [
+        _sample_record(1, 2, "continue/budget-1"),
+        _sample_record(2, 3, "continue/budget-2", previous_revision=2),
+        _sample_record(3, 4, "continue/budget-3", previous_revision=3),
+    ]:
+        fresh.accept(step)
+    with pytest.raises(resident.DawnResidentProtocolError):
+        fresh.accept(_sample_record(4, 5, "continue/budget-4", previous_revision=4))
+
+    other_reason = resident.ResidentProtocolValidator(expected_max_events=3)
+    other_reason.accept(_ready_payload(workspace, max_events=3))
+    other_reason.accept(_sample_record(1, 2, "continue/stop-one"))
+    mismatched = dict(underreported, reason="stop_file")
+    with pytest.raises(resident.DawnResidentProtocolError):
+        other_reason.accept(mismatched)
+
+    supervisor, _ = _fake_supervisor(
+        tmp_path, monkeypatch, "underreport-maxevents"
+    )
+    with pytest.raises(resident.DawnResidentProtocolError) as rejected:
+        supervisor.run(tmp_path / "underreported-child", max_events=3)
+    assert rejected.value.reaped is True
+
+
+def test_custom_stop_file_reuse_hardlink_rejection_and_windows_acl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, dawn = _fake_supervisor(tmp_path, monkeypatch, "stop-file-watcher")
+    workspace = tmp_path / "custom-stop-workspace"
+    custom_stop = workspace / "custom.stop"
+    first = supervisor.start(
+        workspace,
+        stop_file=custom_stop,
+        idle_timeout=10.0,
+        total_timeout=30.0,
+    )
+    assert next(first)["type"] == "ready"
+    custom_stop.write_text("safe boundary", encoding="utf-8")
+    assert first.wait().status == "stop_file"
+    assert custom_stop.exists()
+
+    second = supervisor.start(
+        workspace,
+        stop_file=custom_stop,
+        idle_timeout=10.0,
+        total_timeout=30.0,
+    )
+    assert next(second)["type"] == "ready"
+    assert second.wait().status == "stop_file"
+    assert supervisor._active_session is None
+
+    if os.name == "nt":
+        assert (
+            resident._windows_workspace_dacl_sddl(workspace)
+            == resident._WINDOWS_EXCLUSIVE_WORKSPACE_SDDL
+        )
+        assert ";;;WD)" not in resident._windows_workspace_dacl_sddl(workspace)
+        assert ";;;AU)" not in resident._windows_workspace_dacl_sddl(workspace)
+
+    owned = _prepare_owned_workspace(tmp_path, "hardlink-owned", dawn)
+    external = tmp_path / "external-owner-link.json"
+    os.link(owned / resident.OWNER_FILENAME, external)
+    spawn_calls: list[object] = []
+
+    def forbidden_popen(*args, **kwargs):
+        spawn_calls.append((args, kwargs))
+        raise AssertionError("Popen must not be reached for a hardlinked tree")
+
+    monkeypatch.setattr(resident.subprocess, "Popen", forbidden_popen)
+    try:
+        with pytest.raises(resident.DawnResidentValidationError):
+            supervisor.start(owned)
+        assert spawn_calls == []
+    finally:
+        external.unlink()
+
+
+def test_journal_requires_exact_unforgeable_writer_lock(tmp_path: Path):
+    workspace = tmp_path / "writer-capability"
+    workspace.mkdir()
+    journal_path = workspace / resident.JOURNAL_FILENAME
+    lock_path = workspace / resident.JOURNAL_LOCK_FILENAME
+    with resident.DawnResidentWorkspaceLock(lock_path) as lock:
+        copied = copy.copy(lock)
+        with pytest.raises(resident.DawnResidentWorkspaceBusy):
+            resident.DawnResidentJournal.open(
+                journal_path, recovery_lock=copied
+            )
+        wrong = resident.DawnResidentWorkspaceLock(
+            workspace / resident.SUPERVISOR_LOCK_FILENAME
+        )
+        with wrong, pytest.raises(resident.DawnResidentValidationError):
+            resident.DawnResidentJournal.open(
+                journal_path, recovery_lock=wrong
+            )
+        with pytest.raises(resident.DawnResidentWorkspaceBusy):
+            resident.DawnResidentWorkspaceLock(lock_path).__enter__()
+        with resident.DawnResidentJournal.open(
+            journal_path, recovery_lock=lock
+        ) as journal:
+            journal.append_step(**_journal_entry(1, 2, 0))
+    with pytest.raises(resident.DawnResidentWorkspaceBusy):
+        resident.DawnResidentJournal.open(journal_path, recovery_lock=lock)
+
+
+def test_spawned_process_ownership_survives_constructor_and_reap_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "ready-hang")
+    original_reap = resident.DawnResidentSupervisor._reap_unmanaged_process
+    failure = {"enabled": True}
+
+    def controlled_reap(process):
+        if failure["enabled"]:
+            return False
+        return original_reap(process)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSupervisor,
+        "_reap_unmanaged_process",
+        staticmethod(controlled_reap),
+    )
+
+    def broken_session(*args, **kwargs):
+        raise RuntimeError("session construction failed after spawn")
+
+    with monkeypatch.context() as local:
+        local.setattr(resident, "DawnResidentSession", broken_session)
+        with pytest.raises(resident.DawnResidentReapError):
+            supervisor.start(tmp_path / "constructor-failure")
+    pending = supervisor._pending_process
+    assert pending is not None
+    assert pending.poll() is None
+    assert supervisor._reserved_token is not None
+    assert supervisor._pending_process_lock is not None
+
+    with pytest.raises(resident.DawnResidentReapError):
+        supervisor.terminate()
+    assert supervisor._pending_process is pending
+    original_wait = pending.wait
+
+    def timed_out_wait(timeout=None):
+        raise subprocess.TimeoutExpired("pending-child", timeout)
+
+    pending.wait = timed_out_wait
+    failure["enabled"] = False
+    with pytest.raises(resident.DawnResidentReapError):
+        supervisor.terminate()
+    assert supervisor._pending_process is pending
+    pending.wait = original_wait
+    assert supervisor.terminate() is True
+    assert pending.poll() is not None
+    assert supervisor._pending_process is None
+    assert supervisor._pending_process_lock is None
+    assert supervisor._reserved_token is None
+
+
+def test_indexed_page_and_applied_confirmation_do_not_decode_long_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    workspace = tmp_path / "long-journal"
+    entries = [
+        _journal_entry(index, index + 1, index if index > 1 else 0)
+        for index in range(1, 1051)
+    ]
+    _seed_journal(workspace, entries)
+    original_decode = resident._decode_journal_line
+    decoded = 0
+
+    def counted_decode(*args, **kwargs):
+        nonlocal decoded
+        decoded += 1
+        return original_decode(*args, **kwargs)
+
+    monkeypatch.setattr(resident, "_decode_journal_line", counted_decode)
+    page = resident.read_resident_journal_page(
+        workspace, after_sequence=1000, limit=5
+    )
+    assert [item["local_sequence"] for item in page.records] == [
+        1001,
+        1002,
+        1003,
+        1004,
+        1005,
+    ]
+    assert page.total_records == 1050
+    assert decoded == 6
+
+    decoded = 0
+    assert resident.mark_resident_applied(workspace, 1005) == 1005
+    assert decoded == 0
+    tail = resident.read_resident_journal_page(
+        workspace, after_sequence=1045, limit=5
+    )
+    assert [item["local_sequence"] for item in tail.records] == list(
+        range(1046, 1051)
+    )
+    assert tail.has_more is False
+    assert decoded == 6
