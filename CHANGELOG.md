@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- test: 修复 R4 调度器 POSIX 实装回归夹具，确保私有工作目录权限不被测试参数重建覆盖、互操作测试复用既有 xvfb wrapper，并在符号链接路径下按规范化 resolve 结果校验组件默认入口。
 
 ## 8.3.4 - 2026-12-23
 - feat: 新增 R4 msa2 单作业正式调度器 `scripts/research_r4_scheduler.py`，提供 `run` 与 `settle` 两阶段 CLI，基于已消费授权、原始报价、桥接批次状态和已接受订单生成强绑定 `binding.json`，串接真实 power `arm/stop/status`、msa2 client `claim/keepalive/submit` 与 transport `run_remote`。
