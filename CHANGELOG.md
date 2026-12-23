@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- feat: 新增 Dawn 有界自主科研循环 CLI 与服务，复用 R1 科研账本和 R3 只读作业状态，支持多臂并行、幂等提案登记、状态与下一步行动查询，以及独立审批和评审边界。
 
 ## 8.4.1 - 2026-12-23
 - feat: msa2 AutoDL 抢卡桥接新增本机显式 `init --sub-user` 受信子账号模式，固定批次账号、job config/account 与 quote/plan 绑定，并将请求白名单限制为官方子账号接口和公共 region 接口。
