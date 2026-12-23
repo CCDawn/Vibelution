@@ -1007,6 +1007,7 @@ async def web_workbench_lifespan(app: FastAPI | None):
     )
     startup_pa_patrol_task = _start_pa_patrol_job(startup_jobs)
     startup_workflow_runtime_task = _start_workflow_runtime_job(startup_jobs, app=app)
+    startup_research_r3_runtime_task = _start_research_r3_runtime_job(startup_jobs, app=app)
     startup_generic_workflow_task = startup_jobs.start_async(
         "startup-generic-workflows",
         _start_generic_workflows_after_session_recovery(startup_session_recovery_task, startup_jobs),
@@ -1580,6 +1581,27 @@ def _stop_research_workflow_runtime() -> None:
     )
 
     stop_production_workflow_runtime()
+
+
+def _start_research_r3_runtime(*, should_stop: Callable[[], bool]) -> dict[str, Any]:
+    """Run the R3 lease/ledger maintenance and Dawn fixture worker loop."""
+
+    from .services.research_r3_runtime import run_research_r3_runtime
+
+    return run_research_r3_runtime(should_stop=should_stop)
+
+
+def _start_research_r3_runtime_job(
+    startup_jobs: StartupJobGroup, *, app: FastAPI | None = None
+) -> asyncio.Task[Any]:
+    task = startup_jobs.start_thread(
+        "startup-research-r3-runtime",
+        _start_research_r3_runtime,
+        stop_keyword="should_stop",
+    )
+    if app is not None:
+        app.state.web_research_r3_runtime_startup_task = task
+    return task
 
 
 def _write_running_code_fingerprint_on_startup(app: Any | None = None) -> None:
