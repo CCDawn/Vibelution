@@ -12,6 +12,8 @@ import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,8 @@ from core.web.services.research_dawn_runtime_service import (
     ResearchDawnSleepError,
     ResearchDawnTelemetryError,
 )
+from core.web.services.research_ledger_service import Actor, Role
+from core.web.services.research_registry_service import ResearchRegistryService
 
 TEAM = "team-r4"
 OTHER_TEAM = "team-r4-other"
@@ -124,6 +128,7 @@ def _loaded_runtime(
     generation: int = 1,
     parameter_epoch: int = 1,
     ttl_ms: int = 60_000,
+    artifact_digest: str | None = None,
 ):
     _register_runtime(
         service,
@@ -146,6 +151,7 @@ def _loaded_runtime(
         parameter_epoch=parameter_epoch,
         runtime_generation=generation,
         compatibility_manifest=COMPAT,
+        artifact_digest=artifact_digest,
     )
     return lease, snapshot
 
@@ -161,6 +167,7 @@ def _checkpoint_manifest(
     loaded_version: str = "v1",
     session_revision: int = 1,
     compatibility: DawnCompatibilityManifest = COMPAT,
+    artifact_digest: str | None = None,
 ) -> DawnCheckpointManifest:
     path = checkpoint_root / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,6 +182,7 @@ def _checkpoint_manifest(
         session_revision=session_revision,
         loaded_version=loaded_version,
         compatibility_manifest=compatibility,
+        artifact_digest=artifact_digest,
     )
 
 
@@ -212,6 +220,7 @@ def _adopt_sleep_checkpoint(
         parameter_epoch=manifest.parameter_epoch,
         loaded_version=manifest.loaded_version,
         checkpoint_sha256=manifest.sha256,
+        artifact_digest=manifest.artifact_digest,
     )
     return service.confirm_sleep_adoption(
         team_id=team_id,
@@ -1687,6 +1696,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
 ) -> None:
     clock = FakeClock()
     service, database_path, checkpoint_root = _make_service(tmp_path, clock)
+    v2_model_digest = hashlib.sha256(b"adopted-v2-model-artifact").hexdigest()
     lease, _ = _loaded_runtime(
         service, desired="v2", loaded="v1", ttl_ms=1000
     )
@@ -1709,6 +1719,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
         parameter_epoch=2,
         loaded_version="v2",
         session_revision=6,
+        artifact_digest=v2_model_digest,
     )
     _register_sleep_checkpoint(
         service,
@@ -1842,6 +1853,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
         parameter_epoch=2,
         loaded_version="v2",
         checkpoint_sha256=valid.sha256,
+        artifact_digest=v2_model_digest,
     )
     with pytest.raises(ResearchDawnLeaseError) as wrong_holder:
         service.confirm_sleep_adoption(
@@ -1872,6 +1884,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
         parameter_epoch=3,
         loaded_version="v2",
         checkpoint_sha256=valid.sha256,
+        artifact_digest=v2_model_digest,
     )
     with pytest.raises(ResearchDawnSleepError) as receipt_mismatch:
         service.confirm_sleep_adoption(
@@ -1985,6 +1998,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
         parameter_epoch=2,
         loaded_version="v2",
         checkpoint_sha256=valid.sha256,
+        artifact_digest=v2_model_digest,
     )
     adopted = reopened.confirm_sleep_adoption(
         team_id=TEAM,
@@ -2002,7 +2016,7 @@ def test_sleep_adopted_is_two_phase_revalidates_and_survives_restart(
     awake = reopened.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
     assert awake.status == "awake"
     assert awake.loaded_version == "v2"
-    assert awake.loaded_artifact_digest == valid.sha256
+    assert awake.loaded_artifact_digest == v2_model_digest
     assert awake.desired_matches_loaded is True
     assert awake.parameter_epoch == 2
     assert awake.runtime_generation == 2
@@ -2967,8 +2981,8 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
         generation=1,
         parameter_epoch=1,
         session_revision=1,
+        artifact_digest="b" * 64,
     )
-    gate.permit("v1", awake_checkpoint.sha256)
     service.register_checkpoint(
         team_id=TEAM,
         runtime_id=RUNTIME,
@@ -3023,8 +3037,9 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
         parameter_epoch=2,
         loaded_version="v2",
         session_revision=4,
+        artifact_digest="d" * 64,
     )
-    gate.permit("v2", sleep_checkpoint.sha256)
+    gate.permit("v2", "d" * 64)
     sleep_grant = _issue_sleep_grant(
         service,
         lease_epoch=lease.fencing_epoch,
@@ -3039,7 +3054,7 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
         manifest=sleep_checkpoint,
         generation_grant=sleep_grant,
     )
-    gate.revoke("v2", sleep_checkpoint.sha256)
+    gate.revoke("v2", "d" * 64)
     with pytest.raises(ResearchDawnArtifactAuthorizationError):
         service.begin_sleep_adoption(
             team_id=TEAM,
@@ -3051,7 +3066,7 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
             new_runtime_generation=2,
             new_parameter_epoch=2,
         )
-    gate.permit("v2", sleep_checkpoint.sha256)
+    gate.permit("v2", "d" * 64)
     started = service.begin_sleep_adoption(
         team_id=TEAM,
         runtime_id=RUNTIME,
@@ -3072,8 +3087,9 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
         parameter_epoch=2,
         loaded_version="v2",
         checkpoint_sha256=sleep_checkpoint.sha256,
+        artifact_digest="d" * 64,
     )
-    gate.revoke("v2", sleep_checkpoint.sha256)
+    gate.revoke("v2", "d" * 64)
     with pytest.raises(ResearchDawnArtifactAuthorizationError):
         service.confirm_sleep_adoption(
             team_id=TEAM,
@@ -3083,7 +3099,7 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
             decision_id="authorized-sleep",
             receipt=receipt,
         )
-    gate.permit("v2", sleep_checkpoint.sha256)
+    gate.permit("v2", "d" * 64)
     adopted = service.confirm_sleep_adoption(
         team_id=TEAM,
         runtime_id=RUNTIME,
@@ -3095,8 +3111,11 @@ def test_injected_r3_authorizer_guards_versions_and_digests(
     assert adopted.status == "adopted"
     assert (TEAM, MODEL, "v1", None) in gate.calls
     assert (TEAM, MODEL, "v1", "b" * 64) in gate.calls
-    assert (TEAM, MODEL, "v1", awake_checkpoint.sha256) in gate.calls
-    assert (TEAM, MODEL, "v2", sleep_checkpoint.sha256) in gate.calls
+    assert (TEAM, MODEL, "v2", "d" * 64) in gate.calls
+    assert all(
+        call[3] not in {awake_checkpoint.sha256, sleep_checkpoint.sha256}
+        for call in gate.calls
+    )
     service.close()
 
 
@@ -3644,8 +3663,13 @@ def test_rejected_loading_isolation_requires_restore_receipt_and_survives_restar
 ) -> None:
     clock = FakeClock()
     service, database_path, checkpoint_root = _make_service(tmp_path, clock)
+    old_model_digest = hashlib.sha256(b"old-v1-model-artifact").hexdigest()
     lease, _ = _loaded_runtime(
-        service, desired="v2", loaded="v1", ttl_ms=1000
+        service,
+        desired="v2",
+        loaded="v1",
+        ttl_ms=1000,
+        artifact_digest=old_model_digest,
     )
     old_checkpoint = _checkpoint_manifest(
         checkpoint_root,
@@ -3656,6 +3680,7 @@ def test_rejected_loading_isolation_requires_restore_receipt_and_survives_restar
         parameter_epoch=1,
         loaded_version="v1",
         session_revision=3,
+        artifact_digest=old_model_digest,
     )
     service.register_checkpoint(
         team_id=TEAM,
@@ -3816,7 +3841,8 @@ def test_rejected_loading_isolation_requires_restore_receipt_and_survives_restar
         "runtime_generation": 1,
         "parameter_epoch": 1,
         "checkpoint_id": old_checkpoint.checkpoint_id,
-        "artifact_digest": old_checkpoint.sha256,
+        "checkpoint_sha256": old_checkpoint.sha256,
+        "artifact_digest": old_model_digest,
     }
     with pytest.raises(ResearchDawnSleepError) as wrong_decision_receipt:
         service.confirm_sleep_recovery(
@@ -4878,8 +4904,7 @@ def test_schema_v1_migration_quarantines_active_runtime_until_authenticated_rest
         assert activation.target_loaded_version == "v1"
         assert activation.target_runtime_generation == 1
         assert activation.target_parameter_epoch == 1
-        checkpoint_sha256 = hashlib.sha256(b"v1-checkpoint").hexdigest()
-        assert activation.target_loaded_artifact_digest == checkpoint_sha256
+        assert activation.target_loaded_artifact_digest is None
         with pytest.raises(ResearchDawnSleepError):
             service.record_telemetry(
                 team_id=TEAM,
@@ -4897,7 +4922,7 @@ def test_schema_v1_migration_quarantines_active_runtime_until_authenticated_rest
             loaded_version="v1",
             runtime_generation=1,
             parameter_epoch=1,
-            artifact_digest=checkpoint_sha256,
+            artifact_digest=None,
         )
         confirmed = service.confirm_runtime_activation(
             team_id=TEAM,
@@ -4954,7 +4979,7 @@ def test_schema_v1_migration_quarantines_active_runtime_until_authenticated_rest
 
     connection = sqlite3.connect(str(database_path))
     try:
-        assert int(connection.execute("PRAGMA user_version").fetchone()[0]) == 4
+        assert int(connection.execute("PRAGMA user_version").fetchone()[0]) == 5
         ownership = connection.execute(
             "SELECT team_id, runtime_id, checkpoint_id "
             "FROM research_dawn_checkpoint_files"
@@ -4972,7 +4997,7 @@ def test_schema_v1_migration_quarantines_active_runtime_until_authenticated_rest
             "WHERE team_id=? AND runtime_id=?",
             (TEAM, RUNTIME),
         ).fetchone()[0]
-        assert loaded_artifact_digest == checkpoint_sha256
+        assert loaded_artifact_digest is None
     finally:
         connection.close()
 
@@ -5205,7 +5230,7 @@ def test_schema_v1_direct_adoption_and_other_active_rows_are_quarantined(
                 loaded_version="v2",
                 runtime_generation=2,
                 parameter_epoch=2,
-                artifact_digest=hashlib.sha256(b"adopted-v2").hexdigest(),
+                artifact_digest=None,
             ),
         )
         restored = service.get_runtime(
@@ -5253,7 +5278,7 @@ def test_schema_v1_direct_adoption_and_other_active_rows_are_quarantined(
                 loaded_version="v1",
                 runtime_generation=1,
                 parameter_epoch=1,
-                artifact_digest=hashlib.sha256(b"pending-old-v1").hexdigest(),
+                artifact_digest=None,
             ),
         )
         resolved_pending = service.get_sleep_request(
@@ -5533,7 +5558,7 @@ def test_schema_v2_migration_quarantines_all_legacy_runtimes_conservatively(
                 loaded_version="v1",
                 runtime_generation=1,
                 parameter_epoch=1,
-                artifact_digest=hashlib.sha256(b"v2-loading-old").hexdigest(),
+                artifact_digest=None,
             ),
         )
         resolved_loading = service.get_sleep_request(
@@ -5580,7 +5605,7 @@ def test_schema_v2_migration_quarantines_all_legacy_runtimes_conservatively(
                 loaded_version="v2",
                 runtime_generation=2,
                 parameter_epoch=2,
-                artifact_digest=hashlib.sha256(b"v2-confirmed").hexdigest(),
+                artifact_digest=None,
             ),
         )
         restored_confirmed = service.get_runtime(
@@ -5635,7 +5660,7 @@ def test_schema_v2_migration_quarantines_all_legacy_runtimes_conservatively(
         ).loaded_version == "v3"
         connection = sqlite3.connect(str(database_path))
         try:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
             assert connection.execute(
                 "SELECT COUNT(*) FROM research_dawn_runtime_quarantines "
                 "WHERE team_id=? AND state='cleared'",
@@ -5758,7 +5783,6 @@ def test_restore_legacy_revalidates_bound_file_and_reload_clears_old_pointer(
         )
         original_bytes = b"legacy-payload"
         checkpoint_path = checkpoint_root / "legacy/model.bin"
-        checkpoint_sha256 = hashlib.sha256(original_bytes).hexdigest()
 
         checkpoint_path.unlink()
         with pytest.raises(ResearchDawnCheckpointError) as missing_before_begin:
@@ -5782,7 +5806,7 @@ def test_restore_legacy_revalidates_bound_file_and_reload_clears_old_pointer(
             fencing_epoch=lease.fencing_epoch,
             mode="restore_legacy",
         )
-        assert activation.target_loaded_artifact_digest == checkpoint_sha256
+        assert activation.target_loaded_artifact_digest is None
 
         checkpoint_path.unlink()
         receipt = DawnRuntimeActivationReceipt(
@@ -5791,7 +5815,7 @@ def test_restore_legacy_revalidates_bound_file_and_reload_clears_old_pointer(
             loaded_version="v1",
             runtime_generation=1,
             parameter_epoch=1,
-            artifact_digest=checkpoint_sha256,
+            artifact_digest=None,
         )
         with pytest.raises(ResearchDawnCheckpointError) as missing_at_confirm:
             service.confirm_runtime_activation(
@@ -5842,7 +5866,7 @@ def test_restore_legacy_revalidates_bound_file_and_reload_clears_old_pointer(
         assert restored.status == "awake"
         assert restored.loaded_version == "v1"
         assert restored.current_checkpoint_id == "legacy-cp"
-        assert restored.loaded_artifact_digest == checkpoint_sha256
+        assert restored.loaded_artifact_digest is None
 
         reload_lease = service.acquire_lease(
             team_id=TEAM,
@@ -6035,6 +6059,8 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
 
     database_path = tmp_path / "recovery-auth.sqlite3"
     checkpoint_root = tmp_path / "recovery-auth-checkpoints"
+    old_model_digest = hashlib.sha256(b"old-auth-model-artifact").hexdigest()
+    sleep_model_digest = hashlib.sha256(b"sleep-auth-model-artifact").hexdigest()
     old_checkpoint = _checkpoint_manifest(
         checkpoint_root,
         "awake/old.bin",
@@ -6044,6 +6070,7 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
         parameter_epoch=1,
         loaded_version="v1",
         session_revision=2,
+        artifact_digest=old_model_digest,
     )
     sleep_checkpoint = _checkpoint_manifest(
         checkpoint_root,
@@ -6054,11 +6081,12 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
         parameter_epoch=2,
         loaded_version="v2",
         session_revision=4,
+        artifact_digest=sleep_model_digest,
     )
     gate = Gate()
     gate.permit("v1", None)
-    gate.permit("v1", old_checkpoint.sha256)
-    gate.permit("v2", sleep_checkpoint.sha256)
+    gate.permit("v1", old_model_digest)
+    gate.permit("v2", sleep_model_digest)
     clock = FakeClock()
     service = ResearchDawnRuntimeService(
         database_path,
@@ -6083,7 +6111,7 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
             parameter_epoch=1,
             runtime_generation=1,
             compatibility_manifest=COMPAT,
-            artifact_digest=old_checkpoint.sha256,
+            artifact_digest=old_model_digest,
         )
         service.register_checkpoint(
             team_id=TEAM,
@@ -6138,10 +6166,11 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
             "runtime_generation": 1,
             "parameter_epoch": 1,
             "checkpoint_id": old_checkpoint.checkpoint_id,
-            "artifact_digest": old_checkpoint.sha256,
+            "checkpoint_sha256": old_checkpoint.sha256,
+            "artifact_digest": old_model_digest,
         }
 
-        gate.revoke("v1", old_checkpoint.sha256)
+        gate.revoke("v1", old_model_digest)
         gate.calls.clear()
         with pytest.raises(ResearchDawnArtifactAuthorizationError) as revoked:
             service.confirm_sleep_recovery(
@@ -6153,12 +6182,12 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
                 receipt=DawnSleepRecoveryReceipt(**receipt_base),
             )
         assert revoked.value.reason == "artifact_not_authorized"
-        assert (TEAM, MODEL, "v1", old_checkpoint.sha256) in gate.calls
+        assert (TEAM, MODEL, "v1", old_model_digest) in gate.calls
         isolated = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
         assert isolated.status == "consolidating"
         assert isolated.safety_state == "isolating"
 
-        gate.permit("v1", old_checkpoint.sha256)
+        gate.permit("v1", old_model_digest)
         gate.calls.clear()
         with pytest.raises(ResearchDawnSleepError) as digest_mismatch:
             service.confirm_sleep_recovery(
@@ -6211,7 +6240,7 @@ def test_sleep_recovery_restored_reauthorizes_artifact_across_restart(
             receipt=DawnSleepRecoveryReceipt(**receipt_base),
         )
         assert recovered.recovery_state == "restored"
-        assert (TEAM, MODEL, "v1", old_checkpoint.sha256) in gate.calls
+        assert (TEAM, MODEL, "v1", old_model_digest) in gate.calls
         awake = reopened.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
         assert awake.status == "awake"
         assert awake.safety_state == "ready"
@@ -6718,7 +6747,7 @@ def test_schema_v3_database_upgrades_with_immutable_legacy_fencing_and_binding(
     try:
         connection = sqlite3.connect(str(database_path))
         try:
-            assert int(connection.execute("PRAGMA user_version").fetchone()[0]) == 4
+            assert int(connection.execute("PRAGMA user_version").fetchone()[0]) == 5
             fencing_epoch = connection.execute(
                 "SELECT legacy_fencing_epoch FROM research_dawn_runtime_quarantines "
                 "WHERE team_id=? AND runtime_id=?",
@@ -6762,9 +6791,1649 @@ def test_schema_v3_database_upgrades_with_immutable_legacy_fencing_and_binding(
                 loaded_version="v1",
                 runtime_generation=1,
                 parameter_epoch=1,
-                artifact_digest=sha256,
+                artifact_digest=None,
             ),
         )
         assert service.get_runtime(team_id=TEAM, runtime_id=RUNTIME).status == "awake"
     finally:
         service.close()
+
+
+_R3_SHA_A = "a" * 64
+_R3_SHA_B = "b" * 64
+_R3_LEAD = Actor("lead-r3", Role.RESEARCH_LEAD)
+_R3_CREATOR = Actor("creator-r3", Role.EXECUTOR)
+_R3_EVALUATOR = Actor("evaluator-r3", Role.RESEARCH_ASSISTANT)
+_R3_REVIEWER = Actor("reviewer-r3", Role.INDEPENDENT_REVIEWER)
+
+
+def _r3_artifact(
+    artifact_dir: Path,
+    name: str,
+    content: bytes,
+    *,
+    kind: str = "weights",
+) -> dict[str, Any]:
+    path = artifact_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return {
+        "type": "model",
+        "kind": kind,
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "size": len(content),
+        "path": name,
+    }
+
+
+def _r3_qualify_candidate(
+    registry: ResearchRegistryService,
+    artifact_dir: Path,
+    *,
+    version_id: str,
+    suffix: str,
+) -> str:
+    weights = _r3_artifact(
+        artifact_dir,
+        f"models/{version_id}.safetensors",
+        f"weights-{version_id}".encode(),
+    )
+    registry.create_candidate(
+        team_id=TEAM,
+        actor=_R3_CREATOR,
+        idempotency_key=f"r3-create-{version_id}",
+        model_id=MODEL,
+        version_id=version_id,
+        training_job_id=f"r3-train-{suffix}",
+        job_spec_sha256=_R3_SHA_A,
+        artifact_manifest=[weights],
+        architecture={"layers": 4, "hidden": 64},
+        environment={"python": "3.12", "torch": "2.6"},
+        tokenizer={"vocabSize": 32000, "sha256": _R3_SHA_A},
+        state_shape={"hidden": 64, "layers": 4},
+    )
+    report_artifact = _r3_artifact(
+        artifact_dir,
+        f"reports/{version_id}.json",
+        b'{"score":0.94}',
+        kind="report",
+    )
+    report = registry.record_evaluation_report(
+        team_id=TEAM,
+        actor=_R3_EVALUATOR,
+        idempotency_key=f"r3-report-{version_id}",
+        version_id=version_id,
+        training_job_id=f"r3-train-{suffix}",
+        job_spec_sha256=_R3_SHA_A,
+        evaluation_job_id=f"r3-eval-{suffix}",
+        evaluator_id=_R3_EVALUATOR.actor_id,
+        evaluator_session_id=f"r3-session-{suffix}",
+        config_sha256=_R3_SHA_A,
+        dataset_sha256=_R3_SHA_B,
+        report_artifact=report_artifact,
+        summary="held-out independent evaluation",
+    )
+    evidence = _r3_artifact(
+        artifact_dir,
+        f"reviews/{version_id}.txt",
+        b"independent review evidence",
+        kind="review-evidence",
+    )
+    review = registry.submit_independent_review(
+        team_id=TEAM,
+        actor=_R3_REVIEWER,
+        idempotency_key=f"r3-review-{version_id}",
+        version_id=version_id,
+        evaluation_report_id=report["reportId"],
+        verdict="passed",
+        evidence_artifacts=[evidence],
+        summary="independent protocol and artifact check",
+    )
+    registry.record_promotion_decision(
+        team_id=TEAM,
+        actor=_R3_LEAD,
+        idempotency_key=f"r3-decision-{version_id}",
+        version_id=version_id,
+        review_id=review["reviewId"],
+        decision="approved",
+        reason="metrics and review accepted",
+    )
+    snapshot = registry.get_version(team_id=TEAM, version_id=version_id)
+    return str(snapshot["artifactManifestSha256"])
+
+
+def _prepare_real_r3_registry(
+    base: Path, *, qualify_v2: bool
+) -> tuple[
+    ResearchRegistryService,
+    Path,
+    str,
+    str | None,
+]:
+    base.mkdir(parents=True, exist_ok=True)
+    database_path = base / "research_registry.sqlite3"
+    artifact_dir = base / "r3_artifacts"
+    registry = ResearchRegistryService(
+        database_path,
+        artifact_store_dir=artifact_dir,
+        clock=FakeClock(),
+    )
+    registry.register_model(
+        team_id=TEAM,
+        actor=_R3_LEAD,
+        idempotency_key="r3-register-model",
+        model_id=MODEL,
+        name="Dawn Model",
+        description="real registry integration fixture",
+    )
+    v1_digest = _r3_qualify_candidate(
+        registry, artifact_dir, version_id="v1", suffix="1"
+    )
+    registry.promote_candidate(
+        team_id=TEAM,
+        model_id=MODEL,
+        version_id="v1",
+        actor=_R3_LEAD,
+        idempotency_key="r3-promote-v1",
+        expected_active_version_id=None,
+    )
+    v2_digest = (
+        _r3_qualify_candidate(
+            registry, artifact_dir, version_id="v2", suffix="2"
+        )
+        if qualify_v2
+        else None
+    )
+    promoted = registry.get_version(team_id=TEAM, version_id="v1")
+    assert promoted["artifactManifestSha256"] == v1_digest
+    return registry, database_path, v1_digest, v2_digest
+
+
+class _RegistryArtifactAuthorizer:
+    """真实 R3 SQLite 注册表上的授权器，可注入最终校验时的撤销或故障。"""
+
+    def __init__(self, database_path: Path) -> None:
+        self.database_path = database_path
+        self.calls: list[tuple[str, str, str, str | None]] = []
+        self._lock = threading.Lock()
+        self._allow_count = 0
+        self.revoke_after_allow: Any = None
+        self.raise_after_allows: int | None = None
+
+    def _allowed(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        team_id: str,
+        model_id: str,
+        version_id: str,
+        artifact_digest: str | None,
+    ) -> bool:
+        row = connection.execute(
+            "SELECT m.active_version_id, v.artifact_manifest_sha256 "
+            "FROM models m JOIN model_versions v "
+            "ON v.team_id=m.team_id AND v.model_id=m.model_id "
+            "AND v.version_id=? "
+            "WHERE m.team_id=? AND m.model_id=?",
+            (version_id, team_id, model_id),
+        ).fetchone()
+        if row is None or row[0] != version_id:
+            return False
+        return artifact_digest is None or str(row[1]) == artifact_digest
+
+    def authorize_artifact(
+        self,
+        *,
+        team_id: str,
+        model_id: str,
+        version_id: str,
+        artifact_digest: str | None,
+    ) -> bool:
+        connection = sqlite3.connect(str(self.database_path))
+        try:
+            allowed = self._allowed(
+                connection,
+                team_id=team_id,
+                model_id=model_id,
+                version_id=version_id,
+                artifact_digest=artifact_digest,
+            )
+        finally:
+            connection.close()
+        with self._lock:
+            self.calls.append(
+                (team_id, model_id, version_id, artifact_digest)
+            )
+        if not allowed:
+            return False
+        self._allow_count += 1
+        if self.raise_after_allows == self._allow_count:
+            raise RuntimeError("injected R3 authorization outage")
+        callback = self.revoke_after_allow
+        if callback is not None:
+            self.revoke_after_allow = None
+            callback()
+        return True
+
+
+class _GuardingRegistryArtifactAuthorizer(_RegistryArtifactAuthorizer):
+    def __init__(self, database_path: Path) -> None:
+        super().__init__(database_path)
+        self.guard_entered = threading.Event()
+        self.release_guard = threading.Event()
+        self.events: list[str] = []
+        self.pause_guard = False
+
+    @contextmanager
+    def authorize_artifact_guard(
+        self,
+        *,
+        team_id: str,
+        model_id: str,
+        version_id: str,
+        artifact_digest: str | None,
+    ):
+        connection = sqlite3.connect(
+            str(self.database_path), timeout=10.0, isolation_level=None
+        )
+        connection.execute("PRAGMA busy_timeout=10000")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            if not self._allowed(
+                connection,
+                team_id=team_id,
+                model_id=model_id,
+                version_id=version_id,
+                artifact_digest=artifact_digest,
+            ):
+                raise ResearchDawnArtifactAuthorizationError(
+                    "R3 guard 复核拒绝当前有效版本或模型产物摘要",
+                    reason="artifact_not_authorized",
+                    team_id=team_id,
+                    version_id=version_id,
+                    artifact_digest=artifact_digest,
+                )
+            self.events.append("guard_enter")
+            self.guard_entered.set()
+            if self.pause_guard:
+                assert self.release_guard.wait(10)
+            yield
+        finally:
+            self.events.append("guard_exit")
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            connection.close()
+
+
+def _prepare_r3_loaded_runtime(
+    service: ResearchDawnRuntimeService,
+    checkpoint_root: Path,
+    *,
+    model_digest: str,
+):
+    _register_runtime(service)
+    lease = service.acquire_lease(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        ttl_ms=600_000,
+    )
+    service.report_loaded_version(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        fencing_epoch=lease.fencing_epoch,
+        loaded_version="v1",
+        parameter_epoch=1,
+        runtime_generation=1,
+        compatibility_manifest=COMPAT,
+        artifact_digest=model_digest,
+    )
+    old_checkpoint = _checkpoint_manifest(
+        checkpoint_root,
+        "awake/r3-old.bin",
+        b"r3-awake-snapshot",
+        checkpoint_id="r3-old-cp",
+        generation=1,
+        parameter_epoch=1,
+        loaded_version="v1",
+        session_revision=2,
+        artifact_digest=model_digest,
+    )
+    service.register_checkpoint(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        fencing_epoch=lease.fencing_epoch,
+        manifest=old_checkpoint,
+    )
+    return lease, old_checkpoint
+
+
+def _start_r3_sleep_adoption(
+    service: ResearchDawnRuntimeService,
+    checkpoint_root: Path,
+    *,
+    lease_epoch: int,
+    decision_id: str,
+    base_parameter_epoch: int,
+    source_revision: int,
+    checkpoint_id: str,
+    relative_path: str,
+    content: bytes,
+    generation: int,
+    parameter_epoch: int,
+    model_digest: str,
+):
+    service.request_sleep(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        fencing_epoch=lease_epoch,
+        decision_id=decision_id,
+        base_parameter_epoch=base_parameter_epoch,
+        source_revision=source_revision,
+        evidence={"reason": decision_id},
+    )
+    manifest = _checkpoint_manifest(
+        checkpoint_root,
+        relative_path,
+        content,
+        checkpoint_id=checkpoint_id,
+        generation=generation,
+        parameter_epoch=parameter_epoch,
+        loaded_version="v1",
+        session_revision=source_revision + 1,
+        artifact_digest=model_digest,
+    )
+    _register_sleep_checkpoint(
+        service,
+        lease_epoch=lease_epoch,
+        decision_id=decision_id,
+        manifest=manifest,
+    )
+    loading = service.begin_sleep_adoption(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        fencing_epoch=lease_epoch,
+        decision_id=decision_id,
+        checkpoint_id=manifest.checkpoint_id,
+        new_runtime_generation=generation,
+        new_parameter_epoch=parameter_epoch,
+    )
+    assert loading.adoption_attempt_id is not None
+    return manifest, loading
+
+
+def _exercise_r3_recovery_path(
+    base: Path,
+    *,
+    qualify_v2: bool,
+    authorizer_type: type[_RegistryArtifactAuthorizer],
+) -> tuple[
+    ResearchRegistryService,
+    _RegistryArtifactAuthorizer,
+    ResearchDawnRuntimeService,
+    Any,
+    dict[str, Any],
+]:
+    registry, registry_db, model_digest, _ = _prepare_real_r3_registry(
+        base / "registry", qualify_v2=qualify_v2
+    )
+    authorizer = authorizer_type(registry_db)
+    database_path = base / "dawn_runtime.sqlite3"
+    checkpoint_root = base / "checkpoints"
+    service = ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=FakeClock(),
+        busy_timeout_ms=5000,
+        artifact_authorizer=authorizer,
+    )
+    lease, _ = _prepare_r3_loaded_runtime(
+        service, checkpoint_root, model_digest=model_digest
+    )
+    checkpoint, loading = _start_r3_sleep_adoption(
+        service,
+        checkpoint_root,
+        lease_epoch=lease.fencing_epoch,
+        decision_id="r3-recovery-sleep",
+        base_parameter_epoch=1,
+        source_revision=3,
+        checkpoint_id="r3-candidate-cp",
+        relative_path="sleep/r3-candidate.bin",
+        content=b"r3-sleep-candidate",
+        generation=2,
+        parameter_epoch=2,
+        model_digest=model_digest,
+    )
+    service.resolve_sleep(
+        team_id=TEAM,
+        runtime_id=RUNTIME,
+        holder_id=HOLDER_A,
+        fencing_epoch=lease.fencing_epoch,
+        decision_id="r3-recovery-sleep",
+        decision="rejected",
+        reason="rollback to active R3 model",
+    )
+    context = {
+        "database_path": database_path,
+        "checkpoint_root": checkpoint_root,
+        "model_digest": model_digest,
+        "lease": lease,
+        "candidate": checkpoint,
+        "attempt_id": loading.adoption_attempt_id,
+    }
+    return registry, authorizer, service, loading, context
+
+
+def test_real_r3_registry_models_artifact_and_checkpoint_file_identities_separately(
+    tmp_path: Path,
+) -> None:
+    registry, registry_db, model_digest, _ = _prepare_real_r3_registry(
+        tmp_path / "registry", qualify_v2=False
+    )
+    authorizer = _RegistryArtifactAuthorizer(registry_db)
+    database_path = tmp_path / "dawn_runtime.sqlite3"
+    checkpoint_root = tmp_path / "checkpoints"
+    service = ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=FakeClock(),
+        busy_timeout_ms=5000,
+        artifact_authorizer=authorizer,
+    )
+    try:
+        lease, old_checkpoint = _prepare_r3_loaded_runtime(
+            service, checkpoint_root, model_digest=model_digest
+        )
+        assert old_checkpoint.sha256 != model_digest
+        loaded = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert loaded.loaded_artifact_digest == model_digest
+
+        with pytest.raises(ResearchDawnArtifactAuthorizationError) as wrong_model:
+            service.report_loaded_version(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=lease.fencing_epoch,
+                loaded_version="v1",
+                parameter_epoch=2,
+                runtime_generation=2,
+                compatibility_manifest=COMPAT,
+                artifact_digest="d" * 64,
+            )
+        assert wrong_model.value.reason == "artifact_not_authorized"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).runtime_generation == 1
+
+        bad_sha = _checkpoint_manifest(
+            checkpoint_root,
+            "invalid/r3-sha.bin",
+            b"r3-invalid-sha",
+            checkpoint_id="r3-bad-sha",
+            generation=1,
+            parameter_epoch=1,
+            loaded_version="v1",
+            session_revision=2,
+            artifact_digest=model_digest,
+        )
+        with pytest.raises(ResearchDawnCheckpointError) as hash_mismatch:
+            service.register_checkpoint(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=lease.fencing_epoch,
+                manifest=replace(bad_sha, sha256="e" * 64),
+            )
+        assert hash_mismatch.value.reason == "hash_mismatch"
+
+        new_checkpoint, loading = _start_r3_sleep_adoption(
+            service,
+            checkpoint_root,
+            lease_epoch=lease.fencing_epoch,
+            decision_id="r3-sleep-adopt",
+            base_parameter_epoch=1,
+            source_revision=3,
+            checkpoint_id="r3-new-cp",
+            relative_path="sleep/r3-new.bin",
+            content=b"r3-new-snapshot",
+            generation=2,
+            parameter_epoch=2,
+            model_digest=model_digest,
+        )
+        assert new_checkpoint.sha256 != model_digest
+        assert new_checkpoint.sha256 != old_checkpoint.sha256
+        wrong_receipt = DawnSleepAdoptionReceipt(
+            receipt_id="r3-wrong-sha-receipt",
+            attempt_id=loading.adoption_attempt_id,
+            decision_id="r3-sleep-adopt",
+            checkpoint_id=new_checkpoint.checkpoint_id,
+            runtime_generation=2,
+            parameter_epoch=2,
+            loaded_version="v1",
+            checkpoint_sha256="f" * 64,
+            artifact_digest=model_digest,
+        )
+        with pytest.raises(ResearchDawnSleepError) as wrong_checkpoint_sha:
+            service.confirm_sleep_adoption(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=lease.fencing_epoch,
+                decision_id="r3-sleep-adopt",
+                receipt=wrong_receipt,
+            )
+        assert wrong_checkpoint_sha.value.reason == "receipt_mismatch"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).status == "consolidating"
+        adopted = service.confirm_sleep_adoption(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="r3-sleep-adopt",
+            receipt=DawnSleepAdoptionReceipt(
+                receipt_id="r3-adopt-receipt",
+                attempt_id=loading.adoption_attempt_id,
+                decision_id="r3-sleep-adopt",
+                checkpoint_id=new_checkpoint.checkpoint_id,
+                runtime_generation=2,
+                parameter_epoch=2,
+                loaded_version="v1",
+                checkpoint_sha256=new_checkpoint.sha256,
+                artifact_digest=model_digest,
+            ),
+        )
+        assert adopted.adoption_state == "confirmed"
+        awake = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert awake.status == "awake"
+        assert awake.current_checkpoint_id == new_checkpoint.checkpoint_id
+        assert awake.loaded_artifact_digest == model_digest
+        assert awake.runtime_generation == 2
+        assert awake.parameter_epoch == 2
+
+        candidate, recovery_loading = _start_r3_sleep_adoption(
+            service,
+            checkpoint_root,
+            lease_epoch=lease.fencing_epoch,
+            decision_id="r3-sleep-restore",
+            base_parameter_epoch=2,
+            source_revision=5,
+            checkpoint_id="r3-candidate-2-cp",
+            relative_path="sleep/r3-candidate-2.bin",
+            content=b"r3-sleep-candidate-2",
+            generation=3,
+            parameter_epoch=3,
+            model_digest=model_digest,
+        )
+        service.resolve_sleep(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="r3-sleep-restore",
+            decision="rejected",
+            reason="recover prior R3 snapshot",
+        )
+        restore_receipt = DawnSleepRecoveryReceipt(
+            receipt_id="r3-restored-receipt",
+            decision_id="r3-sleep-restore",
+            attempt_id=recovery_loading.adoption_attempt_id,
+            outcome="restored",
+            loaded_version="v1",
+            runtime_generation=2,
+            parameter_epoch=2,
+            artifact_digest=model_digest,
+            checkpoint_id=new_checkpoint.checkpoint_id,
+            checkpoint_sha256=new_checkpoint.sha256,
+        )
+        snapshot_path = checkpoint_root / new_checkpoint.relative_path
+        snapshot_path.write_bytes(b"tampered-snapshot")
+        with pytest.raises(ResearchDawnCheckpointError) as tampered:
+            service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=lease.fencing_epoch,
+                decision_id="r3-sleep-restore",
+                receipt=restore_receipt,
+            )
+        assert tampered.value.reason in {"size_mismatch", "hash_mismatch"}
+        isolated = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert isolated.status == "consolidating"
+        assert isolated.safety_state == "isolating"
+        snapshot_path.write_bytes(b"r3-new-snapshot")
+        restored = service.confirm_sleep_recovery(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="r3-sleep-restore",
+            receipt=restore_receipt,
+        )
+        assert restored.recovery_state == "restored"
+        recovered = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert recovered.status == "awake"
+        assert recovered.current_checkpoint_id == new_checkpoint.checkpoint_id
+        assert recovered.loaded_artifact_digest == model_digest
+
+        forbidden = {
+            old_checkpoint.sha256,
+            new_checkpoint.sha256,
+            candidate.sha256,
+        }
+        observed_digests = {
+            call[3]
+            for call in authorizer.calls
+            if call[3] is not None and call[3] != "d" * 64
+        }
+        assert observed_digests == {model_digest}
+        assert forbidden.isdisjoint(observed_digests)
+        assert registry.get_active_version(
+            team_id=TEAM, model_id=MODEL
+        )["versionId"] == "v1"
+    finally:
+        service.close()
+
+
+def test_real_r3_revocation_and_authorizer_error_before_commit_keep_runtime_isolated(
+    tmp_path: Path,
+) -> None:
+    registry, authorizer, service, _, context = _exercise_r3_recovery_path(
+        tmp_path / "revoked",
+        qualify_v2=True,
+        authorizer_type=_RegistryArtifactAuthorizer,
+    )
+    try:
+        candidate = context["candidate"]
+        receipt = DawnSleepRecoveryReceipt(
+            receipt_id="r3-revoked-receipt",
+            decision_id="r3-recovery-sleep",
+            attempt_id=context["attempt_id"],
+            outcome="restored",
+            loaded_version="v1",
+            runtime_generation=1,
+            parameter_epoch=1,
+            artifact_digest=context["model_digest"],
+            checkpoint_id="r3-old-cp",
+            checkpoint_sha256=str(
+                hashlib.sha256(b"r3-awake-snapshot").hexdigest()
+            ),
+        )
+
+        def switch_to_v2() -> None:
+            registry.promote_candidate(
+                team_id=TEAM,
+                model_id=MODEL,
+                version_id="v2",
+                actor=_R3_LEAD,
+                idempotency_key="r3-promote-v2-during-recovery",
+                expected_active_version_id="v1",
+            )
+
+        authorizer.revoke_after_allow = switch_to_v2
+        with pytest.raises(ResearchDawnArtifactAuthorizationError) as revoked:
+            service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=context["lease"].fencing_epoch,
+                decision_id="r3-recovery-sleep",
+                receipt=receipt,
+            )
+        assert revoked.value.reason == "artifact_not_authorized"
+        assert registry.get_active_version(
+            team_id=TEAM, model_id=MODEL
+        )["versionId"] == "v2"
+        isolated = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert isolated.status == "consolidating"
+        assert isolated.safety_state == "isolating"
+        assert isolated.loaded_version == "v1"
+        assert service.get_sleep_request(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            decision_id="r3-recovery-sleep",
+        ).recovery_state == "awaiting_confirmation"
+        assert candidate.sha256 not in {
+            call[3] for call in authorizer.calls if call[3] is not None
+        }
+    finally:
+        service.close()
+
+    _, error_authorizer, error_service, _, error_context = _exercise_r3_recovery_path(
+        tmp_path / "authorizer-error",
+        qualify_v2=False,
+        authorizer_type=_RegistryArtifactAuthorizer,
+    )
+    try:
+        error_receipt = DawnSleepRecoveryReceipt(
+            receipt_id="r3-error-receipt",
+            decision_id="r3-recovery-sleep",
+            attempt_id=error_context["attempt_id"],
+            outcome="restored",
+            loaded_version="v1",
+            runtime_generation=1,
+            parameter_epoch=1,
+            artifact_digest=error_context["model_digest"],
+            checkpoint_id="r3-old-cp",
+            checkpoint_sha256=hashlib.sha256(b"r3-awake-snapshot").hexdigest(),
+        )
+        error_authorizer.raise_after_allows = error_authorizer._allow_count + 2
+        with pytest.raises(ResearchDawnArtifactAuthorizationError) as failed:
+            error_service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=error_context["lease"].fencing_epoch,
+                decision_id="r3-recovery-sleep",
+                receipt=error_receipt,
+            )
+        assert failed.value.reason == "authorizer_error"
+        failed_runtime = error_service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert failed_runtime.status == "consolidating"
+        assert failed_runtime.safety_state == "isolating"
+        assert failed_runtime.loaded_version == "v1"
+    finally:
+        error_service.close()
+
+
+def test_real_r3_guard_serializes_version_switch_with_awake_commit(
+    tmp_path: Path,
+) -> None:
+    registry, authorizer, service, _, context = _exercise_r3_recovery_path(
+        tmp_path / "guarded",
+        qualify_v2=True,
+        authorizer_type=_GuardingRegistryArtifactAuthorizer,
+    )
+    receipt = DawnSleepRecoveryReceipt(
+        receipt_id="r3-guarded-receipt",
+        decision_id="r3-recovery-sleep",
+        attempt_id=context["attempt_id"],
+        outcome="restored",
+        loaded_version="v1",
+        runtime_generation=1,
+        parameter_epoch=1,
+        artifact_digest=context["model_digest"],
+        checkpoint_id="r3-old-cp",
+        checkpoint_sha256=hashlib.sha256(b"r3-awake-snapshot").hexdigest(),
+    )
+    service_result: dict[str, Any] = {}
+
+    def recover() -> None:
+        try:
+            service_result["snapshot"] = service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=context["lease"].fencing_epoch,
+                decision_id="r3-recovery-sleep",
+                receipt=receipt,
+            )
+        except BaseException as error:  # noqa: BLE001 - asserted below
+            service_result["error"] = error
+
+    recover_thread = threading.Thread(target=recover, daemon=True)
+    authorizer.events.clear()
+    authorizer.guard_entered.clear()
+    authorizer.pause_guard = True
+    recover_thread.start()
+    assert authorizer.guard_entered.wait(10)
+    promoted = threading.Event()
+
+    def switch_to_v2() -> None:
+        authorizer.events.append("r3_promote_started")
+        registry.promote_candidate(
+            team_id=TEAM,
+            model_id=MODEL,
+            version_id="v2",
+            actor=_R3_LEAD,
+            idempotency_key="r3-promote-v2-under-guard",
+            expected_active_version_id="v1",
+        )
+        authorizer.events.append("r3_promote_finished")
+        promoted.set()
+
+    promote_thread = threading.Thread(target=switch_to_v2, daemon=True)
+    promote_thread.start()
+    assert promoted.wait(0.2) is False
+    authorizer.release_guard.set()
+    recover_thread.join(10)
+    promote_thread.join(10)
+    try:
+        assert not recover_thread.is_alive()
+        assert not promote_thread.is_alive()
+        assert "error" not in service_result, service_result.get("error")
+        assert service_result["snapshot"].recovery_state == "restored"
+        assert promoted.is_set()
+        assert registry.get_active_version(
+            team_id=TEAM, model_id=MODEL
+        )["versionId"] == "v2"
+        assert authorizer.events[:4] == [
+            "guard_enter",
+            "r3_promote_started",
+            "guard_exit",
+            "r3_promote_finished",
+        ]
+        awake = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert awake.status == "awake"
+        assert awake.loaded_version == "v1"
+        assert awake.loaded_artifact_digest == context["model_digest"]
+    finally:
+        authorizer.release_guard.set()
+        service.close()
+
+
+_HISTORICAL_V3_COMMIT = "c01c58083"
+
+
+def _load_historical_runtime_module(commit: str) -> types.ModuleType:
+    repository_root = Path(__file__).resolve().parents[1]
+    source = subprocess.check_output(
+        [
+            "git",
+            "show",
+            f"{commit}:core/web/services/research_dawn_runtime_service.py",
+        ],
+        cwd=repository_root,
+        text=True,
+        encoding="utf-8",
+    )
+    module_name = f"_dawn_runtime_historical_{commit}"
+    module = types.ModuleType(module_name)
+    module.__file__ = f"git:{commit}:core/web/services/research_dawn_runtime_service.py"
+    sys.modules[module_name] = module
+    exec(compile(source, module.__file__, "exec"), module.__dict__)  # noqa: S102
+    return module
+
+
+def _seed_real_v3_awaiting_recovery(
+    base: Path,
+    *,
+    runtime_artifact_digest: str | None,
+) -> dict[str, Any]:
+    base.mkdir(parents=True, exist_ok=True)
+    database_path = base / "dawn_runtime_v3.sqlite3"
+    checkpoint_root = base / "checkpoints"
+    clock = FakeClock()
+    module = _load_historical_runtime_module(_HISTORICAL_V3_COMMIT)
+    assert module.SCHEMA_VERSION == 3
+    compatibility = COMPAT.as_dict()
+    service = module.ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=clock,
+        busy_timeout_ms=5000,
+    )
+    try:
+        service.register_runtime(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            model_id=MODEL,
+            desired_active_version="v1",
+            compatibility_manifest=compatibility,
+            actor_id="v3-operator",
+        )
+        lease = service.acquire_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            ttl_ms=600_000,
+        )
+        service.report_loaded_version(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            loaded_version="v1",
+            parameter_epoch=1,
+            runtime_generation=1,
+            compatibility_manifest=compatibility,
+            artifact_digest=runtime_artifact_digest,
+        )
+        old_relative = "v3/awake-old.bin"
+        old_content = b"v3-real-awake-snapshot"
+        old_path = checkpoint_root / old_relative
+        old_path.parent.mkdir(parents=True, exist_ok=True)
+        old_path.write_bytes(old_content)
+        old_sha = hashlib.sha256(old_content).hexdigest()
+        old_manifest = module.DawnCheckpointManifest(
+            checkpoint_id="v3-old-cp",
+            relative_path=old_relative,
+            sha256=old_sha,
+            size_bytes=len(old_content),
+            runtime_generation=1,
+            parameter_epoch=1,
+            session_revision=2,
+            loaded_version="v1",
+            compatibility_manifest=compatibility,
+        )
+        service.register_checkpoint(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            manifest=old_manifest,
+        )
+        service.request_sleep(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="v3-recovery-sleep",
+            base_parameter_epoch=1,
+            source_revision=3,
+            evidence={"reason": "real-v3-awaiting-recovery"},
+        )
+        grant = service.issue_checkpoint_generation_grant(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="v3-recovery-sleep",
+            checkpoint_id="v3-sleep-candidate",
+        )
+        candidate_relative = "v3/sleep-candidate.bin"
+        candidate_content = b"v3-real-sleep-candidate"
+        candidate_path = checkpoint_root / candidate_relative
+        candidate_path.parent.mkdir(parents=True, exist_ok=True)
+        candidate_path.write_bytes(candidate_content)
+        candidate_sha = hashlib.sha256(candidate_content).hexdigest()
+        candidate_manifest = module.DawnCheckpointManifest(
+            checkpoint_id="v3-sleep-candidate",
+            relative_path=candidate_relative,
+            sha256=candidate_sha,
+            size_bytes=len(candidate_content),
+            runtime_generation=2,
+            parameter_epoch=2,
+            session_revision=4,
+            loaded_version="v1",
+            compatibility_manifest=compatibility,
+        )
+        service.register_checkpoint(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            manifest=candidate_manifest,
+            generation_grant=grant,
+        )
+        loading = service.begin_sleep_adoption(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="v3-recovery-sleep",
+            checkpoint_id="v3-sleep-candidate",
+            new_runtime_generation=2,
+            new_parameter_epoch=2,
+        )
+        assert loading.adoption_attempt_id is not None
+        unresolved = service.resolve_sleep(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=lease.fencing_epoch,
+            decision_id="v3-recovery-sleep",
+            decision="rejected",
+            reason="v3 legacy restore probe",
+        )
+        assert unresolved.recovery_state == "awaiting_confirmation"
+    finally:
+        service.close()
+    return {
+        "database_path": database_path,
+        "checkpoint_root": checkpoint_root,
+        "clock": clock,
+        "lease_epoch": lease.fencing_epoch,
+        "attempt_id": loading.adoption_attempt_id,
+        "old_checkpoint_id": old_manifest.checkpoint_id,
+        "old_checkpoint_sha256": old_sha,
+        "old_checkpoint_path": old_path,
+        "old_checkpoint_content": old_content,
+        "artifact_digest": runtime_artifact_digest,
+    }
+
+
+def _v5_recovery_receipt(
+    fixture: dict[str, Any], *, receipt_id: str
+) -> DawnSleepRecoveryReceipt:
+    return DawnSleepRecoveryReceipt(
+        receipt_id=receipt_id,
+        decision_id="v3-recovery-sleep",
+        attempt_id=fixture["attempt_id"],
+        outcome="restored",
+        loaded_version="v1",
+        runtime_generation=1,
+        parameter_epoch=1,
+        artifact_digest=fixture["artifact_digest"],
+        checkpoint_id=fixture["old_checkpoint_id"],
+        checkpoint_sha256=fixture["old_checkpoint_sha256"],
+    )
+
+
+def test_real_v3_c01c58083_awaiting_recovery_backfills_target_and_retries_restore(
+    tmp_path: Path,
+) -> None:
+    model_digest = hashlib.sha256(b"real-v3-model-artifact").hexdigest()
+    fixture = _seed_real_v3_awaiting_recovery(
+        tmp_path / "v3-valid", runtime_artifact_digest=model_digest
+    )
+    service = ResearchDawnRuntimeService(
+        fixture["database_path"],
+        fixture["checkpoint_root"],
+        clock=fixture["clock"],
+        busy_timeout_ms=5000,
+    )
+    try:
+        isolation = service.get_runtime_isolation(
+            team_id=TEAM, runtime_id=RUNTIME
+        )
+        assert isolation is not None
+        assert isolation.state == "awaiting_confirmation"
+        assert isolation.reason == "v3_awaiting_sleep_recovery"
+        connection = sqlite3.connect(str(fixture["database_path"]))
+        try:
+            target = connection.execute(
+                "SELECT checkpoint_id, artifact_digest, checkpoint_sha256 "
+                "FROM research_dawn_sleep_recovery_targets "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (TEAM, RUNTIME, "v3-recovery-sleep"),
+            ).fetchone()
+            assert tuple(target) == (
+                fixture["old_checkpoint_id"],
+                model_digest,
+                fixture["old_checkpoint_sha256"],
+            )
+        finally:
+            connection.close()
+    finally:
+        service.close()
+
+    reopened = ResearchDawnRuntimeService(
+        fixture["database_path"],
+        fixture["checkpoint_root"],
+        clock=fixture["clock"],
+        busy_timeout_ms=5000,
+    )
+    try:
+        wrong_receipt = replace(
+            _v5_recovery_receipt(fixture, receipt_id="v3-wrong-recovery"),
+            checkpoint_sha256="e" * 64,
+        )
+        with pytest.raises(ResearchDawnSleepError) as mismatch:
+            reopened.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=fixture["lease_epoch"],
+                decision_id="v3-recovery-sleep",
+                receipt=wrong_receipt,
+            )
+        assert mismatch.value.reason == "receipt_mismatch"
+        still_isolated = reopened.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert still_isolated.status == "consolidating"
+        assert still_isolated.safety_state == "isolating"
+        restored = reopened.confirm_sleep_recovery(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=fixture["lease_epoch"],
+            decision_id="v3-recovery-sleep",
+            receipt=_v5_recovery_receipt(
+                fixture, receipt_id="v3-restored-recovery"
+            ),
+        )
+        assert restored.recovery_state == "restored"
+        awake = reopened.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert awake.status == "awake"
+        assert awake.current_checkpoint_id == fixture["old_checkpoint_id"]
+        assert awake.loaded_artifact_digest == model_digest
+    finally:
+        reopened.close()
+
+    restarted = ResearchDawnRuntimeService(
+        fixture["database_path"],
+        fixture["checkpoint_root"],
+        clock=fixture["clock"],
+        busy_timeout_ms=5000,
+    )
+    try:
+        assert restarted.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).status == "awake"
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("damage", ["missing", "tampered", "unauthenticated"])
+def test_real_v3_c01c58083_unprovable_recovery_stays_isolated_until_fenced_reload(
+    tmp_path: Path, damage: str
+) -> None:
+    model_digest = hashlib.sha256(b"real-v3-damage-model").hexdigest()
+    fixture = _seed_real_v3_awaiting_recovery(
+        tmp_path / f"v3-{damage}",
+        runtime_artifact_digest=(
+            None if damage == "unauthenticated" else model_digest
+        ),
+    )
+    if damage == "missing":
+        fixture["old_checkpoint_path"].unlink()
+    elif damage == "tampered":
+        fixture["old_checkpoint_path"].write_bytes(b"v3-tampered")
+    new_digest = hashlib.sha256(b"real-v3-reload-v2-model").hexdigest()
+    allowed: set[tuple[str, str, str, str | None]] = {
+        (TEAM, MODEL, "v2", new_digest)
+    }
+
+    class Gate:
+        def authorize_artifact(
+            self,
+            *,
+            team_id: str,
+            model_id: str,
+            version_id: str,
+            artifact_digest: str | None,
+        ) -> bool:
+            return (
+                team_id,
+                model_id,
+                version_id,
+                artifact_digest,
+            ) in allowed
+
+    service = ResearchDawnRuntimeService(
+        fixture["database_path"],
+        fixture["checkpoint_root"],
+        clock=fixture["clock"],
+        busy_timeout_ms=5000,
+        artifact_authorizer=Gate() if damage == "unauthenticated" else None,
+    )
+    try:
+        isolation = service.get_runtime_isolation(
+            team_id=TEAM, runtime_id=RUNTIME
+        )
+        assert isolation is not None
+        assert isolation.reason == "v3_awaiting_sleep_recovery"
+        with pytest.raises((ResearchDawnCheckpointError, ResearchDawnArtifactAuthorizationError)) as rejected:
+            service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=fixture["lease_epoch"],
+                decision_id="v3-recovery-sleep",
+                receipt=_v5_recovery_receipt(
+                    fixture, receipt_id=f"v3-{damage}-recovery"
+                ),
+            )
+        if damage == "unauthenticated":
+            assert isinstance(
+                rejected.value, ResearchDawnArtifactAuthorizationError
+            )
+            assert rejected.value.reason == "artifact_digest_required"
+        else:
+            assert isinstance(rejected.value, ResearchDawnCheckpointError)
+            assert rejected.value.reason in {
+                "path_missing",
+                "size_mismatch",
+                "hash_mismatch",
+            }
+        still_isolated = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert still_isolated.status == "consolidating"
+        assert still_isolated.safety_state == "isolating"
+
+        with pytest.raises(ResearchDawnLeaseError) as rotation_required:
+            service.begin_runtime_activation(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=fixture["lease_epoch"],
+                mode="reload",
+                loaded_version="v2",
+                runtime_generation=2,
+                parameter_epoch=2,
+                compatibility_manifest=COMPAT,
+                artifact_digest=new_digest,
+            )
+        assert rotation_required.value.reason == "fencing_epoch_rotation_required"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).safety_state == "isolating"
+
+        service.release_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=fixture["lease_epoch"],
+            reason="rotate fence for migrated v3 reload",
+        )
+        new_lease = service.acquire_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            ttl_ms=600_000,
+        )
+        assert new_lease.fencing_epoch == fixture["lease_epoch"] + 1
+        attempt = service.begin_runtime_activation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=new_lease.fencing_epoch,
+            mode="reload",
+            loaded_version="v2",
+            runtime_generation=2,
+            parameter_epoch=2,
+            compatibility_manifest=COMPAT,
+            artifact_digest=new_digest,
+        )
+        service.confirm_runtime_activation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=new_lease.fencing_epoch,
+            attempt_id=attempt.attempt_id,
+            receipt=DawnRuntimeActivationReceipt(
+                receipt_id=f"v3-{damage}-reload-receipt",
+                attempt_id=attempt.attempt_id,
+                loaded_version="v2",
+                runtime_generation=2,
+                parameter_epoch=2,
+                artifact_digest=new_digest,
+            ),
+        )
+        awake = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert awake.status == "awake"
+        assert awake.loaded_version == "v2"
+        assert awake.active_sleep_decision_id is None
+        assert awake.current_checkpoint_id is None
+        assert awake.safety_state == "ready"
+        resolved_sleep = service.get_sleep_request(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            decision_id="v3-recovery-sleep",
+        )
+        assert resolved_sleep.recovery_state == "cancelled"
+        connection = sqlite3.connect(str(fixture["database_path"]))
+        try:
+            assert connection.execute(
+                "SELECT state FROM research_dawn_sleep_adoption_attempts "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (TEAM, RUNTIME, "v3-recovery-sleep"),
+            ).fetchone()[0] == "cancelled"
+            assert connection.execute(
+                "SELECT state FROM research_dawn_sleep_recovery_confirmations "
+                "WHERE team_id=? AND runtime_id=? AND decision_id=?",
+                (TEAM, RUNTIME, "v3-recovery-sleep"),
+            ).fetchone()[0] == "cancelled"
+        finally:
+            connection.close()
+        with pytest.raises(ResearchDawnSleepError) as old_receipt:
+            service.confirm_sleep_recovery(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_B,
+                fencing_epoch=new_lease.fencing_epoch,
+                decision_id="v3-recovery-sleep",
+                receipt=_v5_recovery_receipt(
+                    fixture, receipt_id=f"v3-{damage}-late-recovery"
+                ),
+            )
+        assert old_receipt.value.reason == "no_recovery_pending"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).status == "awake"
+    finally:
+        service.close()
+
+    restarted = ResearchDawnRuntimeService(
+        fixture["database_path"],
+        fixture["checkpoint_root"],
+        clock=fixture["clock"],
+        busy_timeout_ms=5000,
+        artifact_authorizer=Gate() if damage == "unauthenticated" else None,
+    )
+    try:
+        after_restart = restarted.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert after_restart.status == "awake"
+        assert after_restart.loaded_version == "v2"
+        assert after_restart.safety_state == "ready"
+    finally:
+        restarted.close()
+
+
+def test_v1_unknown_digest_reload_requires_strict_generation_epoch_and_fence_rotation(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "v1-unknown-digest.sqlite3"
+    checkpoint_root = tmp_path / "checkpoints"
+    _seed_v1_database(
+        database_path,
+        checkpoint_root,
+        [(TEAM, RUNTIME, "legacy-unreferenced", "legacy/unreferenced.bin", b"legacy")],
+    )
+    clock = FakeClock()
+    now_ms = int(clock().timestamp() * 1000)
+    connection = sqlite3.connect(str(database_path))
+    try:
+        connection.execute(
+            "UPDATE research_dawn_runtimes SET current_checkpoint_id=NULL, "
+            "fencing_epoch=1, loaded_version='v1', runtime_generation=1, "
+            "parameter_epoch=1 WHERE team_id=? AND runtime_id=?",
+            (TEAM, RUNTIME),
+        )
+        connection.execute(
+            "INSERT INTO research_dawn_leases ("
+            "team_id, runtime_id, lease_id, holder_id, fencing_epoch, ttl_ms, "
+            "acquired_at_ms, expires_at_ms, last_heartbeat_at_ms"
+            ") VALUES (?, ?, 'legacy-unknown-lease', ?, 1, 600000, ?, ?, ?)",
+            (
+                TEAM,
+                RUNTIME,
+                HOLDER_A,
+                now_ms,
+                now_ms + 600_000,
+                now_ms,
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    service = ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=clock,
+        busy_timeout_ms=5000,
+    )
+    try:
+        connection = sqlite3.connect(str(database_path))
+        try:
+            quarantine = connection.execute(
+                "SELECT legacy_loaded_artifact_digest, "
+                "legacy_current_checkpoint_id, legacy_fencing_epoch "
+                "FROM research_dawn_runtime_quarantines "
+                "WHERE team_id=? AND runtime_id=?",
+                (TEAM, RUNTIME),
+            ).fetchone()
+            assert tuple(quarantine) == (None, None, 1)
+        finally:
+            connection.close()
+        migrated = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert migrated.status == "consolidating"
+        assert migrated.safety_state == "isolating"
+        assert migrated.loaded_version == "v1"
+        assert migrated.loaded_artifact_digest is None
+        assert migrated.runtime_generation == 1
+        assert migrated.parameter_epoch == 1
+
+        with pytest.raises(ResearchDawnSleepError) as same_state:
+            service.begin_runtime_activation(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=1,
+                mode="reload",
+                loaded_version="v1",
+                runtime_generation=1,
+                parameter_epoch=1,
+                compatibility_manifest=COMPAT,
+                artifact_digest=None,
+            )
+        assert same_state.value.reason == "stale_runtime_state"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).safety_state == "isolating"
+
+        with pytest.raises(ResearchDawnLeaseError) as old_fence:
+            service.begin_runtime_activation(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=1,
+                mode="reload",
+                loaded_version="v1",
+                runtime_generation=2,
+                parameter_epoch=2,
+                compatibility_manifest=COMPAT,
+                artifact_digest=None,
+            )
+        assert old_fence.value.reason == "fencing_epoch_rotation_required"
+        assert service.get_runtime(
+            team_id=TEAM, runtime_id=RUNTIME
+        ).safety_state == "isolating"
+
+        service.release_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=1,
+            reason="rotate unknown legacy artifact identity",
+        )
+        new_lease = service.acquire_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            ttl_ms=600_000,
+        )
+        assert new_lease.fencing_epoch == 2
+        attempt = service.begin_runtime_activation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=2,
+            mode="reload",
+            loaded_version="v1",
+            runtime_generation=2,
+            parameter_epoch=2,
+            compatibility_manifest=COMPAT,
+            artifact_digest=None,
+        )
+        service.confirm_runtime_activation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=2,
+            attempt_id=attempt.attempt_id,
+            receipt=DawnRuntimeActivationReceipt(
+                receipt_id="unknown-digest-reload-receipt",
+                attempt_id=attempt.attempt_id,
+                loaded_version="v1",
+                runtime_generation=2,
+                parameter_epoch=2,
+                artifact_digest=None,
+            ),
+        )
+        reloaded = service.get_runtime(team_id=TEAM, runtime_id=RUNTIME)
+        assert reloaded.status == "awake"
+        assert reloaded.runtime_generation == 2
+        assert reloaded.parameter_epoch == 2
+        assert reloaded.fencing_epoch == 2
+
+        with pytest.raises(ResearchDawnLeaseError) as stale_write:
+            service.append_observation(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=1,
+                local_sequence=1,
+                idempotency_key="unknown-digest-old-fence",
+                event_type="semantic.awake",
+                payload={"mode": "awake"},
+            )
+        assert stale_write.value.reason == "stale_epoch"
+        assert service.append_observation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=2,
+            local_sequence=1,
+            idempotency_key="unknown-digest-new-fence",
+            event_type="semantic.awake",
+            payload={"mode": "awake"},
+        ).local_sequence == 1
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize(
+    "query_kind", ["get_lease", "get_active_lease", "list_leases"]
+)
+def test_stale_lease_read_snapshot_time_never_expires_new_epoch_after_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query_kind: str
+) -> None:
+    clock = FakeClock()
+    database_path = tmp_path / "lease-concurrency.sqlite3"
+    checkpoint_root = tmp_path / "checkpoints"
+    service_a = ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=clock,
+        busy_timeout_ms=5000,
+    )
+    service_b = ResearchDawnRuntimeService(
+        database_path,
+        checkpoint_root,
+        clock=clock,
+        busy_timeout_ms=5000,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    result: dict[str, Any] = {}
+    try:
+        _register_runtime(service_a)
+        t0_ms = int(clock().timestamp() * 1000)
+        old_lease = service_a.acquire_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            ttl_ms=1000,
+        )
+        expiry_ms = t0_ms + 1000
+        assert old_lease.expires_at_ms == expiry_ms
+        clock.current = datetime.fromtimestamp(expiry_ms / 1000.0, tz=UTC)
+        original_read = service_a._execute_read
+        read_count = {"value": 0}
+
+        def pause_after_expired_read(operation: Any) -> Any:
+            value = original_read(operation)
+            read_count["value"] += 1
+            if read_count["value"] == 1:
+                entered.set()
+                assert release.wait(10)
+            return value
+
+        monkeypatch.setattr(
+            service_a, "_execute_read", pause_after_expired_read
+        )
+
+        def run_first_query() -> Any:
+            if query_kind == "get_lease":
+                return service_a.get_lease(
+                    team_id=TEAM,
+                    runtime_id=RUNTIME,
+                    lease_id=old_lease.lease_id,
+                )
+            if query_kind == "get_active_lease":
+                return service_a.get_active_lease(
+                    team_id=TEAM, runtime_id=RUNTIME
+                )
+            return service_a.list_leases(team_id=TEAM, runtime_id=RUNTIME)
+
+        def query_worker() -> None:
+            try:
+                result["value"] = run_first_query()
+            except BaseException as error:  # noqa: BLE001 - asserted below
+                result["error"] = error
+
+        query_thread = threading.Thread(target=query_worker, daemon=True)
+        query_thread.start()
+        assert entered.wait(10)
+
+        # 查询已在旧时钟下观察到 epoch 1 过期；随后回拨并切到健康的新 epoch。
+        clock.current = datetime.fromtimestamp(t0_ms / 1000.0, tz=UTC)
+        service_b.release_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_A,
+            fencing_epoch=1,
+            reason="concurrent handoff during stale read",
+        )
+        new_lease = service_b.acquire_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            ttl_ms=500,
+        )
+        assert new_lease.fencing_epoch == 2
+        assert new_lease.expires_at_ms == t0_ms + 500
+        assert new_lease.expires_at_ms < expiry_ms
+
+        release.set()
+        query_thread.join(10)
+        assert not query_thread.is_alive()
+        assert "error" not in result, result.get("error")
+        value = result["value"]
+        if query_kind == "get_lease":
+            assert value.lease_id == old_lease.lease_id
+            assert value.fencing_epoch == 1
+            assert value.active is False
+        elif query_kind == "get_active_lease":
+            assert value.lease_id == new_lease.lease_id
+            assert value.fencing_epoch == 2
+            assert value.active is True
+            assert value.ended_at_ms is None
+        else:
+            by_epoch = {lease.fencing_epoch: lease for lease in value}
+            assert by_epoch[1].active is False
+            assert by_epoch[2].lease_id == new_lease.lease_id
+            assert by_epoch[2].active is True
+            assert by_epoch[2].ended_at_ms is None
+
+        active = service_b.get_active_lease(team_id=TEAM, runtime_id=RUNTIME)
+        assert active is not None
+        assert active.lease_id == new_lease.lease_id
+        assert active.fencing_epoch == 2
+        assert active.active is True
+        assert active.ended_at_ms is None
+        assert service_b.get_lease(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            lease_id=new_lease.lease_id,
+        ).active is True
+        listed = service_b.list_leases(team_id=TEAM, runtime_id=RUNTIME)
+        listed_by_epoch = {lease.fencing_epoch: lease for lease in listed}
+        assert listed_by_epoch[1].active is False
+        assert listed_by_epoch[2].active is True
+        assert listed_by_epoch[2].ended_at_ms is None
+        with pytest.raises(ResearchDawnLeaseError) as old_epoch_write:
+            service_b.append_observation(
+                team_id=TEAM,
+                runtime_id=RUNTIME,
+                holder_id=HOLDER_A,
+                fencing_epoch=1,
+                local_sequence=1,
+                idempotency_key="rolled-back-old-epoch",
+                event_type="semantic.awake",
+                payload={"mode": "awake"},
+            )
+        assert old_epoch_write.value.reason in {
+            "stale_epoch",
+            "lease_expired",
+        }
+        assert service_b.append_observation(
+            team_id=TEAM,
+            runtime_id=RUNTIME,
+            holder_id=HOLDER_B,
+            fencing_epoch=2,
+            local_sequence=1,
+            idempotency_key="rolled-back-new-epoch",
+            event_type="semantic.awake",
+            payload={"mode": "awake"},
+        ).local_sequence == 1
+    finally:
+        release.set()
+        service_a.close()
+        service_b.close()
