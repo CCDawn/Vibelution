@@ -1007,6 +1007,10 @@ async def web_workbench_lifespan(app: FastAPI | None):
     )
     startup_pa_patrol_task = _start_pa_patrol_job(startup_jobs)
     startup_workflow_runtime_task = _start_workflow_runtime_job(startup_jobs, app=app)
+    if app is not None:
+        app.state.web_research_r4_runtime_startup_task = startup_jobs.start_thread(
+            "startup-research-r4-runtime", _start_research_r4_runtime, app, stop_keyword="should_stop",
+        )
     startup_research_r3_runtime_task = _start_research_r3_runtime_job(startup_jobs, app=app)
     startup_generic_workflow_task = startup_jobs.start_async(
         "startup-generic-workflows",
@@ -1581,6 +1585,12 @@ def _stop_research_workflow_runtime() -> None:
     )
 
     stop_production_workflow_runtime()
+
+
+def _start_research_r4_runtime(app: FastAPI, *, should_stop: Callable[[], bool]) -> None:
+    from .services.research_r4_runtime import serve_residents
+
+    serve_residents(app, should_stop=should_stop)
 
 
 def _start_research_r3_runtime(*, should_stop: Callable[[], bool]) -> dict[str, Any]:

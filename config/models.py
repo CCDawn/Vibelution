@@ -2120,6 +2120,17 @@ class ResearchR3RuntimeConfig(BaseModel):
     )
 
 
+class ResearchR4RuntimeConfig(BaseModel):
+    """Opt-in local resident CPU fixture. Remote GPU batches have separate approvals."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    team_ids: list[str] = Field(default_factory=list, max_length=64)
+    lease_ttl_ms: int = Field(default=30_000, ge=3000, le=300_000)
+    idle_timeout_seconds: float = Field(default=60, ge=5, le=600)
+    max_parallel: int = Field(default=1, ge=1, le=8)
+
+
 class ResearchConfig(BaseModel):
     """研究工作流（research workflow）配置。"""
 
@@ -2149,6 +2160,10 @@ class ResearchConfig(BaseModel):
             " 推导。配置时必须等于治理上限（PER_CALL_MAX_MS，当前 800000）；"
             "越域值在启动自检与会议围栏派生时 fail-loud 拒绝。"
         ),
+    )
+    r4: ResearchR4RuntimeConfig = Field(
+        default_factory=ResearchR4RuntimeConfig,
+        description="Dawn 常驻 CPU 验证进程。仅允许显式启动指定团队，沿用 r3 的本地路径。",
     )
     r3: ResearchR3RuntimeConfig = Field(
         default_factory=ResearchR3RuntimeConfig,

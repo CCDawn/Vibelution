@@ -71,6 +71,8 @@ _ROUTE_MODULE_NAMES: tuple[str, ...] = (
     "core.web.routes.research",
     "core.web.routes.research_evidence",
     "core.web.routes.research_loop",
+    "core.web.routes.research_autodl",
+    "core.web.routes.research_r4",
     "core.web.routes.research_r3",
     "core.web.routes.diagnostics",
     "core.web.routes.shadow_approvals",
