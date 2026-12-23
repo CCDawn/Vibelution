@@ -7627,7 +7627,7 @@ def test_real_r3_guard_serializes_version_switch_with_awake_commit(
         service.close()
 
 
-_HISTORICAL_V3_COMMIT = "c01c58083"
+_HISTORICAL_V3_COMMIT = "c01c58083f9b27c7a6a927da4830bbb7658d8186"
 
 
 def _load_historical_runtime_module(commit: str) -> types.ModuleType:
