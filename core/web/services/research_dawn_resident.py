@@ -30,6 +30,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -486,6 +487,7 @@ def _open_nofollow_fd(
     create: bool = False,
     exclusive: bool = False,
     expected_parent: Path | None = None,
+    write_dac: bool = False,
 ) -> int:
     """Open a regular file and verify the opened object's identity.
 
@@ -568,6 +570,8 @@ def _open_nofollow_fd(
         desired |= 0x80000000
     if write:
         desired |= 0x40000000
+    if write_dac:
+        desired |= 0x00040000
     disposition = 1 if (create and exclusive) else (4 if create else 3)
     handle = create_file(
         str(candidate),
@@ -667,7 +671,7 @@ class _PinnedDirectory:
             create_file.restype = wintypes.HANDLE
             handle = create_file(
                 str(self.path),
-                0x80,
+                0x80 | 0x00020000 | 0x00040000,
                 0x00000003,
                 None,
                 3,
@@ -731,6 +735,13 @@ class _PinnedDirectory:
             raise DawnResidentValidationError("workspace directory is not pinned")
         if _is_reparse_point(self.path) or _path_identity(self.path) != self.identity:
             raise DawnResidentValidationError("workspace directory identity changed")
+
+    def native_handle(self) -> int:
+        if os.name != "nt" or self._handle is None:
+            raise DawnResidentValidationError(
+                "workspace directory does not expose a pinned Windows handle"
+            )
+        return int(self._handle)
 
     def close(self) -> None:
         handle = self._handle
@@ -975,6 +986,86 @@ def _check_regular_entry(path: Path, *, want_dir: bool) -> None:
         )
 
 
+def _validate_generation_directory(
+    generations: Path, *, allow_publication_pairs: bool
+) -> list[tuple[Path, Path]]:
+    """Validate Dawn generation files and recognize only its crash-publish pair.
+
+    ``GenerationCheckpointStore`` publishes a new immutable generation with
+    ``os.link(pending, final)`` followed by unlinking ``pending``.  A crash in
+    that narrow interval leaves exactly those two names sharing one inode with
+    ``st_nlink == 2``.  Every other multiply-linked generation file is rejected.
+    """
+
+    hardlinked: dict[tuple[int, int], list[tuple[Path, str]]] = {}
+    with os.scandir(generations) as entries:
+        for entry in entries:
+            name = entry.name
+            if (
+                _GENERATION_RE.fullmatch(name) is None
+                and _PENDING_GENERATION_RE.fullmatch(name) is None
+            ):
+                raise DawnResidentValidationError(
+                    f"generations contains an unowned entry: {name}"
+                )
+            path = Path(entry.path)
+            if _is_reparse_point(path):
+                raise DawnResidentValidationError(
+                    f"workspace entry must not be a symlink or reparse point: {path}"
+                )
+            try:
+                info = os.lstat(path)
+            except OSError as exc:
+                raise DawnResidentValidationError(
+                    f"workspace entry cannot be inspected: {path}"
+                ) from exc
+            if not stat.S_ISREG(info.st_mode):
+                raise DawnResidentValidationError(
+                    f"workspace entry is not a regular file: {path}"
+                )
+            links = int(info.st_nlink)
+            if links == 1:
+                continue
+            if links != 2:
+                raise DawnResidentValidationError(
+                    f"workspace file must not have additional hard links: {path}"
+                )
+            if not allow_publication_pairs:
+                raise DawnResidentValidationError(
+                    f"workspace file must not have additional hard links: {path}"
+                )
+            identity = (int(info.st_dev), int(info.st_ino))
+            hardlinked.setdefault(identity, []).append((path, name))
+    pairs: list[tuple[Path, Path]] = []
+    for group in hardlinked.values():
+        if len(group) != 2:
+            raise DawnResidentValidationError(
+                "generation publication hard link is not a two-name pair"
+            )
+        pending = [path for path, name in group if _PENDING_GENERATION_RE.fullmatch(name)]
+        final = [path for path, name in group if _GENERATION_RE.fullmatch(name)]
+        if len(pending) != 1 or len(final) != 1:
+            raise DawnResidentValidationError(
+                "generation publication hard link has non-paired names"
+            )
+        try:
+            same = os.path.samefile(pending[0], final[0])
+        except OSError as exc:
+            raise DawnResidentValidationError(
+                "generation publication hard link cannot be inspected"
+            ) from exc
+        if not same:
+            raise DawnResidentValidationError(
+                "generation publication hard link names different objects"
+            )
+        pairs.append((pending[0], final[0]))
+    if len(pairs) > 1:
+        raise DawnResidentValidationError(
+            "workspace contains more than one generation publication pair"
+        )
+    return pairs
+
+
 def _workspace_owner_payload(workspace: Path, identity: tuple[int, int]) -> dict[str, Any]:
     return {
         "schema": OWNER_SCHEMA,
@@ -988,6 +1079,14 @@ def _workspace_owner_payload(workspace: Path, identity: tuple[int, int]) -> dict
 _WINDOWS_EXCLUSIVE_WORKSPACE_SDDL = (
     "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 )
+
+
+def _normalize_windows_workspace_dacl_sddl(value: str) -> str:
+    # SetSecurityInfo marks explicit ACEs auto-inherited (D:PAI) while the DACL
+    # remains protected.  Both forms express the same protected explicit DACL.
+    if value.startswith("D:PAI("):
+        return "D:P(" + value[6:]
+    return value
 
 
 def _windows_workspace_dacl_sddl(workspace: Path) -> str:
@@ -1050,7 +1149,7 @@ def _windows_workspace_dacl_sddl(workspace: Path) -> str:
                 "workspace DACL cannot be converted to SDDL"
             )
         try:
-            return str(text.value)
+            return _normalize_windows_workspace_dacl_sddl(str(text.value))
         finally:
             local_free(ctypes.cast(text, ctypes.c_void_p))
     finally:
@@ -1103,18 +1202,219 @@ def _set_windows_exclusive_workspace_acl(workspace: Path) -> None:
         local_free(descriptor)
 
 
+def _windows_handle_dacl_sddl(handle: int) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    get_info = advapi32.GetSecurityInfo
+    get_info.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    get_info.restype = wintypes.DWORD
+    convert = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW
+    convert.argtypes = [
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    convert.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+    dacl = ctypes.c_void_p()
+    descriptor = ctypes.c_void_p()
+    error = get_info(
+        handle,
+        1,
+        0x00000004,
+        None,
+        None,
+        ctypes.byref(dacl),
+        None,
+        ctypes.byref(descriptor),
+    )
+    if error:
+        raise DawnResidentValidationError(
+            "workspace DACL cannot be inspected through its pinned handle: "
+            + ctypes.FormatError(error).strip()
+        )
+    text = wintypes.LPWSTR()
+    length = wintypes.ULONG()
+    try:
+        if not convert(
+            descriptor,
+            1,
+            0x00000004,
+            ctypes.byref(text),
+            ctypes.byref(length),
+        ):
+            raise DawnResidentValidationError(
+                "pinned workspace DACL cannot be converted to SDDL"
+            )
+        try:
+            return _normalize_windows_workspace_dacl_sddl(str(text.value))
+        finally:
+            local_free(ctypes.cast(text, ctypes.c_void_p))
+    finally:
+        if descriptor.value:
+            local_free(descriptor)
+
+
+def _set_windows_exclusive_acl_on_handle(handle: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.ULONG),
+    ]
+    convert.restype = wintypes.BOOL
+    get_dacl = advapi32.GetSecurityDescriptorDacl
+    get_dacl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.BOOL),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.BOOL),
+    ]
+    get_dacl.restype = wintypes.BOOL
+    set_security = advapi32.SetSecurityInfo
+    set_security.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    set_security.restype = wintypes.DWORD
+    local_free = kernel32.LocalFree
+    local_free.argtypes = [ctypes.c_void_p]
+    local_free.restype = ctypes.c_void_p
+    descriptor = ctypes.c_void_p()
+    length = wintypes.ULONG()
+    if not convert(
+        _WINDOWS_EXCLUSIVE_WORKSPACE_SDDL,
+        1,
+        ctypes.byref(descriptor),
+        ctypes.byref(length),
+    ):
+        raise DawnResidentValidationError(
+            "exclusive workspace DACL cannot be constructed"
+        )
+    try:
+        present = wintypes.BOOL()
+        dacl = ctypes.c_void_p()
+        defaulted = wintypes.BOOL()
+        if not get_dacl(
+            descriptor,
+            ctypes.byref(present),
+            ctypes.byref(dacl),
+            ctypes.byref(defaulted),
+        ) or not present.value:
+            raise DawnResidentValidationError(
+                "exclusive workspace security descriptor lacks a DACL"
+            )
+        error = set_security(
+            handle,
+            1,
+            0x00000004 | 0x80000000,
+            None,
+            None,
+            dacl,
+            None,
+        )
+        if error:
+            raise DawnResidentValidationError(
+                "workspace exclusive DACL cannot be applied through its pinned handle: "
+                + ctypes.FormatError(error).strip()
+            )
+    finally:
+        local_free(descriptor)
+
+
 def _ensure_windows_exclusive_workspace_acl(
-    workspace: Path, *, newly_owned: bool
+    workspace: Path,
+    *,
+    newly_owned: bool,
+    lock: DawnResidentWorkspaceLock | None,
+    prevalidated_entries: Sequence[Path] = (),
 ) -> None:
     if os.name != "nt":
         return
+    if lock is None or lock._pinned is None or not lock.held:
+        raise DawnResidentValidationError(
+            "Windows workspace ACL handling requires the pinned workspace lock"
+        )
+    pinned = lock._pinned
+    pinned.verify()
+    directory_handle = pinned.native_handle()
     if newly_owned:
-        _set_windows_exclusive_workspace_acl(workspace)
-        with os.scandir(workspace) as entries:
-            for entry in entries:
-                if entry.is_file(follow_symlinks=False):
-                    _set_windows_exclusive_workspace_acl(Path(entry.path))
-    observed = _windows_workspace_dacl_sddl(workspace)
+        import msvcrt
+
+        opened: list[int] = []
+        snapshots: dict[str, tuple[int, int]] = {}
+        try:
+            for path in prevalidated_entries:
+                entry_info = os.lstat(path)
+                fd = _open_nofollow_fd(
+                    path,
+                    read=True,
+                    expected_parent=workspace,
+                    write_dac=True,
+                )
+                opened_info = os.fstat(fd)
+                if (
+                    not os.path.samestat(entry_info, opened_info)
+                    or int(opened_info.st_nlink) != 1
+                ):
+                    os.close(fd)
+                    raise DawnResidentValidationError(
+                        "workspace entry identity changed before ACL application"
+                    )
+                opened.append(fd)
+                snapshots[path.name] = (int(opened_info.st_dev), int(opened_info.st_ino))
+            _set_windows_exclusive_acl_on_handle(directory_handle)
+            with os.scandir(workspace) as entries:
+                observed_names = {entry.name for entry in entries}
+            if observed_names != set(snapshots):
+                raise DawnResidentValidationError(
+                    "workspace entries changed while its ACL was applied"
+                )
+            for path in prevalidated_entries:
+                info = os.lstat(path)
+                if (int(info.st_dev), int(info.st_ino)) != snapshots[path.name]:
+                    raise DawnResidentValidationError(
+                        "workspace entry identity changed while its ACL was applied"
+                    )
+            for fd in opened:
+                os_handle = msvcrt.get_osfhandle(fd)
+                if os_handle < 0:
+                    raise DawnResidentValidationError(
+                        "workspace entry handle is unavailable for ACL application"
+                    )
+                _set_windows_exclusive_acl_on_handle(int(os_handle))
+        finally:
+            for fd in opened:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+    observed = _windows_handle_dacl_sddl(directory_handle)
     if observed != _WINDOWS_EXCLUSIVE_WORKSPACE_SDDL:
         raise DawnResidentValidationError(
             "owned workspace must keep its service-exclusive DACL"
@@ -1169,6 +1469,7 @@ def _validate_workspace_tree(
     *,
     require_marker: bool = True,
     allowed_stop_name: str | None = None,
+    allow_generation_publication_pairs: bool = False,
 ) -> None:
     _check_regular_entry(workspace, want_dir=True)
     marker = workspace / OWNER_FILENAME
@@ -1247,16 +1548,138 @@ def _validate_workspace_tree(
                     _check_regular_entry(Path(entry.path), want_dir=False)
         generations = session / "generations"
         if generations.exists():
-            with os.scandir(generations) as entries:
-                for entry in entries:
-                    if (
-                        _GENERATION_RE.fullmatch(entry.name) is None
-                        and _PENDING_GENERATION_RE.fullmatch(entry.name) is None
-                    ):
-                        raise DawnResidentValidationError(
-                            f"generations contains an unowned entry: {entry.name}"
-                        )
-                    _check_regular_entry(Path(entry.path), want_dir=False)
+            _validate_generation_directory(
+                generations,
+                allow_publication_pairs=allow_generation_publication_pairs,
+            )
+
+
+def _dawn_session_has_committed_head(workspace: Path) -> bool:
+    """Inspect Dawn's committed head under the exclusive workspace lock."""
+
+    database = workspace / "session" / "session.sqlite3"
+    if not database.exists():
+        return False
+    _check_regular_entry(database, want_dir=False)
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(
+            "file:" + database.as_posix() + "?mode=rw",
+            uri=True,
+        )
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+        if "head" not in tables:
+            return False
+        row = connection.execute(
+            "SELECT revision, path, sha256 FROM head WHERE slot=1"
+        ).fetchone()
+        if row is None:
+            return False
+        revision, snapshot_path, snapshot_sha256 = row
+        if (
+            type(revision) is not int
+            or revision < 0
+            or type(snapshot_path) is not str
+            or type(snapshot_sha256) is not str
+        ):
+            raise DawnResidentValidationError(
+                "Dawn session head row is malformed"
+            )
+        return True
+    except sqlite3.Error as exc:
+        raise DawnResidentValidationError(
+            "Dawn session head cannot be inspected during publication recovery"
+        ) from exc
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _reset_uncommitted_initial_dawn_session(workspace: Path) -> None:
+    """Reopen Dawn's initial head creation after its first checkpoint crash.
+
+    ``SourceSession`` saves its revision-0 checkpoint before inserting the first
+    ``head`` row.  If that first ``os.link`` publish crashes, no committed head
+    exists to restore.  Reset only the proven-uncommitted session database when
+    no snapshot was written, leaving the validated final generation bundle and
+    empty archive for Dawn to reuse.
+    """
+
+    session_root = workspace / "session"
+    for directory_name in ("snapshots", "views"):
+        directory = session_root / directory_name
+        if directory.exists():
+            _check_regular_entry(directory, want_dir=True)
+            with os.scandir(directory) as entries:
+                if any(True for _ in entries):
+                    raise DawnResidentValidationError(
+                        "uncommitted Dawn session has unexpected snapshot/view files"
+                    )
+    for name in (
+        "session.sqlite3",
+        "session.sqlite3-wal",
+        "session.sqlite3-shm",
+        "session.sqlite3-journal",
+    ):
+        path = session_root / name
+        if path.exists():
+            _check_regular_entry(path, want_dir=False)
+            os.unlink(path)
+
+
+def _recover_dawn_generation_publication(
+    workspace: Path, lock: DawnResidentWorkspaceLock
+) -> int:
+    """Finish Dawn's interrupted publish by removing only its staging alias."""
+
+    if not lock.held:
+        raise DawnResidentValidationError(
+            "generation publication recovery requires the held workspace lock"
+        )
+    lock.verify_workspace()
+    generations = workspace / "session" / "generations"
+    if not generations.exists():
+        return 0
+    _check_regular_entry(generations, want_dir=True)
+    pairs = _validate_generation_directory(
+        generations, allow_publication_pairs=True
+    )
+    if not pairs:
+        return 0
+    if lock.path.name != JOURNAL_LOCK_FILENAME:
+        raise DawnResidentValidationError(
+            "generation publication recovery requires the journal writer lock"
+        )
+    pending, final = pairs[0]
+    before_pending = os.lstat(pending)
+    before_final = os.lstat(final)
+    identity = (int(before_pending.st_dev), int(before_pending.st_ino))
+    if (
+        identity != (int(before_final.st_dev), int(before_final.st_ino))
+        or int(before_pending.st_nlink) != 2
+        or int(before_final.st_nlink) != 2
+    ):
+        raise DawnResidentValidationError(
+            "generation publication pair changed before recovery"
+        )
+    os.unlink(pending)
+    after_final = os.lstat(final)
+    if (
+        (int(after_final.st_dev), int(after_final.st_ino)) != identity
+        or int(after_final.st_nlink) != 1
+    ):
+        raise DawnResidentValidationError(
+            "generation publication recovery did not leave the final alias alone"
+        )
+    if not _dawn_session_has_committed_head(workspace):
+        _reset_uncommitted_initial_dawn_session(workspace)
+    lock.verify_workspace()
+    return 1
 
 
 def _precheck_workspace_trust(
@@ -1272,6 +1695,7 @@ def _precheck_workspace_trust(
             workspace,
             require_marker=True,
             allowed_stop_name=allowed_stop_name,
+            allow_generation_publication_pairs=True,
         )
         return
     allowed_startup = {JOURNAL_LOCK_FILENAME, SUPERVISOR_LOCK_FILENAME}
@@ -1309,7 +1733,15 @@ def _ensure_owned_workspace(
             raise DawnResidentValidationError(
                 "refusing to claim a nonempty unowned workspace"
             )
-        _ensure_windows_exclusive_workspace_acl(workspace, newly_owned=True)
+        prevalidated_entries = [workspace / name for name in sorted(entries)]
+        for path in prevalidated_entries:
+            _check_regular_entry(path, want_dir=False)
+        _ensure_windows_exclusive_workspace_acl(
+            workspace,
+            newly_owned=True,
+            lock=lock,
+            prevalidated_entries=prevalidated_entries,
+        )
         payload = _workspace_owner_payload(workspace, identity)
         encoded = (
             json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1333,7 +1765,19 @@ def _ensure_owned_workspace(
         finally:
             os.close(fd)
     else:
-        _ensure_windows_exclusive_workspace_acl(workspace, newly_owned=False)
+        _validate_workspace_tree(
+            workspace,
+            require_marker=True,
+            allowed_stop_name=allowed_stop_name,
+            allow_generation_publication_pairs=lock is not None,
+        )
+        _ensure_windows_exclusive_workspace_acl(
+            workspace,
+            newly_owned=False,
+            lock=lock,
+        )
+    if lock is not None:
+        _recover_dawn_generation_publication(workspace, lock)
     payload = _read_workspace_owner(workspace)
     _validate_workspace_tree(
         workspace,
@@ -1911,6 +2355,52 @@ def _validate_journal_index_fd(
     return count
 
 
+def _verify_journal_index_matches_journal(
+    index_fd: int,
+    journal_path: Path,
+    *,
+    journal_size: int,
+) -> None:
+    """Compare every derived index entry with authoritative journal lines."""
+
+    count = (
+        os.fstat(index_fd).st_size - JOURNAL_INDEX_HEADER.size
+    ) // _INDEX_ENTRY.size
+    observed = 0
+
+    def compare_entry(offset: int, length: int) -> None:
+        nonlocal observed
+        if observed >= count:
+            raise _JournalIndexInvalid(
+                "resident journal index has fewer entries than the journal"
+            )
+        raw = _read_at_fd(
+            index_fd,
+            JOURNAL_INDEX_HEADER.size + observed * _INDEX_ENTRY.size,
+            _INDEX_ENTRY.size,
+        )
+        indexed_offset, indexed_length = _INDEX_ENTRY.unpack(raw)
+        if indexed_offset != offset or indexed_length != length:
+            raise _JournalIndexInvalid(
+                "resident journal index disagrees with authoritative line boundaries"
+            )
+        observed += 1
+
+    scanned = _scan_resident_journal(
+        journal_path,
+        repair_tail=False,
+        on_line=compare_entry,
+    )
+    if (
+        observed != count
+        or scanned.count != count
+        or scanned.last_valid_offset != journal_size
+    ):
+        raise _JournalIndexInvalid(
+            "resident journal index does not match the authoritative journal prefix"
+        )
+
+
 def _rebuild_journal_index(journal_path: Path, index_path: Path) -> None:
     temp_path = index_path.parent / (
         ".resident-journal-index-" + uuid.uuid4().hex + ".tmp"
@@ -1961,6 +2451,7 @@ def _open_existing_index_validated(
     expected_count: int | None,
     journal_size: int,
     full_validate: bool = True,
+    authoritative_journal: Path | None = None,
 ) -> int | None:
     if not index_path.exists():
         return None
@@ -1980,6 +2471,12 @@ def _open_existing_index_validated(
             journal_size=journal_size,
             full_validate=full_validate,
         )
+        if full_validate and authoritative_journal is not None:
+            _verify_journal_index_matches_journal(
+                fd,
+                authoritative_journal,
+                journal_size=journal_size,
+            )
         return fd
     except (_JournalIndexInvalid, OSError):
         os.close(fd)
@@ -2001,6 +2498,16 @@ def _decode_indexed_journal_record(
         _INDEX_ENTRY.size,
     )
     offset, length = _INDEX_ENTRY.unpack(raw_entry)
+    journal_size = os.fstat(journal_fd).st_size
+    if (
+        offset < 0
+        or length < 1
+        or length > MAX_JOURNAL_LINE_BYTES
+        or offset + length > journal_size
+    ):
+        raise DawnResidentJournalError(
+            "resident journal index entry exceeds the durable journal bounds"
+        )
     line = _read_at_fd(journal_fd, offset, length)
     if not line.endswith(b"\n"):
         raise DawnResidentJournalError(
@@ -2089,6 +2596,7 @@ class DawnResidentJournal:
                 index_path,
                 expected_count=scan.count,
                 journal_size=scan.last_valid_offset,
+                authoritative_journal=journal_path,
             )
             if existing_index is not None:
                 os.close(existing_index)
@@ -4229,6 +4737,24 @@ async def _drive_resident(
 
     session_root = workspace / "session"
     archive_root = workspace / "archive"
+    if fault_point == "after_checkpoint_hardlink_before_pending_unlink":
+        original_link = os.link
+        generation_root = session_root / "generations"
+
+        def crash_after_generation_link(source: Any, target: Any, *args: Any, **kwargs: Any) -> Any:
+            result = original_link(source, target, *args, **kwargs)
+            source_path = Path(source)
+            target_path = Path(target)
+            if (
+                source_path.parent == generation_root
+                and target_path.parent == generation_root
+                and _PENDING_GENERATION_RE.fullmatch(source_path.name) is not None
+                and _GENERATION_RE.fullmatch(target_path.name) is not None
+            ):
+                os._exit(70)
+            return result
+
+        os.link = crash_after_generation_link
     with contextlib.redirect_stdout(sys.stderr), contextlib.ExitStack() as stack:
         stack.enter_context(model_context)
         archive = stack.enter_context(
@@ -4464,6 +4990,7 @@ def _parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
         choices=(
             "after_neural_before_runtime_commit",
             "after_runtime_commit",
+            "after_checkpoint_hardlink_before_pending_unlink",
         ),
         help="Test-only deterministic Dawn fault injection point.",
     )
@@ -4489,6 +5016,7 @@ def _run_child_cli(args: argparse.Namespace, protocol_out: Any) -> int:
         None,
         "after_neural_before_runtime_commit",
         "after_runtime_commit",
+        "after_checkpoint_hardlink_before_pending_unlink",
     ):
         raise DawnResidentValidationError("fault_point is invalid")
     if not args.dawn_root.is_dir():
@@ -4660,6 +5188,7 @@ class DawnResidentSession:
         cancel_event: threading.Event | None,
         supervisor_lock: DawnResidentWorkspaceLock,
         validator: ResidentProtocolValidator,
+        launch_token: str | None = None,
     ) -> None:
         self._supervisor = supervisor
         self._process = process
@@ -4672,6 +5201,7 @@ class DawnResidentSession:
         self._stop_event = stop_event
         self._cancel_event = cancel_event
         self._supervisor_lock: DawnResidentWorkspaceLock | None = supervisor_lock
+        self._launch_token = launch_token
         self._started_at = time.monotonic()
         self._last_activity = self._started_at
         self._total_deadline = (
@@ -4882,10 +5412,7 @@ class DawnResidentSession:
                     self._cond.notify_all()
                     break
                 process_exited = self._process.poll() is not None
-                if (
-                    not (process_exited and self._stdout_done)
-                    and now - self._last_activity >= self._idle_timeout
-                ):
+                if not process_exited and now - self._last_activity >= self._idle_timeout:
                     self._abort_reason = "timeout_idle"
                     action = "timeout_idle"
                     self._cond.notify_all()
@@ -5421,31 +5948,46 @@ class _ResidentProjection:
             return
         self._applied = read_resident_applied_watermark(self.workspace)
         self._highest_fed = self._applied
+        if ready_sequence is not None and (
+            type(ready_sequence) is not int or ready_sequence < self._applied
+        ):
+            raise DawnResidentJournalError(
+                "ready journal sequence disagrees with durable replay bounds"
+            )
+        replay_limit = (
+            MAX_JOURNAL_PAGE_SIZE
+            if ready_sequence is None
+            else max(1, min(MAX_JOURNAL_PAGE_SIZE, ready_sequence - self._applied))
+        )
         page = read_resident_journal_page(
             self.workspace,
             after_sequence=self._applied,
-            limit=MAX_JOURNAL_PAGE_SIZE,
+            limit=replay_limit,
         )
-        target = page.total_records
-        if ready_sequence is not None:
-            if (
-                type(ready_sequence) is not int
-                or ready_sequence < self._applied
-                or ready_sequence > target
-            ):
-                raise DawnResidentJournalError(
-                    "ready journal sequence disagrees with durable replay bounds"
-                )
-            target = ready_sequence
+        total = page.total_records
+        if ready_sequence is not None and ready_sequence > total:
+            raise DawnResidentJournalError(
+                "ready journal sequence disagrees with durable replay bounds"
+            )
+        target = total if ready_sequence is None else ready_sequence
         cursor = self._applied
         while cursor < target:
             if not page.records:
                 raise DawnResidentJournalError(
                     "durable journal ended before the callback replay target"
                 )
+            progressed = False
             for record in page.records:
+                sequence = record.get("local_sequence")
+                if type(sequence) is not int or sequence > target:
+                    break
                 self.accept(record)
-            cursor = page.next_after_sequence
+                cursor = sequence
+                progressed = True
+            if not progressed:
+                raise DawnResidentJournalError(
+                    "durable journal did not advance before the callback replay target"
+                )
             if cursor < target:
                 page = read_resident_journal_page(
                     self.workspace,
@@ -5524,9 +6066,12 @@ class DawnResidentSupervisor:
         )
         self._active_session: DawnResidentSession | None = None
         self._pending_session: DawnResidentSession | None = None
+        self._pending_session_token: str | None = None
         self._pending_process: subprocess.Popen[bytes] | None = None
+        self._pending_process_token: str | None = None
         self._pending_process_lock: DawnResidentWorkspaceLock | None = None
         self._reserved_token: str | None = None
+        self._retained_sessions: list[DawnResidentSession] = []
         self._active_lock = threading.RLock()
 
     def _build_child_command(self, plan: _ChildLaunchPlan) -> list[str]:
@@ -5573,7 +6118,12 @@ class DawnResidentSupervisor:
     ) -> DawnResidentSession:
         reservation = uuid.uuid4().hex
         with self._active_lock:
-            if self._active_session is not None or self._reserved_token is not None:
+            if (
+                self._active_session is not None
+                or self._pending_session is not None
+                or self._pending_process is not None
+                or self._reserved_token is not None
+            ):
                 raise DawnResidentError(
                     "this supervisor already has an active or starting resident session"
                 )
@@ -5597,6 +6147,7 @@ class DawnResidentSupervisor:
                 None,
                 "after_neural_before_runtime_commit",
                 "after_runtime_commit",
+                "after_checkpoint_hardlink_before_pending_unlink",
             ):
                 raise DawnResidentValidationError("fault_point is invalid")
             selected_total = (
@@ -5651,11 +6202,18 @@ class DawnResidentSupervisor:
                 if resolved_stop_file.parent == resolved_workspace
                 else None
             )
-            _ensure_owned_workspace(
-                resolved_workspace,
-                supervisor_lock,
-                allowed_stop_name=allowed_stop_name,
+            journal_recovery_lock = DawnResidentWorkspaceLock(
+                resolved_workspace / JOURNAL_LOCK_FILENAME
             )
+            journal_recovery_lock.__enter__()
+            try:
+                _ensure_owned_workspace(
+                    resolved_workspace,
+                    journal_recovery_lock,
+                    allowed_stop_name=allowed_stop_name,
+                )
+            finally:
+                journal_recovery_lock.__exit__(None, None, None)
             _validate_child_workspace_entries(resolved_workspace)
             plan = _ChildLaunchPlan(
                 dawn_root=resolved_dawn,
@@ -5689,6 +6247,7 @@ class DawnResidentSupervisor:
                 if self._reserved_token != reservation:
                     raise DawnResidentError("supervisor reservation was lost")
                 self._pending_process = process
+                self._pending_process_token = reservation
                 self._pending_process_lock = supervisor_lock
 
             validator = ResidentProtocolValidator(
@@ -5709,6 +6268,7 @@ class DawnResidentSupervisor:
                 cancel_event=cancel_event,
                 supervisor_lock=supervisor_lock,
                 validator=validator,
+                launch_token=reservation,
             )
             supervisor_lock = None
             with self._active_lock:
@@ -5721,47 +6281,119 @@ class DawnResidentSupervisor:
                         else None
                     )
                 if session.finished:
-                    self._reserved_token = None
+                    if self._reserved_token == reservation:
+                        self._reserved_token = None
+                    if (
+                        self._pending_process is process
+                        and self._pending_process_token == reservation
+                    ):
+                        self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
                     if early_exception is not None:
                         raise early_exception
+                    early_result = session.result
+                    if early_result is not None and early_result.status in (
+                        "stop_requested",
+                        "terminated",
+                    ):
+                        return session
                     raise DawnResidentError(
                         "Dawn resident finished before start completed"
                     )
-                self._pending_process = None
-                self._pending_process_lock = None
+                if (
+                    self._pending_process is process
+                    and self._pending_process_token == reservation
+                ):
+                    self._pending_process = None
+                    self._pending_process_token = None
+                    self._pending_process_lock = None
                 self._active_session = session
                 self._reserved_token = None
             return session
         except BaseException:
-            reclaimed = True
             if session is not None:
                 try:
                     session.terminate()
-                except DawnResidentReapError:
-                    reclaimed = False
-                    with self._active_lock:
-                        self._pending_session = session
+                except BaseException as exc:
+                    self._retain_unreaped_session(session, reservation, process)
+                    if isinstance(exc, DawnResidentReapError):
+                        raise DawnResidentReapError(
+                            "Dawn resident start rollback could not reclaim the child process",
+                            pid=process.pid,
+                            reaped=False,
+                            finalized=False,
+                        ) from exc
+                    raise
+                with self._active_lock:
+                    if self._reserved_token == reservation:
+                        self._reserved_token = None
+                    if (
+                        process is not None
+                        and self._pending_process is process
+                        and self._pending_process_token == reservation
+                    ):
                         self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
+                    if self._pending_session is session:
+                        self._pending_session = None
+                        self._pending_session_token = None
             elif process is not None:
                 reclaimed = self._reap_unmanaged_process(process)
-            if supervisor_lock is not None and reclaimed:
+                if not reclaimed:
+                    with self._active_lock:
+                        still_owned = (
+                            self._pending_process is process
+                            and self._pending_process_token == reservation
+                        )
+                    if not still_owned and process.poll() is not None:
+                        reclaimed = True
+                if not reclaimed:
+                    raise DawnResidentReapError(
+                        "Dawn resident start rollback could not reclaim the child process",
+                        pid=process.pid,
+                        reaped=False,
+                        finalized=False,
+                    )
+                with self._active_lock:
+                    if (
+                        self._pending_process is process
+                        and self._pending_process_token == reservation
+                    ):
+                        self._pending_process = None
+                        self._pending_process_token = None
+                        self._pending_process_lock = None
+                    if self._reserved_token == reservation:
+                        self._reserved_token = None
+            else:
+                with self._active_lock:
+                    if self._reserved_token == reservation:
+                        self._reserved_token = None
+            if supervisor_lock is not None:
                 supervisor_lock.__exit__(None, None, None)
                 supervisor_lock = None
-            if not reclaimed:
-                raise DawnResidentReapError(
-                    "Dawn resident start rollback could not reclaim the child process",
-                    pid=None if process is None else process.pid,
-                    reaped=False,
-                    finalized=False,
-                )
-            with self._active_lock:
-                if reclaimed:
-                    self._pending_session = None
-                    self._pending_process = None
-                    self._pending_process_lock = None
-                if self._reserved_token == reservation:
-                    self._reserved_token = None
             raise
+
+    def _retain_unreaped_session(
+        self,
+        session: DawnResidentSession,
+        reservation: str,
+        process: subprocess.Popen[bytes] | None,
+    ) -> None:
+        with self._active_lock:
+            if not any(item is session for item in self._retained_sessions):
+                self._retained_sessions.append(session)
+            if self._reserved_token == reservation:
+                self._pending_session = session
+                self._pending_session_token = reservation
+                if (
+                    process is not None
+                    and self._pending_process is process
+                    and self._pending_process_token == reservation
+                ):
+                    self._pending_process = None
+                    self._pending_process_token = None
 
     @staticmethod
     def _reap_unmanaged_process(process: subprocess.Popen[bytes]) -> bool:
@@ -5824,7 +6456,19 @@ class DawnResidentSupervisor:
         )
         with self.start(workspace, **start_kwargs) as session:
             projection.workspace = session.workspace
-            first_event = next(session)
+            try:
+                first_event = next(session)
+            except StopIteration:
+                result = session.result
+                if result is not None and result.status in (
+                    "stop_requested",
+                    "terminated",
+                ):
+                    projection.flush()
+                    return result
+                raise DawnResidentError(
+                    "resident session ended before its first protocol frame"
+                ) from None
             if first_event.get("type") == "ready":
                 ready_state = first_event.get("state")
                 ready_sequence = (
@@ -5850,15 +6494,31 @@ class DawnResidentSupervisor:
         """Terminate the currently active child, if any."""
 
         with self._active_lock:
-            session = self._active_session
-            pending_session = self._pending_session
+            sessions: list[DawnResidentSession] = []
+            for candidate in (
+                self._active_session,
+                self._pending_session,
+                *self._retained_sessions,
+            ):
+                if (
+                    candidate is not None
+                    and not candidate.finished
+                    and not any(item is candidate for item in sessions)
+                ):
+                    sessions.append(candidate)
             pending_process = self._pending_process
+            pending_token = self._pending_process_token
             pending_lock = self._pending_process_lock
-        if session is not None and not session.finished:
-            session.terminate()
-            return True
-        if pending_session is not None:
-            pending_session.terminate()
+        if sessions:
+            first_error: DawnResidentReapError | None = None
+            for candidate in sessions:
+                try:
+                    candidate.terminate()
+                except DawnResidentReapError as exc:
+                    if first_error is None:
+                        first_error = exc
+            if first_error is not None:
+                raise first_error
             return True
         if pending_process is not None:
             if not self._reap_unmanaged_process(pending_process):
@@ -5868,24 +6528,49 @@ class DawnResidentSupervisor:
                     reaped=False,
                     finalized=False,
                 )
+            released_lock: DawnResidentWorkspaceLock | None = None
             with self._active_lock:
-                if self._pending_process is pending_process:
+                if (
+                    self._pending_process is pending_process
+                    and self._pending_process_token == pending_token
+                ):
                     self._pending_process = None
+                    self._pending_process_token = None
+                    released_lock = self._pending_process_lock
                     self._pending_process_lock = None
-                    self._reserved_token = None
-            if pending_lock is not None:
+                    if self._reserved_token == pending_token:
+                        self._reserved_token = None
+            if released_lock is not None:
+                released_lock.__exit__(None, None, None)
+            elif pending_lock is not None and self._pending_process is None:
                 pending_lock.__exit__(None, None, None)
             return True
         return False
 
     def _clear_session(self, session: DawnResidentSession) -> None:
+        token = session._launch_token
         with self._active_lock:
             if self._active_session is session:
                 self._active_session = None
             if self._pending_session is session:
+                pending_token = self._pending_session_token
                 self._pending_session = None
+                self._pending_session_token = None
+                if pending_token == token:
+                    self._pending_process_lock = None
+                    if token is not None and self._reserved_token == token:
+                        self._reserved_token = None
+            if (
+                self._pending_process is session._process
+                and token is not None
+                and self._pending_process_token == token
+            ):
+                self._pending_process = None
+                self._pending_process_token = None
                 self._pending_process_lock = None
-                self._reserved_token = None
+            self._retained_sessions = [
+                item for item in self._retained_sessions if item is not session
+            ]
 
 
 if __name__ == "__main__":

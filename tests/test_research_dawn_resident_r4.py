@@ -8,6 +8,7 @@ import json
 import os
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -211,6 +212,10 @@ def emit(payload):
     sys.stdout.write(json.dumps(payload) + "\n")
     sys.stdout.flush()
 
+def emit_compact(payload):
+    sys.stdout.write(json.dumps(payload, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
 def emit_stopped(reason):
     emit({
         "schema": SCHEMA,
@@ -260,6 +265,19 @@ def next_step():
         "completed_reads": 1,
     })
     return payload
+
+def set_deterministic_state(sequence):
+    revision = sequence
+    state.update({
+        "local_sequence": sequence,
+        "applied_step_revision": sequence,
+        "applied_neural_head_revision": revision,
+        "session_revision": revision,
+        "neural_head_revision": revision,
+        "neural_state_sha256": hashlib.sha256(("state-%d" % sequence).encode("utf-8")).hexdigest(),
+        "parameter_epoch": 0,
+        "completed_reads": 1,
+    })
 
 mode = args.mode
 if mode == "malformed":
@@ -328,6 +346,34 @@ elif mode == "slow-steps":
         emit(next_step())
         time.sleep(0.05)
     emit_stopped("max_events" if args.max_events is not None else "stop_file")
+elif mode == "burst-exit":
+    emit_compact(ready_payload())
+    limit = args.max_events if args.max_events is not None else 65
+    for _ in range(limit):
+        emit_compact(next_step())
+    emit_compact({
+        "schema": SCHEMA,
+        "type": "stopped",
+        "reason": "max_events" if args.max_events is not None else "stop_file",
+        "state": dict(state),
+        "timestamp": "2026-12-23T00:00:00.000Z",
+    })
+elif mode == "resume-seq-one-race":
+    set_deterministic_state(1)
+    emit(ready_payload())
+    gate = workspace.parent / (workspace.name + ".gate")
+    deadline = time.monotonic() + 10.0
+    while not gate.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    emit(next_step())
+    emit_stopped("max_events")
+elif mode == "resume-seq-two":
+    set_deterministic_state(2)
+    emit(ready_payload())
+    emit(next_step())
+    emit_stopped("max_events")
+elif mode == "silent-hang":
+    time.sleep(60)
 elif mode == "stop-file-watcher":
     emit(ready_payload())
     while not stop_file.exists():
@@ -2558,3 +2604,527 @@ def test_indexed_page_and_applied_confirmation_do_not_decode_long_prefix(
     )
     assert tail.has_more is False
     assert decoded == 6
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_recovers_generation_pair_after_checkpoint_publish_crash(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "checkpoint-publish-crash"
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+    with pytest.raises(resident.DawnResidentProcessError) as crashed:
+        supervisor.run(
+            workspace,
+            instance_id="r4-checkpoint-publish-crash",
+            max_events=2,
+            actor_segment_tokens=2,
+            fault_point="after_checkpoint_hardlink_before_pending_unlink",
+        )
+    assert crashed.value.returncode == 70
+    generations = workspace / "session" / "generations"
+    pending = [
+        path
+        for path in generations.iterdir()
+        if resident._PENDING_GENERATION_RE.fullmatch(path.name)
+    ]
+    final = [
+        path
+        for path in generations.iterdir()
+        if resident._GENERATION_RE.fullmatch(path.name)
+    ]
+    assert len(pending) == 1
+    assert len(final) == 1
+    assert os.path.samefile(pending[0], final[0])
+    assert os.stat(pending[0]).st_nlink == 2
+    assert os.stat(final[0]).st_nlink == 2
+
+    resumed: list[int] = []
+    result = supervisor.run(
+        workspace,
+        instance_id="r4-checkpoint-publish-crash",
+        max_events=2,
+        actor_segment_tokens=2,
+        on_step=lambda event: resumed.append(event["local_sequence"]),
+    )
+    assert result.status == "max_events"
+    assert result.returncode == 0
+    assert result.ready["real_ling"] is False
+    assert result.ready["synthetic_fixture"] is True
+    assert resumed == list(range(1, len(resumed) + 1))
+    assert len(resumed) >= 1
+    assert not pending[0].exists()
+    assert final[0].exists()
+    assert os.stat(final[0]).st_nlink == 1
+
+
+def test_generation_pair_recovery_accepts_only_exact_dawn_crash_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, dawn = _fake_supervisor(tmp_path, monkeypatch, "ready-hang")
+    spawn_calls: list[object] = []
+
+    def forbidden_popen(*args, **kwargs):
+        spawn_calls.append((args, kwargs))
+        raise AssertionError("Popen must not be reached")
+
+    monkeypatch.setattr(resident.subprocess, "Popen", forbidden_popen)
+    pending_name = ".pending-generation-" + "a" * 32 + ".pt"
+    final_name = "b" * 64 + ".pt"
+    second_final_name = "c" * 64 + ".pt"
+    second_pending_name = ".pending-generation-" + "d" * 32 + ".pt"
+
+    external = tmp_path / "external-generation-copy.bin"
+    external.write_bytes(b"not a Dawn generation")
+    linked = _prepare_owned_workspace(tmp_path, "generation-third-link", dawn)
+    generations = linked / "session" / "generations"
+    generations.mkdir(parents=True)
+    os.link(external, generations / pending_name)
+    os.link(external, generations / final_name)
+    with pytest.raises(resident.DawnResidentValidationError):
+        supervisor.start(linked)
+
+    twinned = _prepare_owned_workspace(tmp_path, "generation-two-pending", dawn)
+    generations = twinned / "session" / "generations"
+    generations.mkdir(parents=True)
+    first_pending = generations / pending_name
+    first_pending.write_bytes(b"pending")
+    os.link(first_pending, generations / second_pending_name)
+    with pytest.raises(resident.DawnResidentValidationError):
+        supervisor.start(twinned)
+
+    two_final = _prepare_owned_workspace(tmp_path, "generation-two-final", dawn)
+    generations = two_final / "session" / "generations"
+    generations.mkdir(parents=True)
+    first_final = generations / final_name
+    first_final.write_bytes(b"final")
+    os.link(first_final, generations / second_final_name)
+    with pytest.raises(resident.DawnResidentValidationError):
+        supervisor.start(two_final)
+
+    cross_directory = _prepare_owned_workspace(
+        tmp_path, "generation-cross-directory", dawn
+    )
+    generations = cross_directory / "session" / "generations"
+    snapshots = cross_directory / "session" / "snapshots"
+    generations.mkdir(parents=True)
+    snapshots.mkdir()
+    snapshot = snapshots / ("20261223-" + "e" * 32 + ".pt")
+    snapshot.write_bytes(b"snapshot")
+    os.link(snapshot, generations / pending_name)
+    with pytest.raises(resident.DawnResidentValidationError):
+        supervisor.start(cross_directory)
+    assert spawn_calls == []
+
+    exact = _prepare_owned_workspace(tmp_path, "generation-exact-pair", dawn)
+    generations = exact / "session" / "generations"
+    generations.mkdir(parents=True)
+    pending = generations / pending_name
+    final = generations / final_name
+    pending.write_bytes(b"immutable generation payload")
+    os.link(pending, final)
+    with resident.DawnResidentWorkspaceLock(
+        exact / resident.JOURNAL_LOCK_FILENAME
+    ) as lock:
+        resident._ensure_owned_workspace(exact, lock)
+    assert not pending.exists()
+    assert final.exists()
+    assert final.stat().st_nlink == 1
+    assert final.read_bytes() == b"immutable generation payload"
+
+
+def test_first_acl_write_prechecks_hardlinks_and_binds_pinned_handles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    if os.name != "nt":
+        pytest.skip("Windows DACL regression")
+    supervisor, dawn = _fake_supervisor(tmp_path, monkeypatch, "ready-hang")
+    spawn_calls: list[object] = []
+
+    def forbidden_popen(*args, **kwargs):
+        spawn_calls.append((args, kwargs))
+        raise AssertionError("Popen must not be reached")
+
+    monkeypatch.setattr(resident.subprocess, "Popen", forbidden_popen)
+    acl_handle_calls: list[int] = []
+    original_setter = resident._set_windows_exclusive_acl_on_handle
+
+    def recording_handle_acl(handle: int) -> None:
+        acl_handle_calls.append(handle)
+
+    def forbidden_path_acl(path: Path) -> None:
+        raise AssertionError(f"path-based ACL mutation must not run: {path}")
+
+    monkeypatch.setattr(
+        resident, "_set_windows_exclusive_acl_on_handle", recording_handle_acl
+    )
+    monkeypatch.setattr(
+        resident, "_set_windows_exclusive_workspace_acl", forbidden_path_acl
+    )
+    workspace = tmp_path / "first-init-hardlink"
+    workspace.mkdir()
+    external = tmp_path / "external-stop-target.txt"
+    external.write_text("external shared file", encoding="utf-8")
+    os.link(external, workspace / "custom.stop")
+    external_acl_before = resident._windows_workspace_dacl_sddl(external)
+    with pytest.raises(resident.DawnResidentValidationError):
+        supervisor.start(workspace, stop_file=workspace / "custom.stop")
+    assert acl_handle_calls == []
+    assert spawn_calls == []
+    assert not (workspace / resident.OWNER_FILENAME).exists()
+    assert resident._windows_workspace_dacl_sddl(external) == external_acl_before
+
+    called_handles: list[int] = []
+
+    def real_recording_setter(handle: int) -> None:
+        called_handles.append(handle)
+        original_setter(handle)
+
+    monkeypatch.setattr(
+        resident, "_set_windows_exclusive_acl_on_handle", real_recording_setter
+    )
+    fresh = _prepare_owned_workspace(tmp_path, "fresh-pinned-acl", dawn)
+    assert called_handles
+    assert all(type(handle) is int and handle >= 0 for handle in called_handles)
+    assert (
+        resident._windows_workspace_dacl_sddl(fresh)
+        == resident._WINDOWS_EXCLUSIVE_WORKSPACE_SDDL
+    )
+
+
+def test_start_rollback_never_clears_newer_pending_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "ready-hang")
+    original_init = resident.DawnResidentSession.__init__
+    first_entered = threading.Event()
+    first_release = threading.Event()
+    second_entered = threading.Event()
+    second_release = threading.Event()
+    processes: list[subprocess.Popen[bytes]] = []
+    counter_lock = threading.Lock()
+    call_count = [0]
+
+    def interleaved_init(self, *args, **kwargs):
+        with counter_lock:
+            call_count[0] += 1
+            index = call_count[0]
+        processes.append(args[1])
+        if index == 1:
+            first_entered.set()
+            assert first_release.wait(timeout=10.0)
+            raise RuntimeError("first constructor failed after external stop")
+        if index == 2:
+            second_entered.set()
+            assert second_release.wait(timeout=10.0)
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(
+        resident.DawnResidentSession, "__init__", interleaved_init
+    )
+    first_errors: list[BaseException] = []
+    second_errors: list[BaseException] = []
+
+    def start_first() -> None:
+        try:
+            supervisor.start(
+                tmp_path / "interleave-first",
+                idle_timeout=10.0,
+                total_timeout=30.0,
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            first_errors.append(exc)
+
+    def start_second() -> None:
+        try:
+            supervisor.start(
+                tmp_path / "interleave-second",
+                idle_timeout=10.0,
+                total_timeout=30.0,
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            second_errors.append(exc)
+
+    first_thread = threading.Thread(target=start_first)
+    second_thread = threading.Thread(target=start_second)
+    try:
+        first_thread.start()
+        assert first_entered.wait(timeout=8.0)
+        assert supervisor.terminate() is True
+        assert _wait_until(lambda: processes[0].poll() is not None)
+        second_thread.start()
+        assert second_entered.wait(timeout=8.0)
+        assert supervisor._pending_process is processes[1]
+        first_release.set()
+        first_thread.join(timeout=5.0)
+        assert not first_thread.is_alive()
+        assert len(first_errors) == 1
+        assert isinstance(first_errors[0], RuntimeError)
+        assert supervisor._pending_process is processes[1]
+        assert supervisor._pending_process.poll() is None
+        assert supervisor.terminate() is True
+        assert processes[1].poll() is not None
+        second_release.set()
+        second_thread.join(timeout=8.0)
+        assert not second_thread.is_alive()
+        assert len(second_errors) == 1
+        assert isinstance(second_errors[0], resident.DawnResidentError)
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is None
+        assert supervisor._pending_process_token is None
+        assert supervisor._reserved_token is None
+        assert all(process.poll() is not None for process in processes)
+    finally:
+        first_release.set()
+        second_release.set()
+        for process in processes:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5.0)
+
+
+def test_ready_bound_compensation_does_not_consume_next_live_step_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "resume-seq-one-race")
+    workspace = _prepare_owned_workspace(
+        tmp_path, "ready-compensation-race", supervisor.dawn_root
+    )
+    _seed_journal(
+        workspace,
+        [
+            _journal_entry(
+                1,
+                1,
+                0,
+                event_id="continue/fake-1",
+                digest=hashlib.sha256(b"state-1").hexdigest(),
+                receipt_sha=hashlib.sha256(b"receipt-1").hexdigest(),
+                status="read_complete",
+            ),
+            _journal_entry(
+                2,
+                2,
+                1,
+                event_id="continue/fake-2",
+                digest=hashlib.sha256(b"state-2").hexdigest(),
+                receipt_sha=hashlib.sha256(b"receipt-2").hexdigest(),
+                status="actor_partial",
+            ),
+        ],
+    )
+    gate = workspace.parent / (workspace.name + ".gate")
+    observed: list[int] = []
+    first_projected = threading.Event()
+
+    def on_step(event: dict) -> None:
+        observed.append(event["local_sequence"])
+        if event["local_sequence"] == 1:
+            first_projected.set()
+
+    holder: dict[str, object] = {}
+
+    def run_first() -> None:
+        holder["result"] = supervisor.run(
+            workspace,
+            instance_id="fake-resident",
+            max_events=1,
+            actor_segment_tokens=8,
+            on_step=on_step,
+            idle_timeout=10.0,
+            total_timeout=30.0,
+        )
+
+    worker = threading.Thread(target=run_first)
+    worker.start()
+    try:
+        assert first_projected.wait(timeout=8.0)
+        time.sleep(0.25)
+        assert observed == [1]
+        assert resident.read_resident_applied_watermark(workspace) == 1
+        assert not gate.exists()
+        gate.write_text("emit step two", encoding="utf-8")
+        worker.join(timeout=8.0)
+        assert not worker.is_alive()
+        result = holder["result"]
+        assert isinstance(result, resident.DawnResidentResult)
+        assert result.status == "max_events"
+        assert observed == [1, 2]
+        assert resident.read_resident_applied_watermark(workspace) == 2
+    finally:
+        gate.write_text("release", encoding="utf-8")
+
+    _seed_journal(
+        workspace,
+        [
+            _journal_entry(
+                3,
+                3,
+                2,
+                event_id="continue/fake-3",
+                digest=hashlib.sha256(b"state-3").hexdigest(),
+                receipt_sha=hashlib.sha256(b"receipt-3").hexdigest(),
+                status="actor_partial",
+            )
+        ],
+    )
+    _bind_fake_child(
+        monkeypatch,
+        supervisor,
+        tmp_path / "fake_resident_child.py",
+        "resume-seq-two",
+    )
+    replayed: list[int] = []
+    second = supervisor.run(
+        workspace,
+        instance_id="fake-resident",
+        max_events=1,
+        actor_segment_tokens=8,
+        on_step=lambda event: replayed.append(event["local_sequence"]),
+    )
+    assert second.status == "max_events"
+    assert replayed == [3]
+    assert resident.read_resident_applied_watermark(workspace) == 3
+
+
+def test_tampered_shape_valid_journal_index_is_rebuilt_by_writer(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "tampered-index"
+    _seed_journal(
+        workspace,
+        [_journal_entry(index, index + 1, index if index > 1 else 0) for index in range(1, 5)],
+    )
+    index_path = workspace / resident.JOURNAL_INDEX_FILENAME
+    raw = bytearray(index_path.read_bytes())
+    header = resident.JOURNAL_INDEX_HEADER.size
+    first_offset, first_length = struct.unpack_from(
+        "<QI", raw, header
+    )
+    second_offset, second_length = struct.unpack_from(
+        "<QI", raw, header + resident._INDEX_ENTRY.size
+    )
+    assert first_offset == 0
+    assert second_offset == first_length
+    assert second_length > 1
+    struct.pack_into("<QI", raw, header, first_offset, first_length + 1)
+    struct.pack_into(
+        "<QI",
+        raw,
+        header + resident._INDEX_ENTRY.size,
+        second_offset + 1,
+        second_length - 1,
+    )
+    index_path.write_bytes(raw)
+
+    lock = resident.DawnResidentWorkspaceLock(
+        workspace / resident.JOURNAL_LOCK_FILENAME
+    )
+    with lock, resident.DawnResidentJournal.open(
+        workspace / resident.JOURNAL_FILENAME, recovery_lock=lock
+    ) as journal:
+        journal.append_step(**_journal_entry(5, 6, 5))
+    page = resident.read_resident_journal_page(
+        workspace, after_sequence=1, limit=10
+    )
+    assert [record["local_sequence"] for record in page.records] == [
+        2,
+        3,
+        4,
+        5,
+    ]
+
+    corrupt = bytearray(index_path.read_bytes())
+    struct.pack_into(
+        "<QI",
+        corrupt,
+        header + resident._INDEX_ENTRY.size,
+        1,
+        resident.MAX_JOURNAL_LINE_BYTES + 1,
+    )
+    index_path.write_bytes(corrupt)
+    with pytest.raises(resident.DawnResidentJournalError):
+        resident.read_resident_journal_page(workspace, after_sequence=1, limit=1)
+
+
+def test_exited_child_with_full_queue_is_not_mistaken_for_idle_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "burst-exit",
+        idle_timeout=0.2,
+        total_timeout=15.0,
+    )
+    session = supervisor.start(
+        tmp_path / "burst-exit-queue-full",
+        max_events=65,
+        idle_timeout=0.2,
+        total_timeout=15.0,
+    )
+    assert _wait_until(
+        lambda: len(session._queue) == resident.MAX_STDOUT_QUEUE
+        and session._process.poll() is not None,
+        timeout=8.0,
+    )
+    assert session._stdout_done is False
+    time.sleep(0.4)
+    assert session.finished is False
+    assert supervisor._active_session is session
+    result = session.wait()
+    assert result.status == "max_events"
+    assert result.returncode == 0
+    assert [step["local_sequence"] for step in result.steps] == list(
+        range(1, 66)
+    )
+    assert session.reaped is True
+    assert supervisor._active_session is None
+
+
+def test_stop_before_first_ready_returns_structured_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "silent-hang",
+        idle_timeout=10.0,
+        total_timeout=30.0,
+    )
+    stop_event = threading.Event()
+    holder: dict[str, object] = {}
+    errors: list[BaseException] = []
+
+    def run_until_stopped() -> None:
+        try:
+            holder["result"] = supervisor.run(
+                tmp_path / "stop-before-ready",
+                stop_event=stop_event,
+                idle_timeout=10.0,
+                total_timeout=30.0,
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_until_stopped)
+    worker.start()
+    assert _wait_until(lambda: supervisor._active_session is not None)
+    session = supervisor._active_session
+    assert isinstance(session, resident.DawnResidentSession)
+    assert session.ready is None
+    stop_event.set()
+    worker.join(timeout=8.0)
+    assert not worker.is_alive()
+    assert errors == []
+    result = holder["result"]
+    assert isinstance(result, resident.DawnResidentResult)
+    assert result.status == "stop_requested"
+    assert result.steps == ()
+    assert result.ready is None
+    assert session.reaped is True
+    assert supervisor._active_session is None
