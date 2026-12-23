@@ -3128,3 +3128,416 @@ def test_stop_before_first_ready_returns_structured_result(
     assert result.ready is None
     assert session.reaped is True
     assert supervisor._active_session is None
+
+
+def _run_acl_mutation_during_first_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    mutate,
+) -> tuple[resident.DawnResidentValidationError, Path]:
+    supervisor, _ = _fake_supervisor(tmp_path, monkeypatch, "ready-hang")
+    spawn_calls: list[object] = []
+
+    def forbidden_popen(*args, **kwargs):
+        spawn_calls.append((args, kwargs))
+        raise AssertionError("Popen must not be reached")
+
+    monkeypatch.setattr(resident.subprocess, "Popen", forbidden_popen)
+    before_first_write = threading.Event()
+    proceed = threading.Event()
+    original_setter = resident._set_windows_exclusive_acl_on_handle
+    calls = 0
+
+    def paused_handle_setter(handle: int) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            before_first_write.set()
+            assert proceed.wait(timeout=10.0)
+        original_setter(handle)
+
+    monkeypatch.setattr(
+        resident, "_set_windows_exclusive_acl_on_handle", paused_handle_setter
+    )
+    workspace = tmp_path / name
+    errors: list[BaseException] = []
+
+    def start_worker() -> None:
+        try:
+            supervisor.start(workspace, idle_timeout=10.0, total_timeout=30.0)
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            errors.append(exc)
+
+    worker = threading.Thread(target=start_worker)
+    worker.start()
+    try:
+        assert before_first_write.wait(timeout=8.0)
+        injected, acl_before = mutate(workspace)
+        proceed.set()
+        worker.join(timeout=8.0)
+        assert not worker.is_alive()
+    finally:
+        proceed.set()
+        worker.join(timeout=5.0)
+
+    assert len(errors) == 1
+    error = errors[0]
+    assert isinstance(error, resident.DawnResidentValidationError)
+    assert spawn_calls == []
+    assert not (workspace / resident.OWNER_FILENAME).exists()
+    assert (
+        resident._windows_workspace_dacl_sddl(workspace)
+        == resident._WINDOWS_EXCLUSIVE_WORKSPACE_SDDL
+    )
+    assert acl_before != resident._WINDOWS_EXCLUSIVE_WORKSPACE_SDDL
+    assert resident._windows_workspace_dacl_sddl(injected) == acl_before
+    return error, injected
+
+
+def test_windows_acl_first_write_does_not_authorize_concurrent_extra_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    if os.name != "nt":
+        pytest.skip("Windows DACL propagation regression")
+
+    def insert_extra(workspace: Path) -> tuple[Path, str]:
+        intruder = workspace / "concurrent-extra.txt"
+        intruder.write_bytes(b"unverified concurrent child")
+        return intruder, resident._windows_workspace_dacl_sddl(intruder)
+
+    error, _ = _run_acl_mutation_during_first_write(
+        tmp_path, monkeypatch, "acl-concurrent-extra", insert_extra
+    )
+    assert "workspace entries changed" in str(error)
+
+
+def test_windows_acl_first_write_rejects_concurrent_entry_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    if os.name != "nt":
+        pytest.skip("Windows DACL replacement regression")
+
+    def replace_entry(workspace: Path) -> tuple[Path, str]:
+        target = workspace / resident.SUPERVISOR_LOCK_FILENAME
+        old_identity = resident._path_identity(target)
+        os.unlink(target)
+        target.write_bytes(b"unverified replacement")
+        assert resident._path_identity(target) != old_identity
+        return target, resident._windows_workspace_dacl_sddl(target)
+
+    error, _ = _run_acl_mutation_during_first_write(
+        tmp_path, monkeypatch, "acl-concurrent-replace", replace_entry
+    )
+    assert "workspace entry identity changed" in str(error)
+
+
+def test_terminate_waits_for_transferred_session_instead_of_releasing_its_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    supervisor, _ = _fake_supervisor(
+        tmp_path,
+        monkeypatch,
+        "ready-hang",
+        idle_timeout=30.0,
+        total_timeout=60.0,
+    )
+    init_entered = threading.Event()
+    release_init = threading.Event()
+    start_done = threading.Event()
+    reap_entered = threading.Event()
+    allow_reap = threading.Event()
+    original_init = resident.DawnResidentSession.__init__
+
+    def blocked_init(self, *args, **kwargs):
+        init_entered.set()
+        assert release_init.wait(timeout=10.0)
+        return original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(resident.DawnResidentSession, "__init__", blocked_init)
+    start_holder: dict[str, object] = {}
+    start_errors: list[BaseException] = []
+
+    def start_worker() -> None:
+        try:
+            start_holder["session"] = supervisor.start(
+                tmp_path / "handoff-lock",
+                idle_timeout=30.0,
+                total_timeout=60.0,
+            )
+        except BaseException as exc:  # noqa: BLE001 - test thread boundary
+            start_errors.append(exc)
+        finally:
+            start_done.set()
+
+    start_thread = threading.Thread(target=start_worker)
+    terminate_thread: threading.Thread | None = None
+    session: resident.DawnResidentSession | None = None
+    try:
+        start_thread.start()
+        assert init_entered.wait(timeout=8.0)
+        assert supervisor._pending_process is not None
+
+        original_reap = resident.DawnResidentSupervisor._reap_unmanaged_process
+        reap_observation: dict[str, bool] = {}
+
+        def gated_reap(process: subprocess.Popen[bytes]) -> bool:
+            reap_entered.set()
+            assert allow_reap.wait(timeout=10.0)
+            reclaimed = original_reap(process)
+            transferred = start_holder.get("session")
+            lock = (
+                transferred._supervisor_lock
+                if isinstance(transferred, resident.DawnResidentSession)
+                else None
+            )
+            reap_observation["reclaimed"] = reclaimed
+            reap_observation["lock_held"] = bool(lock is not None and lock.held)
+            return reclaimed
+
+        monkeypatch.setattr(
+            resident.DawnResidentSupervisor,
+            "_reap_unmanaged_process",
+            staticmethod(gated_reap),
+        )
+        original_session_terminate = resident.DawnResidentSession.terminate
+        terminate_observations: list[tuple[object, bool]] = []
+
+        def recording_terminate(self: resident.DawnResidentSession) -> None:
+            lock = self._supervisor_lock
+            terminate_observations.append(
+                (self, bool(lock is not None and lock.held))
+            )
+            original_session_terminate(self)
+
+        monkeypatch.setattr(
+            resident.DawnResidentSession, "terminate", recording_terminate
+        )
+        terminate_result: dict[str, object] = {}
+
+        def terminate_worker() -> None:
+            terminate_result["value"] = supervisor.terminate()
+
+        terminate_thread = threading.Thread(target=terminate_worker)
+        terminate_thread.start()
+        assert reap_entered.wait(timeout=8.0)
+
+        release_init.set()
+        assert start_done.wait(timeout=8.0)
+        assert start_errors == []
+        transferred = start_holder.get("session")
+        assert isinstance(transferred, resident.DawnResidentSession)
+        session = transferred
+        lock = session._supervisor_lock
+        assert isinstance(lock, resident.DawnResidentWorkspaceLock)
+        assert lock.held is True
+        assert supervisor._active_session is session
+        assert supervisor._pending_process is None
+
+        allow_reap.set()
+        terminate_thread.join(timeout=8.0)
+        assert not terminate_thread.is_alive()
+        assert terminate_result["value"] is True
+        assert reap_observation == {"reclaimed": True, "lock_held": True}
+        assert terminate_observations == [(session, True)]
+        assert session.finished is True
+        assert session.reaped is True
+        assert lock.held is False
+        assert supervisor._active_session is None
+        assert supervisor._pending_process is None
+        assert supervisor._reserved_token is None
+        assert session._process.poll() is not None
+    finally:
+        release_init.set()
+        allow_reap.set()
+        if terminate_thread is not None:
+            terminate_thread.join(timeout=5.0)
+        start_thread.join(timeout=5.0)
+        process = session._process if session is not None else supervisor._pending_process
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=5.0)
+
+
+def test_committed_head_sqlite_uri_encodes_literal_reserved_characters(
+    tmp_path: Path,
+):
+    workspace = tmp_path / "literal%41#fragment"
+    session_root = workspace / "session"
+    session_root.mkdir(parents=True)
+    database = session_root / "session.sqlite3"
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute(
+            "CREATE TABLE head (slot INTEGER PRIMARY KEY, revision INTEGER NOT NULL, "
+            "path TEXT NOT NULL, sha256 TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO head VALUES (1, 7, 'snapshots/00000007-head.pt', ?)",
+            ("a" * 64,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    assert resident._dawn_session_has_committed_head(workspace) is True
+
+    synthetic = Path(
+        r"C:\vibelution\literal%41?query#fragment\session.sqlite3"
+    )
+    uri = resident._sqlite_read_write_uri(synthetic)
+    assert uri.startswith("file:///C:/vibelution/")
+    assert "%2541" in uri
+    assert "%3F" in uri
+    assert "%23" in uri
+    assert uri.endswith("?mode=rw")
+
+    external = tmp_path / "external-session.sqlite3"
+    external.write_bytes(b"not sqlite")
+    hardlinked = tmp_path / "hardlinked-head"
+    (hardlinked / "session").mkdir(parents=True)
+    os.link(external, hardlinked / "session" / "session.sqlite3")
+    with pytest.raises(
+        resident.DawnResidentValidationError, match="additional hard links"
+    ):
+        resident._dawn_session_has_committed_head(hardlinked)
+
+
+def test_index_open_closes_fd_when_authoritative_journal_scan_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    workspace = tmp_path / "index-open-fd"
+    workspace.mkdir()
+    journal = workspace / resident.JOURNAL_FILENAME
+    invalid_line = b'{"schema":"broken"}\n'
+    journal.write_bytes(invalid_line)
+    index = workspace / resident.JOURNAL_INDEX_FILENAME
+    index.write_bytes(
+        resident.JOURNAL_INDEX_HEADER.pack(resident.JOURNAL_INDEX_MAGIC, 0)
+        + resident._INDEX_ENTRY.pack(0, len(invalid_line))
+    )
+    original_open = resident._open_nofollow_fd
+    opened: list[int] = []
+
+    def recording_open(path, *args, **kwargs):
+        fd = original_open(path, *args, **kwargs)
+        if Path(path) == index:
+            opened.append(fd)
+        return fd
+
+    monkeypatch.setattr(resident, "_open_nofollow_fd", recording_open)
+    with pytest.raises(
+        resident.DawnResidentJournalError,
+        match="journal record fields differ",
+    ):
+        resident._open_existing_index_validated(
+            index,
+            expected_count=1,
+            journal_size=len(invalid_line),
+            full_validate=True,
+            authoritative_journal=journal,
+        )
+    assert len(opened) == 1
+    with pytest.raises(OSError):
+        os.fstat(opened[0])
+
+
+@REAL_DAWN_SKIP
+def test_real_fixture_generation_publication_recovery_survives_two_interruptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    workspace = tmp_path / "checkpoint-publish-two-recovery-interruptions"
+    supervisor = resident.DawnResidentSupervisor(
+        dawn_root=DAWN_ROOT,
+        python_executable=DAWN_PYTHON,
+        default_idle_timeout=30.0,
+        default_total_timeout=120.0,
+    )
+    with pytest.raises(resident.DawnResidentProcessError) as crashed:
+        supervisor.run(
+            workspace,
+            instance_id="r4-checkpoint-recovery-interruptions",
+            max_events=2,
+            actor_segment_tokens=2,
+            fault_point="after_checkpoint_hardlink_before_pending_unlink",
+        )
+    assert crashed.value.returncode == 70
+    generations = workspace / "session" / "generations"
+    pending = [
+        path
+        for path in generations.iterdir()
+        if resident._PENDING_GENERATION_RE.fullmatch(path.name)
+    ]
+    final = [
+        path
+        for path in generations.iterdir()
+        if resident._GENERATION_RE.fullmatch(path.name)
+    ]
+    assert len(pending) == 1
+    assert len(final) == 1
+    pending_path = pending[0]
+    final_path = final[0]
+    session_root = workspace / "session"
+    reset_names = (
+        "session.sqlite3",
+        "session.sqlite3-wal",
+        "session.sqlite3-shm",
+        "session.sqlite3-journal",
+    )
+    assert (session_root / "session.sqlite3").exists()
+    original_unlink = resident.os.unlink
+
+    def interrupt_inside_reset(path) -> None:
+        target = Path(path)
+        if target.parent == session_root and target.name in reset_names:
+            original_unlink(path)
+            raise RuntimeError("simulated recovery interruption during reset")
+        original_unlink(path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(resident.os, "unlink", interrupt_inside_reset)
+        with pytest.raises(RuntimeError, match="during reset"):
+            supervisor.start(
+                workspace,
+                instance_id="r4-checkpoint-recovery-interruptions",
+                max_events=2,
+                actor_segment_tokens=2,
+            )
+    assert pending_path.exists()
+    assert final_path.exists()
+
+    def interrupt_before_pending_unlink(path) -> None:
+        if Path(path) == pending_path:
+            raise RuntimeError("simulated recovery interruption before pending unlink")
+        original_unlink(path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(resident.os, "unlink", interrupt_before_pending_unlink)
+        with pytest.raises(RuntimeError, match="before pending unlink"):
+            supervisor.start(
+                workspace,
+                instance_id="r4-checkpoint-recovery-interruptions",
+                max_events=2,
+                actor_segment_tokens=2,
+            )
+    assert pending_path.exists()
+    assert final_path.exists()
+    assert not any((session_root / name).exists() for name in reset_names)
+
+    resumed: list[int] = []
+    result = supervisor.run(
+        workspace,
+        instance_id="r4-checkpoint-recovery-interruptions",
+        max_events=2,
+        actor_segment_tokens=2,
+        on_step=lambda event: resumed.append(event["local_sequence"]),
+    )
+    assert result.status == "max_events"
+    assert result.returncode == 0
+    assert result.ready is not None
+    assert result.ready["real_ling"] is False
+    assert result.ready["synthetic_fixture"] is True
+    assert resumed == list(range(1, len(resumed) + 1))
+    assert len(resumed) >= 1
+    assert not pending_path.exists()
+    assert final_path.exists()
+    assert os.stat(final_path).st_nlink == 1

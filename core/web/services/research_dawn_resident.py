@@ -1277,6 +1277,7 @@ def _set_windows_exclusive_acl_on_handle(handle: int) -> None:
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
     convert = advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW
     convert.argtypes = [
         wintypes.LPCWSTR,
@@ -1285,25 +1286,16 @@ def _set_windows_exclusive_acl_on_handle(handle: int) -> None:
         ctypes.POINTER(wintypes.ULONG),
     ]
     convert.restype = wintypes.BOOL
-    get_dacl = advapi32.GetSecurityDescriptorDacl
-    get_dacl.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(wintypes.BOOL),
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.POINTER(wintypes.BOOL),
-    ]
-    get_dacl.restype = wintypes.BOOL
-    set_security = advapi32.SetSecurityInfo
+    set_security = ntdll.NtSetSecurityObject
     set_security.argtypes = [
         wintypes.HANDLE,
         wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
         ctypes.c_void_p,
     ]
-    set_security.restype = wintypes.DWORD
+    set_security.restype = ctypes.c_long
+    status_to_error = ntdll.RtlNtStatusToDosError
+    status_to_error.argtypes = [ctypes.c_long]
+    status_to_error.restype = wintypes.ULONG
     local_free = kernel32.LocalFree
     local_free.argtypes = [ctypes.c_void_p]
     local_free.restype = ctypes.c_void_p
@@ -1319,28 +1311,16 @@ def _set_windows_exclusive_acl_on_handle(handle: int) -> None:
             "exclusive workspace DACL cannot be constructed"
         )
     try:
-        present = wintypes.BOOL()
-        dacl = ctypes.c_void_p()
-        defaulted = wintypes.BOOL()
-        if not get_dacl(
-            descriptor,
-            ctypes.byref(present),
-            ctypes.byref(dacl),
-            ctypes.byref(defaulted),
-        ) or not present.value:
-            raise DawnResidentValidationError(
-                "exclusive workspace security descriptor lacks a DACL"
-            )
-        error = set_security(
+        # SetSecurityInfo automatically propagates inheritable ACEs to every
+        # existing child.  NtSetSecurityObject is the documented handle-only
+        # operation and changes just the object pinned by this verified handle.
+        status = set_security(
             handle,
-            1,
             0x00000004 | 0x80000000,
-            None,
-            None,
-            dacl,
-            None,
+            descriptor,
         )
-        if error:
+        if status < 0:
+            error = int(status_to_error(status))
             raise DawnResidentValidationError(
                 "workspace exclusive DACL cannot be applied through its pinned handle: "
                 + ctypes.FormatError(error).strip()
@@ -1564,7 +1544,7 @@ def _dawn_session_has_committed_head(workspace: Path) -> bool:
     connection: sqlite3.Connection | None = None
     try:
         connection = sqlite3.connect(
-            "file:" + database.as_posix() + "?mode=rw",
+            _sqlite_read_write_uri(database),
             uri=True,
         )
         tables = {
@@ -1598,6 +1578,12 @@ def _dawn_session_has_committed_head(workspace: Path) -> bool:
     finally:
         if connection is not None:
             connection.close()
+
+
+def _sqlite_read_write_uri(database: Path) -> str:
+    """Encode a literal filesystem path as a SQLite read-write file URI."""
+
+    return database.absolute().as_uri() + "?mode=rw"
 
 
 def _reset_uncommitted_initial_dawn_session(workspace: Path) -> None:
@@ -1667,6 +1653,25 @@ def _recover_dawn_generation_publication(
         raise DawnResidentValidationError(
             "generation publication pair changed before recovery"
         )
+
+    # SourceSession creates its database before the initial generation link.
+    # Inspect and, only when proven uncommitted, reset the session while the
+    # pending alias still exists.  An interruption at any later point then
+    # leaves a retryable crash shape instead of an orphaned unusable database.
+    if not _dawn_session_has_committed_head(workspace):
+        _reset_uncommitted_initial_dawn_session(workspace)
+    recheck_pending = os.lstat(pending)
+    recheck_final = os.lstat(final)
+    if (
+        (int(recheck_pending.st_dev), int(recheck_pending.st_ino)) != identity
+        or (int(recheck_final.st_dev), int(recheck_final.st_ino)) != identity
+        or int(recheck_pending.st_nlink) != 2
+        or int(recheck_final.st_nlink) != 2
+    ):
+        raise DawnResidentValidationError(
+            "generation publication pair changed during session recovery"
+        )
+
     os.unlink(pending)
     after_final = os.lstat(final)
     if (
@@ -1676,8 +1681,6 @@ def _recover_dawn_generation_publication(
         raise DawnResidentValidationError(
             "generation publication recovery did not leave the final alias alone"
         )
-    if not _dawn_session_has_committed_head(workspace):
-        _reset_uncommitted_initial_dawn_session(workspace)
     lock.verify_workspace()
     return 1
 
@@ -2481,6 +2484,9 @@ def _open_existing_index_validated(
     except (_JournalIndexInvalid, OSError):
         os.close(fd)
         return None
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _decode_indexed_journal_record(
@@ -6508,7 +6514,6 @@ class DawnResidentSupervisor:
                     sessions.append(candidate)
             pending_process = self._pending_process
             pending_token = self._pending_process_token
-            pending_lock = self._pending_process_lock
         if sessions:
             first_error: DawnResidentReapError | None = None
             for candidate in sessions:
@@ -6528,22 +6533,35 @@ class DawnResidentSupervisor:
                     reaped=False,
                     finalized=False,
                 )
-            released_lock: DawnResidentWorkspaceLock | None = None
+            late_owner: DawnResidentSession | None = None
             with self._active_lock:
+                for candidate in (
+                    self._active_session,
+                    self._pending_session,
+                    *self._retained_sessions,
+                ):
+                    if (
+                        candidate is not None
+                        and candidate._launch_token == pending_token
+                        and not candidate.finished
+                    ):
+                        late_owner = candidate
+                        break
                 if (
                     self._pending_process is pending_process
                     and self._pending_process_token == pending_token
                 ):
                     self._pending_process = None
                     self._pending_process_token = None
-                    released_lock = self._pending_process_lock
                     self._pending_process_lock = None
                     if self._reserved_token == pending_token:
                         self._reserved_token = None
-            if released_lock is not None:
-                released_lock.__exit__(None, None, None)
-            elif pending_lock is not None and self._pending_process is None:
-                pending_lock.__exit__(None, None, None)
+            # If start transferred this launch to a session while the raw
+            # process was being reaped, only that session may release its lock
+            # after it finalizes.  When start has not returned yet, its local
+            # launch owner retains the same lock and will release it on unwind.
+            if late_owner is not None:
+                late_owner.terminate()
             return True
         return False
 
