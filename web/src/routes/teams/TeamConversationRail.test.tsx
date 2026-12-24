@@ -53,3 +53,25 @@ it("routes missing sessions to sync and stale members to their configuration, re
     expect(sync).toHaveBeenCalledOnce();
   } finally { act(() => root.unmount()); host.remove(); }
 });
+
+it("keeps long member identities readable in place and in their actions", () => {
+  const longName = "跨学科用户研究与实证分析负责人";
+  const longRole = "连接计算化学、统计建模、数据工程与科研写作的跨阶段协调与质量审查";
+  const team = { name: "长期科研协作团队", members: [
+    { memberId: "long", agentId: "a", agentName: longName, role: longRole, agentStatus: "active" },
+  ] } as Team;
+  const sync = vi.fn();
+  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  try {
+    act(() => root.render(<TeamConversationRail team={team} room={null} lang="zh" selectedMemberId="" groupSelected={false}
+      onOpenGroup={vi.fn()} onOpenMember={vi.fn()} onSyncRoom={sync} />));
+    const row = host.querySelector<HTMLButtonElement>('[aria-label$=" · 成员对话"]')!;
+    expect(row.textContent).toContain(longName);
+    expect(row.textContent).toContain(longRole);
+    expect([...row.querySelectorAll<HTMLElement>("[title]")].map((node) => node.title)).toEqual([longName, longRole]);
+    const syncButton = host.querySelector<HTMLButtonElement>(`[aria-label="${longName} · 同步会话"]`)!;
+    expect(syncButton.textContent).toBe("同步会话");
+    act(() => syncButton.click());
+    expect(sync).toHaveBeenCalledOnce();
+  } finally { act(() => root.unmount()); host.remove(); }
+});

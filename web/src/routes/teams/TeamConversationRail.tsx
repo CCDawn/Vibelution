@@ -32,10 +32,10 @@ export function TeamConversationRail({ team, room, lang, selectedMemberId, group
     }; })];
   return <nav aria-label={lang === "zh" ? "团队与成员对话" : "Team and member conversations"} className={styles.root}>
     <div className={styles.entries}><p className={styles.heading}>{lang === "zh" ? "团队与成员" : "Team and members"}</p>
-      {entries.map((entry) => <div key={entry.id}><VButton variant="ghost" aria-label={entry.title + (lang === "zh" ? entry.id === "group" ? " · 团队讨论" : " · 成员对话" : entry.id === "group" ? " · Team discussion" : " · Member conversation")} aria-pressed={entry.selected}
+      {entries.map((entry) => <div key={entry.id} className={styles.entryGroup}><VButton variant="ghost" contentLayout="plain" aria-label={entry.title + (lang === "zh" ? entry.id === "group" ? " · 团队讨论" : " · 成员对话" : entry.id === "group" ? " · Team discussion" : " · Member conversation")} aria-pressed={entry.selected}
         isDisabled={entry.disabled} disabledReason={entry.disabled ? lang === "zh" ? "成员会话尚不可用，请先同步群聊或检查成员配置" : "Sync the room or check the member configuration first" : undefined}
         className={styles.entry} onClick={entry.onClick}>
-        <span className={styles.identity}><span className={styles.avatar}>{entry.avatar}</span><span className={styles.copy}><span className={styles.name}>{entry.title}</span><span className={styles.role}>{entry.subtitle}</span></span></span>
+        <span className={styles.identity}><span className={styles.avatar}>{entry.avatar}</span><span className={styles.copy}><span className={styles.name} title={entry.title}>{entry.title}</span><span className={styles.role} title={entry.subtitle}>{entry.subtitle}</span></span></span>
       </VButton>{entry.disabled && (entry.stale ? onConfigureMember : onSyncRoom) ? <div className={styles.recovery}>
         <span className={styles.recoveryHint}>{entry.stale ? (lang === "zh" ? "成员配置不可用" : "Member configuration unavailable") : (lang === "zh" ? "会话尚未同步" : "Session not synced")}</span>
         <VButton density="compact" variant="secondary" aria-label={`${entry.title} · ${entry.stale ? (lang === "zh" ? "配置成员" : "Configure member") : (lang === "zh" ? "同步会话" : "Sync session")}`}
