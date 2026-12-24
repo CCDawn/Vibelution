@@ -29,6 +29,7 @@ from core.web.routes.research_r3_models import (
     ResearchR3WorkerRegisterPayload,
 )
 from core.web.services import (
+    research_history_index,
     research_ledger_projection,
     research_round_package,
     research_r3_runtime,
@@ -202,6 +203,18 @@ def research_r3_workflow(request: Request, team_id: str) -> dict[str, Any]:
             research_r4=getattr(request.app.state, "research_r4", None),
         )
     )
+
+
+@router.get("/teams/{team_id}/research-r3/history")
+def research_history(team_id: str) -> research_history_index.Catalog:
+    _ensure_team_exists(team_id)
+    return _run(lambda: research_history_index.catalog(team_id))
+
+
+@router.get("/teams/{team_id}/research-r3/history/{number}")
+def research_history_detail(team_id: str, number: int) -> research_history_index.Details:
+    _ensure_team_exists(team_id)
+    return _run(lambda: research_history_index.details(team_id, number))
 
 
 @router.get(

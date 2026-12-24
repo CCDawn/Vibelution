@@ -1,0 +1,37 @@
+.history { min-width: 0; }
+.panel {
+  display: grid;
+  gap: 6px;
+  margin-block: 8px;
+  padding: 12px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--fg-secondary);
+  background: var(--vui-surface-row);
+}
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.record { min-width: 0; border-top: 1px solid var(--vui-border-subtle); }
+.row {
+  display: grid;
+  grid-template-columns: minmax(46px, auto) minmax(0,1fr) auto;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  align-items: baseline;
+  padding: 6px;
+  border: 0;
+  font: inherit;
+  color: var(--fg-primary);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+button.row, .files summary { cursor: pointer; }
+button.row:hover, button.row[aria-expanded="true"] { color: var(--accent-cool); }
+.body { display: grid; gap: 6px; padding: 6px; overflow-wrap: anywhere; }
+.body p { margin: 0; }
+.files { max-height: 280px; overflow: auto; }
+.files summary { padding-block: 4px; }
+@media (max-width: 620px) {
+  .row { grid-template-columns: auto minmax(0,1fr); }
+  .row > :last-child { grid-column: 2; }
+}

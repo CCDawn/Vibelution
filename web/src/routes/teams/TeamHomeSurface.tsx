@@ -20,6 +20,7 @@ import { ChatGroupMessageBody } from "../chat/ChatGroupMessagePresentation";
 import { useGroupRoomTimeline } from "../chat/useGroupRoomTimeline";
 import { DevTeamTaskBoard, speakingTeamMemberIdFromRoom } from "./DevTeamTaskBoard";
 import { TeamResearchLedger } from "./TeamResearchLedger";
+import { workflowTeamParams } from "./generic/workspaceRouteModel";
 import { formatTime } from "./source-collection/presentationModel";
 import { teamChatRoomRoute } from "./researchStageAgentPresentation";
 import { teamWorkspaceRoute } from "./researchWorkspaceModel";
@@ -236,6 +237,10 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
     ? Boolean(selectedMemberSessionId && !searchParams.get("room") && searchParams.get("session") === selectedMemberSessionId && selectedMember?.agentStatus !== "stale")
     : Boolean(linkedChatRoomId && !searchParams.get("session") && searchParams.get("room") === linkedChatRoomId);
   function openHomeView(nextView: string) {
+    if (nextView === "flows") {
+      setSearchParams(workflowTeamParams(searchParams, teamId));
+      return;
+    }
     const next = new URLSearchParams(searchParams);
     next.set("teamConversationTeamId", teamId);
     next.set("teamView", nextView);
@@ -251,6 +256,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
   }
   useEffect(() => {
     if (!props.workspace || !teamId || memberConversation || !linkedChatRoomId
+      || searchParams.get("teamWorkspace") === "flows"
       || (searchParams.get("teamId") && searchParams.get("teamId") !== teamId)
       || (ownedSelection && searchParams.get("room") === linkedChatRoomId && !searchParams.get("session"))) return;
     const next = new URLSearchParams(searchParams);
@@ -484,6 +490,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
         { id: "discussion", label: <><MessageSquare size={15} aria-hidden="true" />{lang === "zh" ? "讨论" : "Discussion"}</>, content: <Activity mode={homeView === "discussion" ? "visible" : "hidden"}><div className={styles.discussionBody}>{selectedMemberDetails}{nativeBody}</div></Activity> },
         { id: "tasks", label: <><ListTodo size={15} aria-hidden="true" />{lang === "zh" ? "任务" : "Tasks"}</>, content: <div className={styles.viewScroll}>{display}</div> },
         { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}><TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} /></div> },
+        { id: "flows", label: <>{lang === "zh" ? "流程" : "Workflows"}<ArrowUpRight size={13} aria-hidden="true" /></>, content: null },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },
         { id: "canvas", label: <><GitBranch size={15} aria-hidden="true" />{lang === "zh" ? "画布" : "Canvas"}</>, content: <div className={styles.canvasDisplay}>{props.workspace?.canvas}
         </div> },

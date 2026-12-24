@@ -15,6 +15,7 @@ import {
   VStatusChip,
   type VStatusTone,
 } from "../../components/vui";
+import { TeamResearchHistory } from "./TeamResearchHistory";
 import { TeamResearchWorkflow } from "./TeamResearchWorkflow";
 import { TeamRoundPackage } from "./TeamRoundPackage";
 import styles from "./TeamResearchLedger.module.css";
@@ -705,6 +706,15 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
           ) : null}
         </div>
       ) : null}
+
+      {data && active && (
+        <TeamResearchHistory
+          key={scopedTeamId}
+          teamId={scopedTeamId}
+          lang={lang}
+          onRound={id => { setStatusFilter("all"); setSearchQuery(id); }}
+        />
+      )}
 
       {hasSyncError && data ? (
         <p className={styles.syncError} role="alert" data-testid="research-ledger-sync-error">
