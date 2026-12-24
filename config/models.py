@@ -2057,6 +2057,90 @@ class WorkflowSessionScopeV3Config(BaseModel):
 DEFAULT_RESEARCH_BLOCKING_FANOUT_WAIT = False
 
 
+class ResearchR3RuntimeConfig(BaseModel):
+    """科研 R3 批处理 Worker 与存储的产品配置。"""
+
+    model_config = ConfigDict(extra="ignore")
+    enabled: bool = Field(
+        default=False,
+        description="是否在 Web 后端生命周期内启动 R3 Worker 与租约/账本维护。",
+    )
+    team_ids: list[str] = Field(
+        default_factory=list,
+        max_length=64,
+        description="启用后台执行与维护的团队 ID；启用到运行时必须至少配置一个。",
+    )
+    worker_id: str = Field(
+        default="",
+        max_length=128,
+        description="后台 Worker ID；留空时按主机与进程自动生成。",
+    )
+    worker_actor_id: str = Field(
+        default="",
+        max_length=256,
+        description="后台 Worker 绑定的 executor 身份；留空时使用 worker_id。",
+    )
+    lease_ttl_ms: int = Field(
+        default=60_000,
+        ge=1_000,
+        le=86_400_000,
+        description="Worker 租约 TTL；执行期间协调器按 TTL 的三分之一续租。",
+    )
+    poll_interval_seconds: float = Field(
+        default=2.0,
+        ge=0.05,
+        le=300.0,
+        description="后台维护循环的轮询间隔。",
+    )
+    data_dir: str = Field(
+        default="",
+        max_length=1024,
+        description=(
+            "R3 数据库、暂存与工作目录根。留空使用团队正式工作区下的 research_r3；"
+            "相对路径以正式工作区为根，绝对路径也按团队再隔离。"
+        ),
+    )
+    artifact_dir: str = Field(
+        default="",
+        max_length=1024,
+        description=(
+            "内容寻址产物根。留空使用团队 R3 数据目录下的 artifacts；"
+            "相对路径以正式工作区为根，绝对路径也按团队再隔离。"
+        ),
+    )
+    dawn_root: str = Field(
+        default="",
+        max_length=1024,
+        description="Dawn 源码根；留空沿用 DawnCpuFixtureRunner 的正式环境解析。",
+    )
+    dawn_python: str = Field(
+        default="",
+        max_length=1024,
+        description="Dawn fixture 隔离解释器路径；留空沿用 runner 默认。",
+    )
+
+
+class ResearchR4RuntimeConfig(BaseModel):
+    """Opt-in local resident CPU fixture. Remote GPU batches have separate approvals."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = False
+    team_ids: list[str] = Field(default_factory=list, max_length=64)
+    lease_ttl_ms: int = Field(default=30_000, ge=3000, le=300_000)
+    idle_timeout_seconds: float = Field(default=60, ge=5, le=600)
+    max_parallel: int = Field(default=1, ge=1, le=8)
+    worker_token_file: str = Field(default="", max_length=1024)
+    msa2_link_backend_port: int = Field(
+        default=0,
+        ge=0,
+        le=65535,
+        description=(
+            "显式设置本机工作台后端端口后，仅在 Windows、R4 已启用且团队白名单"
+            "仅含 dawn 时托管 Dawn 专用 msa2 反向通道；0 为禁用。"
+        ),
+    )
+
+
 class ResearchConfig(BaseModel):
     """研究工作流（research workflow）配置。"""
 
@@ -2086,6 +2170,14 @@ class ResearchConfig(BaseModel):
             " 推导。配置时必须等于治理上限（PER_CALL_MAX_MS，当前 800000）；"
             "越域值在启动自检与会议围栏派生时 fail-loud 拒绝。"
         ),
+    )
+    r4: ResearchR4RuntimeConfig = Field(
+        default_factory=ResearchR4RuntimeConfig,
+        description="Dawn 常驻 CPU 验证进程。仅允许显式启动指定团队，沿用 r3 的本地路径。",
+    )
+    r3: ResearchR3RuntimeConfig = Field(
+        default_factory=ResearchR3RuntimeConfig,
+        description="科研 R3 批处理与模型注册表的产品运行时配置。",
     )
 
 
