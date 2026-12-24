@@ -1,0 +1,334 @@
+.root {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin-left: 31px;
+  color: var(--fg-primary);
+  font-size: var(--vui-font-xs);
+  line-height: 1.45;
+}
+
+.triggerRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.readOnlyHint {
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-micro-10);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.chevron,
+.chevronExpanded {
+  transition: transform 120ms ease;
+}
+
+.chevronExpanded {
+  transform: rotate(180deg);
+}
+
+.panel {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--vui-surface-row);
+}
+
+.summary {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.summaryText {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  margin: 0;
+}
+
+.summaryText strong {
+  overflow-wrap: anywhere;
+  color: var(--fg-primary);
+  font-size: var(--vui-font-2xs);
+  font-weight: 720;
+}
+
+.summaryText span {
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-micro-10);
+  line-height: 1.4;
+}
+
+.experimentList,
+.entryList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experimentList {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.experimentCard {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--vui-surface-panel);
+}
+
+.experimentHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 5px 8px;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--vui-border-subtle);
+  background: color-mix(in srgb, var(--accent-cool) 4%, var(--vui-surface-row));
+}
+
+.experimentIdentity {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 170px;
+  gap: 1px;
+}
+
+.experimentTitle {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-primary);
+  font-size: var(--vui-font-2xs);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.experimentId,
+.entryName,
+.checksumDetails summary,
+.checksumFull {
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.experimentId {
+  overflow-wrap: anywhere;
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-micro-10);
+  line-height: 1.3;
+}
+
+.modeBadge {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 7px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-pill);
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+  font-size: var(--vui-font-micro-11);
+  font-weight: 650;
+  line-height: 1.35;
+  background: var(--vui-surface-row);
+}
+
+.modeBadge::before {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--fg-tertiary);
+  content: "";
+  opacity: 0.75;
+}
+
+.modeBadge[data-tone="success"] {
+  border-color: color-mix(in srgb, var(--accent-cool) 34%, var(--vui-border-subtle));
+  color: var(--fg-primary);
+}
+
+.modeBadge[data-tone="success"]::before {
+  background: var(--accent-cool);
+}
+
+.modeBadge[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--state-warning) 36%, var(--vui-border-subtle));
+  background: color-mix(in srgb, var(--state-warning) 8%, var(--vui-surface-row));
+}
+
+.modeBadge[data-tone="warning"]::before {
+  background: var(--state-warning);
+}
+
+.muted {
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-micro-10);
+}
+
+.missingText {
+  margin: 0;
+  padding: 8px 9px;
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-2xs);
+}
+
+.entryList {
+  display: grid;
+  min-width: 0;
+}
+
+.entryRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 0.8fr);
+  align-items: start;
+  gap: 6px 12px;
+  min-width: 0;
+  padding: 7px 9px;
+}
+
+.entryRow + .entryRow {
+  border-top: 1px solid var(--vui-border-subtle);
+}
+
+.entryPrimary {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.entryTags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.kindBadge {
+  display: inline-flex;
+  min-height: 20px;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-pill);
+  color: var(--fg-secondary);
+  font-size: var(--vui-font-micro-10);
+  font-weight: 650;
+  line-height: 1.2;
+  background: var(--vui-surface-row);
+}
+
+.entryName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  color: var(--fg-primary);
+  font-size: var(--vui-font-2xs);
+  line-height: 1.4;
+}
+
+.entryMeta {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  margin: 0;
+}
+
+.entryMeta > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.entryMeta dt {
+  color: var(--fg-tertiary);
+  font-size: var(--vui-font-micro-10);
+  white-space: nowrap;
+}
+
+.entryMeta dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--fg-secondary);
+  font-size: var(--vui-font-micro-11);
+  font-variant-numeric: tabular-nums;
+}
+
+.checksumCell {
+  min-width: 0;
+}
+
+.checksumDetails {
+  min-width: 0;
+}
+
+.checksumDetails summary {
+  width: fit-content;
+  max-width: 100%;
+  border-radius: var(--radius-control);
+  color: var(--accent-cool);
+  font-size: var(--vui-font-micro-10);
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.checksumDetails summary:hover {
+  color: var(--fg-primary);
+}
+
+.checksumDetails summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+}
+
+.checksumFull {
+  display: block;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 3px 5px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  color: var(--fg-secondary);
+  font-size: var(--vui-font-micro-10);
+  line-height: 1.4;
+  background: var(--vui-surface-row);
+  user-select: all;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .chevronExpanded {
+    transition: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .root {
+    margin-left: 0;
+  }
+
+  .entryRow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

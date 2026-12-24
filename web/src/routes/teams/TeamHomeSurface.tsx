@@ -1,7 +1,7 @@
 import { Activity, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { ArrowUpRight, GitBranch, ListTodo, MessageSquare, Play, Square } from "lucide-react";
+import { ArrowUpRight, FlaskConical, GitBranch, ListTodo, MessageSquare, Play, Square } from "lucide-react";
 
 import { queryKeys } from "../../api/queryKeys";
 import type { AgentInstance, ChatRoomDetail, ChatRoomMessage, ChatRoomRound, Team } from "../../api/types";
@@ -19,6 +19,7 @@ import {
 import { ChatGroupMessageBody } from "../chat/ChatGroupMessagePresentation";
 import { useGroupRoomTimeline } from "../chat/useGroupRoomTimeline";
 import { DevTeamTaskBoard, speakingTeamMemberIdFromRoom } from "./DevTeamTaskBoard";
+import { TeamResearchLedger } from "./TeamResearchLedger";
 import { formatTime } from "./source-collection/presentationModel";
 import { teamChatRoomRoute } from "./researchStageAgentPresentation";
 import { teamWorkspaceRoute } from "./researchWorkspaceModel";
@@ -220,9 +221,11 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
   }, []);
-  const ownedSelection = searchParams.get("teamConversationTeamId") === teamId;
-  const requestedView = ownedSelection ? searchParams.get("teamView") : null;
-  const homeView = requestedView === "tasks" || requestedView === "canvas" || requestedView === "records" ? requestedView
+  const selectionTeamId = searchParams.get("teamConversationTeamId") || "";
+  const ownedSelection = selectionTeamId === teamId;
+  const ownsTeamView = ownedSelection || (!selectionTeamId && Boolean(teamId) && searchParams.get("teamId") === teamId);
+  const requestedView = ownsTeamView ? searchParams.get("teamView") : null;
+  const homeView = requestedView === "tasks" || requestedView === "research" || requestedView === "canvas" || requestedView === "records" ? requestedView
     : requestedView === "discussion" ? "discussion"
       : ownedSelection && searchParams.get("teamConversation") === "canvas" ? "canvas" : "discussion";
   const memberConversation = ownedSelection && searchParams.get("teamConversation") === "member";
@@ -480,6 +483,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
       items={[
         { id: "discussion", label: <><MessageSquare size={15} aria-hidden="true" />{lang === "zh" ? "讨论" : "Discussion"}</>, content: <Activity mode={homeView === "discussion" ? "visible" : "hidden"}><div className={styles.discussionBody}>{selectedMemberDetails}{nativeBody}</div></Activity> },
         { id: "tasks", label: <><ListTodo size={15} aria-hidden="true" />{lang === "zh" ? "任务" : "Tasks"}</>, content: <div className={styles.viewScroll}>{display}</div> },
+        { id: "research", label: <><FlaskConical size={15} aria-hidden="true" />{lang === "zh" ? "科研" : "Research"}</>, content: <div className={styles.viewScroll}><TeamResearchLedger key={teamId} teamId={teamId} lang={lang} active={homeView === "research"} /></div> },
         { id: "records", label: lang === "zh" ? "记录" : "Records", content: <div className={styles.viewScroll}>{props.workspace?.records}</div> },
         { id: "canvas", label: <><GitBranch size={15} aria-hidden="true" />{lang === "zh" ? "画布" : "Canvas"}</>, content: <div className={styles.canvasDisplay}>{props.workspace?.canvas}
         </div> },
@@ -507,7 +511,7 @@ export function TeamHomeSurface(props: TeamHomeSurfaceProps) {
       railTitle={props.workspace?.teamSwitcher} rail={props.workspace?.navigation}
       inspectorTitle={lang === "zh" ? "操作" : "Operations"} inspectorScroll={!props.workspace} inspectorHeaderHidden={Boolean(props.workspace) && operationsNarrow}
       mainScroll={!props.workspace} canvas={props.workspace ? workspaceBody : conversation}
-      inspector={props.workspace ? operationsPane : roundActions}
+      inspector={props.workspace ? (homeView === "research" ? undefined : operationsPane) : roundActions}
       toolbar={!props.workspace && roomLink ? <VRouteLinkButton to={roomLink} variant="secondary">{lang === "zh" ? "打开群聊" : "Open room"}</VRouteLinkButton> : undefined} />
     <VConfirmDialog
         open={confirmStopOpen}

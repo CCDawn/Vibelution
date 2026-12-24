@@ -3,8 +3,10 @@
  * Owns refresh + standalone/embedded experiment-iteration page composition.
  * TeamsRoute / primary surface renderers pass deps; do not inline stage chrome.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
+import { VButton } from "../../components/vui";
+import { TeamResearchLedger } from "./TeamResearchLedger";
 import { ExperimentStageComposer } from "./ExperimentStageComposer";
 import type { ExperimentPlanRecord, ExperimentPlanningStatusPayload } from "./experimentLoopModel";
 import type { ResearchStageUnlock } from "./researchPrimaryActionModel";
@@ -14,6 +16,18 @@ export type ExperimentControllerContext = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   [key: string]: any;
 };
+
+function WorkflowLedger({ teamId, lang }: { teamId: string; lang: "zh" | "en" }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section aria-label={lang === "zh" ? "团队科研记录" : "Team research records"}>
+      <VButton variant="secondary" density="compact" aria-expanded={open} onPress={() => setOpen(!open)}>
+        {open ? (lang === "zh" ? "收起科研账本" : "Hide ledger") : (lang === "zh" ? "查看科研账本" : "Show ledger")}
+      </VButton>
+      {open && <TeamResearchLedger teamId={teamId} lang={lang} active />}
+    </section>
+  );
+}
 
 export function createExperimentController(ctx: ExperimentControllerContext) {
   const {
@@ -116,7 +130,14 @@ export function createExperimentController(ctx: ExperimentControllerContext) {
         }
         experimentPlanningStatus={experimentPlanningStatus}
         statusLoading={!experimentPlanningStatus && Boolean(experimentPlanningStatusQuery?.isPending)}
-        body={body}
+        body={(
+          <>
+            {selectedTeam?.teamId && (
+              <WorkflowLedger key={selectedTeam.teamId} teamId={selectedTeam.teamId} lang={lang} />
+            )}
+            {body}
+          </>
+        )}
         embeddedInBoard={options?.embeddedInBoard ?? false}
       />
     );

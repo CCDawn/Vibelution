@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from core.web.routes.research_r3_models import (
+    ResearchLedgerWorkflowResponse,
+    ResearchRoundPackageResponse,
     ResearchR3CandidateCreatePayload,
     ResearchR3DawnChunkPayload,
     ResearchR3DecisionPayload,
@@ -26,7 +28,12 @@ from core.web.routes.research_r3_models import (
     ResearchR3WorkerDeactivatePayload,
     ResearchR3WorkerRegisterPayload,
 )
-from core.web.services import research_r3_runtime, team_service
+from core.web.services import (
+    research_ledger_projection,
+    research_round_package,
+    research_r3_runtime,
+    team_service,
+)
 from core.web.services.research_batch_service import (
     ResearchBatchArtifactError,
     ResearchBatchConflictError,
@@ -163,6 +170,15 @@ def _team_context(team_id: str):
         ) from error
 
 
+def _ensure_team_exists(team_id: str) -> None:
+    try:
+        team_service.get_team(team_id)
+    except team_service.TeamNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except team_service.TeamServiceError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 def _actor(payload: Any) -> Actor:
     return Actor(payload.actorId, Role(payload.role))
 
@@ -170,6 +186,38 @@ def _actor(payload: Any) -> Actor:
 @router.get("/research/r3/runtime", response_model=dict[str, Any])
 def research_r3_runtime_status() -> dict[str, Any]:
     return research_r3_runtime.research_r3_runtime_status()
+
+
+@router.get(
+    "/teams/{team_id}/research-r3/workflow",
+    response_model=ResearchLedgerWorkflowResponse,
+)
+def research_r3_workflow(request: Request, team_id: str) -> dict[str, Any]:
+    """Project the real team-scoped R3 ledger for the live team workflow view."""
+
+    _ensure_team_exists(team_id)
+    return _run(
+        lambda: research_ledger_projection.read_research_workflow(
+            team_id,
+            research_r4=getattr(request.app.state, "research_r4", None),
+        )
+    )
+
+
+@router.get(
+    "/teams/{team_id}/research-r3/rounds/{round_id}/package",
+    response_model=ResearchRoundPackageResponse,
+)
+def research_r3_round_package_get(team_id: str, round_id: str) -> dict[str, Any]:
+    """Return the verified, read-only package index for one research round."""
+
+    _ensure_team_exists(team_id)
+    return _run(
+        lambda: research_round_package.read_research_round_package(
+            team_id,
+            round_id,
+        )
+    )
 
 
 @router.post(

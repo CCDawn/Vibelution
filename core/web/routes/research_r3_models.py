@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 ResearchR3Role = Literal[
     "research_lead",
@@ -148,3 +148,101 @@ class ResearchR3RollbackPayload(BaseModel):
 class ResearchR3ReconcilePayload(BaseModel):
     operationId: str = Field(min_length=1, max_length=256)
     jobId: str | None = Field(default=None, max_length=128)
+
+
+class ResearchLedgerWorkflowExperiment(BaseModel):
+    experimentId: str
+    title: str
+    status: str
+    reviewSummary: str = ""
+
+
+class ResearchLedgerWorkflowRound(BaseModel):
+    roundId: str
+    title: str
+    objective: str
+    status: str
+    updatedAt: str
+    experiments: list[ResearchLedgerWorkflowExperiment] = Field(default_factory=list)
+
+
+class ResearchLedgerWorkflowProject(BaseModel):
+    projectId: str
+    title: str
+    rounds: list[ResearchLedgerWorkflowRound] = Field(default_factory=list)
+
+
+ResearchLedgerAutomationStage = Literal[
+    "collecting",
+    "verified",
+    "reviewing",
+    "review_ready",
+    "recorded",
+    "drafted",
+    "blocked",
+]
+
+
+class ResearchLedgerWorkflowAutomation(BaseModel):
+    teamId: str
+    roundId: str
+    stage: ResearchLedgerAutomationStage
+    updatedAt: str
+    knowledgeId: str
+    nextRoundId: str
+    completedLanes: int = Field(ge=0, le=128)
+    totalLanes: int = Field(ge=0, le=128)
+
+
+class ResearchLedgerWorkflowResponse(BaseModel):
+    teamId: str
+    r4Enabled: bool
+    projects: list[ResearchLedgerWorkflowProject] = Field(default_factory=list)
+    automation: ResearchLedgerWorkflowAutomation | None = None
+
+
+ResearchRoundPackageMode = Literal["training", "evaluation"]
+ResearchRoundPackageStorage = Literal["local", "reference"]
+ResearchRoundPackageEntryKind = Literal[
+    "config",
+    "code",
+    "data",
+    "log",
+    "metrics",
+    "checkpoint",
+    "receipt",
+]
+
+
+class ResearchRoundPackageEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ResearchRoundPackageEntryKind
+    name: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*([.][A-Za-z0-9_-]+)*$",
+    )
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bytes: int | None = Field(default=None, strict=True, ge=0)
+    storage: ResearchRoundPackageStorage
+
+
+class ResearchRoundPackageExperiment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    experimentId: str = Field(min_length=1, max_length=128)
+    mode: ResearchRoundPackageMode
+    entries: list[ResearchRoundPackageEntry] = Field(default_factory=list)
+
+
+class ResearchRoundPackageResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    teamId: str = Field(min_length=1, max_length=256)
+    roundId: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
+    )
+    experiments: list[ResearchRoundPackageExperiment] = Field(default_factory=list)
