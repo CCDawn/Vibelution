@@ -16,8 +16,18 @@ import {
 } from "./TeamResearchLedger";
 
 const getTeamResearchLedgerWorkflow = vi.hoisted(() => vi.fn());
+const getTeamResearchHistory = vi.hoisted(() => vi.fn());
+const getTeamResearchHistoryRuns = vi.hoisted(() => vi.fn());
+const getTeamResearchRoundPackage = vi.hoisted(() => vi.fn());
+const isTeamRoundPackageNotFoundError = vi.hoisted(() => vi.fn(() => false));
 
-vi.mock("../../api/teamResearchLedger", () => ({ getTeamResearchLedgerWorkflow }));
+vi.mock("../../api/teamResearchLedger", () => ({
+  getTeamResearchLedgerWorkflow,
+  getTeamResearchHistory,
+  getTeamResearchHistoryRuns,
+  getTeamResearchRoundPackage,
+  isTeamRoundPackageNotFoundError,
+}));
 vi.mock("./TeamNativeConversation", () => ({
   TeamNativeConversation: () => <div data-testid="native-team-chat">原生群聊</div>,
 }));
@@ -262,6 +272,11 @@ function mount(element: React.ReactNode, client = new QueryClient({
 
 beforeEach(() => {
   getTeamResearchLedgerWorkflow.mockReset();
+  getTeamResearchHistory.mockReset();
+  getTeamResearchHistoryRuns.mockReset();
+  getTeamResearchRoundPackage.mockReset();
+  isTeamRoundPackageNotFoundError.mockReset();
+  isTeamRoundPackageNotFoundError.mockReturnValue(false);
 });
 
 afterEach(() => {

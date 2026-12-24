@@ -1,4 +1,4 @@
-import { fetchJson } from "./client";
+import { fetchJson, isFetchJsonHttpError } from "./client";
 
 export type TeamResearchLedgerExperiment = {
   experimentId: string;
@@ -40,12 +40,125 @@ export type TeamResearchLedgerWorkflow = {
   projects: TeamResearchLedgerProject[];
 };
 
+export type TeamRoundPackageExperimentMode = "training" | "evaluation";
+export type TeamRoundPackageEntryKind =
+  | "config"
+  | "code"
+  | "data"
+  | "log"
+  | "metrics"
+  | "checkpoint"
+  | "receipt";
+export type TeamRoundPackageEntryStorage = "local" | "reference";
+
+export type TeamRoundPackageEntry = {
+  kind: TeamRoundPackageEntryKind;
+  name: string;
+  sha256: string;
+  bytes: number | null;
+  storage: TeamRoundPackageEntryStorage;
+};
+
+export type TeamRoundPackageExperiment = {
+  experimentId: string;
+  mode: TeamRoundPackageExperimentMode;
+  entries: TeamRoundPackageEntry[];
+};
+
+export type TeamRoundPackageResponse = {
+  teamId: string;
+  roundId: string;
+  experiments: TeamRoundPackageExperiment[];
+};
+
+export type TeamResearchHistoryEvidenceLevel =
+  | "indexed"
+  | "located"
+  | "documented"
+  | "mention"
+  | "missing";
+
+export type TeamResearchHistoryRecord = {
+  number: number;
+  title: string;
+  summary: string;
+  level: TeamResearchHistoryEvidenceLevel;
+  source: string;
+  roundIds: string[];
+  runs: number;
+  files: number;
+  checkpoints: number;
+  logs: number;
+};
+
+export type TeamResearchHistoryFile = {
+  name: string;
+  kind: string;
+  bytes: number;
+};
+
+export type TeamResearchHistoryRun = {
+  name: string;
+  files: TeamResearchHistoryFile[];
+};
+
+export type TeamResearchHistoryResponse = {
+  teamId: string;
+  records: TeamResearchHistoryRecord[];
+};
+
+export type TeamResearchHistoryRunsResponse = {
+  teamId: string;
+  number: number;
+  runs: TeamResearchHistoryRun[];
+};
+
 export function getTeamResearchLedgerWorkflow(
   teamId: string,
   options?: { signal?: AbortSignal },
 ): Promise<TeamResearchLedgerWorkflow> {
   return fetchJson<TeamResearchLedgerWorkflow>(
     `/api/teams/${encodeURIComponent(teamId)}/research-r3/workflow`,
+    { signal: options?.signal },
+  );
+}
+
+export function teamRoundPackageEndpoint(teamId: string, roundId: string): string {
+  return `/api/teams/${encodeURIComponent(teamId)}/research-r3/rounds/${encodeURIComponent(roundId)}/package`;
+}
+
+export function getTeamResearchRoundPackage(
+  teamId: string,
+  roundId: string,
+  options?: { signal?: AbortSignal },
+): Promise<TeamRoundPackageResponse> {
+  return fetchJson<TeamRoundPackageResponse>(
+    teamRoundPackageEndpoint(teamId, roundId),
+    { signal: options?.signal },
+  );
+}
+
+export function isTeamRoundPackageNotFoundError(error: unknown): boolean {
+  return isFetchJsonHttpError(error) && error.status === 404;
+}
+
+export function getTeamResearchHistory(
+  teamId: string,
+  options?: { signal?: AbortSignal },
+): Promise<TeamResearchHistoryResponse> {
+  return fetchJson<TeamResearchHistoryResponse>(
+    `/api/teams/${encodeURIComponent(teamId)}/research-r3/history`,
+    { signal: options?.signal },
+  );
+}
+
+export function getTeamResearchHistoryRuns(
+  teamId: string,
+  number: number,
+  options?: { signal?: AbortSignal },
+): Promise<TeamResearchHistoryRunsResponse> {
+  return fetchJson<TeamResearchHistoryRunsResponse>(
+    `/api/teams/${encodeURIComponent(teamId)}/research-r3/history/${number}`,
     { signal: options?.signal },
   );
 }

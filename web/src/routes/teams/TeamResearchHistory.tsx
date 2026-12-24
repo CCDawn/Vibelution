@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { fetchJson } from "../../api/client";
+import {
+  getTeamResearchHistory,
+  getTeamResearchHistoryRuns,
+  type TeamResearchHistoryEvidenceLevel,
+} from "../../api/teamResearchLedger";
 import { VButton, VInput } from "../../components/vui";
 import styles from "./TeamResearchHistory.module.css";
 
@@ -10,21 +14,13 @@ const levels = {
   documented: ["仅有记录", "Records only"],
   mention: ["仅被提及", "Mention only"],
   missing: ["待补证", "Missing evidence"],
-} as const;
-type Row = {
-  number: number; title: string; summary: string; level: keyof typeof levels;
-  source: string; roundIds: string[]; runs: number; files: number; checkpoints: number; logs: number;
-};
-type Run = { name: string; files: {name: string; kind: string; bytes: number}[] };
+} as const satisfies Record<TeamResearchHistoryEvidenceLevel, readonly [string, string]>;
 const pageSize = 12;
-const endpoint = (id: string) => "/api/teams/" + encodeURIComponent(id) + "/research-r3/history";
 
 function RunList({ team, number, zh }: { team: string; number: number; zh: boolean }) {
   const q = useQuery({
     queryKey: ["teams", team, "history", number],
-    queryFn: ({signal}) => fetchJson<{teamId: string; number: number; runs: Run[]}>(
-      endpoint(team) + "/" + number, { signal },
-    ),
+    queryFn: ({signal}) => getTeamResearchHistoryRuns(team, number, { signal }),
   });
   if (q.isPending) return <span>{zh ? "正在读取…" : "Loading…"}</span>;
   if (!q.data || q.data.teamId !== team || q.data.number !== number)
@@ -50,7 +46,7 @@ export function TeamResearchHistory({teamId, lang, onRound}: Props) {
   const [selected, select] = useState(0);
   const q = useQuery({
     queryKey: ["teams", teamId, "history"],
-    queryFn: ({signal}) => fetchJson<{teamId: string; records: Row[]}>(endpoint(teamId), {signal}),
+    queryFn: ({signal}) => getTeamResearchHistory(teamId, { signal }),
     enabled: open && Boolean(teamId),
     staleTime: 30_000,
   });

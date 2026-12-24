@@ -2,41 +2,17 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Archive, ChevronDown, RefreshCw } from "lucide-react";
 
-import { fetchJson, isFetchJsonHttpError } from "../../api/client";
-import type { TeamResearchLedgerExperiment } from "../../api/teamResearchLedger";
+import {
+  getTeamResearchRoundPackage,
+  isTeamRoundPackageNotFoundError,
+  type TeamResearchLedgerExperiment,
+  type TeamRoundPackageEntryKind,
+  type TeamRoundPackageEntryStorage,
+  type TeamRoundPackageExperimentMode,
+  type TeamRoundPackageResponse,
+} from "../../api/teamResearchLedger";
 import { VButton, VStateSurface, VStatusChip, type VStatusTone } from "../../components/vui";
 import styles from "./TeamRoundPackage.module.css";
-
-export type TeamRoundPackageExperimentMode = "training" | "evaluation";
-export type TeamRoundPackageEntryKind =
-  | "config"
-  | "code"
-  | "data"
-  | "log"
-  | "metrics"
-  | "checkpoint"
-  | "receipt";
-export type TeamRoundPackageEntryStorage = "local" | "reference";
-
-export type TeamRoundPackageEntry = {
-  kind: TeamRoundPackageEntryKind;
-  name: string;
-  sha256: string;
-  bytes: number | null;
-  storage: TeamRoundPackageEntryStorage;
-};
-
-export type TeamRoundPackageExperiment = {
-  experimentId: string;
-  mode: TeamRoundPackageExperimentMode;
-  entries: TeamRoundPackageEntry[];
-};
-
-export type TeamRoundPackageResponse = {
-  teamId: string;
-  roundId: string;
-  experiments: TeamRoundPackageExperiment[];
-};
 
 export type TeamRoundPackageProps = {
   teamId: string;
@@ -295,10 +271,6 @@ export function teamRoundPackageQueryKey(teamId: string, roundId: string) {
   return ["teams", teamId, "research-r3", "rounds", roundId, "package"] as const;
 }
 
-export function teamRoundPackageEndpoint(teamId: string, roundId: string): string {
-  return `/api/teams/${encodeURIComponent(teamId)}/research-r3/rounds/${encodeURIComponent(roundId)}/package`;
-}
-
 export function TeamRoundPackage({ teamId, roundId, experiments, lang }: TeamRoundPackageProps) {
   const zh = lang === "zh";
   const scopedTeamId = cleanText(teamId);
@@ -313,10 +285,7 @@ export function TeamRoundPackage({ teamId, roundId, experiments, lang }: TeamRou
 
   const query = useQuery({
     queryKey: teamRoundPackageQueryKey(scopedTeamId, scopedRoundId),
-    queryFn: ({ signal }) => fetchJson<TeamRoundPackageResponse>(
-      teamRoundPackageEndpoint(scopedTeamId, scopedRoundId),
-      { signal },
-    ),
+    queryFn: ({ signal }) => getTeamResearchRoundPackage(scopedTeamId, scopedRoundId, { signal }),
     enabled: expanded && canLoad,
     retry: false,
     staleTime: 30_000,
@@ -361,7 +330,7 @@ export function TeamRoundPackage({ teamId, roundId, experiments, lang }: TeamRou
       />
     );
   } else if (query.isError) {
-    const notFound = isFetchJsonHttpError(query.error) && query.error.status === 404;
+    const notFound = isTeamRoundPackageNotFoundError(query.error);
     content = notFound ? (
       <VStateSurface
         tone="empty"

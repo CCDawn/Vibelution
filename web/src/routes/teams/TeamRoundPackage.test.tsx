@@ -6,18 +6,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FetchJsonHttpError } from "../../api/client";
-import type { TeamResearchLedgerExperiment } from "../../api/teamResearchLedger";
-import {
-  TeamRoundPackage,
-  type TeamRoundPackageResponse,
-} from "./TeamRoundPackage";
+import type {
+  TeamResearchLedgerExperiment,
+  TeamRoundPackageResponse,
+} from "../../api/teamResearchLedger";
+import { TeamRoundPackage } from "./TeamRoundPackage";
 
-const fetchJsonMock = vi.hoisted(() => vi.fn());
+const getTeamResearchRoundPackageMock = vi.hoisted(() => vi.fn());
+const isTeamRoundPackageNotFoundErrorMock = vi.hoisted(() => vi.fn());
 
-vi.mock("../../api/client", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../api/client")>();
-  return { ...actual, fetchJson: fetchJsonMock };
-});
+vi.mock("../../api/teamResearchLedger", () => ({
+  getTeamResearchRoundPackage: getTeamResearchRoundPackageMock,
+  isTeamRoundPackageNotFoundError: isTeamRoundPackageNotFoundErrorMock,
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -73,7 +74,11 @@ function experimentCard(experimentId: string) {
 }
 
 beforeEach(() => {
-  fetchJsonMock.mockReset();
+  getTeamResearchRoundPackageMock.mockReset();
+  isTeamRoundPackageNotFoundErrorMock.mockReset();
+  isTeamRoundPackageNotFoundErrorMock.mockImplementation(
+    (error: unknown) => error instanceof FetchJsonHttpError && error.status === 404,
+  );
 });
 
 afterEach(() => {
@@ -141,7 +146,7 @@ describe("TeamRoundPackage", () => {
         },
       ],
     } as unknown as TeamRoundPackageResponse;
-    fetchJsonMock.mockResolvedValue(payload);
+    getTeamResearchRoundPackageMock.mockResolvedValue(payload);
 
     await mount(
       <TeamRoundPackage
@@ -156,12 +161,13 @@ describe("TeamRoundPackage", () => {
     expect(toggle?.textContent).toContain("实验包");
     expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     expect(host?.querySelector('[data-testid="team-round-package-panel"]')).toBeNull();
-    expect(fetchJsonMock).not.toHaveBeenCalled();
+    expect(getTeamResearchRoundPackageMock).not.toHaveBeenCalled();
 
     await clickControl("team-round-package-toggle");
-    await waitFor(() => fetchJsonMock.mock.calls.length === 1);
-    expect(fetchJsonMock).toHaveBeenCalledWith(
-      "/api/teams/team%2Falpha/research-r3/rounds/round%2F01%3Fx/package",
+    await waitFor(() => getTeamResearchRoundPackageMock.mock.calls.length === 1);
+    expect(getTeamResearchRoundPackageMock).toHaveBeenCalledWith(
+      "team/alpha",
+      "round/01?x",
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     await waitFor(() => Boolean(experimentCard("exp-train")));
@@ -226,7 +232,7 @@ describe("TeamRoundPackage", () => {
   });
 
   it("does not count referenced training weights as this round's checkpoint output", async () => {
-    fetchJsonMock.mockResolvedValue({
+    getTeamResearchRoundPackageMock.mockResolvedValue({
       teamId: "team-alpha",
       roundId: "round-01",
       experiments: [
@@ -271,7 +277,7 @@ describe("TeamRoundPackage", () => {
   });
 
   it("renders English labels for package controls, modes, kinds and storage", async () => {
-    fetchJsonMock.mockResolvedValue({
+    getTeamResearchRoundPackageMock.mockResolvedValue({
       teamId: "team-en",
       roundId: "round-en",
       experiments: [{
@@ -310,7 +316,7 @@ describe("TeamRoundPackage", () => {
   });
 
   it("shows a generic failure without leaking details and retries on demand", async () => {
-    fetchJsonMock
+    getTeamResearchRoundPackageMock
       .mockRejectedValueOnce(new Error("RAW /home/secret/package.log failure body"))
       .mockResolvedValueOnce({
         teamId: "team-alpha",
@@ -333,19 +339,19 @@ describe("TeamRoundPackage", () => {
     await clickControl("team-round-package-toggle");
     await waitFor(() => Boolean(host?.querySelector('[data-testid="team-round-package-error"]')));
 
-    expect(fetchJsonMock).toHaveBeenCalledTimes(1);
+    expect(getTeamResearchRoundPackageMock).toHaveBeenCalledTimes(1);
     expect(host?.textContent).toContain("实验包读取失败");
     expect(host?.textContent).not.toContain("/home/secret");
     expect(host?.textContent).not.toContain("failure body");
 
     await clickControl("team-round-package-retry");
     await waitFor(() => Boolean(experimentCard("exp-train")));
-    expect(fetchJsonMock).toHaveBeenCalledTimes(2);
+    expect(getTeamResearchRoundPackageMock).toHaveBeenCalledTimes(2);
     expect(host?.querySelector('[data-testid="team-round-package-error"]')).toBeNull();
   });
 
   it("treats HTTP 404 as unregistered and does not expose the server message", async () => {
-    fetchJsonMock.mockRejectedValueOnce(new FetchJsonHttpError(
+    getTeamResearchRoundPackageMock.mockRejectedValueOnce(new FetchJsonHttpError(
       "not found at /secret/package/path",
       { status: 404, code: "not_found" },
     ));
