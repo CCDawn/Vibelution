@@ -23,6 +23,7 @@ type Props = {
     onTeam: (id: string) => void;
     onDiscussion: () => void;
     onHistory: () => void;
+    onResearchLedger: () => void;
     saving: boolean;
     pending: boolean;
     loading: boolean;
@@ -94,6 +95,8 @@ export function WorkbenchShell(props: Props) {
   const selectStep = (id: string) => { props.onStep(id); props.onInspectorOpen(true); };
   const visibleFlows = props.flows;
   const membersPending = props.membersPending ?? props.teamPending;
+  const hasValidTeam = Boolean(props.teamId) && props.teams.some(team => team.id === props.teamId);
+  const researchLedgerDisabled = !hasValidTeam || Boolean(props.teamPending) || Boolean(props.loading);
 
   const rail = <div className={styles.part1}>
     <div className={styles.part2}>
@@ -112,7 +115,7 @@ export function WorkbenchShell(props: Props) {
     </div>
     <div className={styles.part25}>
       <VNativeButton disabled={membersPending} onClick={() => props.onMembers()} className={styles.part26} aria-label={isZh ? "查看团队成员" : "View team members"}><span className={styles.part27}>{membersPending ? [0,1,2,3].map(index => <VSkeleton key={index} shape="circle" className={styles.pendingAvatar}/>) : props.members.slice(0,6).map((member,index) => <span key={member.id} className={"flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--vui-surface-rail)] text-vui-micro-9 " + (index < 3 ? "bg-[var(--vui-status-info-bg)] text-[var(--accent-cool)]" : "bg-[var(--vui-surface-row)] text-[var(--fg-secondary)]")}>{member.initial}</span>)}</span><span className={styles.part28}><span className={styles.part29}/>{membersPending ? <span className={styles.pendingSummary}><span className={styles.pendingSummaryText}>正在读取成员</span><VSkeleton className={styles.pendingSummaryBar}/></span> : <>{props.members.filter(member => member.available).length} 位成员可用</>}</span></VNativeButton>
-      <div className={styles.part30}><span className={styles.part31}><VButton variant="ghost" className={styles.part32} onClick={props.onDiscussion}>团队讨论</VButton><VButton variant="ghost" className={styles.part32} onClick={props.onHistory}>已有记录</VButton></span></div>
+      <div className={styles.part30}><span className={styles.part58}><VButton variant="ghost" className={styles.part32} onClick={props.onDiscussion}>团队讨论</VButton><VButton variant="ghost" className={styles.part32} onClick={props.onHistory}>已有记录</VButton><VButton variant="ghost" className={styles.part32} isDisabled={researchLedgerDisabled} onClick={props.onResearchLedger}>{isZh ? "科研账本" : "Research ledger"}</VButton></span></div>
     </div>
   </div>;
 

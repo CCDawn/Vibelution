@@ -5,6 +5,7 @@ import historySource from "../routes/teams/TeamResearchHistory.tsx?raw";
 import packageSource from "../routes/teams/TeamRoundPackage.tsx?raw";
 import { FetchJsonHttpError } from "./client";
 import {
+  getTeamResearchHandoff,
   getTeamResearchHistory,
   getTeamResearchHistoryRuns,
   getTeamResearchLedgerWorkflow,
@@ -17,6 +18,13 @@ import {
 } from "./teamResearchLedger";
 
 const fetchJson = vi.hoisted(() => vi.fn());
+
+it("requests just the selected team's handoff and forwards cancellation", async () => {
+  const { signal } = new AbortController();
+  fetchJson.mockResolvedValueOnce({ teamId: "lab a/b" });
+  await expect(getTeamResearchHandoff("lab a/b", { signal })).resolves.toEqual({ teamId: "lab a/b" });
+  expect(fetchJson).toHaveBeenCalledWith("/api/teams/lab%20a%2Fb/research-r3/handoff", { signal });
+});
 
 vi.mock("./client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./client")>();

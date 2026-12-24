@@ -26,3 +26,9 @@ export function workflowTeamDiscussionParams(params: URLSearchParams, teamId: st
   if (roomId) next.set("room", roomId);
   return next;
 }
+
+export function workflowTeamResearchParams(params: URLSearchParams, teamId: string, roomId?: string): URLSearchParams {
+  const next = workflowTeamDiscussionParams(params, teamId, roomId);
+  next.set("teamView", "research");
+  return next;
+}

@@ -1,0 +1,44 @@
+.panel {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--vui-border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--vui-surface-row);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.head strong {
+  margin-inline-end: auto;
+  font-size: var(--vui-font-sm);
+}
+.meta { color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 12px 24px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--vui-border-subtle);
+}
+.columns p {
+  margin: 4px 0 0;
+  color: var(--fg-secondary);
+  line-height: 1.7;
+  white-space: pre-line;
+}
+.columns div + div > strong { display: block; }
+.columns div > div + div { margin-block-start: 10px; }
+.label {
+  display: block;
+  margin-block-end: 4px;
+  color: var(--accent-cool);
+  font-weight: 650;
+}

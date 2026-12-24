@@ -16,12 +16,16 @@ import {
 } from "./TeamResearchLedger";
 
 const getTeamResearchLedgerWorkflow = vi.hoisted(() => vi.fn());
+const getTeamResearchHandoff = vi.hoisted(() => vi.fn());
+const copyHandoff = vi.hoisted(() => vi.fn());
+vi.mock("../../components/vui/lib/clipboard", () => ({ copyTextToClipboard: copyHandoff }));
 const getTeamResearchHistory = vi.hoisted(() => vi.fn());
 const getTeamResearchHistoryRuns = vi.hoisted(() => vi.fn());
 const getTeamResearchRoundPackage = vi.hoisted(() => vi.fn());
 const isTeamRoundPackageNotFoundError = vi.hoisted(() => vi.fn(() => false));
 
 vi.mock("../../api/teamResearchLedger", () => ({
+  getTeamResearchHandoff,
   getTeamResearchLedgerWorkflow,
   getTeamResearchHistory,
   getTeamResearchHistoryRuns,
@@ -272,6 +276,8 @@ function mount(element: React.ReactNode, client = new QueryClient({
 
 beforeEach(() => {
   getTeamResearchLedgerWorkflow.mockReset();
+  getTeamResearchHandoff.mockReset();
+  copyHandoff.mockReset();
   getTeamResearchHistory.mockReset();
   getTeamResearchHistoryRuns.mockReset();
   getTeamResearchRoundPackage.mockReset();
@@ -292,6 +298,57 @@ afterEach(() => {
 });
 
 describe("TeamResearchLedger", () => {
+  const automation = {
+    teamId: ledgerPayload.teamId, roundId: "round-01", nextRoundId: "round-02", stage: "drafted",
+    updatedAt: "2026-12-24T09:15:00Z", knowledgeId: "kitem-123456abcdef", completedLanes: 1, totalLanes: 1,
+  };
+  const current = ledgerPayload.projects[0].rounds[0];
+  const next = { ...current, roundId: "round-02", title: "新对照", status: "draft", objective: "检查顺序", experiments: [] };
+  const handoff = {
+    ...automation, current, next, warnings: [], truncated: false, experiments: current.experiments,
+    package: { available: true, entries: 12, references: 1, logs: 1, checkpoints: 1 },
+  };
+  async function mountForHandoff() {
+    getTeamResearchLedgerWorkflow.mockResolvedValue({ ...ledgerPayload, automation,
+      projects: [{ ...ledgerPayload.projects[0], rounds: [next, current] }],
+    });
+    await mount(<TeamResearchLedger teamId="team-alpha" lang="zh" active />);
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-handoff-toggle"]')));
+    expect(getTeamResearchHandoff).not.toHaveBeenCalled();
+    await clickControl("research-handoff-toggle");
+  }
+
+  it("loads the handoff on demand, copies the verified summary and labels the draft", async () => {
+    getTeamResearchHandoff.mockResolvedValue({ ...handoff, warnings: ["TEXT_TRUNCATED"], truncated: true });
+    copyHandoff.mockResolvedValue(true);
+    await mountForHandoff();
+    const panel = () => host?.querySelector('[data-testid="research-handoff"]');
+    await waitFor(() => Boolean(panel()));
+    expect(panel()?.textContent).toContain("新对照 · 草稿");
+    expect(panel()?.textContent).toContain("实验包 12 项");
+    await clickControl("research-handoff-copy");
+    const packet = copyHandoff.mock.calls[0][0];
+    for (const text of ["team-alpha", "round-01", "exp-001", "round-02", "新对照 · 草稿", "检查顺序", "长文本已节选"]) {
+      expect(packet).toContain(text);
+    }
+    expect(panel()?.textContent).toContain("已复制");
+    await clickControl("research-handoff-toggle");
+    expect(panel()).toBeNull();
+  });
+
+  it.each([
+    { teamId: "other" }, { next: { ...next, roundId: "other" } },
+    { current: { ...current, status: "running" } }, { updatedAt: "2020-01-01T00:00:00Z" },
+    { next: null }, { experiments: [] },
+    { experiments: [{ ...current.experiments[0], experimentId: "other" }] },
+  ])("withholds cross-team or stale handoff %j", async (patch) => {
+    getTeamResearchHandoff.mockResolvedValue({ ...handoff, ...patch });
+    await mountForHandoff();
+    await waitFor(() => Boolean(host?.textContent?.includes("交接资料暂不可用")));
+    expect(host?.querySelector('[data-testid="research-handoff-copy"]')).toBeNull();
+    expect(copyHandoff).not.toHaveBeenCalled();
+  });
+
   it("links the verified workflow to its real round and ignores another team", async () => {
     const automation = {
       teamId: ledgerPayload.teamId, roundId: "round-01", nextRoundId: "", stage: "review_ready",

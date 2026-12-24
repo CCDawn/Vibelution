@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createWorkflow } from "./workflowTemplates";
 import { mergeSavedFlows, missingInputLabels, sameFlowContent } from "./workflowModel";
-import { shouldOfferGenericWorkspace, workflowTeamDiscussionParams, workflowTeamParams } from "./workspaceRouteModel";
+import { shouldOfferGenericWorkspace, workflowTeamDiscussionParams, workflowTeamParams, workflowTeamResearchParams } from "./workspaceRouteModel";
 
 describe("user-owned workflow boundaries", () => {
   it("keeps a new blank flow free of business inputs and research prerequisites", () => {
@@ -52,5 +52,16 @@ describe("user-owned workflow boundaries", () => {
     });
     expect(previous.get("room")).toBe("old-room");
     expect(workflowTeamDiscussionParams(previous, "new-team", "").has("room")).toBe(false);
+  });
+  it("opens the same team's research ledger while clearing stale workflow and conversation focus", () => {
+    const previous = new URLSearchParams("teamId=old&team=old&teamWorkspace=flows&workflowWorkspace=legacy&researchView=workflow&workflowId=old-flow&workflowRunId=old-run&teamConversationTeamId=old&teamConversation=member&teamMember=old&room=old-room&session=old-session&questionId=SCI-1&runId=run-1&challengeQuestion=q&challengeRun=r&agent=old&companion=old");
+    const next = workflowTeamResearchParams(previous, "team-alpha", "room-alpha");
+    expect(Object.fromEntries(next)).toEqual({
+      team: "team-alpha", teamConversationTeamId: "team-alpha",
+      teamConversation: "group", teamView: "research", room: "room-alpha",
+    });
+    expect(previous.get("workflowId")).toBe("old-flow");
+    expect(previous.get("session")).toBe("old-session");
+    expect(workflowTeamResearchParams(previous, "team-alpha", "").has("room")).toBe(false);
   });
 });

@@ -33,7 +33,7 @@ it.each(["team", "flow"])("closes an old launch snapshot when switching %s", asy
   mocks.shell.mockImplementation(() => null); mocks.dialog.mockImplementation(() => null);
   const root = createRoot(document.createElement("div"));
   const render = (teamId: string) => root.render(<GenericWorkflowWorkspace team={{ teamId, members: [] } as unknown as Team}
-    teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} />);
+    teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} onResearchLedger={vi.fn()} />);
   const launchDialog = () => mocks.dialog.mock.calls.filter(([props]) => props.title === "开始一次运行").at(-1)![0];
   try {
     await act(async () => render("team-a"));
@@ -57,7 +57,7 @@ it("opens only the chosen member and closes their profile when switching teams",
   const host = document.createElement("div");
   const root = createRoot(host);
   const render = (teamId: string) => root.render(<GenericWorkflowWorkspace team={{ ...team, teamId }}
-    teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()}/>);
+    teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} onResearchLedger={vi.fn()}/>);
   try {
     await act(async () => render("a"));
     await act(async () => mocks.shell.mock.calls.at(-1)![0].onMembers("editor"));
@@ -94,7 +94,7 @@ it.each(workflowTemplatePreviews)("creates the selected $name template with real
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    await act(async () => root.render(<GenericWorkflowWorkspace team={team} teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()}/>));
+    await act(async () => root.render(<GenericWorkflowWorkspace team={team} teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} onResearchLedger={vi.fn()}/>));
     await act(async () => mocks.shell.mock.calls.at(-1)![0].onTemplate(preview.id));
     const dialog = host.querySelector('[role="dialog"][aria-label="创建你的流程"]')!;
     expect(dialog).not.toBeNull();
@@ -124,7 +124,7 @@ it("localizes flow creation and launch accessibility labels in English", async (
   const root = createRoot(host);
   try {
     await act(async () => root.render(<GenericWorkflowWorkspace team={{ teamId: "real-team", members: [] } as unknown as Team}
-      teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} />));
+      teams={[]} onTeam={vi.fn()} onDiscussion={vi.fn()} onHistory={vi.fn()} onResearchLedger={vi.fn()} />));
     await act(async () => mocks.shell.mock.calls.at(-1)![0].onCreate());
     const createDialog = host.querySelector('[role="dialog"][aria-label="Create your flow"]');
     expect(createDialog).not.toBeNull();

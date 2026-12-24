@@ -10,7 +10,7 @@ import { useTeamsCatalogQueries } from "../useTeamsCatalogQueries";
 import { isChallengeCupResearchWorkflowTeam } from "../teamKindModel";
 import { GenericWorkflowWorkspace } from "./GenericWorkflowWorkspace";
 import { WorkflowWorkspaceLoading } from "./WorkflowWorkspaceLoading";
-import { workflowTeamDiscussionParams, workflowTeamParams } from "./workspaceRouteModel";
+import { workflowTeamDiscussionParams, workflowTeamParams, workflowTeamResearchParams } from "./workspaceRouteModel";
 export function GenericTeamWorkspaceRoute({ forcedTeamId, legacy }: {
     forcedTeamId?: string;
     legacy: ReactNode;
@@ -47,5 +47,5 @@ export function GenericTeamWorkspaceRoute({ forcedTeamId, legacy }: {
         }
         setParams(next);
     };
-    return <GenericWorkflowWorkspace key={teamId} team={workspaceTeam} teams={catalog.visibleTeams.map(item => ({ id: item.teamId, label: item.name }))} onTeam={id => setParams(workflowTeamParams(params, id))} onDiscussion={() => goToTeamView(false)} onHistory={() => goToTeamView(true)}/>;
+    return <GenericWorkflowWorkspace key={teamId} team={workspaceTeam} teams={catalog.visibleTeams.map(item => ({ id: item.teamId, label: item.name }))} onTeam={id => setParams(workflowTeamParams(params, id))} onDiscussion={() => goToTeamView(false)} onHistory={() => goToTeamView(true)} onResearchLedger={() => setParams(workflowTeamResearchParams(params, teamId, team.linkedChatRoomId))}/>;
 }

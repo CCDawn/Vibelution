@@ -46,7 +46,7 @@ const styles = {
   part27: "mb-2 flex -space-x-1.5",
   part28: "flex items-center gap-1.5 text-vui-micro-11 text-[var(--fg-secondary)]",
   part29: "h-1.5 w-1.5 rounded-full bg-[var(--state-success)]",
-  part30: "flex items-center justify-between",
+  part30: "flex min-w-0 flex-wrap items-center gap-1",
   part31: "flex items-center gap-1",
   part32: "!h-7 !min-h-7 !border-transparent !px-1.5 !text-vui-2xs",
   part33: "flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-[var(--vui-border-subtle)] bg-[var(--vui-surface-chat)] px-5 max-sm:h-auto max-sm:min-h-[52px] max-sm:flex-wrap max-sm:gap-2 max-sm:px-3 max-sm:py-2",
@@ -72,5 +72,6 @@ const styles = {
   part55: "flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--state-error)] bg-[var(--vui-status-danger-bg)] px-5 py-2 text-vui-2xs text-[var(--vui-status-danger-fg)]",
   part56: "min-h-0 min-w-0 flex-1",
   part57: "!h-full !min-h-0 !w-full !border-0 !p-0",
+  part58: "flex min-w-0 flex-wrap items-center gap-1",
 } as const;
 export default styles;

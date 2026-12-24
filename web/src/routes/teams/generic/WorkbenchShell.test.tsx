@@ -46,7 +46,7 @@ function shellProps(overrides: Partial<ComponentProps<typeof WorkbenchShell>> = 
     flows: [], runs: [], mode: "design", teamId: "real-team", teams: [{ id: "real-team", label: "实际团队" }],
     members: [], saving: false, pending: false, loading: false, error: "", selectedId: "", dirty: false,
     inspector: null, notice: "", inspectorOpen: false,
-    onTeam: vi.fn(), onDiscussion: vi.fn(), onHistory: vi.fn(), onReload: vi.fn(), onInspectorOpen: vi.fn(),
+    onTeam: vi.fn(), onDiscussion: vi.fn(), onHistory: vi.fn(), onResearchLedger: vi.fn(), onReload: vi.fn(), onInspectorOpen: vi.fn(),
     onMode: vi.fn(), onFlow: vi.fn(), onStep: vi.fn(), onRun: vi.fn(), onSave: vi.fn(), onStart: vi.fn(),
     onStop: vi.fn(), onCreate: vi.fn(), onTemplate: vi.fn(), onAddStep: vi.fn(), onMembers: vi.fn(),
     onArtifact: vi.fn(), onDismiss: vi.fn(), ...overrides,
@@ -206,3 +206,41 @@ it("uses English accessibility labels for shell navigation, member search and ru
   expect(host.querySelector('[role="tablist"][aria-label="Work mode"]')).not.toBeNull();
   expect(host.querySelector('[role="tablist"][aria-label="Run content"]')).not.toBeNull();
 });
+
+it("offers the research ledger directly beside discussion and history for the current team", async () => {
+  const props = shellProps();
+  await render(props);
+  const actions = ["团队讨论", "已有记录", "科研账本"].map(button);
+  expect(actions.every(Boolean)).toBe(true);
+  expect(new Set(actions.map(action => action!.parentElement)).size).toBe(1);
+  await act(async () => actions[2]!.click());
+  expect(props.onResearchLedger).toHaveBeenCalledOnce();
+  expect(props.onDiscussion).not.toHaveBeenCalled();
+  expect(props.onHistory).not.toHaveBeenCalled();
+});
+
+it("localizes the research ledger entry in English", async () => {
+  i18n.lang = "en";
+  const props = shellProps();
+  await render(props);
+  const action = button("Research ledger");
+  expect(action?.disabled).toBe(false);
+  await act(async () => action!.click());
+  expect(props.onResearchLedger).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { label: "a missing team", overrides: { teamId: "missing-team" } },
+  { label: "an empty team", overrides: { teamId: "" } },
+  { label: "a pending team", overrides: { teamPending: true } },
+  { label: "a loading workspace", overrides: { loading: true } },
+] satisfies { label: string; overrides: Partial<ComponentProps<typeof WorkbenchShell>> }[])(
+  "disables the research ledger entry for $label", async ({ overrides }) => {
+    const props = shellProps(overrides);
+    await render(props);
+    const action = button("科研账本");
+    expect(action?.disabled).toBe(true);
+    await act(async () => action!.click());
+    expect(props.onResearchLedger).not.toHaveBeenCalled();
+  },
+);

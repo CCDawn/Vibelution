@@ -8,8 +8,8 @@ from typing import Any, TypeVar
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from core.web.routes.research_r3_models import (
+    ResearchHandoffResponse,
     ResearchLedgerWorkflowResponse,
-    ResearchRoundPackageResponse,
     ResearchR3CandidateCreatePayload,
     ResearchR3DawnChunkPayload,
     ResearchR3DecisionPayload,
@@ -27,12 +27,14 @@ from core.web.routes.research_r3_models import (
     ResearchR3RollbackPayload,
     ResearchR3WorkerDeactivatePayload,
     ResearchR3WorkerRegisterPayload,
+    ResearchRoundPackageResponse,
 )
 from core.web.services import (
+    research_handoff,
     research_history_index,
     research_ledger_projection,
-    research_round_package,
     research_r3_runtime,
+    research_round_package,
     team_service,
 )
 from core.web.services.research_batch_service import (
@@ -77,7 +79,6 @@ from core.web.services.research_registry_service import (
     ResearchRegistrySchemaError,
     ResearchRegistryValidationError,
 )
-
 
 router = APIRouter(tags=["research-r3"])
 _T = TypeVar("_T")
@@ -146,7 +147,7 @@ def _run(operation: Callable[[], _T]) -> _T:
         return operation()
     except HTTPException:
         raise
-    except Exception as error:  # noqa: BLE001 - central service-to-HTTP mapping
+    except Exception as error:
         raise HTTPException(
             status_code=_http_status_for(error),
             detail=str(error).strip() or type(error).__name__,
@@ -164,7 +165,7 @@ def _team_context(team_id: str):
         raise HTTPException(status_code=404, detail=str(error)) from error
     except team_service.TeamServiceError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    except Exception as error:  # noqa: BLE001
+    except Exception as error:
         raise HTTPException(
             status_code=_http_status_for(error),
             detail=str(error).strip() or type(error).__name__,
@@ -199,6 +200,22 @@ def research_r3_workflow(request: Request, team_id: str) -> dict[str, Any]:
     _ensure_team_exists(team_id)
     return _run(
         lambda: research_ledger_projection.read_research_workflow(
+            team_id,
+            research_r4=getattr(request.app.state, "research_r4", None),
+        )
+    )
+
+
+@router.get(
+    "/teams/{team_id}/research-r3/handoff",
+    response_model=ResearchHandoffResponse,
+)
+def research_r3_handoff(request: Request, team_id: str) -> dict[str, Any]:
+    """Return the compact, read-only R3 handoff for one existing team."""
+
+    _ensure_team_exists(team_id)
+    return _run(
+        lambda: research_handoff.read_research_handoff(
             team_id,
             research_r4=getattr(request.app.state, "research_r4", None),
         )

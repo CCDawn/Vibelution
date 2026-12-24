@@ -246,3 +246,71 @@ class ResearchRoundPackageResponse(BaseModel):
         pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$",
     )
     experiments: list[ResearchRoundPackageExperiment] = Field(default_factory=list)
+
+
+ResearchHandoffStage = Literal[
+    "collecting",
+    "verified",
+    "reviewing",
+    "review_ready",
+    "recorded",
+    "drafted",
+    "blocked",
+    "unbound",
+]
+
+
+class ResearchHandoffCurrentRound(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    roundId: str = Field(min_length=1, max_length=128)
+    title: str = Field(max_length=240)
+    status: str = Field(max_length=64)
+
+
+class ResearchHandoffNextRound(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    roundId: str = Field(min_length=1, max_length=128)
+    title: str = Field(max_length=240)
+    status: str = Field(max_length=64)
+    objective: str = Field(max_length=500)
+
+
+class ResearchHandoffExperiment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    experimentId: str = Field(min_length=1, max_length=128)
+    title: str = Field(max_length=240)
+    status: str = Field(max_length=64)
+    reviewSummary: str = Field(max_length=600)
+
+
+class ResearchHandoffPackageSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    available: bool
+    entries: int = Field(ge=0)
+    logs: int = Field(ge=0)
+    checkpoints: int = Field(ge=0)
+    references: int = Field(ge=0)
+
+
+class ResearchHandoffResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    teamId: str = Field(min_length=1, max_length=256)
+    stage: ResearchHandoffStage
+    updatedAt: str = Field(max_length=64)
+    current: ResearchHandoffCurrentRound | None
+    next: ResearchHandoffNextRound | None
+    knowledgeId: str = Field(max_length=64)
+    completedLanes: int = Field(ge=0, le=128)
+    totalLanes: int = Field(ge=0, le=128)
+    experiments: list[ResearchHandoffExperiment] = Field(
+        default_factory=list,
+        max_length=8,
+    )
+    package: ResearchHandoffPackageSummary
+    warnings: list[str] = Field(default_factory=list, max_length=16)
+    truncated: bool

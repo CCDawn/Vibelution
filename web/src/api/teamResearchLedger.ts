@@ -40,6 +40,24 @@ export type TeamResearchLedgerWorkflow = {
   projects: TeamResearchLedgerProject[];
 };
 
+type HandoffRound = Pick<TeamResearchLedgerRound, "roundId" | "title" | "status">;
+export type TeamResearchHandoff = Omit<ResearchAutomation, "roundId" | "nextRoundId" | "stage"> & {
+  stage: ResearchAutomation["stage"] | "unbound";
+  current: HandoffRound | null;
+  next: (HandoffRound & { objective: string }) | null;
+  experiments: TeamResearchLedgerExperiment[];
+  package: { available: boolean; entries: number; logs: number; checkpoints: number; references: number };
+  warnings: string[];
+  truncated: boolean;
+};
+
+export function getTeamResearchHandoff(teamId: string, options?: { signal?: AbortSignal }) {
+  return fetchJson<TeamResearchHandoff>(
+    `/api/teams/${encodeURIComponent(teamId)}/research-r3/handoff`,
+    { signal: options?.signal },
+  );
+}
+
 export type TeamRoundPackageExperimentMode = "training" | "evaluation";
 export type TeamRoundPackageEntryKind =
   | "config"
