@@ -1,6 +1,6 @@
 import type { TeamResearchLedgerWorkflow } from "../../api/teamResearchLedger";
 import { VButton, VStatusChip } from "../../components/vui";
-import styles from "./TeamResearchLedger.module.css";
+import styles from "./TeamResearchWorkflow.module.css";
 
 const phases = {
   collecting: ["回收中", "Collecting"],

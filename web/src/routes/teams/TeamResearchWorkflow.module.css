@@ -1,0 +1,13 @@
+.flowControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 10px;
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .flowControls {
+    align-items: stretch;
+  }
+}

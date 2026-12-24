@@ -261,16 +261,19 @@ function ExpandableText({
     <div className={styles.expandableText} data-expanded={showFull ? "true" : "false"} data-testid={testId}>
       <p className={`${styles.textBody} ${showFull ? "" : styles.textBodyClamped}`}>{text}</p>
       {isLong && !forceExpanded ? (
-        <button
+        <VButton
           type="button"
+          variant="ghost"
+          density="compact"
+          contentLayout="plain"
           className={styles.inlineToggle}
           aria-expanded={expanded}
-          onClick={() => setExpanded((current) => !current)}
+          onPress={() => setExpanded((current) => !current)}
         >
           {expanded
             ? (lang === "zh" ? "收起全文" : "Show less")
             : (lang === "zh" ? "展开全文" : "Show full text")}
-        </button>
+        </VButton>
       ) : null}
     </div>
   );
@@ -649,13 +652,16 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
             {ROUND_FILTER_DEFINITIONS.map((filter) => {
               const selected = statusFilter === filter.id;
               return (
-                <button
+                <VButton
                   key={filter.id}
                   type="button"
+                  variant="ghost"
+                  density="compact"
+                  contentLayout="plain"
                   className={`${styles.filterButton} ${selected ? styles.filterButtonActive : ""}`}
                   aria-pressed={selected}
                   data-testid={`research-ledger-filter-${filter.id}`}
-                  onClick={() => setStatusFilter(filter.id)}
+                  onPress={() => setStatusFilter(filter.id)}
                 >
                   {lang === "zh" ? filter.zh : filter.en}
                   <span
@@ -664,7 +670,7 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
                   >
                     {roundFilterCounts[filter.id]}
                   </span>
-                </button>
+                </VButton>
               );
             })}
           </div>
@@ -686,15 +692,19 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
               onChange={(event) => setSearchQuery(event.currentTarget.value)}
             />
             {searchQuery ? (
-              <button
+              <VButton
                 type="button"
+                variant="ghost"
+                density="compact"
+                contentLayout="plain"
+                isIconOnly
                 className={styles.searchClear}
                 aria-label={lang === "zh" ? "清除科研账本查找" : "Clear research ledger search"}
                 title={lang === "zh" ? "清除查找" : "Clear search"}
-                onClick={() => setSearchQuery("")}
+                onPress={() => setSearchQuery("")}
               >
                 <X size={12} aria-hidden="true" />
-              </button>
+              </VButton>
             ) : null}
           </div>
           {hasActiveViewFilter ? (

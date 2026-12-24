@@ -83,12 +83,13 @@ export function TeamResearchHistory({teamId, lang, onRound}: Props) {
           {!found.length && <p>{zh ? "没有匹配的历史记录" : "No matching records"}</p>}
           {found.slice(start, start + pageSize).map(row => (
             <div className={styles.record} key={row.number} data-history-round={row.number}>
-              <button type="button" className={styles.row} aria-expanded={selected === row.number}
-                onClick={() => select(selected === row.number ? 0 : row.number)}>
+              <VButton type="button" variant="ghost" density="compact" contentLayout="plain"
+                className={styles.row} aria-expanded={selected === row.number}
+                onPress={() => select(selected === row.number ? 0 : row.number)}>
                 <strong>r{row.number}</strong>
                 <span>{row.title || "—"}</span>
                 <span>{levels[row.level][zh ? 0 : 1]} {selected === row.number ? "−" : "+"}</span>
-              </button>
+              </VButton>
               {selected === row.number && <div className={styles.body}>
                 {row.summary && <p>{row.summary}</p>}
                 <span>{row.source}</span>

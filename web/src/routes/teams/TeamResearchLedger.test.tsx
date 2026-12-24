@@ -386,6 +386,48 @@ describe("TeamResearchLedger", () => {
     expect(interactiveLedgerPayload.projects[0].rounds.map((round) => round.roundId)).toEqual(originalRoundOrder);
   });
 
+  it("opens history evidence and toggles a record with accessible VButton controls", async () => {
+    getTeamResearchLedgerWorkflow.mockResolvedValue(ledgerPayload);
+    getTeamResearchHistory.mockResolvedValue({
+      teamId: "team-alpha",
+      records: [
+        {
+          number: 7,
+          title: "历史核验记录",
+          summary: "历史核验摘要",
+          level: "indexed",
+          source: "ledger",
+          roundIds: ["round-01"],
+          runs: 0,
+          files: 0,
+          checkpoints: 0,
+          logs: 0,
+        },
+      ],
+    });
+    await mount(<TeamResearchLedger teamId="team-alpha" lang="zh" active />);
+    await waitFor(() => Boolean(host?.querySelector('[data-testid="research-history"]')));
+
+    const open = host?.querySelector<HTMLButtonElement>(
+      '[data-testid="research-history"] button[aria-expanded="false"]',
+    );
+    expect(open?.textContent).toContain("历史实验目录");
+    await act(async () => {
+      open?.click();
+      await Promise.resolve();
+    });
+    await waitFor(() => Boolean(host?.querySelector('[data-history-round="7"]')));
+
+    const row = host?.querySelector<HTMLButtonElement>('[data-history-round="7"] > button');
+    expect(row?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      row?.click();
+      await Promise.resolve();
+    });
+    expect(row?.getAttribute("aria-expanded")).toBe("true");
+    expect(host?.querySelector('[data-history-round="7"]')?.textContent).toContain("历史核验摘要");
+  });
+
   it("searches rounds, experiments and conclusions while folding long ids and explanations by default", async () => {
     expect(LONG_CONCLUSION.length).toBeGreaterThan(TEAM_RESEARCH_LEDGER_LONG_TEXT_LIMIT);
     getTeamResearchLedgerWorkflow.mockResolvedValue(interactiveLedgerPayload);

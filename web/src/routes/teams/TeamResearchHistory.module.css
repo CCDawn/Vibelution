@@ -25,13 +25,33 @@
   background: transparent;
   overflow-wrap: anywhere;
 }
+button.row {
+  display: grid;
+  grid-template-columns: minmax(46px, auto) minmax(0,1fr) auto;
+  align-items: baseline;
+  justify-content: stretch;
+  justify-self: stretch;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: 6px;
+  border: 0;
+  border-radius: 0;
+  color: var(--fg-primary);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  background: transparent;
+  box-shadow: none;
+}
 button.row, .files summary { cursor: pointer; }
-button.row:hover, button.row[aria-expanded="true"] { color: var(--accent-cool); }
+button.row:hover, button.row[aria-expanded="true"] { color: var(--accent-cool); background: transparent; }
 .body { display: grid; gap: 6px; padding: 6px; overflow-wrap: anywhere; }
 .body p { margin: 0; }
 .files { max-height: 280px; overflow: auto; }
 .files summary { padding-block: 4px; }
 @media (max-width: 620px) {
-  .row { grid-template-columns: auto minmax(0,1fr); }
+  .row, button.row { grid-template-columns: auto minmax(0,1fr); }
   .row > :last-child { grid-column: 2; }
 }

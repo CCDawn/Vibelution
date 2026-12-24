@@ -125,10 +125,12 @@
   min-width: 0;
 }
 
-.filterButton {
+button.filterButton {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 5px;
+  height: auto;
   min-height: 26px;
   padding: 2px 8px;
   border: 1px solid var(--vui-border-subtle);
@@ -139,22 +141,28 @@
   line-height: 1.2;
   cursor: pointer;
   background: var(--vui-surface-row);
+  box-shadow: none;
 }
 
-.filterButton:hover {
+button.filterButton:hover {
   border-color: color-mix(in srgb, var(--accent-cool) 32%, var(--vui-border-subtle));
   color: var(--fg-primary);
+  background: var(--vui-surface-row);
 }
 
-.filterButton:focus-visible {
+button.filterButton:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
 }
 
-.filterButtonActive {
+button.filterButtonActive {
   border-color: color-mix(in srgb, var(--accent-cool) 45%, var(--vui-border-subtle));
   color: var(--fg-primary);
   font-weight: 700;
+  background: color-mix(in srgb, var(--accent-cool) 10%, var(--vui-surface-panel));
+}
+
+button.filterButtonActive:hover {
   background: color-mix(in srgb, var(--accent-cool) 10%, var(--vui-surface-panel));
 }
 
@@ -189,7 +197,7 @@
   transform: translateY(-50%);
 }
 
-.searchClear {
+button.searchClear {
   position: absolute;
   z-index: 1;
   top: 50%;
@@ -197,22 +205,25 @@
   display: grid;
   width: 22px;
   height: 22px;
+  min-height: 0;
   place-items: center;
+  justify-content: center;
   padding: 0;
   border: 0;
   border-radius: var(--radius-control);
   color: var(--fg-tertiary);
   cursor: pointer;
   background: transparent;
+  box-shadow: none;
   transform: translateY(-50%);
 }
 
-.searchClear:hover {
+button.searchClear:hover {
   color: var(--fg-primary);
   background: var(--vui-surface-row-hover);
 }
 
-.searchClear:focus-visible {
+button.searchClear:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
 }
@@ -481,7 +492,13 @@
   -webkit-line-clamp: 2;
 }
 
-.inlineToggle {
+button.inlineToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: fit-content;
+  height: auto;
+  min-height: 0;
   padding: 1px 2px;
   border: 0;
   border-radius: var(--radius-control);
@@ -492,13 +509,15 @@
   line-height: 1.35;
   cursor: pointer;
   background: transparent;
+  box-shadow: none;
 }
 
-.inlineToggle:hover {
+button.inlineToggle:hover {
   color: var(--fg-primary);
+  background: transparent;
 }
 
-.inlineToggle:focus-visible {
+button.inlineToggle:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
 }
