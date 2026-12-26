@@ -237,7 +237,11 @@ export function PlatformVersionRoute() {
                     </td>
                     <td className={styles.tdMuted}>{kindLabel(entry.kind, lang)}</td>
                     <td className={styles.summary}>
-                      <span className={styles.summaryCell}>{entry.summary || entry.head_subject}</span>
+                      <span className={styles.summaryCell}>
+                        {lang === "zh" && entry.kind === "baseline" && entry.summary?.startsWith("Ledger baseline adopted at ")
+                          ? `从 ${entry.version} 开始记录本地版本。`
+                          : entry.summary || entry.head_subject}
+                      </span>
                     </td>
                     <td className={styles.tdTime}>
                       <time dateTime={entry.recorded_at}>{localVersionTime(entry.recorded_at, lang)}</time>

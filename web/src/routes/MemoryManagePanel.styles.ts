@@ -32,7 +32,7 @@ const styles = {
   manageListPanel:
     `manageListPanel ${VUI_WORKBENCH_RAIL_CLASS} grid min-h-0 min-w-0 content-start gap-2 overflow-auto px-2 pb-2 pt-3 text-vui-micro-13`,
   manageSourceFilters:
-    "manageSourceFilters min-w-0 flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden",
+    "manageSourceFilters min-w-0 flex flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden max-[640px]:flex-wrap",
   manageWorkspace:
     "manageWorkspace h-full min-h-0 min-w-0 flex-1 !gap-0 overflow-hidden max-[980px]:!flex-col max-[980px]:!overflow-auto max-[980px]:[&>[data-vui=split-sidebar]]:!w-full max-[980px]:[&>[data-vui=split-sidebar]]:!min-w-0 max-[980px]:[&>[data-vui=split-sidebar]]:!max-w-none max-[980px]:[&>[data-vui=split-sidebar]]:!basis-auto max-[980px]:[&>[data-vui=split-sidebar]]:!min-h-80 max-[980px]:[&>[data-vui=split-main]]:!shrink-0 max-[980px]:[&>[data-vui=split-main]]:!min-h-96 max-[980px]:[&>[role=separator]]:!hidden",
   manageDetailStack: "flex h-full min-h-0 min-w-0 flex-col gap-5 overflow-auto overscroll-contain px-6 py-5 max-[640px]:px-4 [&>.detailPanel]:!h-auto [&>.detailPanel]:!min-h-0 [&>.detailPanel]:!overflow-visible [&>.detailPanel]:!rounded-none [&>.detailPanel]:!border-0 [&>.detailPanel]:!bg-transparent [&>.detailPanel]:!shadow-none",

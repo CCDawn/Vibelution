@@ -66,7 +66,18 @@ describe("shared Launcher update topbar", () => {
     await mount(true);
     expect(host.textContent).toContain("系统托盘");
     expect(host.textContent).not.toContain("更新并重启");
-    await click("重新检测");
+    expect(host.textContent).not.toContain("重新检测");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("lets users recheck unknown tasks from confirmation without requesting a restart", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "unknown" });
+    await mount();
+    await click("更新并重启");
+    expect(button("仍要重启")).toBeTruthy();
+    api.getLauncherFreshness.mockResolvedValue(available);
+    await click("重新检测任务");
+    expect(document.body.textContent).not.toContain("仍要重启");
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
   });
 

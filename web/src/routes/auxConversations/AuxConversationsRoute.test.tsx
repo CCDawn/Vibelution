@@ -518,6 +518,32 @@ describe("AuxConversationsRoute", () => {
     expect(host!.querySelector('section[aria-label="已结束"]')?.textContent).toContain("研究任务：补证据");
   });
 
+  it("omits the selection prompt when there are no tasks to select", async () => {
+    const payload = listPayload({ running: [], ended: { items: [], total: 0, nextCursor: "" } });
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload);
+    await mountRoute("/aux", payload);
+    expect(host!.textContent).not.toContain("选择一个任务查看详情");
+    expect(host!.textContent).toContain("0");
+  });
+
+  it("shows a single compact pane and returns to the task list", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 979px)",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      await mountRoute();
+      expect(host!.textContent).not.toContain("选择一个任务查看详情");
+      await act(async () => button("会话任务：调研资料").click());
+      expect(host!.querySelector('section[aria-label="正在运行"]')).toBeNull();
+      await act(async () => button("返回任务列表").click());
+      expect(host!.querySelector('section[aria-label="正在运行"]')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows a weak empty line for an empty running section", async () => {
     const payload = listPayload({ running: [] });
     runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(payload);

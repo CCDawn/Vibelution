@@ -48,6 +48,7 @@ import { SupervisedWorktreeReviewPanel } from "./SupervisedWorktreeReviewPanel";
 import { migrateLegacyNumericPane } from "../components/layout/paneLayoutPersistence";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import styles from "./SupervisedReviewRoute.styles";
+import { useSinglePane } from "./useSinglePane";
 
 type ReviewDecision = "positive" | "negative" | "discard";
 type ReviewFilter = "all" | "pending" | "positive" | "negative" | "discard";
@@ -354,6 +355,13 @@ export function SupervisedReviewRoute() {
     ? candidateDetailQuery.data
     : null;
   const detailCandidate = selectedCandidateDetail ?? selectedCandidate;
+  const compact = useSinglePane();
+  const [openCandidate, setOpenCandidate] = useState<string | null>(null);
+  const showDetail = compact && Boolean(openCandidate && openCandidate === detailCandidate?.candidateId);
+  function inspectCandidate(id: string) {
+    setSelectedCandidateId(id);
+    if (compact) setOpenCandidate(id);
+  }
   const reviewTabSummaries = {
     approval: {
       status: lang === "zh"
@@ -556,10 +564,10 @@ export function SupervisedReviewRoute() {
       <VListDetailPage
       className={styles.page}
       headerClassName={styles.header}
-      workspaceClassName={styles.workspace}
+      workspaceClassName={compact ? styles.singlePane : styles.workspace}
       columnsClassName=""
       layoutId={REVIEW_LAYOUT_ID}
-      resize={{ sidebar: REVIEW_QUEUE_SIDEBAR }}
+      resize={{ sidebar: REVIEW_QUEUE_SIDEBAR, enabled: !compact }}
       data-vui-recipe="supervised-review-workbench"
       data-vui-domain-recipe="supervised-review-workbench"
       data-vui-layout-id={REVIEW_LAYOUT_ID}
@@ -632,7 +640,7 @@ export function SupervisedReviewRoute() {
           />
         </div>
       )}
-      list={(
+      list={showDetail ? null : (
         <div className={styles.queuePanel} data-vui-region="supervised-review-queue">
           <div className={styles.panelHeader}>
             <div>
@@ -752,11 +760,11 @@ export function SupervisedReviewRoute() {
                       ? `${styles.queueItem} ${styles.queueItemActive}`
                       : styles.queueItem
                   }
-                  onClick={() => setSelectedCandidateId(item.candidateId)}
+                  onClick={() => inspectCandidate(item.candidateId)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      setSelectedCandidateId(item.candidateId);
+                      inspectCandidate(item.candidateId);
                     }
                   }}
                 >
@@ -802,8 +810,11 @@ export function SupervisedReviewRoute() {
           )}
         </div>
       )}
-      detail={(
+      detail={compact && !showDetail ? null : (
         <section className={styles.detailPanel} data-vui-region="supervised-review-detail">
+          {showDetail ? <VButton variant="ghost" onPress={() => setOpenCandidate(null)}>
+            {lang === "zh" ? "返回样本列表" : "Back to samples"}
+          </VButton> : null}
           {detailCandidate ? (
             <>
               <div className={styles.detailHeader}>

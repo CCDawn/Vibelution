@@ -244,8 +244,8 @@ describe("layered reload copy", () => {
     expect(assistantHostReloadBannerCopy("en").title).toContain("Personal assistant");
     expect(updateBannerAssistantReloadLabel("zh")).toBe("重载个人助理");
     expect(updateBannerAssistantReloadLabel("en")).toBe("Reload personal assistant");
-    expect(assistantHostBusyNote("zh")).toBe("个人助理正在处理任务，结束后会自动重载。");
-    expect(assistantHostBusyNote("en")).toContain("automatically once idle");
+    expect(assistantHostBusyNote("zh")).toBe("个人助理正在处理任务。空闲后会尝试自动重载，也可稍后手动重试。");
+    expect(assistantHostBusyNote("en")).toContain("try to reload when idle");
     expect(assistantHostReloadFailedNote("zh")).toBe("重载个人助理失败，可稍后重试");
     expect(assistantHostReloadFailedNote("en")).toContain("Failed to reload the personal assistant");
   });

@@ -117,6 +117,16 @@ describe("PlatformVersionRoute live reading", () => {
     });
   }
 
+  it("translates generated ledger baseline summaries in Chinese", async () => {
+    const data = snapshot("8.7.3");
+    Object.assign(data.entries[0], { kind: "baseline", summary: "Ledger baseline adopted at 8.7.3." });
+    api.fetchPlatformVersionSnapshot.mockResolvedValue(data);
+    await renderRoute();
+    await flushUi();
+    expect(host.textContent).toContain("从 8.7.3 开始记录本地版本。");
+    expect(host.textContent).not.toContain("Ledger baseline");
+  });
+
   function statusText(): string {
     return host.querySelector('[data-vui="status-chip"]')?.textContent?.trim() ?? "";
   }

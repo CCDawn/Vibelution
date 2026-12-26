@@ -44,6 +44,7 @@ const styles = {
     `flex min-h-[var(--vui-control-height-md)] min-w-0 items-center justify-between gap-2 px-2 py-1.5 max-[980px]:flex-col max-[980px]:items-start ${reviewRowSurfaceSoft}`,
   lifecyclePills: "flex flex-wrap justify-end gap-2 max-[980px]:justify-start",
   // Recipe owns resize (layoutId); keep min/fill/overflow only. Fallback grid for non-resize paths.
+  singlePane: "min-w-0 max-w-full grid-cols-1 overflow-x-hidden overflow-y-auto [&>main:empty]:hidden [&>aside]:min-w-0",
   workspace:
     `min-h-0 min-w-0 max-w-full flex-1 overflow-hidden overflow-x-hidden max-[980px]:overflow-y-visible max-[980px]:overflow-x-hidden ${vuiWorkspaceFillClass}`,
   // Placement-only residual for layout gate; recipe uses VSplitWorkspace handles.

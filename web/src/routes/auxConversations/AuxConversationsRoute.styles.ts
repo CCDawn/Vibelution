@@ -73,6 +73,7 @@ const styles = {
   kindFilterLabelClass,
   iconButtonClass,
   workspaceClass,
+  singlePane: "min-h-0 min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden px-2 pb-2 [&>main:empty]:hidden [&>aside]:h-full [&>main]:h-full [&>aside>section]:h-full [&>main>section]:h-full",
   paneClass,
   taskPaneClass,
   panelHeaderClass,

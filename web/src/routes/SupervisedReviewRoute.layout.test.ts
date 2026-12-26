@@ -52,9 +52,9 @@ describe("SupervisedReviewRoute layout contract", () => {
     const detailPanelClass = routeStyle("detailPanel");
 
     expect(routeSource).toContain("VListDetailPage");
-    expect(routeSource).toContain("workspaceClassName={styles.workspace}");
+    expect(routeSource).toContain("workspaceClassName={compact ? styles.singlePane : styles.workspace}");
     expect(routeSource).toContain("layoutId={REVIEW_LAYOUT_ID}");
-    expect(routeSource).toContain("resize={{ sidebar: REVIEW_QUEUE_SIDEBAR }}");
+    expect(routeSource).toContain("resize={{ sidebar: REVIEW_QUEUE_SIDEBAR, enabled: !compact }}");
     expect(routeSource).toContain('data-vui-domain-recipe="supervised-review-workbench"');
     expect(routeSource).toContain("list={");
     expect(routeSource).toContain("detail={");

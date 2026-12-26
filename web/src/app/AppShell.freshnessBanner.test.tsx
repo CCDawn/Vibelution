@@ -227,6 +227,26 @@ describe("layered freshness banner in the workbench shell", () => {
     expect(document.body.querySelector("[data-badge-action='restart']")).toBeNull();
   });
 
+  it("hides the same desktop update but announces a different build", async () => {
+    const target = { current: false, shellStale: true, updateAvailable: true, headShort: "1234", availableBuild: { id: "desktop-one" } };
+    vi.stubGlobal("vibelutionLauncher", {
+      showLauncherWindow: vi.fn(),
+      getLauncherFreshness: vi.fn(async () => ({ ...target })),
+    });
+    await mountShell({ health: { servingRelease: "same", activeRelease: "same" }, freshness: freshnessPayload("none") });
+    await click("有更新");
+    await click("暂不提醒");
+    expect(document.body.textContent).not.toContain("暂不提醒");
+    expect(container!.querySelector('[aria-label="更新通知"]')).toBeNull();
+    await act(async () => { await client!.invalidateQueries(); });
+    await advanceClock(20);
+    expect(container!.querySelector('[aria-label="更新通知"]')).toBeNull();
+    target.availableBuild = { id: "desktop-two" };
+    await act(async () => { await client!.invalidateQueries(); });
+    await advanceClock(20);
+    expectBanner("有更新");
+  });
+
   it("reload notice dismisses for this page session and stays dismissible across polls", async () => {
     await mountShell({
       health: { servingRelease: "release-serving", activeRelease: "release-active" },
@@ -275,7 +295,7 @@ describe("assistant-host reload banner in the workbench shell", () => {
     await click("有更新");
     expect(document.body.textContent).toContain("个人助理需要重载才能用上新代码");
     await click("重载个人助理");
-    expect(document.body.textContent).toContain("个人助理正在处理任务，结束后会自动重载");
+    expect(document.body.textContent).toContain("个人助理正在处理任务。空闲后会尝试自动重载");
     // No freshness refetch was demanded by a busy outcome.
     expect(consoleWarn).not.toHaveBeenCalledWith("[update] assistant host reload failed", expect.anything());
   });

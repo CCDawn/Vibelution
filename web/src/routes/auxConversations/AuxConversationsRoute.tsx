@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, StopCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSinglePane } from "../useSinglePane";
 import { useSearchParams } from "react-router-dom";
 
 import {
@@ -317,6 +318,9 @@ export function AuxConversationsRoute() {
   }, [endedCursor, kindParam, loadingMore]);
 
   const initialLoad = listQuery.isLoading && !payload;
+  const compact = useSinglePane();
+  const listOnly = !requestedTaskId && (compact || (!initialLoad && !listedTasks.length));
+  const detailOnly = compact && Boolean(requestedTaskId);
   const kindOptions = useMemo(
     () => [
       { id: ALL_KIND_KEY, label: copy.allKinds },
@@ -545,9 +549,10 @@ export function AuxConversationsRoute() {
       ariaLabel={copy.title}
       className={styles.routeClass}
       headerClassName={styles.headerClass}
-      workspaceClassName={styles.workspaceClass}
+      workspaceClassName={listOnly || detailOnly ? styles.singlePane : styles.workspaceClass}
       columnsClassName=""
       layoutId={WORKBENCH_LAYOUT_IDS.auxConversations}
+      resize={{ enabled: !listOnly && !detailOnly }}
       data-vui-domain-recipe="aux-conversations-workbench"
       title={copy.title}
       actions={initialLoad ? undefined : (
@@ -572,7 +577,7 @@ export function AuxConversationsRoute() {
           />
         </VActionGroup>
       )}
-      list={(
+      list={detailOnly ? null : (
         <VSurface as="section" ariaLabel={copy.taskList} className={styles.taskPaneClass} elevation="panel" padding="none" tone="rail">
           <div className={styles.panelHeaderClass}>
             <div>
@@ -587,8 +592,11 @@ export function AuxConversationsRoute() {
           </div>
         </VSurface>
       )}
-      detail={(
+      detail={listOnly ? null : (
         <VSurface as="section" ariaLabel={copy.detail} className={styles.detailPaneClass} elevation="panel" padding="compact" tone="panel">
+          {detailOnly ? <VButton variant="ghost" onPress={() => updateSelectedTaskId("")}>
+            {lang === "zh" ? "返回任务列表" : "Back to tasks"}
+          </VButton> : null}
           {detailPaneContent}
         </VSurface>
       )}
