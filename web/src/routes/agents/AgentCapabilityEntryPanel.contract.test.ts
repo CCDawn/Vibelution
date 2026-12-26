@@ -54,6 +54,19 @@ describe("Agent capability entry contract", () => {
     expect(api).toContain("draftAllowlistEligible");
   });
 
+  it("presents diagnostics in user-facing language", () => {
+    const panel = read("./AgentCapabilityEntryPanel.tsx");
+
+    expect(panel).toContain("probeStatusLabel");
+    expect(panel).toContain("probeCheckLabel");
+    expect(panel).toContain("permissionPresetLabel");
+    expect(panel).toContain("只保存能力模板选择");
+    expect(panel).not.toContain("仅写入 Agent metadata.capabilityTemplateId");
+    expect(panel).not.toContain("PATCH");
+    expect(panel).not.toContain("raw log");
+    expect(panel).not.toContain("WorkRun 快照");
+  });
+
   it("hands staged tools to the real Tools editor without saving or mutating the legacy AgentsRoute draft", () => {
     const route = read("../AgentsRoute.tsx");
     const toolsRoute = read("../ToolsRoute.tsx");

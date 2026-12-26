@@ -48,23 +48,134 @@ function templateTitle(snapshot: AgentCapabilitySnapshot | undefined, templateId
   return label(lang, template.label, template.labelEn);
 }
 
+function permissionTierLabel(value: string, lang: "zh" | "en") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "";
+  const labels: Record<string, [string, string]> = {
+    low: ["低权限", "Low access"],
+    medium: ["中权限", "Medium access"],
+    high: ["高权限", "High access"],
+  };
+  const pair = labels[normalized];
+  return pair ? label(lang, pair[0], pair[1]) : value;
+}
+
+function accessValueLabel(value: string, lang: "zh" | "en") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "-";
+  const zh: Record<string, string> = {
+    none: "禁止",
+    restricted: "受限",
+    full: "完全允许",
+    inherit: "沿用全局",
+    controlled: "受控",
+    workspace: "仅工作区内",
+  };
+  const en: Record<string, string> = {
+    none: "Off",
+    restricted: "Restricted",
+    full: "Allowed",
+    inherit: "Inherit",
+    controlled: "Controlled",
+    workspace: "Workspace only",
+  };
+  return (lang === "zh" ? zh : en)[normalized] ?? value;
+}
+
+function permissionPresetLabel(value: string, lang: "zh" | "en") {
+  const normalized = String(value || "").trim().toLowerCase();
+  if (!normalized) return "-";
+  const zh: Record<string, string> = {
+    request_approval: "请求批准",
+    auto_review: "自动审查",
+    full_access: "完全访问",
+  };
+  const en: Record<string, string> = {
+    request_approval: "Request approval",
+    auto_review: "Auto review",
+    full_access: "Full access",
+  };
+  return (lang === "zh" ? zh : en)[normalized] ?? value;
+}
+
+function probeStatusLabel(status: string, lang: "zh" | "en") {
+  const labels: Record<string, [string, string]> = {
+    pass: ["通过", "Passed"],
+    warn: ["需留意", "Needs attention"],
+    fail: ["未通过", "Failed"],
+  };
+  const pair = labels[status] ?? [status, status];
+  return label(lang, pair[0], pair[1]);
+}
+
+function executableProbeStatusLabel(status: string, lang: "zh" | "en") {
+  const labels: Record<string, [string, string]> = {
+    ok: ["版本已确认", "Version verified"],
+    missing: ["缺失", "Missing"],
+    timeout: ["检查超时", "Timed out"],
+    error: ["检查失败", "Check failed"],
+  };
+  const pair = labels[status] ?? [status, status];
+  return label(lang, pair[0], pair[1]);
+}
+
+function probeCheckLabel(checkId: string, snapshot: AgentCapabilitySnapshot | undefined, lang: "zh" | "en") {
+  if (checkId.startsWith("executable:")) {
+    const executableId = checkId.slice("executable:".length);
+    const executable = snapshot?.environment.executables.find((item) => item.id === executableId);
+    return `${label(lang, "命令", "Command")} ${executable?.label || executableId}`;
+  }
+  const labels: Record<string, [string, string]> = {
+    workspace_readable: ["工作区可读", "Workspace readable"],
+    workspace_writable: ["工作区可写", "Workspace writable"],
+    policy_network: ["网络访问", "Network access"],
+    policy_write_scope: ["可写目录", "Writable folders"],
+  };
+  const pair = labels[checkId];
+  return pair ? label(lang, pair[0], pair[1]) : checkId;
+}
+
+function gapTitle(gap: AgentCapabilityGap, lang: "zh" | "en") {
+  if (gap.code === "executable_missing") {
+    return gap.detail
+      ? label(lang, `缺少 ${gap.detail}`, `Missing ${gap.detail}`)
+      : label(lang, "缺少本机命令", "Missing local command");
+  }
+  if (gap.toolName) return gap.toolName;
+  const labels: Record<string, [string, string]> = {
+    workspace_missing: ["工作区不存在", "Workspace missing"],
+    workspace_unreadable: ["工作区不可读", "Workspace unreadable"],
+    workspace_readonly: ["工作区不可写", "Workspace is read-only"],
+    policy_network_disabled: ["网络访问已关闭", "Network access is off"],
+    policy_write_scope_missing: ["未设置可写目录", "No writable folder set"],
+  };
+  const pair = labels[gap.code];
+  return pair ? label(lang, pair[0], pair[1]) : gap.code;
+}
+
+function gapDetail(gap: AgentCapabilityGap) {
+  if (gap.code === "executable_missing") return "";
+  if (gap.code === "policy_network_disabled" || gap.code === "policy_write_scope_missing") return "";
+  return gap.detail || "";
+}
+
 function gapAdvice(gap: AgentCapabilityGap, lang: "zh" | "en") {
   const advice: Record<string, [string, string]> = {
     open_tool_center: [
-      "到工具中心检查注册、启用和暴露状态，再刷新诊断。",
-      "Check registration, enablement, and visibility in the Tool Center, then refresh.",
+      "到工具中心确认该工具已登记、启用并可用，然后重新检查。",
+      "Check in the Tool Center that this tool is registered, enabled, and available, then check again.",
     ],
     fix_dependency: [
-      "修复该工具声明的运行依赖，再刷新诊断。",
-      "Repair the dependency declared by this tool, then refresh diagnostics.",
+      "先补齐该工具需要的运行依赖，然后重新检查。",
+      "Install or repair the dependency this tool needs, then check again.",
     ],
     review_permissions: [
-      "到该 Agent 的配置或工具权限中单独审查；应用能力模板不会自动授予权限。",
+      "到该 Agent 的配置里单独审查工具权限；应用能力模板不会自动授予权限。",
       "Review this Agent's configuration or tool permissions separately. Applying a template grants nothing.",
     ],
     install_dependency: [
-      "安装缺失的本地命令并确认 PATH，再运行轻量探测。",
-      "Install the missing local command, confirm PATH, then run the lightweight probe.",
+      "安装缺失的本机命令并确认已加入 PATH，然后再运行一次本机检查。",
+      "Install the missing local command, make sure it is on PATH, then check this machine again.",
     ],
     review_workspace: [
       "检查 Agent 工作区路径是否存在，以及当前进程的读取或写入权限。",
@@ -72,8 +183,8 @@ function gapAdvice(gap: AgentCapabilityGap, lang: "zh" | "en") {
     ],
   };
   const pair = advice[gap.actionKind] ?? [
-    "检查对应配置项并重新运行诊断。",
-    "Review the related setting and rerun diagnostics.",
+    "检查对应配置项后重新检查。",
+    "Review the related setting and check again.",
   ];
   return label(lang, pair[0], pair[1]);
 }
@@ -174,7 +285,7 @@ export function AgentCapabilityEntryPanel({
         nextSnapshot,
       );
       setActionMessage(
-        label(lang, "轻量探测已完成，未执行 Agent 工具，也未发起网络请求。", "Lightweight probe finished without running Agent tools or making network requests."),
+        label(lang, "本机检查已完成，没有调用 Agent 工具，也没有发起网络请求。", "Machine check finished without running Agent tools or making network requests."),
       );
     },
   });
@@ -240,25 +351,25 @@ export function AgentCapabilityEntryPanel({
         data-vui="agent-capability-entry"
       >
         <div className={styles.entryCopy}>
-          <strong>{label(lang, "能力模板与环境诊断", "Capability template & environment")}</strong>
+          <strong>{label(lang, "能力模板与运行环境", "Capabilities & environment")}</strong>
           <span>
             {snapshot
               ? label(
                   lang,
-                  `${activeTemplateLabel} · 必需工具 ${diagnostic?.readiness.requiredReady ?? 0}/${diagnostic?.readiness.requiredTotal ?? 0} · 本机环境已采集`,
-                  `${activeTemplateLabel} · required tools ${diagnostic?.readiness.requiredReady ?? 0}/${diagnostic?.readiness.requiredTotal ?? 0} · local environment captured`,
+                  `${activeTemplateLabel} · 必需工具 ${diagnostic?.readiness.requiredReady ?? 0}/${diagnostic?.readiness.requiredTotal ?? 0} 就绪 · 已读取本机环境`,
+                  `${activeTemplateLabel} · required tools ${diagnostic?.readiness.requiredReady ?? 0}/${diagnostic?.readiness.requiredTotal ?? 0} ready · local environment collected`,
                 )
               : snapshotQuery.isError
-                ? label(lang, "诊断暂不可用，可重试。", "Diagnostics are unavailable. Retry from the panel.")
-                : label(lang, "正在读取工具策略、注册状态与本机环境…", "Reading tool policy, registration state, and local environment…")}
+                ? label(lang, "暂时读不到能力与环境信息，可点开重试。", "Capabilities and environment are unavailable. Open to retry.")
+                : label(lang, "正在读取工具配置、安装状态与本机环境…", "Reading tool setup, installation state, and local environment…")}
           </span>
         </div>
         <div className={styles.entryActions}>
           {snapshot && diagnostic ? (
             <VStatusChip tone={diagnostic.status === "ready" ? "success" : "warning"}>
               {diagnostic.status === "ready"
-                ? label(lang, "能力就绪", "Capable")
-                : label(lang, "有待处理项", "Needs attention")}
+                ? label(lang, "能力齐全", "Ready")
+                : label(lang, "有缺项", "Needs attention")}
             </VStatusChip>
           ) : null}
           <VButton
@@ -268,7 +379,7 @@ export function AgentCapabilityEntryPanel({
             onPress={openPanel}
             data-vui="agent-capability-open"
           >
-            {label(lang, "打开能力诊断", "Open capability diagnostics")}
+            {label(lang, "查看能力与环境", "Review capabilities")}
           </VButton>
         </div>
       </VSurface>
@@ -277,22 +388,22 @@ export function AgentCapabilityEntryPanel({
         open={open}
         onOpenChange={setOpen}
         size="lg"
-        title={label(lang, `能力模板、环境与诊断 · ${agentName}`, `Capability template, environment & diagnostics · ${agentName}`)}
+        title={label(lang, `能力模板与运行环境 · ${agentName}`, `Capability template & environment · ${agentName}`)}
         description={label(
           lang,
-          "模板只记录能力目标。应用模板不会授予新工具，也不会修改现有工具策略、权限预设、网络、写入范围或审批要求。",
-          "A template records a capability goal only. Applying it grants no tools and does not change tool policy, permission preset, network, write scope, or approvals.",
+          "模板只记录 Agent 的能力目标。应用模板不会授予新工具，也不会改动现有工具权限、网络访问、写入范围或审批设置。",
+          "A template records the Agent's capability goal only. Applying it grants no new tools and leaves tool permissions, network access, write scope, and approvals unchanged.",
         )}
         contentClassName={styles.dialogContent}
         data-vui="agent-capability-dialog"
       >
         <div className={styles.dialogRoot}>
           {snapshotQuery.isPending && !snapshot ? (
-            <p className={styles.muted}>{label(lang, "正在加载能力诊断…", "Loading capability diagnostics…")}</p>
+            <p className={styles.muted}>{label(lang, "正在读取能力与环境…", "Loading capabilities and environment…")}</p>
           ) : null}
           {snapshotQuery.isError && !snapshot ? (
             <VSurface tone="card" padding="compact" className={styles.errorPanel}>
-              <strong>{label(lang, "无法读取能力诊断", "Unable to load capability diagnostics")}</strong>
+              <strong>{label(lang, "暂时无法读取能力与环境", "Unable to load capabilities and environment")}</strong>
               <p>{snapshotQuery.error instanceof Error ? snapshotQuery.error.message : String(snapshotQuery.error)}</p>
               <VButton type="button" variant="secondary" density="compact" onPress={() => { void snapshotQuery.refetch(); }}>
                 {label(lang, "重试", "Retry")}
@@ -309,7 +420,7 @@ export function AgentCapabilityEntryPanel({
                       {label(lang, "当前已应用", "Applied")}：
                       {appliedTemplateId
                         ? templateTitle(snapshot, appliedTemplateId, lang)
-                        : label(lang, "未应用（仅诊断推荐模板）", "None (diagnosing recommended template)")}
+                        : label(lang, "未应用（当前按推荐模板检查）", "None (checking with the recommended template)")}
                       {" · "}
                       {label(lang, "推荐", "Recommended")}：
                       {templateTitle(snapshot, snapshot.recommendedTemplateId, lang)}
@@ -317,8 +428,8 @@ export function AgentCapabilityEntryPanel({
                   </div>
                   <VStatusChip tone={diagnostic?.status === "ready" ? "success" : "warning"}>
                     {diagnostic?.status === "ready"
-                      ? label(lang, "必需项就绪", "Required items ready")
-                      : label(lang, "存在缺项", "Gaps detected")}
+                      ? label(lang, "必需项齐全", "Required items ready")
+                      : label(lang, "有缺项", "Gaps found")}
                   </VStatusChip>
                 </div>
                 <div className={styles.templateGrid}>
@@ -355,8 +466,8 @@ export function AgentCapabilityEntryPanel({
                   <p>
                     {label(
                       lang,
-                      "选定模板只决定下方诊断口径。应用时需要再次确认，并仅写入 Agent metadata.capabilityTemplateId。",
-                      "The selected template only drives diagnostics below. Applying requires a second confirmation and writes only metadata.capabilityTemplateId.",
+                      "选中的模板只决定下方检查哪些能力。应用前会再次确认，只保存该 Agent 的模板选择，不改动工具权限。",
+                      "The selected template only decides what is checked below. Applying asks for confirmation and saves only this Agent's template choice without changing tool permissions.",
                     )}
                   </p>
                   <VButton
@@ -369,7 +480,7 @@ export function AgentCapabilityEntryPanel({
                     }}
                     data-vui="agent-capability-apply-candidate"
                   >
-                    {label(lang, "检查并确认应用", "Review and apply")}
+                    {label(lang, "确认并应用模板", "Review and apply")}
                   </VButton>
                 </div>
                 {applyBlockedReason ? <p className={styles.warningText}>{applyBlockedReason}</p> : null}
@@ -385,16 +496,16 @@ export function AgentCapabilityEntryPanel({
                 <div className={styles.sectionHeader}>
                   <div>
                     <strong>
-                      {label(lang, `2. 能力诊断 · ${activeTemplateLabel}`, `2. Capability diagnostics · ${activeTemplateLabel}`)}
+                      {label(lang, `2. 能力检查 · ${activeTemplateLabel}`, `2. Capability check · ${activeTemplateLabel}`)}
                     </strong>
                     <span>
-                      {label(lang, "沿用当前工具策略与真实注册状态；授权判断由统一工具授权服务计算。", "Uses the current tool policy and live registration state through the shared authorization service.")}
+                      {label(lang, "按当前工具权限和实际安装状态检查；是否可用仍由统一授权规则决定。", "Checked against current tool permissions and live installation state; the shared authorization rules decide what is allowed.")}
                     </span>
                   </div>
                   <VStatusChip tone={diagnostic?.status === "ready" ? "success" : "warning"}>
                     {label(lang, "必需", "Required")} {diagnostic?.readiness.requiredReady ?? 0}/{diagnostic?.readiness.requiredTotal ?? 0}
                     {" · "}
-                    {label(lang, "偏好", "Preferred")} {diagnostic?.readiness.preferredReady ?? 0}/{diagnostic?.readiness.preferredTotal ?? 0}
+                    {label(lang, "推荐", "Preferred")} {diagnostic?.readiness.preferredReady ?? 0}/{diagnostic?.readiness.preferredTotal ?? 0}
                   </VStatusChip>
                 </div>
                 {snapshot ? (
@@ -405,7 +516,7 @@ export function AgentCapabilityEntryPanel({
                 ) : null}
                 {diagnostic?.authorizationError ? (
                   <p className={styles.warningText}>
-                    {label(lang, "授权服务返回错误，以下诊断仅供参考：", "Authorization evaluation failed; diagnostics are partial:")}
+                    {label(lang, "暂时无法完成权限检查，以下结果仅供参考：", "Permissions could not be fully evaluated; results below are for reference only:")}
                     {" "}{diagnostic.authorizationError}
                   </p>
                 ) : null}
@@ -415,11 +526,11 @@ export function AgentCapabilityEntryPanel({
                       <div className={styles.toolCopy}>
                         <strong>{tool.name}</strong>
                         <span>
-                          {tool.role === "required" ? label(lang, "必需", "Required") : label(lang, "偏好", "Preferred")}
-                          {tool.permissionTier ? ` · ${tool.permissionTier}` : ""}
+                          {tool.role === "required" ? label(lang, "必需", "Required") : label(lang, "推荐", "Preferred")}
+                          {tool.permissionTier ? ` · ${permissionTierLabel(tool.permissionTier, lang)}` : ""}
                           {tool.registered
-                            ? ` · ${tool.enabled ? label(lang, "已启用", "Enabled") : label(lang, "未启用", "Disabled")}`
-                            : ` · ${label(lang, "未注册", "Unregistered")}`}
+                            ? ` · ${tool.enabled ? label(lang, "已安装并启用", "Installed and enabled") : label(lang, "已安装未启用", "Installed but disabled")}`
+                            : ` · ${label(lang, "未在工具中心登记", "Not registered in Tool Center")}`}
                         </span>
                         {tool.detail ? <small>{tool.detail}</small> : null}
                       </div>
@@ -428,17 +539,17 @@ export function AgentCapabilityEntryPanel({
                   ))}
                 </div>
                 <div className={styles.gapBlock}>
-                  <strong>{label(lang, "缺项与修复建议", "Gaps and remediation")}</strong>
+                  <strong>{label(lang, "待补项目与建议", "What to fix")}</strong>
                   {diagnostic?.gaps.length ? diagnostic.gaps.map((gap, index) => (
                     <div key={`${gap.code}:${gap.toolName || gap.source}:${index}`} className={styles.gapRow}>
                       <div>
-                        <strong>{gap.toolName || gap.code}</strong>
-                        <span>{gap.detail || gap.code}</span>
+                        <strong>{gapTitle(gap, lang)}</strong>
+                        {gapDetail(gap) ? <span>{gapDetail(gap)}</span> : null}
                       </div>
                       <p>{gapAdvice(gap, lang)}</p>
                     </div>
                   )) : (
-                    <p className={styles.successText}>{label(lang, "未发现缺项。", "No gaps detected.")}</p>
+                    <p className={styles.successText}>{label(lang, "没有发现缺项。", "No gaps found.")}</p>
                   )}
                 </div>
 
@@ -455,8 +566,8 @@ export function AgentCapabilityEntryPanel({
                       <span>
                         {label(
                           lang,
-                          "仅列出已注册、已启用、且只因 allowedTools 未列入而被拒的模板工具。勾选后会打开该 Agent 的工具配置并填入草稿；不会修改 blockedTools，也不会放宽网络、审批、路径或写入范围。",
-                          "Lists only registered, active template tools denied solely because they are absent from allowedTools. Selected tools open this Agent's tool configuration with a staged draft; blockedTools, network, approvals, paths, and write scopes stay unchanged.",
+                          "只列出已安装、已启用、仅因当前允许清单未包含而被拦下的工具。勾选后会打开该 Agent 的工具配置并填入草稿；不会改动禁用清单，也不会放宽网络、审批、路径或写入范围。",
+                          "Lists only installed, enabled template tools blocked solely because the allowlist does not include them yet. Selected tools open this Agent's tool editor as a draft; the blocklist, network, approvals, paths, and write scopes stay unchanged.",
                         )}
                       </span>
                     </div>
@@ -502,10 +613,10 @@ export function AgentCapabilityEntryPanel({
                             <span className={styles.draftToolCopy}>
                               <strong>{tool.name}</strong>
                               <small>
-                                {tool.role === "required" ? label(lang, "必需", "Required") : label(lang, "偏好", "Preferred")}
-                                {tool.permissionTier ? ` · ${tool.permissionTier}` : ""}
+                                {tool.role === "required" ? label(lang, "必需", "Required") : label(lang, "推荐", "Preferred")}
+                                {tool.permissionTier ? ` · ${permissionTierLabel(tool.permissionTier, lang)}` : ""}
                                 {tool.requiresExplicitAllow ? ` · ${label(lang, "需显式允许", "Explicit allow required")}` : ""}
-                                {` · ${label(lang, "仅加入 allowedTools", "Adds to allowedTools only")}`}
+                                {` · ${label(lang, "仅加入允许清单", "Adds to allowlist only")}`}
                               </small>
                             </span>
                           </VCheckbox>
@@ -513,7 +624,7 @@ export function AgentCapabilityEntryPanel({
                       </div>
 
                       <div className={styles.draftManifest} role="status">
-                        <strong>{label(lang, "将新增到 allowedTools 的清单", "Will be added to allowedTools")}</strong>
+                        <strong>{label(lang, "将加入允许清单的工具", "Tools to add to the allowlist")}</strong>
                         {draftPlan.additions.length ? (
                           <div className={styles.draftToolAdditions}>
                             {draftPlan.additions.map((name) => <code key={name}>{name}</code>)}
@@ -529,8 +640,8 @@ export function AgentCapabilityEntryPanel({
                         <p className={styles.probeNotice}>
                           {label(
                             lang,
-                            "当前 allowedTools 是显式空白名单。保存后只允许本次新增的工具，其他工具仍会被拒绝。",
-                            "allowedTools is currently an explicit empty allowlist. After saving, only the newly added tools are allowed and every other tool stays denied.",
+                            "当前允许清单为空。保存后仅允许本次新增的工具，其他工具仍会被拒绝。",
+                            "The allowlist is currently empty. After saving, only the tools added here are allowed; all other tools stay denied.",
                           )}
                         </p>
                       ) : null}
@@ -538,8 +649,8 @@ export function AgentCapabilityEntryPanel({
                         <p className={styles.warningText}>
                           {label(
                             lang,
-                            "当前工具策略草稿还有未保存修改。此操作只在现有草稿上合并 allowedTools，其余草稿字段保持不变。",
-                            "The tool policy draft has unsaved changes. This action only merges allowedTools into that draft and preserves every other draft field.",
+                            "工具配置草稿里还有未保存的修改。这里只会把所选工具加入草稿的允许清单，其他草稿内容保持不变。",
+                            "The tool settings draft has unsaved changes. This only adds the selected tools to the draft allowlist and keeps every other draft field.",
                           )}
                         </p>
                       ) : null}
@@ -548,8 +659,8 @@ export function AgentCapabilityEntryPanel({
                         <p>
                           {label(
                             lang,
-                            "此按钮不会保存或授权。点击后会打开该 Agent 的 Agent 工具配置并填入草稿，请核对允许清单，再点击“保存工具配置”确认。",
-                            "This button never saves or grants access. It opens this Agent's tool configuration with a staged draft; review the allowed list, then confirm with Save tool config.",
+                            "此按钮不会保存或授权。点击后会打开该 Agent 的工具配置并填入草稿，请核对允许清单，再点击“保存工具配置”确认。",
+                            "This button never saves or grants access. It opens this Agent's tool editor with a staged draft; review the allowlist, then confirm with Save tool config.",
                           )}
                         </p>
                         <VButton
@@ -560,7 +671,7 @@ export function AgentCapabilityEntryPanel({
                           onPress={stageSelectedDraftTools}
                           data-vui="agent-capability-stage-tools"
                         >
-                          {label(lang, "填入草稿并打开工具配置（不保存）", "Fill draft and open tool config (no save)")}
+                          {label(lang, "填入草稿并打开配置（不保存）", "Fill draft & open tool editor (no save)")}
                         </VButton>
                       </div>
                     </>
@@ -568,8 +679,8 @@ export function AgentCapabilityEntryPanel({
                     <p className={styles.muted}>
                       {label(
                         lang,
-                        "当前没有可由 allowedTools 补齐的缺项。未注册、依赖缺失、未启用或受网络、写入、审批限制的工具，请按上方建议单独处理。",
-                        "No gap can be fixed by allowedTools alone right now. Resolve unregistered, dependency, inactive, network, write, or approval gaps separately using the guidance above.",
+                        "当前没有只靠加入允许清单就能补齐的缺项。未安装、依赖缺失、未启用，或受网络、写入、审批限制的工具，请按上方建议处理。",
+                        "No gap can be fixed by allowlisting alone right now. For tools that are not installed, have missing dependencies, are disabled, or are limited by network, write, or approval rules, follow the guidance above.",
                       )}
                     </p>
                   )}
@@ -579,8 +690,8 @@ export function AgentCapabilityEntryPanel({
               <VSurface tone="card" padding="compact" className={styles.section} data-vui="agent-capability-environment">
                 <div className={styles.sectionHeader}>
                   <div>
-                    <strong>{label(lang, "3. 真实机器环境", "3. Actual machine environment")}</strong>
-                    <span>{label(lang, "采集时间", "Captured")}：{formatCapturedAt(snapshot.environment.capturedAt, lang)}</span>
+                    <strong>{label(lang, "3. 本机环境", "3. Local environment")}</strong>
+                    <span>{label(lang, "读取时间", "Collected")}：{formatCapturedAt(snapshot.environment.capturedAt, lang)}</span>
                   </div>
                   <VButton
                     type="button"
@@ -590,14 +701,14 @@ export function AgentCapabilityEntryPanel({
                     onPress={() => probeMutation.mutate()}
                     data-vui="agent-capability-probe"
                   >
-                    {label(lang, "运行轻量探测", "Run lightweight probe")}
+                    {label(lang, "检查本机环境", "Check this machine")}
                   </VButton>
                 </div>
                 <p className={styles.probeNotice}>
                   {label(
                     lang,
-                    "轻量探测只检查工作区可读性和固定版本命令（如 git --version），不发网络请求、不调用 Agent 工具、不修改文件。",
-                    "The lightweight probe checks workspace readability and fixed version commands only. It makes no network requests, runs no Agent tools, and writes no files.",
+                    "这项检查只确认工作区可读性和固定版本命令（如 git --version），不发网络请求、不调用 Agent 工具、不修改文件。",
+                    "This check only confirms workspace readability and fixed version commands such as git --version. It makes no network requests, runs no Agent tools, and writes no files.",
                   )}
                 </p>
                 <div className={styles.factGrid}>
@@ -636,7 +747,7 @@ export function AgentCapabilityEntryPanel({
                         </div>
                         <VStatusChip tone={available ? (probed?.status === "ok" || !probed ? "success" : "warning") : "warning"}>
                           {probed
-                            ? (probed.status === "ok" ? label(lang, "版本已确认", "Version verified") : probed.status === "missing" ? label(lang, "缺失", "Missing") : probed.status)
+                            ? executableProbeStatusLabel(probed.status, lang)
                             : (available ? label(lang, "存在", "Present") : label(lang, "缺失", "Missing"))}
                         </VStatusChip>
                       </div>
@@ -646,18 +757,18 @@ export function AgentCapabilityEntryPanel({
                 {snapshot.probe ? (
                   <div className={styles.probeResult} data-vui="agent-capability-probe-result">
                     <strong>
-                      {label(lang, "探测结果", "Probe result")} · {formatCapturedAt(snapshot.probe.probedAt, lang)} · {snapshot.probe.durationMs} ms
+                      {label(lang, "检查结果", "Check results")} · {formatCapturedAt(snapshot.probe.probedAt, lang)} · {snapshot.probe.durationMs} ms
                     </strong>
                     <div className={styles.probeChecks}>
                       {!snapshot.probe.executedAgentTools && !snapshot.probe.networkRequests && (
-                        <p className={styles.muted}>{label(lang, "仅检查执行环境，尚未验证真实联网和工具调用。", "Local checks only. Network and tool execution are unverified.")}</p>
+                        <p className={styles.muted}>{label(lang, "只检查本机环境，没有验证真实联网和工具调用。", "Local checks only. Network access and tool execution are untested.")}</p>
                       )}
                       {snapshot.probe.checks.map((check) => (
                         <div key={check.id} className={styles.probeCheck}>
-                          <span>{check.id}</span>
+                          <span>{probeCheckLabel(check.id, snapshot, lang)}</span>
                           <strong>{check.observed || "-"}</strong>
                           <VStatusChip tone={check.status === "pass" ? "success" : check.status === "fail" ? "danger" : "warning"}>
-                            {check.status}
+                            {probeStatusLabel(check.status, lang)}
                           </VStatusChip>
                         </div>
                       ))}
@@ -672,17 +783,17 @@ export function AgentCapabilityEntryPanel({
               </VSurface>
 
               <VSurface tone="inset" padding="compact" className={styles.authorityNote}>
-                <strong>{label(lang, "保存权威与边界", "Save authority & boundaries")}</strong>
+                <strong>{label(lang, "保存范围与当前权限", "What is saved & current permissions")}</strong>
                 <p>
                   {label(
                     lang,
-                    "模板应用仍通过现有 Agent 配置 PATCH 保存，并校验 updatedAt 与 configRevision。政策源：",
-                    "Template application still saves through the existing Agent PATCH and checks updatedAt and configRevision. Policy source:",
+                    "应用模板只保存能力模板选择，并确认配置期间没有被其他人修改。权限来源：",
+                    "Applying a template saves the template choice only and checks that the configuration was not changed elsewhere. Policy source:",
                   )}
                   {" "}{snapshot.policy.policyId || snapshot.authority.policyId || "-"}
-                  {" · "}{label(lang, "权限预设", "Permission preset")}：{snapshot.policy.permissionPreset || "-"}
-                  {" · "}{label(lang, "网络", "Network")}：{snapshot.policy.networkAccess}
-                  {" · "}{label(lang, "变更", "Mutation")}：{snapshot.policy.mutationAccess}
+                  {" · "}{label(lang, "权限预设", "Permission preset")}：{permissionPresetLabel(snapshot.policy.permissionPreset, lang)}
+                  {" · "}{label(lang, "网络", "Network")}：{accessValueLabel(snapshot.policy.networkAccess, lang)}
+                  {" · "}{label(lang, "变更", "Changes")}：{accessValueLabel(snapshot.policy.mutationAccess, lang)}
                 </p>
               </VSurface>
             </>
@@ -698,8 +809,8 @@ export function AgentCapabilityEntryPanel({
         title={label(lang, "确认应用能力模板", "Confirm capability template")}
         description={label(
           lang,
-          `只把“${pendingApplyTemplate ? label(lang, pendingApplyTemplate.label, pendingApplyTemplate.labelEn) : confirmingTemplateId}”记录到该 Agent 的能力目标中。`,
-          `Record only “${pendingApplyTemplate ? label(lang, pendingApplyTemplate.label, pendingApplyTemplate.labelEn) : confirmingTemplateId}” as this Agent's capability goal.`,
+          `只把“${pendingApplyTemplate ? label(lang, pendingApplyTemplate.label, pendingApplyTemplate.labelEn) : confirmingTemplateId}”记录为该 Agent 的能力目标，不改变现有权限。`,
+          `Record only “${pendingApplyTemplate ? label(lang, pendingApplyTemplate.label, pendingApplyTemplate.labelEn) : confirmingTemplateId}” as this Agent's capability goal without changing existing permissions.`,
         )}
         confirmLabel={label(lang, "确认应用（不授予权限）", "Apply without granting permissions")}
         cancelLabel={label(lang, "取消", "Cancel")}
@@ -717,8 +828,8 @@ export function AgentCapabilityEntryPanel({
           <p>
             {label(
               lang,
-              "将保留当前工具策略、权限预设、网络访问、写入范围、变更权限与工具审批规则。若缺少工具，可在能力诊断中勾选“补齐缺失工具（仅填草稿）”，打开工具配置核对后再保存。",
-              "Current tool policy, permission preset, network access, write scopes, mutation access, and approvals stay unchanged. For missing tools, select them under “Fill missing tools (draft only)” in diagnostics to open the tool editor for review and save.",
+              "当前工具权限、权限预设、网络访问、写入范围、变更权限与审批规则都会保留。若缺少工具，可在上方检查结果中勾选“补齐缺失工具（仅填草稿）”，打开工具配置核对后再保存。",
+              "Current tool permissions, permission preset, network access, write scopes, change access, and approval rules all stay unchanged. For missing tools, select them under “Fill missing tools (draft only)” in the check results above, then review and save in the tool editor.",
             )}
           </p>
           <p>
