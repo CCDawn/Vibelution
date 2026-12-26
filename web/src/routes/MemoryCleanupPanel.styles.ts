@@ -36,7 +36,7 @@ const styles = {
   cleanupTargetRow:
     "cleanupTargetRow min-w-0 rounded-[var(--radius-control)] !grid grid-cols-[18px_minmax(0,1fr)] items-start gap-2 px-2 py-2 text-vui-micro-13 hover:bg-vui-surface-row data-[selected=true]:bg-vui-surface-row [&_strong]:block [&_strong]:font-medium [&_small]:block [&_small]:text-vui-xs [&_small]:text-vui-fg-secondary",
   cleanupWarning:
-    "cleanupWarning min-w-0 border-[color-mix(in_srgb,var(--state-warning)_36%,transparent)] bg-[color-mix(in_srgb,var(--state-warning)_10%,transparent)] text-[var(--state-warning)]",
+    "cleanupWarning flex items-center gap-2 rounded-[var(--radius-control)] px-3 py-2 min-w-0 border-[color-mix(in_srgb,var(--state-warning)_36%,transparent)] bg-[color-mix(in_srgb,var(--state-warning)_10%,transparent)] text-[var(--state-warning)]",
   cleanupWorkspace:
     "cleanupWorkspace min-w-0 grid h-full min-h-0 flex-1 gap-2 overflow-auto",
   countPill:

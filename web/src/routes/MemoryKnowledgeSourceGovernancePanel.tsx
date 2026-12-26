@@ -1,4 +1,3 @@
-import { useShellI18n } from "../i18n/useShellI18n";
 import { useState } from "react";
 import { CheckCircle2, Copy as CopyIcon, Database, Eye, FileText, Link2, Pencil, XCircle } from "lucide-react";
 
@@ -91,6 +90,7 @@ export type MemoryKnowledgeSourceGovernancePanelCopy = {
 };
 
 type MemoryKnowledgeSourceGovernancePanelProps = {
+  lang?: "zh" | "en";
   copy: MemoryKnowledgeSourceGovernancePanelCopy;
   sourceOwnerType: MemoryKnowledgeSourceOwnerType;
   sourceOwnerId: string;
@@ -178,6 +178,7 @@ function sourceIsReviewable(source: KnowledgeOwnerSource) {
 }
 
 export function MemoryKnowledgeSourceGovernancePanel({
+  lang = "zh",
   copy,
   sourceOwnerType,
   sourceOwnerId,
@@ -219,7 +220,6 @@ export function MemoryKnowledgeSourceGovernancePanel({
   onAttachCentralSource,
   formatTimestamp,
 }: MemoryKnowledgeSourceGovernancePanelProps) {
-  const { lang } = useShellI18n();
   const sourceLabel = (type: string) => sourceLabels[type]?.[lang === "zh" ? 0 : 1] ?? type;
   const [lifecycleReasons, setLifecycleReasons] = useState<Record<string, string>>({});
   const [lifecycleBusySourceId, setLifecycleBusySourceId] = useState("");

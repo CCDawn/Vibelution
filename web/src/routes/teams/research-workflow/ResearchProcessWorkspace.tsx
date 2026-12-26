@@ -823,7 +823,7 @@ export function ResearchProcessWorkspace({
         data-vui="research-process-workspace"
         domainRecipe="research-process-workflow"
         ariaLabel={isZh ? "科研流程工作区" : "Research workflow workspace"}
-        title={isZh ? "科研流程" : "Research workflow"}
+        title={emptyKnowledgeHistory ? (isZh ? "已有记录" : "Records") : (isZh ? "科研流程" : "Research workflow")}
         hideHeader
         railTitle={toolbarLeading ?? teamName}
         railLabel={isZh ? "团队与研究阶段" : "Team and research stages"}

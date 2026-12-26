@@ -1,4 +1,3 @@
-import { useShellI18n } from "../i18n/useShellI18n";
 import { CheckCircle2, Eye, Trash2, TriangleAlert } from "lucide-react";
 
 import type { MemoryCleanupExecuteResponse, MemoryCleanupPreviewResponse } from "../api/types";
@@ -40,6 +39,7 @@ type MemoryCleanupFeedback = {
 };
 
 type MemoryCleanupPanelProps = {
+  lang?: "zh" | "en";
   copy: MemoryCleanupPanelCopy;
   targetOptions: MemoryCleanupTargetOptionView[];
   selectedTargetKeys: string[];
@@ -61,6 +61,7 @@ type MemoryCleanupPanelProps = {
 };
 
 export function MemoryCleanupPanel({
+  lang = "zh",
   copy,
   targetOptions,
   selectedTargetKeys,
@@ -81,7 +82,7 @@ export function MemoryCleanupPanel({
   onConfirmationTextChange,
 }: MemoryCleanupPanelProps) {
   const totals = report?.totals;
-  const zh = useShellI18n().lang === "zh";
+  const zh = lang === "zh";
   const compactKey = "sqlite_database_compact";
   const compact = selectedTargetKeys.includes(compactKey);
   const executeLabel = compact ? (zh ? "释放空间" : "Reclaim space") : copy.cleanupExecute;
@@ -216,7 +217,9 @@ export function MemoryCleanupPanel({
               </div>
             </>
           ) : (
-            <VStateSurface tone="empty" title={copy.cleanupSelectTargets} />
+            <VStateSurface tone="empty" title={selectedTargetCount
+              ? (zh ? "点击“预览影响”，核对选中项目和影响范围。" : "Preview the impact to check the selected items.")
+              : copy.cleanupSelectTargets} />
           )}
         </section>
 

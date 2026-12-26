@@ -1025,7 +1025,7 @@ const COPY: Record<"zh" | "en", Copy> = {
     selectVisibleSources: "全选待复核",
     skippedSources: "跳过",
     noCentralSources: "无中央来源",
-    useActiveKnowledgeOwner: "使用当前知识库 owner",
+    useActiveKnowledgeOwner: "使用当前知识库的归属信息",
     refinementProposal: "精炼提案",
     rating: "等级标记",
     sourceType: "来源类型",
@@ -4369,6 +4369,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
           />
           {activeKnowledgeWorkspaceMode === "sources" ? (
           <MemoryKnowledgeSourceGovernancePanel
+            lang={lang}
             copy={copy}
             sourceOwnerType={sourceOwnerType}
             sourceOwnerId={sourceOwnerId}
@@ -4521,6 +4522,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
 
     return (
       <MemoryCleanupPanel
+        lang={lang}
         copy={copy}
         targetOptions={cleanupTargetOptions}
         selectedTargetKeys={selectedCleanupTargetKeys}

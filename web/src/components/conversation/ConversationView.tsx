@@ -2039,7 +2039,9 @@ export const ConversationView = React.memo(function ConversationView({
           transcriptPending={transcriptPending}
           showComposer={showComposer}
           composerVariant={composerVariant}
-          composerPlaceholder={composerPlaceholder}
+          composerPlaceholder={generalAssistant && !messages.length && !composerPlaceholder.trim()
+            ? (lang === "zh" ? "输入问题，或粘贴想要整理的资料" : "Ask a question or paste material to summarize")
+            : composerPlaceholder}
           composerDisabled={composerDisabled}
           promptSuggestionEnabled={promptSuggestionEnabled && !runtimeApi}
           composerFocusSignal={composerFocusSignal}
@@ -2062,7 +2064,7 @@ export const ConversationView = React.memo(function ConversationView({
           composerAttachmentInputDisabled={composerAttachmentInputDisabled}
           composerLeadingControl={composerLeadingControl}
           composerModelControl={composerModelControl}
-          composerExamplesEnabled={!runtimeApi}
+          composerExamplesEnabled={!runtimeApi && !generalAssistant}
           permissionControl={permissionControl}
           llmControl={llmControl}
           turnModelControl={turnModelControl}
