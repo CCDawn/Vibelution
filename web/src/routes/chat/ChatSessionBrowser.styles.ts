@@ -11,18 +11,25 @@ const styles = {
   description:
     "mb-0 mt-1.5 max-w-[58ch] text-[length:var(--vui-font-xs)] leading-relaxed text-[var(--fg-secondary)]",
   createButton: "mt-0 shrink-0 !min-h-[44px] sm:!mt-4 sm:!min-h-8",
+  overview: "min-w-0 py-3",
+  overviewHeading: "mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2",
+  overviewTitle:
+    "m-0 flex items-center gap-1.5 text-[length:var(--vui-font-xs)] font-semibold text-[var(--fg-primary)] [&>svg]:text-[var(--fg-tertiary)]",
+  overviewHint: "text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)]",
   tools:
     "flex min-w-0 flex-col gap-2 border-y border-[var(--vui-border-subtle)] py-2 sm:!flex-row sm:!items-center sm:!justify-between sm:!gap-3",
   search:
     "flex min-w-0 flex-1 items-center gap-2 text-[var(--fg-tertiary)]",
   searchInput:
     "min-w-0 flex-1 !border-transparent !bg-transparent !shadow-none focus-visible:!border-[var(--vui-border-subtle)]",
-  filters:
-    "flex min-w-0 flex-wrap items-center gap-0.5 sm:!shrink-0 sm:!justify-end",
+  toolsNote: "hidden max-w-full shrink-0 text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)] sm:block",
+  filters: "grid min-w-0 grid-cols-2 gap-2 sm:!grid-cols-4 xl:!grid-cols-7",
   filter:
-    "!h-11 !min-h-11 !rounded-[var(--radius-control)] !border-transparent !bg-transparent !px-3 !text-[length:var(--vui-font-xs)] !font-normal !text-[var(--fg-secondary)] !shadow-none hover:!bg-[var(--vui-control-muted-hover)] sm:!h-7 sm:!min-h-7 sm:!px-2",
+    "!h-auto !min-h-11 w-full min-w-0 !justify-between !gap-2 !rounded-[var(--radius-control)] !border !border-[var(--vui-border-subtle)] !bg-[var(--vui-surface-panel)] !px-3 !py-2 !text-left !text-[var(--fg-secondary)] !shadow-none hover:!bg-[var(--vui-control-muted-hover)]",
   filterActive:
-    "!bg-[var(--vui-surface-inset)] !font-medium !text-[var(--fg-primary)]",
+    "[&[aria-pressed=true]]:!border-[var(--accent-cool)] [&[aria-pressed=true]]:!bg-[var(--vui-selection-bg)] !font-medium !text-[var(--fg-primary)] !shadow-[var(--vui-sheen)]",
+  filterLabel: "min-w-0 whitespace-normal text-left text-[length:var(--vui-font-2xs)] font-medium leading-snug",
+  filterCount: "shrink-0 text-[length:var(--vui-font-sm)] font-semibold tabular-nums text-[var(--fg-primary)]",
   resultCount:
     "min-h-9 pt-2 text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)]",
   inlineState:
@@ -50,12 +57,24 @@ const styles = {
   agentName: "font-medium text-[var(--fg-secondary)]",
   summary:
     "line-clamp-2 min-w-0 whitespace-normal text-[length:var(--vui-font-2xs)] leading-relaxed text-[var(--fg-tertiary)]",
-  rowFooter: "flex min-w-0 items-center justify-between gap-3 pt-0.5",
+  detailLine: "flex min-w-0 items-start gap-1.5 text-[length:var(--vui-font-2xs)] leading-relaxed",
+  detailLabel: "shrink-0 font-medium text-[var(--fg-secondary)]",
+  detailText: "line-clamp-2 min-w-0 flex-1 text-[var(--fg-tertiary)]",
+  evidence:
+    "inline-flex w-fit max-w-full items-center rounded-[var(--radius-control)] border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-inset)] px-1.5 py-0.5 text-[length:var(--vui-font-2xs)] leading-snug text-[var(--fg-secondary)]",
+  rowFooter: "flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5",
+  footerMeta: "flex shrink-0 flex-wrap items-center justify-end gap-2",
   status:
     "inline-flex min-w-0 items-center gap-1.5 text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)] [&>span:last-child]:truncate",
   statusMark: "h-1.5 w-1.5 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--fg-tertiary)_68%,transparent)]",
+  openSession:
+    "inline-flex items-center gap-0.5 whitespace-nowrap text-[length:var(--vui-font-2xs)] font-medium text-[var(--fg-secondary)] [&>svg]:text-[var(--fg-tertiary)]",
   status_running: "text-[var(--state-success)] [&>span:first-child]:bg-[var(--state-success)]",
   status_approval: "text-[var(--state-warning)] [&>span:first-child]:bg-[var(--state-warning)]",
+  status_needs_continue: "text-[var(--accent-cool)] [&>span:first-child]:bg-[var(--accent-cool)]",
+  status_tool_issue: "text-[var(--state-error)] [&>span:first-child]:bg-[var(--state-error)]",
+  status_ended: "text-[var(--fg-secondary)] [&>span:first-child]:bg-[var(--fg-secondary)]",
+  status_ready: "text-[var(--fg-tertiary)] [&>span:first-child]:bg-[var(--fg-tertiary)]",
   status_error: "text-[var(--state-error)] [&>span:first-child]:bg-[var(--state-error)]",
   status_completed: "text-[var(--accent-cool)] [&>span:first-child]:bg-[var(--accent-cool)]",
   status_paused: "text-[var(--fg-secondary)] [&>span:first-child]:bg-[var(--fg-secondary)]",

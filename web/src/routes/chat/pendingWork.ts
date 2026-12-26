@@ -24,7 +24,8 @@ export function pendingWork(overview: PersonalAssistantOverview, lang: "zh" | "e
     }
     if (row.activeTurnId || ["running", "stopping", "queued"].includes(row.status)) continue;
     const issueCount = (row.toolReceipt?.failed ?? 0) + (row.toolReceipt?.degraded ?? 0);
-    const paused = state.some(value => value && ["needs_continue", "paused", "paused_limit", "interrupted"].includes(value));
+    const unfinished = (row.toolReceipt?.unfinished ?? 0) > 0;
+    const paused = (unfinished && !issueCount) || state.some(value => value && ["needs_continue", "paused", "paused_limit", "interrupted"].includes(value));
     const failed = state.some(value => value && ["failed", "failed_provider", "failed_runtime"].includes(value));
     if (!(paused || failed || issueCount)) continue;
     const reason = failed ? (zh ? "执行失败" : "Failed") : paused ? (zh ? "待继续" : "Resume")

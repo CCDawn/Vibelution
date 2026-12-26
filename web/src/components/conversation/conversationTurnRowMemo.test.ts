@@ -63,4 +63,39 @@ describe("conversationTurnRowMemo", () => {
       } as ConversationTurnRowProps,
     )).toBe(false);
   });
+
+  it("invalidates turn rows when todo continuation wiring changes", () => {
+    const message = {
+      id: "assistant-todo",
+      role: "assistant",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      turnId: "turn-todo",
+      status: "completed",
+      turnItems: [],
+    } as unknown as ConversationMessage;
+    const onContinueUnfinishedTodo = () => undefined;
+    const previous = {
+      message,
+      rowIdentity: {
+        messageId: "assistant-todo",
+        rowKey: "row-todo",
+        messageKey: "message-todo",
+        processKey: "process-todo",
+        answerKey: "answer-todo",
+      },
+      todoContinuationMessageId: "assistant-todo",
+      todoContinuationDisabled: false,
+      todoContinuationDisabledReason: undefined,
+      onContinueUnfinishedTodo,
+    } as unknown as ConversationTurnRowProps;
+    const next = {
+      ...previous,
+      todoContinuationDisabledReason: "draft occupied",
+    } as ConversationTurnRowProps;
+
+    expect(conversationTurnRowPropsAreEqual(previous, { ...previous } as ConversationTurnRowProps)).toBe(true);
+    expect(conversationTurnRowPropsAreEqual(previous, next)).toBe(false);
+    expect(conversationTurnRowPropsAreEqual(previous, { ...previous, todoContinuationDisabled: true } as ConversationTurnRowProps)).toBe(false);
+    expect(conversationTurnRowPropsAreEqual(previous, { ...previous, onContinueUnfinishedTodo: () => undefined } as ConversationTurnRowProps)).toBe(false);
+  });
 });

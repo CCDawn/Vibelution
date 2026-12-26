@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionTurnItem } from "../../api/types/chat";
 import type { ConversationMessage } from "../../api/types";
+import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import {
+  buildTodoContinuationDraft,
   deriveLatestTodoChecklist,
   deriveSessionTodoChecklist,
+  resolveTodoContinuationAvailability,
+  todoContinuationBlockReasonCopy,
   type TodoChecklistSnapshot,
+  type TodoContinuationAvailabilityInput,
 } from "./conversationTodoChecklistModel";
 
 type ToolCallItemInput = Extract<SessionTurnItem, { type: "tool_call" }>;
@@ -221,5 +226,125 @@ describe("deriveSessionTodoChecklist", () => {
 
     expect(projection?.messageId).toBe("a2");
     expect(projection?.turnSettled).toBe(false);
+  });
+});
+
+describe("todo continuation draft", () => {
+  it("uses the newest persisted checklist and keeps completed items out of repeated work", () => {
+    const older = assistantMessage("older", [
+      toolCallItem({
+        todos: [{ content: "old unfinished item", activeForm: "doing old work", status: "pending" }],
+      }, { sequence: 1 }),
+      { ...assistantItem(2), terminal: true } as SessionTurnItem,
+    ], "completed");
+    const newer = assistantMessage("newer", [
+      toolCallItem({
+        todos: [
+          { content: "  Keep finished work  ", activeForm: "finishing", status: "completed" },
+          { content: "  Verify contract ", activeForm: "verifying", status: "in_progress" },
+          { content: "   Add regression test", activeForm: "adding tests", status: "pending" },
+        ],
+      }, { sequence: 1 }),
+      { ...assistantItem(2), terminal: true } as SessionTurnItem,
+    ], "completed");
+
+    const projection = deriveSessionTodoChecklist([older, newer]);
+    const draft = buildTodoContinuationDraft(projection, "zh");
+
+    expect(projection?.messageId).toBe("newer");
+    expect(draft).toContain(dictionaryChat.zh.todoContinuePromptIntro);
+    expect(draft).toContain(`1. [${dictionaryChat.zh.todoProgressRunning}] Verify contract`);
+    expect(draft).toContain(`2. [${dictionaryChat.zh.todoProgressPending}] Add regression test`);
+    expect(draft).toContain("1. Keep finished work");
+    expect(draft).toContain(dictionaryChat.zh.todoContinuePromptCompleted);
+    expect(draft).toContain(dictionaryChat.zh.todoContinuePromptClosing);
+    expect(draft).not.toContain("old unfinished item");
+    expect(draft.match(/Verify contract/g)).toHaveLength(1);
+  });
+
+  it("uses localized English copy and marks an absent completed group as none", () => {
+    const projection = {
+      messageId: "newer",
+      turnSettled: true,
+      snapshot: {
+        items: [{ content: "Finish checks", activeForm: "checking", status: "pending" as const }],
+        completedCount: 0,
+        total: 1,
+        hasUnfinished: true,
+      },
+    };
+
+    const draft = buildTodoContinuationDraft(projection, "en");
+
+    expect(draft).toContain(dictionaryChat.en.todoContinuePromptIntro);
+    expect(draft).toContain(`1. [${dictionaryChat.en.todoProgressPending}] Finish checks`);
+    expect(draft).toContain(dictionaryChat.en.todoContinuePromptNone);
+    expect(draft).toContain(dictionaryChat.en.todoContinuePromptClosing);
+    expect(draft).not.toContain(dictionaryChat.zh.todoContinuePromptIntro);
+  });
+
+  it.each([
+    ["no projection", undefined],
+    ["a running turn", {
+      messageId: "running",
+      turnSettled: false,
+      snapshot: SNAPSHOT_A,
+    }],
+    ["an all-complete turn", {
+      messageId: "complete",
+      turnSettled: true,
+      snapshot: {
+        items: [{ content: "done", activeForm: "doing", status: "completed" as const }],
+        completedCount: 1,
+        total: 1,
+        hasUnfinished: false,
+      },
+    }],
+  ])("returns no draft for %s", (_label, projection) => {
+    expect(buildTodoContinuationDraft(projection, "zh")).toBe("");
+  });
+});
+
+describe("resolveTodoContinuationAvailability", () => {
+  const ready: TodoContinuationAvailabilityInput = {
+    hasDraft: false,
+    composerAvailable: true,
+    composerDisabled: false,
+    readOnly: false,
+    busy: false,
+    pending: false,
+    editing: false,
+    queuedCount: 0,
+    attachmentCount: 0,
+    referenceCount: 0,
+  };
+
+  it("allows a clean, idle composer to receive the draft", () => {
+    expect(resolveTodoContinuationAvailability(ready)).toEqual({ canPrefill: true });
+  });
+
+  it.each([
+    ["an unavailable surface", { composerAvailable: false }, "unavailable"],
+    ["a read-only session", { readOnly: true }, "read-only"],
+    ["a running turn", { busy: true }, "busy"],
+    ["a pending submit", { pending: true }, "busy"],
+    ["inline message editing", { editing: true }, "editing"],
+    ["a queued message", { queuedCount: 1 }, "queued"],
+    ["a pending attachment", { attachmentCount: 1 }, "attachments"],
+    ["a pending session reference", { referenceCount: 1 }, "attachments"],
+    ["an occupied draft", { hasDraft: true }, "existing-draft"],
+    ["a disabled composer", { composerDisabled: true }, "unavailable"],
+  ] as const)("blocks %s without touching state", (_label, patch, reason) => {
+    expect(resolveTodoContinuationAvailability({ ...ready, ...patch })).toEqual({
+      canPrefill: false,
+      reason,
+    });
+  });
+
+  it("provides localized block-reason copy", () => {
+    expect(todoContinuationBlockReasonCopy("existing-draft", "zh"))
+      .toBe(dictionaryChat.zh.todoContinueBlockedExistingDraft);
+    expect(todoContinuationBlockReasonCopy("busy", "en"))
+      .toBe(dictionaryChat.en.todoContinueBlockedBusy);
   });
 });

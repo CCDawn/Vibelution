@@ -31,6 +31,11 @@ export function WorkflowDesignFields({ flow, step, members, loading, onStep, onF
   onAddField: () => void; onRemoveField: (id: string) => void; lang?: "zh" | "en";
 }) {
   const isZh = lang === "zh";
+  const index = flow.steps.findIndex(item => item.id === step.id);
+  const delivery = flow.steps[index - 2];
+  const review = flow.steps[index - 1];
+  const canReturn = delivery?.kind === "agent" && review?.kind === "agent"
+    && delivery.owner && review.owner && delivery.owner !== review.owner && !flow.failureRecovery;
   const [optionDrafts, setOptionDrafts] = useState<Record<string, string>>({});
   return <>
         <Field label="步骤名称"><PendingSlot loading={loading}><VInput aria-label={isZh ? "步骤名称" : "Step name"} value={step.label} onChange={event => onStep({ label: event.target.value })} className={field}/></PendingSlot></Field>
@@ -46,6 +51,14 @@ export function WorkflowDesignFields({ flow, step, members, loading, onStep, onF
           </div>)}
         </> : <>
           {step.kind !== "human" && <Field label="负责成员"><PendingSlot loading={loading}><VSelect aria-label={isZh ? "负责成员" : "Responsible member"} selectedKey={step.owner || "__collect__"} onSelectionChange={key => onStep({ owner: key === "__collect__" ? "" : String(key) })} options={[...(step.kind === "output" ? [{ id: "__collect__", label: "直接交付已有结果" }] : []), ...members.map(item => ({ id: item.id, label: item.available ? item.name : `${item.name}（不可用）`, disabled: !item.available }))]}/></PendingSlot></Field>}
+          {step.kind === "human" && (step.returnTo || canReturn) && <>
+            <VCheckbox isSelected={Boolean(step.returnTo)} onChange={enabled => onStep({ returnTo: enabled ? delivery.id : "" })}>
+              退回负责人补做并重新复核
+            </VCheckbox>
+            <p className={styles.caption4}>{step.returnTo && (!canReturn || step.returnTo !== delivery?.id)
+              ? "交接步骤已变化，请取消勾选，或将两位不同成员的执行和复核步骤移回验收前。"
+              : "退回时将重新执行前两个 Agent 步骤，请确认执行范围。"}</p>
+          </>}
           <Field label={step.kind === "human" ? "确认说明" : "执行要求"}><PendingSlot loading={loading}><VTextarea aria-label={isZh ? "步骤要求" : "Step instructions"} value={step.instruction} rows={5} onChange={event => onStep({ instruction: event.target.value })} className={styles.text3}/></PendingSlot></Field>
           <p className={[styles.caption4, muted].filter(Boolean).join(" ")}>{step.kind === "human" ? "流程到达这里时暂停，等待用户确认后继续。" : "此步骤使用本次运行的输入，以及前序步骤的结果。"}</p>
         </>}

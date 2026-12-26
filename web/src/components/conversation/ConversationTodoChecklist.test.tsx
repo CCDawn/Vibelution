@@ -20,9 +20,21 @@ function snapshot(overrides: Partial<TodoChecklistSnapshot> = {}): TodoChecklist
   };
 }
 
-function renderCard(turnSettled: boolean, snap = snapshot(), lang: "zh" | "en" = "zh", presentation: "inline" | "panel" = "panel") {
+function renderCard(
+  turnSettled: boolean,
+  snap = snapshot(),
+  lang: "zh" | "en" = "zh",
+  presentation: "inline" | "panel" = "panel",
+  overrides: Partial<React.ComponentProps<typeof ConversationTodoChecklist>> = {},
+) {
   return renderToStaticMarkup(
-    <ConversationTodoChecklist snapshot={snap} lang={lang} turnSettled={turnSettled} presentation={presentation} />,
+    <ConversationTodoChecklist
+      snapshot={snap}
+      lang={lang}
+      turnSettled={turnSettled}
+      presentation={presentation}
+      {...overrides}
+    />,
   );
 }
 
@@ -95,5 +107,50 @@ describe("ConversationTodoChecklist", () => {
 
     expect(html).toContain(dictionaryChat.en.todoChecklistTitle);
     expect(html).not.toContain(dictionaryChat.zh.todoChecklistTitle);
+  });
+
+
+  it("shows a review-first continue action on settled unfinished turns", () => {
+    const html = renderCard(true, snapshot(), "zh", "inline", {
+      onContinueUnfinished: () => undefined,
+    });
+    const buttonTag = html.match(/<button[^>]*todo-continue-unfinished[^>]*>/)?.[0] ?? "";
+
+    expect(buttonTag).toContain(dictionaryChat.zh.todoContinueUnfinished);
+    expect(buttonTag).not.toMatch(/\sdisabled(?:\s|=|>)/);
+    expect(buttonTag).toContain("aria-describedby=");
+    expect(html).toContain(dictionaryChat.zh.todoContinueDraftHint);
+  });
+
+  it("keeps historical or callback-free warning cards read-only", () => {
+    expect(renderCard(true)).not.toContain('data-testid="todo-continue-unfinished"');
+    expect(renderCard(false, snapshot(), "zh", "panel", {
+      onContinueUnfinished: () => undefined,
+    })).not.toContain('data-testid="todo-continue-unfinished"');
+  });
+
+  it("shows a disabled continue action with its localized block reason", () => {
+    const reason = dictionaryChat.zh.todoContinueBlockedExistingDraft;
+    const html = renderCard(true, snapshot(), "zh", "inline", {
+      onContinueUnfinished: () => undefined,
+      continueDisabled: true,
+      continueDisabledReason: reason,
+    });
+    const buttonTag = html.match(/<button[^>]*todo-continue-unfinished[^>]*>/)?.[0] ?? "";
+
+    expect(buttonTag).toMatch(/\sdisabled(?:\s|=|>)/);
+    expect(buttonTag).toContain("aria-describedby=");
+    expect(buttonTag).toContain(reason);
+    expect(html).toContain(reason);
+  });
+
+  it("localizes the continue action and its guidance for english", () => {
+    const html = renderCard(true, snapshot(), "en", "inline", {
+      onContinueUnfinished: () => undefined,
+    });
+
+    expect(html).toContain(dictionaryChat.en.todoContinueUnfinished);
+    expect(html).toContain(dictionaryChat.en.todoContinueDraftHint);
+    expect(html).not.toContain(dictionaryChat.zh.todoContinueUnfinished);
   });
 });

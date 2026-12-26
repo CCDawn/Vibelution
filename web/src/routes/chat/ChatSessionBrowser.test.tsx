@@ -9,7 +9,10 @@ import { markSessionActivitySeen, sessionActivityStamp } from "../sessionActivit
 import styles from "./ChatSessionBrowser.styles";
 import { ChatSessionBrowser, type ChatSessionBrowserProps } from "./ChatSessionBrowser";
 
-function session(id: string, patch: Partial<SessionSummary> = {}): SessionSummary {
+type Receipt = { passed?: number; failed?: number; degraded?: number };
+type SessionFixture = SessionSummary & { toolReceipt?: Receipt | null };
+
+function session(id: string, patch: Partial<SessionSummary> & { toolReceipt?: Receipt | null } = {}): SessionFixture {
   const updatedAt = patch.updatedAt ?? new Date().toISOString();
   return {
     id,
@@ -77,72 +80,136 @@ function changeInput(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+function filterButton(host: HTMLElement, id: string) {
+  return host.querySelector<HTMLButtonElement>(`[data-session-status-filter="${id}"]`)!;
+}
+
+function visibleRowIds(host: HTMLElement) {
+  return [...host.querySelectorAll<HTMLElement>("[data-session-browser-id]")]
+    .map((row) => row.dataset.sessionBrowserId)
+    .filter(Boolean)
+    .sort();
+}
+
 afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
 
-describe("ChatSessionBrowser", () => {
-  it("moves a newly submitted session into Running before the server refresh", async () => {
-    const base = props({ runtimeRunningSessionIds: [], sessionIdsNeedingApproval: [] });
-    const preview = await mount(base);
-    try {
-      const filter = preview.host.querySelector<HTMLButtonElement>('[data-session-status-filter="running"]')!;
-      await act(async () => filter.click());
-      expect(preview.host.textContent).not.toContain("Summary for session-a");
-      await preview.update({ ...base, optimisticRunningSessionIds: ["session-a"] });
-      expect(preview.host.textContent).toContain("Summary for session-a");
-    } finally {
-      await preview.unmount();
-    }
-  });
-
-  it("keeps the directory centered on desktop and preserves narrow-screen touch targets", async () => {
-    const preview = await mount(props());
-    try {
-      const root = preview.host.querySelector<HTMLElement>("main.chatSessionBrowser")!;
-      const tools = root.querySelector<HTMLElement>("header + div")!;
-      const filter = root.querySelector<HTMLButtonElement>('[data-session-status-filter="all"]')!;
-
-      expect(root.classList.contains("!mx-auto")).toBe(true);
-      expect(root.classList.contains("!max-w-[960px]")).toBe(true);
-      expect(tools.classList.contains("sm:!flex-row")).toBe(true);
-      expect(filter.classList.contains("!min-h-11")).toBe(true);
-      expect(filter.classList.contains("sm:!min-h-7")).toBe(true);
-      expect(styles.root).toContain("sm:!px-[clamp(16px,4vw,44px)]");
-    } finally {
-      await preview.unmount();
-    }
-  });
-
-  it("filters by session content and status, then opens the selected result", async () => {
-    const onOpen = vi.fn();
+describe("ChatSessionBrowser task center", () => {
+  it("renders the task center with an all-sessions entry and mutually exclusive group counts", async () => {
     const preview = await mount(props({
       sessions: [
-        session("compile-report", { title: "Review report", taskSummary: "Compile the final schedule", status: "running" }),
-        session("other", { title: "Browse references", taskSummary: "Source notes", status: "ready" }),
+        session("approval", { status: "running" }),
+        session("continue", { status: "paused" }),
+        session("issue", { lastTurnStatus: "failed_runtime" }),
+        session("running", { status: "running" }),
+        session("ended", { lastTurnStatus: "completed" }),
+        session("ready"),
       ],
-      runtimeRunningSessionIds: ["compile-report"],
-      onOpen,
+      runtimeRunningSessionIds: ["running"],
+      sessionIdsNeedingApproval: ["approval"],
     }));
     try {
-      const search = preview.host.querySelector<HTMLInputElement>('input[type="search"]')!;
-      await act(async () => changeInput(search, "compile"));
-      expect(preview.host.querySelectorAll("[data-session-browser-id]")).toHaveLength(1);
-      expect(preview.host.querySelector('[data-session-browser-id="compile-report"]')).not.toBeNull();
-
-      const runningFilter = preview.host.querySelector<HTMLButtonElement>('[data-session-status-filter="running"]')!;
-      await act(async () => runningFilter.click());
-      const result = preview.host.querySelector<HTMLButtonElement>('[data-session-browser-id="compile-report"]')!;
-      await act(async () => result.click());
-      expect(onOpen).toHaveBeenCalledOnce();
-      expect(onOpen).toHaveBeenCalledWith("compile-report");
+      expect(preview.host.querySelector("#chat-session-browser-title")?.textContent).toBe("任务中心");
+      expect(preview.host.textContent).toContain("任务总览");
+      expect(filterButton(preview.host, "all").textContent).toContain("全部会话");
+      expect([...preview.host.querySelectorAll<HTMLElement>("[data-session-status-filter]")]
+        .map((button) => button.dataset.sessionStatusFilter))
+        .toEqual(["all", "approval", "needs_continue", "tool_issue", "running", "ended", "ready"]);
+      expect(filterButton(preview.host, "all").dataset.taskCount).toBe("6");
+      expect(filterButton(preview.host, "approval").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "needs_continue").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "tool_issue").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "running").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "ended").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "ready").dataset.taskCount).toBe("1");
     } finally {
       await preview.unmount();
     }
   });
 
-  it("keeps completed sessions in the completed filter after they are read or opened", async () => {
+  it("refreshes running membership immediately without waiting for a server list refresh", async () => {
+    const completed = session("session-a", {
+      status: "completed",
+      currentPhase: "completed",
+      lastTurnStatus: "completed",
+    });
+    const base = props({
+      sessions: [completed],
+      runtimeRunningSessionIds: [],
+      optimisticRunningSessionIds: [],
+      sessionIdsNeedingApproval: [],
+    });
+    const preview = await mount(base);
+    try {
+      await act(async () => filterButton(preview.host, "ended").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+
+      await act(async () => filterButton(preview.host, "running").click());
+      expect(visibleRowIds(preview.host)).toEqual([]);
+
+      await preview.update({ ...base, optimisticRunningSessionIds: ["session-a"] });
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+      expect(preview.host.querySelector('[data-session-browser-id="session-a"]')?.getAttribute("data-task-state")).toBe("running");
+      expect(filterButton(preview.host, "ended").dataset.taskCount).toBe("0");
+
+      await act(async () => filterButton(preview.host, "ended").click());
+      expect(visibleRowIds(preview.host)).toEqual([]);
+      await act(async () => filterButton(preview.host, "running").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+
+      await preview.update({
+        ...base,
+        sessions: [session("session-a", { status: "running", currentPhase: "tooling", lastTurnStatus: "running" })],
+        runtimeRunningSessionIds: ["session-a"],
+      });
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+
+      await preview.update(base);
+      expect(visibleRowIds(preview.host)).toEqual([]);
+      await act(async () => filterButton(preview.host, "ended").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("moves a task between running and approval as approval state refreshes", async () => {
+    const running = session("session-a", { status: "running", currentPhase: "tooling" });
+    const base = props({
+      sessions: [running],
+      runtimeRunningSessionIds: ["session-a"],
+      sessionIdsNeedingApproval: [],
+    });
+    const preview = await mount(base);
+    try {
+      expect(filterButton(preview.host, "running").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "approval").dataset.taskCount).toBe("0");
+
+      await act(async () => filterButton(preview.host, "running").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+
+      await preview.update({ ...base, sessionIdsNeedingApproval: ["session-a"] });
+      expect(visibleRowIds(preview.host)).toEqual([]);
+      expect(filterButton(preview.host, "approval").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "running").dataset.taskCount).toBe("0");
+
+      await act(async () => filterButton(preview.host, "approval").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+      expect(preview.host.querySelector('[data-session-browser-id="session-a"]')?.textContent).toContain("待审批");
+      expect(preview.host.textContent).toContain("处理待审批操作");
+
+      await preview.update(base);
+      expect(visibleRowIds(preview.host)).toEqual([]);
+      await act(async () => filterButton(preview.host, "running").click());
+      expect(visibleRowIds(preview.host)).toEqual(["session-a"]);
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("keeps ended tasks in their group after read or open and separates every attention state", async () => {
     const timestamp = "2026-10-12T10:00:00.000Z";
     const activeCompleted = session("active-completed", {
       title: "Completed active session",
@@ -167,23 +234,188 @@ describe("ChatSessionBrowser", () => {
       lastActive: timestamp,
     });
     const failedResting = session("failed-resting", {
-      status: "ready", currentPhase: "ready", lastTurnStatus: "failed_runtime",
+      status: "ready",
+      currentPhase: "ready",
+      lastTurnStatus: "failed_runtime",
     });
+    const paused = session("paused", { status: "paused", currentPhase: "paused" });
     markSessionActivitySeen(readCompleted.id, sessionActivityStamp(readCompleted));
 
     const preview = await mount(props({
-      sessions: [activeCompleted, readCompleted, stillRunning, failedResting,
-        session("ready-without-result"), session("paused", { currentPhase: "paused" })],
+      sessions: [
+        activeCompleted,
+        readCompleted,
+        stillRunning,
+        failedResting,
+        session("ready-without-result"),
+        paused,
+      ],
       activeSessionId: activeCompleted.id,
     }));
     try {
-      const completedFilter = preview.host.querySelector<HTMLButtonElement>('[data-session-status-filter="completed"]')!;
-      expect(completedFilter.textContent).toBe("已结束");
-      await act(async () => completedFilter.click());
-      expect([...preview.host.querySelectorAll<HTMLElement>("[data-session-browser-id]")]
-        .map((row) => row.dataset.sessionBrowserId)
-        .sort())
-        .toEqual([activeCompleted.id, readCompleted.id, failedResting.id].sort());
+      await act(async () => filterButton(preview.host, "ended").click());
+      expect(visibleRowIds(preview.host)).toEqual([activeCompleted.id, readCompleted.id].sort());
+      expect(preview.host.querySelector(`[data-session-browser-id="${readCompleted.id}"]`)?.textContent).toContain("回合已结束");
+
+      await act(async () => filterButton(preview.host, "running").click());
+      expect(visibleRowIds(preview.host)).toEqual([stillRunning.id]);
+
+      await act(async () => filterButton(preview.host, "tool_issue").click());
+      expect(visibleRowIds(preview.host)).toEqual([failedResting.id]);
+
+      await act(async () => filterButton(preview.host, "needs_continue").click());
+      expect(visibleRowIds(preview.host)).toEqual([paused.id]);
+
+      await act(async () => filterButton(preview.host, "ready").click());
+      expect(visibleRowIds(preview.host)).toEqual(["ready-without-result"]);
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("shows result summary, understandable next step, acceptance caveat, and opens the original session", async () => {
+    const onOpen = vi.fn();
+    const ended = session("ended-default", {
+      title: "旧标题",
+      taskTitle: "核对季度报表",
+      status: "completed",
+      currentPhase: "completed",
+      lastTurnStatus: "completed",
+      resultCard: {
+        status: "completed",
+        summary: "已生成 3 份报表并整理差异。",
+        changedFiles: ["report.csv", "notes.md"],
+        validations: ["unit tests", "schema check"],
+      },
+    });
+    const customNext = session("ended-custom", {
+      taskTitle: "复核数据源",
+      status: "completed",
+      lastTurnStatus: "completed",
+      resultCard: {
+        status: "completed",
+        summary: "已核对来源。",
+        nextStep: "先核对数据源与交付物，再确认是否继续。",
+      },
+    });
+    const preview = await mount(props({ sessions: [ended, customNext], onOpen }));
+    try {
+      const row = preview.host.querySelector<HTMLButtonElement>('[data-session-browser-id="ended-default"]')!;
+      expect(row.getAttribute("data-task-state")).toBe("ended");
+      expect(row.textContent).toContain("核对季度报表");
+      expect(row.textContent).toContain("结果摘要");
+      expect(row.textContent).toContain("已生成 3 份报表并整理差异。");
+      expect(row.textContent).toContain("下一步");
+      expect(row.textContent).toContain("回合已结束");
+      expect(row.textContent).toContain("确认目标是否通过验收");
+      expect(row.textContent).toContain("2 个变更文件 · 2 项验证");
+      expect(row.textContent).toContain("打开原会话");
+      expect(preview.host.textContent).not.toContain("目标成功");
+      expect(preview.host.textContent).not.toContain("任务成功");
+
+      const search = preview.host.querySelector<HTMLInputElement>('input[type="search"]')!;
+      await act(async () => changeInput(search, "数据源"));
+      expect(visibleRowIds(preview.host)).toEqual(["ended-custom"]);
+      const customRow = preview.host.querySelector<HTMLButtonElement>('[data-session-browser-id="ended-custom"]')!;
+      expect(customRow.textContent).toContain("先核对数据源与交付物，再确认是否继续。");
+      await act(async () => customRow.click());
+      expect(onOpen).toHaveBeenCalledWith("ended-custom");
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("surfaces tool receipt failures and degraded results as tool issues", async () => {
+    const preview = await mount(props({
+      sessions: [session("tool-issue", {
+        lastTurnStatus: "completed",
+        toolReceipt: { passed: 2, failed: 1, degraded: 1 },
+      })],
+    }));
+    try {
+      const row = preview.host.querySelector<HTMLElement>('[data-session-browser-id="tool-issue"]')!;
+      expect(row.dataset.taskState).toBe("tool_issue");
+      expect(row.textContent).toContain("工具调用失败");
+      expect(row.textContent).toContain("工具结果：2 通过 / 1 失败 / 1 降级");
+      expect(row.textContent).toContain("1 项失败");
+      expect(row.textContent).toContain("1 项降级");
+      expect(filterButton(preview.host, "tool_issue").dataset.taskCount).toBe("1");
+      expect(filterButton(preview.host, "ended").dataset.taskCount).toBe("0");
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("filters by session content and task state, then opens the selected result", async () => {
+    const onOpen = vi.fn();
+    const preview = await mount(props({
+      sessions: [
+        session("compile-report", { title: "Review report", taskSummary: "Compile the final schedule", status: "running" }),
+        session("other", { title: "Browse references", taskSummary: "Source notes", status: "ready" }),
+      ],
+      runtimeRunningSessionIds: ["compile-report"],
+      onOpen,
+    }));
+    try {
+      const search = preview.host.querySelector<HTMLInputElement>('input[type="search"]')!;
+      await act(async () => changeInput(search, "compile"));
+      expect(visibleRowIds(preview.host)).toEqual(["compile-report"]);
+
+      await act(async () => filterButton(preview.host, "running").click());
+      const result = preview.host.querySelector<HTMLButtonElement>('[data-session-browser-id="compile-report"]')!;
+      await act(async () => result.click());
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(onOpen).toHaveBeenCalledWith("compile-report");
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("keeps centered desktop layout, responsive task grid, and narrow-screen touch targets", async () => {
+    const preview = await mount(props());
+    try {
+      const root = preview.host.querySelector<HTMLElement>("main.chatSessionBrowser")!;
+      const tools = root.querySelector<HTMLInputElement>('input[type="search"]')!.closest("label")!.parentElement!;
+      const filter = filterButton(preview.host, "all");
+      const filters = root.querySelector<HTMLElement>('[role="group"]')!;
+
+      expect(root.classList.contains("!mx-auto")).toBe(true);
+      expect(root.classList.contains("!max-w-[960px]")).toBe(true);
+      expect(tools.classList.contains("sm:!flex-row")).toBe(true);
+      expect(filters.classList.contains("grid-cols-2")).toBe(true);
+      expect(filters.classList.contains("sm:!grid-cols-4")).toBe(true);
+      expect(filter.classList.contains("!min-h-11")).toBe(true);
+      expect(styles.root).toContain("sm:!px-[clamp(16px,4vw,44px)]");
+      expect(styles.root).toContain("max-[390px]:!px-[13px]");
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("supports English task center copy and completion wording without claiming success", async () => {
+    const preview = await mount(props({
+      lang: "en",
+      sessions: [
+        session("approve", { status: "running" }),
+        session("continue", { status: "paused" }),
+        session("issue", { lastTurnStatus: "failed_runtime" }),
+        session("ended", { lastTurnStatus: "completed" }),
+      ],
+      sessionIdsNeedingApproval: ["approve"],
+      runtimeRunningSessionIds: ["approve"],
+    }));
+    try {
+      expect(preview.host.querySelector("#chat-session-browser-title")?.textContent).toBe("Task center");
+      expect(filterButton(preview.host, "all").textContent).toContain("All sessions");
+      expect(preview.host.textContent).toContain("Approval needed");
+      expect(preview.host.textContent).toContain("Paused, needs continuation");
+      expect(preview.host.textContent).toContain("Run failed");
+      expect(preview.host.textContent).toContain("Turn ended");
+      expect(preview.host.textContent).toContain("The turn has ended. Review the result summary and deliverables");
+      expect(preview.host.textContent).toContain("Open original session");
+      expect(preview.host.textContent).not.toContain("success");
+      expect(preview.host.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder)
+        .toContain("Search tasks");
     } finally {
       await preview.unmount();
     }
@@ -211,17 +443,22 @@ describe("ChatSessionBrowser", () => {
     }
   });
 
-  it("shows a no-match state and clears the query", async () => {
-    const preview = await mount(props());
+  it("shows a no-match state and clears both the query and group filter", async () => {
+    const preview = await mount(props({
+      sessions: [session("ended", { lastTurnStatus: "completed" }), session("ready")],
+    }));
     try {
+      await act(async () => filterButton(preview.host, "ended").click());
       const search = preview.host.querySelector<HTMLInputElement>('input[type="search"]')!;
       await act(async () => changeInput(search, "no-such-session"));
-      expect(preview.host.textContent).toContain("没有找到匹配的会话");
+      expect(preview.host.textContent).toContain("没有找到匹配的任务会话");
       const clear = [...preview.host.querySelectorAll<HTMLButtonElement>("button")]
         .find((button) => button.textContent?.includes("清除筛选"));
       expect(clear).toBeDefined();
       await act(async () => clear!.click());
-      expect(preview.host.querySelector('[data-session-browser-id="session-a"]')).not.toBeNull();
+      expect(search.value).toBe("");
+      expect(filterButton(preview.host, "all").getAttribute("aria-pressed")).toBe("true");
+      expect(visibleRowIds(preview.host)).toEqual(["ended", "ready"]);
     } finally {
       await preview.unmount();
     }
@@ -232,8 +469,10 @@ describe("ChatSessionBrowser", () => {
     const preview = await mount(props({ sessions: [], loading: true, onRetry }));
     try {
       expect(preview.host.querySelector('[data-tone="loading"]')).not.toBeNull();
+      expect(preview.host.textContent).toContain("正在加载任务…");
       await preview.update(props({ sessions: [], error: "Temporary catalog error", onRetry }));
       expect(preview.host.textContent).toContain("Temporary catalog error");
+      expect(preview.host.textContent).toContain("任务暂时无法加载");
       const retry = [...preview.host.querySelectorAll<HTMLButtonElement>("button")]
         .find((button) => button.textContent?.includes("重试"));
       expect(retry).toBeDefined();
@@ -250,9 +489,8 @@ describe("ChatSessionBrowser", () => {
       expect(preview.host.querySelector('[data-session-browser-id="session-a"]')).not.toBeNull();
       await preview.update(props({ loading: true }));
       expect(preview.host.querySelector('[data-session-browser-id="session-a"]')).not.toBeNull();
-      expect(preview.host.textContent).toContain("正在更新会话列表…");
-      // The full-surface loading state must not replace the rendered list.
-      expect(preview.host.textContent).not.toContain("正在加载会话…");
+      expect(preview.host.textContent).toContain("正在更新任务列表…");
+      expect(preview.host.textContent).not.toContain("正在加载任务…");
     } finally {
       await preview.unmount();
     }
@@ -261,12 +499,11 @@ describe("ChatSessionBrowser", () => {
   it("shows the empty state only after loading completes without sessions", async () => {
     const preview = await mount(props({ sessions: [], loading: true }));
     try {
-      // Loading with no sessions: loading surface, never the empty state.
       expect(preview.host.querySelector('[data-tone="loading"]')).not.toBeNull();
       expect(preview.host.querySelector('[data-tone="empty"]')).toBeNull();
-      // Loading completed and still empty: now the empty state may show.
       await preview.update(props({ sessions: [] }));
       expect(preview.host.querySelector('[data-tone="empty"]')).not.toBeNull();
+      expect(preview.host.textContent).toContain("还没有任务会话");
     } finally {
       await preview.unmount();
     }

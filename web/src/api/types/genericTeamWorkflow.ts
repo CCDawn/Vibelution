@@ -12,6 +12,7 @@ export type WorkflowStep = {
   kind: "input" | "agent" | "human" | "output" | "research" | "session";
   owner: string;
   instruction: string;
+  returnTo?: string;
   resultContract?: "text" | "outcome_v1";
   researchSource?: { runId: string; nodeId: string } | null;
   sessionSource?: { sessionId: string; turnId: string; agentId: string } | null;
@@ -78,6 +79,14 @@ export type TeamFlowRun = {
   messages: string[];
   error?: string;
   stopRequested?: boolean;
+  revisionNotes?: {
+    gateId: string;
+    targetId: string;
+    deliveryKey: string;
+    reviewKey: string;
+    reason: string;
+    createdAt: string;
+  }[];
   attempts?: {
     nodeId: string;
     number: number;

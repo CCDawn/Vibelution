@@ -26,6 +26,7 @@ const styles = {
   grid6: "grid gap-5 py-2",
   text7: "text-vui-xs [line-height:var(--tw-leading,var(--vui-line-slot-sm))] font-medium",
   text8: "ml-1 text-[var(--state-error)]",
+  feedback: "!min-h-20 !text-vui-xs",
   text9: "!text-vui-xs ![line-height:var(--tw-leading,var(--vui-line-slot-sm))]",
   surface3: "rounded-lg bg-[var(--vui-status-danger-bg)] p-3 text-vui-xs [line-height:var(--tw-leading,var(--vui-line-slot-sm))] text-[var(--vui-status-danger-fg)]",
   profile: "min-w-0 [overflow-wrap:anywhere]",

@@ -17,7 +17,7 @@ const scopeKey = (teamId: string, kind: "flow" | "run", id: string) => JSON.stri
 function sameSubmittedFlow(a: Flow, b: Flow) {
   const content = ({ revision: _revision, updatedAt: _updatedAt, ...flow }: Flow) => ({ ...flow,
     failureRecovery: flow.failureRecovery ?? null,
-    steps: flow.steps.map(step => ({ ...step, resultContract: step.resultContract ?? "text",
+    steps: flow.steps.map(step => ({ ...step, returnTo: step.returnTo ?? "", resultContract: step.resultContract ?? "text",
       researchSource: step.researchSource ?? null, sessionSource: step.sessionSource ?? null })),
   });
   const encode = (flow: Flow) => JSON.stringify(content(flow), (_key, value) =>
@@ -160,14 +160,14 @@ export function useWorkflowWorkspace(teamId: string) {
       return;
     } finally { release(scope); }
   }
-  async function command(action: TeamFlowCommand): Promise<Run | undefined> {
+  async function command(action: TeamFlowCommand, reason?: string): Promise<Run | undefined> {
     if (!run) return;
     const scope = scopeKey(teamId, "run", run.id);
     if (!occupy(scope, "command")) return;
     updateDraft(current => ({ ...current, error: "" }));
     const generation = viewRef.current.generation;
     try {
-      const item = await commandTeamFlowRun(teamId, run, action);
+      const item = await commandTeamFlowRun(teamId, run, action, undefined, reason);
       const current = generation === viewRef.current.generation;
       receiveRun(item, current); return current ? item : undefined;
     } catch (failure) {

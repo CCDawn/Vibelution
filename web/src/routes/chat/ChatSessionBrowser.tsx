@@ -1,5 +1,17 @@
+import { useQuery } from "@tanstack/react-query";
+import { fetchPendingWork } from "../../api/personalAssistant";
+import { usePageVisibility } from "../../app/pollingPolicy";
 import { useMemo, useState } from "react";
-import { Clock3, MessageSquareText, Plus, Search, SearchX, UsersRound } from "lucide-react";
+import {
+  ArrowUpRight,
+  Clock3,
+  ListChecks,
+  MessageSquareText,
+  Plus,
+  Search,
+  SearchX,
+  UsersRound,
+} from "lucide-react";
 
 import type { AgentInstance, SessionSummary } from "../../api/types";
 import { VButton, VInput, VStateSurface } from "../../components/vui";
@@ -12,11 +24,17 @@ import {
 import { formatRelativeTime } from "../chatShellFormat";
 import { avatarImageUrlFrom, avatarInitials, renderAgentAvatar } from "./chatRoutePresentation";
 import {
-  resolveSessionActivityTone,
-  sessionActivityLabel,
-  type SessionActivityTone,
-} from "../sessionActivityIndicator";
-import { resolveSessionActivity } from "../sessionActivityState";
+  TASK_CENTER_FILTER_ORDER,
+  withTaskReceipts,
+  classifyTaskSession,
+  countTaskCenterStates,
+  taskEvidenceLabel,
+  taskNextStepLabel,
+  taskResultSummaryLabel,
+  taskStatusLabel,
+  type TaskCenterFilter,
+  type TaskCenterState,
+} from "./chatSessionTaskCenterModel";
 import styles from "./ChatSessionBrowser.styles";
 
 export type ChatSessionBrowserProps = {
@@ -29,6 +47,7 @@ export type ChatSessionBrowserProps = {
   /** Fresh local optimistic turns; outranks a summary stuck on ``ready``. */
   optimisticRunningSessionIds?: readonly string[];
   sessionIdsNeedingApproval?: readonly string[];
+  receiptsUnavailable?: boolean;
   loading?: boolean;
   error?: string;
   createPending?: boolean;
@@ -38,60 +57,98 @@ export type ChatSessionBrowserProps = {
   onRetry: () => void;
 };
 
-type SessionStatusFilter = "all" | "running" | "attention" | "completed" | "ready";
 type DisplayBucket = SessionListDateBucket | "undated";
+
+const STATUS_CLASS: Record<TaskCenterState, string> = {
+  approval: styles.status_approval,
+  needs_continue: styles.status_needs_continue,
+  tool_issue: styles.status_tool_issue,
+  running: styles.status_running,
+  ended: styles.status_ended,
+  ready: styles.status_ready,
+};
 
 const COPY = {
   zh: {
     eyebrow: "工作区",
-    title: "全部会话",
-    description: "按最近活动浏览 Agent、团队与项目对话。",
+    title: "任务中心",
+    description: "按状态筛选任务，打开原会话查看证据或继续工作。",
     create: "新建会话",
-    search: "搜索会话、Agent 或团队",
-    filterLabel: "按状态筛选会话",
-    filters: { all: "全部", running: "进行中", attention: "待处理", completed: "已结束", ready: "可继续" },
-    resultCount: (count: number) => `${count} 个会话`,
+    search: "搜索任务标题、结果、下一步、Agent 或团队",
+    overviewTitle: "任务总览",
+    overviewHint: "点击分组查看对应任务",
+    overviewLabel: "任务分组与计数",
+    historyNote: "按日期浏览历史会话",
+    filters: {
+      all: "全部会话",
+      approval: "待审批",
+      needs_continue: "待继续",
+      tool_issue: "执行异常",
+      running: "运行中",
+      ended: "已结束",
+      ready: "可继续",
+    },
+    filterAria: (label: string, count: number) => `${label}：${count} 个会话`,
+    resultCount: (visible: number, total: number, filtered: boolean) =>
+      filtered ? `显示 ${visible} / ${total} 个会话` : `共 ${total} 个会话`,
     groups: { today: "今天", yesterday: "昨天", thisWeek: "本周", earlier: "更早", undated: "日期未知" },
     unknownAgent: "未知 Agent",
     unknownModel: "模型未指定",
-    noActivity: "暂无活动摘要",
-    ready: "可继续",
-    emptyTitle: "还没有会话",
-    emptyDescription: "新建一个会话，开始与 Agent 协作。",
-    noMatchesTitle: "没有找到匹配的会话",
-    noMatchesDescription: "试试其他关键词，或清除筛选条件。",
+    resultSummary: "结果摘要",
+    nextStep: "下一步",
+    openSession: "打开原会话",
+    emptyTitle: "还没有任务会话",
+    emptyDescription: "新建一个会话，开始跟踪进展、结果与下一步。",
+    noMatchesTitle: "没有找到匹配的任务会话",
+    noMatchesDescription: "调整关键词或切换任务分组后再试。",
     clearFilters: "清除筛选",
-    loading: "正在加载会话…",
-    loadingDescription: "正在整理最近的对话。",
-    errorTitle: "会话暂时无法加载",
+    loading: "正在加载任务…",
+    loadingDescription: "正在整理最近的任务会话。",
+    errorTitle: "任务暂时无法加载",
     retry: "重试",
-    refreshing: "正在更新会话列表…",
+    refreshing: "正在更新任务列表…",
     team: "团队",
   },
   en: {
     eyebrow: "WORKSPACE",
-    title: "All sessions",
-    description: "Browse Agent, team, and project conversations by recent activity.",
+    title: "Task center",
+    description: "Track progress, action items, and result summaries while keeping full session history searchable.",
     create: "New session",
-    search: "Search sessions, Agents, or teams",
-    filterLabel: "Filter sessions by status",
-    filters: { all: "All", running: "In progress", attention: "Needs attention", completed: "Ended", ready: "Ready" },
-    resultCount: (count: number) => `${count} sessions`,
+    search: "Search tasks, results, next steps, Agents, or teams",
+    overviewTitle: "Task overview",
+    overviewHint: "Select a group to filter tasks",
+    overviewLabel: "Task groups and counts",
+    historyNote: "Browse session history by date",
+    filters: {
+      all: "All sessions",
+      approval: "Approval",
+      needs_continue: "Needs continuation",
+      tool_issue: "Issues",
+      running: "Running",
+      ended: "Ended",
+      ready: "Ready",
+    },
+    filterAria: (label: string, count: number) => `${label}: ${count} ${count === 1 ? "session" : "sessions"}`,
+    resultCount: (visible: number, total: number, filtered: boolean) =>
+      filtered
+        ? `Showing ${visible} of ${total} ${total === 1 ? "session" : "sessions"}`
+        : `${total} ${total === 1 ? "session" : "sessions"}`,
     groups: { today: "Today", yesterday: "Yesterday", thisWeek: "This week", earlier: "Earlier", undated: "Date unknown" },
     unknownAgent: "Unknown Agent",
     unknownModel: "Model not set",
-    noActivity: "No activity summary",
-    ready: "Ready",
-    emptyTitle: "No sessions yet",
-    emptyDescription: "Create a session to start working with an Agent.",
-    noMatchesTitle: "No matching sessions",
-    noMatchesDescription: "Try another query or clear the filters.",
+    resultSummary: "Result summary",
+    nextStep: "Next step",
+    openSession: "Open original session",
+    emptyTitle: "No task sessions yet",
+    emptyDescription: "Create a session to start tracking progress, results, and next steps.",
+    noMatchesTitle: "No matching task sessions",
+    noMatchesDescription: "Try another query or switch task groups.",
     clearFilters: "Clear filters",
-    loading: "Loading sessions…",
-    loadingDescription: "Gathering recent conversations.",
-    errorTitle: "Sessions could not be loaded",
+    loading: "Loading tasks…",
+    loadingDescription: "Gathering recent task sessions.",
+    errorTitle: "Tasks could not be loaded",
     retry: "Retry",
-    refreshing: "Updating sessions…",
+    refreshing: "Updating tasks…",
     team: "Team",
   },
 } as const;
@@ -110,24 +167,20 @@ function teamNameFor(session: SessionSummary) {
   ).trim();
 }
 
-function toneMatches(tone: SessionActivityTone, filter: SessionStatusFilter, isCompleted: boolean) {
-  if (filter === "all") return true;
-  if (filter === "running") return tone === "running" || tone === "stopping";
-  if (filter === "attention") return tone === "approval" || tone === "error" || tone === "paused";
-  if (filter === "completed") return isCompleted;
-  return tone === "none";
-}
-
-function hasCompletedLifecycle(session: SessionSummary) {
-  const state = resolveSessionActivity(session);
-  return state.execution === "settled";
-}
-
-function activityLabel(tone: SessionActivityTone, lang: "zh" | "en") {
-  return sessionActivityLabel(tone, lang) || (lang === "zh" ? "可继续" : "Ready");
+export function SessionTaskCenter(props: ChatSessionBrowserProps) {
+  const visible = usePageVisibility();
+  const outcomes = useQuery({
+    queryKey: ["personal-assistant", "pending-work"],
+    queryFn: ({ signal }) => fetchPendingWork(signal),
+    refetchInterval: visible ? 15_000 : false,
+    retry: 1,
+  });
+  const sessions = useMemo(() => withTaskReceipts(props.sessions, outcomes.data), [props.sessions, outcomes.data]);
+  return <ChatSessionBrowser {...props} sessions={sessions} receiptsUnavailable={outcomes.isError}/>;
 }
 
 export function ChatSessionBrowser({
+  receiptsUnavailable,
   sessions,
   agentsById,
   activeSessionId,
@@ -145,7 +198,7 @@ export function ChatSessionBrowser({
   onRetry,
 }: ChatSessionBrowserProps) {
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>("all");
   const copy = COPY[lang];
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const nowMs = Date.now();
@@ -156,33 +209,38 @@ export function ChatSessionBrowser({
   const rows = useMemo(() => sessions.map((session) => {
     const agent = session.agentId ? agentsById.get(session.agentId) : undefined;
     const display = sessionAgentDisplayInfo(session, agent, lang, resolveModelLabel);
-    const tone = resolveSessionActivityTone(session, {
+    const task = classifyTaskSession(session, {
       needsApproval: approvalIds.has(session.id),
-      isRuntimeRunning: runtimeIds.has(session.id),
-      isOptimisticRunning: optimisticIds.has(session.id),
-      isActive: session.id === activeSessionId,
+      optimisticRunning: optimisticIds.has(session.id),
+      runtimeRunning: runtimeIds.has(session.id),
     });
     const timestamp = timestampFor(session);
-    const summary = String(session.taskSummary || session.resultCard?.summary || "").trim();
     const teamName = teamNameFor(session);
     const avatarUrl = avatarImageUrlFrom(agent, session) || undefined;
     const fallback = avatarInitials(session.agentCode || agent?.agentCode, display.name, "AI");
-    const isCompleted = hasCompletedLifecycle(session);
-    return { session, display, tone, isCompleted, timestamp, summary, teamName, avatarUrl, fallback };
-  }), [sessions, agentsById, lang, resolveModelLabel, approvalIds, runtimeIds, optimisticIds, activeSessionId]);
+    return { session, display, task, timestamp, teamName, avatarUrl, fallback };
+  }), [sessions, agentsById, lang, resolveModelLabel, approvalIds, runtimeIds, optimisticIds]);
 
+  const counts = useMemo(
+    () => countTaskCenterStates(rows.map((row) => row.task)),
+    [rows],
+  );
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);
-  const filters: Array<{ id: SessionStatusFilter; label: string }> = [
-    { id: "all", label: copy.filters.all },
-    { id: "running", label: copy.filters.running },
-    { id: "attention", label: copy.filters.attention },
-    { id: "completed", label: copy.filters.completed },
-    { id: "ready", label: copy.filters.ready },
-  ];
-  const filteredRows = rows.filter(({ session, display, tone, isCompleted, teamName }) => {
+  const hasActiveFilter = Boolean(normalizedQuery) || statusFilter !== "all";
+  const filteredRows = rows.filter(({ session, display, task, teamName }) => {
+    if (statusFilter !== "all" && task.state !== statusFilter) {
+      return false;
+    }
     const searchable = [
+      task.title,
       session.title,
-      session.taskSummary,
+      session.taskTitle,
+      task.resultSummary,
+      task.nextStep,
+      task.cardStatus,
+      task.reason,
+      ...task.changedFiles,
+      ...task.validations,
       session.resultCard?.title,
       session.resultCard?.summary,
       display.name,
@@ -192,7 +250,7 @@ export function ChatSessionBrowser({
       session.teamId,
       ...(session.searchSnippets ?? []),
     ].filter(Boolean).join(" ").toLocaleLowerCase(locale);
-    return searchable.includes(normalizedQuery) && toneMatches(tone, statusFilter, isCompleted);
+    return searchable.includes(normalizedQuery);
   });
   const filteredSessions = filteredRows.map(({ session }) => session);
   const groupedSessions = useMemo(() => {
@@ -210,7 +268,6 @@ export function ChatSessionBrowser({
     return groups;
   }, [filteredSessions, nowMs]);
   const rowById = new Map(filteredRows.map((row) => [row.session.id, row]));
-  const localeForTime = locale;
 
   const createButton = (
     <VButton
@@ -235,6 +292,40 @@ export function ChatSessionBrowser({
         </div>
         {createButton}
       </header>
+      {receiptsUnavailable && <p role="status">{lang === "zh" ? "部分任务结果暂时无法更新，请打开原会话核对。" : "Some results could not refresh. Check the source session."}</p>}
+
+      <section className={styles.overview} aria-labelledby="chat-session-task-overview-title">
+        <div className={styles.overviewHeading}>
+          <h2 id="chat-session-task-overview-title" className={styles.overviewTitle}>
+            <ListChecks size={14} aria-hidden="true" />
+            {copy.overviewTitle}
+          </h2>
+          <span className={styles.overviewHint}>{copy.overviewHint}</span>
+        </div>
+        <div className={styles.filters} role="group" aria-label={copy.overviewLabel}>
+          {TASK_CENTER_FILTER_ORDER.map((filterId) => {
+            const label = copy.filters[filterId];
+            const count = counts[filterId];
+            const active = statusFilter === filterId;
+            return (
+              <VButton
+                key={filterId}
+                variant="ghost"
+                contentLayout="plain"
+                aria-pressed={active}
+                aria-label={copy.filterAria(label, count)}
+                data-session-status-filter={filterId}
+                data-task-count={count}
+                className={`${styles.filter}${active ? ` ${styles.filterActive}` : ""}`}
+                onPress={() => setStatusFilter(filterId)}
+              >
+                <span className={styles.filterLabel}>{label}</span>
+                <span className={styles.filterCount}>{count}</span>
+              </VButton>
+            );
+          })}
+        </div>
+      </section>
 
       <div className={styles.tools}>
         <label className={styles.search}>
@@ -249,20 +340,7 @@ export function ChatSessionBrowser({
             autoComplete="off"
           />
         </label>
-        <div className={styles.filters} role="group" aria-label={copy.filterLabel}>
-          {filters.map((filter) => (
-            <VButton
-              key={filter.id}
-              variant="ghost"
-              aria-pressed={statusFilter === filter.id}
-              data-session-status-filter={filter.id}
-              className={`${styles.filter}${statusFilter === filter.id ? ` ${styles.filterActive}` : ""}`}
-              onPress={() => setStatusFilter(filter.id)}
-            >
-              {filter.label}
-            </VButton>
-          ))}
-        </div>
+        <span className={styles.toolsNote}>{copy.historyNote}</span>
       </div>
 
       {loading && sessions.length === 0 ? (
@@ -312,7 +390,9 @@ export function ChatSessionBrowser({
               {error}
             </VStateSurface>
           ) : null}
-          <div className={styles.resultCount} aria-live="polite">{copy.resultCount(filteredRows.length)}</div>
+          <div className={styles.resultCount} aria-live="polite">
+            {copy.resultCount(filteredRows.length, sessions.length, hasActiveFilter)}
+          </div>
           {filteredRows.length === 0 ? (
             <VStateSurface
               tone="empty"
@@ -350,16 +430,18 @@ export function ChatSessionBrowser({
                       const row = rowById.get(session.id);
                       if (!row) return null;
                       const active = session.id === activeSessionId;
-                      const status = row.tone;
-                      const statusText = activityLabel(status, lang);
-                      const statusCopy = sessionActivityLabel(status, lang);
+                      const { task } = row;
+                      const statusText = taskStatusLabel(task, lang);
+                      const resultSummary = taskResultSummaryLabel(task, lang);
+                      const nextStep = taskNextStepLabel(task, lang);
+                      const evidence = taskEvidenceLabel(task, lang);
                       const avatar = renderAgentAvatar(
                         styles.avatar,
                         row.avatarUrl,
                         row.fallback,
                       );
                       const relativeTime = row.timestamp
-                        ? formatRelativeTime(row.timestamp, Date.now(), localeForTime)
+                        ? formatRelativeTime(row.timestamp, nowMs, locale)
                         : lang === "zh" ? "时间未知" : "Unknown time";
                       return (
                         <VButton
@@ -368,13 +450,14 @@ export function ChatSessionBrowser({
                           contentLayout="plain"
                           aria-current={active ? "page" : undefined}
                           data-session-browser-id={session.id}
+                          data-task-state={task.state}
                           className={`${styles.row}${active ? ` ${styles.rowActive}` : ""}`}
                           onPress={() => onOpen(session.id)}
                         >
                           {avatar}
                           <span className={styles.rowCopy}>
                             <span className={styles.titleLine}>
-                              <span className={styles.sessionTitle}>{session.title || session.id}</span>
+                              <span className={styles.sessionTitle}>{task.title || session.title || session.id}</span>
                               {row.teamName ? (
                                 <span className={styles.teamTag}>
                                   <UsersRound size={11} aria-hidden="true" />
@@ -387,15 +470,27 @@ export function ChatSessionBrowser({
                               <span aria-hidden="true">·</span>
                               <span>{row.display.modelLabel || copy.unknownModel}</span>
                             </span>
-                            <span className={styles.summary}>
-                              {row.summary || copy.noActivity}
+                            <span className={styles.detailLine}>
+                              <span className={styles.detailLabel}>{copy.resultSummary}</span>
+                              <span className={styles.detailText}>{resultSummary}</span>
                             </span>
+                            <span className={styles.detailLine}>
+                              <span className={styles.detailLabel}>{copy.nextStep}</span>
+                              <span className={styles.detailText}>{nextStep}</span>
+                            </span>
+                            {evidence ? <span className={styles.evidence}>{evidence}</span> : null}
                             <span className={styles.rowFooter}>
-                              <span className={`${styles.status} ${styles[`status_${status}`]}`}>
+                              <span className={`${styles.status} ${STATUS_CLASS[task.state]}`}>
                                 <span className={styles.statusMark} aria-hidden="true" />
-                                <span>{statusCopy || statusText}</span>
+                                <span>{statusText}</span>
                               </span>
-                              <time className={styles.time} dateTime={row.timestamp || undefined}>{relativeTime}</time>
+                              <span className={styles.footerMeta}>
+                                <time className={styles.time} dateTime={row.timestamp || undefined}>{relativeTime}</time>
+                                <span className={styles.openSession}>
+                                  {copy.openSession}
+                                  <ArrowUpRight size={12} aria-hidden="true" />
+                                </span>
+                              </span>
                             </span>
                           </span>
                         </VButton>

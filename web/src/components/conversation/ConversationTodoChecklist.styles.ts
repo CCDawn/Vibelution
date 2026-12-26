@@ -21,9 +21,22 @@ const styles = {
     "counter",
     "shrink-0 text-[var(--fg-tertiary)] tabular-nums",
   ),
+  warningRow: cv(
+    "warningRow",
+    "mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1",
+  ),
   warning: cv(
     "warning",
-    "mt-1.5 flex min-w-0 items-center gap-1.5 text-[var(--fg-secondary)] [font-size:var(--vui-type-caption-size)] text-[var(--accent-warm)]",
+    "flex min-w-0 items-center gap-1.5 text-[var(--fg-secondary)] [font-size:var(--vui-type-caption-size)] text-[var(--accent-warm)]",
+  ),
+  continueAction: cv(
+    "continueAction",
+    "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1",
+  ),
+  continueButton: cv("continueButton", "w-fit shrink-0"),
+  continueHint: cv(
+    "continueHint",
+    "min-w-0 text-[var(--fg-tertiary)] [font-size:var(--vui-type-caption-size)]",
   ),
   list: cv("list", "mt-1.5 grid min-w-0 list-none gap-1 p-0"),
   item: cv("item", "flex min-w-0 items-center gap-2 text-vui-sm leading-snug"),

@@ -31,6 +31,17 @@ def tool_receipt(events, turn_id: str, calls: list[dict[str, Any]]) -> dict[str,
             counts["failed"] += 1
         else:
             counts["passed"] += 1
+            if item.get("name") == "todo_write":
+                from tools.todo_tools import _coerce_todo_items
+
+                args = item.get("arguments")
+                if isinstance(args, dict):
+                    todos, error = _coerce_todo_items(args.get("todos"))
+                    if not error:
+                        counts.pop("unfinished", None)
+                        remaining = sum(todo["status"] != "completed" for todo in todos)
+                        if remaining:
+                            counts["unfinished"] = remaining
     return dict(counts)
 
 
@@ -49,7 +60,7 @@ def attach_tool_receipts(rows: list[dict], project_root) -> None:
                 continue
             receipt = terminal.payload.get("toolReceipt")
             if isinstance(receipt, dict) and receipt and all(
-                key in {"passed", "failed", "degraded"} and type(value) is int and 0 <= value <= 100000
+                key in {"passed", "failed", "degraded", "unfinished"} and type(value) is int and 0 <= value <= 100000
                 for key, value in receipt.items()
             ):
                 row["toolReceipt"] = dict(receipt)
