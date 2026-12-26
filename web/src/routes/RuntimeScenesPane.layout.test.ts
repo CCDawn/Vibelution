@@ -252,8 +252,8 @@ describe("RuntimeScenesPane layout contract", () => {
     expect(styles.resizableLayout).toContain("max-w-full");
     expect(styles.resizableLayout).toContain("overflow-x-hidden");
     expect(styles.resizableLayout).toContain("max-[900px]:grid-cols-[minmax(0,1fr)]");
-    expect(styles.resizableLayout).toContain("max-[900px]:grid-rows-[minmax(336px,54vh)_minmax(420px,70vh)]");
-    expect(styles.resizableLayout).toContain("max-[900px]:overflow-y-auto");
+    expect(styles.resizableLayout).toContain("max-[900px]:!grid-rows-[minmax(336px,54vh)_minmax(420px,70vh)]");
+    expect(styles.resizableLayout).toContain("max-[900px]:!overflow-y-auto");
     expect(styles.resizableLayout).toContain("max-[760px]:!h-auto");
   });
 

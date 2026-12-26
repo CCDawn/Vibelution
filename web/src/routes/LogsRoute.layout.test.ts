@@ -125,8 +125,8 @@ describe("LogsRoute layout contract", () => {
     expect(styles.workspace).toContain("max-[760px]:content-start");
     expect(styles.resizableLayout).toContain("max-[760px]:grid-cols-[minmax(0,1fr)]");
     expect(styles.resizableLayout).toContain("max-[760px]:!h-auto");
-    expect(styles.resizableLayout).toContain("max-[760px]:grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)]");
-    expect(styles.resizableLayout).toContain("max-[760px]:overflow-y-visible");
+    expect(styles.resizableLayout).toContain("max-[760px]:!grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)]");
+    expect(styles.resizableLayout).toContain("max-[760px]:!overflow-y-visible");
     expect(styles.resizableLayout).toContain("max-[760px]:overflow-x-hidden");
     expect(styles.sidebar).not.toContain("max-[760px]:max-h-[34vh]");
     expect(styles.rightRail).toContain("max-[760px]:order-first");

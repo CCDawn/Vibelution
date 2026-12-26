@@ -152,7 +152,7 @@ const styles = {
   rawFileButton:
     `rawFileButton min-w-0 ${vuiControlQuietClass}`,
   resizableLayout:
-    "resizableLayout min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 !grid grid-cols-[var(--pane-w-sidebar)_auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:!h-auto max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)] max-[760px]:overflow-y-visible max-[760px]:overflow-x-hidden",
+    "resizableLayout min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 !grid grid-cols-[var(--pane-w-sidebar)_auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:!h-auto max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:!grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)] max-[760px]:!overflow-y-visible max-[760px]:overflow-x-hidden",
   // Wave 4B: visual contract from PaneCollapseHandle; route only gates mobile hide.
   resizeHandle:
     "resizeHandle min-w-0 max-[760px]:hidden",
