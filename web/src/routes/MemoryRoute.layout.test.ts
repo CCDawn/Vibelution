@@ -583,6 +583,16 @@ describe("MemoryRoute layout contract", () => {
     expect(managePanelStyles.filterTabsList).toContain("overflow-x-auto");
   });
 
+  it("keeps selected manage actions and details in non-shrinking scroll rows", () => {
+    expect(managePanelStyles.manageDetailStack).toContain("grid");
+    expect(managePanelStyles.manageDetailStack).toContain("auto-rows-max");
+    expect(managePanelStyles.manageDetailStack).toContain("content-start");
+    expect(managePanelStyles.manageDetailStack).not.toContain("flex-col");
+    expect(managePanelSource.indexOf("styles.manageFormPanel")).toBeLessThan(
+      managePanelSource.indexOf("{showEmptySelection ? null : detailPanel}"),
+    );
+  });
+
   it("lets routed Memory subviews fill the route slot before their own panels scroll", () => {
     for (const viewClassName of [styles.browseViewStack, styles.knowledgeViewStack, styles.graphViewStack]) {
       expect(viewClassName).toContain("h-full");

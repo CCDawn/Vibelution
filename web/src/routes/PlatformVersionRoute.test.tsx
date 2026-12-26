@@ -125,6 +125,10 @@ describe("PlatformVersionRoute live reading", () => {
     await flushUi();
     expect(host.textContent).toContain("从 8.7.3 开始记录本地版本。");
     expect(host.textContent).not.toContain("Ledger baseline");
+    expect(host.textContent).toContain("工作台变更记录");
+    expect(host.textContent).toContain("运行中的前端构建");
+    expect(host.textContent).toContain("桌面应用版本");
+    expect(host.textContent).toContain("本地记录版本");
   });
 
   function statusText(): string {
@@ -247,7 +251,10 @@ describe("PlatformVersionRoute live reading", () => {
     await renderRoute();
 
     await waitForStatus("Connecting to live updates");
-    expect(host.textContent).toContain("Platform evolution version");
+    expect(host.textContent).toContain("Workbench change history");
+    expect(host.textContent).toContain("running frontend build");
+    expect(host.textContent).toContain("desktop app version");
+    expect(host.textContent).toContain("Local version");
     expect(host.textContent).toContain("8.6.2");
 
     await act(async () => subscribers[0].onStateChange?.("connected"));

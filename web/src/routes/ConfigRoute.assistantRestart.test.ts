@@ -30,22 +30,56 @@ describe("ConfigRoute assistant host restart contract", () => {
     expect(routeSourceRaw).toContain("restartAssistantHost(context === \"save\" ? \"config_apply\" : \"user_request\")");
   });
 
-  it("renders the explicit restart action with a hint and busy gating", () => {
+  it("routes both explicit restart entry points through one confirmed helper", () => {
     expect(routeSourceRaw).toContain("title={copy.restartAssistantHint}");
-    expect(routeSourceRaw).toContain("void restartAssistantHostWithNotice(\"manual\")");
+    expect(routeSourceRaw).toContain("onPress={requestManualRestart}");
+    expect(routeSourceRaw).toContain("onRestart={requestManualRestart}");
     expect(routeSourceRaw).toContain("isDisabled={Boolean(busyAction) || assistantRestarting}");
+    expect(routeSourceRaw).not.toContain("onPress={() => { void restartAssistantHostWithNotice(\"manual\"); }}");
+    expect(routeSourceRaw).not.toContain("onRestart={() => { void restartAssistantHostWithNotice(\"manual\"); }}");
+    expect(routeSourceRaw.match(/restartAssistantHostWithNotice\(\"manual\"\)/g)).toHaveLength(1);
+
+    const requestBody = routeSourceRaw.slice(
+      routeSourceRaw.indexOf("function requestManualRestart"),
+      routeSourceRaw.indexOf("async function handleConfirmManualRestart"),
+    );
+    expect(requestBody).toContain("setRestartConfirmOpen(true)");
+    expect(requestBody).not.toContain("restartAssistantHostWithNotice");
+
+    const confirmBody = routeSourceRaw.slice(
+      routeSourceRaw.indexOf("async function handleConfirmManualRestart"),
+      routeSourceRaw.indexOf("function startAssistantProviderSetup"),
+    );
+    expect(confirmBody).toContain("if (assistantRestarting || manualRestartPendingRef.current) return;");
+    expect(confirmBody).toContain("manualRestartPendingRef.current = true;");
+    expect(confirmBody).toContain("await restartAssistantHostWithNotice(\"manual\");");
+    expect(confirmBody).toContain("manualRestartPendingRef.current = false;");
+    expect(routeSourceRaw).toContain("open={restartConfirmOpen}");
+    expect(routeSourceRaw).toContain("title={copy.restartAssistantConfirmTitle}");
+    expect(routeSourceRaw).toContain("description={copy.restartAssistantConfirmBody}");
+    expect(routeSourceRaw).toContain("copy.restartAssistantInterrupt : copy.restartAssistantConfirmAction");
+    expect(routeSourceRaw).toContain("confirmPending={assistantRestarting}");
+    expect(routeSourceRaw).toContain("hideClose={assistantRestarting}");
+    expect(routeSourceRaw).toContain("onConfirm={() => { void handleConfirmManualRestart(); }}");
   });
 
-  it("carries bilingual restart copy for save and manual contexts", () => {
+  it("carries bilingual restart and provider-leave confirmation copy", () => {
     for (const key of [
       "restartAssistant:",
       "restartAssistantHint:",
+      "restartAssistantConfirmTitle:",
+      "restartAssistantConfirmBody:",
+      "restartAssistantConfirmAction:",
       "restartAssistantPending:",
       "restartAssistantDone:",
       "restartAssistantFailed:",
       "saveAssistantRestartDone:",
       "saveAssistantRestarting:",
       "saveAssistantRestartFailed:",
+      "providerSetupLeaveTitle:",
+      "providerSetupLeaveBody:",
+      "providerSetupDiscardAndLeave:",
+      "providerSetupStay:",
     ]) {
       const hits = copySourceRaw.split(key).length - 1;
       expect(hits).toBeGreaterThanOrEqual(2);

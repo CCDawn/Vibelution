@@ -74,6 +74,7 @@ export interface UseChatComposerBridgeStateParams {
   modelImageInputSupportById: Map<string, boolean | null>;
   lang: "zh" | "en";
   t: (key: TranslationKey) => string;
+  modelSetupBlocked?: boolean;
   submitTurnMutation: {
     isPending: boolean;
     variables?: { sessionId?: string };
@@ -139,6 +140,7 @@ export function useChatComposerBridgeState({
   modelImageInputSupportById,
   lang,
   t,
+  modelSetupBlocked,
   submitTurnMutation,
   editResubmitMutation,
   regenerateMutation,
@@ -236,6 +238,7 @@ export function useChatComposerBridgeState({
       imageAttachments: activeImageAttachments,
       imageInputUnsupported: activeAgentImageInputUnsupported,
       interruptGuidancePending: composerInterruptGuidancePending,
+      modelSetupBlocked,
       labels: {
         editMessageModeNotice: t("editMessageModeNotice"),
         editMessagePlaceholder: t("editMessagePlaceholder"),
@@ -275,6 +278,7 @@ export function useChatComposerBridgeState({
       detail?.readOnly,
       detail?.archiveState?.source,
       lang,
+      modelSetupBlocked,
       resolvedEditTarget?.original,
       resolvedEditTarget?.messageId,
       composerInterruptGuidancePending,

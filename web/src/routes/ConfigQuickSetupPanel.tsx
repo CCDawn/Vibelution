@@ -21,6 +21,7 @@ export type ConfigQuickSetupPanelProps = {
   credentialValue: string;
   disabled: boolean;
   onCredentialChange: (value: string) => void;
+  onModelInputChange?: (hasInput: boolean) => void;
   onProviderChange: (provider: ProviderWizardState) => void;
   onDetect: (input: { provider: ProviderWizardState; credentialValue: string }) => void;
   onModelChange: (modelRef: string) => void;
@@ -41,7 +42,7 @@ export const templateToProvider = providerPresetToWizardState;
 export function ConfigQuickSetupPanel({
   copy, state, templates, credentialValue, disabled, onCredentialChange,
   onProviderChange, onDetect, onModelChange, onConfirm, onReset,
-  onConfigureAgent, onTestAndSave, onCancel,
+  onConfigureAgent, onTestAndSave, onCancel, onModelInputChange,
 }: ConfigQuickSetupPanelProps) {
   const id = useId();
   const selectedTemplate = templates.find((template) => template.provider_preset_id === state.provider.templateId);
@@ -49,6 +50,11 @@ export function ConfigQuickSetupPanel({
   const [modelDraft, setModelDraft] = useState({ templateId: state.provider.templateId, value: templateModelId(selectedTemplate) });
   const submittedModelId = useRef("");
   const modelId = modelDraft.templateId === state.provider.templateId ? modelDraft.value : templateModelId(selectedTemplate);
+  const hasModelInput = Boolean(modelId.trim());
+  useEffect(() => {
+    onModelInputChange?.(hasModelInput);
+    return () => onModelInputChange?.(false);
+  }, [hasModelInput, onModelInputChange]);
   // Provider IDs may be suggested asynchronously. Only a different template resets user input.
   useEffect(() => {
     setModelDraft((current) => current.templateId === state.provider.templateId

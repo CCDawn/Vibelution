@@ -44,6 +44,7 @@ import {
   uploadConfigAvatarImage,
   uploadConfigThemeBackgroundImage,
 } from "../api/config";
+import { getLauncherFreshness } from "../api/launcher";
 import { queryKeys } from "../api/queryKeys";
 import {
   ConfigEditorSection,
@@ -132,6 +133,7 @@ import {
 } from "./config/configFieldEditorsModel";
 import { useConfigProviderDraftActions } from "./config/useConfigProviderDraftActions";
 import { useConfigProviderQuickSetupActions } from "./config/useConfigProviderQuickSetupActions";
+import { hasUnsavedProviderSetup } from "./config/providerSetupLeaveGuard";
 import { useChatGPTSubscriptionModelSetup } from "./config/useChatGPTSubscriptionModelSetup";
 import { useConfigMigrationActions } from "./config/useConfigMigrationActions";
 import { ConfigOverviewPanel } from "./ConfigOverviewPanel";
@@ -235,7 +237,6 @@ type NoticeTone = "neutral" | "success" | "error";
 
 function AssistantModelConnectionGuide({
   copy,
-  lang,
   providerReady,
   saveConfirmed,
   hasLocalChanges,
@@ -251,7 +252,6 @@ function AssistantModelConnectionGuide({
   binding,
 }: {
   copy: ConfigCopy;
-  lang: "zh" | "en";
   providerReady: boolean;
   saveConfirmed: boolean;
   hasLocalChanges: boolean;
@@ -266,7 +266,6 @@ function AssistantModelConnectionGuide({
   onRestart: () => void;
   binding: ReactNode;
 }) {
-  const zh = lang === "zh";
   const stepOneDone = providerReady;
   const stepTwoDone = stepOneDone && !hasLocalChanges && (saveConfirmed || !needsReload);
   // A fresh existing setup is already loaded; only a saved change needs
@@ -274,43 +273,41 @@ function AssistantModelConnectionGuide({
   const stepThreeDone = stepTwoDone && !needsReload && (!saveConfirmed || restartConfirmed);
   const stepFourDone = stepThreeDone && bindingConfirmed;
   const activeStep = !stepOneDone ? 1 : !stepTwoDone ? 2 : !stepThreeDone ? 3 : !stepFourDone ? 4 : 0;
-  const title = activeStep === 0 ? (zh ? "个人助理已就绪" : "Assistant ready")
-    : activeStep === 1 ? (zh ? "首次连接个人助理" : "Connect the personal assistant")
-    : activeStep === 2 ? (zh ? "保存模型配置" : "Save settings")
-    : activeStep === 3 ? (zh ? "让新配置生效" : "Apply to the assistant")
-    : (zh ? "查看并绑定对话模型" : "Choose a chat model");
+  const title = activeStep === 0 ? copy.assistantGuideReady
+    : activeStep === 1 ? copy.assistantGuideConnect
+    : activeStep === 2 ? copy.assistantGuideSave
+    : activeStep === 3 ? copy.assistantGuideApply
+    : copy.assistantGuideBind;
   return <VSurface as="section" className={styles.setupGuide} padding="none"
     data-launcher-assistant-setup-guide data-launcher-assistant-setup-step={activeStep}
     aria-labelledby="launcher-assistant-setup-guide-title">
     <div className={styles.setupGuideHeader}>
       <h2 id="launcher-assistant-setup-guide-title" className={styles.setupGuideTitle}>{title}</h2>
       {activeStep > 0 ? <span className={styles.setupGuideSummary} role="status">
-        {zh ? "当前第 " + activeStep + " 步，共 4 步" : "Step " + activeStep + " of 4"}
+        {formatConfigCopy(copy.assistantGuideStepProgress, { current: activeStep })}
       </span> : null}
     </div>
     {activeStep === 1 ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="1">
-      {providerSetupOpen ? <span role="status">{zh ? "配置向导已在下方打开，填写后选择「测试并保存」。"
-        : "The setup wizard is open below. Complete the form and select Test and save."}</span> : <>
-        <span>{zh ? "启用下方已有的服务和模型，或添加新服务。" : "Enable an existing service and model below, or add a service."}</span>
+      {providerSetupOpen ? <span role="status">{copy.assistantGuideWizardOpen}</span> : <>
+        <span>{copy.assistantGuideEnableOrAdd}</span>
         <VButton variant="primary" isDisabled={busy} onPress={onStartProviderSetup}>
-          {zh ? "开始配置服务" : "Start service setup"}
+          {copy.assistantGuideStartSetup}
         </VButton>
       </>}
     </div> : null}
     {activeStep === 2 ? <p className={styles.setupStepDetail} data-launcher-assistant-setup-detail="2">
-      {zh ? "选择下方「保存」。保存不会自动重启个人助理，重启后新配置才生效。"
-        : "Select Save below. The assistant keeps running until you restart it to apply these changes."}
+      {copy.assistantGuideSaveInstruction}
     </p> : null}
     {activeStep === 3 ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="3">
-      <span>{zh ? "重启会中断助理正在处理的对话，请等任务结束后再操作。" : "Restarting interrupts active assistant conversations. Wait for tasks to finish."}</span>
+      <span>{copy.assistantGuideRestartInterrupts}</span>
       {bridgeAvailable ? <VButton variant="primary" isDisabled={busy || restarting} isPending={restarting}
         title={copy.restartAssistantHint} onPress={onRestart}>{copy.restartAssistant}</VButton> : null}
     </div> : null}
     {stepThreeDone ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="4"
       data-launcher-assistant-setup-complete={stepFourDone ? "true" : undefined}>
-      {bridgeAvailable ? binding : (zh ? "请在桌面启动器中选择模型。" : "Choose a model in the desktop Launcher.")}
+      {bridgeAvailable ? binding : copy.assistantGuideChooseInDesktop}
       {stepFourDone ? <VRouteLinkButton to="/launcher/assistant" variant="primary">
-        {zh ? "返回对话" : "Return to chat"}
+        {copy.assistantGuideReturnToChat}
       </VRouteLinkButton> : null}
     </div> : null}
   </VSurface>;
@@ -350,12 +347,20 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   // restart verbs only exist in the Launcher shell.
   const [assistantBridgeAvailable] = useState(() => hasAssistantHostRestartBridge());
   const [assistantRestarting, setAssistantRestarting] = useState(false);
+  const [restartConfirmOpen, setRestartConfirmOpen] = useState(false);
+  const manualRestartPendingRef = useRef(false);
+  const restartCheck = useRef(0);
+  const [assistantWork, setAssistantWork] = useState<number | null | "checking">(null);
+  useEffect(() => () => { restartCheck.current++; }, []);
   const [assistantNeedsReload, setAssistantNeedsReload] = useState(false);
   const [assistantSaveConfirmed, setAssistantSaveConfirmed] = useState(false);
   const [assistantRestartConfirmed, setAssistantRestartConfirmed] = useState(false);
   const [assistantBindingConfirmed, setAssistantBindingConfirmed] = useState(false);
   const [providerConnecting, setProviderConnecting] = useState(false);
   const [discardDraftOpen, setDiscardDraftOpen] = useState(false);
+  const [hasQuickModelInput, setHasQuickModelInput] = useState(false);
+  const [closeSetupRequested, setCloseSetupRequested] = useState(false);
+  const [providerLeaveDiscarding, setProviderLeaveDiscarding] = useState(false);
   const [providerShowMore, setProviderShowMore] = useState(false);
   const [providerQuickSetupState, dispatchProviderQuickSetup] = useReducer(
     providerQuickSetupReducer,
@@ -660,11 +665,23 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   useEffect(() => {
     if (!modelConnectionOnly) publishConfigDraftPresence(configDraftPresenceDirty);
   }, [configDraftPresenceDirty, modelConnectionOnly]);
+  const hasProviderSetupDraft = hasUnsavedProviderSetup({
+    providerConnecting,
+    quickSetup: providerQuickSetupState,
+    hasCredentialInput: Boolean(providerQuickCredential),
+    hasModelInput: hasQuickModelInput,
+    providerShowMore,
+    wizardState: providerWizardState,
+  });
   const shouldBlockLeave = useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation }) => {
+      const pathChanged = currentLocation.pathname !== nextLocation.pathname;
+      if (hasProviderSetupDraft && pathChanged) {
+        return true;
+      }
       const busy = Boolean(busyAction) && pendingModelEditorDraftCount === 0 && !hasPendingDecisionInput;
       if (modelConnectionOnly) {
-        return !busy && (hasPendingApply || pendingConfigDraftCount > 0) && currentLocation.pathname !== nextLocation.pathname;
+        return !busy && (hasPendingApply || pendingConfigDraftCount > 0) && pathChanged;
       }
       return shouldBlockConfigLeave({
         hasPendingApply,
@@ -674,10 +691,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         nextPathname: nextLocation.pathname,
       });
     },
-    [busyAction, hasPendingApply, pendingConfigDraftCount, pendingModelEditorDraftCount, hasPendingDecisionInput, modelConnectionOnly],
+    [busyAction, hasPendingApply, hasProviderSetupDraft, pendingConfigDraftCount, pendingModelEditorDraftCount, hasPendingDecisionInput, modelConnectionOnly],
   );
   const leaveBlocker = useBlocker(shouldBlockLeave);
-  const leaveGuardOpen = leaveBlocker.state === "blocked";
+  const leaveGuardOpen = leaveBlocker.state === "blocked" || closeSetupRequested;
+  const providerSetupLeaveOpen = leaveGuardOpen && hasProviderSetupDraft;
+  const leaveGuardBusy = Boolean(busyAction) || providerLeaveDiscarding;
   const leaveGuardSaveLabel = busyAction === copy.leaveGuardSaving ? copy.leaveGuardSaving : copy.leaveGuardSave;
   const launcherConfig = asRecord(draftConfig?.launcher);
   const developerModeConfig = asRecord(launcherConfig.developer_mode);
@@ -1056,6 +1075,41 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       }
     } finally {
       setAssistantRestarting(false);
+    }
+  }
+
+  async function checkAssistantWork() {
+    const check = ++restartCheck.current;
+    setAssistantWork("checking");
+    let count: number | null = null;
+    try {
+      const scope = (await getLauncherFreshness()).activeWorkScopes?.assistant;
+      if (typeof scope === "number" && Number.isSafeInteger(scope) && scope >= 0) count = scope;
+    } catch {
+      // A disconnected assistant can still be restarted after an explicit warning.
+    }
+    if (check !== restartCheck.current) return undefined;
+    setAssistantWork(count);
+    return count;
+  }
+
+  function requestManualRestart() {
+    if (assistantRestarting || manualRestartPendingRef.current) return;
+    setRestartConfirmOpen(true);
+    void checkAssistantWork();
+  }
+
+  async function handleConfirmManualRestart() {
+    if (assistantRestarting || manualRestartPendingRef.current) return;
+    if (assistantWork === "checking") return;
+    manualRestartPendingRef.current = true;
+    try {
+      // A new task or a failed check changes what the user is agreeing to.
+      if (await checkAssistantWork() !== assistantWork) return;
+      await restartAssistantHostWithNotice("manual");
+      setRestartConfirmOpen(false);
+    } finally {
+      manualRestartPendingRef.current = false;
     }
   }
 
@@ -1438,13 +1492,44 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     }
   }
 
-  function handleDiscardAndLeave() {
-    if (leaveBlocker.state === "blocked") {
-      leaveBlocker.proceed();
+  function requestCloseSetup() {
+    if (hasProviderSetupDraft) {
+      setCloseSetupRequested(true);
+      return;
+    }
+    void handleCancelProviderQuickSetup().then((cancelled) => {
+      if (cancelled) setProviderConnecting(false);
+    });
+  }
+
+  async function handleDiscardAndLeave() {
+    if (!leaveGuardOpen || providerLeaveDiscarding) {
+      return;
+    }
+    if (!hasProviderSetupDraft) {
+      if (leaveBlocker.state === "blocked") leaveBlocker.proceed();
+      return;
+    }
+    setProviderLeaveDiscarding(true);
+    try {
+      if (providerConnecting) {
+        const discarded = await handleCancelProviderQuickSetup();
+        if (!discarded) return;
+        setProviderConnecting(false);
+      }
+      if (providerShowMore && !closeSetupRequested) {
+        dispatchProviderWizard({ type: "reset" });
+        setProviderShowMore(false);
+      }
+      setCloseSetupRequested(false);
+      if (leaveBlocker.state === "blocked") leaveBlocker.proceed();
+    } finally {
+      setProviderLeaveDiscarding(false);
     }
   }
 
   function handleCancelLeave() {
+    setCloseSetupRequested(false);
     if (leaveBlocker.state === "blocked") {
       leaveBlocker.reset();
     }
@@ -1779,23 +1864,44 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       <VDialog
         open={leaveGuardOpen}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && !busyAction) {
+          if (!nextOpen && !leaveGuardBusy) {
             handleCancelLeave();
           }
         }}
-        title={copy.leaveGuardTitle}
-        description={copy.leaveGuardBody}
+        title={providerSetupLeaveOpen ? copy.providerSetupLeaveTitle : copy.leaveGuardTitle}
+        description={providerSetupLeaveOpen ? copy.providerSetupLeaveBody : copy.leaveGuardBody}
         size="md"
         contentClassName={styles.leaveGuardPanel}
-        aria-label={copy.leaveGuardTitle}
-        hideClose={Boolean(busyAction)}
-        footer={(
+        aria-label={providerSetupLeaveOpen ? copy.providerSetupLeaveTitle : copy.leaveGuardTitle}
+        hideClose={leaveGuardBusy}
+        footer={providerSetupLeaveOpen ? (
           <>
             <VButton
               type="button"
               variant="primary"
               className={styles.primaryButton}
-              isDisabled={!canApplyConfigWorkspace || Boolean(busyAction)}
+              isDisabled={leaveGuardBusy}
+              onClick={handleCancelLeave}
+            >
+              {copy.providerSetupStay}
+            </VButton>
+            <VButton
+              type="button"
+              variant="danger"
+              className={styles.dangerButton}
+              isDisabled={leaveGuardBusy}
+              onClick={() => { void handleDiscardAndLeave(); }}
+            >
+              {copy.providerSetupDiscardAndLeave}
+            </VButton>
+          </>
+        ) : (
+          <>
+            <VButton
+              type="button"
+              variant="primary"
+              className={styles.primaryButton}
+              isDisabled={!canApplyConfigWorkspace || leaveGuardBusy}
               onClick={() => {
                 void handleSaveAndLeave();
               }}
@@ -1803,16 +1909,16 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
             >
               {leaveGuardSaveLabel}
             </VButton>
-            <VButton type="button" variant="danger" className={styles.dangerButton} isDisabled={Boolean(busyAction)} onClick={handleDiscardAndLeave}>
+            <VButton type="button" variant="danger" className={styles.dangerButton} isDisabled={leaveGuardBusy} onClick={() => { void handleDiscardAndLeave(); }}>
               {copy.leaveGuardDiscard}
             </VButton>
-            <VButton type="button" className={styles.actionButton} isDisabled={Boolean(busyAction)} onClick={handleCancelLeave}>
+            <VButton type="button" className={styles.actionButton} isDisabled={leaveGuardBusy} onClick={handleCancelLeave}>
               {copy.leaveGuardCancel}
             </VButton>
           </>
         )}
       >
-        <p className={styles.helperText}>{sidebarApplyHint}</p>
+        {providerSetupLeaveOpen ? null : <p className={styles.helperText}>{sidebarApplyHint}</p>}
       </VDialog>
       <VConfirmDialog
         open={Boolean(deleteProviderRequest)}
@@ -1852,6 +1958,28 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
         confirmLabel={copy.discardAndReload} cancelLabel={copy.cancel}
         confirmPending={Boolean(busyAction)} onCancel={() => setDiscardDraftOpen(false)}
         onConfirm={() => { void reloadWorkspace().then(() => setDiscardDraftOpen(false)); }} />
+      <VConfirmDialog
+        open={restartConfirmOpen}
+        onOpenChange={(nextOpen) => {
+          if (assistantRestarting) return;
+          if (!nextOpen) restartCheck.current++;
+          setRestartConfirmOpen(nextOpen);
+        }}
+        title={copy.restartAssistantConfirmTitle}
+        description={copy.restartAssistantConfirmBody}
+        tone="danger"
+        confirmDisabled={assistantWork === "checking"}
+        confirmLabel={typeof assistantWork === "number" && assistantWork > 0 ? copy.restartAssistantInterrupt : copy.restartAssistantConfirmAction}
+        cancelLabel={typeof assistantWork === "number" && assistantWork > 0 ? copy.restartAssistantLater : copy.cancel}
+        confirmPending={assistantRestarting}
+        hideClose={assistantRestarting}
+        onConfirm={() => { void handleConfirmManualRestart(); }}>
+        {assistantWork === "checking" ? <p role="status">{copy.quickSetupPhaseChecking}…</p>
+          : assistantWork !== 0 && <div role="status">
+              <p>{assistantWork === null ? copy.restartAssistantUnknown : copy.restartAssistantBusy.replace("{count}", String(assistantWork))}</p>
+              <VButton variant="ghost" isDisabled={assistantRestarting} onPress={() => void checkAssistantWork()}>{copy.restartAssistantCheck}</VButton>
+            </div>}
+      </VConfirmDialog>
       <VSplitWorkspace
         chrome={modelConnectionOnly ? "embedded" : "workbench"}
         className={modelConnectionOnly ? "h-full flex-1 overflow-hidden" : `${styles.settingsSplit} ${isSectionVisible("models") ? styles.modelSettingsSplit : ""}`}
@@ -1916,7 +2044,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
               onPress={() => { if (hasLocalConfigChanges) setDiscardDraftOpen(true); else void reloadWorkspace(); }}>{copy.refresh}</VButton> : null}
             {assistantBridgeAvailable && !(modelConnectionOnly && assistantNeedsReload && assistantProviderReady && !hasLocalConfigChanges) ? <VButton variant="ghost" icon={<RefreshCw size={14} />} isDisabled={Boolean(busyAction) || assistantRestarting}
               isPending={assistantRestarting} title={copy.restartAssistantHint}
-              onPress={() => { void restartAssistantHostWithNotice("manual"); }}>{copy.restartAssistant}</VButton> : null}
+              onPress={requestManualRestart}>{copy.restartAssistant}</VButton> : null}
           </div>
         }
         footerClassName={`${styles.saveFooter} ${isSectionVisible("models") ? styles.modelFooter : ""}`}
@@ -1948,7 +2076,6 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
 
         {modelConnectionOnly ? <AssistantModelConnectionGuide
           copy={copy}
-          lang={currentLanguage === "en" ? "en" : "zh"}
           providerReady={assistantProviderReady}
           saveConfirmed={assistantSaveConfirmed}
           hasLocalChanges={hasLocalConfigChanges}
@@ -1960,7 +2087,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           providerSetupOpen={providerConnecting}
           bindingConfirmed={assistantBindingConfirmed}
           onStartProviderSetup={startAssistantProviderSetup}
-          onRestart={() => { void restartAssistantHostWithNotice("manual"); }}
+          onRestart={requestManualRestart}
           binding={assistantBridgeAvailable ? <LauncherAssistantBinding
             lang={currentLanguage === "en" ? "en" : "zh"}
             disabled={Boolean(busyAction) || assistantRestarting || assistantNeedsReload || hasLocalConfigChanges || !assistantProviderReady}
@@ -2033,11 +2160,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                     <VButton
                       className={styles.providerModeButton}
                       variant="ghost"
-                      onPress={() => {
-                        void handleCancelProviderQuickSetup().then((cancelled) => {
-                          if (cancelled) setProviderConnecting(false);
-                        });
-                      }}
+                      onPress={requestCloseSetup}
                     >
                       {copy.backToConfiguredProviders}
                     </VButton>
@@ -2046,6 +2169,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                       state={providerQuickSetupState}
                       templates={providerPresetOptions}
                       credentialValue={providerQuickCredential}
+                      onModelInputChange={setHasQuickModelInput}
                       disabled={structuredActionsDisabled || Boolean(busyAction)}
                       onConfigureAgent={modelConnectionOnly ? undefined : () => void navigate("/agents")}
                       onCredentialChange={setProviderQuickCredential}
@@ -2059,11 +2183,7 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                       onTestAndSave={(input) => {
                         void handleTestAndSaveProviderQuickSetup(input);
                       }}
-                      onCancel={() => {
-                        void handleCancelProviderQuickSetup().then((cancelled) => {
-                          if (cancelled) setProviderConnecting(false);
-                        });
-                      }}
+                      onCancel={requestCloseSetup}
                       onModelChange={(modelRef) => dispatchProviderQuickSetup({ type: "select_model", modelRef })}
                       onConfirm={() => {
                         void handleConfirmProviderQuickSetup();

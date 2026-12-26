@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasLauncherIpcBridge, returnLauncherToDesktop } from "../api/launcher";
-import { LauncherNavigation } from "./LauncherNavigation";
+import { LauncherNavigation, launcherUpdatesLinkState, safeLauncherReturnPath } from "./LauncherNavigation";
 
 vi.mock("../api/launcher", () => ({ hasLauncherIpcBridge: vi.fn(() => true), returnLauncherToDesktop: vi.fn() }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,7 +13,7 @@ let root: Root, host: HTMLDivElement;
 beforeEach(() => { vi.resetAllMocks(); host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 
-async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; updateFailed?: boolean } = {}, entry = "/launcher/assistant") {
+async function render(options: { onNavigate?: () => void; taskContent?: React.ReactNode; updateAvailable?: boolean; updateFailed?: boolean; updateNeedsCheck?: boolean } = {}, entry = "/launcher/assistant") {
   const router = createMemoryRouter([{ path: "*", element: <LauncherNavigation lang="zh" items={[]} {...options} /> }],
     { initialEntries: [entry] });
   await act(async () => root.render(<RouterProvider router={router} />));
@@ -95,6 +95,7 @@ describe("Launcher navigation", () => {
       await act(async () => item.click());
       expect(router.state.location.pathname + router.state.location.search).toBe(path);
       if (label !== "版本更新") expect(trigger.getAttribute("aria-current")).toBe("page");
+      else expect(router.state.location.state).toEqual({ launcherUpdatesReturnTo: "/launcher?view=settings" });
     }
     expect(onNavigate).toHaveBeenCalledTimes(4);
   });
@@ -161,4 +162,31 @@ describe("Launcher navigation", () => {
     expect(returnLauncherToDesktop).toHaveBeenCalledTimes(2);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it("shows a pending-check entry and carries a whitelisted return path into updates", async () => {
+    const router = await render({ updateNeedsCheck: true }, "/launcher/assistant?panel=tasks#latest");
+    const entry = link("更新待检测");
+    await act(async () => entry.click());
+    expect(router.state.location.pathname).toBe("/launcher/updates");
+    expect(router.state.location.state).toEqual({ launcherUpdatesReturnTo: "/launcher/assistant?panel=tasks#latest" });
+    await act(async () => link("更新待检测").click());
+    expect(router.state.location.state).toEqual({ launcherUpdatesReturnTo: "/launcher/assistant?panel=tasks#latest" });
+  });
+
+  it("accepts only allowlisted local Launcher paths for update return navigation", () => {
+    expect(safeLauncherReturnPath("/launcher/assistant?panel=tasks#latest")).toBe("/launcher/assistant?panel=tasks#latest");
+    expect(safeLauncherReturnPath("/launcher/?view=settings")).toBe("/launcher?view=settings");
+    for (const unsafe of [
+      "https://example.com/launcher/assistant",
+      "//example.com/launcher",
+      "/chat",
+      "/launcher/updates",
+      "/launcher/../chat",
+      "/launcher/assistant\n",
+      "javascript:alert(1)",
+      "",
+    ]) expect(safeLauncherReturnPath(unsafe)).toBe("");
+    expect(launcherUpdatesLinkState({ pathname: "/launcher/updates" })).toBeUndefined();
+  });
+
 });

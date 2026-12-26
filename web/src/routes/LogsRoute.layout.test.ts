@@ -154,7 +154,11 @@ describe("LogsRoute layout contract", () => {
   it("keeps Logs lists internally scrollable with bounded heights", () => {
     for (const key of ["packageList", "packageFileList", "rootNav"] as const) {
       expect(styles[key]).toContain("overflow-auto");
+      expect(styles[key]).toContain("auto-rows-max");
     }
+    expect(styles.packageFileButton).toContain("flex-col");
+    expect(styles.packageFileName).toContain("[overflow-wrap:anywhere]");
+    expect(styles.packageFilePath).toContain("truncate");
 
     expect(styles.sidebar).toContain("grid-rows-[auto_auto_minmax(0,1fr)]");
     expect(styles.rightRail).toContain("grid-rows-[auto_minmax(0,1fr)]");

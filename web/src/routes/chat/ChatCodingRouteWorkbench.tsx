@@ -2081,6 +2081,11 @@ export function ChatCodingRouteWorkbench() {
     () => (activeTurnRunningSessionKey ? activeTurnRunningSessionKey.split("|").filter(Boolean) : []),
     [activeTurnRunningSessionKey],
   );
+  const sessionModelOptionsError = sessionLlmOptionsQuery.isError
+    ? describeSessionModelOptionsError(sessionLlmOptionsQuery.error, lang)
+    : null;
+  const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model";
+  const modelSetupBlocked = !financeSurface && !verifiedCompanionMode && unboundSessionModel;
   const {
     activeDraft,
     activeFollowupQueue,
@@ -2117,6 +2122,7 @@ export function ChatCodingRouteWorkbench() {
     modelImageInputSupportById,
     lang,
     t,
+    modelSetupBlocked,
     submitTurnMutation,
     editResubmitMutation,
     regenerateMutation,
@@ -2274,6 +2280,7 @@ export function ChatCodingRouteWorkbench() {
     rebaseComposerPreviewOwners,
   } = useChatComposerSubmitActions({
     continueEnabled: !financeSurface && !verifiedCompanionMode,
+    modelSetupBlocked,
     queryClient,
     setActiveTurnLayersBySession,
     lang,
@@ -2338,10 +2345,6 @@ export function ChatCodingRouteWorkbench() {
       [activeSessionId]: enabled,
     }));
   }, [activeSessionId]);
-  const sessionModelOptionsError = sessionLlmOptionsQuery.isError
-    ? describeSessionModelOptionsError(sessionLlmOptionsQuery.error, lang)
-    : null;
-  const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model";
   const sessionLlmOptions = sessionLlmOptionsQuery.data;
   const turnModelSelection = activeSessionId ? turnModelSelections[activeSessionId] ?? null : null;
   const agentModel = unboundSessionModel ? null : sessionLlmOptions?.model ?? null;

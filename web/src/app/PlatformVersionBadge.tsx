@@ -29,10 +29,10 @@ type PlatformVersionBadgeProps = {
 /**
  * The top bar states what this page is running, not only which version exists.
  *
- * "I restarted and nothing changed" and "the fix was never in this build" look
- * identical when the only visible signal is a version number, so the pinned
- * release, the backend start clock, and a restart/fallback marker are shown
- * next to it.
+ * The workbench evolution ledger, the running frontend build and the Launcher
+ * desktop version are kept distinct. "I restarted and nothing changed" and
+ * "the fix was never in this build" look identical when the only visible
+ * signal is one ambiguous number.
  */
 export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: PlatformVersionBadgeProps = {}) {
   const { data } = useQuery({
@@ -66,14 +66,18 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
     ? serving.warning === "fallback"
     : serving.source === "legacy-dist";
 
-  const detail = [`v${version} · build ${build}`, serving.title].filter(Boolean).join(" · ");
-  const label = en ? "Version details" : "版本详情";
+  const detail = [
+    (en ? "Workbench change history" : "工作台变更记录") + " v" + version,
+    en ? "ledger build " + build : "记录序号 " + build,
+    serving.title,
+  ].filter(Boolean).join(" · ");
+  const label = en ? "Local version details" : "本地版本详情";
   return (
     <VPopover align="end" side="bottom" sideOffset={6} aria-label={label}
       trigger={<VButton variant="ghost" contentLayout="plain" aria-label={label + " v" + version}
         className={styles.wrapper} title={detail} data-serving-source={serving.source || "unknown"}
-        data-serving-stale={showRestart ? "1" : "0"}>
-      <span className={styles.version}>v{version}</span>
+        data-serving-stale={showRestart ? "1" : "0"} data-version-kind="workbench-evolution-ledger">
+      <span className={styles.version}>{en ? "Local" : "本地"} v{version}</span>
       {showRestart || showRefresh || showFallback ? (
         <span className={styles.warning} role="status" data-badge-action={showRestart ? "restart" : showRefresh ? "refresh" : "fallback"}>
           {showRestart
@@ -85,10 +89,11 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
       ) : null}
     </VButton>}>
       <div className={styles.detail}>
-        <strong>{en ? "Platform evolution" : "平台演进版本"} · v{version}</strong>
-        <span>{en ? "Build" : "构建序号"} {build} · {en ? "Patch progress" : "小版本进度"} {patch}/{perMinor}</span>
-        {serving.release ? <span data-serving-release={serving.release}>{en ? "Interface" : "前端版本"} {serving.release}</span> : null}
+        <strong>{en ? "Workbench change history" : "工作台变更记录"} · v{version}</strong>
+        <span>{en ? "Record number" : "记录序号"} {build} · {en ? "Patch progress" : "小版本进度"} {patch}/{perMinor}</span>
+        {serving.release ? <span data-serving-release={serving.release} data-version-kind="running-frontend-build">{en ? "Running frontend build" : "运行中的前端构建"} {serving.release}</span> : null}
         {serving.startedAt ? <span>{en ? "Started" : "启动时间"} {serving.startedAt}</span> : null}
+        <span data-version-kind="launcher-desktop-version">{en ? "Find the desktop app version in Launcher under Updates." : "在启动器的「版本更新」查看桌面应用版本。"}</span>
       </div>
     </VPopover>
   );

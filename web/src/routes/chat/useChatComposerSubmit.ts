@@ -169,6 +169,8 @@ export type UseChatComposerSubmitActionsOptions = ChatComposerTurnMutations & {
   continueEnabled?: boolean;
   /** Synchronous Agent-scoped settings-save gate; omitted on other surfaces. */
   isModelParametersSavePending?: () => boolean;
+  /** Explicit unbound-model state: block every new model request synchronously. */
+  modelSetupBlocked?: boolean;
 };
 
 export type UseChatComposerSubmitActionsResult = {
@@ -256,10 +258,11 @@ export function useChatComposerSubmitActions({
   setRuntimeStatusEnabledForNextTurn,
   companionAgentId,
   isModelParametersSavePending,
+  modelSetupBlocked,
 }: UseChatComposerSubmitActionsOptions): UseChatComposerSubmitActionsResult {
   const isModelParametersSavePendingNow = useCallback(
-    () => Boolean(isModelParametersSavePending?.()),
-    [isModelParametersSavePending],
+    () => Boolean(isModelParametersSavePending?.()) || Boolean(modelSetupBlocked),
+    [isModelParametersSavePending, modelSetupBlocked],
   );
   const handleContinueTurn = useChatContinueTurn({
     queryClient, activeSessionId, detail, activeDraftEffective,

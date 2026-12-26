@@ -99,6 +99,19 @@ describe("preload assistant bridge injection by window role", () => {
     expect(exposed.get("vibelutionLauncher")!.openWorkbenchConfig).toBeUndefined();
   });
 
+  it("only forwards fixed desktop-pet destinations to the launcher router", async () => {
+    const { exposed, listeners } = await loadPreload("launcher-control");
+    const listen = exposed.get("vibelutionLauncher")!.onLauncherNavigate as (fn: () => void) => () => void;
+    const go = vi.fn();
+    const stop = listen(go);
+    listeners.get(IPC_CHANNELS.launcherNavigate)!({}, "assistant");
+    listeners.get(IPC_CHANNELS.launcherNavigate)!({}, "projects");
+    listeners.get(IPC_CHANNELS.launcherNavigate)!({}, "/launcher/other");
+    expect(go.mock.calls).toEqual([["assistant"], ["projects"]]);
+    stop();
+    expect(listeners.has(IPC_CHANNELS.launcherNavigate)).toBe(false);
+  });
+
   it("retains explicit browser-open intent until the Launcher UI subscribes", async () => {
     const { exposed, invoke, listeners } = await loadPreload("launcher-control");
     const bridge = exposed.get("vibelutionLauncherBrowser") as unknown as { invoke: (input: unknown) => Promise<unknown>; onShow: (listener: () => void) => () => void };

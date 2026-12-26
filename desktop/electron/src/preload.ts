@@ -130,6 +130,13 @@ contextBridge.exposeInMainWorld("vibelutionLauncher", {
   },
   ...(isLauncherControlWindow
     ? {
+        onLauncherNavigate: (listener: (target: "assistant" | "projects") => void) => {
+          const receive = (_event: unknown, target: unknown) => {
+            if (target === "assistant" || target === "projects") listener(target);
+          };
+          ipcRenderer.on(IPC_CHANNELS.launcherNavigate, receive);
+          return () => { ipcRenderer.removeListener(IPC_CHANNELS.launcherNavigate, receive); };
+        },
         launcherInvoke: (payload: unknown) => ipcRenderer.invoke(IPC_CHANNELS.launcherInvoke, payload),
         returnToDesktop: () => ipcRenderer.invoke(IPC_CHANNELS.returnToDesktop),
         selectProject: () => ipcRenderer.invoke(IPC_CHANNELS.selectProject),

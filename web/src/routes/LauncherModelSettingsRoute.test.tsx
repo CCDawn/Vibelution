@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ConfigWorkspace } from "../api/types";
+import type { ConfigProviderPresetOption, ConfigWorkspace } from "../api/types";
 import LauncherModelSettingsRoute from "./LauncherModelSettingsRoute";
 import { CONFIG_COPY } from "./config/configCopy";
 
@@ -16,6 +16,25 @@ const originalConfig = {
   llm: { providers: { relay: { label: "Existing Relay", enabled: true, models: {
     "model.v1": { upstream_id: "remote-v1", label: "Original label" },
   } } } },
+};
+
+const providerTemplate: ConfigProviderPresetOption = {
+  provider_preset_id: "test_relay",
+  label: "Test relay",
+  vendor_id: "test_relay",
+  vendor_label: "Test relay",
+  category: "relay",
+  provider_id: "test_relay",
+  source_preset_id: "test_relay",
+  provider: {
+    service_class: "relay",
+    base_url: "https://preset.example.test/v1",
+    auth_kind: "api_key",
+    credential_ref: "env:TEST_RELAY_API_KEY",
+    driver: "openai",
+    protocols: { default: "chat_completions", allowed: ["chat_completions"] },
+  },
+  default_model: { model: "preset-model", model_ref: "test_relay/preset-model" },
 };
 
 function workspace(publicConfig: Record<string, unknown> = originalConfig, baseHash = "saved-first"): ConfigWorkspace {
@@ -117,6 +136,43 @@ describe("Launcher model connection", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, label);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+  }
+
+  async function waitUntil(condition: () => boolean) {
+    const deadline = Date.now() + 4000;
+    while (!condition()) {
+      if (Date.now() >= deadline) throw new Error("Timed out waiting for UI state. Page says " + host.textContent);
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+    }
+  }
+
+  function inputBySuffix(suffix: string) {
+    return host.querySelector<HTMLInputElement>("input[id$='-" + suffix + "']");
+  }
+
+  async function setInputValue(suffix: string, value: string) {
+    const control = await waitForElement(() => inputBySuffix(suffix));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(control, value);
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    return control;
+  }
+
+  async function chooseProvider(value: string) {
+    const control = await waitForElement(() => host.querySelector<HTMLButtonElement>('[role="combobox"][id$="-provider"]'));
+    await act(async () => control.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    const option = await waitForElement(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((item) => item.textContent?.trim() === value));
+    await act(async () => option.click());
+  }
+
+  function storageContents() {
+    const dump = (storage: Storage) => Array.from({ length: storage.length }, (_, index) => {
+      const key = storage.key(index) ?? "";
+      return key + "=" + (storage.getItem(key) ?? "");
+    }).join("\n");
+    return dump(window.localStorage) + "\n" + dump(window.sessionStorage);
   }
 
   function assertNoWorkbenchCalls() {
@@ -225,8 +281,18 @@ describe("Launcher model connection", () => {
 
     assistantInvoke.mockResolvedValueOnce({ restarted: true, state: "ready" });
     await act(async () => button(CONFIG_COPY.zh.restartAssistant)!.click());
+    const restartDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(restartDialog.textContent).toContain(CONFIG_COPY.zh.restartAssistantConfirmTitle);
+    expect(restartDialog.textContent).toContain(CONFIG_COPY.zh.restartAssistantConfirmBody);
+    expect(assistantInvoke).not.toHaveBeenCalled();
+    await act(async () => button(CONFIG_COPY.zh.cancel, restartDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(assistantInvoke).not.toHaveBeenCalled();
+    await act(async () => button(CONFIG_COPY.zh.restartAssistant)!.click());
+    const confirmedDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(CONFIG_COPY.zh.restartAssistantConfirmAction, confirmedDialog)!.click());
+    await waitForElement(() => host.textContent?.includes(CONFIG_COPY.zh.restartAssistantDone) ? host : null);
     expect(assistantInvoke).toHaveBeenCalledExactlyOnceWith({ operation: "restartHost", reason: "user_request" });
-    expect(host.textContent).toContain(CONFIG_COPY.zh.restartAssistantDone);
   });
 
   it("retries a failed Launcher read and keeps an edit available after a failed save", async () => {
@@ -329,7 +395,18 @@ describe("Launcher model connection", () => {
     const restart = host.querySelector<HTMLButtonElement>('[data-launcher-assistant-setup-detail="3"] button');
     expect(restart?.textContent).toContain(CONFIG_COPY.zh.restartAssistant);
     await act(async () => restart!.click());
+    const restartDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(restartDialog.textContent).toContain(CONFIG_COPY.zh.restartAssistantConfirmTitle);
+    expect(assistantInvoke.mock.calls.filter(([call]) => call.operation === "restartHost")).toHaveLength(0);
+    await act(async () => button(CONFIG_COPY.zh.cancel, restartDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(guideStep()).toBe("3");
+    const restartAgain = host.querySelector<HTMLButtonElement>('[data-launcher-assistant-setup-detail="3"] button');
+    await act(async () => restartAgain!.click());
+    const confirmedDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(CONFIG_COPY.zh.restartAssistantConfirmAction, confirmedDialog)!.click());
     await waitForElement(() => guideStep() === "4" ? host : null);
+    expect(assistantInvoke.mock.calls.filter(([call]) => call.operation === "restartHost")).toHaveLength(1);
     expect(assistantInvoke).toHaveBeenCalledWith({ operation: "restartHost", reason: "user_request" });
     expect(assistantInvoke).not.toHaveBeenCalledWith({ operation: "restartHost", reason: "config_apply" });
 
@@ -357,4 +434,131 @@ describe("Launcher model connection", () => {
     await waitForElement(() => host.textContent?.includes("Launcher conversation") ? host : null);
     expect(router.state.location.pathname).toBe("/launcher/assistant");
   });
+
+  it("asks again when a task starts while confirming and allows a fresh check after a failure", async () => {
+    launcherInvoke.mockResolvedValue(passed(workspace()));
+    await render();
+    const copy = CONFIG_COPY.zh;
+    const trigger = await waitForElement(() => button(copy.restartAssistant));
+    launcherInvoke.mockResolvedValueOnce(passed({ activeWorkScopes: { assistant: 0 } }))
+      .mockResolvedValueOnce(passed({ activeWorkScopes: { assistant: 2 } }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(passed({ activeWorkScopes: { assistant: 0 } }));
+    await act(async () => trigger.click());
+    const dialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.restartAssistantConfirmAction, dialog)!.click());
+    expect(dialog.textContent).toContain(copy.restartAssistantBusy.replace("{count}", "2"));
+    expect(button(copy.restartAssistantLater, dialog)).toBeTruthy();
+    expect(button(copy.restartAssistantInterrupt, dialog)).toBeTruthy();
+    await act(async () => button(copy.restartAssistantCheck, dialog)!.click());
+    expect(dialog.textContent).toContain(copy.restartAssistantUnknown);
+    await act(async () => button(copy.restartAssistantCheck, dialog)!.click());
+    expect(button(copy.restartAssistantCheck, dialog)).toBeFalsy();
+    expect(button(copy.restartAssistantConfirmAction, dialog)?.disabled).toBe(false);
+    await act(async () => button(copy.cancel, dialog)!.click());
+    expect(assistantInvoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["zh", "en"] as const)("requires explicit confirmation and sends one manual restart in %s", async (language) => {
+    const localized = workspace();
+    localized.language = language;
+    launcherInvoke.mockResolvedValue(passed(localized));
+    await render();
+    const copy = CONFIG_COPY[language];
+    const restartButton = await waitForElement(() => button(copy.restartAssistant));
+    await act(async () => restartButton.click());
+    const firstDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(firstDialog.textContent).toContain(copy.restartAssistantConfirmTitle);
+    expect(firstDialog.textContent).toContain(copy.restartAssistantConfirmBody);
+    expect(copy.restartAssistantConfirmBody).toContain(language === "zh" ? "其他项目会继续运行" : "other projects keep running");
+    expect(assistantInvoke).not.toHaveBeenCalled();
+
+    await act(async () => button(copy.cancel, firstDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(assistantInvoke).not.toHaveBeenCalled();
+
+    let release: (value: unknown) => void = () => undefined;
+    const pending = new Promise<unknown>((resolve) => { release = resolve; });
+    assistantInvoke.mockImplementationOnce(() => pending);
+    await act(async () => button(copy.restartAssistant)!.click());
+    const confirmDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    const confirm = button(copy.restartAssistantConfirmAction, confirmDialog)!;
+    await act(async () => { confirm.click(); confirm.click(); });
+    await waitUntil(() => confirm.disabled);
+    expect(confirm.textContent).toContain(copy.restartAssistantConfirmAction + "…");
+    expect(assistantInvoke).toHaveBeenCalledTimes(1);
+    expect(assistantInvoke).toHaveBeenCalledWith({ operation: "restartHost", reason: "user_request" });
+    await act(async () => release({ restarted: true, state: "ready" }));
+    await waitForElement(() => host.textContent?.includes(copy.restartAssistantDone) ? host : null);
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(assistantInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["zh", "en"] as const)("protects unfinished provider setup across navigation in %s without persisting its credential", async (language) => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    const copy = CONFIG_COPY[language];
+    const fresh = workspace({ llm: { providers: {} } });
+    fresh.language = language;
+    fresh.providerOptions = [];
+    fresh.providerPresetOptions = [providerTemplate];
+    fresh.modelOptions = [];
+    fresh.modelLibraryCount = 0;
+    fresh.modelCatalog = { schemaVersion: 2, providerCount: 0, modelCount: 0, providers: {} };
+    launcherInvoke.mockResolvedValue(passed(fresh));
+    const router = await render();
+    const startLabel = language === "zh" ? "开始配置服务" : "Start service setup";
+    const guide = await waitForElement(() => host.querySelector<HTMLElement>("[data-launcher-assistant-setup-guide]"));
+    await act(async () => button(startLabel, guide)!.click());
+    await chooseProvider(providerTemplate.label);
+    await waitUntil(() => inputBySuffix("label")?.value === providerTemplate.label);
+
+    const displayName = language === "zh" ? "待保存中继" : "Draft relay";
+    const baseUrl = "https://relay.leave-guard.test/v1";
+    const modelId = "draft-model-" + language;
+    const secret = "sk-leave-guard-" + language + "-secret";
+    await setInputValue("label", displayName);
+    await setInputValue("endpoint", baseUrl);
+    await setInputValue("credential", secret);
+    await setInputValue("model", modelId);
+    expect(inputBySuffix("label")?.value).toBe(displayName);
+    expect(inputBySuffix("endpoint")?.value).toBe(baseUrl);
+    expect(inputBySuffix("credential")?.value).toBe(secret);
+    expect(inputBySuffix("model")?.value).toBe(modelId);
+
+    await act(async () => { await router.navigate("/launcher/assistant"); });
+    const firstDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(firstDialog.textContent).toContain(copy.providerSetupLeaveTitle);
+    expect(firstDialog.textContent).toContain(copy.providerSetupLeaveBody);
+    expect(router.state.location.pathname).toBe(path);
+    expect(inputBySuffix("model")?.value).toBe(modelId);
+
+    await act(async () => button(copy.providerSetupStay, firstDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(router.state.location.pathname).toBe(path);
+    expect(inputBySuffix("label")?.value).toBe(displayName);
+    expect(inputBySuffix("endpoint")?.value).toBe(baseUrl);
+    expect(inputBySuffix("credential")?.value).toBe(secret);
+    expect(inputBySuffix("model")?.value).toBe(modelId);
+    await setInputValue("model", modelId + "-continued");
+    expect(inputBySuffix("model")?.value).toBe(modelId + "-continued");
+
+    await act(async () => { await router.navigate("/launcher/assistant"); });
+    const secondDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.providerSetupDiscardAndLeave, secondDialog)!.click());
+    await waitForElement(() => host.textContent?.includes("Launcher conversation") ? host : null);
+    expect(router.state.location.pathname).toBe("/launcher/assistant");
+    expect(storageContents()).not.toContain(secret);
+    expect(JSON.stringify(launcherInvoke.mock.calls)).not.toContain(secret);
+
+    await act(async () => { await router.navigate(path); });
+    const startAgain = await waitForElement(() => button(startLabel, host));
+    await act(async () => startAgain.click());
+    await waitForElement(() => inputBySuffix("label"));
+    expect(inputBySuffix("label")?.value).toBe("");
+    expect(inputBySuffix("endpoint")?.value).toBe("");
+    expect(inputBySuffix("credential")?.value).toBe("");
+    expect(inputBySuffix("model")?.value).toBe("");
+  });
+
 });

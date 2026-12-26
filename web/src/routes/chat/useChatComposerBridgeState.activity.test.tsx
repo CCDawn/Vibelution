@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionDetail } from "../../api/types";
 import { useChatComposerBridgeState, type ChatComposerBridgeStateResult } from "./useChatComposerBridgeState";
 
-function composer(patch: Partial<SessionDetail>, draft = "") {
+function composer(patch: Partial<SessionDetail>, draft = "", modelSetupBlocked = false) {
   let result!: ChatComposerBridgeStateResult;
   function Probe() {
     result = useChatComposerBridgeState({
@@ -15,6 +15,7 @@ function composer(patch: Partial<SessionDetail>, draft = "") {
       submitTurnMutation: { isPending: false }, editResubmitMutation: { isPending: false },
       regenerateMutation: { isPending: false }, stopTurnMutation: { isPending: false },
       sessionGuidanceMutation: { isPending: false }, continueEnabled: true,
+      modelSetupBlocked,
     });
     return null;
   }
@@ -68,6 +69,24 @@ describe("composer consumes the Session ownership contract", () => {
     const terminal = { activeTurnId: "t", lastTurnTerminalTurnId: "t", terminalReason: "stopped_by_user" };
     expect(composer(terminal, "next").conversationComposer.actionMode).toBe("send");
     expect(composer({ ...terminal, activeTurnId: "next" }).sessionBusy).toBe(true);
+  });
+});
+
+describe("explicit unbound model composer lock", () => {
+  it("forwards the lock into the shared composer state while preserving the draft and stop state", () => {
+    const idle = composer({}, "保留的草稿", true);
+    expect(idle.conversationComposer.value).toBe("保留的草稿");
+    expect(idle.conversationComposer.disabled).toBe(false);
+    expect(idle.conversationComposer.actionDisabledByState).toBe(true);
+
+    const busy = composer({ status: "running", currentPhase: "running" }, "保留的草稿", true);
+    expect(busy.conversationComposer.actionMode).toBe("stop");
+    expect(busy.conversationComposer.disabled).toBe(false);
+    expect(busy.conversationComposer.actionDisabledByState).toBe(false);
+
+    const ready = composer({}, "正常发送", false);
+    expect(ready.conversationComposer.disabled).toBe(false);
+    expect(ready.conversationComposer.actionDisabledByState).toBe(false);
   });
 });
 

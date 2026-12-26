@@ -37,6 +37,15 @@ export function LauncherShell() {
   const queryClient = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
+  useEffect(() => {
+    const { vibelutionLauncher } = window as Window & {
+      vibelutionLauncher?: { onLauncherNavigate?: (go: (target: "assistant" | "projects") => void) => () => void };
+    };
+    return vibelutionLauncher?.onLauncherNavigate?.(target => {
+      setNavigationOpen(false);
+      void navigate(target === "assistant" ? "/launcher/assistant" : "/launcher");
+    });
+  }, [navigate]);
   const previousPath = useRef(location.pathname);
   useEffect(() => {
     if (previousPath.current.replace(/\/+$/, "").endsWith("/assistant")
@@ -55,6 +64,8 @@ export function LauncherShell() {
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
   const updateFailed = Boolean(freshnessQuery.data?.refreshError || (updateAttempts.at(-1)?.status === "error"
     && (freshnessQuery.isError || !isLauncherBuildCurrent(freshnessQuery.data))));
+  const verifiedCurrent = !freshnessQuery.isError && isLauncherBuildCurrent(freshnessQuery.data);
+  const updateNeedsCheck = freshnessQuery.isError || Boolean(freshnessQuery.data && !updateAvailable && !verifiedCurrent);
   const stateBridgeAvailable = hasLauncherStateBridge();
   const desktopShell = isElectronDesktopShell();
   const branchInstancesQuery = useQuery({
@@ -135,12 +146,12 @@ export function LauncherShell() {
           chrome="workbench"
           className={styles.workspace}
           columnsClassName={styles.columns}
-          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} updateFailed={updateFailed} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
+          sidebar={<div className={styles.navigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} updateAvailable={updateAvailable} updateFailed={updateFailed} updateNeedsCheck={updateNeedsCheck} taskContent={<LauncherTaskNavigationSlot lang={lang}/>}/></div>}
           main={routeContent}
         />
       </VWorkbenchFrame>
       <VDialog open={navigationOpen} onOpenChange={setNavigationOpen} title={lang === "zh" ? "功能导航" : "Navigation"} size="sm">
-        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} updateFailed={updateFailed} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
+        <div className={styles.mobileNavigation}><LauncherNavigation lang={lang} items={branchInstancesQuery.data?.items ?? []} onNavigate={() => setNavigationOpen(false)} updateAvailable={updateAvailable} updateFailed={updateFailed} updateNeedsCheck={updateNeedsCheck} taskContent={<LauncherTaskNavigationSlot lang={lang} onNavigate={()=>setNavigationOpen(false)}/>}/></div>
       </VDialog>
     </div>
    </LauncherAssistantTaskCards></LauncherApprovalTargetContext.Provider></LauncherNotificationProvider>

@@ -58,7 +58,7 @@ const styles = {
   noticeError: "min-w-0 flex-auto truncate text-[var(--state-error)]",
   statusTable: "min-h-0 min-w-0 w-full !overflow-hidden !rounded-[var(--radius-panel)] !border !border-vui-border-subtle !bg-transparent [&_[role=columnheader]]:!bg-vui-surface-row [&_[role=columnheader]]:!py-3 [&_[role=columnheader]]:!font-medium [&_[role=cell]]:!py-4",
   selectCell: "w-9 !px-1",
-  branchName: "block min-w-0 max-w-full truncate font-medium text-[var(--fg-primary)]",
+  branchName: "block min-w-0 max-w-full whitespace-normal [overflow-wrap:anywhere] font-medium text-[var(--fg-primary)]",
   actionCell: "z-[1] min-w-0",
   actionButtons: "flex flex-wrap items-center justify-end gap-2 [&_button]:!min-h-8",
   actionButtonsList: "flex w-full flex-wrap items-center justify-start gap-2 [&_button]:!min-h-10",

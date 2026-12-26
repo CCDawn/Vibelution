@@ -80,7 +80,10 @@ async function renderRoute(options: RenderOptions = {}) {
     switch (request.operation) {
       case "status": return {
         assistant: { agentId: "a", directSessionId: "s", displayName: "助理" }, attachmentVersion: 1,
-        settings: { ok: true, displayName: "助理", modelId: "model-1", modelChoices: [],
+        settings: { ok: true, displayName: "助理", modelId: "model-1", modelChoices: [{
+          modelId: "model-1", label: "可用模型", providerLabel: "Relay", isDefault: true,
+          providerEnabled: true, providerHealthy: true, missingApiKey: false, availability: "pinned",
+        }],
           preferences: { characterId: "dafeiyu", showStatus: true, showTitles: true, showCompletion: true, idleMessage: "在的。" } },
       };
       case "config": return { language: "zh" };

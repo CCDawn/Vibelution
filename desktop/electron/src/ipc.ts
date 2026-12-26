@@ -33,6 +33,7 @@ export const IPC_CHANNELS = {
   humanAttentionOpened: "launcher:human-attention-opened",
   getLauncherState: "launcher:get-state",
   refreshLauncherState: "launcher:refresh-state",
+  launcherNavigate: "launcher:navigate",
   launcherStateChanged: "launcher:state-changed",
   launcherInvoke: "launcher:invoke",
   openExternalUrl: "vui:open-external",

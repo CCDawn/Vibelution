@@ -383,6 +383,61 @@ describe("ChatConversationComposerBridge", () => {
     expect(bridgeSource).toContain("readOnlyReason={composer.readOnly ? composer.placeholder : undefined}");
   });
 
+  it("blocks ordinary send and continue in an explicitly unbound model state while keeping the draft", () => {
+    const sendState = buildConversationComposerBridgeState({
+      ...emptyStateInput(),
+      modelSetupBlocked: true,
+      value: "保留的草稿",
+    });
+    expect(sendState.value).toBe("保留的草稿");
+    expect(sendState.actionMode).toBe("send");
+    expect(sendState.disabled).toBe(false);
+    expect(sendState.actionDisabled).toBe(true);
+    expect(sendState.actionDisabledByState).toBe(true);
+    expect(sendState.attachmentInputDisabled).toBe(false);
+
+    const continueState = buildConversationComposerBridgeState({
+      ...emptyStateInput(),
+      continueAvailable: true,
+      modelSetupBlocked: true,
+    });
+    expect(continueState.actionMode).toBe("continue");
+    expect(continueState.disabled).toBe(false);
+    expect(continueState.actionDisabled).toBe(true);
+    expect(continueState.actionDisabledByState).toBe(true);
+  });
+
+  it("keeps the structural stop state available while an unbound session is busy", () => {
+    const busyEmptyState = buildConversationComposerBridgeState({
+      ...emptyStateInput(),
+      modelSetupBlocked: true,
+      sessionBusy: true,
+      value: "",
+    });
+    expect(busyEmptyState.actionMode).toBe("stop");
+    expect(busyEmptyState.disabled).toBe(false);
+    expect(busyEmptyState.actionDisabled).toBe(false);
+    expect(busyEmptyState.actionDisabledByState).toBe(false);
+
+    const busyDraftState = buildConversationComposerBridgeState({
+      ...emptyStateInput(),
+      modelSetupBlocked: true,
+      sessionBusy: true,
+      value: "保留草稿",
+    });
+    expect(busyDraftState.value).toBe("保留草稿");
+    expect(busyDraftState.actionMode).toBe("stop");
+    expect(busyDraftState.disabled).toBe(false);
+    expect(busyDraftState.actionDisabledByState).toBe(false);
+  });
+
+  it("keeps normal send semantics when model setup is not explicitly blocked", () => {
+    const ready = buildConversationComposerBridgeState({ ...emptyStateInput(), value: "正常发送" });
+    expect(ready.disabled).toBe(false);
+    expect(ready.actionDisabled).toBe(false);
+    expect(ready.actionDisabledByState).toBe(false);
+  });
+
   it("forwards the session workspace root through the props spread", () => {
     // sessionWorkspacePath rides the ConversationViewProps-derived spread into
     // LazyConversationView; listing it as bridge-managed would silently drop

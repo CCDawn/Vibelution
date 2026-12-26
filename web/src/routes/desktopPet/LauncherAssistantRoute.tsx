@@ -499,6 +499,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     setStatusFailures(current => status.isError ? current + 1 : 0);
   }, [status.isError, status.errorUpdatedAt, status.dataUpdatedAt]);
   const sessionId = status.data?.assistant.directSessionId || "";
+  const modelDisplay = launcherAssistantModelDisplay(status.data?.settings?.modelId, lang);
+  const modelSetupState = status.data?.settings
+    ? launcherAssistantModelSetupState(status.data.settings.modelId, status.data.settings.modelChoices)
+    : "unknown";
+  const modelSetupNeeded = modelSetupState === "unbound" || modelSetupState === "no-usable-model";
   const budget = useLauncherAssistantBudget(sessionId, status.data?.assistant.agentId || "", lang);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -1328,6 +1333,10 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       const dawn = parseLauncherAssistantDawnInput(draftRef.current);
       if (dawn.kind !== "chat") return await handleDawnInput(draftRef.current);
     }
+    // An explicitly unbound or unusable model blocks only new ordinary sends.
+    // Prepared replies and an outstanding request's same-request readback/retry
+    // keep their native path so the receipt can still be reconciled.
+    if (prepared === undefined && !outstanding.current && modelSetupNeeded) return false;
     if (sending.current || requestReadbackGate.current || uploadGate.current || controlGate.current || continuationUnconfirmed || !sessionId
       || (prepared && outstanding.current)
       || (!prepared && attachmentsRef.current.length > 0 && status.data?.attachmentVersion !== 1)) return false;
@@ -1581,6 +1590,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         if (mounted.current) setContinuationReadbackPending(false);
       }
     }
+    // Preserve the readback above, but do not start or replay a continuation
+    // while the assistant's dialogue model is explicitly unbound/unusable.
+    if (modelSetupNeeded) return;
     const expected = resolveConversationContinuation(detail.data, sessionId);
     if (!expected && (!previous || previous.accepted)) return;
     // A lost ACK is reconciled before considering any newer eligible head.
@@ -1689,7 +1701,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const regenerateAttempt = useRef<{ messageId: string; requestId: string } | null>(null);
   async function regenerateMessage(message: ConversationMessage) {
     if (controlGate.current || sending.current || !detail.data || !sessionId) return;
-    if (message.role !== "assistant" || busy || stopping) return;
+    if (message.role !== "assistant" || busy || stopping || modelSetupNeeded) return;
     const messages = detail.data.messages;
     const assistantIndex = messages.findIndex(entry => String(entry.id || "").trim() === String(message.id || "").trim());
     if (assistantIndex <= 0) return;
@@ -1753,6 +1765,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       await handleDawnInput(content);
       return;
     }
+    if (modelSetupNeeded) return;
     if (!busy || stopping || sendPending || sendUnconfirmed) return;
     const submittedTurnId = client.getQueryData<SessionDetail>(detailKey)?.activeTurnId;
     setGuidancePendingMode(mode);
@@ -1870,7 +1883,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const queueEnabled = status.data?.followupQueueVersion === 1;
   const followupQueue = useLauncherAssistantFollowupQueue({
     sessionId, activeTurnId: acceptedTurnId || undefined, detail: detail.data, enabled: queueEnabled, lang,
-    blocked: sendPending || sendUnconfirmed || controlPending || stopping || modelConfigPending || Boolean(guidancePendingMode),
+    blocked: sendPending || sendUnconfirmed || controlPending || stopping || modelConfigPending || modelSetupNeeded || Boolean(guidancePendingMode),
   });
   function readControlContext() {
     const currentStatus = client.getQueryData<typeof status.data>(["launcher-assistant", "status"]);
@@ -2030,11 +2043,6 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const composerCacheUsage = useComposerCacheUsage({ sessionId, agentId: status.data?.assistant.agentId ?? "", source: "assistant",
     refreshMarker: `${detail.data?.llmUsage?.recordedAt ?? ""}:${detail.data?.status ?? ""}`,
     running: detail.data?.status === "running" });
-  const modelDisplay = launcherAssistantModelDisplay(status.data?.settings?.modelId, lang);
-  const modelSetupState = status.data?.settings
-    ? launcherAssistantModelSetupState(status.data.settings.modelId, status.data.settings.modelChoices)
-    : "unknown";
-  const modelSetupNeeded = modelSetupState === "unbound" || modelSetupState === "no-usable-model";
   // The header keeps the normal session status line for a weakly degraded poll;
   // "unavailable" is reserved for the hard-down case (persistent failure AND a
   // dead push channel), and the cold-boot wait keeps its own wording.
@@ -2338,7 +2346,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       composerError={attachments.some(item => item.kind === "image") && status.data?.settings?.supportsImageInput === false ? copy.imageUnsupported
         : attachments.some(item => item.uploadStatus === "failed") ? (lang === "zh" ? "附件上传失败，请重试。" : "Attachment upload failed; retry.") : followupQueue.error}
       submitLabel={sendUnconfirmed ? copy.retry : copy.send} submitPendingLabel={copy.sending}
-      composerActionDisabled={sendPending || controlPending || dawnPending || (attachments.length > 0 && status.data?.attachmentVersion !== 1) || (actionMode === "stop" ? stopping || !resolveSessionStopTurnId(detail.data, acceptedTurnId) : actionMode === "send" && !sendUnconfirmed && !draft.trim() && !attachments.length)}
+      composerActionDisabled={sendPending || controlPending || dawnPending || (modelSetupNeeded && !sendUnconfirmed && actionMode !== "stop") || (attachments.length > 0 && status.data?.attachmentVersion !== 1) || (actionMode === "stop" ? stopping || !resolveSessionStopTurnId(detail.data, acceptedTurnId) : actionMode === "send" && !sendUnconfirmed && !draft.trim() && !attachments.length)}
       onComposerChange={value => { followupQueue.clearError(); changeDraft(value); }} onSubmit={() => void submit()}
       onStop={() => void stopTurn()} onContinueTurn={() => void continueTurn()}
       composerContextRing={composerContextRing}
@@ -2350,7 +2358,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       branchVersionSwitchDisabled={busy || stopping || switchHeadPending}
       onRegenerateAssistantMessage={regenerateMessage}
       regenerableAssistantMessageId={regenerableAssistantMessageId}
-      regenerateDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending || regeneratePending}
+      regenerateDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending || modelSetupNeeded || regeneratePending}
       regeneratePending={regeneratePending}
       onSafeGuidance={() => void submitGuidance("safe")}
       onInterruptGuidance={() => void submitGuidance("interrupt")}
@@ -2370,7 +2378,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={modelSetupNeeded ? undefined : openModelConnectionSettings} /> : undefined}
+        onOpenSettings={openModelConnectionSettings} /> : undefined}
       composerPrecedingContent={<>
       {modelSetupNeeded && !showWelcome ? <VStateSurface density="compact" tone="unavailable"
         data-launcher-assistant-model-setup={modelSetupState} title={setupTitle} actions={setupAction}>

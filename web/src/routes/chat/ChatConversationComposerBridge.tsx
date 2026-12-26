@@ -54,6 +54,8 @@ export type ChatConversationComposerBridgeInput = {
   readOnly?: boolean;
   followupQueue?: ComposerQueueItem[];
   safeGuidancePending: boolean;
+  /** Explicit unbound-model state: keep the draft, block send and Enter, keep stop. */
+  modelSetupBlocked?: boolean;
   sessionBusy: boolean;
   sessionId?: string | null;
   sessionStopping: boolean;
@@ -177,12 +179,13 @@ export function buildConversationComposerBridgeState(
   const stopPending = input.stopPending || input.sessionStopping;
   const actionMode = input.sessionBusy || input.submitPending || stopPending ? "stop" : canContinue ? "continue" : "send";
   const pending = input.submitPending || stopPending;
+  const modelSetupBlocked = Boolean(input.modelSetupBlocked);
   const disabled = Boolean(input.readOnly) || !hasSession
     || input.submitPending;
   const actionDisabled = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
       ? input.submitPending || stopPending
-      : input.submitPending || (actionMode !== "continue" && !hasDraftContent && !hasAttachments && !hasReferences)
+      : input.submitPending || modelSetupBlocked || (actionMode !== "continue" && !hasDraftContent && !hasAttachments && !hasReferences)
   );
   // Structural lock only: an empty draft is never decided here. The island
   // reads the live draft, so a keystroke followed by Enter must not wait for
@@ -190,7 +193,7 @@ export function buildConversationComposerBridgeState(
   const actionDisabledByState = Boolean(input.readOnly) || !hasSession || (
     actionMode === "stop"
       ? input.submitPending || stopPending
-      : input.submitPending
+      : input.submitPending || modelSetupBlocked
   );
   // ZCode chatPlaceholder tri-state parity: while a turn runs the composer
   // always names the queueing semantics instead of going blank — the empty

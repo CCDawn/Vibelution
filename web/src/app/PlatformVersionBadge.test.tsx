@@ -61,11 +61,14 @@ function badge() {
 describe("PlatformVersionBadge layered action marker", () => {
   it("keeps build ids behind an accessible details button", async () => {
     await mount({ health, freshnessAction: "none" });
-    expect(badge()?.textContent).toBe("v3.6.1");
-    expect(badge()?.getAttribute("aria-label")).toBe("版本详情 v3.6.1");
+    expect(badge()?.textContent).toBe("本地 v3.6.1");
+    expect(badge()?.getAttribute("aria-label")).toBe("本地版本详情 v3.6.1");
     await act(async () => badge()?.click());
-    expect(document.body.textContent).toContain("构建序号 12");
+    expect(document.body.textContent).toContain("记录序号 12");
     expect(document.body.textContent).toContain("8fb7a9925f");
+    expect(document.body.textContent).toContain("工作台变更记录");
+    expect(document.body.textContent).toContain("运行中的前端构建");
+    expect(document.body.textContent).toContain("桌面应用版本");
   });
 
   it("waits for the existing health poll to report feature readiness", async () => {
@@ -128,5 +131,9 @@ describe("PlatformVersionBadge layered action marker", () => {
   it("renders the English labels in English mode", async () => {
     await mount({ health, freshnessAction: "reload_page", lang: "en" });
     expect(badge()?.querySelector("[data-badge-action='refresh']")?.textContent).toBe("refresh");
+    await act(async () => badge()?.click());
+    expect(document.body.textContent).toContain("Workbench change history");
+    expect(document.body.textContent).toContain("Running frontend build");
+    expect(document.body.textContent).toContain("desktop app version");
   });
 });

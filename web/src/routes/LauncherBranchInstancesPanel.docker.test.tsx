@@ -551,6 +551,21 @@ describe("Launcher branch workspace interactions", () => {
     });
   });
 
+  it("preserves distinguishing suffixes in the wide table as well as narrow cards", async () => {
+    const prefix = "research-replay-window-context-validation-trial-";
+    await renderPanel(["A", "B"].map(suffix => instance({
+      id: "worktree:" + suffix,
+      branch: "codex/" + prefix + suffix,
+    })));
+    for (const suffix of ["A", "B"]) {
+      const name = [...host.querySelectorAll('[role="cell"] span')]
+        .find(node => node.textContent === prefix + suffix);
+      expect(name?.className).toContain("whitespace-normal");
+      expect(name?.className).toContain("[overflow-wrap:anywhere]");
+      expect(name?.className).not.toContain("truncate");
+    }
+  });
+
   it("keeps long names, statuses, selection and targeted row actions usable in the narrow list", async () => {
     await withContentWidthObserver(async (setWidth) => {
       const longBranch = "feature/really-long-branch-name-that-must-wrap-on-390px";

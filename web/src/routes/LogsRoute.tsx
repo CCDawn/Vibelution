@@ -1162,20 +1162,17 @@ export function LogsRoute() {
                               label={`${isSelected ? deselectPackageFileLabel : selectPackageFileLabel} ${file.name}`}
                               icon={isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
                             />
-                            <VButton
-                              type="button"
-                              variant="ghost"
-                              className={
-                                isActive
-                                  ? `${styles.packageFileButton} ${styles.packageFileButtonActive}`
-                                  : styles.packageFileButton
-                              }
-                              onPress={() => handleOpenFile(file.path)}
-                              tooltip={file.path}
-                            >
-                              <span className={styles.packageFileName}>{file.name}</span>
-                              <span className={styles.packageFilePath}>{file.path}</span>
-                            </VButton>
+                            <VTooltip content={file.path}>
+                              <VNativeButton
+                                type="button"
+                                className={isActive ? `${styles.packageFileButton} ${styles.packageFileButtonActive}` : styles.packageFileButton}
+                                onClick={() => handleOpenFile(file.path)}
+                                aria-pressed={isActive}
+                              >
+                                <span className={styles.packageFileName}>{file.name}</span>
+                                {file.path !== file.name ? <span className={styles.packageFilePath}>{file.path}</span> : null}
+                              </VNativeButton>
+                            </VTooltip>
                           </div>
                         );
                       })}

@@ -1601,15 +1601,14 @@ describe("Electron window provider state", () => {
     expect(launcher.loadedUrls).toEqual([]);
     const model = await provider.openLauncherModelConnection();
     expect(model.url).toBe("http://127.0.0.1:8765/launcher/model-connection");
-    const conversation = await provider.openLauncherConversation();
-    expect(conversation.url).toBe("http://127.0.0.1:8765/launcher/assistant");
-    const projects = await provider.openLauncherProjects();
-    expect(projects.url).toBe("http://127.0.0.1:8765/launcher");
-    expect(launcher.loadedUrls).toEqual([
-      "http://127.0.0.1:8765/launcher/model-connection",
-      "http://127.0.0.1:8765/launcher/assistant",
-      "http://127.0.0.1:8765/launcher",
+    // The form stays mounted until the renderer accepts the requested route.
+    await provider.openLauncherConversation();
+    await provider.openLauncherProjects();
+    expect(launcher.sentIpc).toEqual([
+      { channel: IPC_CHANNELS.launcherNavigate, payload: "assistant" },
+      { channel: IPC_CHANNELS.launcherNavigate, payload: "projects" },
     ]);
+    expect(launcher.loadedUrls).toEqual(["http://127.0.0.1:8765/launcher/model-connection"]);
     expect(create).toHaveBeenCalledOnce();
     expect(launcher.showCount).toBe(6);
     expect(launcher.focusCount).toBe(6);
@@ -2665,6 +2664,7 @@ describe("IPC channels", () => {
       "humanAttentionCapabilities",
       "humanAttentionOpened",
       "launcherInvoke",
+      "launcherNavigate",
       "launcherStateChanged",
       "moveDesktopPetWindowDrag",
       "notifyConversationCompleted",

@@ -82,11 +82,11 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     : progressUnknown ? (zh ? "无法确认更新状态" : "Update status unavailable")
     : busy ? phaseStatus
     : checking ? (zh ? "正在检测" : "Checking")
-      : unknown ? (zh ? "无法确认版本" : "Version unavailable")
-        : failure ? (zh ? "更新失败" : "Update failed")
+      : unknown ? (zh ? "无法确认版本" : "Desktop version unavailable")
+        : failure ? (zh ? "更新失败" : "Desktop update failed")
           : hasUpdate ? (freshness?.availableBuildState === "not_built"
-            ? (zh ? "有更新，待构建" : "Update requires a build") : (zh ? "发现更新" : "Update available"))
-            : (zh ? "已是最新版本" : "Up to date");
+            ? (zh ? "有更新，待构建" : "Desktop update requires a build") : (zh ? "发现更新" : "Desktop update available"))
+            : (zh ? "已是最新版本" : "Desktop app is up to date");
   const showRestart = canRestart && !unknown && hasUpdate;
   const notes = freshness?.releaseNotes;
   async function validateUpdate() {
@@ -110,10 +110,10 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   const hint = !canRestart
     ? (zh ? "请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "Open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")
     : unknown
-      ? (zh ? "未能读取完整的桌面版本信息。请重新检测，确认版本后再更新。" : "Some desktop build details are missing. Check again before updating.")
+      ? (zh ? "请重新检测，确认桌面版本后再更新。" : "Some desktop build details are missing. Check again before updating.")
       : freshness?.availableBuildState === "not_built"
         ? (zh ? "检测到本地代码变化。确认更新后将自动构建桌面应用并重启。" : "Local code changed. Confirm to build and restart the desktop app.")
-        : (zh ? "此处比较本机的桌面构建，不检查远程发布。" : "This compares local desktop builds only. It does not check remote releases.");
+        : (zh ? "仅比较本机的桌面应用版本，不检查远程发布。" : "Only local desktop builds are compared. Remote releases are not checked.");
   const nativeStartedAt = freshness?.updateStartedAt;
   const startedAt = busy ? (typeof nativeStartedAt === "number" && Number.isFinite(nativeStartedAt) && nativeStartedAt > 0 && nativeStartedAt <= Date.now()
     ? nativeStartedAt : lastAttempt?.submittedAt) : undefined;
@@ -121,6 +121,9 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
   const now = useNowTick(busy && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0, 1_000, startedAt);
   const elapsedSeconds = typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0
     ? Math.max(0, Math.floor((now - startedAt) / 1_000)) : null;
+  const busyImpactNotice = busy
+    ? (zh ? "请等待更新完成。重启会中断正在运行的任务并保存已有记录。" : "Update in progress: running tasks will be interrupted and existing records saved. Wait for this update to finish.")
+    : "";
 
   if (!canRestart) return <div className={styles.pageContent}>
     <h2 className={styles.pageStatus}>{zh ? "请在桌面应用中更新" : "Update from the desktop app"}</h2>
@@ -128,56 +131,63 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
     {onBack ? <VButton variant="primary" onPress={onBack}>{zh ? "返回工作台" : "Back to workbench"}</VButton> : null}
   </div>;
 
-  return <div className={styles.pageContent}>
-    <div role="status" aria-live="polite" className={styles.pageStatus}>{status}</div>
-    {!busy && !checking ? <p className={styles.metadata}>{hint}</p> : null}
-    {elapsedSeconds !== null ? <p className={styles.metadata} aria-live="off">{zh ? `已用时 ${elapsedSeconds} 秒` : `Elapsed ${elapsedSeconds}s`}</p> : null}
-    {!unknown && (notes?.runningVersion || notes?.availableVersion) ? <div className={styles.versionSummary}>
-      <span>{zh ? "当前版本" : "Installed"} <strong>{notes.runningVersion || "—"}</strong></span>
+  return <div className={styles.pageContent} data-update-surface="launcher-desktop">
+    <div role="status" aria-live="polite" className={styles.pageStatus} data-update-section="status">{status}</div>
+    {!busy && !checking ? <p className={styles.metadata} data-update-section="scope-note">{hint}</p> : null}
+    {!unknown && (notes?.runningVersion || notes?.availableVersion) ? <div className={styles.versionSummary} data-update-section="desktop-version">
+      <span className={styles.versionLabel}>{zh ? "桌面应用版本" : "Desktop app version"}</span>
+      <span>{zh ? "当前" : "Installed"} <strong>{notes.runningVersion || "—"}</strong></span>
       {hasUpdate ? <span>{freshness?.availableBuildState === "not_built" ? (zh ? "待构建源码版本" : "Source version") : (zh ? "更新至" : "Update to")} <strong>{notes.availableVersion || "—"}</strong></span> : null}
     </div> : null}
-    {hasUpdate && !unknown && !busy ? <section className={styles.changes}>
-      <h2 className={styles.sectionTitle}>{zh ? "本次变化" : "What’s changing"}</h2>
-      {notes?.changes?.length ? <ul className={styles.changeList}>
-        {notes.changes.map((line, index) => <li key={index}>{line}</li>)}
-      </ul> : <p className={styles.metadata}>{zh ? "未找到对应的更新说明。更新将重新加载桌面程序和工作台。" : "No matching release notes. Updating reloads the desktop app and workbench."}</p>}
-    </section> : null}
-    {canRestart ? <details className={styles.details}>
-      <summary className={styles.summary}>{zh ? "构建详情" : "Build details"}</summary>
-      <dl className={styles.versions}>
-      <dt className={styles.metadata}>{zh ? "当前版本" : "Current version"}</dt><dd className={styles.version} title={freshness?.runningBuild?.id}>{freshness?.runningBuild ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.runningBuild.id.slice(0, 12)}` : (zh ? "未知" : "Unknown")}</dd>
-      <dt className={styles.metadata}>{zh ? "可用版本" : "Available version"}</dt><dd className={styles.version} title={freshness?.availableBuild?.id}>{freshness?.availableBuildState === "ready" && freshness.availableBuild
-        ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.availableBuild.id.slice(0, 12)}`
-        : freshness?.availableBuildState === "not_built" ? (zh ? "待构建" : "Not built yet") : (zh ? "未知" : "Unknown")}</dd>
-      </dl>
-    </details> : null}
+    {elapsedSeconds !== null ? <p className={styles.metadata} aria-live="off">{zh ? `已用时 ${elapsedSeconds} 秒` : `Elapsed ${elapsedSeconds}s`}</p> : null}
+    {busy && busyImpactNotice ? <p role="status" className={styles.warning} data-update-section="busy-impact">{busyImpactNotice}</p> : null}
     {failure ? <p className={progressUnknown && !requestFailure ? styles.metadata : styles.failure} role={progressUnknown && !requestFailure ? "status" : "alert"}>{failure}</p> : null}
-    {reviewChanged && !busy ? <p role="alert" className={styles.warning}>
+    {reviewChanged && !busy ? <p role="alert" className={styles.warning} data-update-section="review-changed">
       {zh ? "本次未重启。版本或任务状态发生变化，或暂时无法核实，请重新检查。" : "No restart was requested. The version or task status changed or could not be verified. Please check again."}
     </p> : null}
-    {showRestart && !busy ? <section className={caution ? styles.warning : styles.changes} role="status">
+    {showRestart && !busy ? <section className={caution ? styles.warning : styles.changes} role="status" data-update-section="impact">
       <h2 className={styles.sectionTitle}>{zh ? "重启影响" : "Restart impact"}</h2>
       <p>{range}</p><p>{notice}</p>
     </section> : null}
-    <div className={styles.pageActions}>
+    <div className={styles.pageActions} data-update-section="actions">
       {showRestart && !busy && onDefer ? <VButton variant={caution ? "primary" : "secondary"} isDisabled={validating} onPress={onDefer}>
         {zh ? "暂不更新" : "Not now"}
       </VButton> : null}
       {busy || showRestart
-        ? <VButton variant={caution && !busy ? "secondary" : "primary"} isPending={busy || validating} isDisabled={busy || validating} onPress={() => { setReviewChanged(false); setConfirming(true); }}>{validating ? (zh ? "正在核对任务" : "Checking tasks") : busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
+        ? <VButton variant={caution && !busy ? "danger" : "primary"} isPending={busy || validating} isDisabled={busy || validating} onPress={() => { setReviewChanged(false); setConfirming(true); }}>{validating ? (zh ? "正在核对任务" : "Checking tasks") : busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
         : <VButton variant="primary" isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton>}
       {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
     </div>
-    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : (zh ? "确认更新" : "Confirm update")}
-      tone={workUnknown ? "danger" : undefined} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
+    {hasUpdate && !unknown && !busy ? <details className={styles.releaseNotes} data-update-section="release-notes">
+      <summary className={styles.summary}>{zh ? `本次变化${notes?.changes?.length ? `（${notes.changes.length} 项）` : ""}` : `What’s changing${notes?.changes?.length ? ` (${notes.changes.length})` : ""}`}</summary>
+      <div className={styles.releaseNotesBody}>
+        {notes?.changes?.length ? <ul className={styles.changeList}>
+          {notes.changes.map((line, index) => <li key={index}>{line}</li>)}
+        </ul> : <p className={styles.metadata}>{zh ? "未找到对应的更新说明。更新将重新加载桌面应用和工作台。" : "No matching release notes. Updating reloads the desktop app and workbench."}</p>}
+      </div>
+    </details> : null}
+    {canRestart ? <details className={styles.details} data-update-section="build-details">
+      <summary className={styles.summary}>{zh ? "桌面构建详情" : "desktop build details"}</summary>
+      <dl className={styles.versions}>
+      <dt className={styles.metadata}>{zh ? "当前构建" : "Current desktop build"}</dt><dd className={styles.version} title={freshness?.runningBuild?.id}>{freshness?.runningBuild ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.runningBuild.id.slice(0, 12)}` : (zh ? "未知" : "Unknown")}</dd>
+      <dt className={styles.metadata}>{zh ? "可用构建" : "Available desktop build"}</dt><dd className={styles.version} title={freshness?.availableBuild?.id}>{freshness?.availableBuildState === "ready" && freshness.availableBuild
+        ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.availableBuild.id.slice(0, 12)}`
+        : freshness?.availableBuildState === "not_built" ? (zh ? "待构建" : "Not built yet") : (zh ? "未知" : "Unknown")}</dd>
+      </dl>
+    </details> : null}
+    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : caution ? (zh ? "中断任务并重启" : "Interrupt tasks and restart") : (zh ? "确认更新" : "Confirm update")}
+      tone={caution ? "danger" : undefined} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
       setConfirming(false);
       void validateUpdate();
     }}>
-      {workUnknown ? <VButton variant="secondary" onPress={() => {
-        setConfirming(false);
-        setReviewChanged(false);
-        void refreshUpdateFreshness(queryClient);
-      }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton> : null}
+      {caution || workUnknown ? <div className={styles.confirmBody}>
+        {caution && !workUnknown ? <p role="alert" className={styles.warning}>{zh ? "如需保持任务运行，请取消并等任务结束后再更新。" : "To keep tasks running, cancel and update after they finish."}</p> : null}
+        {workUnknown ? <VButton variant="secondary" onPress={() => {
+          setConfirming(false);
+          setReviewChanged(false);
+          void refreshUpdateFreshness(queryClient);
+        }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton> : null}
+      </div> : null}
     </VConfirmDialog>
   </div>;
 }

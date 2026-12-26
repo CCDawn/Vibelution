@@ -22,13 +22,13 @@ let root: Root;
 let host: HTMLDivElement;
 let client: QueryClient;
 
-async function mount(cached = false) {
+async function mount(cached = false, onDefer?: () => void, lang: "zh" | "en" = "zh") {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   if (cached) client.setQueryData(queryKeys.launcherFreshness(), available);
-  await act(async () => root.render(<QueryClientProvider client={client}><LauncherUpdateTopbar lang="zh" /></QueryClientProvider>));
+  await act(async () => root.render(<QueryClientProvider client={client}><LauncherUpdateTopbar lang={lang} onDefer={onDefer} /></QueryClientProvider>));
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
 }
 
@@ -223,7 +223,7 @@ describe("shared Launcher update topbar", () => {
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     expect(document.body.textContent).toContain("更新会中断任务并保存已有记录");
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
-    await click("确认更新");
+    await click("中断任务并重启");
     expect(api.restartLatestLauncher).toHaveBeenCalledOnce();
     expect(host.textContent).toContain("正在检查更新");
   });
@@ -534,4 +534,76 @@ describe("shared Launcher update topbar", () => {
     expect(homeSource).not.toContain("restartLatestLauncher");
     expect(homeSource).not.toContain("vibelution.launcher-update-dismissed");
   });
+
+  it("keeps restart impact and actions above a collapsed long release summary", async () => {
+    const changes = Array.from({ length: 8 }, (_, index) => `第${index + 1}项：${"很长的桌面更新说明".repeat(8)}`);
+    api.getLauncherFreshness.mockResolvedValue({
+      ...available,
+      activeWorkState: "active",
+      activeWorkCount: 2,
+      activeWorkScopes: { workbench: 1, branches: 1, assistant: 0 },
+      releaseNotes: { runningVersion: "8.6.4", availableVersion: "8.8.2", changes },
+    });
+    await mount(false, () => {});
+    const sections = [...host.querySelectorAll("[data-update-section]")]
+      .map((node) => node.getAttribute("data-update-section"));
+    expect(sections.indexOf("status")).toBeLessThan(sections.indexOf("impact"));
+    expect(sections.indexOf("impact")).toBeLessThan(sections.indexOf("actions"));
+    expect(sections.indexOf("actions")).toBeLessThan(sections.indexOf("release-notes"));
+    const notes = host.querySelector('details[data-update-section="release-notes"]') as HTMLDetailsElement;
+    expect(notes.open).toBe(false);
+    expect(notes.textContent).toContain("第8项");
+    expect(host.textContent).toContain("桌面应用版本");
+    expect(host.textContent).toContain("不检查远程发布");
+    expect(sections.indexOf("desktop-version")).toBeLessThan(sections.indexOf("actions"));
+    expect(button("暂不更新").getAttribute("data-variant")).toBe("primary");
+    expect(button("更新并重启").getAttribute("data-variant")).toBe("danger");
+    await click("更新并重启");
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const dialogButtons = [...dialog.querySelectorAll("button")];
+    const cancel = dialogButtons.find((node) => node.textContent?.trim() === "取消")!;
+    const confirm = dialogButtons.find((node) => node.textContent?.trim() === "中断任务并重启")!;
+    expect(dialogButtons.indexOf(cancel)).toBeLessThan(dialogButtons.indexOf(confirm));
+    expect(confirm.getAttribute("data-variant")).toBe("danger");
+    expect(dialog.textContent).toContain("如需保持任务运行");
+  });
+
+  it("states the task interruption while an update is already busy without offering a restart", async () => {
+    api.getLauncherFreshness.mockResolvedValue({
+      ...available,
+      updateInProgress: true,
+      updatePhase: "saving",
+      activeWorkState: "active",
+      activeWorkCount: 2,
+    });
+    await mount();
+    const busyImpact = host.querySelector('[data-update-section="busy-impact"]');
+    expect(busyImpact?.textContent).toContain("中断正在运行的任务");
+    expect(busyImpact?.textContent).toContain("保存已有记录");
+    expect(host.textContent).not.toContain("更新并重启");
+    expect(host.textContent).not.toContain("暂不更新");
+    expect(button("重新检测").disabled).toBe(false);
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+
+  it("uses clear English labels for the desktop app version and restart risk", async () => {
+    api.getLauncherFreshness.mockResolvedValue({
+      ...available,
+      activeWorkState: "active",
+      activeWorkCount: 1,
+      activeWorkScopes: { workbench: 1, branches: 0, assistant: 0 },
+      releaseNotes: { runningVersion: "8.6.4", availableVersion: "8.8.2", changes: ["Long summary"] },
+    });
+    await mount(false, () => {}, "en");
+    expect(host.textContent).toContain("Desktop update available");
+    expect(host.textContent).toContain("Only local desktop builds are compared");
+    expect(host.textContent).toContain("Remote releases are not checked");
+    expect(host.textContent).toContain("Desktop app version");
+    expect(button("Not now").getAttribute("data-variant")).toBe("primary");
+    expect(button("Update and restart").getAttribute("data-variant")).toBe("danger");
+    await click("Update and restart");
+    expect(document.body.textContent).toContain("To keep tasks running");
+  });
+
 });

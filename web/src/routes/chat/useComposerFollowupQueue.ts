@@ -375,12 +375,12 @@ export function useComposerFollowupQueue({
   // settles.
   const handleFollowupQueueSendNow = useCallback((id: string) => {
     const sessionId = activeSessionId;
-    if (!sessionId || pendingQueueWithdrawalIdsRef.current.has(id)) {
+    if (!sessionId || isModelParametersSavePendingNow() || pendingQueueWithdrawalIdsRef.current.has(id)) {
       return;
     }
     const expectedTurnId = resolveSessionStopTurnId(detail, activeTurnId);
     const promote = () => {
-      if (pendingQueueWithdrawalIdsRef.current.has(id)) return;
+      if (pendingQueueWithdrawalIdsRef.current.has(id) || isModelParametersSavePendingNow()) return;
       const rowsAtIntent = queryClient.getQueryData<SessionDetail>(runtime.detailQueryKey(sessionId))?.queuedTurns ?? [];
       if (!rowsAtIntent.some((row) => row.id === id)) {
         return;
@@ -436,7 +436,7 @@ export function useComposerFollowupQueue({
     } else {
       promote();
     }
-  }, [runtime, activeSessionId, activeTurnId, detail, lang, queryClient, reportQueuedTurnError, syncQueuedTurnsIntoDetail]);
+  }, [runtime, activeSessionId, activeTurnId, detail, isModelParametersSavePendingNow, lang, queryClient, reportQueuedTurnError, syncQueuedTurnsIntoDetail]);
 
 
   return {

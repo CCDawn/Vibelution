@@ -19,6 +19,8 @@ describe("LauncherShell taskbar identity contract", () => {
     expect(launcherLanguageSource).toContain("queryFn: getLauncherStatus");
     expect(launcherLanguageSource).not.toContain("fetchPublicConfig");
     expect(launcherShellSource).toContain("useLauncherLanguage()");
+    expect(launcherShellSource).toContain("onLauncherNavigate");
+    expect(launcherShellSource.match(/updateNeedsCheck=\{updateNeedsCheck\}/g)).toHaveLength(2);
     expect(launcherRouteSource).toContain("useLauncherLanguage()");
   });
 });

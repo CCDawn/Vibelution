@@ -107,9 +107,9 @@ const styles = {
   packageFileButtonActive:
     "packageFileButtonActive min-w-0 border-[color-mix(in_srgb,var(--accent-cool)_30%,transparent)] bg-[color-mix(in_srgb,var(--accent-cool)_8%,transparent)] text-[var(--accent-cool)]",
   packageFileList:
-    "packageFileList min-w-0 grid h-full min-h-0 content-start gap-1.5 overflow-auto pr-1",
+    "packageFileList min-w-0 grid auto-rows-max h-full min-h-0 content-start gap-1.5 overflow-auto pr-1",
   packageFileName:
-    "packageFileName min-w-0 truncate [font-size:var(--vui-font-sm)] font-semibold leading-tight text-[var(--fg-primary)]",
+    "packageFileName min-w-0 whitespace-normal [overflow-wrap:anywhere] [font-size:var(--vui-font-sm)] font-semibold leading-tight text-[var(--fg-primary)]",
   packageFilePath:
     "packageFilePath min-w-0 truncate font-mono [font-size:var(--vui-font-xs)] text-[var(--fg-tertiary)]",
   packageFileRow: `packageFileRow min-w-0 ${vuiOpaqueRowClass} p-1 !grid grid-cols-[auto_minmax(0,1fr)] items-stretch gap-1.5`,
@@ -125,7 +125,7 @@ const styles = {
   packageFilesTitle:
     "packageFilesTitle min-w-0 [font-size:var(--vui-font-title)] font-semibold leading-tight text-[var(--fg-primary)]",
   packageList:
-    "packageList min-w-0 grid min-h-0 content-start gap-1.5 overflow-auto pr-1",
+    "packageList min-w-0 grid auto-rows-max min-h-0 content-start gap-1.5 overflow-auto pr-1",
   packageSelectButton:
     "packageSelectButton min-w-0 inline-flex h-[var(--vui-control-height-sm)] w-[var(--vui-control-height-sm)] shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--vui-border-subtle)] bg-[var(--vui-control-muted)] p-0 text-[var(--fg-secondary)] hover:border-[var(--vui-control-hover-border)] hover:bg-[var(--vui-control-hover-bg)] hover:text-[var(--vui-control-hover-fg)] disabled:cursor-default disabled:opacity-55",
   packageSelectButtonActive:
@@ -178,7 +178,7 @@ const styles = {
   rootButtonTime:
     "rootButtonTime min-w-0 [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-tertiary)]",
   rootNav:
-    "rootNav min-w-0 grid min-h-0 content-start gap-1.5 overflow-auto pr-1 max-[760px]:max-h-[34vh]",
+    "rootNav min-w-0 grid auto-rows-max min-h-0 content-start gap-1.5 overflow-auto pr-1 max-[760px]:max-h-[34vh]",
   rootState:
     "rootState min-w-0 inline-flex h-5 w-fit items-center rounded-full border border-[color-mix(in_srgb,var(--state-success)_30%,transparent)] bg-[color-mix(in_srgb,var(--state-success)_8%,transparent)] px-1.5 [font-size:var(--vui-font-xs)] leading-none text-[var(--state-success)]",
   rootStateMissing:

@@ -3,7 +3,7 @@ export const platformVersionStyles = {
   header: "flex min-w-0 flex-wrap items-end justify-between gap-2",
   headerText: "flex min-w-0 flex-col gap-0.5",
   title: "text-[length:var(--vui-font-xl)] font-semibold leading-tight",
-  subtitle: "text-[length:var(--vui-font-sm)] text-vui-fg-secondary",
+  subtitle: "max-w-[72ch] text-[length:var(--vui-font-sm)] leading-relaxed text-vui-fg-secondary",
   headerActions: "flex items-center gap-2",
   panel: "flex shrink-0 flex-col gap-2 p-3",
   historyPanel: "flex min-h-52 flex-1 flex-col gap-2 p-3",

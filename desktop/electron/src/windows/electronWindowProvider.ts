@@ -1,3 +1,4 @@
+import { IPC_CHANNELS } from "../ipc.js";
 import { queueLauncherOpens } from "./launcherOpenQueue.js";
 import type { DesktopPaths } from "../paths.js";
 import { isLauncherAppUrl, launcherAppOriginFor } from "../protocol/launcherAppProtocol.js";
@@ -351,7 +352,16 @@ export class ElectronWindowProvider {
     // Legacy "launcher" keeps the current route. Explicit assistant, projects
     // and model destinations navigate only when needed, so reopening the same
     // chat page preserves its mounted draft instead of reloading the document.
-    if (target !== "launcher" && !sameLauncherPage(currentWindowUrl(window), targetUrl)) {
+    const current = currentWindowUrl(window);
+    // A full load bypasses the model form's unsaved-changes dialog. Let the
+    // mounted router own this transition, including cancellation.
+    if (window.webContents.send && sameLauncherPage(current, launcherTargetUrl(targetUrl, "model-connection"))) {
+      if (target === "assistant" || target === "projects") {
+        window.webContents.send(IPC_CHANNELS.launcherNavigate, target);
+      }
+      return;
+    }
+    if (target !== "launcher" && !sameLauncherPage(current, targetUrl)) {
       await window.loadURL(targetUrl);
       this.noteLauncherContentVersion(contentVersion);
       return;

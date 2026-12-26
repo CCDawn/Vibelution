@@ -16,7 +16,7 @@ describe("ordinary Agent model authority", () => {
   it("displays the bound Agent model without requiring the full choice list", () => {
     const start = workbenchSource.indexOf("const sessionModelOptionsError");
     expect(start).toBeGreaterThan(0);
-    const modelControls = workbenchSource.slice(start, workbenchSource.indexOf("\n  useEffect", start));
+    const modelControls = workbenchSource.slice(start, workbenchSource.indexOf("\n  useEffect", workbenchSource.indexOf("const agentModel =", start)));
     expect(modelControls).toContain("describeSessionModelOptionsError(sessionLlmOptionsQuery.error, lang)");
     expect(modelControls).toContain('const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model"');
     expect(modelControls).toContain("const agentModel = unboundSessionModel ? null : sessionLlmOptions?.model ?? null");
@@ -39,6 +39,25 @@ describe("ordinary Agent model authority", () => {
     expect(surfaceModelSource).not.toContain("? () => handleOpenAgentConfig(activeSessionAgent");
     expect(workbenchSource).toContain("useChatSessionDetailQueries({");
     expect(sessionDetailQueriesSource).toContain('refetchOnMount: "always"');
+  });
+
+  it("locks ordinary Agent chat only for the exact unbound-model rejection", () => {
+    const start = workbenchSource.indexOf("const modelSetupBlocked =");
+    expect(start).toBeGreaterThan(0);
+    const block = workbenchSource.slice(start, workbenchSource.indexOf("\n  const {", start));
+    expect(block).toContain("!financeSurface");
+    expect(block).toContain("!verifiedCompanionMode");
+    expect(block).toContain("unboundSessionModel");
+
+    const bridgeStart = workbenchSource.indexOf("} = useChatComposerBridgeState({");
+    expect(bridgeStart).toBeGreaterThan(0);
+    const bridgeCall = workbenchSource.slice(bridgeStart, workbenchSource.indexOf("\n  });", bridgeStart));
+    expect(bridgeCall).toContain("modelSetupBlocked");
+
+    const submitStart = workbenchSource.indexOf("} = useChatComposerSubmitActions({");
+    expect(submitStart).toBeGreaterThan(0);
+    const submitCall = workbenchSource.slice(submitStart, workbenchSource.indexOf("\n  });", submitStart));
+    expect(submitCall).toContain("modelSetupBlocked");
   });
 
   it("sizes the context ring from saved scoped parameters instead of only the last call", () => {
