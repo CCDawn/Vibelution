@@ -356,6 +356,7 @@ export function SupervisedReviewRoute() {
     : null;
   const detailCandidate = selectedCandidateDetail ?? selectedCandidate;
   const compact = useSinglePane();
+  const [showLifecycle, setShowLifecycle] = useState(false);
   const [openCandidate, setOpenCandidate] = useState<string | null>(null);
   const showDetail = compact && Boolean(openCandidate && openCandidate === detailCandidate?.candidateId);
   function inspectCandidate(id: string) {
@@ -579,7 +580,7 @@ export function SupervisedReviewRoute() {
       actions={(
         <SupervisedWorkspaceControls activeView="review" activeWorkflowStepId="approval" tabSummaries={reviewTabSummaries} />
       )}
-      toolbar={(
+      toolbar={showDetail ? null : (
         <div className={styles.toolbarStack}>
           <section className={styles.summaryStrip}>
             <article className={styles.summaryCard}>
@@ -604,30 +605,39 @@ export function SupervisedReviewRoute() {
             </article>
           </section>
 
-          <section className={styles.lifecyclePanel}>
-            <div>
-              <p className={styles.eyebrow}>{lang === "zh" ? "生命周期边界" : "Lifecycle boundary"}</p>
-              <h2 className={styles.sectionTitle}>
-                {lifecycle?.candidateStage || "pending_review"}{" -> "}{lifecycle?.reviewedCaseStage || "reviewed_chat_case"}
-              </h2>
-            </div>
-            <div className={styles.lifecyclePills}>
-              <span className={styles.secondaryPill}>
-                {lifecycle?.rawChatDirectTrainingAllowed
-                  ? (lang === "zh" ? "raw chat 可直训" : "raw chat training allowed")
-                  : (lang === "zh" ? "raw chat 不直训" : "no raw-chat training")}
-              </span>
-              <span className={styles.secondaryPill}>
-                {lang === "zh" ? "正例" : "positive"}: {lifecycle?.datasetTarget || reviewData?.positiveDatasetName || "--"}
-              </span>
-              <span className={styles.secondaryPill}>
-                {lang === "zh" ? "负例" : "negative"}: {lifecycle?.negativeTarget || reviewData?.negativeDatasetName || "--"}
-              </span>
-              {(lifecycle?.allowedDownstreamUses ?? []).map((use) => (
-                <span key={use} className={styles.signalPill}>{use}</span>
-              ))}
-            </div>
-          </section>
+          {compact ? (
+            <VButton variant="ghost" aria-expanded={showLifecycle} onPress={() => setShowLifecycle(open => !open)}>
+              {showLifecycle
+                ? (lang === "zh" ? "收起样本用途说明" : "Hide sample usage")
+                : (lang === "zh" ? "查看样本用途说明" : "Show sample usage")}
+            </VButton>
+          ) : null}
+          {!compact || showLifecycle ? (
+            <section className={styles.lifecyclePanel}>
+              <div>
+                <p className={styles.eyebrow}>{lang === "zh" ? "生命周期边界" : "Lifecycle boundary"}</p>
+                <h2 className={styles.sectionTitle}>
+                  {lifecycle?.candidateStage || "pending_review"}{" -> "}{lifecycle?.reviewedCaseStage || "reviewed_chat_case"}
+                </h2>
+              </div>
+              <div className={styles.lifecyclePills}>
+                <span className={styles.secondaryPill}>
+                  {lifecycle?.rawChatDirectTrainingAllowed
+                    ? (lang === "zh" ? "raw chat 可直训" : "raw chat training allowed")
+                    : (lang === "zh" ? "raw chat 不直训" : "no raw-chat training")}
+                </span>
+                <span className={styles.secondaryPill}>
+                  {lang === "zh" ? "正例" : "positive"}: {lifecycle?.datasetTarget || reviewData?.positiveDatasetName || "--"}
+                </span>
+                <span className={styles.secondaryPill}>
+                  {lang === "zh" ? "负例" : "negative"}: {lifecycle?.negativeTarget || reviewData?.negativeDatasetName || "--"}
+                </span>
+                {(lifecycle?.allowedDownstreamUses ?? []).map((use) => (
+                  <span key={use} className={styles.signalPill}>{use}</span>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           <SupervisedWorktreeReviewPanel
             activeRun={activeWorktreeRun}

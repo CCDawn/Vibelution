@@ -91,12 +91,12 @@ function unboundCopy(lang: "zh" | "en") {
   return lang === "en"
     ? {
       title: "No dialogue model bound",
-      message: "This session's Agent has no dialogue model bound yet. Choose and save one in the assistant's Models settings. Your current draft will be kept.",
+      message: "Choose and save a primary model in Models. Your current draft will be kept.",
       actionLabel: "Open model settings",
     }
     : {
       title: "尚未绑定对话模型",
-      message: "当前会话的 Agent 尚未绑定对话模型。请先前往助手配置的“模型”页绑定并保存对话模型，当前草稿会保留。",
+      message: "请在“模型”页选择并保存主模型。当前草稿会保留。",
       actionLabel: "前往模型配置",
     };
 }

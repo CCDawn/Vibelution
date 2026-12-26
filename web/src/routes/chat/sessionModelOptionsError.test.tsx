@@ -30,7 +30,7 @@ describe("describeSessionModelOptionsError", () => {
       title: "尚未绑定对话模型",
       actionLabel: "前往模型配置",
     });
-    expect(zh.message).toContain("尚未绑定对话模型");
+    expect(zh.message).toContain("选择并保存主模型");
     expect(zh.message).toContain("草稿会保留");
 
     const en = describeSessionModelOptionsError(error, "en");

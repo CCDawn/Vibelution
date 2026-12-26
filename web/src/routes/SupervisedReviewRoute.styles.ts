@@ -37,7 +37,7 @@ const styles = {
   title: "m-0 whitespace-nowrap text-[length:var(--route-topbar-title-size)] leading-[1.08]",
   subtitle:
     "m-0 max-w-none overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--route-topbar-subtitle-size)] leading-tight text-[var(--fg-secondary)]",
-  summaryStrip: "grid grid-cols-5 gap-[var(--route-summary-gap)] max-[980px]:grid-cols-2 max-[720px]:grid-cols-1",
+  summaryStrip: "grid grid-cols-5 gap-[var(--route-summary-gap)] max-[980px]:grid-cols-2 max-[980px]:[&>article:last-child]:col-span-2",
   summaryCard:
     `grid min-h-7 min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-1.5 px-2 py-1 ${reviewRowSurfaceSoft} [&_span]:whitespace-nowrap [&_span]:[font-size:var(--vui-font-xs)] [&_span]:uppercase [&_span]:tracking-[0.06em] [&_span]:text-vui-fg-tertiary [&_strong]:min-w-0 [&_strong]:overflow-hidden [&_strong]:text-ellipsis [&_strong]:whitespace-nowrap [&_strong]:[font-size:var(--vui-font-xs)]`,
   lifecyclePanel:
