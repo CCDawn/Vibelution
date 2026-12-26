@@ -24,6 +24,7 @@ from core.research.workflow.dawn_continuation import (
     plan,
     read,
     require,
+    verified_post,
 )
 from core.research.workflow.dawn_control import DawnControl
 from core.research.workflow.dawn_direction import decide
@@ -522,6 +523,112 @@ def issue_package(ledger, batch, preflight, proposal, control, out, check):
     return "submitted"
 
 
+def recorded_stop(
+    root: Path, handoff: dict, state: dict, control: DawnControl
+) -> dict | None:
+    """Show a signed stop despite a stale ticket. Never authorize a next step."""
+    if handoff["stage"] != "recorded" or handoff.get("nextRoundId") or state["active"]:
+        return None
+
+    # Guidance is a lookup hint only. Do not scan historical batches for decisions.
+    hint = re.match(r"^(r[0-9]+[a-z]) ", state.get("guidance") or "")
+    if hint is None:
+        return None
+    batches = list(root.glob(hint[1] + "-" + "[0-9]" * 8))
+    if not batches:
+        return None
+    require(len(batches) == 1, "ambiguous recorded batch")
+    folder = batches[0]
+    require(not folder.is_symlink() and folder.is_dir(), "unsafe recorded batch")
+
+    # A handoff may become visible just before the controller writes its receipt.
+    finish = folder / "finish-control.json"
+    if not finish.exists():
+        return None
+    finished = read(finish)
+    schedule = read(folder / "schedule.json")
+    parent = handoff["roundId"]
+    if schedule.get("round") != parent:
+        return None
+    current = state["revision"]
+    if (
+        current < 2
+        or finished.get("mode") != "auto"
+        or finished.get("active", True) is not None
+        or type(finished.get("revision")) is not int
+        or finished["revision"] != current
+    ):
+        return None
+
+    from scripts import research_dawn_decisive as decisive
+
+    try:
+        kb, record = decisive.signed(folder)
+        pins = record["pins"]
+        require(
+            all(
+                isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h)
+                for h in pins.values()
+            ),
+            "invalid recorded digest",
+        )
+        release = read(folder / "release.json", pins["release.json"])
+        admission = read(folder / "admission.json", pins["admission.json"])
+        post, package = verified_post(folder, pins)
+        resolution = read(folder / "resolution.json", pins["resolution.json"])
+    except (KeyError, TypeError) as error:
+        raise ValueError("missing recorded evidence") from error
+
+    require(
+        kb["round"] == release.get("round") == schedule.get("round") == parent
+        and isinstance(kb.get("item"), str)
+        and kb["item"].strip()
+        and kb["item"] == handoff.get("knowledgeId") == schedule.get("item")
+        and schedule.get("status") == "recorded"
+        and schedule.get("nextAction") == "hold"
+        and schedule.get("autoLaunch") is False
+        and schedule.get("digest") == pins["release.json"],
+        "recorded handoff mismatch",
+    )
+    # Claim and finish each advance the revision once. Verify the original review
+    # without reclaiming the task. The two JSON copies can differ in formatting.
+    revision = current - 2
+    review = root / "dispatch/control.db.reviews" / f"{parent}.{revision}.json"
+    require(
+        not review.parent.is_symlink()
+        and read(review) == admission
+        and control._review_matches(parent, revision, pins["release.json"]),
+        "recorded admission mismatch",
+    )
+    require(
+        isinstance(post.get("direction"), dict)
+        and post["direction"].get("action") in ("return_main", "hold")
+        and post.get("executedTraining") is False
+        and post.get("followup", True) is None,
+        "recorded post-result mismatch",
+    )
+    # Consensus on a future direction is not required to record agreed counts.
+    require(
+        resolution.get("raw") == pins["post-result.json"]
+        and resolution.get("countsOk") is True
+        and type(resolution.get("directionOk")) is bool
+        and resolution.get("nextAction") == "record_only"
+        and resolution.get("autoLaunch") is False
+        and resolution.get("training") is False
+        and resolution.get("promote") is False
+        and resolution.get("measurement") == pins["measurement.json"],
+        "recorded resolution mismatch",
+    )
+    for name in (
+        "release.json",
+        "admission.json",
+        "resolution.json",
+        "post-result.json",
+    ):
+        require(package.get(name) == pins[name], "recorded package mismatch")
+    return {"state": "hold", "reason": "record_only", "parent": parent}
+
+
 def tick(
     root: Path,
     team: Path,
@@ -585,6 +692,15 @@ def tick(
         "return and handoff disagree",
     )
     if ticket["round"] != parent:
+        held = recorded_stop(root, handoff, state, control)
+        if held is not None:
+            if (
+                status(control) != state
+                or read(path) != handoff
+                or read(pin_path) != ticket
+            ):
+                return {"state": "superseded"}
+            return held
         return {"state": "waiting_return_ticket", "parent": parent}
     require(re.fullmatch(r"r[0-9]+[a-z]?-[0-9]{8}", ticket["batch"]), "invalid batch")
     folder = root / ticket["batch"]

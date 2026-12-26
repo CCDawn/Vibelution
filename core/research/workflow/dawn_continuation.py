@@ -127,30 +127,9 @@ def explore(measurement: dict) -> tuple[dict, list[dict]]:
     return audit, sorted(options, key=lambda x: (-x["affected"], x["branch"]))
 
 
-def plan(folder: Path, handoff: dict) -> dict:
-    """Resolve the recorded parent from the return ticket and verified knowledge."""
-    schedule = read(folder / "schedule.json")
-    kb = read(folder / "kb-receipt.json")
-    parent = handoff["roundId"]
-    require(
-        parent == schedule["round"] == kb["round"] and schedule["status"] == "recorded",
-        "parent mismatch",
-    )
-    require(
-        kb["retrieved"] is True
-        and kb["item"] == handoff["knowledgeId"] == schedule["item"]
-        and kb["item"],
-        "unverified knowledge",
-    )
-    evidence = read(folder / "evidence_receipt.json", kb["knowledge"])
-    pins = evidence["pins"]
-    require(
-        evidence["round"] == parent and pins["release.json"] == schedule["digest"],
-        "wrong evidence",
-    )
-    read(folder / "release.json", schedule["digest"])
+def verified_post(folder: Path, pins: dict) -> tuple[dict, dict]:
+    """Bind the recorded decision to its measurement and two independent receipts."""
     package = read(folder / "package-verified.json", pins["package-verified.json"])
-    measurement = read(folder / "measurement.json", pins["measurement.json"])
     post = read(folder / "post-result.json", pins["post-result.json"])
     direction = post["direction"]
     require(
@@ -184,6 +163,34 @@ def plan(folder: Path, handoff: dict) -> dict:
             "reviewer mismatch",
         )
     require(post["training"] is False and post["promote"] is False, "outside scope")
+    return post, package
+
+
+def plan(folder: Path, handoff: dict) -> dict:
+    """Resolve the recorded parent from the return ticket and verified knowledge."""
+    schedule = read(folder / "schedule.json")
+    kb = read(folder / "kb-receipt.json")
+    parent = handoff["roundId"]
+    require(
+        parent == schedule["round"] == kb["round"] and schedule["status"] == "recorded",
+        "parent mismatch",
+    )
+    require(
+        kb["retrieved"] is True
+        and kb["item"] == handoff["knowledgeId"] == schedule["item"]
+        and kb["item"],
+        "unverified knowledge",
+    )
+    evidence = read(folder / "evidence_receipt.json", kb["knowledge"])
+    pins = evidence["pins"]
+    require(
+        evidence["round"] == parent and pins["release.json"] == schedule["digest"],
+        "wrong evidence",
+    )
+    read(folder / "release.json", schedule["digest"])
+    measurement = read(folder / "measurement.json", pins["measurement.json"])
+    post, package = verified_post(folder, pins)
+    direction = post["direction"]
     result = {
         "parent": parent,
         "knowledge": kb["item"],
