@@ -487,6 +487,18 @@ def tick(
     handoff = read(path)
     if state["active"] and state["active"] != handoff.get("nextRoundId"):
         return {"state": "busy", "active": state["active"]}
+    if binding_pin and handoff["stage"] == "review_ready" and handoff["teamId"] == TEAM:
+        child = handoff["roundId"]
+        require(re.fullmatch(r"rnd_[0-9a-f]{32}", child), "invalid review handoff")
+        receipt = dispatch_dir / "continuation" / f"binding-result-{child}.json"
+        if receipt.is_file():
+            completed = read(receipt)
+            require(completed["record"]["child"] == child, "unbound result")
+            return {
+                "state": "awaiting_review",
+                "child": child,
+                "result": completed["result"],
+            }
     if handoff["stage"] not in ("recorded", "drafted"):
         return {"state": "waiting_record"}
     require(

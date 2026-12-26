@@ -89,7 +89,7 @@ def stage(tmp_path, monkeypatch):
             == child
         )
         assert ledger.get_round(team_id="dawn", round_id=child)["status"] == "running"
-        return result_for(cases)
+        return dict(result_for(cases), round=child, source=sha)
 
     monkeypatch.setattr(cycle, "scientific_review", review)
     monkeypatch.setattr(cycle, "review_package", release)
@@ -120,7 +120,15 @@ def test_closed_loop(stage, monkeypatch):
     assert not ledger.list_experiments(team_id="dawn", round_id=child)
     result = run()
     assert result["state"] == "awaiting_review"
-    assert run() == result
+    current = read(team / "automation.json")
+    assert current["roundId"] == child and current["stage"] == "review_ready"
+    assert not current["knowledgeId"] and not current["nextRoundId"]
+    public = read(team / f"iteration-packages/{child}.json")
+    assert len(public["experiments"][0]["entries"]) == 8
+    repeated = run()
+    assert (
+        repeated["state"] == result["state"] and repeated["result"] == result["result"]
+    )
     assert calls == ["direction", "release", "gpu"]
     [exp] = ledger.list_experiments(team_id="dawn", round_id=child)
     assert exp["status"] == "awaiting_review" and exp["approvedBy"] != exp["proposedBy"]
@@ -254,3 +262,25 @@ def test_exact_p_uses_clusters_not_individual_questions():
             cell["base"] = scores if k != "critical" else scores[-1:] + scores[:-1]
     actual = audit.summarize(examples, rows)
     assert actual["net"] == 48 and actual["p"] == 2 / 2**24 and actual["supported"]
+
+
+def test_restart_after_submission_only_repairs_projection(stage, monkeypatch):
+    run, calls, team, ledger, _ = stage
+    child = run()["child"]
+    run()
+
+    def interrupted(*args):
+        raise OSError("index unavailable")
+
+    with monkeypatch.context() as m:
+        m.setattr(binding, "publish_package", interrupted)
+        with pytest.raises(OSError, match="index unavailable"):
+            run()
+    assert (
+        ledger.list_experiments(team_id="dawn", round_id=child)[0]["status"]
+        == "awaiting_review"
+    )
+    assert read(team / "automation.json")["stage"] == "drafted"
+    assert run()["state"] == "awaiting_review"
+    assert read(team / "automation.json")["roundId"] == child
+    assert calls.count("gpu") == 1

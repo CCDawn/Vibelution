@@ -2,6 +2,7 @@
 
 import re
 from contextlib import ExitStack
+from datetime import UTC, datetime
 
 from core.research.workflow import dawn_diagnostic as audit
 from core.research.workflow.dawn_continuation import canonical, digest, read, require
@@ -174,7 +175,7 @@ def step(
     )
     check()
     if child and (out / f"binding-issued-{child}.json").exists():
-        return settled(out, child, path, control, state, check)
+        return settled(cycle, out, child, path, control, state, check)
     if state["active"] or state["revision"] != revision:
         return {"state": "superseded"}
     facts, excluded = audit.verify(folder, ticket, evaluation)
@@ -315,10 +316,10 @@ def step(
         out / f"binding-result-{child}.json",
         {"record": record, "summary": summary, "result": digest(canonical(result))},
     )
-    return settled(out, child, path, control, state, check)
+    return settled(cycle, out, child, path, control, state, check)
 
 
-def settled(out, child, path, control, state, check):
+def settled(cycle, out, child, path, control, state, check):
     """Ambiguous issue never sends again. Finish only after durable result + ledger receipt."""
     marker = read(out / f"binding-issued-{child}.json")
     receipt = out / f"binding-result-{child}.json"
@@ -333,7 +334,18 @@ def settled(out, child, path, control, state, check):
     )
     batch = out.parent.parent / marker["batch"]
     require(not batch.is_symlink(), "unsafe result")
-    read(batch / "result.json", completed["result"])
+    result = read(batch / "result.json", completed["result"])
+    manifest = read(batch / "release.json", marker["release"])
+    require(
+        manifest["round"] == child
+        and result["round"] == child
+        and result["source"] == marker["source"],
+        "result not from issued worker",
+    )
+    questions = read(batch / "questions.json", manifest["files"]["questions.json"])[
+        "cases"
+    ]
+    require(audit.summarize(questions, result) == completed["summary"], "summary drift")
     ledger = ResearchLedgerService(path.parent / "ledger.sqlite3")
     ids = {"team_id": "dawn", "experiment_id": marker["experiment"]}
     item = ledger.get_experiment(**ids)
@@ -363,4 +375,97 @@ def settled(out, child, path, control, state, check):
             state["revision"] == marker["revision"] + 1 and control.finish(child),
             "cannot release",
         )
+        state.update(active=None, revision=state["revision"] + 1)
+    require(
+        state["active"] is None and state["revision"] == marker["revision"] + 2,
+        "handoff superseded",
+    )
+    with (
+        cycle.exclusive(out.parent / "autonomy.lock"),
+        cycle.exclusive(out.parent.parent / "dawn-p0/worker.lock"),
+    ):
+        check()
+        handoff = read(path)
+        require(
+            handoff["nextRoundId"] == child
+            and handoff["stage"] == "drafted"
+            and item["spec"]["parent"] == handoff["roundId"],
+            "ownership changed",
+        )
+        require(
+            ledger.get_experiment(**ids)["status"] == "awaiting_review",
+            "already reviewed",
+        )
+        publish_package(cycle, path.parent, batch, marker, manifest, completed)
+        check()
+        cycle.publish(
+            path,
+            {
+                "teamId": "dawn",
+                "roundId": child,
+                "stage": "review_ready",
+                "nextRoundId": "",
+                "knowledgeId": "",
+                "completedLanes": 1,
+                "totalLanes": 1,
+                "updatedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            },
+            replace=True,
+        )
     return {"state": "awaiting_review", "child": child, "result": completed["result"]}
+
+
+def publish_package(cycle, team, batch, marker, manifest, completed):
+    """Expose only named evidence; private locations stay outside the public index."""
+    child = marker["child"]
+    eid = marker["experiment"]
+    hashes = {
+        **manifest["files"],
+        "release.json": marker["release"],
+        "result.json": completed["result"],
+    }
+    kinds = {
+        "questions.json": "data",
+        "result.json": "metrics",
+        "plan.json": "config",
+        "protocol.json": "config",
+    }
+    locations = {}
+    entries = []
+    for name, sha in sorted(hashes.items()):
+        require(re.fullmatch(r"[a-z-]+[.]json", name), "unsafe artifact")
+        artifact = batch / name
+        read(artifact, sha)
+        entries.append(
+            {
+                "kind": kinds.get(name, "receipt"),
+                "name": name,
+                "sha256": sha,
+                "bytes": artifact.stat().st_size,
+                "storage": "local",
+            }
+        )
+        locations[eid + "/" + name] = batch.name + "/" + name
+    private = batch.parent / "dawn-p0/package-locations"
+    public = team / "iteration-packages"
+    for directory in (private, public):
+        require(
+            not directory.is_symlink()
+            and not (directory / f"{child}.json").is_symlink(),
+            "indirect package index",
+        )
+        directory.mkdir(mode=0o700, exist_ok=True)
+    cycle.publish(
+        private / f"{child}.json", {"seal": completed["result"], "locations": locations}
+    )
+    cycle.publish(
+        public / f"{child}.json",
+        {
+            "teamId": "dawn",
+            "roundId": child,
+            "experiments": [
+                {"experimentId": eid, "mode": "evaluation", "entries": entries}
+            ],
+        },
+    )
+    cycle.publish(batch / "package-verified.json", hashes)
