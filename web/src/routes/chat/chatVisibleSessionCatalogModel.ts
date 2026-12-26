@@ -17,17 +17,23 @@ export function mergeArchivedSessionSummaries(
   ];
 }
 
-export function mergeAllVisibleSessions(
+export function buildVisibleSessionCatalog(
   sessions: SessionSummary[] | undefined,
   pendingArchiveAgentIds: ReadonlySet<string>,
   options?: { includeArchivedSessions?: boolean; activeSessionId?: string | null; activeDetail?: SessionDetail },
-): SessionSummary[] {
-  const activeDetail = options?.activeDetail && options.activeDetail.id === options.activeSessionId ? options.activeDetail : undefined;
-  const merged = [...(sessions ?? []), ...(activeDetail ? [sessionSummaryFromDetail(activeDetail)] : [])];
-  return (filterOutTombstonedSessions(merged) ?? [])
-    .filter((session) => isVisibleDirectSession(session, options))
-    .filter((session) => !pendingArchiveAgentIds.has(String(session.agentId || "").trim()))
-    .filter((session, index, items) => items.findIndex((item) => item.id === session.id) === index);
+) {
+  const activeDetail = options?.activeDetail;
+  const rows = activeDetail && activeDetail.id === options?.activeSessionId
+    ? [...(sessions ?? []), sessionSummaryFromDetail(activeDetail)]
+    : sessions;
+  // Map order preserves the first visible row across overlapping pages.
+  const sessionsById = new Map<string, SessionSummary>();
+  for (const session of filterOutTombstonedSessions(rows) ?? []) {
+    if (sessionsById.has(session.id) || !isVisibleDirectSession(session, options)) continue;
+    if (pendingArchiveAgentIds.has(String(session.agentId || "").trim())) continue;
+    sessionsById.set(session.id, session);
+  }
+  return { sessionsById, allVisibleSessions: [...sessionsById.values()] };
 }
 
 export function resolveActiveSessionAgentId(options: {
@@ -43,10 +49,6 @@ export function resolveActiveSessionAgentId(options: {
     || sessionsById.get(activeSessionId || "")?.agentId
     || "",
   ).trim();
-}
-
-export function buildSessionsById(sessions: readonly SessionSummary[]): Map<string, SessionSummary> {
-  return new Map(sessions.map((session) => [session.id, session]));
 }
 
 export function resolveActivitySeenSessionSources(

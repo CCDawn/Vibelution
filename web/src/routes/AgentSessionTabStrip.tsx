@@ -531,7 +531,7 @@ export function AgentSessionTabStrip({
       .join(" · ");
     const tabContextTarget = contextMenuSessionId === session.id;
     const tabEditing = editingSessionId === session.id;
-    const keyboardIndex = keyboardTabs.findIndex((tab) => tab.kind === "session" && tab.id === session.id);
+    const keyboardIndex = sessionKeyIndexes.get(session.id) ?? -1;
     const sessionDeletePending = Boolean(
       deletePending
       || (deletePendingSessionId && deletePendingSessionId === session.id),
@@ -1147,14 +1147,14 @@ export function AgentSessionTabStrip({
   const keyboardTabs = navigationTabs.filter((tab) => (
     tab.kind !== "session" || tab.id !== editingSessionId
   ));
-  const activeKeyboardTabIndex = Math.max(
-    0,
-    keyboardTabs.findIndex((tab) => (
-      activeCliAgentRunId
-        ? tab.kind === "cli" && tab.id === activeCliAgentRunId
-        : tab.kind === "session" && tab.id === activeSessionId
-    )),
-  );
+  const sessionKeyIndexes = new Map<string, number>();
+  const cliKeyIndexes = new Map<string, number>();
+  keyboardTabs.forEach((tab, index) => {
+    (tab.kind === "session" ? sessionKeyIndexes : cliKeyIndexes).set(tab.id, index);
+  });
+  const activeKeyboardTabIndex = (activeCliAgentRunId
+    ? cliKeyIndexes.get(activeCliAgentRunId)
+    : sessionKeyIndexes.get(activeSessionId ?? "")) ?? 0;
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
     tabIndex: number,
@@ -1393,7 +1393,7 @@ export function AgentSessionTabStrip({
           styles.agentSessionTabCli,
           tabActive ? styles.agentSessionTabActive : "",
         ].filter(Boolean).join(" ");
-        const keyboardIndex = keyboardTabs.findIndex((tab) => tab.kind === "cli" && tab.id === run.id);
+        const keyboardIndex = cliKeyIndexes.get(run.id) ?? -1;
         return (
           <div
             key={run.id}

@@ -640,6 +640,39 @@ describe("ChatSessionBrowser task center", () => {
     }
   });
 
+  it("renders long results progressively but searches and counts every task", async () => {
+    const onOpen = vi.fn();
+    const sessions = Array.from({ length: 131 }, (_, i) => session("row-" + i, {
+      updatedAt: new Date(Date.now() - i * 86400000).toISOString(),
+      title: i === 130 ? "很久以前的唯一任务" : "测试任务 " + i,
+    }));
+    const preview = await mount(props({ sessions, onOpen }));
+    try {
+      const { host } = preview;
+      const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+      const first = visibleRowIds(host);
+      expect(first.length).toBeLessThan(sessions.length);
+      expect(first).toContain("row-0");
+      expect(first).not.toContain("row-130");
+      expect(filterButton(host, "all").dataset.taskCount).toBe("131");
+      await act(async () => changeInput(input, "很久以前"));
+      expect(visibleRowIds(host)).toEqual(["row-130"]);
+      await pressEnter(input);
+      expect(onOpen).toHaveBeenCalledWith("row-130");
+      await act(async () => changeInput(input, ""));
+      expect(visibleRowIds(host)).toEqual(first);
+      const main = host.querySelector("main")!;
+      await act(async () => main.dispatchEvent(new Event("scroll")));
+      expect(visibleRowIds(host).length).toBeGreaterThan(first.length);
+      const more = host.querySelector<HTMLButtonElement>("[data-task-show-more]")!;
+      await act(async () => more.click());
+      expect(visibleRowIds(host)).toHaveLength(131);
+      expect(host.querySelector("[data-task-show-more]")).toBeNull();
+    } finally {
+      await preview.unmount();
+    }
+  });
+
   it("shows the empty state only after loading completes without sessions", async () => {
     const preview = await mount(props({ sessions: [], loading: true }));
     try {

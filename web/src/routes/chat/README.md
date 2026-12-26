@@ -54,6 +54,14 @@ edit. A later keystroke, including retyping the same text, owns the live
 draft, its workbench mirror and reload persistence. An unconfirmed failure
 keeps the edit available for retry.
 
+## Session directory and stream activation
+
+Build the visible list and its ID lookup from the first eligible occurrence of
+each session. In the task center, search and counts cover all loaded rows.
+Only the cards are rendered in batches, with a keyboard-accessible continuation.
+When a route and its permission to connect change together, let the stream
+owner attach before evaluating whether a reconnect is needed.
+
 ## Background task views
 
 The transcript requests active tasks only. The side panel and task center request

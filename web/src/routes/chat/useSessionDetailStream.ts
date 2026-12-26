@@ -214,39 +214,9 @@ export function useSessionDetailStream({
   // Perf root cause: sessionStreamShouldConnect flaps while the route settles.
   // Keeping it out of the stream effect's dependency list stops close/reopen
   // storms; a grace timer closes the stream only after the decision stays false.
-  const shouldConnectRef = useRef(sessionStreamShouldConnect);
   const prevShouldConnectRef = useRef<boolean | null>(null);
-  const graceCloseTimerRef = useRef<number | null>(null);
-  const graceClosedSessionRef = useRef(false);
   const activeStreamRef = useRef<{ stream: SessionEventStream; sessionId: string } | null>(null);
   const forceCloseStreamRef = useRef<((reason?: SessionStreamCloseReason) => void) | null>(null);
-
-  useEffect(() => {
-    const prev = prevShouldConnectRef.current;
-    prevShouldConnectRef.current = sessionStreamShouldConnect;
-    shouldConnectRef.current = sessionStreamShouldConnect;
-    if (sessionStreamShouldConnect) {
-      if (graceCloseTimerRef.current !== null) {
-        window.clearTimeout(graceCloseTimerRef.current);
-        graceCloseTimerRef.current = null;
-      }
-      if (prev === false && (!activeStreamRef.current || graceClosedSessionRef.current)) {
-        graceClosedSessionRef.current = false;
-        setStreamReconnectTick((tick) => tick + 1);
-      }
-      return;
-    }
-    if (graceCloseTimerRef.current !== null) {
-      return;
-    }
-    graceCloseTimerRef.current = window.setTimeout(() => {
-      graceCloseTimerRef.current = null;
-      if (shouldConnectRef.current || !activeStreamRef.current) {
-        return;
-      }
-      forceCloseStreamRef.current?.();
-    }, SESSION_STREAM_ROUTE_SWITCH_GRACE_MS);
-  }, [sessionStreamShouldConnect]);
 
   useEffect(() => {
     const shouldConnect = sessionStreamDecisionSnapshotRef.current.shouldConnect;
@@ -489,7 +459,6 @@ export function useSessionDetailStream({
       applyPendingDetail("close");
       setSessionStreamConnected(false);
       stream.close();
-      graceClosedSessionRef.current = true;
       postBrowserTelemetry({
         phase: "session_stream",
         eventCode: "browser.session_stream.closed",
@@ -1338,6 +1307,25 @@ export function useSessionDetailStream({
     syncSessionDetail,
     streamReconnectTick,
   ]);
+
+  // Declared after the stream effect so a natural start (for example entering
+  // the first session) has populated activeStreamRef before deciding whether
+  // an extra reconnect tick is still needed.
+  useEffect(() => {
+    const prev = prevShouldConnectRef.current;
+    prevShouldConnectRef.current = sessionStreamShouldConnect;
+    if (sessionStreamShouldConnect) {
+      if (prev === false && !activeStreamRef.current) {
+        setStreamReconnectTick((tick) => tick + 1);
+      }
+      return;
+    }
+    if (!activeStreamRef.current) return;
+    const timer = window.setTimeout(() => {
+      forceCloseStreamRef.current?.();
+    }, SESSION_STREAM_ROUTE_SWITCH_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [sessionStreamShouldConnect]);
 
   /**
    * Manual hard reconnect for the disconnect advisory button: closes the live

@@ -88,11 +88,7 @@ export {
  * Team members now live under team blocks; experiment-backed team_agent rows
  * remain discoverable via partition special orphans if needed.
  */
-export function visibleDirectoryAgents(
-  agents: AgentInstance[],
-  sessions: SessionSummary[],
-) {
-  void sessions;
+export function visibleDirectoryAgents(agents: readonly AgentInstance[]) {
   return agents.filter((agent) => isVisibleFlatDirectoryAgent(agent));
 }
 

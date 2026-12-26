@@ -4,8 +4,7 @@ import type { AgentInstance, SessionDetail, SessionSummary } from "../../api/typ
 import { visibleDirectoryAgents } from "../AgentConversationDirectory";
 import { markSessionActivitySnapshotsSeen } from "../sessionActivityIndicator";
 import {
-  buildSessionsById,
-  mergeAllVisibleSessions,
+  buildVisibleSessionCatalog,
   resolveActiveSessionAgentId,
   resolveActivitySeenSessionSources,
 } from "./chatVisibleSessionCatalogModel";
@@ -43,18 +42,16 @@ export function useChatVisibleSessionCatalog({
 
   // An explicit route can hydrate its detail before the directory arrives.
   // Use that matching detail only while its row is missing from the catalog.
-  const activeDetailFallback = detail?.id === activeSessionId
-    && !sessions?.some((session) => session.id === activeSessionId)
-    ? detail : undefined;
-
-  const allVisibleSessions = useMemo(
-    () => mergeAllVisibleSessions(sessions, pendingArchiveAgentIds, { includeArchivedSessions, activeSessionId, activeDetail: activeDetailFallback }),
-    [activeDetailFallback, activeSessionId, includeArchivedSessions, pendingArchiveAgentIds, sessions],
+  const missingActiveId = useMemo(
+    () => activeSessionId && !sessions?.some((session) => session.id === activeSessionId) ? activeSessionId : null,
+    [activeSessionId, sessions],
   );
-
-  const sessionsById = useMemo(
-    () => buildSessionsById(allVisibleSessions),
-    [allVisibleSessions],
+  const activeDetailFallback = detail?.id === missingActiveId ? detail : undefined;
+  const { allVisibleSessions, sessionsById } = useMemo(
+    () => buildVisibleSessionCatalog(sessions, pendingArchiveAgentIds, {
+      includeArchivedSessions, activeSessionId: missingActiveId, activeDetail: activeDetailFallback,
+    }),
+    [activeDetailFallback, missingActiveId, includeArchivedSessions, pendingArchiveAgentIds, sessions],
   );
 
   useEffect(() => {
@@ -81,8 +78,8 @@ export function useChatVisibleSessionCatalog({
   ]);
 
   const visibleChatAgents = useMemo(
-    () => visibleDirectoryAgents([...archiveVisibleAgents], allVisibleSessions),
-    [allVisibleSessions, archiveVisibleAgents],
+    () => visibleDirectoryAgents(archiveVisibleAgents),
+    [archiveVisibleAgents],
   );
 
   const activeSessionAgentId = useMemo(

@@ -13,6 +13,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { postBrowserTelemetry } from "../../app/browserTelemetry";
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionDetail } from "../../api/types";
 import { applyOptimisticEditResubmit, mergeSessionDetailMessageWindow } from "../chatSessionState";
@@ -84,10 +85,7 @@ class FakeEventSource {
   }
 }
 
-let hookResults: {
-  sessionStreamConnected: boolean;
-  streamDisconnectedSinceMs: number | null;
-}[] = [];
+let hookResults: ReturnType<typeof useSessionDetailStream>[] = [];
 
 function Host({ props }: { props: UseSessionDetailStreamOptions }) {
   hookResults.push(useSessionDetailStream(props));
@@ -342,6 +340,59 @@ describe("useSessionDetailStream stream lifecycle stability", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("enters a cold session with one stream effect and no warm readback", () => {
+    vi.useFakeTimers();
+    const { options, invalidateSpy, decisionSnapshotRef, queryClient } =
+      baseOptions({ activeSessionId: null, sessionStreamShouldConnect: false });
+    decisionSnapshotRef.current = {
+      ...decisionSnapshotRef.current,
+      sessionId: "",
+      shouldConnect: false,
+    };
+    const telemetry = vi.mocked(postBrowserTelemetry);
+    telemetry.mockClear();
+    const root = mount(options);
+    try {
+      expect(FakeEventSource.instances).toHaveLength(0);
+      decisionSnapshotRef.current = {
+        ...decisionSnapshotRef.current,
+        sessionId: "s1",
+        shouldConnect: true,
+      };
+      rerender(root, {
+        ...options,
+        activeSessionId: "s1",
+        sessionStreamShouldConnect: true,
+      });
+
+      const eventCodes = telemetry.mock.calls.map(([payload]) => payload.eventCode);
+      expect(eventCodes.filter((code) => code === "browser.session_stream.effect_started")).toHaveLength(1);
+      expect(eventCodes.filter((code) => code === "browser.session_stream.parked")).toHaveLength(0);
+      expect(eventCodes.filter((code) => code === "browser.session_stream.warm_readback_requested")).toHaveLength(0);
+      expect(invalidateSpy).not.toHaveBeenCalled();
+      expect(FakeEventSource.instances).toHaveLength(1);
+    } finally {
+      unmount(root);
+      queryClient.clear();
+    }
+  });
+
+  it("opens a deferred session and honors manual reconnect without a second live owner", () => {
+    const { options, decisionSnapshotRef, invalidateSpy } = baseOptions({ sessionStreamShouldConnect: false });
+    const root = mount(options);
+    try {
+      expect(FakeEventSource.instances).toHaveLength(0);
+      decisionSnapshotRef.current.shouldConnect = true;
+      rerender(root, { ...options, sessionStreamShouldConnect: true });
+      expect(FakeEventSource.instances).toHaveLength(1);
+      act(() => hookResults.at(-1)!.reconnectSessionStream());
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.session("s1"), exact: true });
+      expect(FakeEventSource.instances.map((item) => item.closed)).toEqual([true, false]);
+    } finally {
+      unmount(root);
+    }
   });
 
   it("keeps the open stream across shouldConnect flapping on the same session", () => {

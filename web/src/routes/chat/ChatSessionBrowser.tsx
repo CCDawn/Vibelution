@@ -35,6 +35,8 @@ import {
 import { TaskBriefing } from "./TaskBriefing";
 import styles from "./ChatSessionBrowser.styles";
 
+const TASK_RENDER_BATCH = 60;
+
 export type TaskCenterView = {
   query: string;
   statusFilter: TaskCenterFilter;
@@ -193,6 +195,7 @@ export function ChatSessionBrowser({
   onRetry,
 }: ChatSessionBrowserProps) {
   const [briefing, setBriefing] = useState(() => viewRef?.current?.briefing ?? false);
+  const [rowLimit, setRowLimit] = useState(TASK_RENDER_BATCH);
   const [query, setQuery] = useState(() => viewRef?.current?.query ?? "");
   const [includeEmpty, setIncludeEmpty] = useState(() => viewRef?.current?.includeEmpty ?? false);
   const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>(() => viewRef?.current?.statusFilter ?? "all");
@@ -278,6 +281,16 @@ export function ChatSessionBrowser({
     return groups;
   }, [filteredSessions, nowMs]);
   const rowById = new Map(filteredRows.map((row) => [row.session.id, row]));
+  // Limit only the rendered cards. Search, counters and Enter use the full result.
+  const visibleGroups = [];
+  let remaining = rowLimit;
+  for (const group of groupedSessions) {
+    if (remaining <= 0) break;
+    visibleGroups.push({ ...group, visible: group.sessions.slice(0, remaining) });
+    remaining -= group.sessions.length;
+  }
+  const hasMore = rowLimit < filteredRows.length;
+  const showMore = () => setRowLimit(rowLimit + TASK_RENDER_BATCH);
 
   const canOpenMatch = !incomplete && Boolean(normalizedQuery) && filteredRows.length === 1;
   function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -307,7 +320,10 @@ export function ChatSessionBrowser({
   );
 
   return (
-    <main className={styles.root} aria-labelledby="chat-session-browser-title">
+    <main className={styles.root} aria-labelledby="chat-session-browser-title"
+      onScroll={hasMore ? ({ currentTarget: pane }) => {
+        if (pane.scrollHeight - pane.scrollTop - pane.clientHeight <= pane.clientHeight) showMore();
+      } : undefined}>
       <header className={styles.header}>
         <div className={styles.headingCopy}>
           <h1 id="chat-session-browser-title" className={styles.title}>{copy.title}</h1>
@@ -340,7 +356,7 @@ export function ChatSessionBrowser({
             type="search"
             className={styles.searchInput}
             value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={(event) => { setQuery(event.currentTarget.value); setRowLimit(TASK_RENDER_BATCH); }}
             onKeyDown={handleSearchKeyDown}
             placeholder={copy.search}
             aria-label={copy.search}
@@ -349,11 +365,11 @@ export function ChatSessionBrowser({
           />
         </label>
         {hasQueryOrStatusFilter ? (
-          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" onPress={() => { setQuery(""); setStatusFilter("all"); }}>
+          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" onPress={() => { setQuery(""); setStatusFilter("all"); setRowLimit(TASK_RENDER_BATCH); }}>
             {copy.clearFilters}
           </VButton>
         ) : canCollapse ? (
-          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" aria-expanded={!collapsed} onPress={() => setIncludeEmpty(!includeEmpty)}>
+          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" aria-expanded={!collapsed} onPress={() => { setIncludeEmpty(!includeEmpty); setRowLimit(TASK_RENDER_BATCH); }}>
             {lang === "zh" ? (collapsed ? "显示无摘要会话" : "收起无摘要会话") : (collapsed ? "Show sessions without summaries" : "Hide sessions without summaries")} ({emptyIds.size})
           </VButton>
         ) : null}
@@ -376,7 +392,7 @@ export function ChatSessionBrowser({
                 data-session-status-filter={filterId}
                 data-task-count={count}
                 className={`${styles.filter}${active ? ` ${styles.filterActive}` : ""}`}
-                onPress={() => setStatusFilter(filterId)}
+                onPress={() => { setStatusFilter(filterId); setRowLimit(TASK_RENDER_BATCH); }}
               >
                 <span className={styles.filterLabel}>{label}</span>
                 <span className={styles.filterCount}>{count}</span>
@@ -455,7 +471,7 @@ export function ChatSessionBrowser({
             </VStateSurface>
           ) : (
             <div className={styles.list}>
-              {groupedSessions.map((group) => (
+              {visibleGroups.map((group) => (
                 <section
                   key={group.bucket}
                   className={styles.group}
@@ -468,7 +484,7 @@ export function ChatSessionBrowser({
                     <span>{group.sessions.length}</span>
                   </h2>
                   <div className={styles.groupRows}>
-                    {group.sessions.map((session) => {
+                    {group.visible.map((session) => {
                       const row = rowById.get(session.id);
                       if (!row) return null;
                       const active = session.id === activeSessionId;
@@ -541,6 +557,11 @@ export function ChatSessionBrowser({
                   </div>
                 </section>
               ))}
+              {hasMore && (
+                <VButton variant="secondary" className={styles.filterAction} data-task-show-more="" onPress={showMore}>
+                  {zh ? "显示更多任务" : "Show more tasks"} ({filteredRows.length - rowLimit})
+                </VButton>
+              )}
             </div>
           )}
         </>

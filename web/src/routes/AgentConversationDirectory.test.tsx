@@ -332,7 +332,7 @@ describe("AgentConversationDirectory", () => {
     expect(partition.specialAgents).toEqual([]);
     expect(partition.teamBlocks[0]?.agents.map((item) => item.agentId)).toEqual(["agent-team-member"]);
     // Flat helper no longer auto-promotes experiment team agents into the flat list.
-    expect(visibleDirectoryAgents([personalAgent, teamMember], []).map((item) => item.agentId)).toEqual(["agent-1"]);
+    expect(visibleDirectoryAgents([personalAgent, teamMember]).map((item) => item.agentId)).toEqual(["agent-1"]);
   });
 
   it("renders separate conversation and special Agent section labels and team blocks", () => {
