@@ -1,5 +1,3 @@
-import { isFetchJsonHttpError } from "../../api/client";
-
 export type SessionModelOptionsErrorKind =
   | "unbound_model"
   | "request_rejected"
@@ -37,13 +35,6 @@ type HttpFailure = {
 };
 
 function readHttpFailure(error: unknown): HttpFailure | null {
-  if (isFetchJsonHttpError(error)) {
-    return {
-      status: error.status,
-      message: collapseWhitespace(error.message),
-      details: error.details,
-    };
-  }
   if (error && typeof error === "object") {
     const candidate = error as { status?: unknown; message?: unknown; details?: unknown };
     if (typeof candidate.status === "number") {

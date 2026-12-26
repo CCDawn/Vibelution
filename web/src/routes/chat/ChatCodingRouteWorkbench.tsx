@@ -2423,7 +2423,7 @@ export function ChatCodingRouteWorkbench() {
   }, [navigate, sessionModelConfigHref]);
   const sessionModelRecoveryNotice = !financeSurface && !verifiedCompanionMode && sessionModelOptionsError
     ? (
-      <div className="px-3 pt-2">
+      <div className={centerSurfaceStyles.modelRecovery}>
         <SessionModelOptionsRecoveryNotice
           error={sessionModelOptionsError}
           configHref={sessionModelConfigHref || undefined}
