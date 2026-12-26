@@ -7,7 +7,6 @@ import chatRouteSource from "./chat/ChatCodingRouteWorkbench.tsx?raw";
 import chatLayoutSource from "./chat/useChatWorkbenchLayout.ts?raw";
 import directSessionIndexItemSource from "./DirectSessionIndexItem.tsx?raw";
 import gitRouteSource from "./GitRoute.tsx?raw";
-import selfEvolutionTrackSource from "./SelfEvolutionTrack.tsx?raw";
 import agentWorkspaceSource from "./AgentWorkspaceLayoutPanel.tsx?raw";
 import agentWorkspaceStyles from "./AgentWorkspaceLayoutPanel.styles";
 
@@ -115,7 +114,6 @@ describe("route style display contract", () => {
     expect(directSessionIndexItemSource).toContain("styles.sessionItem,");
     expect(directSessionIndexItemSource).toContain("bulkSelectionEnabled ? styles.sessionItemWithBulkSelect");
 
-    expect(selfEvolutionTrackSource).toContain("className={styles.centerColumn}");
     expect(agentWorkspaceStyles.directory).toMatch(/\bgrid\b/);
     expect(agentWorkspaceSource).toContain('className={[styles.directory, directoryActions ? styles.directoryWithActions : ""].filter(Boolean).join(" ")}');
   });

@@ -218,14 +218,6 @@ const legacyLocalStylesFiles = new Set<string>([
 
 const legacyParentStyleImportFiles = new Set<string>([
   "routes/EvolutionDatasetCatalogPanel.tsx",
-  "routes/EvolutionSupervisedCaseTracePanel.tsx",
-  "routes/EvolutionSupervisedConversationEvidencePanel.tsx",
-  "routes/EvolutionSupervisedLibraryView.tsx",
-  "routes/EvolutionSupervisedLiveIoPanel.tsx",
-  "routes/EvolutionSupervisedLiveSetupPanel.tsx",
-  "routes/EvolutionSupervisedRunPlanPanel.tsx",
-  "routes/EvolutionSupervisedRunsView.tsx",
-  "routes/EvolutionSupervisedWorkflowMembersPanel.tsx",
 ]);
 
 const legacyStyleMapFiles = new Set<string>([
@@ -257,14 +249,6 @@ const legacyStyleMapFiles = new Set<string>([
   "routes/chat/ChatSessionWorkbenchShell.tsx",
   "routes/chat/ChatWorkbenchCenterColumn.tsx",
   "routes/EvolutionDatasetCatalogPanel.tsx",
-  "routes/EvolutionSupervisedCaseTracePanel.tsx",
-  "routes/EvolutionSupervisedConversationEvidencePanel.tsx",
-  "routes/EvolutionSupervisedLibraryView.tsx",
-  "routes/EvolutionSupervisedLiveIoPanel.tsx",
-  "routes/EvolutionSupervisedLiveSetupPanel.tsx",
-  "routes/EvolutionSupervisedRunPlanPanel.tsx",
-  "routes/EvolutionSupervisedRunsView.tsx",
-  "routes/EvolutionSupervisedWorkflowMembersPanel.tsx",
   "routes/shared/ProgressiveRegionSkeleton.tsx",
   "routes/teams/challenge-cup/ChallengeQuestionAnalysisSection.tsx",
   "routes/teams/challenge-cup/ChallengeQuestionDetailPrimitives.tsx",

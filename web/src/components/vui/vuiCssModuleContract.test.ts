@@ -9,6 +9,12 @@ const allowedRestoredRouteModules = [
   // Task 9: Challenge Cup stage-rail/operations CSS modules removed with their components.
   "routes/teams/challenge-cup/ChallengeCupStageAgentConfigurationPanel.module.css",
   "routes/teams/research-projects/ResearchProjectSwitcher.module.css",
+  // The live team research ledger and its scoped workflow panels.
+  "routes/teams/TeamResearchHandoffPanel.module.css",
+  "routes/teams/TeamResearchHistory.module.css",
+  "routes/teams/TeamResearchLedger.module.css",
+  "routes/teams/TeamResearchWorkflow.module.css",
+  "routes/teams/TeamRoundPackage.module.css",
 ] as const;
 
 function walkCssModules(dir: string): string[] {
@@ -43,6 +49,10 @@ describe("VUI CSS module contract", () => {
     const modulePaths = modules.map(({ path }) => path);
 
     expect(modulePaths).toEqual([...allowedRestoredRouteModules]);
+    for (const path of modulePaths) {
+      const owner = join(sourceRoot, path.replace(".module.css", ".tsx"));
+      expect(readFileSync(owner, "utf8"), path).toContain("./" + path.split("/").at(-1));
+    }
     expect(modulePaths).not.toContain("agent-thread/AgentThreadView.module.css");
     expect(modulePaths).not.toContain("app/LauncherShell.module.css");
     expect(modulePaths).not.toContain("app/RouteLoadingShell.module.css");

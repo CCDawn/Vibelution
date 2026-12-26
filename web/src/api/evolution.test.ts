@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import apiSource from "./evolution.ts?raw";
-import proposalSource from "../routes/evolution/useEvolutionProposalMutations.ts?raw";
 import routeSource from "../routes/EvolutionRoute.tsx?raw";
 import reviewSource from "../routes/SupervisedReviewRoute.tsx?raw";
 import controlsSource from "../routes/SupervisedWorkspaceControls.tsx?raw";
@@ -38,7 +37,7 @@ describe("evolution catalog API", () => {
     expect(apiSource).toContain("export function fetchSelfEvolutionOverview");
   });
 
-  it("keeps EvolutionRoute on read-only history transports and mutations on named transports", () => {
+  it("keeps EvolutionRoute on read-only history transports without proposal mutations", () => {
     expect(routeSource).toContain("listEvolutionWorktreeRuns<");
     expect(routeSource).toContain("fetchEvolutionRuns<");
     expect(routeSource).toContain("fetchEvolutionLibrary<");
@@ -54,10 +53,7 @@ describe("evolution catalog API", () => {
     expect(routeSource).not.toContain("/api/evolution/workspace-snapshot");
     expect(routeSource).not.toContain("/api/evolution/workbench");
     expect(routeSource).not.toContain("/api/evolution/");
-    expect(proposalSource).toContain("updateEvolutionProposal<");
-    expect(proposalSource).toContain("deleteEvolutionProposal<");
-    expect(proposalSource).toContain("bulkDeleteEvolutionProposals<");
-    expect(proposalSource).not.toContain("/api/evolution/");
+    expect(routeSource).not.toContain("useMutation(");
   });
 
   it("keeps supervised review and workspace controls on named evolution transports", () => {

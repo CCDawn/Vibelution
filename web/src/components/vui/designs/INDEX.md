@@ -38,9 +38,7 @@
 | WorkflowStart | [product/team-workspace.md](./product/team-workspace.md#workflowstart) |
 | FlowEditor | [product/team-workspace.md](./product/team-workspace.md#floweditor) |
 | 团队左栏管理 | [product/team-directory.md](./product/team-directory.md) |
-| `SupervisedConversationWorkspace` | [product/evolution.md](./product/evolution.md#supervisedconversationworkspace) |
-| `SelfEvolutionConversationWorkspace` | [product/evolution.md](./product/evolution.md#selfevolutionconversationworkspace) |
-| `EvolutionSupervisedLiveSetupPanel` | [product/evolution.md](./product/evolution.md#evolutionsupervisedlivesetuppanel) |
+| 任务改进历史和审核 | [product/evolution.md](./product/evolution.md) |
 | `VWorkflowCanvas` | [product/workflow.md](./product/workflow.md#vworkflowcanvas) |
 | `VMemoryGraphCanvas` | [product/memory-graph.md](./product/memory-graph.md#vmemorygraphcanvas) |
 | 假说先行区域 | [product/workflow.md](./product/workflow.md#假说先行区域) |

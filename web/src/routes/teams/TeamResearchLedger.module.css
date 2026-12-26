@@ -152,7 +152,7 @@ button.filterButton:hover {
 
 button.filterButton:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+  box-shadow: var(--focus-ring);
 }
 
 button.filterButtonActive {
@@ -225,7 +225,7 @@ button.searchClear:hover {
 
 button.searchClear:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+  box-shadow: var(--focus-ring);
 }
 
 .resultSummary {
@@ -355,7 +355,7 @@ button.searchClear:focus-visible {
 
 .idSummary:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+  box-shadow: var(--focus-ring);
 }
 
 .idFull {
@@ -519,7 +519,7 @@ button.inlineToggle:hover {
 
 button.inlineToggle:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+  box-shadow: var(--focus-ring);
 }
 
 .fieldLabel {

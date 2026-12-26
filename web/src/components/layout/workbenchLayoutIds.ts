@@ -14,7 +14,6 @@ export const WORKBENCH_LAYOUT_IDS = {
   configSettings: "config-settings",
   configModelAssets: "config-model-assets",
   evolution: "evolution",
-  evolutionSelf: "evolution-self",
   git: "git",
   kernelTaskCenter: "kernel-task-center",
   launcher: "launcher",

@@ -108,7 +108,6 @@ describe("Wave 7A remaining workbench domain recipes", () => {
     { file: "ToolsRoute.tsx", recipe: "tools-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.tools" },
     { file: "LauncherRoute.tsx", recipe: "launcher-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.launcher" },
     { file: "SupervisedReviewRoute.tsx", recipe: "supervised-review-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.supervisedReview" },
-    { file: "SelfEvolutionTrack.tsx", recipe: "evolution-self-workbench", layoutToken: "WORKBENCH_LAYOUT_IDS.evolutionSelf" },
   ];
 
   it.each(cases)("marks $file with $recipe + registry layout id", ({ file, recipe, layoutToken }) => {

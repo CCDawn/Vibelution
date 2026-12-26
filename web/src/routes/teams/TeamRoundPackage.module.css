@@ -297,7 +297,7 @@
 
 .checksumDetails summary:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-cool) 30%, transparent);
+  box-shadow: var(--focus-ring);
 }
 
 .checksumFull {

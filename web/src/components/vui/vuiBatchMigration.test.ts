@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import settingsMenuStyles from "../../app/AppShellSettingsMenu.styles";
 import agentStyles from "../../routes/AgentsRoute.styles";
 import evolutionStyles from "../../routes/EvolutionRoute.styles";
-import evolutionRunRecordsStyles from "../../routes/EvolutionRunRecordsPanel.styles";
 import petStyles from "../../routes/PetRoute.styles";
 import teamSourceCollectionActiveStagePanelStyles from "../../routes/TeamSourceCollectionActiveStagePanel.styles";
 import teamSourceCollectionScreeningPanelStyles from "../../routes/TeamSourceCollectionScreeningPanel.styles";
@@ -145,7 +144,6 @@ const cssModuleFreeTargets = [
   "routes/PromptTemplatesRoute.tsx",
   "routes/ResetRoute.tsx",
   "routes/SkillsRoute.tsx",
-  "routes/SelfEvolutionTrack.tsx",
   "routes/SupervisedReviewRoute.tsx",
   "routes/SupervisedWorktreeReviewPanel.tsx",
 ] as const;
@@ -248,11 +246,6 @@ const routeShellTargets = [
     forbidden: ["styles.segmented", "styles.segmentActive", "aria-pressed={draft.researchMode"],
   },
   {
-    path: "routes/SelfEvolutionTrack.tsx",
-    expected: ["VTabs", "modeTabs"],
-    forbidden: ["styles.segmentedTabs", "styles.tabButtonActive", "styles.modeTabActive", "styles.modeSwitch"],
-  },
-  {
     path: "routes/TeamResearchLoopPanel.tsx",
     expected: ["VTabs", "researchLoopChoiceTabs"],
     forbidden: ["researchLoopChoiceActive", "aria-pressed={currentEvidenceType", "aria-pressed={researchLoopEvidenceDraft.status", "aria-pressed={researchLoopDecisionDraft.decision"],
@@ -276,16 +269,6 @@ const routeShellTargets = [
     path: "routes/PromptTemplatesRoute.tsx",
     expected: ["VTabs", "filterTabsClass"],
     forbidden: ["filterButtonActiveClass"],
-  },
-  {
-    path: "routes/EvolutionSupervisedRunsView.tsx",
-    expected: ["VTabs", "filterTabs"],
-    forbidden: ["filterButtonActive", "filterSegmented"],
-  },
-  {
-    path: "routes/EvolutionSupervisedLibraryView.tsx",
-    expected: ["VTabs", "filterTabs"],
-    forbidden: ["filterSegmented", "filterButtonActive"],
   },
   {
     path: "routes/MemoryManagePanel.tsx",
@@ -486,16 +469,11 @@ describe("VUI batch migration", () => {
     expect(sourceHasRawControlOutsideAllowedExceptions("routes/config/ConfigSectionEditor.tsx", `${configSource}\n${currentFileInputs[0]}`)).toBe(true);
   });
 
-  it("Evolution route and run-record panels preserve block button geometry after VUI native migration", () => {
-    for (const className of [
-      evolutionStyles.caseTraceSummary,
-      evolutionStyles.workflowStepButton,
-      evolutionRunRecordsStyles.runCardButton,
-      evolutionStyles.proposalCardButton,
-    ]) {
-      expect(className).toContain("w-full");
-    }
-    expect(evolutionStyles.compactIconAction).toContain("w-9");
+  it("retains dataset filtering in the read-only history surface", () => {
+    const catalog = readTargetSource("routes/EvolutionDatasetCatalogPanel.tsx");
+    expect(catalog).toContain("triggerClassName={styles.datasetCatalogFilterButton}");
+    expect(evolutionStyles.datasetCatalogFilterButton).toContain("data-[state=active]");
+    expect(evolutionStyles.datasetCatalogPanel).toContain("min-w-0");
   });
 
   it("agent-management product controls preserve invisible checkboxes and embedded search geometry", () => {

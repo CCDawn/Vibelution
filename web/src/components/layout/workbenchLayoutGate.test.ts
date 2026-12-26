@@ -269,13 +269,8 @@ describe("workbench layout gate (Wave 5)", () => {
 
   it("reuses ordinary chat links instead of mounting legacy evolution conversation rails", () => {
     const evolution = readFileSync(resolve(webSrc, "routes/EvolutionRoute.tsx"), "utf-8");
-    const workspace = readFileSync(resolve(webSrc, "routes/SupervisedConversationWorkspace.tsx"), "utf-8");
     expect(evolution).not.toContain("<SupervisedConversationWorkspace");
     expect(evolution).toContain("supervisedMemberChatRoute");
-    expect(workspace).toContain("<VSplitWorkspace");
-    expect(workspace).toContain("WORKBENCH_LAYOUT_IDS.evolution");
-    expect(workspace).toContain('id: "live-run"');
-    expect(workspace).not.toContain("localStorage");
     expect(evolution).not.toContain("beginPaneHeightResize");
   });
 
@@ -338,7 +333,6 @@ describe("workbench layout gate (Wave 5)", () => {
       { file: "routes/EvolutionRoute.tsx", recipe: "task-improvement-history" },
       { file: "routes/LauncherRoute.tsx", recipe: "launcher-workbench" },
       { file: "routes/SupervisedReviewRoute.tsx", recipe: "supervised-review-workbench" },
-      { file: "routes/SelfEvolutionTrack.tsx", recipe: "evolution-self-workbench" },
       { file: "routes/SkillsRoute.tsx", recipe: "skills-workbench" },
       { file: "routes/KernelTaskCenterRoute.tsx", recipe: "kernel-task-center-workbench" },
       { file: "routes/PromptTemplatesRoute.tsx", recipe: "prompt-templates-workbench" },
@@ -358,8 +352,6 @@ describe("workbench layout gate (Wave 5)", () => {
     const samples: Array<{ file: string; key: string }> = [
       { file: "routes/GitRoute.styles.ts", key: "resizeHandle" },
       { file: "routes/SupervisedReviewRoute.styles.ts", key: "resizeHandle" },
-      { file: "routes/SelfEvolutionTrack.styles.ts", key: "sidebarResizer" },
-      { file: "routes/EvolutionRoute.styles.ts", key: "liveIoResizeHandle" },
       { file: "routes/LogsRoute.styles.ts", key: "resizeHandle" },
       { file: "routes/ToolsRoute.styles.ts", key: "resizeHandle" },
       { file: "routes/LauncherRoute.styles.ts", key: "railResizeHandle" },

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import copySource from "./memory/memoryRouteCopy.ts?raw";
 import routeSource from "./MemoryRoute.tsx?raw";
 import itemMutationsSource from "./memory/useMemoryItemMutations.ts?raw";
 import knowledgeMutationsSource from "./memory/useMemoryKnowledgeMutations.ts?raw";
@@ -156,7 +157,7 @@ describe("MemoryRoute layout contract", () => {
       "resolveDefaultAgentMemoryId(agentMemoryInventoryAgents, requestedKnowledgeActorAgentId)",
     );
     expect(routeSource).toContain("toAgentMemoryAgentView");
-    expect(routeSource).toContain("agentMemorySelectPrompt:");
+    expect(copySource).toContain("agentMemorySelectPrompt:");
     expect(memoryApiSource).toContain("/api/memory/agents/${encodeURIComponent(agentId)}");
     expect(routeSource).toContain("selectedAgentMemoryAgentId");
     expect(routeSource).toContain("createAgentMemoryPanel()");
@@ -1267,7 +1268,7 @@ describe("MemoryRoute layout contract", () => {
     expect(routeSource).toContain("showRefreshNotice");
     expect(routeSource).toContain("panelNotice");
     expect(routeSource).toContain("hasOverviewSections");
-    expect(routeSource).toContain("refreshFailed");
+    expect(copySource).toContain("refreshFailed");
     expect(routeSource).not.toContain("overviewQuery.isError ? (");
   });
 

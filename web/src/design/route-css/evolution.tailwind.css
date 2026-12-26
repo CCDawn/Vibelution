@@ -10,16 +10,6 @@
 @source "../../routes/EvolutionRoute.styles.ts";
 @source "../../routes/Evolution*.tsx";
 @source "../../routes/Evolution*.styles.ts";
-@source "../../routes/SupervisedAgentConversationPanel.tsx";
-@source "../../routes/SupervisedAgentConversationPanel.styles.ts";
-@source "../../routes/SupervisedConversationWorkspace.tsx";
-@source "../../routes/SupervisedConversationWorkspace.styles.ts";
-@source "../../routes/SelfEvolutionConversationWorkspace.tsx";
-@source "../../routes/SelfEvolutionConversationWorkspace.styles.ts";
-@source "../../routes/SupervisedApprovalDecisionPanel.tsx";
-@source "../../routes/SupervisedApprovalDecisionPanel.styles.ts";
-@source "../../routes/SelfEvolutionTrack.tsx";
-@source "../../routes/SelfEvolutionTrack.styles.ts";
 /* Supervised evolution toolbar + review chrome are mounted from EvolutionRoute
    (and shared with SupervisedReviewRoute). Without these sources the flow tabs
    collapse into an unstyled vertical stack and leave a tall empty glass band. */

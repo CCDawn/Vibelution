@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { queryKeys } from "../../../api/queryKeys";
 import type { WorkflowLayoutInput } from "../../../components/vui";
+import { ResearchProgressSummary } from "./ResearchProgressSummary";
 import { ResearchWorkflowCanvasPane, resolveCanvasCurrentNodeIds } from "./ResearchWorkflowCanvasPane";
 
 function makeQueryClient(language?: "zh" | "en") {
@@ -54,6 +55,32 @@ describe("ResearchWorkflowCanvasPane", () => {
       root = null;
     }
     document.body.innerHTML = "";
+  });
+
+  it("keeps blocked actions read only and opens scoped evidence", async () => {
+    let opened = false;
+    const rendered = await renderPane({
+      graph: { nodes: [], stages: [], edges: [] },
+      overview: <ResearchProgressSummary
+        goal="隔离验收"
+        task={{
+          key: "review", stage: "hypothesis_first", step: "review", status: "blocked",
+          title: "评审中", detail: "正在审核", targetNodeId: null, navigationAction: null,
+          commandAction: { label: "执行命令", disabledReason: "缺少证据" }, authority: "hypothesis_first",
+        }}
+        reviews={2}
+        selected={1}
+        onEvidence={() => { opened = true; }}
+      />,
+    });
+    root = rendered.root;
+    const { container } = rendered;
+    expect([...container.querySelectorAll("dt")].map(el => el.textContent))
+      .toEqual(["研究目标", "当前进度", "实验结果", "待处理问题", "下一步"]);
+    expect(container.textContent).toContain("缺少证据");
+    expect(container.textContent).not.toContain("执行命令");
+    await act(async () => container.querySelector<HTMLButtonElement>("dd button")!.click());
+    expect(opened).toBe(true);
   });
 
   it("starts with the overview and keeps both canvas views available", async () => {

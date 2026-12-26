@@ -157,6 +157,7 @@
 
 | Facade | 职责（docstring） | Pack | Routes（主） | Tests（启发式） |
 | --- | --- | --- | --- | --- |
+| `source_trust.py` | Bounded source metadata shared by RAG retrieval and unified search. | — | — | `test_source_trust.py` |
 | `rag_retrieval_service.py` | Governed RAG retrieval helpers for Team Knowledge. | — | `knowledge.py` | `test_rag_retrieval_service.py`, `test_session_document_attachments.py` |
 | `knowledge_read_service.py` | Bounded Agent-facing pages and linked source citations; ACL and eligibility remain on Team Knowledge. | — | Agent tool only | `test_knowledge_read_service.py`, `test_team_knowledge_tools.py` |
 | `rag_vector_index_service.py` | File-backed metadata for optional RAG vector indexing. | — | — | `test_challenge_cup_knowledge_migration.py`, `test_developer_sandbox_path_routing.py`, `test_memory_cleanup_service.py` |

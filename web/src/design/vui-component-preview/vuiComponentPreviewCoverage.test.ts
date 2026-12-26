@@ -41,11 +41,6 @@ const previewExemptDesignSections = new Set([
   // Chat rerun choice is mounted by the workbench and covered by its click tests.
   "ConversationRerunFileChoiceDialog",
   "AgentUserContentSectionView",
-  // Route-owned compositions: source/run/session state is supplied by EvolutionRoute.
-  // Covered by their interaction tests and the isolated supervised workspace preview.
-  "SupervisedConversationWorkspace",
-  "SelfEvolutionConversationWorkspace",
-  "EvolutionSupervisedLiveSetupPanel",
   // Route-owned composition of existing VUI APIs; AgentPerceptionPane supplies
   // authorization, policy drafts and native Session facts. Covered by panel,
   // Agent-selection/draft interaction tests and the formal runtime preview.
