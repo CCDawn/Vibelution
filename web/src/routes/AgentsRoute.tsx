@@ -105,6 +105,12 @@ import {
 } from "./AgentSelectedDetailContentPanel";
 import { type AgentTaskDraft } from "./AgentTaskProfilePanel";
 import { AgentWorkspaceLayoutPanel } from "./AgentWorkspaceLayoutPanel";
+import { AgentCapabilityEntryPanel } from "./agents/AgentCapabilityEntryPanel";
+import {
+  AGENT_CAPABILITY_TOOL_DRAFT_HANDOFF_KEY,
+  createAgentCapabilityToolDraftHandoff,
+  stageCapabilityToolsInAllowlistDraft,
+} from "./agents/agentCapabilityToolDraft";
 import { governanceStatusLabel } from "./agents/agentStatusPresentation";
 
 /** U1: create wizard only when open — keep wizard graph out of Agents shell. */
@@ -2955,7 +2961,49 @@ export function AgentsRoute() {
             },
             onSave: bulkApplyAgentConfig,
           } : null,
-          selectedContent: selectedAgentDetailContent ? <AgentSelectedDetailContentPanel {...selectedAgentDetailContent} /> : null,
+          selectedContent: selectedAgentDetailContent && selectedAgent ? (
+            <div className="grid h-full min-h-0 min-w-0 [grid-template-rows:auto_minmax(0,1fr)]">
+              <AgentCapabilityEntryPanel
+                agentId={selectedAgent.agentId}
+                agentName={agentLabel(selectedAgent)}
+                lang={lang}
+                toolPolicyDraft={toolPolicyDraft}
+                toolPolicyDraftDirty={toolPolicyDirty}
+                applyBlockedReason={
+                  configDirty || configDraftPresenceDirty
+                    ? (lang === "zh"
+                        ? "请先保存或放弃当前 Agent 的未保存配置，再应用能力模板。"
+                        : "Save or discard unsaved changes for this Agent before applying a capability template.")
+                    : ""
+                }
+                onApplied={(updated) => {
+                  queryClient.setQueryData<AgentConfigWorkspace | undefined>(
+                    queryKeys.agentConfigWorkspace(),
+                    current => updatedAgentWorkspaceCache(current, updated),
+                  );
+                  queryClient.setQueryData<AgentConfigWorkspaceAgent[]>(
+                    queryKeys.agentSummary(true),
+                    current => current?.map(row => row.agentId === updated.agentId ? { ...row, ...updated } : row),
+                  );
+                  setNotice({
+                    tone: "success",
+                    text: lang === "zh"
+                      ? `已保存 ${agentLabel(updated)} 的能力模板，保留现有授权。`
+                      : `Saved ${agentLabel(updated)}'s capability template. Existing tool permissions were preserved.`,
+                  });
+                }}
+                onStageMissingTools={(tools) => {
+                  const plan = stageCapabilityToolsInAllowlistDraft(toolPolicyDraft, tools);
+                  const handoff = createAgentCapabilityToolDraftHandoff(selectedAgent, plan.additions);
+                  if (!handoff) return;
+                  navigate(selectedAgentToolConfigRoute, {
+                    state: { [AGENT_CAPABILITY_TOOL_DRAFT_HANDOFF_KEY]: handoff },
+                  });
+                }}
+              />
+              <AgentSelectedDetailContentPanel {...selectedAgentDetailContent} />
+            </div>
+          ) : null,
           emptySelectionTitle: copy.selectAgent,
         }}
         inspectorRail={selectedAgentDetailContent && inspectorOpen ? {

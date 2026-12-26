@@ -1,3 +1,4 @@
+import { taskEvidence } from "./taskEvidence";
 import {
   ArrowLeftRight,
   Check,
@@ -885,6 +886,9 @@ export function createConversationTimelineRows({
               && !groupTranscriptMessage
               ? deriveLatestTodoChecklist(message.turnItems)
               : undefined;
+            const evidence = message.role === "assistant" && !companionMode && !agentInboxMessage
+              && !groupTranscriptMessage && !assistantTurnIsStreaming(message)
+              ? taskEvidence(message, todoChecklistSnapshot, lang) : null;
             const todoChecklistNode = todoChecklistSnapshot ? (
               <ConversationTodoChecklist
                 snapshot={todoChecklistSnapshot}
@@ -1103,6 +1107,12 @@ export function createConversationTimelineRows({
                 }
                 metaActions={
                   <>
+                    {evidence ? (
+                      <span className={styles.turnUsageLabel} data-task-outcome={evidence.state}
+                        title={evidence.detail} aria-label={evidence.detail}>
+                        {evidence.label}
+                      </span>
+                    ) : null}
                     {turnUsageLabel ? (
                       <span
                         className={styles.turnUsageLabel}

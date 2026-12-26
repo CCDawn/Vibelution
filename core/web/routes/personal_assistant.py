@@ -196,6 +196,11 @@ class SessionSummary(BaseModel):
     currentPhase: str
 
     turnId: str
+    lastTurnStatus: str = ""
+    terminalReason: str = ""
+    activeTurnId: str = ""
+    lastTurnTerminalTurnId: str = ""
+    toolReceipt: dict[str, int] | None = None
 
 
 
@@ -371,10 +376,15 @@ def overview(
     offset: int = Query(default=0, ge=0),
 
     limit: int = Query(default=100, ge=1, le=100),
+    includeTaskOutcomes: bool = False,
 
 ) -> dict:
 
     payload = service.get_platform_overview(offset=offset, limit=limit)
+    if includeTaskOutcomes:
+        from core.web.services import session_service, task_outcome
+
+        task_outcome.attach_tool_receipts(payload["sessions"], session_service.PROJECT_ROOT)
 
     # 人工注意扩展源（复核停靠/异常升级）在路由层组合进第一页概览：
 

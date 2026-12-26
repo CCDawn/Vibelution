@@ -159,7 +159,7 @@ export function ChatSessionBrowser({
     const tone = resolveSessionActivityTone(session, {
       needsApproval: approvalIds.has(session.id),
       isRuntimeRunning: runtimeIds.has(session.id),
-    isOptimisticRunning: optimisticIds.has(session.id),
+      isOptimisticRunning: optimisticIds.has(session.id),
       isActive: session.id === activeSessionId,
     });
     const timestamp = timestampFor(session);
@@ -169,7 +169,7 @@ export function ChatSessionBrowser({
     const fallback = avatarInitials(session.agentCode || agent?.agentCode, display.name, "AI");
     const isCompleted = hasCompletedLifecycle(session);
     return { session, display, tone, isCompleted, timestamp, summary, teamName, avatarUrl, fallback };
-  }), [sessions, agentsById, lang, resolveModelLabel, approvalIds, runtimeIds, activeSessionId]);
+  }), [sessions, agentsById, lang, resolveModelLabel, approvalIds, runtimeIds, optimisticIds, activeSessionId]);
 
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);
   const filters: Array<{ id: SessionStatusFilter; label: string }> = [

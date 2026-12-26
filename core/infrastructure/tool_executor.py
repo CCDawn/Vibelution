@@ -29,6 +29,7 @@ from core.infrastructure.agent_session import get_session_state
 from core.infrastructure.evolution_governor import get_evolution_governor
 from core.infrastructure.llm_utils import parse_tool_args
 from core.infrastructure.tool_result import (
+    NATIVE_TOOL_ERROR_PREFIXES,
     extract_tool_result_semantics,
     infer_tool_business_success,
     package_tool_result_facts,
@@ -579,7 +580,7 @@ def _classify_tool_semantic_result(tool_name: str, result: Any) -> dict[str, Any
                 "failureClass": "tool_argument_error",
             },
         }
-    if text.startswith(("[错误]", "[超时]", "[短路]")):
+    if text.startswith(("[超时]", *NATIVE_TOOL_ERROR_PREFIXES)):
         return {
             "eventCode": "tool.execute.failed",
             "level": "error",

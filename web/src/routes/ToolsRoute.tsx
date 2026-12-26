@@ -5,9 +5,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, Box, CheckCircle2, CheckSquare, CircleSlash, FlaskConical, ListChecks, PanelLeftClose, Power, RefreshCw, Search, Square, Trash2, Wrench } from "lucide-react";
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import { listAgentSummaries, updateAgentToolPolicy, validateAgentToolPolicy } from "../api/agents";
+import { fetchAgentPolicyDetail, listAgentSummaries, updateAgentToolPolicy, validateAgentToolPolicy } from "../api/agents";
 import {
   bulkDeleteToolRegistry,
   bulkSetGeneratedToolsEnabled,
@@ -59,6 +59,19 @@ import type { TranslationKey } from "../i18n/dictionary";
 import { useAppI18n } from "../i18n/useAppI18n";
 import { safeAgentCenterReturnToPath } from "./agentCenterRoutes";
 import { AgentManagementModuleBar } from "./AgentManagementModuleBar";
+import {
+  isAgentCapabilityToolDraftHandoffCurrent,
+  readAgentCapabilityToolDraftHandoffFromRouteState,
+  stageCapabilityToolNamesInAllowlistDraft,
+  withoutAgentCapabilityToolDraftHandoffRouteState,
+} from "./agents/agentCapabilityToolDraft";
+import { normalizeToolPolicyDraftForAgent, sortedIds, type AgentToolPolicyDraft } from "./agents/agentRouteDraftModel";
+import {
+  defaultToolPolicy,
+  toolPolicyDraftEqualsAgent,
+  toolPolicyDraftEqualsDraft,
+  toolPolicyDraftFromAgent,
+} from "./agents/agentRoutePolicyDraftModel";
 import { resolveToolsWorkspaceView, toolsWorkspaceParams, type ToolsWorkspaceView } from "./toolsRouteWorkspace";
 import {
   migrateLegacyNumericPane,
@@ -81,13 +94,6 @@ type ToolBundleGroup = {
   tools: ToolRegistryItem[];
   highRiskToolCount: number;
   explicitAllowToolCount: number;
-};
-type AgentToolPolicyDraft = {
-  allowedTools: string[];
-  preferredTools: string[];
-  blockedTools: string[];
-  readScopes: string[];
-  writeScopes: string[];
 };
 type ToolPolicyDraftMode = "inherited" | "allowed" | "blocked" | "excluded";
 type ToolPermissionGroup = {
@@ -346,16 +352,6 @@ function agentMatchesDeepLink(agent: AgentInstance, target: string) {
   return Boolean(normalized) && [agent.agentId, agent.agentCode].some((value) => String(value || "").toLowerCase() === normalized);
 }
 
-function sortedIds(values: string[]) {
-  return Array.from(new Set(values.map((item) => String(item || "").trim()).filter(Boolean))).sort();
-}
-
-function sameStringSet(left: string[], right: string[]) {
-  const leftSorted = sortedIds(left);
-  const rightSorted = sortedIds(right);
-  return leftSorted.length === rightSorted.length && leftSorted.every((value, index) => value === rightSorted[index]);
-}
-
 function displaySource(source: string, lang: string) {
   if (source === "built_in") {
     return lang === "zh" ? "内置" : "Built-in";
@@ -552,63 +548,6 @@ function toolReadinessCards(tool: ToolRegistryItem, scopeState: ToolAgentScopeSt
       ready: tool.deleteAllowed,
     },
   ];
-}
-
-function defaultToolPolicy(policyId = "default"): ToolPolicy {
-  return {
-    policyId,
-    allowedTools: [],
-    preferredTools: [],
-    blockedTools: [],
-    readScopes: [],
-    writeScopes: [],
-    allowedCommandKinds: [],
-    blockedCommandPatterns: [],
-    networkAccess: "inherit",
-    mutationAccess: "inherit",
-    maxCallsPerTurn: 0,
-    perToolRules: {},
-  };
-}
-
-function normalizeToolPolicyDraftForAgent(
-  draft: AgentToolPolicyDraft,
-  _agent: AgentInstance | null | undefined,
-): AgentToolPolicyDraft {
-  const blocked = new Set(sortedIds(draft.blockedTools));
-  const allowed = new Set(sortedIds(draft.allowedTools).filter((tool) => !blocked.has(tool)));
-  const preferred = new Set(sortedIds(draft.preferredTools));
-  const allowedTools = sortedIds(Array.from(allowed));
-  const allowedSet = new Set(allowedTools);
-  return {
-    ...draft,
-    allowedTools,
-    preferredTools: sortedIds(Array.from(preferred).filter((tool) => allowedSet.has(tool))),
-    blockedTools: sortedIds(Array.from(blocked)),
-    readScopes: sortedIds(draft.readScopes),
-    writeScopes: sortedIds(draft.writeScopes),
-  };
-}
-
-function toolPolicyDraftFromAgent(agent: AgentInstance | null | undefined): AgentToolPolicyDraft {
-  return normalizeToolPolicyDraftForAgent({
-    allowedTools: sortedIds(agent?.toolPolicy?.allowedTools ?? []),
-    preferredTools: sortedIds(agent?.toolPolicy?.preferredTools ?? []),
-    blockedTools: sortedIds(agent?.toolPolicy?.blockedTools ?? []),
-    readScopes: sortedIds(agent?.toolPolicy?.readScopes ?? []),
-    writeScopes: sortedIds(agent?.toolPolicy?.writeScopes ?? []),
-  }, agent);
-}
-
-function toolPolicyDraftEqualsAgent(draft: AgentToolPolicyDraft, agent: AgentInstance | null | undefined) {
-  const base = toolPolicyDraftFromAgent(agent);
-  return (
-    sameStringSet(draft.allowedTools, base.allowedTools)
-    && sameStringSet(draft.preferredTools, base.preferredTools)
-    && sameStringSet(draft.blockedTools, base.blockedTools)
-    && sameStringSet(draft.readScopes, base.readScopes)
-    && sameStringSet(draft.writeScopes, base.writeScopes)
-  );
 }
 
 function toolPolicyForAgent(agent: AgentInstance | null | undefined): ToolPolicy {
@@ -1073,6 +1012,8 @@ class ToolWriteInProgressError extends Error {}
 
 export function ToolsRoute() {
   const { lang, t, dictionaryReady } = useAppI18n({ domains: ["tools"] });
+  const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const workspaceView = resolveToolsWorkspaceView(searchParams);
   const [bulkSelectionMode, setBulkSelectionMode] = useState(false);
@@ -1084,6 +1025,11 @@ export function ToolsRoute() {
   const [activeAgentScopeId, setActiveAgentScopeId] = useState(MAIN_AGENT_SCOPE_ID);
   const [activePolicyAgentId, setActivePolicyAgentId] = useState("");
   const [toolPolicyDraft, setToolPolicyDraft] = useState<AgentToolPolicyDraft>(() => toolPolicyDraftFromAgent(null));
+  const [toolPolicyDraftAgentId, setToolPolicyDraftAgentId] = useState("");
+  const previousToolPolicyBaselineRef = useRef<{ agentId: string; baseline: AgentToolPolicyDraft }>({
+    agentId: "",
+    baseline: toolPolicyDraftFromAgent(null),
+  });
   const [toolPolicyPreview, setToolPolicyPreview] = useState<AgentToolPolicyConfiguration | null>(null);
   const [activeToolId, setActiveToolId] = useState<string | null>(null);
   const [selectedBundleId, setSelectedBundleId] = useState("");
@@ -1136,6 +1082,25 @@ export function ToolsRoute() {
     tone: "neutral",
     text: "",
   });
+  const capabilityToolDraftHandoff = useMemo(
+    () => readAgentCapabilityToolDraftHandoffFromRouteState(location.state),
+    [location.state],
+  );
+  const capabilityToolDraftHandoffKey = useMemo(
+    () => capabilityToolDraftHandoff
+      ? [
+          location.key,
+          capabilityToolDraftHandoff.agentId,
+          capabilityToolDraftHandoff.expectedUpdatedAt,
+          capabilityToolDraftHandoff.expectedConfigRevision,
+          capabilityToolDraftHandoff.toolNames.join(","),
+        ].join("|")
+      : "",
+    [capabilityToolDraftHandoff, location.key],
+  );
+  const [validatedCapabilityHandoffKey, setValidatedCapabilityHandoffKey] = useState("");
+  const [failedCapabilityHandoffKey, setFailedCapabilityHandoffKey] = useState("");
+  const consumedCapabilityHandoffKeyRef = useRef("");
   const [testResult, setTestResult] = useState<ScopedToolTestResult | null>(null);
   const pageVisible = usePageVisibility();
   const requestedAgentId = useMemo(() => String(searchParams.get("agent") || "").trim(), [searchParams]);
@@ -1278,12 +1243,31 @@ export function ToolsRoute() {
     () => requestedAgentId ? activeAgents.find((agent) => agentMatchesDeepLink(agent, requestedAgentId)) ?? null : null,
     [activeAgents, requestedAgentId],
   );
-  const activePolicyAgent = activeAgents.find((agent) => agent.agentId === activePolicyAgentId) ?? activeAgents[0] ?? null;
+  const selectedSummary = activeAgents.find((agent) => agent.agentId === activePolicyAgentId) ?? deepLinkTargetAgent ?? activeAgents[0] ?? null;
+  // Summary rows intentionally omit tool policy. Never seed a writable draft
+  // from that omission: doing so would replace existing grants with an empty list.
+  const needsPolicy = workspaceView === "policy" && Boolean(selectedSummary && !selectedSummary.toolPolicy);
+  const policyDetail = useQuery({
+    queryKey: [...queryKeys.agents(), "tool-editor", selectedSummary?.agentId, selectedSummary?.updatedAt, selectedSummary?.configRevision],
+    enabled: needsPolicy,
+    queryFn: async ({ signal }) => {
+      const detail = await fetchAgentPolicyDetail(selectedSummary!.agentId, signal);
+      if (detail.agentId !== selectedSummary?.agentId || !detail.toolPolicy) throw new Error("Agent policy unavailable");
+      return detail;
+    },
+    staleTime: 0,
+    retry: 1,
+  });
+  const activePolicyAgent = needsPolicy ? (policyDetail.isError ? null : policyDetail.data ?? null) : selectedSummary;
   const activePolicyAgentLabel = activePolicyAgent
     ? [activePolicyAgent.agentCode, activePolicyAgent.displayName || activePolicyAgent.agentId].filter(Boolean).join(" · ")
     : lang === "zh" ? "未选择 Agent" : "No Agent selected";
   const activePolicyAgentRef = useRef<AgentInstance | null>(activePolicyAgent);
   activePolicyAgentRef.current = activePolicyAgent;
+  const agentsQueryRef = useRef(agentsQuery);
+  agentsQueryRef.current = agentsQuery;
+  const toolsQueryRef = useRef(toolsQuery);
+  toolsQueryRef.current = toolsQuery;
   const activePolicy = toolPolicyForAgent(activePolicyAgent);
   const activePolicyMode = activeTool && activePolicyAgent ? toolPolicyMode(activePolicy, activeTool) : "inherited";
   const allEditablePolicyTools = useMemo(() => tools.filter((tool) => tool.llmVisible || tool.runtimeActive), [tools]);
@@ -1359,8 +1343,171 @@ export function ToolsRoute() {
   }, [activeAgents, activePolicyAgentId, deepLinkTargetAgent]);
 
   useEffect(() => {
-    setToolPolicyDraft(toolPolicyDraftFromAgent(activePolicyAgent));
+    const nextAgentId = activePolicyAgent?.agentId ?? "";
+    const nextBaseline = toolPolicyDraftFromAgent(activePolicyAgent);
+    const previous = previousToolPolicyBaselineRef.current;
+    previousToolPolicyBaselineRef.current = { agentId: nextAgentId, baseline: nextBaseline };
+    setToolPolicyDraftAgentId(nextAgentId);
+    setToolPolicyDraft((current) => {
+      if (previous.agentId !== nextAgentId) return nextBaseline;
+      return toolPolicyDraftEqualsDraft(current, previous.baseline) ? nextBaseline : current;
+    });
   }, [activePolicyAgent?.agentId, activePolicyAgent?.toolPolicy]);
+
+  useEffect(() => {
+    if (!capabilityToolDraftHandoffKey) return;
+    let cancelled = false;
+    setValidatedCapabilityHandoffKey("");
+    setFailedCapabilityHandoffKey("");
+    void Promise.all([
+      agentsQueryRef.current.refetch(),
+      toolsQueryRef.current.refetch(),
+    ]).then(([agentsResult, toolsResult]) => {
+      if (cancelled) return;
+      if (
+        agentsResult.isError
+        || agentsResult.isRefetchError
+        || toolsResult.isError
+        || toolsResult.isRefetchError
+      ) {
+        setFailedCapabilityHandoffKey(capabilityToolDraftHandoffKey);
+        return;
+      }
+      setValidatedCapabilityHandoffKey(capabilityToolDraftHandoffKey);
+    }).catch(() => {
+      if (!cancelled) setFailedCapabilityHandoffKey(capabilityToolDraftHandoffKey);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [capabilityToolDraftHandoffKey]);
+
+  useEffect(() => {
+    if (!capabilityToolDraftHandoff || !capabilityToolDraftHandoffKey) return;
+    if (consumedCapabilityHandoffKeyRef.current === capabilityToolDraftHandoffKey) return;
+    const finish = (nextNotice: { tone: "neutral" | "success" | "error"; text: string }) => {
+      consumedCapabilityHandoffKeyRef.current = capabilityToolDraftHandoffKey;
+      setNotice(nextNotice);
+      navigate(
+        { pathname: location.pathname, search: location.search, hash: location.hash },
+        {
+          replace: true,
+          state: withoutAgentCapabilityToolDraftHandoffRouteState(location.state),
+        },
+      );
+    };
+    if (failedCapabilityHandoffKey === capabilityToolDraftHandoffKey || (needsPolicy && policyDetail.isError)) {
+      finish({
+        tone: "error",
+        text: lang === "zh"
+          ? "无法刷新目标 Agent 和工具注册表，未填入工具配置草稿。请返回能力诊断后重试。"
+          : "Could not refresh the target Agent and tool registry, so no tools were staged. Return to capability diagnostics and try again.",
+      });
+      return;
+    }
+    if (validatedCapabilityHandoffKey !== capabilityToolDraftHandoffKey) return;
+    if (needsPolicy && policyDetail.isFetching) return;
+    if (agentsQuery.isPending || toolsQuery.isPending || agentsQuery.isFetching || toolsQuery.isFetching) return;
+    if (!deepLinkTargetAgent || deepLinkTargetAgent.agentId !== capabilityToolDraftHandoff.agentId) {
+      finish({
+        tone: "error",
+        text: lang === "zh"
+          ? "目标 Agent 已变化，未填入工具配置草稿。"
+          : "The target Agent changed, so no tools were staged.",
+      });
+      return;
+    }
+    if (activePolicyAgentId !== capabilityToolDraftHandoff.agentId) return;
+    if (activePolicyAgent?.agentId !== capabilityToolDraftHandoff.agentId) return;
+    if (toolPolicyDraftAgentId !== capabilityToolDraftHandoff.agentId) return;
+    if (!isAgentCapabilityToolDraftHandoffCurrent(capabilityToolDraftHandoff, activePolicyAgent)) {
+      finish({
+        tone: "error",
+        text: lang === "zh"
+          ? "Agent 配置在诊断后已变化，未填入旧草稿。请返回重新打开能力诊断。"
+          : "The Agent configuration changed after diagnostics, so the outdated draft was not staged. Reopen capability diagnostics.",
+      });
+      return;
+    }
+
+    const assignableNames = new Set(allEditablePolicyTools.map((tool) => tool.name));
+    const eligibleNames = capabilityToolDraftHandoff.toolNames.filter((name) => assignableNames.has(name));
+    const unavailableNames = capabilityToolDraftHandoff.toolNames.filter((name) => !assignableNames.has(name));
+    const plan = stageCapabilityToolNamesInAllowlistDraft(toolPolicyDraft, eligibleNames);
+    const skippedNames = Array.from(new Set([...plan.skippedBlocked, ...unavailableNames]));
+    if (plan.additions.length) {
+      setToolPolicyDraft((current) => stageCapabilityToolNamesInAllowlistDraft(current, eligibleNames).nextDraft);
+      const stagedToolNames = new Set(plan.additions);
+      let revealBundleId = "unbundled";
+      let revealBundleOverlap = 0;
+      for (const bundle of toolBundles) {
+        const overlap = bundle.toolNames.reduce(
+          (count, toolName) => count + (stagedToolNames.has(toolName) ? 1 : 0),
+          0,
+        );
+        if (overlap > revealBundleOverlap) {
+          revealBundleId = bundle.bundleId;
+          revealBundleOverlap = overlap;
+        }
+      }
+      setToolPolicySearchText("");
+      setSelectedBundleId(revealBundleId);
+      setToolPolicyPreview(null);
+      const skippedSuffix = skippedNames.length
+        ? (lang === "zh"
+          ? ` 未填入：${skippedNames.join("、")}（当前被禁用或不可分配）。`
+          : ` Not staged: ${skippedNames.join(", ")} (blocked or unavailable in the current editor).`)
+        : "";
+      finish({
+        tone: "success",
+        text: lang === "zh"
+          ? `已将 ${plan.additions.length} 个能力诊断缺失工具填入该 Agent 的工具策略草稿（尚未保存）：${plan.additions.join("、")}。请核对允许清单，再点击“保存工具配置”。${skippedSuffix}`
+          : `Staged ${plan.additions.length} diagnostic tool${plan.additions.length === 1 ? "" : "s"} in this Agent's tool policy draft (not saved): ${plan.additions.join(", ")}. Review the allowed list, then select Save tool config.${skippedSuffix}`,
+      });
+      return;
+    }
+    const alreadyAllowed = eligibleNames.filter((name) => !plan.skippedBlocked.includes(name));
+    if (alreadyAllowed.length && !skippedNames.length) {
+      finish({
+        tone: "neutral",
+        text: lang === "zh"
+          ? `这些工具已在该 Agent 的工具策略草稿中允许：${alreadyAllowed.join("、")}。`
+          : `These tools are already allowed in this Agent's tool policy draft: ${alreadyAllowed.join(", ")}.`,
+      });
+      return;
+    }
+    finish({
+      tone: "error",
+      text: lang === "zh"
+        ? `未填入工具配置草稿：${skippedNames.join("、")} 当前被禁用或不可分配。`
+        : `No tools were staged: ${skippedNames.join(", ")} blocked or unavailable in the current editor.`,
+    });
+  }, [
+    activePolicyAgent,
+    activePolicyAgentId,
+    agentsQuery.isFetching,
+    agentsQuery.isPending,
+    allEditablePolicyTools,
+    capabilityToolDraftHandoff,
+    capabilityToolDraftHandoffKey,
+    deepLinkTargetAgent,
+    failedCapabilityHandoffKey,
+    lang,
+    location.hash,
+    location.pathname,
+    location.search,
+    location.state,
+    navigate,
+    toolPolicyDraft,
+    toolPolicyDraftAgentId,
+    toolBundles,
+    toolsQuery.isFetching,
+    toolsQuery.isPending,
+    needsPolicy,
+    policyDetail.isError,
+    policyDetail.isFetching,
+    validatedCapabilityHandoffKey,
+  ]);
 
   useEffect(() => {
     if (requestedToolKey && deepLinkTargetTool?.id === activeToolId) {
@@ -2168,7 +2315,7 @@ export function ToolsRoute() {
             <VTabs aria-label={lang === "zh" ? "工具管理视图" : "Tool management views"} value={workspaceView} onValueChange={(value) => navigateWorkspace(value as ToolsWorkspaceView)}
               items={[{ id: "library", label: lang === "zh" ? "工具库" : "Tool library" }, { id: "policy", label: lang === "zh" ? "Agent 工具配置" : "Agent tool configuration" }]}
               listClassName={styles.workspaceTabsList} triggerClassName={styles.workspaceTabsTrigger}/>
-            <span className={styles.workspaceState}>{workspaceView === "policy" ? (toolPolicyDirty ? (lang === "zh" ? "未保存" : "Unsaved") : (lang === "zh" ? "已同步" : "Synced")) : (lang === "zh" ? "注册表" : "Registry")}</span>
+            <span className={styles.workspaceState} data-tools-role="workspace-state">{workspaceView === "policy" ? (toolPolicyDirty ? (lang === "zh" ? "未保存" : "Unsaved") : (lang === "zh" ? "已同步" : "Synced")) : (lang === "zh" ? "注册表" : "Registry")}</span>
           </div>
           <div className={styles.mobileSelection}><VStringSelect ariaLabel={workspaceView === "library" ? (lang === "zh" ? "当前工具" : "Current tool") : (lang === "zh" ? "当前工具包" : "Current package")}
             value={workspaceView === "library" ? activeTool?.id || "" : activePolicyBundleId}
@@ -2196,8 +2343,10 @@ export function ToolsRoute() {
         }}
         activeAgents={activeAgents}
         activeAgent={activePolicyAgent}
-        agentsLoading={agentsQuery.isPending}
-        agentsErrorText={agentsQuery.isError
+        agentsLoading={agentsQuery.isPending || (needsPolicy && policyDetail.isPending)}
+        agentsErrorText={needsPolicy && policyDetail.isError
+          ? (lang === "zh" ? "无法读取当前工具权限，请刷新后重试。" : "Could not load tool permissions. Refresh to retry.")
+          : agentsQuery.isError
           ? agentsQuery.error instanceof Error
             ? agentsQuery.error.message
             : String(agentsQuery.error)

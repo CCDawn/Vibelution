@@ -14,6 +14,6 @@ export function ProjectUtilityPanel({ kind, lang, sessionId, onOpenSession }: { 
   const chatRoute = useChatRouteSelection();
   const runtime = useQuery({ queryKey: queryKeys.runtimeSummary(), queryFn: ({ signal }) => fetchRuntimeSummary({ signal }), enabled: kind === "project_tasks", staleTime: 10_000 });
   if (kind === "project_git") return <ProjectGitPanel lang={lang} />;
-  if (kind === "project_notices") return <ProjectNotificationsPanel lang={lang} onOpenSession={onOpenSession} onSeen={markProjectNoticesSeen} onExpand={() => chatRoute.openProjectBus({ telemetrySource: "project_notifications_expand" })} />;
+  if (kind === "project_notices") return <ProjectNotificationsPanel onOpenTarget={navigate} lang={lang} onOpenSession={onOpenSession} onSeen={markProjectNoticesSeen} onExpand={() => chatRoute.openProjectBus({ telemetrySource: "project_notifications_expand" })} />;
   return <RuntimeTasksPanel lang={lang} activeSessionId={sessionId} activeWork={deriveActiveWorkIndicator(runtime.data, lang)} onOpenSession={onOpenSession} onExpand={(taskId) => navigate(taskId ? `/aux?taskId=${encodeURIComponent(taskId)}` : "/aux")} />;
 }

@@ -1300,7 +1300,7 @@ def _runtime_constraint_denial(
         if not allow_subagents:
             return (
                 "subagent_delegation_disabled",
-                "当前 Agent 未启用外部 CLI 执行。",
+                "当前 Agent 未启用外部 CLI 执行。委托策略默认关闭子 agent 派发权限，请检查当前 Agent 的委托设置。",
             )
     return None
 

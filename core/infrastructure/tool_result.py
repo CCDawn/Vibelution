@@ -171,6 +171,12 @@ class RuntimeToolMetadata:
     failure_class: str
 
 
+NATIVE_TOOL_ERROR_PREFIXES = (
+    "[错误]", "[短路]", "[文件读取] 错误:", "[编辑] 错误:",
+    "[预览] 错误:", "[语法检查] 错误:", "[patch] 错误:",
+)
+
+
 def extract_tool_result_semantics(result: Any) -> dict[str, Any]:
     """Extract transport/business semantics from common tool result shapes."""
     semantics: dict[str, Any] = {
@@ -286,7 +292,7 @@ def extract_tool_result_semantics(result: Any) -> dict[str, Any]:
     elif text.startswith("[运行测试] 未找到对应测试文件"):
         semantics["semanticStatus"] = "failed"
         semantics["failureClass"] = semantics["failureClass"] or "missing_mapped_test"
-    elif text.startswith(("[错误]", "[短路]")):
+    elif text.startswith(NATIVE_TOOL_ERROR_PREFIXES):
         semantics["semanticStatus"] = "failed"
         semantics["failureClass"] = semantics["failureClass"] or "tool_error"
     elif text.startswith("[搜索质量不足]"):

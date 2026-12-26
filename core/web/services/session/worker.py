@@ -33,6 +33,7 @@ from core.llm.error_classification import PERMANENT
 from .turn_model_parameters import pin_agent_model_parameters
 from .accepted_prompt_config import load_accepted_prompt_config, pin_agent_prompt_profile
 from . import control as _stop_control
+from . import turn_safe_recovery
 from core.orchestration.context_engine import AgentContextInterrupted
 from core.orchestration.turn_stop_signal import attach_stop_event
 from core.orchestration.verify_on_stop import reset_verify_on_stop_turn, update_pending_code_check
@@ -3127,13 +3128,22 @@ def _run_session_continuation_loop(
     consecutive_no_progress_turns = 0
     continuation_progress_advanced = False
     pending_code_check = False
+    safe_recovery_retry_pending = False
+    safe_recovery_attempt = 0
+    safe_recovery_blocked_by_turn_activity = False
     if not history_messages:
         clear_provider_replay = getattr(agent, "clear_chat_provider_replay_state", None)
         if callable(clear_provider_replay):
             clear_provider_replay()
     turn_index = 0
     while True:
-        turn_index += 1
+        is_safe_recovery_retry = safe_recovery_retry_pending
+        safe_recovery_retry_pending = False
+        if is_safe_recovery_retry:
+            safe_recovery_attempt += 1
+        else:
+            turn_index += 1
+            safe_recovery_attempt = 0
         stop_reason = s._get_turn_control_stop_reason(turn_control) or s._get_session_stop_reason(session_id)
         if stop_reason:
             s._record_session_turn_lifecycle_event(
@@ -3190,6 +3200,9 @@ def _run_session_continuation_loop(
                 "tokenBudgetLine": token_budget_line,
                 "tokenBudgetSource": token_budget_source,
                 "cumulativeSessionTokens": cumulative_session_tokens,
+                "modelAttempt": safe_recovery_attempt + 1,
+                "safeRecoveryAttempt": safe_recovery_attempt,
+                "safeRecoveryReason": "empty_response" if safe_recovery_attempt else "",
             },
         )
         s._record_session_execution_registry_event(
@@ -3201,15 +3214,25 @@ def _run_session_continuation_loop(
                 "turnIndex": turn_index,
                 "promptLength": len(prompt),
                 "disableTools": bool(disable_tools),
+                "modelAttempt": safe_recovery_attempt + 1,
             },
         )
         s._record_session_turn_trace_event(
             session_id,
             getattr(turn_control, "turn_id", ""),
             "state",
-            {"phase": "agent_turn_started", "turnIndex": turn_index},
+            {
+                "phase": "agent_turn_started",
+                "turnIndex": turn_index,
+                "modelAttempt": safe_recovery_attempt + 1,
+                "safeRecoveryAttempt": safe_recovery_attempt,
+            },
             status="running",
-            summary="Agent turn started.",
+            summary=(
+                "Agent turn started."
+                if not safe_recovery_attempt
+                else "Agent turn safe empty-response retry started."
+            ),
         )
         s._set_session_turn_progress_live_output(
             session_id,
@@ -3232,8 +3255,7 @@ def _run_session_continuation_loop(
             chat_history_ledger_fingerprint = ""
             iteration_chat_history = history_messages if turn_index == 1 else None
             if (
-                iteration_chat_history is None
-                and history_messages
+                (is_safe_recovery_retry or (iteration_chat_history is None and history_messages))
                 and _agent_active_turn_context_lost(agent)
             ):
                 # The previous iteration ended through the agent's terminal
@@ -3445,6 +3467,8 @@ def _run_session_continuation_loop(
                 "promptCachePartition": str(prompt_cache_partition or "").strip(),
                 "llmModelId": str(llm_model_id or "").strip(),
                 "requiredToolProgressMissing": bool(required_tool_progress_missing),
+                "modelAttempt": safe_recovery_attempt + 1,
+                "safeRecoveryAttempt": safe_recovery_attempt,
             },
         )
         s._record_session_execution_registry_event(
@@ -3457,6 +3481,7 @@ def _run_session_continuation_loop(
                 "resultStatus": result_status,
                 "toolCallCount": s._coerce_nonnegative_int(result.get("tool_call_count") or 0) if isinstance(result, dict) else 0,
                 "durationMs": llm_elapsed_ms,
+                "modelAttempt": safe_recovery_attempt + 1,
             },
         )
         if not required_tool_progress_missing:
@@ -3475,6 +3500,36 @@ def _run_session_continuation_loop(
                 turn_index=turn_index,
             )
             return s._annotate_continuation_result(result, turn_index, reached_limit=False)
+        safe_recovery_assessment = turn_safe_recovery.assess_safe_empty_response_recovery(
+            result,
+            turn_capture=turn_capture,
+            blocked_by_turn_activity=safe_recovery_blocked_by_turn_activity,
+        )
+        if turn_safe_recovery.result_has_effective_activity(
+            result,
+            turn_capture=turn_capture,
+        ):
+            safe_recovery_blocked_by_turn_activity = True
+        if (
+            safe_recovery_attempt > 0
+            and safe_recovery_assessment.reason
+            in {
+                turn_safe_recovery.SAFE_REASON_VISIBLE_OUTPUT,
+                turn_safe_recovery.SAFE_REASON_STRUCTURED_OUTPUT,
+                turn_safe_recovery.SAFE_REASON_TOOL_OR_SIDE_EFFECT,
+                turn_safe_recovery.SAFE_REASON_INTENTIONAL_OUTCOME,
+            }
+            and isinstance(result, dict)
+        ):
+            metadata = (
+                dict(result.get("metadata") or {})
+                if isinstance(result.get("metadata"), dict)
+                else {}
+            )
+            metadata["empty_response_recovery_attempted"] = True
+            metadata["empty_response_recovery_attempts"] = safe_recovery_attempt
+            metadata["empty_response_recovery_outcome"] = "recovered"
+            result["metadata"] = metadata
         if allow_internal_auto_continue and not disable_tools and isinstance(result, dict):
             pending_code_check = update_pending_code_check(pending_code_check, result, result_contract)
         needs_check = (
@@ -3541,6 +3596,121 @@ def _run_session_continuation_loop(
                 },
             )
             return paused_result
+        if safe_recovery_assessment.eligible:
+            if safe_recovery_attempt >= turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_MAX_ATTEMPTS:
+                paused_result = s._build_auto_continue_paused_result(
+                    result,
+                    last_visible_result,
+                    turn_index,
+                    pause_reason=turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_PAUSE_REASON,
+                    status="needs_continue",
+                    fallback_visible=turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_MANUAL_CONTINUE_HINT,
+                    internal_auto_continue_blocked=True,
+                    reached_limit=True,
+                )
+                if isinstance(paused_result, dict):
+                    metadata = (
+                        dict(paused_result.get("metadata") or {})
+                        if isinstance(paused_result.get("metadata"), dict)
+                        else {}
+                    )
+                    metadata.update(
+                        {
+                            "empty_response_recovery_attempted": True,
+                            "empty_response_recovery_attempts": safe_recovery_attempt,
+                            "empty_response_recovery_max_attempts": (
+                                turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_MAX_ATTEMPTS
+                            ),
+                            "empty_response_recovery_outcome": "exhausted",
+                            "empty_response_recovery_manual_continue": True,
+                        }
+                    )
+                    paused_result["metadata"] = metadata
+                    paused_result["recommended_next_action"] = (
+                        turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_NEXT_ACTION
+                    )
+                s._record_session_turn_lifecycle_event(
+                    session_id,
+                    "followup_prompt_blocked",
+                    turn_id=getattr(turn_control, "turn_id", ""),
+                    outcome="needs_continue",
+                    fields={
+                        "turnIndex": turn_index,
+                        "reason": turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_PAUSE_REASON,
+                        "resultStatus": result_status,
+                        "modelAttempts": safe_recovery_attempt + 1,
+                        "safeRecoveryAttempts": safe_recovery_attempt,
+                        "safeRecoveryMaxAttempts": (
+                            turn_safe_recovery.EMPTY_RESPONSE_RECOVERY_MAX_ATTEMPTS
+                        ),
+                        "manualContinueRecommended": True,
+                        "userMessageSource": normalized_user_message_source,
+                    },
+                )
+                return paused_result
+
+            retry_stop_reason = (
+                s._get_turn_control_stop_reason(turn_control)
+                or s._get_session_stop_reason(session_id)
+            )
+            retry_stop_event = getattr(turn_control, "stop_event", None)
+            if (
+                not retry_stop_reason
+                and isinstance(retry_stop_event, threading.Event)
+                and retry_stop_event.is_set()
+            ):
+                retry_stop_reason = "stop_requested"
+            if retry_stop_reason:
+                s._record_session_turn_lifecycle_event(
+                    session_id,
+                    "stop_observed",
+                    turn_id=getattr(turn_control, "turn_id", ""),
+                    outcome="stopped",
+                    fields={
+                        "stage": "safe_recovery_preflight",
+                        "turnIndex": turn_index,
+                        "stopReason": trim_lines(retry_stop_reason, max_lines=2),
+                    },
+                )
+                stopped_result = s._build_stopped_turn_result(retry_stop_reason)
+                stopped_usage = result.get("llm_usage") if isinstance(result, dict) else None
+                if isinstance(stopped_usage, dict) and stopped_usage:
+                    stopped_result["llm_usage"] = stopped_usage
+                return stopped_result
+
+            retry_pause_reason = s._get_turn_control_pause_reason(turn_control)
+            if retry_pause_reason:
+                paused_stop_result = s._build_stopped_turn_result(retry_pause_reason)
+                paused_usage = result.get("llm_usage") if isinstance(result, dict) else None
+                if isinstance(paused_usage, dict) and paused_usage:
+                    paused_stop_result["llm_usage"] = paused_usage
+                paused_stop_result["turn_pause"] = {
+                    "reason": retry_pause_reason,
+                    "iteration": 0,
+                    "pendingToolCallIds": [],
+                }
+                s.apply_session_turn_pause_settlement(
+                    session_id,
+                    paused_stop_result,
+                    turn_control=turn_control,
+                    turn_id=canonical_turn_id,
+                )
+                s._record_session_turn_lifecycle_event(
+                    session_id,
+                    "stop_observed",
+                    turn_id=getattr(turn_control, "turn_id", ""),
+                    outcome="stopped",
+                    fields={
+                        "stage": "safe_recovery_preflight",
+                        "turnIndex": turn_index,
+                        "stopReason": trim_lines(retry_pause_reason, max_lines=2),
+                    },
+                )
+                return paused_stop_result
+
+            if turn_safe_recovery.safe_empty_response_retry_budget() > 0:
+                safe_recovery_retry_pending = True
+                continue
         if required_tool_progress_missing:
             s._record_session_turn_lifecycle_event(
                 session_id,

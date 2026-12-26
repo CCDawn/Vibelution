@@ -55,7 +55,7 @@ from core.web.routes.agent_perception_models import (
 from config.operator_config_transaction import OperatorConfigTransactionError
 from core.agent_kernel import KernelAdapterError, KernelError, KernelValidationError, submit_agent_message_event
 from core.orchestration.context_engine import list_agent_runs_for_agent
-from core.web.services import agent_config_change_service, agent_directory_service, agent_tool_governance_service, session_service, tool_policy_configuration_service
+from core.web.services import agent_capabilities_service, agent_config_change_service, agent_directory_service, agent_tool_governance_service, session_service, tool_policy_configuration_service
 from core.web.services.runtime_scene_service import list_runtime_scene_evidence_for_agent, record_runtime_scene_event
 from core.web.services.agent_config_workspace_service import get_agent_config_workspace, invalidate_agent_config_workspace_cache
 from core.web.services.agent_directory_service import (
@@ -241,6 +241,12 @@ class AgentToolPolicyValidatePayload(BaseModel):
                 if str(mode or "").strip() not in {"never", "on_request", "always"}:
                     raise ValueError(f"Unsupported approval override for {tool_name}: {mode}")
         return self
+
+
+class AgentCapabilityProbePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    templateId: str = ""
 
 
 class AgentToolPolicyUpdatePayload(AgentToolPolicyValidatePayload):
@@ -714,6 +720,55 @@ def agent_detail(agent_id: str) -> dict:
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent
+
+
+@router.get(
+    "/agents/capabilities/templates",
+    response_model=dict[str, Any],
+)
+def agent_capability_templates() -> dict[str, Any]:
+    return {
+        "schemaVersion": agent_capabilities_service.CAPABILITY_SCHEMA_VERSION,
+        "templates": agent_capabilities_service.list_capability_templates(),
+    }
+
+
+@router.get(
+    "/agents/{agent_id}/capabilities",
+    response_model=dict[str, Any],
+)
+def agent_capability_snapshot(agent_id: str, templateId: str = "") -> dict[str, Any]:
+    try:
+        return agent_capabilities_service.get_agent_capability_snapshot(
+            agent_id,
+            template_id=templateId,
+        )
+    except (agent_capabilities_service.AgentCapabilityNotFoundError, AgentNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except agent_capabilities_service.AgentCapabilityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post(
+    "/agents/{agent_id}/capabilities/probe",
+    response_model=dict[str, Any],
+)
+def agent_capability_probe(
+    agent_id: str,
+    payload: AgentCapabilityProbePayload | None = None,
+) -> dict[str, Any]:
+    try:
+        return agent_capabilities_service.probe_agent_capabilities(
+            agent_id,
+            str(payload.templateId if payload else ""),
+        )
+    except (agent_capabilities_service.AgentCapabilityNotFoundError, AgentNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (
+        agent_capabilities_service.AgentCapabilityTemplateNotFoundError,
+        agent_capabilities_service.AgentCapabilityError,
+    ) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get(

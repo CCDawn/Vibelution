@@ -1107,7 +1107,43 @@ def _persist_session_turn_result(
             done=True,
         )
     _append_missing_canonical_result_items(session_id, turn_id, assistant_entry)
-    if not committed_final_answer_text and not runtime_failed:
+    recovery_metadata = result.get("metadata") if isinstance(result, dict) else None
+    recovery_exhausted = (
+        isinstance(recovery_metadata, dict)
+        and recovery_metadata.get("empty_response_recovery_outcome") == "exhausted"
+        and final_status == "needs_continue"
+    )
+    if not committed_final_answer_text and not runtime_failed and recovery_exhausted:
+        # Empty provider answer cells mask legacy aggregate content on reload.
+        # Commit the host's resume instruction once, in the canonical item stream.
+        s._append_session_conversation_event(
+            session_id,
+            turn_id,
+            s.EVENT_ASSISTANT_ITEM_COMMITTED,
+            status="completed",
+            payload={
+                "schemaVersion": 2,
+                "sessionId": session_id,
+                "turnId": turn_id,
+                "itemId": f"{s._session_turn_item_base_id(session_id, turn_id)}-recovery",
+                "revision": 0,
+                "sequence": 0,
+                "kind": "assistant_message",
+                "channel": "answer",
+                "phase": "final_answer",
+                "status": "completed",
+                "protocol": "session_result",
+                "provisional": False,
+                "terminal": True,
+                "text": visible_assistant_text,
+                "llmUsage": turn_llm_usage,
+                "metadata": {"recoveryExhausted": True},
+            },
+            source="persist_session_turn_result",
+            projection_kind="session_turn_item_v2",
+            source_kind="session_recovery_notice",
+        )
+    elif not committed_final_answer_text and not runtime_failed:
         s._append_session_conversation_event(
             session_id,
             turn_id,
@@ -1145,6 +1181,9 @@ def _persist_session_turn_result(
         if isinstance(pause_terminal_payload, dict)
         else ""
     )
+    from core.web.services.task_outcome import tool_receipt
+
+    receipt = tool_receipt(history_events, turn_id, tool_calls)
     committed_terminal = s._append_session_conversation_event(
         session_id,
         turn_id,
@@ -1153,6 +1192,7 @@ def _persist_session_turn_result(
         payload={
             "resultStatus": result_status or "completed",
             "finalStatus": final_status,
+            **({"toolReceipt": receipt} if receipt else {}),
             **({"reason": stop_reason or "user_stop"} if terminal_event == s.EVENT_TURN_INTERRUPTED else {}),
             "marker": (
                 pause_terminal_marker or s.TURN_INTERRUPTED_MARKER

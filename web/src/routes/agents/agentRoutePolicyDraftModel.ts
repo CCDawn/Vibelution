@@ -25,6 +25,7 @@ import {
   sortedIds,
   taskDraftFromAgent,
   type AgentToolPolicyDraft,
+  type ToolPolicyDraftAgent,
 } from "./agentRouteDraftModel";
 import { uniqueModes } from "./agentRouteWorkspaceModel";
 
@@ -184,7 +185,7 @@ export function defaultToolPolicy(policyId = "default"): ToolPolicy {
   };
 }
 
-export function toolPolicyDraftFromAgent(agent: AgentConfigWorkspaceAgent | null | undefined): AgentToolPolicyDraft {
+export function toolPolicyDraftFromAgent(agent: ToolPolicyDraftAgent | null | undefined): AgentToolPolicyDraft {
   return normalizeToolPolicyDraftForAgent({
     allowedTools: sortedIds(agent?.toolPolicy?.allowedTools ?? []),
     preferredTools: sortedIds(agent?.toolPolicy?.preferredTools ?? []),
@@ -202,7 +203,7 @@ export function toolGovernanceDraftFromAgent(agent: AgentConfigWorkspaceAgent | 
   };
 }
 
-export function toolPolicyDraftEqualsAgent(draft: AgentToolPolicyDraft, agent: AgentConfigWorkspaceAgent | null | undefined) {
+export function toolPolicyDraftEqualsAgent(draft: AgentToolPolicyDraft, agent: ToolPolicyDraftAgent | null | undefined) {
   const base = toolPolicyDraftFromAgent(agent);
   return (
     sameStringSet(draft.allowedTools, base.allowedTools)
@@ -223,7 +224,7 @@ export function toolPolicyDraftEqualsDraft(left: AgentToolPolicyDraft, right: Ag
   );
 }
 
-export function toolPolicyDeltaFromDraft(draft: AgentToolPolicyDraft, agent: AgentConfigWorkspaceAgent | null | undefined) {
+export function toolPolicyDeltaFromDraft(draft: AgentToolPolicyDraft, agent: ToolPolicyDraftAgent | null | undefined) {
   const base = toolPolicyDraftFromAgent(agent);
   return {
     grantTools: draft.allowedTools.filter((tool) => !base.allowedTools.includes(tool)),

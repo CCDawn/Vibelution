@@ -1541,7 +1541,7 @@ def evaluate_delegation_policy(
     if not bool(normalized_policy.get("allowSubagents", False)):
         return s.DelegationPolicyDecision(
             False,
-            message="[委托策略提示] 当前 Agent 的 DelegationPolicy 禁止派发子 Agent。",
+            message="[委托策略提示] 当前 Agent 的 DelegationPolicy 已关闭子 agent 派发权限。",
             reason="subagents_disabled",
             agent_id=agent_id,
             max_depth=max_depth,

@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import Future
+from contextvars import copy_context
+
 import hashlib
 import json
 import re
@@ -13,11 +17,13 @@ from core.web.services import agent_directory_service
 from core.web.services.financial_research.as_of import active_cutoff, on_or_before
 from core.web.services.team_workflow.source_collection import search_execution
 from tools import research_search_backends
-from tools.web_search_tool import public_web_search
+from tools.web_search_tool import bounded_public_search_timeout, public_web_search
 
 _MAX_BATCH_QUERIES = 8
 _MAX_WORKERS = 4
 _MAX_RESULTS_PER_QUERY = 10
+_BATCH_PROVIDER_DEADLINE_SECONDS = 3.0
+_BATCH_PUBLIC_SEARCH_TIMEOUT_SECONDS = 4.0
 
 _PAPER_DOMAINS = (
     "arxiv.org",
@@ -126,8 +132,10 @@ def _render_batch_result(title: str, rows: list[tuple[str, str]]) -> str:
     error_count = sum(1 for _, result in rows if str(result or "").strip().startswith("[错误]"))
     if low_quality_count == len(rows):
         prefix = f"[搜索质量不足] {title} 全部查询都未返回可采信结果。共执行 {len(rows)} 个查询。"
+    elif error_count == len(rows):
+        prefix = f"[错误] {title} 的 {len(rows)} 个查询全部失败。"
     elif low_quality_count or error_count:
-        prefix = f"[{title}] 共执行 {len(rows)} 个查询；低质量 {low_quality_count} 个，失败 {error_count} 个。"
+        prefix = f"[搜索质量不足] {title} 共执行 {len(rows)} 个查询，低质量 {low_quality_count} 个，失败 {error_count} 个。"
     else:
         prefix = f"[{title}] 共执行 {len(rows)} 个查询。"
     parts = [prefix]
@@ -161,18 +169,25 @@ def _render_provider_payload(title: str, payload: dict) -> str:
         if isinstance(item, dict)
     ]
     results = [item for item in list(payload.get("results") or []) if isinstance(item, dict)]
+    duplicate_count = _clamp_int(
+        payload.get("duplicateCount"),
+        default=0,
+        minimum=0,
+        maximum=1_000_000,
+    )
+    duplicate_note = f"; duplicateCount={duplicate_count}" if duplicate_count else ""
     if not results:
         return (
             f"[搜索质量不足] {title} 未返回可采信结果。"
             f"providerTrace={'; '.join(providers) or 'none'}; "
             f"rawResultCount={payload.get('rawResultCount', 0)}; "
-            f"rejectedCount={payload.get('rejectedCount', 0)}; "
+            f"rejectedCount={payload.get('rejectedCount', 0)}{duplicate_note}; "
             f"query={query}"
         )
     parts = [
         f"[{title}] 找到 {len(results)} 条可采信结果。"
         f"providerTrace={'; '.join(providers) or 'none'}; "
-        f"rejectedCount={payload.get('rejectedCount', 0)}"
+        f"rejectedCount={payload.get('rejectedCount', 0)}{duplicate_note}"
     ]
     for index, result in enumerate(results, 1):
         title_text = str(result.get("title") or result.get("url") or "Untitled").strip()
@@ -180,7 +195,7 @@ def _render_provider_payload(title: str, payload: dict) -> str:
         snippet = str(result.get("snippet") or "").strip()
         provider = str(result.get("provider") or "").strip()
         metadata = []
-        for key in ("sourceType", "published", "doi", "stars", "language", "source"):
+        for key in ("sourceType", "domain", "published", "doi", "stars", "language", "source"):
             value = str(result.get(key) or "").strip()
             if value:
                 metadata.append(f"{key}={value}")
@@ -190,6 +205,38 @@ def _render_provider_payload(title: str, payload: dict) -> str:
         if snippet:
             parts.append(f"   - {snippet[:500]}")
     return "\n".join(parts)
+
+
+# HTTP timeouts are per operation. DNS resolution or several redirects can outlast
+# the budget. A caller may stop waiting, but the slot is held until the I/O ends.
+_PUBLIC_FALLBACK_SLOTS = threading.BoundedSemaphore(_MAX_WORKERS)
+
+
+def _bounded_public_fallback(**kwargs) -> str:
+    if not _PUBLIC_FALLBACK_SLOTS.acquire(blocking=False):
+        return "[错误] 公开搜索繁忙，请稍后重试"
+    future: Future[str] = Future()
+    timeout = _BATCH_PUBLIC_SEARCH_TIMEOUT_SECONDS
+    context = copy_context()
+
+    def run():
+        try:
+            with bounded_public_search_timeout(timeout):
+                future.set_result(public_web_search(**kwargs))
+        except Exception as exc:
+            future.set_exception(exc)
+        finally:
+            _PUBLIC_FALLBACK_SLOTS.release()
+
+    try:
+        threading.Thread(target=context.run, args=(run,), name="public-search-fallback", daemon=True).start()
+    except RuntimeError:
+        _PUBLIC_FALLBACK_SLOTS.release()
+        raise
+    try:
+        return future.result(timeout=timeout)
+    except TimeoutError:
+        return f"[错误] 公开搜索页总等待超时 ({timeout:g}s)"
 
 
 def _provider_or_legacy_web_search(
@@ -209,12 +256,13 @@ def _provider_or_legacy_web_search(
         max_results=max_results,
         allowed_domains=allowed_domains,
         blocked_domains=blocked_domains,
+        provider_deadline_seconds=_BATCH_PROVIDER_DEADLINE_SECONDS,
     )
     if payload.get("results"):
         return _render_provider_payload("批量公开搜索", payload), payload
     if formal_receipt_required:
         return _render_provider_payload("批量公开搜索", payload), payload
-    return public_web_search(
+    return _bounded_public_fallback(
         query=query,
         max_results=max_results,
         allowed_domains=allowed_domains,
@@ -411,13 +459,25 @@ def news_search(topic: str, max_results: int = 8, date_hint: str = "") -> str:
     chinese = bool(_CJK_TOPIC_RE.search(topic_text))
     locale = "zh-CN" if chinese else "en-US"
     domains = _CN_NEWS_DOMAINS if chinese else _NEWS_DOMAINS
+
+    def eligible_news(fetch):
+        # A page of future or undated items must not satisfy the collection
+        # limit and prevent the next provider from returning historical news.
+        def fetch_filtered():
+            rows, event = fetch()
+            eligible = [row for row in rows if on_or_before(row.get("published"), cutoff)]
+            return eligible, {**event, "cutoffDropped": len(rows) - len(eligible)}
+
+        return fetch_filtered if cutoff is not None else fetch
+
+    providers = [
+        ("google_news_rss", lambda: research_search_backends.google_news_rss_search(provider_query, max_results=max_results, locale=locale)),
+        ("searxng", lambda: research_search_backends.searxng_search(provider_query, max_results=max_results, category="news")),
+        ("ddgs", lambda: research_search_backends.ddgs_search(provider_query, max_results=max_results, kind="news")),
+    ]
     provider_payload = research_search_backends.collect_provider_results(
         provider_query,
-        [
-            ("google_news_rss", lambda: research_search_backends.google_news_rss_search(provider_query, max_results=max_results, locale=locale)),
-            ("searxng", lambda: research_search_backends.searxng_search(provider_query, max_results=max_results, category="news")),
-            ("ddgs", lambda: research_search_backends.ddgs_search(provider_query, max_results=max_results, kind="news")),
-        ],
+        [(name, eligible_news(fetch)) for name, fetch in providers],
         max_results=max_results,
     )
     if cutoff is not None:
@@ -427,7 +487,7 @@ def news_search(topic: str, max_results: int = 8, date_hint: str = "") -> str:
             if isinstance(item, dict)
         ]
         kept = []
-        dropped = 0
+        dropped = sum(event.get("cutoffDropped", 0) for event in provider_payload.get("providers", []))
         for item in results:
             if on_or_before(item.get("published"), cutoff):
                 kept.append(item)

@@ -28,6 +28,10 @@ export type AgentDirectSessionResetResponse = {
   };
 };
 
+export function fetchAgentPolicyDetail(agentId: string, signal?: AbortSignal): Promise<AgentInstance> {
+  return fetchJson<AgentInstance>(`/api/agents/${encodeURIComponent(agentId)}`, { signal });
+}
+
 export function listAgentSummaries<T = AgentInstance>(options?: {
   includeArchived?: boolean;
   signal?: AbortSignal;

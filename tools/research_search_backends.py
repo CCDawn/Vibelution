@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import queue
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 import httpx
 
@@ -19,6 +22,24 @@ _OPENALEX_URL = "https://api.openalex.org/works"
 _ARXIV_URL = "https://export.arxiv.org/api/query"
 _GITHUB_REPOSITORY_SEARCH_URL = "https://api.github.com/search/repositories"
 _GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
+
+# Public search providers must stay inside one small latency budget. Provider
+# calls share a fixed concurrency cap so a slow backend cannot create a fresh
+# thread per request or block a faster fallback indefinitely.
+_PROVIDER_REQUEST_TIMEOUT_SECONDS = 3.0
+_PROVIDER_COLLECTION_DEADLINE_SECONDS = 4.5
+_PROVIDER_HEDGE_DELAY_SECONDS = 1.0
+_PROVIDER_MAX_THREADS = 12
+_PROVIDER_THREAD_SEMAPHORE = threading.BoundedSemaphore(_PROVIDER_MAX_THREADS)
+_TRACKING_QUERY_KEYS = {
+    "fbclid",
+    "gclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "msclkid",
+    "ref_src",
+}
 
 # 固定检索端点的出口常量断言：这些 URL 全部硬编码在模块内，若未来有人把
 # 某个端点改成内网/非法目标，import 即失败（fail closed），而不是运行时静默
@@ -60,9 +81,15 @@ def _guard_initial_url(url: str) -> None:
         raise ValueError(f"egress guard rejected URL: {error}: {url}")
 
 
-def _http_get_json(url: str, *, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None) -> dict[str, Any]:
+def _http_get_json(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
     _guard_initial_url(url)
-    with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS) as client:
+    with httpx.Client(timeout=timeout if timeout is not None else _HTTP_TIMEOUT_SECONDS) as client:
         response = client.get(url, params=params or {}, headers=headers or {"User-Agent": _USER_AGENT})
         response.raise_for_status()
         payload = response.json()
@@ -75,13 +102,17 @@ def _http_get_text(
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
     follow_redirects: bool = False,
+    timeout: float | None = None,
 ) -> str:
     _guard_initial_url(url)
     # An empty params mapping replaces a query string already present on the URL.
     request: dict[str, Any] = {"headers": headers or {"User-Agent": _USER_AGENT}}
     if params:
         request["params"] = params
-    with httpx.Client(timeout=_HTTP_TIMEOUT_SECONDS, follow_redirects=follow_redirects) as client:
+    with httpx.Client(
+        timeout=timeout if timeout is not None else _HTTP_TIMEOUT_SECONDS,
+        follow_redirects=follow_redirects,
+    ) as client:
         response = client.get(url, **request)
         response.raise_for_status()
         return response.text
@@ -216,6 +247,7 @@ def searxng_search(query: str, *, max_results: int, category: str = "general") -
                 "format": "json",
                 "categories": category,
             },
+            timeout=_PROVIDER_REQUEST_TIMEOUT_SECONDS,
         )
     except Exception as exc:
         return [], _provider_event("searxng", "failed", error=f"{type(exc).__name__}: {exc}")
@@ -242,7 +274,13 @@ def ddgs_search(query: str, *, max_results: int, kind: str = "text") -> tuple[li
     except Exception as exc:
         return [], _provider_event("ddgs", "skipped", error=f"{type(exc).__name__}: {exc}")
     try:
-        with DDGS() as searcher:
+        try:
+            searcher_context = DDGS(timeout=_PROVIDER_REQUEST_TIMEOUT_SECONDS)
+        except TypeError:
+            # Test doubles and older DDGS builds may not accept timeout=. The
+            # collector deadline still bounds the wait on the caller side.
+            searcher_context = DDGS()
+        with searcher_context as searcher:
             if kind == "news" and hasattr(searcher, "news"):
                 raw_items = list(searcher.news(query, max_results=max_results, safesearch="on"))
             else:
@@ -338,6 +376,49 @@ def google_news_rss_search(
     return results, _provider_event("google_news_rss", "ok", result_count=len(results))
 
 
+class _ProviderTask:
+    """One bounded daemon worker; the global semaphore caps live provider threads."""
+
+    def __init__(
+        self,
+        provider_name: str,
+        provider_call: Any,
+        completion_queue: queue.Queue["_ProviderTask"],
+    ) -> None:
+        self.provider_name = provider_name
+        self.provider_call = provider_call
+        self.completion_queue = completion_queue
+        self.done = threading.Event()
+        self.results: list[dict[str, Any]] = []
+        self.provider_event: dict[str, Any] = _provider_event(provider_name, "unknown")
+
+    def start(self) -> None:
+        thread = threading.Thread(
+            target=self._run,
+            name=f"research-provider-{self.provider_name}"[:60],
+            daemon=True,
+        )
+        thread.start()
+
+    def _run(self) -> None:
+        try:
+            self.results, self.provider_event = _run_provider_call(
+                self.provider_name,
+                self.provider_call,
+            )
+        except BaseException as exc:
+            self.results = []
+            self.provider_event = _provider_event(
+                self.provider_name,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        finally:
+            self.done.set()
+            _PROVIDER_THREAD_SEMAPHORE.release()
+            self.completion_queue.put(self)
+
+
 def collect_provider_results(
     query: str,
     providers: list[tuple[str, Any]],
@@ -345,30 +426,314 @@ def collect_provider_results(
     max_results: int,
     allowed_domains: str = "",
     blocked_domains: str = "",
+    provider_deadline_seconds: float | None = None,
+    hedge_delay_seconds: float | None = None,
 ) -> dict[str, Any]:
-    provider_events: list[dict[str, Any]] = []
-    raw_results: list[dict[str, str]] = []
-    for provider_name, provider_call in providers:
-        results, event = provider_call()
-        provider_events.append(event or _provider_event(provider_name, "unknown"))
-        raw_results.extend([item for item in results if item.get("title") and item.get("url")])
-        if len(raw_results) >= max_results * 3:
+    try:
+        limit = int(max_results)
+    except (TypeError, ValueError):
+        limit = 5
+    provider_list = [
+        (str(name or f"provider-{index}"), provider_call)
+        for index, (name, provider_call) in enumerate(list(providers or []))
+        if callable(provider_call)
+    ]
+    if limit <= 0 or not provider_list:
+        return {
+            "status": "failed",
+            "query": query,
+            "results": [],
+            "rejected": [],
+            "resultCount": 0,
+            "rawResultCount": 0,
+            "rejectedCount": 0,
+            "duplicateCount": 0,
+            "providers": [],
+        }
+
+    try:
+        deadline_seconds = float(
+            provider_deadline_seconds
+            if provider_deadline_seconds is not None
+            else _PROVIDER_COLLECTION_DEADLINE_SECONDS
+        )
+    except (TypeError, ValueError):
+        deadline_seconds = _PROVIDER_COLLECTION_DEADLINE_SECONDS
+    deadline_seconds = max(0.01, min(deadline_seconds, 60.0))
+    try:
+        hedge_seconds = float(
+            hedge_delay_seconds
+            if hedge_delay_seconds is not None
+            else _PROVIDER_HEDGE_DELAY_SECONDS
+        )
+    except (TypeError, ValueError):
+        hedge_seconds = _PROVIDER_HEDGE_DELAY_SECONDS
+    hedge_seconds = max(0.0, min(hedge_seconds, deadline_seconds))
+
+    raw_by_index: dict[int, list[dict[str, Any]]] = {}
+    events_by_index: dict[int, dict[str, Any]] = {}
+    active: dict[_ProviderTask, int] = {}
+    completion_queue: queue.Queue[_ProviderTask] = queue.Queue()
+    next_index = 0
+    deadline = time.monotonic() + deadline_seconds
+    next_hedge_at = time.monotonic() + hedge_seconds
+
+    def _start_next() -> None:
+        nonlocal next_index, next_hedge_at
+        index = next_index
+        next_index += 1
+        provider_name, provider_call = provider_list[index]
+        if not _PROVIDER_THREAD_SEMAPHORE.acquire(blocking=False):
+            events_by_index[index] = _provider_event(
+                provider_name,
+                "skipped",
+                error="provider thread budget exhausted",
+            )
+            return
+        task = _ProviderTask(provider_name, provider_call, completion_queue)
+        try:
+            task.start()
+        except Exception as exc:
+            _PROVIDER_THREAD_SEMAPHORE.release()
+            events_by_index[index] = _provider_event(
+                provider_name,
+                "failed",
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return
+        active[task] = index
+        next_hedge_at = time.monotonic() + hedge_seconds
+
+    timed_out = False
+    while True:
+        accepted, all_rejected, raw_total, duplicate_count = _aggregate_provider_results(
+            query,
+            provider_list,
+            raw_by_index,
+            max_results=limit,
+            allowed_domains=allowed_domains,
+            blocked_domains=blocked_domains,
+        )
+        if len(accepted) >= limit:
             break
-    accepted, rejected = filter_search_results(
+
+        now = time.monotonic()
+        if now >= deadline:
+            timed_out = True
+            break
+        if next_index < len(provider_list) and (not active or now >= next_hedge_at):
+            _start_next()
+            continue
+        if not active:
+            if next_index >= len(provider_list):
+                break
+            continue
+
+        wait_timeout = deadline - now
+        if next_index < len(provider_list):
+            wait_timeout = min(wait_timeout, max(0.0, next_hedge_at - now))
+        try:
+            task = completion_queue.get(timeout=max(0.0, wait_timeout))
+        except queue.Empty:
+            continue
+        index = active.pop(task, None)
+        if index is None:
+            continue
+        raw_by_index[index] = task.results
+        events_by_index[index] = task.provider_event
+        accepted, _, _, _ = _aggregate_provider_results(
+            query,
+            provider_list,
+            raw_by_index,
+            max_results=limit,
+            allowed_domains=allowed_domains,
+            blocked_domains=blocked_domains,
+        )
+        if len(accepted) < limit:
+            # An empty/failed/low-quality source should immediately wake the
+            # next fallback instead of waiting for another hedge interval.
+            next_hedge_at = min(next_hedge_at, time.monotonic())
+
+    for task, index in list(active.items()):
+        provider_name, _ = provider_list[index]
+        if not timed_out and task.done.is_set():
+            raw_by_index[index] = task.results
+            events_by_index[index] = task.provider_event
+            continue
+        if timed_out or time.monotonic() >= deadline:
+            events_by_index[index] = _provider_event(
+                provider_name,
+                "failed",
+                error=f"TimeoutError: provider collection exceeded {deadline_seconds:g}s deadline",
+            )
+        else:
+            events_by_index[index] = _provider_event(
+                provider_name,
+                "skipped",
+                error="stopped after sufficient accepted results",
+            )
+
+    accepted, all_rejected, raw_total, duplicate_count = _aggregate_provider_results(
         query,
-        raw_results,
-        max_results=max_results,
+        provider_list,
+        raw_by_index,
+        max_results=limit,
         allowed_domains=allowed_domains,
         blocked_domains=blocked_domains,
     )
-    status = "ok" if accepted else ("degraded" if raw_results or provider_events else "failed")
+    provider_events = [events_by_index[index] for index in sorted(events_by_index)]
+    status = "ok" if accepted else ("degraded" if raw_total or provider_events else "failed")
     return {
         "status": status,
         "query": query,
         "results": accepted,
-        "rejected": rejected[:20],
+        "rejected": all_rejected[:20],
         "resultCount": len(accepted),
-        "rawResultCount": len(raw_results),
-        "rejectedCount": len(rejected),
+        "rawResultCount": raw_total,
+        "rejectedCount": len(all_rejected),
+        "duplicateCount": duplicate_count,
         "providers": provider_events,
     }
+
+
+def _run_provider_call(
+    provider_name: str,
+    provider_call: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    try:
+        raw_results, event = provider_call()
+    except Exception as exc:
+        return [], _provider_event(
+            provider_name,
+            "failed",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+    results = [item for item in list(raw_results or []) if isinstance(item, dict)]
+    if isinstance(event, dict):
+        normalized_event = dict(event)
+    else:
+        normalized_event = _provider_event(provider_name, "unknown")
+    normalized_event["provider"] = provider_name
+    normalized_event.setdefault("status", "unknown")
+    normalized_event.setdefault("resultCount", len(results))
+    return results, normalized_event
+
+
+def _canonical_result_key(url: str) -> str:
+    raw = str(url or "").strip()
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host.startswith("www."):
+            host = host[4:]
+        port = parsed.port
+        if port and not ((parsed.scheme == "http" and port == 80) or (parsed.scheme == "https" and port == 443)):
+            host = f"{host}:{port}"
+        path = parsed.path or "/"
+        if path != "/":
+            path = path.rstrip("/")
+        query_items = [
+            (key, value)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_QUERY_KEYS
+        ]
+        query_items.sort()
+        query_suffix = f"?{urlencode(query_items)}" if query_items else ""
+        return f"{host}{path}{query_suffix}"
+    except Exception:
+        return raw.split("#", 1)[0].rstrip("/").lower()
+
+
+def _normalize_provider_result(item: dict[str, Any], provider_name: str) -> dict[str, Any] | None:
+    title = str(item.get("title") or "").strip()
+    url = str(item.get("url") or "").strip()
+    if not title or not url:
+        return None
+    normalized = {
+        key: value
+        for key, value in item.items()
+        if key not in {"title", "url", "snippet", "provider", "sourceType", "domain", "qualityGate"}
+    }
+    normalized.update(
+        {
+            "title": title,
+            "url": url,
+            "snippet": str(item.get("snippet") or "").strip(),
+            "provider": str(item.get("provider") or provider_name).strip() or provider_name,
+            "sourceType": str(item.get("sourceType") or "").strip(),
+        }
+    )
+    try:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+    except Exception:
+        host = ""
+    if host:
+        normalized["domain"] = host
+    return normalized
+
+
+def _aggregate_provider_results(
+    query: str,
+    provider_list: list[tuple[str, Any]],
+    raw_by_index: dict[int, list[dict[str, Any]]],
+    *,
+    max_results: int,
+    allowed_domains: str,
+    blocked_domains: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
+    candidates: list[dict[str, Any]] = []
+    pre_rejected: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    raw_total = 0
+    duplicate_count = 0
+    for index, (provider_name, _) in enumerate(provider_list):
+        for item in raw_by_index.get(index, []):
+            normalized = _normalize_provider_result(item, provider_name)
+            if normalized is None:
+                continue
+            raw_total += 1
+            egress_error = validate_public_http_url(str(normalized.get("url") or ""))
+            if egress_error:
+                pre_rejected.append(
+                    {
+                        **normalized,
+                        "qualityGate": {
+                            "accepted": False,
+                            "reasons": ["egress_rejected"],
+                            "error": egress_error,
+                        },
+                    }
+                )
+                continue
+            key = _canonical_result_key(str(normalized.get("url") or ""))
+            if key in seen_keys:
+                duplicate_count += 1
+            seen_keys.add(key)
+            candidates.append(normalized)
+    # Filter every candidate before collapsing accepted duplicates. This lets a
+    # later provider's richer title/snippet rescue the same URL if an earlier
+    # provider emitted an insufficient snippet, while the first accepted copy
+    # still wins when both are valid.
+    filtered, rejected = filter_search_results(
+        query,
+        candidates,
+        max_results=max(1, len(candidates)),
+        allowed_domains=allowed_domains,
+        blocked_domains=blocked_domains,
+    )
+    accepted: list[dict[str, Any]] = []
+    accepted_keys: set[str] = set()
+    for item in filtered:
+        key = _canonical_result_key(str(item.get("url") or ""))
+        if key in accepted_keys:
+            continue
+        accepted_keys.add(key)
+        accepted.append(item)
+        if len(accepted) >= max_results:
+            break
+    return (
+        list(accepted),
+        [*pre_rejected, *list(rejected)],
+        raw_total,
+        duplicate_count,
+    )

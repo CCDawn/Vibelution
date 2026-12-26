@@ -83,6 +83,20 @@ afterEach(() => {
 });
 
 describe("ChatSessionBrowser", () => {
+  it("moves a newly submitted session into Running before the server refresh", async () => {
+    const base = props({ runtimeRunningSessionIds: [], sessionIdsNeedingApproval: [] });
+    const preview = await mount(base);
+    try {
+      const filter = preview.host.querySelector<HTMLButtonElement>('[data-session-status-filter="running"]')!;
+      await act(async () => filter.click());
+      expect(preview.host.textContent).not.toContain("Summary for session-a");
+      await preview.update({ ...base, optimisticRunningSessionIds: ["session-a"] });
+      expect(preview.host.textContent).toContain("Summary for session-a");
+    } finally {
+      await preview.unmount();
+    }
+  });
+
   it("keeps the directory centered on desktop and preserves narrow-screen touch targets", async () => {
     const preview = await mount(props());
     try {

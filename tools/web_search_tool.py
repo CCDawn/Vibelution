@@ -20,11 +20,13 @@ import json
 import time
 import hashlib
 import base64
+from contextlib import contextmanager
+from contextvars import ContextVar
 import html as html_lib
 import re
 import ssl
 import threading
-from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, parse_qsl, quote_plus, unquote, urlencode, urljoin, urlparse
 from typing import List, Dict, Any, Callable
 
 import httpx
@@ -50,6 +52,29 @@ _TOKEN_HEALTH_CACHE_TTL = 15.0
 _PUBLIC_SEARCH_URL = "https://www.bing.com/search"
 _PUBLIC_SEARCH_TIMEOUT = 12.0
 _PUBLIC_SEARCH_MAX_RESULTS = 20
+_PUBLIC_RESULT_TRACKING_QUERY_KEYS = {
+    "fbclid",
+    "gclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "msclkid",
+    "ref_src",
+}
+_PUBLIC_SEARCH_TIMEOUT_OVERRIDE: ContextVar[float | None] = ContextVar(
+    "public_search_timeout_override",
+    default=None,
+)
+
+
+@contextmanager
+def bounded_public_search_timeout(timeout_seconds: float):
+    """Apply a request-local timeout cap without changing direct-call defaults."""
+    token = _PUBLIC_SEARCH_TIMEOUT_OVERRIDE.set(max(1.0, float(timeout_seconds)))
+    try:
+        yield
+    finally:
+        _PUBLIC_SEARCH_TIMEOUT_OVERRIDE.reset(token)
 
 
 
@@ -603,6 +628,31 @@ def _decode_search_result_url(url: str) -> str:
     return candidate
 
 
+def _canonical_public_result_key(url: str) -> str:
+    raw = str(url or "").strip()
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if host.startswith("www."):
+            host = host[4:]
+        port = parsed.port
+        if port and not ((parsed.scheme == "http" and port == 80) or (parsed.scheme == "https" and port == 443)):
+            host = f"{host}:{port}"
+        path = parsed.path or "/"
+        if path != "/":
+            path = path.rstrip("/")
+        query_items = sorted(
+            (key, value)
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_")
+            and key.lower() not in _PUBLIC_RESULT_TRACKING_QUERY_KEYS
+        )
+        query_suffix = f"?{urlencode(query_items)}" if query_items else ""
+        return f"{host}{path}{query_suffix}"
+    except Exception:
+        return raw.split("#", 1)[0].rstrip("/").lower()
+
+
 def _parse_public_search_html(document: str, *, max_results: int) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     seen_urls: set[str] = set()
@@ -620,7 +670,7 @@ def _parse_public_search_html(document: str, *, max_results: int) -> list[dict[s
         url = _decode_search_result_url(anchor.group(1))
         if _validate_public_http_url(url):
             continue
-        normalized_url = url.split("#", 1)[0]
+        normalized_url = _canonical_public_result_key(url)
         if normalized_url in seen_urls:
             continue
         title = _clean_html_fragment(anchor.group(2)) or "无标题"
@@ -681,7 +731,11 @@ def public_web_search(
     enabled, max_results_limit, request_timeout = _web_search_policy()
     if not enabled:
         return "[禁用] 网络搜索已在配置中关闭（tools.web.search_enabled=false）。"
-    public_timeout = min(_PUBLIC_SEARCH_TIMEOUT, request_timeout)
+    timeout_override = _PUBLIC_SEARCH_TIMEOUT_OVERRIDE.get()
+    public_timeout = min(
+        timeout_override if timeout_override is not None else _PUBLIC_SEARCH_TIMEOUT,
+        request_timeout,
+    )
     limit = _clamp_int(
         max_results,
         default=min(10, max_results_limit),

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, ExternalLink, Megaphone, RefreshCw } from "lucide-react";
 
+import { fetchPendingWork } from "../../api/personalAssistant";
+import { pendingWork } from "./pendingWork";
 import { queryKeys } from "../../api/queryKeys";
 import {
   isProjectAgentBusEventRevoked,
@@ -19,6 +21,7 @@ export type ProjectNotificationsPanelProps = {
   lang: "zh" | "en";
   onOpenSession?: (sessionId: string) => void;
   onExpand?: () => void;
+  onOpenTarget?: (path: string) => void;
   onSeen?: (latestEventMs: number) => void;
 };
 
@@ -163,6 +166,7 @@ export function ProjectNotificationsPanel({
   onOpenSession,
   onExpand,
   onSeen,
+  onOpenTarget,
 }: ProjectNotificationsPanelProps) {
   const queryClient = useQueryClient();
   const [broadcastOpen, setBroadcastOpen] = useState(false);
@@ -174,6 +178,15 @@ export function ProjectNotificationsPanel({
     backgroundMs: false,
     pageVisible,
   });
+  const [showAll, setShowAll] = useState(false);
+  const pending = useQuery({
+    queryKey: ["personal-assistant", "pending-work"],
+    queryFn: ({ signal }) => fetchPendingWork(signal),
+    enabled: Boolean(onOpenTarget),
+    refetchInterval: pageVisible ? 15_000 : false,
+    retry: 1,
+  });
+  const tasks = pending.data ? pendingWork(pending.data, lang) : [];
   const timelineQuery = useQuery({
     queryKey: queryKeys.projectAgentBus(),
     queryFn: ({ signal }) => listProjectAgentBusTimeline(undefined, { signal }),
@@ -318,8 +331,8 @@ export function ProjectNotificationsPanel({
             icon={<RefreshCw size={14} aria-hidden="true" />}
             aria-label={labels.refresh}
             title={labels.refresh}
-            isDisabled={timelineQuery.isFetching}
-            onPress={() => { void timelineQuery.refetch(); }}
+            isDisabled={timelineQuery.isFetching || pending.isFetching}
+            onPress={() => { void timelineQuery.refetch(); if (onOpenTarget) void pending.refetch(); }}
           >
             {lang === "zh" ? "刷新" : "Refresh"}
           </VButton>
@@ -341,6 +354,30 @@ export function ProjectNotificationsPanel({
       </header>
 
       <div className={styles.body}>
+        {onOpenTarget ? (
+          <section className={styles.eventList} data-testid="pending-work">
+            <strong className={styles.actor}>{lang === "zh" ? "需要我处理" : "Needs attention"}{pending.data ? " · " + tasks.length : ""}</strong>
+            {pending.isError ? <p className={styles.error} role="alert">{lang === "zh" ? "待处理列表未更新，请刷新" : "Update failed. Refresh to retry."}</p>
+              : pending.isPending ? <p className={styles.content}>{lang === "zh" ? "正在核对…" : "Checking…"}</p>
+              : !tasks.length ? <p className={styles.content}>{lang === "zh" ? "暂无待处理事项" : "Nothing pending"}</p> : null}
+            {tasks.slice(0, showAll ? tasks.length : 5).map(item => (
+              <article key={item.key} className={styles.event}>
+                <span className={styles.content}>{item.title}</span>
+                <div className={styles.eventHeader}>
+                  <strong className={styles.actor}>{item.reason}</strong>
+                  <VButton type="button" variant="secondary" density="compact" onPress={() => {
+                    if (item.target) onOpenTarget(item.target);
+                    else if (item.session && onOpenSession) onOpenSession(item.session);
+                    else if (item.session) onOpenTarget("/chat?session=" + encodeURIComponent(item.session));
+                  }}>{lang === "zh" ? "查看" : "Open"}</VButton>
+                </div>
+              </article>
+            ))}
+            {tasks.length > 5 ? <VButton type="button" variant="ghost" density="compact" onPress={() => setShowAll(!showAll)}>
+              {showAll ? (lang === "zh" ? "收起" : "Collapse") : (lang === "zh" ? "查看全部" : "Show all")}
+            </VButton> : null}
+          </section>
+        ) : null}
         {timelineQuery.isError && timelineQuery.data ? (
           <div className={styles.error} role="alert">
             <span>{labels.loadError}</span>

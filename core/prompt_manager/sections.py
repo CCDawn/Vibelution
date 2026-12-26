@@ -530,7 +530,14 @@ def make_env_info_section(project_root: Path) -> SystemPromptSection:
             for line in shell_command_dialect_guidance(host_system=host_key).splitlines()
             if line.strip()
         ]
+        import shutil
+        # Report executable names only. Never pass machine identifiers, paths or environment values to the model.
+        available = [name for name in ("git", "python3", "python", "node", "curl", "rg", "bash", "pwsh")
+                     if shutil.which(name)]
         budget = [
+            "- 当前执行端 PATH 可见命令（仅探测存在，不代表授权）: " + (", ".join(available) or "未探测到常用命令"),
+            "- 联网优先使用已授权的 batch_web_search_tool、web_fetch_tool。不要用命令行绕过权限。"
+            + (" Unix 端使用本机命令名，勿照搬 Windows 的 .exe 后缀。" if host_key in {"Linux", "Darwin"} else ""),
             "- 命令入口: 默认 `cli_tool`/`exec_command`（同一 shell 路由）；定位优先结构化工具。",
             _turn_budget_hint_line(),
             "- 大结果: 输出超过约 4KB 时只保留结论，勿整段回灌。",

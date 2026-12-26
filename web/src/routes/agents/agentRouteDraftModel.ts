@@ -5,6 +5,7 @@
 import type {
   AgentConfigWorkspaceAgent,
   AgentContextCompressionPolicy,
+  AgentInstance,
   AgentPersonaProfile,
   AgentTaskProfile,
 } from "../../api/types";
@@ -27,6 +28,8 @@ export type AgentToolPolicyDraft = {
   readScopes: string[];
   writeScopes: string[];
 };
+
+export type ToolPolicyDraftAgent = Pick<AgentInstance, "toolPolicy">;
 
 export const DEFAULT_AGENT_CONTEXT_COMPRESSION_DRAFT: AgentContextCompressionPolicyDraft = {
   mode: "custom",
@@ -431,7 +434,7 @@ export function isWorkSessionAgent(agent: AgentConfigWorkspaceAgent | null | und
 
 export function normalizeToolPolicyDraftForAgent(
   draft: AgentToolPolicyDraft,
-  _agent: AgentConfigWorkspaceAgent | null | undefined,
+  _agent: ToolPolicyDraftAgent | null | undefined,
 ): AgentToolPolicyDraft {
   const blocked = new Set(sortedIds(draft.blockedTools));
   const allowed = new Set(sortedIds(draft.allowedTools).filter((tool) => !blocked.has(tool)));
