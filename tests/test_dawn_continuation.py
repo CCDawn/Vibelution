@@ -535,6 +535,7 @@ def recorded(
     direction_ok=True,
     guidance="",
     batch_name="r101a-20260101",
+    copy_training=False,
 ):
     team = root / "team"
     team.mkdir()
@@ -581,7 +582,7 @@ def recorded(
         leadLabel="post-lead",
         reviewLabel="post-review",
         training=False,
-        executedTraining=False,
+        executedTraining=copy_training,
         promote=False,
         followup=None,
     )
@@ -626,6 +627,25 @@ def recorded(
         "post-result.json": post,
         "measurement.json": measurement,
     }
+    if copy_training:
+        checkpoints = {}
+        for name in ("fit0-branch.pt", "fit1-branch.pt"):
+            checkpoint = folder / name
+            checkpoint.write_bytes(("synthetic " + name).encode())
+            checkpoints[name] = digest(checkpoint.read_bytes())
+        fit_check = put(
+            folder / "fit-check.json",
+            checkpoints=[
+                checkpoints["fit0-branch.pt"],
+                checkpoints["fit1-branch.pt"],
+            ],
+        )
+        package_hashes.update(
+            {
+                "fit-check.json": fit_check,
+                **checkpoints,
+            }
+        )
     package = put(folder / "package-verified.json", **package_hashes)
     pins = {
         **package_hashes,
@@ -634,7 +654,15 @@ def recorded(
         "post-review/accepted.json": review_pin,
     }
     signoff = put(
-        folder / "signoff.json", round=rid, pins=pins, summary="synthetic record"
+        folder / "signoff.json",
+        round=rid,
+        pins=pins,
+        summary="synthetic record",
+        **(
+            {"modelsUpdated": True, "baseUpdated": False, "promote": False}
+            if copy_training
+            else {}
+        ),
     )
     proof = put(
         folder / "evidence_receipt.json",
@@ -642,6 +670,7 @@ def recorded(
         pins=pins,
         summary="synthetic record",
         signoff=signoff,
+        **({"promote": False} if copy_training else {}),
     )
     put(
         folder / "kb-receipt.json",
@@ -681,18 +710,75 @@ def recorded(
     }
 
 
+def reseal(
+    fixture,
+    *,
+    package=None,
+    pins_update=None,
+    signoff_update=None,
+    record_update=None,
+    remove_pins=(),
+    remove_signoff=(),
+):
+    folder = fixture["folder"]
+    pins = dict(fixture["pins"])
+    if package is not None:
+        pins["package-verified.json"] = put(folder / "package-verified.json", **package)
+    if pins_update:
+        pins.update(pins_update)
+    for name in remove_pins:
+        pins.pop(name, None)
+    signoff = read(folder / "signoff.json")
+    if signoff_update:
+        signoff.update(signoff_update)
+    for name in remove_signoff:
+        signoff.pop(name, None)
+    signoff.update(round=fixture["rid"], pins=pins, summary="synthetic record")
+    signoff_pin = put(folder / "signoff.json", **signoff)
+    record = read(folder / "evidence_receipt.json")
+    if record_update:
+        record.update(record_update)
+    record.update(pins=pins, signoff=signoff_pin)
+    proof = put(folder / "evidence_receipt.json", **record)
+    put(
+        folder / "kb-receipt.json",
+        round=fixture["rid"],
+        item="synthetic-knowledge",
+        retrieved=True,
+        knowledge=proof,
+    )
+    fixture["pins"] = pins
+    return pins
+
+
+def copy_recorded(root):
+    return recorded(
+        root,
+        action="hold",
+        direction_ok=True,
+        guidance="r101a synthetic copy training",
+        copy_training=True,
+    )
+
+
 @pytest.mark.parametrize(
-    ("action", "direction_ok"),
-    [("return_main", False), ("hold", True)],
+    ("action", "direction_ok", "copy_training"),
+    [
+        ("return_main", False, False),
+        ("hold", True, False),
+        ("hold", True, True),
+        ("hold", False, True),
+    ],
 )
 def test_recorded_completed_batch_holds_without_dispatch(
-    tmp_path, monkeypatch, action, direction_ok
+    tmp_path, monkeypatch, action, direction_ok, copy_training
 ):
     fixture = recorded(
         tmp_path,
         action=action,
         direction_ok=direction_ok,
         guidance="r101a synthetic history completed",
+        copy_training=copy_training,
     )
     team = fixture["team"]
 
@@ -702,12 +788,19 @@ def test_recorded_completed_batch_holds_without_dispatch(
     monkeypatch.setattr(cycle.subprocess, "run", unavailable)
     monkeypatch.setattr(cycle, "issue_package", unavailable)
     monkeypatch.setattr(cycle, "bind", unavailable)
+    monkeypatch.setattr(cycle, "dispatch", unavailable)
     review = (
         tmp_path
         / "dispatch/control.db.reviews"
         / f"{fixture['rid']}.{fixture['revision']}.json"
     )
     assert digest(review.read_bytes()) != fixture["pins"]["admission.json"]
+    folder = fixture["folder"]
+
+    def snapshot():
+        return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    saved = snapshot()
     before = (team / "automation.json").read_bytes()
     control_before = cycle.status(fixture["control"])
     expected = {
@@ -728,6 +821,199 @@ def test_recorded_completed_batch_holds_without_dispatch(
         )
     assert (team / "automation.json").read_bytes() == before
     assert cycle.status(fixture["control"]) == control_before
+    assert snapshot() == saved
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+def test_recorded_stop_keeps_legacy_zero_training_record(tmp_path):
+    fixture = recorded(
+        tmp_path,
+        action="hold",
+        direction_ok=True,
+        guidance="r101a synthetic legacy",
+    )
+    folder = fixture["folder"]
+    assert "fit-check.json" not in fixture["pins"]
+    record = read(folder / "evidence_receipt.json")
+    signoff = read(folder / "signoff.json")
+    assert set(record) == {"pins", "round", "signoff", "summary"}
+    assert set(signoff) == {"pins", "round", "summary"}
+    assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+        "state": "hold",
+        "reason": "record_only",
+        "parent": fixture["rid"],
+    }
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("modelsUpdated", False),
+        ("baseUpdated", True),
+        ("promote", True),
+        ("modelsUpdated", None),
+        ("baseUpdated", None),
+        ("promote", None),
+    ],
+)
+def test_recorded_stop_rejects_unverified_training_copy_signoff_fields(
+    tmp_path, field, value
+):
+    fixture = copy_recorded(tmp_path)
+    if value is None:
+        reseal(fixture, remove_signoff=(field,))
+    else:
+        reseal(fixture, signoff_update={field: value})
+    with pytest.raises(ValueError, match="recorded post-result mismatch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize("promote", [True, None])
+def test_recorded_stop_rejects_unverified_training_copy_outer_promote(
+    tmp_path, promote
+):
+    fixture = copy_recorded(tmp_path)
+    reseal(fixture, record_update={"promote": promote})
+    with pytest.raises(ValueError, match="recorded post-result mismatch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+def test_recorded_stop_rejects_outer_training_copy_flags_without_signoff_fields(
+    tmp_path,
+):
+    fixture = copy_recorded(tmp_path)
+    reseal(
+        fixture,
+        remove_signoff=("modelsUpdated", "baseUpdated", "promote"),
+        record_update={"modelsUpdated": True, "baseUpdated": False},
+    )
+    with pytest.raises(ValueError, match="recorded post-result mismatch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+def test_recorded_stop_rejects_training_copy_successor_route(tmp_path):
+    fixture = recorded(
+        tmp_path,
+        action="return_main",
+        direction_ok=False,
+        guidance="r101a synthetic copy training",
+        copy_training=True,
+    )
+    with pytest.raises(ValueError, match="recorded post-result mismatch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing pin fit-check",
+        "missing pin checkpoint",
+        "missing package fit-check",
+        "missing package checkpoint",
+        "package digest mismatch",
+        "missing fit-check file",
+        "tampered fit-check",
+    ],
+)
+def test_recorded_stop_rejects_unsealed_training_copy_artifacts(tmp_path, case):
+    fixture = copy_recorded(tmp_path)
+    folder = fixture["folder"]
+    if case == "missing pin fit-check":
+        reseal(fixture, remove_pins=("fit-check.json",))
+    elif case == "missing pin checkpoint":
+        reseal(fixture, remove_pins=("fit0-branch.pt",))
+    elif case == "missing package fit-check":
+        package = read(folder / "package-verified.json")
+        package.pop("fit-check.json")
+        reseal(fixture, package=package)
+    elif case == "missing package checkpoint":
+        package = read(folder / "package-verified.json")
+        package.pop("fit1-branch.pt")
+        reseal(fixture, package=package)
+    elif case == "package digest mismatch":
+        package = read(folder / "package-verified.json")
+        package["fit1-branch.pt"] = "0" * 64
+        reseal(fixture, package=package)
+    elif case == "missing fit-check file":
+        (folder / "fit-check.json").unlink()
+    else:
+        put(folder / "fit-check.json", checkpoints=[])
+    with pytest.raises(ValueError):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "reversed",
+        "duplicate",
+        "missing",
+        "object",
+        "filename",
+        "wrong digest",
+        "not list",
+    ],
+)
+def test_recorded_stop_rejects_invalid_training_copy_checkpoints(tmp_path, case):
+    fixture = copy_recorded(tmp_path)
+    folder = fixture["folder"]
+    fit0 = fixture["pins"]["fit0-branch.pt"]
+    fit1 = fixture["pins"]["fit1-branch.pt"]
+    if case == "reversed":
+        checkpoints = [fit1, fit0]
+    elif case == "duplicate":
+        checkpoints = [fit0, fit0]
+    elif case == "missing":
+        checkpoints = [fit0]
+    elif case == "object":
+        checkpoints = [
+            {"name": "fit0-branch.pt", "sha256": fit0},
+            {"name": "fit1-branch.pt", "sha256": fit1},
+        ]
+    elif case == "filename":
+        checkpoints = ["fit0-branch.pt", "fit1-branch.pt"]
+    elif case == "wrong digest":
+        checkpoints = [fit0, "0" * 64]
+    else:
+        checkpoints = {"fit0-branch.pt": fit0}
+    fit_check = put(folder / "fit-check.json", checkpoints=checkpoints)
+    package = read(folder / "package-verified.json")
+    package["fit-check.json"] = fit_check
+    reseal(fixture, package=package, pins_update={"fit-check.json": fit_check})
+    with pytest.raises(ValueError, match="recorded checkpoint"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+def test_recorded_stop_rejects_duplicate_pinned_training_copy_digests(tmp_path):
+    fixture = copy_recorded(tmp_path)
+    folder = fixture["folder"]
+    shared = fixture["pins"]["fit0-branch.pt"]
+    fit_check = put(folder / "fit-check.json", checkpoints=[shared, shared])
+    package = read(folder / "package-verified.json")
+    package.update(
+        {
+            "fit-check.json": fit_check,
+            "fit0-branch.pt": shared,
+            "fit1-branch.pt": shared,
+        }
+    )
+    reseal(
+        fixture,
+        package=package,
+        pins_update={
+            "fit-check.json": fit_check,
+            "fit1-branch.pt": shared,
+        },
+    )
+    with pytest.raises(ValueError, match="recorded checkpoint"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
     assert not (tmp_path / "dispatch/continuation").exists()
 
 
@@ -738,6 +1024,7 @@ def test_recorded_completed_batch_holds_without_dispatch(
         "post-lead/accepted.json",
         "post-review/accepted.json",
         "kb-receipt.json",
+        "signoff.json",
         "admission.json",
         "resolution.json",
         "package-verified.json",
@@ -751,7 +1038,8 @@ def test_recorded_stop_rejects_missing_receipt(tmp_path, name):
 
 
 @pytest.mark.parametrize(
-    "target", ["admission", "review", "package", "schedule", "resolution"]
+    "target",
+    ["admission", "review", "package", "schedule", "resolution", "signoff"],
 )
 def test_recorded_stop_rejects_tampered_receipt(tmp_path, target):
     fixture = recorded(tmp_path, guidance="r101a synthetic")
@@ -777,6 +1065,8 @@ def test_recorded_stop_rejects_tampered_receipt(tmp_path, target):
             item="synthetic-knowledge",
             digest=fixture["pins"]["release.json"],
         )
+    elif target == "signoff":
+        put(folder / "signoff.json", changed=True)
     else:
         put(folder / "resolution.json", changed=True)
     with pytest.raises(ValueError):
@@ -786,30 +1076,9 @@ def test_recorded_stop_rejects_tampered_receipt(tmp_path, target):
 def test_recorded_stop_rejects_unsealed_package_entry(tmp_path):
     fixture = recorded(tmp_path, guidance="r101a synthetic")
     folder = fixture["folder"]
-    pins = dict(fixture["pins"])
     package = read(folder / "package-verified.json")
     package["admission.json"] = "0" * 64
-    pins["package-verified.json"] = put(folder / "package-verified.json", **package)
-    signoff = put(
-        folder / "signoff.json",
-        round=fixture["rid"],
-        pins=pins,
-        summary="synthetic record",
-    )
-    proof = put(
-        folder / "evidence_receipt.json",
-        round=fixture["rid"],
-        pins=pins,
-        summary="synthetic record",
-        signoff=signoff,
-    )
-    put(
-        folder / "kb-receipt.json",
-        round=fixture["rid"],
-        item="synthetic-knowledge",
-        retrieved=True,
-        knowledge=proof,
-    )
+    reseal(fixture, package=package)
     with pytest.raises(ValueError, match="package"):
         cycle.run(tmp_path, fixture["team"], execute=True)
 
