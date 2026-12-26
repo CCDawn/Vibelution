@@ -12,7 +12,7 @@ import type { KeyboardEvent, RefObject } from "react";
 
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 
-import { VIconButton, VInput } from "../vui";
+import { VButton, VIconButton, VInput } from "../vui";
 import styles from "./ConversationFindBar.styles";
 
 export type ConversationFindBarLabels = {
@@ -36,6 +36,12 @@ export type ConversationFindBarProps = {
   onPrevious: () => void;
   onNext: () => void;
   onClose: () => void;
+  history?: {
+    loaded: number;
+    loading: boolean;
+    zh: boolean;
+    loadEarlier?: () => void;
+  };
 };
 
 function handleFindBarInputKeyDown(
@@ -71,6 +77,7 @@ export function ConversationFindBar({
   onPrevious,
   onNext,
   onClose,
+  history,
 }: ConversationFindBarProps) {
   const hasMatches = matchCount > 0;
   const currentDisplay = hasMatches ? activeIndex + 1 : 0;
@@ -134,6 +141,24 @@ export function ConversationFindBar({
           icon={<X size={14} aria-hidden="true" />}
         />
       </div>
+      {history && (
+        <div className={styles.history} data-conversation-find-history="">
+          <span role="status">{history.zh
+            ? "已载入 " + history.loaded + " 条"
+            : history.loaded + " messages loaded"}</span>
+          {history.loadEarlier ? (
+            <VButton density="compact" type="button" variant="ghost"
+              isDisabled={history.loading}
+              onPress={() => {
+                history.loadEarlier?.();
+                inputRef?.current?.focus({ preventScroll: true });
+              }}>
+              {history.loading ? (history.zh ? "正在加载…" : "Loading…")
+                : (history.zh ? "继续查找更早消息" : "Search earlier messages")}
+            </VButton>
+          ) : <span>{history.zh ? "已到最早消息" : "Start of history"}</span>}
+        </div>
+      )}
     </div>
   );
 }

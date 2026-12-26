@@ -51,6 +51,7 @@ export type ConversationFindIndex = {
 
 /** 每消息缓存的条目：签名 + 不带 globalIndex/messageOrder 的命中列表（重建时重新编号）。 */
 type CachedConversationFindMessage = {
+  query: string;
   signature: string;
   matches: Array<Omit<ConversationFindMatch, "globalIndex" | "messageOrder">>;
 };
@@ -199,12 +200,12 @@ export function buildConversationFindIndex(
     if (cache) {
       const signature = buildConversationFindMessageSignature(message);
       const cached = cache.get(messageId);
-      if (cached && cached.signature === signature) {
+      if (cached && cached.query === normalizedQuery && cached.signature === signature) {
         rowMatches = cached.matches;
         reused = true;
       } else {
         rowMatches = scanConversationFindMessage(message, normalizedQuery);
-        cache.set(messageId, { signature, matches: rowMatches });
+        cache.set(messageId, { query: normalizedQuery, signature, matches: rowMatches });
       }
     } else {
       rowMatches = scanConversationFindMessage(message, normalizedQuery);

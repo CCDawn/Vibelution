@@ -59,6 +59,7 @@ def query_session_summaries(
     sort: str = "updatedAt_desc",
     agent_by_id: Mapping[str, Mapping[str, Any]] | None = None,
     agent_ids: Sequence[str] = (),
+    session_ids: Sequence[str] = (),
 ) -> dict[str, Any] | None:
     if directory_runtime.wait_for_directory_startup(
         timeout=directory_runtime.LIST_QUERY_STARTUP_WAIT_SECONDS,
@@ -75,6 +76,13 @@ def query_session_summaries(
     normalized_session_kind = str(session_kind or "").strip().lower()
     normalized_state = str(state or "").strip().lower()
     normalized_sort = s._normalize_session_query_sort(sort)
+    normalized_session_ids = tuple(
+        dict.fromkeys(
+            str(item or "").strip()
+            for item in session_ids
+            if str(item or "").strip()
+        )
+    )
     agent_by_id = (
         dict(agent_by_id)
         if agent_by_id is not None
@@ -101,6 +109,41 @@ def query_session_summaries(
     runtime_statuses = _session_runtime_status_snapshot()
     agent_inbox_pending_count_cache: dict[str, int] = {}
     _, experiment_bindings = _chat_state_directory_overlay()
+    if normalized_session_ids:
+        page = store.repository.list_directory_page(
+            agent_id=normalized_agent_id,
+            session_kind=normalized_session_kind,
+            status=normalized_state,
+            query=normalized_query,
+            include_hidden=include_hidden,
+            matching_agent_ids=matching_agent_ids,
+            agent_ids=agent_ids,
+            session_ids=normalized_session_ids,
+            limit=normalized_limit,
+        )
+        summaries = [
+            _summary_from_directory_row(
+                row,
+                agent_by_id=agent_by_id,
+                experiment_binding=experiment_bindings.get(
+                    str(row.get("sessionId") or "").strip()
+                ),
+                runtime_statuses=runtime_statuses,
+                agent_inbox_pending_count_cache=agent_inbox_pending_count_cache,
+            )
+            for row in page["rows"]
+        ]
+        summaries = _filter_user_directory_summaries(
+            summaries,
+            include_hidden=include_hidden,
+        )
+        # Exact-id batches do not synthesize every Agent-directory stub.
+        # Unresolved rows remain for the caller's Agent-scoped fallback.
+        return {
+            "items": _with_terminal_states(summaries, store=store),
+            "nextCursor": "",
+            "totalEstimate": len(summaries),
+        }
     if normalized_query:
         return _query_session_summaries_with_body_search(
             store=store,

@@ -23,6 +23,13 @@ export type ChatRouteSelection =
   | { kind: "bare" }
   | { kind: "invalid"; reason: string };
 
+export const TASK_CENTER_HREF = "/chat?taskCenter=1";
+
+export function isTaskCenterEntry(pathname: string, search: string) {
+  return pathname === "/chat" && new URLSearchParams(search).get("taskCenter") === "1"
+    && parseChatRouteSelection(search).kind === "bare";
+}
+
 /** Explicit Project Agent Bus route target (not a local sentinel). */
 export const PROJECT_AGENT_BUS_ROOM_ID = "__project_agent_bus__";
 
@@ -54,6 +61,7 @@ export function serializeChatRouteSelection(search: string, selection: ChatRoute
   const params = new URLSearchParams(search);
   params.delete("session");
   params.delete("room");
+  if (selection.kind !== "bare") params.delete("taskCenter");
   if (selection.kind === "session") {
     params.set("session", selection.sessionId);
   } else if (selection.kind === "room") {

@@ -189,9 +189,10 @@ import { PlatformVersionBadge } from "./PlatformVersionBadge";
 import { getPageInstanceId } from "./pageInstance";
 import { useShellStore } from "../store/shellStore";
 import styles from "./AppShell.styles";
-import { shareRuntimeSummaryIfOnlyVolatileChanged } from "./runtimeSummaryQueryShare";
+import { runtimeSummaryInterval, shareRuntimeSummaryIfOnlyVolatileChanged } from "./runtimeSummaryQueryShare";
 import { useChatStartupPrefetch } from "./useChatStartupPrefetch";
 import { useChatRouteSelection } from "../routes/chat/useChatRouteSelection";
+import { TASK_CENTER_HREF } from "../routes/chat/chatSelectionProjection";
 import { CompanionDesktopAttention } from "../routes/companions/CompanionDesktopAttention";
 import { SpecialistAgentMenu } from "./SpecialistAgentMenu";
 import { HumanAttentionNotifier } from "../routes/personalAssistant/HumanAttentionNotifier";
@@ -1227,7 +1228,10 @@ export function AppShell() {
         timeoutMs: RUNTIME_SUMMARY_TIMEOUT_MS,
       }),
     enabled: shellBackgroundReady || lifecycleControlActive || activeWorkOpen,
-    refetchInterval: runtimeRefetchInterval,
+    refetchInterval: query => runtimeSummaryInterval(
+      runtimeRefetchInterval, query.state.data,
+      lifecycleControlActive || activeWorkOpen || shellStartupWarmupActive || Boolean(query.state.error),
+    ),
     refetchIntervalInBackground: shellStartupWarmupActive,
     // Heartbeat-only field churn must not re-render the whole shell + route tree.
     structuralSharing: shareRuntimeSummaryIfOnlyVolatileChanged,
@@ -1364,6 +1368,8 @@ export function AppShell() {
   backendPidAtRestartRef.current = Number(backendHealthQuery.data?.pid || workbench?.backendPid || 0);
   const shutdownInFlight = workbench?.desiredState === "closed" && workbench?.observedState !== "closed";
   const chatEnabled = isWorkbenchDomainEnabled(configQuery.data, "chat");
+  // Chat already has an in-place task center toggle in its session toolbar.
+  const showTaskCenterLink = chatEnabled && location.pathname !== "/chat";
   const settingsLabel = lang === "en" ? "Settings" : "设置";
   const settingsAndToolsLabel = settingsLabel;
   const activeConversationsLabel = lang === "en" ? "Active conversations" : "进行中的会话";
@@ -3357,12 +3363,23 @@ export function AppShell() {
         <PlatformVersionBadge health={backendHealthQuery.data} lang={lang} freshnessAction={effectiveAction} />
         </div>
         <div className={styles.activeWorkSlot} data-shell-group="active-work">
+          {showTaskCenterLink && (
+            <VRouteLinkButton chrome="shell-nav" className={styles.taskCenterLink} to={TASK_CENTER_HREF}
+              onPointerEnter={() => preloadChatRouteForNav("pointerenter")}
+              onFocus={() => preloadChatRouteForNav("focus")}
+              onClick={event => handlePrimaryNavClick(event, TASK_CENTER_HREF)}>
+              {lang === "zh" ? "任务中心" : "Task center"}
+            </VRouteLinkButton>
+          )}
           <VPopover
             open={activeWorkOpen}
             onOpenChange={(open) => {
               clearPopoverSwitchTimer();
               setActiveWorkOpen(open);
-              if (open) closeUtilityMenu();
+              if (open) {
+                closeUtilityMenu();
+                if (Date.now() - runtimeQuery.dataUpdatedAt >= 5_000) void runtimeQuery.refetch({ cancelRefetch: false });
+              }
             }}
             align="end"
             side="bottom"
@@ -3385,7 +3402,7 @@ export function AppShell() {
               >
                 <span className={styles.activeWorkTriggerContent}>
                   <span className={`${styles.activeWorkTriggerDot} ${systemToneToDotClass(effectivePrimaryStatusCard.tone)}`} aria-hidden="true" />
-                  <span className="max-[480px]:sr-only">{lang === "en" ? "Tasks" : "任务"}</span>
+                  {!showTaskCenterLink && <span className="max-[480px]:sr-only">{lang === "en" ? "Tasks" : "任务"}</span>}
                   <strong>{activeWorkCountDisplay}</strong>
                   <ChevronDown size={13} aria-hidden="true" />
                 </span>
@@ -3401,6 +3418,11 @@ export function AppShell() {
                     ? (lang === "en" ? "Checking" : "正在检查")
                     : `${activeWorkCountDisplay} ${t("activeWorkCountSuffix")}`}</span>
               </div>
+              {chatEnabled && (
+                <VRouteLinkButton chrome="shell-nav" to={TASK_CENTER_HREF} onClick={() => setActiveWorkOpen(false)}>
+                  {lang === "zh" ? "打开任务中心" : "Open task center"}
+                </VRouteLinkButton>
+              )}
               {activeWorkIndicator?.items.length || taskMenuRuntimeTasks.length ? (
                 <ul className={styles.activeWorkDetailList}>
                   {activeWorkIndicator?.items.map(renderActiveWorkItem)}

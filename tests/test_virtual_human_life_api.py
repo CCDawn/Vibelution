@@ -1292,7 +1292,7 @@ def test_companion_activity_reuses_hidden_native_session_summary(monkeypatch) ->
             "activityStamp": "turn:turn-nora-1:turn_completed",
         }
     }
-    assert calls == [{"limit": 100}]
+    assert calls == [{"limit": 100, "session_ids": ["session-nora"]}]
 
 
 def test_companion_activity_batches_one_query_across_companions(monkeypatch) -> None:
@@ -1390,7 +1390,9 @@ def test_companion_activity_batches_one_query_across_companions(monkeypatch) -> 
         },
     }
     # One batched page replaces the per-companion query round trip.
-    assert calls == [{"limit": 100}]
+    assert calls == [{"limit": 100, "session_ids": [
+        "session-nora-batch", "session-ivy-batch", "session-sage-batch",
+    ]}]
 
 
 def test_companion_activity_rows_are_memoized_per_binding_set(monkeypatch) -> None:
@@ -1495,7 +1497,9 @@ def test_companion_activity_falls_back_to_agent_scoped_query_on_page_miss(monkey
         }
     }
     assert calls == [
-        {"limit": 100},
+        {"limit": 100, "session_ids": [
+            "session-nora-fallback", "session-ivy-direct", "session-missing",
+        ]},
         {"limit": 1, "agent_id": "agent-nora"},
         {"limit": 1, "agent_id": "agent-ivy"},
         {"limit": 1, "agent_id": "agent-missing"},

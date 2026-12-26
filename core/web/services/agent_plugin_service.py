@@ -162,8 +162,8 @@ def _agent_scoped_session_row(agent_id: str, session_id: str) -> dict[str, Any] 
     """Resolve one Agent's direct-session row through the agent-scoped query.
 
     This is the original per-companion read: the agent-scoped query injects
-    hidden or directory-stub direct sessions that a global page cannot show, so
-    it stays the authority whenever the batched page cannot decide.
+    hidden or directory-stub direct sessions that the global exact-id batch
+    cannot show, so it stays the authority whenever that batch cannot decide.
     """
 
     from .session_service import query_sessions
@@ -183,27 +183,65 @@ def _agent_scoped_session_row(agent_id: str, session_id: str) -> dict[str, Any] 
             for item in list(payload.get("items") or [])
             if isinstance(item, dict)
             and str(item.get("id") or "").strip() == session_id
+            and str(item.get("agentId") or agent_id).strip() == agent_id
         ),
         None,
     )
 
 
+def _batch_session_activity_rows(
+    selected_rows: list[dict[str, str]],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Resolve requested Agent/session pairs in exact-id batches."""
+
+    from .session_service import _SESSION_QUERY_MAX_LIMIT, query_sessions
+
+    if not selected_rows:
+        return {}
+    requested_pairs = {
+        (selected["agentId"], selected["sessionId"])
+        for selected in selected_rows
+    }
+    session_ids = list(
+        dict.fromkeys(selected["sessionId"] for selected in selected_rows)
+    )
+    chunk_size = max(1, int(_SESSION_QUERY_MAX_LIMIT))
+    rows_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    for offset in range(0, len(session_ids), chunk_size):
+        chunk = session_ids[offset:offset + chunk_size]
+        chunk_set = set(chunk)
+        try:
+            payload = query_sessions(limit=chunk_size, session_ids=chunk)
+        except Exception as exc:  # noqa: BLE001 - unresolved rows fall back below
+            logger.warning(
+                "Companion Session activity batch projection unavailable: %s",
+                type(exc).__name__,
+            )
+            continue
+        if not isinstance(payload, dict):
+            continue
+        for item in list(payload.get("items") or []):
+            if not isinstance(item, dict):
+                continue
+            pair = (
+                str(item.get("agentId") or "").strip(),
+                str(item.get("id") or "").strip(),
+            )
+            if pair[1] in chunk_set and pair in requested_pairs:
+                rows_by_pair[pair] = item
+    return rows_by_pair
+
+
 def _native_session_activity_by_id(
     companion_rows: list[dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    """Read the native Session summary projection without changing its index rules.
+    """Read native Session activity by exact id, then scoped misses only.
 
-    One agent-set page replaces the per-companion ``query_sessions`` round trip:
-    items arrive in ``updatedAt_desc`` order, so the first row of an agent's
-    group is that agent's newest session — exactly the row the per-agent
-    ``limit=1`` query used to return. A companion is resolved from the page only
-    when its direct session IS that newest row; every other case (page
-    truncation, hidden or stub-only direct sessions, direct session not the
-    newest) falls back to the agent-scoped query, so produced values are
-    identical to the per-companion reads this replaces.
+    The directory batch stays global and keeps its normal visibility rules.
+    Ownership is checked by the requested (agentId, id) pair; any miss,
+    mismatched owner, hidden/stub-only row or query failure keeps the existing
+    Agent-scoped fallback so permissions and response shape are unchanged.
     """
-
-    from .session_service import _SESSION_QUERY_MAX_LIMIT, query_sessions
 
     selected_rows = [
         {
@@ -215,38 +253,20 @@ def _native_session_activity_by_id(
         and str(row.get("agentId") or "").strip()
         and str(row.get("directSessionId") or "").strip()
     ]
+    # Results are keyed by session, so an ambiguous binding cannot safely
+    # supply either companion with an activity preview.
+    owners: dict[str, set[str]] = {}
+    for selected in selected_rows:
+        owners.setdefault(selected["sessionId"], set()).add(selected["agentId"])
+    selected_rows = [row for row in selected_rows if len(owners[row["sessionId"]]) == 1]
+    batch_rows = _batch_session_activity_rows(selected_rows)
     activity_by_id: dict[str, dict[str, Any]] = {}
-    pending_rows = list(selected_rows)
-    if pending_rows:
-        try:
-            payload = query_sessions(limit=max(1, int(_SESSION_QUERY_MAX_LIMIT)))
-        except Exception as exc:  # noqa: BLE001 - a failed batch degrades to the per-agent reads below
-            logger.warning(
-                "Companion Session activity batch projection unavailable: %s",
-                type(exc).__name__,
-            )
-            payload = None
-        newest_by_agent: dict[str, dict[str, Any]] = {}
-        for item in list((payload or {}).get("items") or []):
-            if not isinstance(item, dict):
-                continue
-            owner = str(item.get("agentId") or "").strip()
-            if owner and owner not in newest_by_agent:
-                newest_by_agent[owner] = item
-        still_pending: list[dict[str, str]] = []
-        for selected in pending_rows:
-            agent_id = selected["agentId"]
-            session_id = selected["sessionId"]
-            newest = newest_by_agent.get(agent_id)
-            if newest is None or str(newest.get("id") or "").strip() != session_id:
-                still_pending.append(selected)
-                continue
-            activity_by_id[session_id] = _session_activity_row(newest, session_id=session_id)
-        pending_rows = still_pending
-    for selected in pending_rows:
+    for selected in selected_rows:
         agent_id = selected["agentId"]
         session_id = selected["sessionId"]
-        row = _agent_scoped_session_row(agent_id, session_id)
+        row = batch_rows.get((agent_id, session_id))
+        if row is None:
+            row = _agent_scoped_session_row(agent_id, session_id)
         if row is None:
             continue
         activity_by_id[session_id] = _session_activity_row(row, session_id=session_id)

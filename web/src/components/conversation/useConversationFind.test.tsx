@@ -134,11 +134,18 @@ describe("useConversationFind", () => {
 
   it("marks matched rows in the mounted timeline window and jumps through the virtualizer", async () => {
     vi.useFakeTimers();
-    const resultRef = await mount();
+    const onHistoryJump = vi.fn();
+    const scrollToIndex = vi.fn();
+    const resultRef = await mount({
+      onHistoryJump,
+      timelineVirtualizer: { scrollToIndex } as unknown as Virtualizer<HTMLDivElement, Element>,
+    });
     await act(async () => { keydown("f", document.body, { ctrl: true }); });
     await act(async () => { resultRef.current?.setQuery("部署流程"); });
     await act(async () => { vi.advanceTimersByTime(200); });
     await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    expect(onHistoryJump).toHaveBeenCalledBefore(scrollToIndex);
+    expect(scrollToIndex).toHaveBeenCalledWith(0, { align: "center" });
 
     const timeline = container?.querySelector("[data-conversation-message-id='u1']")?.parentElement;
     expect(timeline?.querySelectorAll("[data-conversation-find-match='true']").length).toBe(2);

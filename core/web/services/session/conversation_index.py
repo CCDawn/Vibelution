@@ -13,6 +13,7 @@ import json
 import re
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime
@@ -1310,6 +1311,7 @@ def query_sessions(
     sort: str = "updatedAt_desc",
     team_id: str = "",
     agent_by_id: dict[str, dict[str, Any]] | None = None,
+    session_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Return a paginated, filtered session summary payload."""
     s = _service()
@@ -1323,6 +1325,13 @@ def query_sessions(
     normalized_state = str(state or "").strip().lower()
     normalized_team_id = str(team_id or "").strip()
     normalized_sort = s._normalize_session_query_sort(sort)
+    normalized_session_ids = tuple(
+        dict.fromkeys(
+            str(item or "").strip()
+            for item in session_ids
+            if str(item or "").strip()
+        )
+    )
 
     def filter_payload(effective_cursor: int) -> dict[str, Any]:
         return {
@@ -1404,6 +1413,7 @@ def query_sessions(
             sort=normalized_sort,
             agent_by_id=agent_by_id,
             agent_ids=team_agent_ids,
+            session_ids=normalized_session_ids,
         )
     except Exception as exc:
         # A raising directory read used to vanish into the canonical fallback
@@ -1441,6 +1451,7 @@ def query_sessions(
         return payload
     if (
         catalog_mode == "read_preferred"
+        and not normalized_session_ids
         and not agent_direct_hidden_from_index
         and not normalized_team_id
     ):
@@ -1508,7 +1519,11 @@ def query_sessions(
                 elapsed_ms=s._elapsed_ms(started_at),
             )
             return payload
-    elif catalog_mode == "read_preferred" and agent_direct_hidden_from_index:
+    elif (
+        catalog_mode == "read_preferred"
+        and not normalized_session_ids
+        and agent_direct_hidden_from_index
+    ):
         # The catalog intentionally mirrors the user session index. A hidden
         # direct session remains canonical-only for its owning Agent query.
         catalog_status = "canonical_direct_session"
@@ -1523,12 +1538,14 @@ def query_sessions(
     ):
         sessions = [*sessions, agent_direct_summary]
 
+    requested_session_ids = set(normalized_session_ids)
     has_filters = bool(
         normalized_query
         or normalized_agent_id
         or normalized_session_kind
         or normalized_state
         or team_agent_ids
+        or requested_session_ids
     )
     if not has_filters and normalized_sort == "updatedAt_desc":
         filtered = sessions
@@ -1542,6 +1559,10 @@ def query_sessions(
                 agent_id=normalized_agent_id,
                 session_kind=normalized_session_kind,
                 state=normalized_state,
+            )
+            and (
+                not requested_session_ids
+                or str(item.get("id") or "").strip() in requested_session_ids
             )
             and (
                 not team_agent_ids
@@ -1582,7 +1603,7 @@ def query_sessions(
         "filters": filter_payload(start),
     }
     try:
-        if catalog_mode == "shadow":
+        if catalog_mode == "shadow" and not normalized_session_ids:
             from . import catalog_bridge
 
             comparison = catalog_bridge.run_session_query_shadow(

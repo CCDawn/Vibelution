@@ -55,7 +55,8 @@ const styles = {
   activeWorkPopoverContent:
     "vui-app-appshell activeWorkPopoverContent z-[95] w-[min(370px,calc(100vw-20px))] max-h-[min(400px,calc(100dvh-70px))] overflow-y-auto border-[var(--border-strong)] bg-[var(--shell-panel)] p-0 shadow-[var(--vui-shadow-soft)]",
   activeWorkSlot:
-    "vui-app-appshell activeWorkSlot min-w-0 shrink-0",
+    "vui-app-appshell activeWorkSlot flex items-center min-w-0 shrink-0",
+  taskCenterLink: "inline-flex items-center whitespace-nowrap !px-1 !text-vui-xs max-[480px]:!hidden",
   activeWorkStaleHeader:
     "vui-app-appshell activeWorkStaleHeader m-0 flex min-w-0 items-center gap-1.5 px-2 text-[var(--state-warning)] [&_span]:mt-0 [&_strong]:[font-size:var(--vui-font-xs)] [&_strong]:font-semibold",
   activeWorkStaleSection:

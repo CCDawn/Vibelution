@@ -639,7 +639,10 @@ export function useConversationTimelineFollow({
     }
     const handleScroll = (consumeProgrammatic = true) => {
       const previousScrollTop = lastTimelineScrollTopRef.current;
-      if (shouldLoadEarlierConversationMessages({
+      // A rebind at scrollTop=0 is not a scroll gesture. Only auto-fill a
+      // genuinely short viewport; history searches request their own pages.
+      if ((consumeProgrammatic || timeline.scrollHeight <= timeline.clientHeight)
+          && shouldLoadEarlierConversationMessages({
         clientHeight: timeline.clientHeight,
         hiddenMessageCount: hiddenHistorySignalCount,
         previousScrollTop,

@@ -37,6 +37,7 @@ export type UseConversationFindInput = {
   /** Modal mirrors: while either overlay is open, Esc belongs to the overlay. */
   previewImage: ConversationImagePreviewRequest | null;
   forkDialogMessage: ConversationMessage | null;
+  onHistoryJump?: () => void;
   /** Latest-closure scroll helper (the find jump pins bottom for live-tail rows). */
   scrollTimelineToBottom: (timeline: HTMLDivElement) => void;
 };
@@ -56,6 +57,7 @@ export function useConversationFind({
   previewImage,
   forkDialogMessage,
   scrollTimelineToBottom,
+  onHistoryJump,
 }: UseConversationFindInput) {
   const [conversationFindOpen, setConversationFindOpen] = useState(false);
   const [conversationFindQuery, setConversationFindQuery] = useState("");
@@ -266,15 +268,18 @@ export function useConversationFind({
     }
     const match = activeConversationFindMatch;
     if (!match) {
+      conversationFindJumpKeyRef.current = "";
       return undefined;
     }
     const jumpKey = `${conversationFindIndex.query}:${match.messageId}:${match.matchIndexInRow}`;
     if (conversationFindJumpKeyRef.current === jumpKey) {
       return undefined;
     }
-    conversationFindJumpKeyRef.current = jumpKey;
-    if (resolveConversationFindJumpPlan(match.messageOrder, liveTailStartIndex) === "virtual") {
-      timelineVirtualizer.scrollToIndex(match.messageOrder, { align: "center" });
+    const virtual = resolveConversationFindJumpPlan(match.messageOrder, liveTailStartIndex) === "virtual";
+    const seek = () => timelineVirtualizer.scrollToIndex(match.messageOrder, { align: "center" });
+    if (virtual) {
+      onHistoryJump?.();
+      seek();
     } else {
       const timeline = timelineRef.current;
       if (timeline) {
@@ -291,12 +296,16 @@ export function useConversationFind({
       const row = queryConversationFindRowElement(timelineRef.current, match.messageId);
       if (!row) {
         attempts += 1;
+        // A prepended page changes row measurements while the target mounts.
+        if (virtual && attempts % 3 === 0) seek();
         if (attempts <= CONVERSATION_FIND_JUMP_MAX_FRAMES) {
           frames.push(window.requestAnimationFrame(settle));
         }
         return;
       }
-      scrollConversationFindRowIntoView(row);
+      // Only deduplicate completed jumps. A rerender may cancel a pending frame.
+      conversationFindJumpKeyRef.current = jumpKey;
+      scrollConversationFindRowIntoView(row, virtual ? "auto" : "smooth");
       conversationFindFlashCancelRef.current?.();
       conversationFindFlashCancelRef.current = flashConversationFindRow(
         row,
@@ -315,6 +324,7 @@ export function useConversationFind({
     conversationFindIndex.query,
     activeConversationFindMatch,
     liveTailStartIndex,
+    onHistoryJump,
     timelineVirtualizer,
     timelineRef,
   ]);

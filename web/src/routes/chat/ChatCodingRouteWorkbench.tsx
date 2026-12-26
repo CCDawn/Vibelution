@@ -198,6 +198,7 @@ import {
 } from "./chatCodingRouteViewModel";
 import { ChatCenterSessionSurface } from "./ChatCenterSessionSurface";
 import centerSurfaceStyles from "./ChatCenterSessionSurface.styles";
+import { isTaskCenterEntry } from "./chatSelectionProjection";
 import type { ChatSessionBrowserProps } from "./ChatSessionBrowser";
 import { ChatCodingCenterTabs } from "./ChatCodingCenterTabs";
 import { ChatConversationIndexPanel } from "./ChatConversationIndexPanel";
@@ -542,6 +543,7 @@ export function ChatCodingRouteWorkbench() {
     editingSessionTitleRef.current = editingSessionTitle;
   }, [editingSessionTitle]);
 
+  const taskCenterEntry = isTaskCenterEntry(location.pathname, location.search);
   const [sessionBrowserOpen, setSessionBrowserOpen] = useState(false);
   useEffect(() => {
     setSessionBrowserOpen(false);
@@ -1548,7 +1550,7 @@ export function ChatCodingRouteWorkbench() {
     group: groupPanelActive,
   });
 
-  const sessionBrowserVisible = sessionBrowserOpen && !embeddedSurface && !verifiedCompanionMode && !groupPanelActive;
+  const sessionBrowserVisible = (taskCenterEntry || sessionBrowserOpen) && !embeddedSurface && !verifiedCompanionMode && !groupPanelActive;
   const {
     layoutRef,
     dragState,
@@ -2577,11 +2579,11 @@ export function ChatCodingRouteWorkbench() {
     if (chatRouteSelection.kind !== "bare") {
       return;
     }
-    if (!bareRouteBootstrapTarget) {
+    if (taskCenterEntry || !bareRouteBootstrapTarget) {
       return;
     }
     canonicalizeBareRoute(bareRouteBootstrapTarget);
-  }, [bareRouteBootstrapTarget, canonicalizeBareRoute, chatRouteSelection.kind, routeVisibleSessions]);
+  }, [taskCenterEntry, bareRouteBootstrapTarget, canonicalizeBareRoute, chatRouteSelection.kind, routeVisibleSessions]);
   const selectedChatAgentId = selectedAgentId || activeSessionAgentId || visibleChatAgents[0]?.agentId || "";
   const selectedChatAgent = selectedChatAgentId ? agentsById.get(selectedChatAgentId) : undefined;
 
@@ -3417,7 +3419,7 @@ export function ChatCodingRouteWorkbench() {
             setLeftRailCollapsed={setLeftRailCollapsed}
             conversationWorkspaceTab={conversationWorkspaceTab}
             sessionBrowserVisible={sessionBrowserVisible}
-            setSessionBrowserOpen={setSessionBrowserOpen}
+            setSessionBrowserOpen={taskCenterEntry ? () => navigate("/chat") : setSessionBrowserOpen}
             headerExportVisible={headerExportVisible}
             conversationModel={conversationModel}
             tokenSpeedModelKey={JSON.stringify([turnModelSelection, detail?.dialogueModelId, agentModel?.modelRef])}

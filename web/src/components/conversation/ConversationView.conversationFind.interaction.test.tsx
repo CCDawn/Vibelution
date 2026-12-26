@@ -138,6 +138,8 @@ describe("ConversationView find-in-transcript interaction", () => {
   async function renderFindHarness(options: {
     messages: ConversationMessage[];
     onStop?: () => void;
+    earlier?: () => void;
+    loading?: boolean;
     initialActionMode?: "send" | "stop";
   }) {
     const queryClient = new QueryClient({
@@ -157,6 +159,9 @@ describe("ConversationView find-in-transcript interaction", () => {
             title="Session"
             phase="ready"
             messages={options.messages}
+            hasEarlierMessages={Boolean(options.earlier)}
+            earlierMessagesLoading={options.loading}
+            onLoadEarlierMessages={options.earlier}
             showHeader={false}
             showSessionOverview={false}
             showComposer
@@ -197,6 +202,26 @@ describe("ConversationView find-in-transcript interaction", () => {
     textarea.focus();
     return textarea;
   }
+
+  it("loads earlier history only on request and keeps find focused", async () => {
+    const more = vi.fn();
+    const rendered = await renderFindHarness({ messages: [userMessage("one", "now")], earlier: more });
+    await openFindBarWithShortcut(composerTextarea(rendered), rendered);
+    expect(more).not.toHaveBeenCalled();
+    const load = rendered.querySelector<HTMLButtonElement>("[data-conversation-find-history] button")!;
+    expect(load).toBeTruthy();
+    await act(async () => { load.click(); });
+    expect(more).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(findInput(rendered));
+  });
+
+  it("disables history loading while the previous request is pending", async () => {
+    const more = vi.fn();
+    const rendered = await renderFindHarness({ messages: [userMessage("one", "now")], earlier: more, loading: true });
+    await openFindBarWithShortcut(composerTextarea(rendered), rendered);
+    const load = rendered.querySelector<HTMLButtonElement>("[data-conversation-find-history] button")!;
+    expect(load.disabled).toBe(true);
+  });
 
   it("opens with Ctrl+F from the focused composer and shows the match count", async () => {
     const rendered = await renderFindHarness({

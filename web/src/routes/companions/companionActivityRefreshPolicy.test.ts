@@ -85,3 +85,12 @@ describe("companionActivityRefreshPolicy", () => {
     expect(companionActivityFailureIntervalMs(99)).toBe(300_000);
   });
 });
+
+it("backs off an empty roster without slowing a newly bound companion", () => {
+  const state = createCompanionActivityRefreshState();
+  const update = (data: unknown[], dataUpdatedAt: number, errorUpdatedAt = 0) =>
+    resolveCompanionActivityRefetchInterval(state, { data, dataUpdatedAt, errorUpdatedAt });
+  expect(update([], 1)).toBe(120_000);
+  expect(update([], 1, 2)).toBe(30_000);
+  expect(update([{}], 3, 2)).toBe(30_000);
+});

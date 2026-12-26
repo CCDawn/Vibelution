@@ -63,3 +63,21 @@ function serializeRuntimeSummaryWithoutVolatile(summary: RuntimeSummary): string
   }
   return JSON.stringify(clone);
 }
+
+/** Health checks, lifecycle controls and active work keep their own faster cadence. */
+export function runtimeSummaryInterval(
+  interval: number | false,
+  data: RuntimeSummary | undefined,
+  urgent: boolean,
+): number | false {
+  // The backend also sets sessionNeedsResponse for a completed reply ("ready").
+  // Only known resting states can slow down, never a missing or active state.
+  if (!interval || urgent || !data?.workRuns?.active
+    || (data.sessionState !== "ready" && (data.sessionState !== "idle" || data.sessionNeedsResponse))
+    || data.runtimeTasks?.running?.length || data.lifecycleProof?.activeWorkRuns?.count
+    || Object.values(data.workRuns.active).some(Boolean)
+    || Object.values(data.workRuns.activeItems ?? {}).some(rows => rows?.length)) {
+    return interval;
+  }
+  return Math.max(interval, 15_000);
+}

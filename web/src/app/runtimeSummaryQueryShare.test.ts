@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeSummary } from "../api/types";
 import {
   runtimeSummaryEqualIgnoringVolatile,
+  runtimeSummaryInterval,
   shareRuntimeSummaryIfOnlyVolatileChanged,
 } from "./runtimeSummaryQueryShare";
 
@@ -64,4 +65,22 @@ describe("runtimeSummaryQueryShare", () => {
     const next = baseSummary();
     expect(shareRuntimeSummaryIfOnlyVolatileChanged(undefined, next)).toBe(next);
   });
+});
+
+it("slows only confirmed idle summaries and never wakes disabled timers", () => {
+  const idle = baseSummary({ workRuns: { active: {} }, sessionState: "idle", sessionNeedsResponse: false });
+  expect(runtimeSummaryInterval(5000, idle, false)).toBe(15000);
+  expect(runtimeSummaryInterval(5000, { ...idle, sessionState: "ready", sessionNeedsResponse: true }, false)).toBe(15000);
+  expect(runtimeSummaryInterval(5000, { ...idle, sessionState: "running" }, false)).toBe(5000);
+  expect(runtimeSummaryInterval(false, idle, false)).toBe(false);
+  expect(runtimeSummaryInterval(30000, idle, false)).toBe(30000);
+  expect(runtimeSummaryInterval(1000, idle, true)).toBe(1000);
+  expect(runtimeSummaryInterval(5000, undefined, false)).toBe(5000);
+  for (const change of [
+    { sessionNeedsResponse: true },
+    { workRuns: { active: { chat_turn: {} } } },
+    { workRuns: { active: {}, activeItems: { formal_review: [{}] } } },
+    { runtimeTasks: { running: [{}] } },
+    { lifecycleProof: { activeWorkRuns: { count: 1 } } },
+  ]) expect(runtimeSummaryInterval(5000, baseSummary({ ...idle, ...change }), false)).toBe(5000);
 });

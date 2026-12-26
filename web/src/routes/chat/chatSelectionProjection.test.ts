@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   chatSelectionStorageKey,
+  isTaskCenterEntry,
+  serializeChatRouteSelection,
   parseChatSelectionSearch,
   reconcileChatSelection,
   resolveChatSelection,
@@ -12,6 +14,15 @@ import {
 } from "./chatSelectionProjection";
 
 describe("chat selection projection", () => {
+  it("opens the task center only on bare chat and clears it on a direct selection", () => {
+    expect(isTaskCenterEntry("/chat", "?taskCenter=1")).toBe(true);
+    expect(isTaskCenterEntry("/finance", "?taskCenter=1")).toBe(false);
+    expect(isTaskCenterEntry("/chat", "?taskCenter=1&room=x")).toBe(false);
+    expect(isTaskCenterEntry("/chat", "?taskCenter=1&session=x")).toBe(false);
+    expect(serializeChatRouteSelection("?taskCenter=1&filter=a", { kind: "session", sessionId: "x" }))
+      .toBe("?filter=a&session=x");
+  });
+
   const sessionsById = new Map([
     ["session-gpt", "agent-gpt"],
     ["session-luna", "agent-luna"],

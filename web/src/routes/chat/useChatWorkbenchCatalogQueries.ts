@@ -30,7 +30,7 @@ import type {
   SessionSummary,
 } from "../../api/types";
 import { useAdaptivePollingResolver, type PollingQuery } from "../../app/pollingPolicy";
-import { shareRuntimeSummaryIfOnlyVolatileChanged } from "../../app/runtimeSummaryQueryShare";
+import { runtimeSummaryInterval, shareRuntimeSummaryIfOnlyVolatileChanged } from "../../app/runtimeSummaryQueryShare";
 import {
   ACTIVE_BACKGROUND_SYNC_POLL_MS,
   type ChatLiveQueryPolicy,
@@ -70,7 +70,7 @@ function runtimeSummaryQueryPinned(query: PollingQuery): boolean {
   if (!runtime) {
     return false;
   }
-  if (runtime.sessionNeedsResponse === true || chatTurnSessionIdsFromRuntime(runtime).length > 0) {
+  if ((runtime.sessionNeedsResponse === true && runtime.sessionState !== "ready") || chatTurnSessionIdsFromRuntime(runtime).length > 0) {
     return true;
   }
   const activeItems = runtime.workRuns?.activeItems;
@@ -225,7 +225,10 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     queryKey: queryKeys.runtimeSummary(),
     queryFn: ({ signal }) => fetchRuntimeSummary({ signal }),
     enabled: runtimeStatusPollingEnabled,
-    refetchInterval: runtimePollingResolver,
+    refetchInterval: query => runtimeSummaryInterval(
+      runtimePollingResolver(query), query.state.data,
+      chatStartupWarmupActive || Boolean(query.state.error) || runtimeSummaryQueryPinned(query),
+    ),
     refetchIntervalInBackground: chatSecondaryPollPolicy.secondaryRefetchIntervalInBackground,
     structuralSharing: shareRuntimeSummaryIfOnlyVolatileChanged,
   });

@@ -686,6 +686,7 @@ class SessionDao:
         include_hidden: bool = False,
         matching_agent_ids: Sequence[str] = (),
         agent_ids: Sequence[str] = (),
+        session_ids: Sequence[str] = (),
         limit: int = 50,
         before: tuple[int, str] | tuple[int, str, int | None] | None = None,
     ) -> dict[str, Any]:
@@ -705,6 +706,17 @@ class SessionDao:
             placeholders = ",".join("?" for _ in scoped_agent_ids)
             where.append(f"agent_id IN ({placeholders})")
             parameters.extend(scoped_agent_ids)
+        scoped_session_ids = tuple(
+            dict.fromkeys(
+                str(item or "").strip()
+                for item in session_ids
+                if str(item or "").strip()
+            )
+        )
+        if scoped_session_ids:
+            placeholders = ",".join("?" for _ in scoped_session_ids)
+            where.append(f"session_id IN ({placeholders})")
+            parameters.extend(scoped_session_ids)
         normalized_kind = str(session_kind or "").strip().lower()
         if normalized_kind:
             where.append("LOWER(session_kind)=?")

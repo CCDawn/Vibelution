@@ -11,11 +11,15 @@ function fb(key: string, ...classNames: string[]) {
 const styles = {
   host: fb(
     "host",
-    "absolute right-3 top-2 z-30 flex min-w-0 max-w-[calc(100%-1.5rem)]",
+    "absolute right-3 top-2 z-30 flex flex-col min-w-0 max-w-[calc(100%-1.5rem)]",
   ),
   bar: fb(
     "bar",
     "flex min-w-0 items-center gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--vui-border-subtle)_70%,transparent)] bg-[var(--vui-surface-popover)] px-2 py-1.5 shadow-[var(--vui-shadow-soft)] backdrop-blur-[10px]",
+  ),
+  history: fb(
+    "history",
+    "flex flex-wrap items-center justify-between gap-1 rounded-b-lg border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-popover)] px-2 py-1 text-vui-xs text-[color:var(--fg-secondary)]",
   ),
   input: fb(
     "input",

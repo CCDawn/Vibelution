@@ -889,6 +889,15 @@ export const ConversationView = React.memo(function ConversationView({
   // ResizeObserver 各自校正，收敛到真实高度即可。
   // Find-in-transcript（对话内查找）：状态、索引、导航、高亮与跳转全部在
   // useConversationFind 内，不跨 route 边界。
+  const suspendFollowForFind = useCallback(() => {
+    // A search result takes precedence over the tail and any pending reflow anchor.
+    readingViewportAnchorRef.current = null;
+    historyScrollAnchorRef.current = null;
+    historyAnchorCorrectingRef.current = null;
+    followLatestRef.current = false;
+    atBottomRef.current = false;
+    setIsAtBottom(false);
+  }, []);
   const {
     open: conversationFindOpen,
     query: conversationFindQuery,
@@ -903,6 +912,7 @@ export const ConversationView = React.memo(function ConversationView({
     handleNext: handleConversationFindNext,
   } = useConversationFind({
     sessionId,
+    onHistoryJump: suspendFollowForFind,
     t,
     historyMessages: streamingTimelineMessages.length ? timelineHistoryMessages : activeTimelineMessages,
     liveTailStartIndex: timelineLiveTailStartIndex,
@@ -1250,7 +1260,8 @@ export const ConversationView = React.memo(function ConversationView({
     displayMessages,
     earlierMessagesLoading,
     hasEarlierMessages,
-    hiddenHistorySignalCount,
+    // A search jump to the top row must not fetch another page implicitly.
+    hiddenHistorySignalCount: conversationFindOpen ? 0 : hiddenHistorySignalCount,
     onLoadEarlierMessages,
     visibleMessageCount,
     timelineLiveTailStartIndex,
@@ -1983,6 +1994,12 @@ export const ConversationView = React.memo(function ConversationView({
             onPrevious={handleConversationFindPrevious}
             onNext={handleConversationFindNext}
             onClose={closeConversationFind}
+            history={onLoadEarlierMessages ? {
+              loaded: displayMessages.length,
+              zh: lang === "zh",
+              loading: earlierMessagesLoading,
+              loadEarlier: hasEarlierMessages ? onLoadEarlierMessages : undefined,
+            } : undefined}
           />
         </React.Suspense>
       ) : null}

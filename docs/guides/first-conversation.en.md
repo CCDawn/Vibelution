@@ -15,6 +15,12 @@ This short path needs one Agent and one regular conversation. You do not need to
 3. Select that Agent and click the `+` beside its session tabs. The tooltip says `New session for current Agent`. You can also choose `New session` from the Agent actions menu.
 4. Send a text-only question in the message box, for example: `Based only on this conversation, introduce yourself and what you can help me with in three sentences. Do not use tools, access files, or browse the web.`
 
+## Reopen a task or find earlier messages
+
+Open Task center from the Chat toolbar and select a task to return to its conversation. On other pages, use the top bar. On narrow screens, select the task count and then Open task center. You can also press Ctrl+K and search for Task center.
+
+Press Ctrl+F in the conversation to search loaded messages. Use the earlier messages button to load one more page without clearing your query. The match count covers only loaded messages. Press Esc to close search.
+
 ## What success looks like and where to troubleshoot
 
 You should see your message and the Agent's text reply in the current conversation. You do not need to create a team or group chat for this first test.

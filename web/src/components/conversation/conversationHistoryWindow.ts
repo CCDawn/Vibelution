@@ -31,7 +31,8 @@ export function shouldLoadEarlierConversationMessages({
   scrollTop,
   thresholdPx,
 }: ConversationHistoryLoadInput) {
-  if (hiddenMessageCount <= 0) {
+  // An unmeasured or parked virtual viewport must not drain earlier pages.
+  if (hiddenMessageCount <= 0 || clientHeight <= 0 || scrollHeight <= 0) {
     return false;
   }
   if (scrollHeight <= clientHeight) {

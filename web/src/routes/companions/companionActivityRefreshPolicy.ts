@@ -62,7 +62,7 @@ export function companionActivityFailureIntervalMs(consecutiveFailures: number):
  */
 export function resolveCompanionActivityRefetchInterval(
   state: CompanionActivityRefreshState,
-  queryState: Pick<Query["state"], "dataUpdatedAt" | "errorUpdatedAt">,
+  queryState: Pick<Query["state"], "dataUpdatedAt" | "errorUpdatedAt"> & { data?: unknown },
 ): number {
   if (queryState.errorUpdatedAt > state.lastFailureAt) {
     state.lastFailureAt = queryState.errorUpdatedAt;
@@ -70,6 +70,10 @@ export function resolveCompanionActivityRefetchInterval(
   } else if (queryState.dataUpdatedAt > state.lastSuccessAt) {
     state.lastSuccessAt = queryState.dataUpdatedAt;
     state.consecutiveFailures = 0;
+  }
+  // An empty roster has no sessions to notify. Recheck occasionally for new bindings.
+  if (!state.consecutiveFailures && Array.isArray(queryState.data) && !queryState.data.length) {
+    return 120_000;
   }
   return companionActivityFailureIntervalMs(state.consecutiveFailures);
 }

@@ -154,6 +154,14 @@ describe("conversation find index", () => {
     ]);
   });
 
+  it("never reuses matches or misses from a different search term", () => {
+    const cache = createConversationFindIndexCache();
+    const messages = [assistantMessage("a1", [{ kind: "answer", id: "m1", text: "晚霞" }])];
+    expect(buildConversationFindIndex(messages, "晚霞", { cache }).matchCount).toBe(1);
+    expect(buildConversationFindIndex(messages, "松风", { cache }).matchCount).toBe(0);
+    expect(buildConversationFindIndex(messages, "晚霞", { cache }).matchCount).toBe(1);
+  });
+
   it("re-stamps messageOrder after prepend so cached matches never drift", () => {
     const cache = createConversationFindIndexCache();
     const later = [assistantMessage("a2", [{ kind: "answer", id: "m2", text: "needle two" }])];

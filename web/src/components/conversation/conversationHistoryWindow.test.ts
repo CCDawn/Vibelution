@@ -11,6 +11,13 @@ import {
 } from "./conversationHistoryWindow";
 
 describe("conversation history window loading", () => {
+  it("does not request earlier pages in an unmeasured viewport", () => {
+    expect(shouldLoadEarlierConversationMessages({
+      clientHeight: 0, hiddenMessageCount: 1, previousScrollTop: 0,
+      scrollHeight: 0, scrollTop: 0, thresholdPx: 56,
+    })).toBe(false);
+  });
+
   it("loads earlier messages when hidden history exists but the current window cannot scroll upward", () => {
     expect(shouldLoadEarlierConversationMessages({
       clientHeight: 720,

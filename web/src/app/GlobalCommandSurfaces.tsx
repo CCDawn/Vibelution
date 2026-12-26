@@ -33,7 +33,7 @@ import {
 import { isAppleKeyboardPlatform } from "../shortcuts/platform";
 import { useGlobalShortcuts } from "../shortcuts/useGlobalShortcuts";
 import { requestSessionIndexSearch } from "../shortcuts/sessionSearchDispatch";
-import { serializeChatRouteSelection } from "../routes/chat/chatSelectionProjection";
+import { serializeChatRouteSelection, TASK_CENTER_HREF } from "../routes/chat/chatSelectionProjection";
 import { useSessionSearchQuery } from "../routes/useSessionSearchQuery";
 import { isWorkbenchDomainEnabled } from "./workbenchContract";
 import {
@@ -151,7 +151,8 @@ export function GlobalCommandSurfaces() {
       }));
     }
     const navItems: { to: string; label: string; keywords: string }[] = [
-      ...(chatEnabled ? [{ to: "/chat", label: t("navChat"), keywords: "chat 对话 会话" }] : []),
+      ...(chatEnabled ? [{ to: "/chat", label: t("navChat"), keywords: "chat 对话 会话" },
+        { to: TASK_CENTER_HREF, label: lang === "zh" ? "任务中心" : "Task center", keywords: "tasks approvals 待审批 待继续 异常 全部会话" }] : []),
       ...(chatEnabled
         ? [{ to: "/finance", label: lang === "zh" ? "炒股智能体" : "Investment assistant", keywords: "finance 金融 炒股" }, { to: "/companions", label: t("navCompanions"), keywords: "companions 伴侣 虚拟人" }]
         : []),
