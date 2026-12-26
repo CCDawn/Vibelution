@@ -478,6 +478,11 @@ def test_completion_feed_uses_cached_or_indexed_rows_without_listing(monkeypatch
     monkeypatch.setattr(activity_snapshot, "_read_completion_events", lambda sid: [
         SimpleNamespace(turn_id="turn-s", event_type="turn_completed", status="completed", timestamp=NOW.isoformat())
     ])
-    snapshot = activity_snapshot.get_activity_snapshot(now=NOW, view="completions")
+    # A turn settling just after the 30s attention cache refresh must still be
+    # eligible on the next poll, after the desktop animation has expired.
+    snapshot = activity_snapshot.get_activity_snapshot(now=NOW + timedelta(seconds=38), view="completions")
+    expired = activity_snapshot.get_activity_snapshot(now=NOW + timedelta(seconds=61), view="completions")
+    assert not expired.activity["sessions"]
+    assert not activity_snapshot._is_recent_completion(NOW.isoformat(), now=NOW + timedelta(seconds=38))
     assert snapshot.sessions == sessions
     assert [row["completionIdentity"] for row in snapshot.activity["sessions"]] == ["turn-s"]

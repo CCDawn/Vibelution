@@ -19,6 +19,9 @@ from .session.timebase import parse_timestamp_utc
 from .session.tool_approvals import list_tool_approval_requests
 
 _COMPLETION_PULSE_SECONDS = 15.0
+# Cover the 30s attention cache and the following foreground poll. The
+# notification ledger deduplicates by terminal turn, never by this window.
+_NOTIFICATION_WINDOW_SECONDS = 60.0
 _ERROR_ATTENTION_SECONDS = 300.0
 _TONE_PRIORITY = {"approval": 0, "error": 1, "running": 2, "completed": 3, "idle": 4}
 _COMPLETION_RECEIPT_LIMIT = 1024
@@ -101,6 +104,7 @@ def get_activity_snapshot(
             needs_approval=needs_approval,
             now=observed_at,
             completion_at=completion.get("completedAt", ""),
+            completion_window=_NOTIFICATION_WINDOW_SECONDS if view == "completions" else _COMPLETION_PULSE_SECONDS,
         )
         if tone == "idle":
             continue
@@ -162,6 +166,7 @@ def _resolve_tone(
     needs_approval: bool,
     now: datetime,
     completion_at: str = "",
+    completion_window: float = _COMPLETION_PULSE_SECONDS,
 ) -> str:
     if needs_approval:
         return "approval"
@@ -173,7 +178,7 @@ def _resolve_tone(
         return "running"
     if state["outcome"] == "failed":
         return "error"
-    if state["outcome"] == "completed" and _is_recent_completion(completion_at, now=now):
+    if state["outcome"] == "completed" and _is_recent_completion(completion_at, now=now, window=completion_window):
         return "completed"
     return "idle"
 
@@ -255,12 +260,12 @@ def _read_completion_events(session_id: str) -> list[Any]:
     return events
 
 
-def _is_recent_completion(completed_at: str, *, now: datetime) -> bool:
+def _is_recent_completion(completed_at: str, *, now: datetime, window: float = _COMPLETION_PULSE_SECONDS) -> bool:
     timestamp = _parse_timestamp(completed_at)
     if timestamp is None:
         return False
     age_seconds = (now - timestamp).total_seconds()
-    return 0 <= age_seconds <= _COMPLETION_PULSE_SECONDS
+    return 0 <= age_seconds <= window
 
 
 def _parse_timestamp(value: Any) -> datetime | None:

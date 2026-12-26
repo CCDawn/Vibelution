@@ -10,13 +10,13 @@
 - ``run_completed`` —— 科研工作流 run 到达终态 ``succeeded``。失败 run 已
   由 anomaly 通道覆盖，这里只报成功，不重复占用异常语义。
 - ``session_completed`` —— 会话一轮回答完成。复用共享活动快照的
-  ``completed`` 语气（本身就是 15s 脉冲）。
+  ``completed`` 语气，按终态回合去重。
 
 防刷屏策略（硬要求，三层）：
 
 1. 新鲜度窗口：派遣回执 / run 完成只报 ``COMPLETION_RECENCY_WINDOW_SECONDS``
    内到达的事件——重启应用、跨天账本重置都不会重放旧完成；会话完成沿用
-   共享快照的 15s 完成脉冲，天然只在完成瞬间可见。
+   共享快照的 60s 通知窗口，覆盖 30s 缓存和下一次前台轮询。
 2. 聚合 + 稳定 id：同一派遣多条回执只报一行（id 按派遣 messageId 聚合）、
    同一 run 一行；id 跨轮询稳定，web 层按天账本与壳层 60s 去重窗口都能
    压住 5s 一次的轮询重发。会话 id 携带 Journal Turn 身份：同一会话下一轮完成是
@@ -260,7 +260,7 @@ def collect_session_completed_attention(
 ) -> list[dict[str, str]]:
     """Sessions whose completing turn just settled, user-facing sessions only.
 
-    防刷屏：只有共享活动快照判定为 ``completed`` 语气（15s 完成脉冲）的
+    防刷屏：只有共享活动快照判定为 ``completed`` 语气的
     会话进入候选；child / 有父会话的研究扇出 worker 被排除——它们的每轮
     “完成”由 ``run_completed`` 在 run 级聚合承载，不逐轮刷屏。id 携带终态
     Turn 身份：同一轮重复轮询是同一 id（账本压住），下一轮完成是新的 id（应

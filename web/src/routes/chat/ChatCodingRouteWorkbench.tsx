@@ -1301,8 +1301,9 @@ export function ChatCodingRouteWorkbench() {
     sessionStreamDecisionSnapshotRef,
   });
 
+  // The task center has no selected conversation whose detail can settle.
   useReportWorkbenchStartupReady(
-    chatStartupDataReady,
+    chatStartupDataReady || (taskCenterEntry && (sessionsQuery.isSuccess || activeSessionBootstrapQuery.isSuccess)),
     [activeSessionBootstrapQuery, sessionsQuery, sessionDetailQuery, activeGroupRoomQuery, projectAgentBusQuery],
   );
 

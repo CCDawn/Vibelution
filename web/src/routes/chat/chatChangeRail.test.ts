@@ -212,6 +212,7 @@ describe("chat change rail wiring", () => {
     // A hidden session rail cannot host the notifications or changes panel.
     expect(workbench).toContain("const ordinaryChangeRail = !verifiedCompanionMode && !embeddedSurface && !sessionBrowserVisible;");
     expect(workbench).toContain("setProjectUtilityHost(ordinaryChangeRail)");
+    expect(workbench).toContain("taskCenterEntry && (sessionsQuery.isSuccess || activeSessionBootstrapQuery.isSuccess)");
     expect(workbench).toContain("conversationWorkspaceTab");
     expect(workbench).toContain('activeCliAgentRunId || !changeRail.show');
     expect(workbench).toContain("<ChatCodingCenterTabs");
