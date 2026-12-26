@@ -14,7 +14,13 @@ const indexPath = join(vuiRoot, "designs", "INDEX.md");
 // entry fetch team failure state; the message version switcher lives inside
 // ConversationView row metaActions) whose meaningful state cannot be expressed
 // as a static preview.
+// These route panels need live Agent policy revisions or session Journal
+// receipts. Their navigation and draft interactions are tested on the real
+// routes. The static gallery must not connect to an operator's workbench.
+const liveWorkbenchPanels = ["AgentCapabilityEntryPanel", "ProjectNotificationsPanel"];
+
 const previewExemptDesignSections = new Set([
+  ...liveWorkbenchPanels,
   // ConfigRoute-owned composition depends on account queries, native browser
   // authorization and canonical draft/apply callbacks. Covered by panel/hook,
   // real route save tests, the approved isolated preview and native settings acceptance.
@@ -158,6 +164,11 @@ function implementedDesignComponents(): string[] {
 }
 
 describe("VUI component preview coverage", () => {
+  it.each(liveWorkbenchPanels)("keeps %s route-owned until it has a standalone preview", (name) => {
+    expect(implementedDesignComponents()).toContain(name);
+    expect(readFileSync(join(vuiRoot, "index.ts"), "utf8")).not.toContain(name);
+  });
+
   it("renders every standalone implemented component registered in the design index", () => {
     const previewSources = collectPreviewSources(previewRoot);
     const missing = implementedDesignComponents()
