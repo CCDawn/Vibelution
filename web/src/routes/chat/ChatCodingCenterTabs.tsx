@@ -223,7 +223,7 @@ export function ChatCodingCenterTabs({
           onPress={() => setSessionBrowserOpen(current => !current)}
         >
           {lang === "zh" ? "任务中心" : "Tasks"}
-          {sessionIdsNeedingApproval.length > 0 && <span> {sessionIdsNeedingApproval.length}</span>}
+          {sessionIdsNeedingApproval.length > 0 && " · " + sessionIdsNeedingApproval.length}
         </VButton>
       ) : null}
       sessionActionsControl={
