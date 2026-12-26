@@ -61,12 +61,49 @@ def signed(folder):
     return kb, record
 
 
+class ReviewBridge:
+    """Require exact agreement between the public summary, ledger and sealed method."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+
+    def __getattr__(self, name):
+        return getattr(self.bridge, name)
+
+    def api(self, path, *args, **kwargs):
+        compact = self.bridge.api(path, *args, **kwargs)
+        if path != "/api/teams/dawn/research-r3/handoff":
+            return compact
+        from core.web.services.research_handoff import read_research_handoff
+
+        require(
+            compact == read_research_handoff("dawn"), "inconsistent handoff projection"
+        )
+        full = read_research_handoff("dawn", review_objective=True)
+        require(
+            compact == read_research_handoff("dawn")
+            and full["stage"] == "drafted"
+            and full["next"]["roundId"] == compact["next"]["roundId"]
+            and full["current"] == compact["current"]
+            and full["updatedAt"] == compact["updatedAt"],
+            "handoff changed",
+        )
+        expected = f"承接 {full['knowledgeId']}。{METHOD} 判负条件为预注册条件不满足即停。 仅登记草案，执行须独立审批。"
+        require(
+            full["next"]["objective"] == expected
+            and not full["warnings"]
+            and not full["truncated"],
+            "incomplete review objective",
+        )
+        return full
+
+
 def sealed_review(adapter):
     # Binding v1 indexed raw results before review. Validate its signed supplement
     # without rewriting that index or substituting a different historical round.
     class Sealed(adapter.Review):
         def __init__(self, v, rounds, revision):
-            self.v = v
+            self.v = ReviewBridge(v)
             self.ctrl = adapter.load("dawn_control").DawnControl(
                 adapter.P / "control.db"
             )

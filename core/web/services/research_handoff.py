@@ -489,8 +489,9 @@ def read_research_handoff(
     *,
     research_r4: Any | None = None,
     config: Any | None = None,
+    review_objective: bool = False,
 ) -> dict[str, Any]:
-    """Return one compact, read-only assistant handoff for an existing team."""
+    """Keep the HTTP summary compact. Internal reviewers can read the ledger objective."""
 
     normalized_team = _normalize_team_id(team_id)
     workflow = research_ledger_projection.read_research_workflow(
@@ -584,7 +585,9 @@ def read_research_handoff(
         )
         next_objective, objective_cut = _bounded_text(
             next_round.get("objective"),
-            MAX_OBJECTIVE_CHARS,
+            research_ledger_projection.MAX_OBJECTIVE_CHARS
+            if review_objective
+            else MAX_OBJECTIVE_CHARS,
             preserve_tail=True,
             strip_hashes=True,
         )

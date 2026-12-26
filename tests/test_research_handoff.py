@@ -1109,3 +1109,18 @@ def test_warning_code_catalog_is_unique_and_stable():
     assert len(set(research_handoff.WARNING_CODES)) == len(
         research_handoff.WARNING_CODES
     )
+
+
+def test_internal_review_keeps_entire_objective_without_expanding_http(env):
+    ledger = _ledger(env)
+    project = _project(ledger, env.team_id)
+    current = _round(ledger, env.team_id, project, title="Current")
+    objective = "原始条件" * 150
+    child = _round(ledger, env.team_id, project, title="Next", objective=objective, approve=False)
+    _write_package(env, current, _package_payload(env, current, []))
+    _write_automation(env, _automation_payload(env, current, next_round_id=child, stage="drafted"))
+    public = _read(env)
+    assert public["truncated"] and len(public["next"]["objective"]) <= 500
+    private = research_handoff.read_research_handoff(env.team_id, review_objective=True)
+    assert private["next"]["objective"] == objective and not private["truncated"]
+    assert _read(env) == public

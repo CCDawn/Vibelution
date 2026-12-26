@@ -227,3 +227,39 @@ def test_blind_payload(monkeypatch):
     assert len(request["fit"]) == 8 and all(
         set(row) == {"gold", "id", "target"} for row in request["fit"]
     )
+
+
+def test_review_checks_full_method_and_retains_other_warnings(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.web.services import research_handoff
+
+    path = "/api/teams/dawn/research-r3/handoff"
+    small = {
+        "stage": "drafted",
+        "current": {"roundId": "p"},
+        "next": {"roundId": "c", "objective": "…"},
+        "knowledgeId": "k",
+        "updatedAt": "t",
+        "warnings": ["TEXT_TRUNCATED"],
+        "truncated": True,
+    }
+    full = deepcopy(small)
+    full["next"]["objective"] = (
+        f"承接 k。{study.METHOD} 判负条件为预注册条件不满足即停。 仅登记草案，执行须独立审批。"
+    )
+    full.update(warnings=[], truncated=False)
+    monkeypatch.setattr(
+        research_handoff,
+        "read_research_handoff",
+        lambda team, review_objective=False: full if review_objective else small,
+    )
+    bridge = study.ReviewBridge(SimpleNamespace(api=lambda path: small))
+    assert bridge.api(path) == full
+    full["warnings"] = ["AUTOMATION_STALE"]
+    with pytest.raises(ValueError):
+        bridge.api(path)
+    full["warnings"] = []
+    full["next"]["objective"] += "!"
+    with pytest.raises(ValueError):
+        bridge.api(path)
