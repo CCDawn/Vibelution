@@ -646,7 +646,7 @@ export function GitRoute() {
     <VDenseOpsPage
       chrome="workspace"
       className={styles.route}
-      bodyClassName={noChangedFiles ? styles.mobileOverviewBody : undefined}
+      bodyClassName={noChangedFiles ? styles.overviewBody : undefined}
       headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}
       data-vui-domain-recipe="git-workbench"
       ariaLabel={t("gitPageTitle")}

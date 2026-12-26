@@ -152,12 +152,12 @@ const styles = {
   rawFileButton:
     `rawFileButton min-w-0 ${vuiControlQuietClass}`,
   resizableLayout:
-    "resizableLayout min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 !grid grid-cols-[var(--pane-w-sidebar)_auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(180px,34vh)_minmax(360px,1fr)] max-[760px]:overflow-y-auto max-[760px]:overflow-x-hidden",
+    "resizableLayout min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 !grid grid-cols-[var(--pane-w-sidebar)_auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:!h-auto max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)] max-[760px]:overflow-y-visible max-[760px]:overflow-x-hidden",
   // Wave 4B: visual contract from PaneCollapseHandle; route only gates mobile hide.
   resizeHandle:
     "resizeHandle min-w-0 max-[760px]:hidden",
   rightRail:
-    "rightRail min-w-0 grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-1.5 overflow-hidden max-[760px]:max-h-[34vh]",
+    "rightRail min-w-0 grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-1.5 overflow-hidden max-[760px]:order-first max-[760px]:h-[34vh] max-[760px]:min-h-[180px]",
   rightRailResizeHandle:
     "rightRailResizeHandle min-w-0 max-[760px]:hidden",
   rootButton: `rootButton min-w-0 flex min-h-[var(--vui-control-height-sm)] w-full max-w-full flex-col items-stretch justify-start gap-1 ${vuiOpaqueRowClass} px-2 py-1.5 text-left [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-secondary)] hover:border-[color-mix(in_srgb,var(--border-strong)_58%,transparent)] hover:!bg-[var(--vui-surface-row)] hover:text-[var(--fg-primary)] disabled:cursor-default disabled:opacity-55`,
@@ -199,7 +199,7 @@ const styles = {
   selectionToolbar:
     "selectionToolbar min-w-0 flex flex-wrap items-center gap-1",
   sidebar:
-    "sidebar min-w-0 grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-1.5 overflow-hidden max-[760px]:max-h-[34vh]",
+    "sidebar min-w-0 grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] gap-1.5 overflow-hidden",
   sidebarEyebrow:
     "sidebarEyebrow min-w-0 [font-size:var(--vui-font-xs)] leading-tight text-[var(--fg-tertiary)]",
   sidebarHeader:
@@ -213,7 +213,7 @@ const styles = {
   toolbarButton:
     "toolbarButton min-w-0 flex flex-wrap items-center gap-1.5 inline-flex min-h-[var(--vui-control-height-sm)] w-fit max-w-full justify-center rounded-[var(--radius-control)] border border-[var(--vui-border-subtle)] bg-[var(--vui-control-muted)] px-2 py-1 [font-size:var(--vui-font-xs)] font-semibold leading-tight text-[var(--fg-secondary)] hover:border-[var(--vui-control-hover-border)] hover:bg-[var(--vui-control-hover-bg)] hover:text-[var(--vui-control-hover-fg)] disabled:cursor-default disabled:opacity-55 [&>span]:truncate",
   workspace:
-    `workspace min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 grid-cols-[minmax(0,1fr)_auto_minmax(0,var(--pane-w-right,280px))] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(360px,1fr)_minmax(180px,34vh)] max-[760px]:overflow-y-auto max-[760px]:overflow-x-hidden ${vuiWorkspaceFillClass}`,
+    `workspace min-w-0 max-w-full grid h-full min-h-0 gap-1.5 p-1.5 grid-cols-[minmax(0,1fr)_auto_minmax(0,var(--pane-w-right,280px))] grid-rows-[minmax(0,1fr)] overflow-hidden overflow-x-hidden max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:!grid-rows-none max-[760px]:!auto-rows-max max-[760px]:content-start max-[760px]:overflow-y-auto max-[760px]:overflow-x-hidden ${vuiWorkspaceFillClass}`,
 } as const;
 
 export default styles;
