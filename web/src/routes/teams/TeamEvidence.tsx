@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { findEvidence, type Evidence, type EvidenceRequest } from "../../api/teamEvidence";
 import { copyTextToClipboard, VButton, VInput, VTextarea } from "../../components/vui";
-import styles from "./TeamResearchHistory.module.css";
+import styles from "./TeamEvidence.styles";
 
 type Scope = { teamId: string; zh: boolean };
 const statusLabels: Record<string, string> = {
@@ -65,7 +65,7 @@ function Draft({ item, zh }: { item: Evidence; zh: boolean }) {
   }
   if (!editing) return <VButton density="compact" onPress={start}>{zh ? "拟下一轮" : "Draft next round"}</VButton>;
   return <div className={styles.body}>
-    <VTextarea className="!h-auto !min-h-40 w-full" aria-label={zh ? "下一轮草稿" : "Next round draft"} value={draft}
+    <VTextarea className={styles.draft} aria-label={zh ? "下一轮草稿" : "Next round draft"} value={draft}
       onChange={event => { setDraft(event.target.value); setCopied(null); }} rows={8} />
     <span>{zh ? "离开前请复制保存。不会自动送审或启动实验。" : "Copy before leaving. Nothing is sent or started."}</span>
     <VButton density="compact" onPress={() => void copyTextToClipboard(draft).then(setCopied)}>
