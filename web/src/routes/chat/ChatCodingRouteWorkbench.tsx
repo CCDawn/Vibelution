@@ -1521,7 +1521,9 @@ export function ChatCodingRouteWorkbench() {
   const changedFileList = sessionDetailQuery.data?.changedFiles ?? EMPTY_SESSION_CHANGED_FILES;
   // Group rooms share the ordinary right rail (review/git, file preview,
   // devtools), and rail state keys off the room id.
-  const ordinaryChangeRail = !verifiedCompanionMode && !embeddedSurface;
+  const sessionBrowserVisible = (taskCenterEntry || sessionBrowserOpen) && !embeddedSurface && !verifiedCompanionMode && !groupPanelActive;
+  // Task center hides the session rail. Let the shell display project tools there.
+  const ordinaryChangeRail = !verifiedCompanionMode && !embeddedSurface && !sessionBrowserVisible;
   const {
     fileContentQuery,
     changeRail,
@@ -1550,7 +1552,6 @@ export function ChatCodingRouteWorkbench() {
     group: groupPanelActive,
   });
 
-  const sessionBrowserVisible = (taskCenterEntry || sessionBrowserOpen) && !embeddedSurface && !verifiedCompanionMode && !groupPanelActive;
   const {
     layoutRef,
     dragState,
