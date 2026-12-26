@@ -1,5 +1,6 @@
 """Exercise real DawnControl, independent approvals and the SQLite handoff."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -472,3 +473,423 @@ def test_registered_r4_unit_is_bound_to_approval(tmp_path, monkeypatch):
     (out / f"submitted-{child}.json").unlink()
     assert issue() == "reconcile"
     assert cycle.status(control)["active"] == child
+
+
+def recorded(
+    root: Path,
+    *,
+    action="return_main",
+    direction_ok=True,
+    guidance="",
+    batch_name="r101a-20260101",
+):
+    team = root / "team"
+    team.mkdir()
+    dispatch = root / "dispatch"
+    dispatch.mkdir()
+    control = cycle.DawnControl(dispatch / "control.db")
+    if guidance:
+        assert control.handle(
+            {
+                "action": "guide",
+                "guidance": guidance,
+                "expectedRevision": cycle.status(control)["revision"],
+                "requestId": "synthetic-guide",
+            }
+        )["ok"]
+    rid = "rnd_" + "1" * 32
+    revision = cycle.status(control)["revision"]
+    item = "synthetic-knowledge"
+    folder = root / batch_name
+    folder.mkdir()
+    put(
+        dispatch / "active-return.json",
+        round="rnd_" + "2" * 32,
+        revision=revision,
+        batch="r000a-20260101",
+    )
+    measurement = put(folder / "measurement.json", synthetic=True)
+    release = put(folder / "release.json", round=rid)
+    proposal = put(folder / "post-lead/accepted.json", agent="author", session="p1")
+    review_pin = put(folder / "post-review/accepted.json", agent="critic", session="p2")
+    post = put(
+        folder / "post-result.json",
+        measurement=measurement,
+        direction={
+            "action": action,
+            "agent": "author",
+            "session": "p1",
+            "review_agent": "critic",
+            "review_session": "p2",
+            "evidence": measurement,
+        },
+        proposal=proposal,
+        review=review_pin,
+        leadLabel="post-lead",
+        reviewLabel="post-review",
+        training=False,
+        executedTraining=False,
+        promote=False,
+        followup=None,
+    )
+    admission_value = {
+        "round": rid,
+        "revision": revision,
+        "release": release,
+        "verdict": "accept",
+        "action": "verify",
+        "classification": "verify",
+        "agent": "lead",
+        "session": "s1",
+        "review_agent": "critic",
+        "review_session": "s2",
+        "evidence": "1" * 64,
+        "review": "2" * 64,
+        "subject": "3" * 64,
+    }
+    admission = put(folder / "admission.json", **admission_value)
+    review = dispatch / "control.db.reviews" / f"{rid}.{revision}.json"
+    review.parent.mkdir(parents=True, exist_ok=True)
+    review.write_text(json.dumps(admission_value, indent=2) + "\n", encoding="utf-8")
+    assert control.claim(rid, revision, release_digest=release)
+    assert control.finish(rid)
+    current = cycle.status(control)["revision"]
+    assert current == revision + 2
+    resolution = put(
+        folder / "resolution.json",
+        measurement=measurement,
+        raw=post,
+        countsOk=True,
+        directionOk=direction_ok,
+        nextAction="record_only",
+        autoLaunch=False,
+        training=False,
+        promote=False,
+    )
+    package_hashes = {
+        "release.json": release,
+        "admission.json": admission,
+        "resolution.json": resolution,
+        "post-result.json": post,
+        "measurement.json": measurement,
+    }
+    package = put(folder / "package-verified.json", **package_hashes)
+    pins = {
+        **package_hashes,
+        "package-verified.json": package,
+        "post-lead/accepted.json": proposal,
+        "post-review/accepted.json": review_pin,
+    }
+    signoff = put(
+        folder / "signoff.json", round=rid, pins=pins, summary="synthetic record"
+    )
+    proof = put(
+        folder / "evidence_receipt.json",
+        round=rid,
+        pins=pins,
+        summary="synthetic record",
+        signoff=signoff,
+    )
+    put(
+        folder / "kb-receipt.json",
+        round=rid,
+        item=item,
+        retrieved=True,
+        knowledge=proof,
+    )
+    put(
+        folder / "schedule.json",
+        round=rid,
+        status="recorded",
+        nextAction="hold",
+        autoLaunch=False,
+        item=item,
+        digest=release,
+    )
+    put(folder / "finish-control.json", active=None, mode="auto", revision=current)
+    put(
+        team / "automation.json",
+        teamId="dawn",
+        stage="recorded",
+        roundId=rid,
+        knowledgeId=item,
+        nextRoundId="",
+        completedLanes=1,
+        totalLanes=1,
+    )
+    return {
+        "team": team,
+        "control": control,
+        "folder": folder,
+        "rid": rid,
+        "current": current,
+        "revision": revision,
+        "pins": pins,
+    }
+
+
+@pytest.mark.parametrize(
+    ("action", "direction_ok"),
+    [("return_main", False), ("hold", True)],
+)
+def test_recorded_completed_batch_holds_without_dispatch(
+    tmp_path, monkeypatch, action, direction_ok
+):
+    fixture = recorded(
+        tmp_path,
+        action=action,
+        direction_ok=direction_ok,
+        guidance="r101a synthetic history completed",
+    )
+    team = fixture["team"]
+
+    def unavailable(*_args, **_kwargs):
+        raise AssertionError("dispatch attempted")
+
+    monkeypatch.setattr(cycle.subprocess, "run", unavailable)
+    monkeypatch.setattr(cycle, "issue_package", unavailable)
+    monkeypatch.setattr(cycle, "bind", unavailable)
+    review = (
+        tmp_path
+        / "dispatch/control.db.reviews"
+        / f"{fixture['rid']}.{fixture['revision']}.json"
+    )
+    assert digest(review.read_bytes()) != fixture["pins"]["admission.json"]
+    before = (team / "automation.json").read_bytes()
+    control_before = cycle.status(fixture["control"])
+    expected = {
+        "state": "hold",
+        "reason": "record_only",
+        "parent": fixture["rid"],
+    }
+    for _ in range(2):
+        assert (
+            cycle.run(
+                tmp_path,
+                team,
+                execute=True,
+                adapter_pin="synthetic-adapter",
+                binding_pin="synthetic-binding",
+            )
+            == expected
+        )
+    assert (team / "automation.json").read_bytes() == before
+    assert cycle.status(fixture["control"]) == control_before
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "schedule.json",
+        "post-lead/accepted.json",
+        "post-review/accepted.json",
+        "kb-receipt.json",
+        "admission.json",
+        "resolution.json",
+        "package-verified.json",
+    ],
+)
+def test_recorded_stop_rejects_missing_receipt(tmp_path, name):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    (fixture["folder"] / name).unlink()
+    with pytest.raises(ValueError):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+@pytest.mark.parametrize(
+    "target", ["admission", "review", "package", "schedule", "resolution"]
+)
+def test_recorded_stop_rejects_tampered_receipt(tmp_path, target):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    folder = fixture["folder"]
+    if target == "admission":
+        put(folder / "admission.json", changed=True)
+    elif target == "review":
+        path = (
+            tmp_path
+            / "dispatch/control.db.reviews"
+            / f"{fixture['rid']}.{fixture['revision']}.json"
+        )
+        put(path, **{**read(path), "verdict": "hold"})
+    elif target == "package":
+        put(folder / "package-verified.json", changed=True)
+    elif target == "schedule":
+        put(
+            folder / "schedule.json",
+            round=fixture["rid"],
+            status="recorded",
+            nextAction="launch",
+            autoLaunch=False,
+            item="synthetic-knowledge",
+            digest=fixture["pins"]["release.json"],
+        )
+    else:
+        put(folder / "resolution.json", changed=True)
+    with pytest.raises(ValueError):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+def test_recorded_stop_rejects_unsealed_package_entry(tmp_path):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    folder = fixture["folder"]
+    pins = dict(fixture["pins"])
+    package = read(folder / "package-verified.json")
+    package["admission.json"] = "0" * 64
+    pins["package-verified.json"] = put(folder / "package-verified.json", **package)
+    signoff = put(
+        folder / "signoff.json",
+        round=fixture["rid"],
+        pins=pins,
+        summary="synthetic record",
+    )
+    proof = put(
+        folder / "evidence_receipt.json",
+        round=fixture["rid"],
+        pins=pins,
+        summary="synthetic record",
+        signoff=signoff,
+    )
+    put(
+        folder / "kb-receipt.json",
+        round=fixture["rid"],
+        item="synthetic-knowledge",
+        retrieved=True,
+        knowledge=proof,
+    )
+    with pytest.raises(ValueError, match="package"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+@pytest.mark.parametrize("kind", ["finish", "admission"])
+def test_recorded_stop_rejects_old_control_version(tmp_path, kind):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    folder = fixture["folder"]
+    if kind == "finish":
+        put(
+            folder / "finish-control.json",
+            active=None,
+            mode="auto",
+            revision=fixture["current"] - 2,
+        )
+        assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+            "state": "waiting_return_ticket",
+            "parent": fixture["rid"],
+        }
+        return
+    else:
+        (
+            tmp_path
+            / "dispatch/control.db.reviews"
+            / f"{fixture['rid']}.{fixture['revision']}.json"
+        ).unlink()
+        put(
+            tmp_path
+            / "dispatch/control.db.reviews"
+            / f"{fixture['rid']}.{fixture['revision'] - 2}.json",
+            **read(folder / "admission.json"),
+        )
+    with pytest.raises(ValueError):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+@pytest.mark.parametrize(
+    ("stage", "next_round"),
+    [
+        ("recorded", "rnd_" + "3" * 32),
+        ("drafted", "rnd_" + "3" * 32),
+    ],
+)
+def test_recorded_stop_waits_for_successor(tmp_path, stage, next_round):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    path = fixture["team"] / "automation.json"
+    put(path, **dict(read(path), stage=stage, nextRoundId=next_round))
+    assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+        "state": "waiting_return_ticket",
+        "parent": fixture["rid"],
+    }
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+def test_recorded_stop_leaves_active_control_busy(tmp_path):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    assert fixture["control"].claim("synthetic-active", fixture["current"])
+    assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+        "state": "busy",
+        "active": "synthetic-active",
+    }
+    assert not (tmp_path / "dispatch/continuation").exists()
+
+
+@pytest.mark.parametrize("guidance", ["", "r202b completed in prose"])
+def test_recorded_stop_requires_matching_guidance_hint(tmp_path, guidance):
+    fixture = recorded(tmp_path, guidance=guidance)
+    (fixture["folder"] / "admission.json").unlink()
+    assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+        "state": "waiting_return_ticket",
+        "parent": fixture["rid"],
+    }
+
+
+def test_recorded_stop_waits_for_unfinished_batch(tmp_path):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    (fixture["folder"] / "finish-control.json").unlink()
+    assert cycle.run(tmp_path, fixture["team"], execute=True) == {
+        "state": "waiting_return_ticket",
+        "parent": fixture["rid"],
+    }
+
+
+def test_recorded_stop_rejects_ambiguous_batch_hint(tmp_path):
+    fixture = recorded(tmp_path, guidance="r101a synthetic")
+    (tmp_path / "r101a-20260102").mkdir()
+    with pytest.raises(ValueError, match="recorded batch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+def test_recorded_stop_rejects_symlinked_batch(tmp_path):
+    fixture = recorded(
+        tmp_path,
+        guidance="r101a synthetic",
+        batch_name="r102b-20260101",
+    )
+    link = tmp_path / "r101a-20260101"
+    link.symlink_to(fixture["folder"], target_is_directory=True)
+    with pytest.raises(ValueError, match="unsafe recorded batch"):
+        cycle.run(tmp_path, fixture["team"], execute=True)
+
+
+def test_recorded_stop_unrelated_folder_keeps_waiting(tmp_path):
+    fixture = recorded(tmp_path, guidance="r101a unrelated")
+    schedule = fixture["folder"] / "schedule.json"
+    put(schedule, **dict(read(schedule), round="rnd_" + "3" * 32))
+    (fixture["folder"] / "admission.json").unlink()
+    assert (
+        cycle.run(tmp_path, fixture["team"], execute=True)["state"]
+        == "waiting_return_ticket"
+    )
+
+
+@pytest.mark.parametrize("changed", ["control", "handoff", "ticket"])
+def test_recorded_stop_is_invalidated_during_verification(
+    tmp_path, monkeypatch, changed
+):
+    from scripts import research_dawn_decisive as decisive
+
+    fixture = recorded(tmp_path, guidance="r101a checking")
+    signed = decisive.signed
+
+    def advance(folder):
+        proof = signed(folder)
+        if changed == "control":
+            assert fixture["control"].claim("new-task", fixture["current"])
+        elif changed == "handoff":
+            path = fixture["team"] / "automation.json"
+            put(path, **dict(read(path), nextRoundId="rnd_" + "4" * 32))
+        else:
+            path = tmp_path / "dispatch/active-return.json"
+            put(path, **dict(read(path), round=fixture["rid"]))
+        return proof
+
+    monkeypatch.setattr(decisive, "signed", advance)
+    assert cycle.run(tmp_path, fixture["team"], execute=True)["state"] == "superseded"
