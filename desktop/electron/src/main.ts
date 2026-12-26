@@ -247,7 +247,9 @@ import {
   type LauncherBootstrapResult
 } from "./process/launcherBootstrap.js";
 import { finalizeWorkRunsForStoppedBackend, listActiveWorkRuns, registeredBackendTreePids } from "./process/activeWorkGuard.js";
-import { executeLauncherUpdate, projectLauncherUpdateFreshness, retainKnownDesktopShell, type LauncherUpdateProgress } from "./process/launcherUpdate.js";
+import { withLauncherReleaseNotes } from "./process/launcherReleaseNotes.js";
+import { readOnlyGitText } from "./process/gitProcess.js";
+import { recordUpdateReview, takeUpdateReview, type UpdateReview, executeLauncherUpdate, projectLauncherUpdateFreshness, retainKnownDesktopShell, type LauncherUpdateProgress } from "./process/launcherUpdate.js";
 import { createLauncherFreshnessObservation } from "./process/launcherFreshnessObservation.js";
 import { captureRunningLauncherBuild } from "./process/launcherBuildIdentity.js";
 import { assertTrustedIpcSender } from "./security/ipcSenderValidation.js";
@@ -4981,7 +4983,7 @@ async function stopAllManagedRuntimeTrees(): Promise<void> {
 async function restartLauncherToLatestBuild(
   interruptActiveWork = true,
   operationToRestore = "open",
-  options: { shellKind?: "packaged" | "unpackaged"; forceRefresh?: boolean; launchRequest?: MainLineLaunchRequest } = {}
+  options: { shellKind?: "packaged" | "unpackaged"; forceRefresh?: boolean; launchRequest?: MainLineLaunchRequest; review?: UpdateReview | null } = {}
 ): Promise<OrchestratedLifecycleResult> {
   // A manual update can overlap an automatic freshness refresh. Both callers
   // observe the same preparation/result rather than reporting a false failure.
@@ -5020,7 +5022,7 @@ async function restartLauncherToLatestBuild(
 async function performLauncherUpdate(
   interruptActiveWork: boolean,
   operationToRestore: string,
-  options: { shellKind?: "packaged" | "unpackaged"; forceRefresh?: boolean; launchRequest?: MainLineLaunchRequest }
+  options: { shellKind?: "packaged" | "unpackaged"; forceRefresh?: boolean; launchRequest?: MainLineLaunchRequest; review?: UpdateReview | null }
 ): Promise<OrchestratedLifecycleResult> {
   try {
     const retryBusyAdmission = !interruptActiveWork && options.launchRequest !== undefined;
@@ -5030,6 +5032,8 @@ async function performLauncherUpdate(
         if (launcherUpdateProgress) launcherUpdateProgress = { ...launcherUpdateProgress, phase };
       },
       activeWork: () => resolveLauncherUpdateActiveWork(true),
+      review: options.review,
+      readHead: () => readOnlyGitText(createDesktopPathsForApp().workspaceRoot, ["rev-parse", "HEAD"]),
       ...(!interruptActiveWork ? {
         acquireShutdownGuard: () => acquireResidentAssistantShutdownGuard(undefined, retryBusyAdmission),
         retryBusyAdmission
@@ -5076,7 +5080,7 @@ async function performLauncherUpdate(
   }
 }
 
-async function resolveLauncherUpdateActiveWork(refreshBranches = false): Promise<ActiveWorkStatus> {
+async function resolveLauncherUpdateActiveWork(refreshBranches = false) {
   try {
     // Update admission runs this check twice (before and after preparation).
     // A full branch/residual refresh costs seconds, and preparation now takes
@@ -5089,10 +5093,10 @@ async function resolveLauncherUpdateActiveWork(refreshBranches = false): Promise
     // status also walks every residual process, which adds seconds without
     // changing the answer.
     const { status: main } = await readMainWorkbenchActiveWork();
-    return combineAssistantActiveWork(combineLauncherActiveWorkStatus(main, launcherStateStore.projectBranchInstances()),
+    return combineUpdateImpact(combineLauncherActiveWorkStatus(main, launcherStateStore.projectBranchInstances()),
       await residentAssistantActiveWork());
   } catch {
-    return { state: "unknown", message: "Launcher task status is unavailable." };
+    return { state: "unknown" as const, message: "Launcher task status is unavailable." };
   }
 }
 
@@ -5133,16 +5137,34 @@ async function listMainWorkbenchActiveWork(signal?: AbortSignal): Promise<Workbe
 // file watcher, so reuse the periodic snapshot unless it is genuinely old.
 const LAUNCHER_UPDATE_GUARD_SNAPSHOT_MAX_AGE_MS = 300_000;
 
-function combineLauncherActiveWorkStatus(main: ActiveWorkStatus, branchInstances: unknown): ActiveWorkStatus {
-  if (main.state === "unknown") return main;
-  const slots = parseBranchInstanceRecords(branchInstances)
-    .filter((item) => !item.current && item.path && item.alive);
-  const isolated = slots.flatMap((slot) => listActiveWorkRuns(slot.path));
-  const count = (main.count ?? 0) + isolated.length;
-  return { state: count ? "active" : "idle", message: "", count, items: [...(main.items ?? []), ...isolated].slice(0, 8) };
+// Keep the guard's verdict and totals authoritative. Only project counts, never
+// task contents, workspace paths or process identifiers, into the update UI.
+type UpdateWorkspace = ActiveWorkStatus & { workbench?: number; branches?: number };
+
+function combineUpdateImpact(workspace: UpdateWorkspace, assistant: ActiveWorkStatus) {
+  const result = combineAssistantActiveWork(workspace, assistant);
+  return { ...result, scopes: {
+    workbench: workspace.workbench ?? null,
+    branches: workspace.branches ?? null,
+    assistant: assistant.state === "idle" ? 0 : assistant.state === "active" ? assistant.count ?? 1 : null,
+  } };
 }
 
-function launcherActiveWorkFromSnapshot(): ActiveWorkStatus {
+function combineLauncherActiveWorkStatus(main: ActiveWorkStatus, branchInstances: unknown): UpdateWorkspace {
+  if (main.state === "unknown") return main;
+  const records = parseBranchInstanceRecords(branchInstances);
+  const rows = (branchInstances as { items?: unknown } | null)?.items;
+  const observed = Array.isArray(rows) && rows.length === records.length
+    && rows.every(row => typeof row?.alive === "boolean" && (!row.alive || row.current === true || (typeof row.path === "string" && row.path.trim())));
+  const slots = records.filter((item) => !item.current && item.path && item.alive);
+  const isolated = slots.flatMap((slot) => listActiveWorkRuns(slot.path));
+  const count = (main.count ?? 0) + isolated.length;
+  return { state: count ? "active" : "idle", message: "", count,
+    workbench: main.state === "idle" ? 0 : main.count, branches: observed ? isolated.length : undefined,
+    items: [...(main.items ?? []), ...isolated].slice(0, 8) };
+}
+
+function launcherActiveWorkFromSnapshot(): UpdateWorkspace {
   try {
     const status = launcherStateStore.projectStatus();
     const main = activeWorkStatusFromLauncherStatus(
@@ -5268,7 +5290,8 @@ function scheduleFrontendPrewarm(freshness: Record<string, unknown>): void {
 async function currentLauncherUpdateFreshness(): Promise<Record<string, unknown>> {
   const freshness = await computeLauncherUpdateFreshness();
   scheduleFrontendPrewarm(freshness);
-  return freshness;
+  if (freshness.updateInProgress) return freshness;
+  return withLauncherReleaseNotes(createDesktopPathsForApp().workspaceRoot, freshness);
 }
 
 async function computeLauncherUpdateFreshness(): Promise<Record<string, unknown>> {
@@ -5299,7 +5322,7 @@ async function computeLauncherUpdateFreshness(): Promise<Record<string, unknown>
           availableBuildState: launcherBuildCandidateObservation?.raw.availableBuildState },
         runningBuild: runningLauncherBuild,
         shell: app.isPackaged ? lastKnownDesktopShell : undefined,
-        activeWork: combineAssistantActiveWork(launcherActiveWorkFromSnapshot(), assistant),
+        activeWork: combineUpdateImpact(launcherActiveWorkFromSnapshot(), assistant),
         packaged: app.isPackaged,
         updating: shellRefreshInFlight,
         progress: launcherUpdateProgress
@@ -7808,7 +7831,7 @@ function resolveLauncherIpcHost() {
         scheduleLauncherStatusCliRefresh();
       }
     },
-    restartLatestShell: () => restartLauncherToLatestBuild(),
+    restartLatestShell: review => restartLauncherToLatestBuild(true, "open", { review: review ?? null }),
     orchestrateLauncherApi: async (path, payload) => {
       const result = path === "freshness" ? await currentLauncherUpdateFreshness() : await orchestrateLauncherApi(path, payload);
       if (String(payload.init?.method ?? "GET").toUpperCase() !== "GET") {
@@ -7835,7 +7858,11 @@ ipcMain.handle(IPC_CHANNELS.launcherInvoke, async (event, payload: LauncherIpcIn
       && (!payload.init?.method || payload.init.method === "GET")) {
     return { ok: false, error: { code: "LAUNCHER_PROJECT_NOT_SELECTED", message: "LAUNCHER_PROJECT_NOT_SELECTED" } };
   }
-  return await resolveLauncherIpcHost().invoke(payload);
+  const route = typeof payload?.path === "string" ? payload.path.split(/[?#]/, 1)[0] : "";
+  const review = route === "restart-latest-shell" ? takeUpdateReview(event.sender) : undefined;
+  const result = await resolveLauncherIpcHost().invoke(payload, review);
+  if (route === "freshness") recordUpdateReview(event.sender, result.ok ? result.payload : null);
+  return result;
 });
 
 // The workbench window has no launcherInvoke bridge; this narrow verb lets it
@@ -7864,7 +7891,7 @@ ipcMain.handle(IPC_CHANNELS.requestWorkbenchShellUpdate, async (event) => {
     schemaVersion: 1,
     path: "restart-latest-shell",
     init: { method: "POST" }
-  });
+  }, takeUpdateReview(event.sender));
 });
 
 ipcMain.handle(IPC_CHANNELS.requestWindowClose, (event) => {
@@ -7903,7 +7930,9 @@ ipcMain.handle(IPC_CHANNELS.themeProjectionResult, (event, value: unknown) => {
 
 ipcMain.handle(IPC_CHANNELS.getLauncherFreshness, async (event) => {
   assertTrustedIpcSender(event, trustedIpcOrigins(event));
-  return await currentLauncherUpdateFreshness();
+  const value = await currentLauncherUpdateFreshness();
+  recordUpdateReview(event.sender, value);
+  return value;
 });
 
 ipcMain.handle(IPC_CHANNELS.showLauncherWindow, async (event) => {

@@ -89,6 +89,22 @@ function renderWithQuery(node: React.ReactElement) {
 }
 
 describe("AgentConversationDirectory", () => {
+  it("uses names for repeated placeholder portraits but retains a distinct portrait", () => {
+    const agents = ["翻译", "审阅", "写作"].map((displayName, i) => agent({
+      agentId: "person-" + i, agentCode: "A10" + i, displayName,
+      avatarImageUrl: i === 2 ? "/my-photo.png" : "/placeholder.png",
+    }));
+    const html = renderWithQuery(<AgentConversationDirectory
+      activeAgentId="" agents={agents} avatarInitials={() => "A"}
+      filterText="" formatTime={() => ""} lang="zh" resolveModelLabel={() => "GPT"}
+      sessions={[]} statusLabel={value => value} onContextMenu={() => undefined} onOpenAgent={() => undefined}
+    />);
+    expect(html).not.toContain("/placeholder.png");
+    expect(html).toContain("/my-photo.png");
+    expect(html).toContain(">翻译</span>");
+    expect(html).toContain(">审阅</span>");
+  });
+
   it("keeps zero-session Agents visible without adding counts to populated rows", () => {
     const sessions = ["s1", "s2"].map((id) => ({ id, title: id, agentId: "agent-1", status: "idle", taskSummary: "", lastActive: "", updatedAt: "", currentPhase: "" }));
     const render = (count: number) => renderWithQuery(<AgentConversationDirectory

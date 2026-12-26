@@ -192,7 +192,8 @@ describe("Launcher assistant question card integration", () => {
     expect(answer().value).toBe("  原回答  ");
     expect(answerButton().disabled).toBe(false);
     expect(answerButton().textContent).toBe("重试");
-    expect(card()?.textContent).toContain("lost acknowledgement");
+    expect(card()?.textContent).toContain("未收到送达确认，请核对当前消息后重试。");
+    expect(card()?.textContent).not.toContain("lost acknowledgement");
     expect(ordinary().hidden).toBe(true);
     expect(loadLauncherComposer("s", "embedded")?.outstanding).toMatchObject({ requestId: sends()[0].requestId,
       preserveDraft: true, answerQuestion: QUESTION });

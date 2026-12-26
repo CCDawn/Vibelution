@@ -81,6 +81,13 @@ describe("activeWorkGuard", () => {
     ]);
   });
 
+  it.each(["formal_run", "source_collection_run"])("includes active %s work in branch update checks", kind => {
+    const root = makeWorkspaceRoot();
+    writeRun(root, "active", { runKind: kind, updatedAt: new Date().toISOString() }, "active", kind);
+    writeRun(root, "finished", { runKind: kind, status: "completed" }, "active", kind);
+    expect(listActiveWorkRuns(root)).toEqual([{ kind, runId: "active", status: "running", sessionId: "" }]);
+  });
+
   it("does not let stale historical supervised worktree runs block lifecycle", () => {
     const workspaceRoot = makeWorkspaceRoot();
     const stale = new Date(Date.now() - ACTIVE_WORK_STALE_SNAPSHOT_GRACE_MS - 1).toISOString();

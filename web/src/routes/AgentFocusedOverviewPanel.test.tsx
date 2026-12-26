@@ -295,4 +295,40 @@ describe("AgentFocusedOverviewPanel", () => {
     expect(markup).toContain("研究执行");
     expect(markup).toContain("当前没有阻塞、警告或待处理配置项");
   });
+
+  it("uses plain wording for missing data and workspace scopes in both languages", () => {
+    const missing = props({
+      summary: { ...props().summary, latestRunLabel: "-" },
+      effectiveFields: [],
+      activities: [],
+      activityState: "ready",
+      runs: [],
+      pendingApprovalCount: 0,
+      attentionItems: [],
+    });
+    const zhMarkup = renderToStaticMarkup(
+      <VuiProvider>
+        <AgentFocusedOverviewPanel {...missing} />
+      </VuiProvider>,
+    );
+    expect(zhMarkup).toContain("暂无运行");
+    expect(zhMarkup).toContain("私有工作区");
+    expect(zhMarkup).toContain("95% 运行耗时");
+    expect(zhMarkup).not.toContain("P95 时延");
+    expect(zhMarkup).toContain("最近 24 小时还没有运行记录");
+    expect(zhMarkup).toContain("暂时无法显示生效配置，可打开配置查看或重试");
+    expect(zhMarkup).toContain("还没有运行、消息或配置变更记录");
+    expect(zhMarkup).not.toContain("不重复完整编辑表单");
+
+    const enMarkup = renderToStaticMarkup(
+      <VuiProvider>
+        <AgentFocusedOverviewPanel {...missing} lang="en" />
+      </VuiProvider>,
+    );
+    expect(enMarkup).toContain("No runs yet");
+    expect(enMarkup).toContain("Private workspace");
+    expect(enMarkup).toContain("95% run time");
+    expect(enMarkup).not.toContain("P95 latency");
+    expect(enMarkup).toContain("No runs in the last 24 hours.");
+  });
 });

@@ -1,3 +1,4 @@
+import type { UpdateReview } from "../process/launcherUpdate.js";
 import { boundedDesktopControlFetch } from "./boundedFetch.js";
 import {
   AdmissionDeniedError,
@@ -234,7 +235,7 @@ export function createLauncherIpcHost(input: {
   orchestrateBranchInstance?: (operation: string, payload: LauncherIpcInvokePayload) => Promise<OrchestratedBranchInstanceResult>;
   orchestrateLauncherApi?: (path: string, payload: LauncherIpcInvokePayload) => Promise<unknown>;
   invokeModelSettings?: (payload: unknown) => Promise<LauncherIpcInvokeResult>;
-  restartLatestShell?: () => Promise<OrchestratedLifecycleResult>;
+  restartLatestShell?: (review?: UpdateReview | null) => Promise<OrchestratedLifecycleResult>;
   resolveLocalStatus?: () => unknown;
   resolveLocalBranchInstances?: () => unknown;
   resolveLifecycleInFlight?: ResolveLauncherLifecycleInFlight;
@@ -247,7 +248,7 @@ export function createLauncherIpcHost(input: {
   const admissionStorePath = input.admissionStorePath;
 
   return {
-    async invoke(payload: LauncherIpcInvokePayload): Promise<LauncherIpcInvokeResult> {
+    async invoke(payload: LauncherIpcInvokePayload, review?: UpdateReview | null): Promise<LauncherIpcInvokeResult> {
       const normalized = normalizePayload(payload);
       if (normalized === null) {
         return launcherIpcError(LAUNCHER_IPC_INVALID_PAYLOAD, "Launcher IPC payload must use schemaVersion 1.");
@@ -275,7 +276,7 @@ export function createLauncherIpcHost(input: {
       }
       if (apiRoute === "restart-latest-shell" && input.restartLatestShell) {
         try {
-          return { ok: true, payload: await input.restartLatestShell() };
+          return { ok: true, payload: await input.restartLatestShell(review) };
         } catch (error: unknown) {
           return launcherIpcError(
             LAUNCHER_IPC_LIFECYCLE_ERROR,

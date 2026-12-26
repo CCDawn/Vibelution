@@ -135,7 +135,8 @@ describe("Launcher assistant status degradation", () => {
     await settle(); await settle();
     const banner = container.querySelector('section[data-vui="state-surface"][data-density="compact"][data-tone="error"]');
     expect(banner?.textContent).toContain("个人助理状态轮询暂不可用");
-    expect(banner?.textContent).toContain("host restarting");
+    expect(banner?.textContent).toContain("个人助理正在重新启动，请稍后重试。");
+    expect(banner?.textContent).not.toContain("host restarting");
     const retry = banner && [...banner.querySelectorAll("button")].find(candidate => candidate.textContent === "重试");
     expect(retry).toBeTruthy();
     // The header reports unavailable too, while the conversation stays mounted.
@@ -193,7 +194,8 @@ describe("Launcher assistant status degradation", () => {
     expect(container.querySelector('section[data-vui="state-surface"][data-density="compact"][data-tone="error"]')).toBeNull();
     const detailBanner = container.querySelector('section[data-vui="state-surface"][data-tone="error"]');
     expect(detailBanner?.textContent).toContain("个人助理暂不可用");
-    expect(detailBanner?.textContent).toContain("detail read failed");
+    expect(detailBanner?.textContent).toContain("暂时无法读取对话详情。");
+    expect(detailBanner?.textContent).not.toContain("detail read failed");
     // Second flip: the status banner turns red and the detail banner stands
     // down, so the jitter shows exactly one red surface.
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
@@ -209,7 +211,8 @@ describe("Launcher assistant status degradation", () => {
     // (the transport keeps probing, so a late backend is joined automatically).
     const surface = container.querySelector('[data-vui="state-surface"][data-fill="true"][data-tone="loading"]');
     expect(surface?.textContent).toContain("正在等待工作台后端启动");
-    expect(surface?.textContent).toContain("host restarting");
+    expect(surface?.textContent).toContain("个人助理正在重新启动，请稍后重试。");
+    expect(surface?.textContent).not.toContain("host restarting");
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeNull();
     expect(container.querySelector('[data-assistant-embedded="true"]')).toBeNull();
   });

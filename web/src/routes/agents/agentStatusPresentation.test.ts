@@ -9,6 +9,7 @@ import {
   issuePanelLabel,
   issueTone,
   modeLabel,
+  runtimeEvidenceReasonLabel,
   runtimeNextStep,
   runtimeStatusLabel,
   runtimeStatusTone,
@@ -52,6 +53,26 @@ describe("agentStatusPresentation", () => {
     expect(runtimeStatusTone(running)).toBe("running");
     expect(runtimeStatusLabel(running, "zh")).toBe("运行中");
     expect(runtimeNextStep(running, "zh")).toContain("会话");
+  });
+
+  it("uses readable runtime guidance and evidence labels", () => {
+    const failed = {
+      status: "active",
+      runtimeStatus: { state: "failed", label: "Failed" },
+    } as AgentConfigWorkspaceAgent;
+    const unknown = {
+      status: "active",
+      runtimeStatus: { state: "unknown", label: "Unknown" },
+    } as AgentConfigWorkspaceAgent;
+    expect(runtimeNextStep(failed, "zh")).not.toMatch(/raw log|日志证据/);
+    expect(runtimeNextStep(failed, "en")).not.toMatch(/raw log|log evidence/i);
+    expect(runtimeNextStep(unknown, "zh")).not.toContain("WorkRun");
+    expect(runtimeEvidenceReasonLabel("run", "zh")).toBe("来自本次运行");
+    expect(runtimeEvidenceReasonLabel("source_run", "zh")).toBe("来自来源运行");
+    expect(runtimeEvidenceReasonLabel("session", "zh")).toBe("来自关联会话");
+    expect(runtimeEvidenceReasonLabel("fallback", "zh")).toBe("来自备用记录");
+    expect(runtimeEvidenceReasonLabel("missing", "zh")).toBe("暂无运行记录");
+    expect(runtimeEvidenceReasonLabel("missing", "en")).toBe("No run record yet");
   });
 
   it("guides next steps for inbox reminders", () => {

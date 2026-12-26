@@ -177,6 +177,45 @@ describe("MemoryAgentMemoryPanel interaction", () => {
     expect(buttonContaining(host, "Empty Agent")).not.toBeNull();
     expect(buttonContaining(host, copy.groupNoMemory)).toBeNull();
     expect(host.querySelector("h3")?.textContent).toContain("Alpha Agent");
+    expect(host.textContent).toContain("3 个 Agent 中 0 个有私有记忆");
+    expect(host.textContent).toContain("目前所有 Agent 都还没有保存的私有记忆");
+    expect(host.querySelector('[data-vui="memory-open-saved-agent"]')).toBeNull();
+  });
+
+  it("explains an empty Agent memory reader and offers a real Agent that has saved memory", async () => {
+    const onSelectAgent = vi.fn();
+    const emptySelectedAgent = {
+      name: "Empty Agent",
+      privateRoot: "C:/agents/empty/memory",
+      workspacePath: "C:/agents/empty",
+      fileCount: 0,
+      formalKnowledgeItemCount: 0,
+      formalKnowledgeBaseCount: 0,
+      knowledgeBases: [],
+    };
+    const host = await mount(
+      <MemoryAgentMemoryPanel {...baseProps} selectedAgentId="agent-empty" selectedAgent={emptySelectedAgent} items={[]} onSelectAgent={onSelectAgent} />,
+      container!,
+      root!,
+    );
+    expect(host.querySelector("h3")?.textContent).toBe("Empty Agent的私有记忆");
+    expect(host.textContent?.split(copy.agentMemoryNoPrivateMemory)).toHaveLength(2);
+    expect(host.textContent).toContain("3 个 Agent 中 2 个有私有记忆");
+    expect(host.textContent).toContain(copy.privateMemoryIsolationHint);
+    expect(host.textContent).toContain("C:/agents/empty/memory");
+    const openSavedAgent = host.querySelector<HTMLButtonElement>('[data-vui="memory-open-saved-agent"]')!;
+    expect(openSavedAgent.textContent).toContain("Alpha Agent");
+    await act(async () => openSavedAgent.click());
+    expect(onSelectAgent).toHaveBeenCalledExactlyOnceWith("agent-alpha");
+
+    await mount(
+      <MemoryAgentMemoryPanel {...baseProps} lang="en" selectedAgentId="agent-empty" selectedAgent={emptySelectedAgent} items={[]} onSelectAgent={onSelectAgent} />,
+      container!,
+      root!,
+    );
+    expect(host.querySelector("h3")?.textContent).toBe("Private memory for Empty Agent");
+    expect(host.textContent).toContain("2 of 3 Agents have private memory");
+    expect(host.querySelector('[data-vui="memory-open-saved-agent"]')?.textContent).toContain("View Alpha Agent's memory");
   });
 
   it("clears an unmatched Agent search without changing the current reader", async () => {

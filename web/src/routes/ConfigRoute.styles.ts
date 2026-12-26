@@ -173,6 +173,12 @@ const styles = {
   /** Split owns nav/main widths via WORKBENCH_LAYOUT_IDS.configSettings. */
   settingsSplit:
     "vui-routes-configroute settingsSplit !grid [grid-template-columns:224px_minmax(0,1fr)] gap-0 h-full min-h-0 min-w-0 flex-1 max-[980px]:[grid-template-columns:200px_minmax(0,1fr)] max-[720px]:!flex max-[720px]:!flex-col max-[720px]:overflow-visible max-[720px]:[&>[data-vui=split-sidebar]]:!w-full max-[720px]:[&>[data-vui=split-sidebar]]:!max-w-none max-[720px]:[&>[data-vui=split-sidebar]]:!basis-auto max-[720px]:[&>[data-vui=split-sidebar]]:!h-auto max-[720px]:[&>[data-vui=split-main]]:!h-auto max-[720px]:[&>[data-vui=split-main]]:!overflow-visible",
+  setupGuide:
+    "vui-routes-configroute setupGuide mx-6 my-2 grid min-w-0 gap-1 !border-0 !bg-vui-surface-raised !px-4 !py-3 max-[720px]:mx-3",
+  setupGuideHeader: "flex flex-wrap items-center gap-x-3 gap-y-1",
+  setupGuideTitle: "m-0 text-vui-sm font-semibold leading-snug text-vui-fg-primary",
+  setupGuideSummary: "text-vui-xs text-vui-fg-secondary",
+  setupStepDetail: "m-0 flex min-w-0 flex-wrap items-center justify-between gap-2 text-vui-xs leading-relaxed text-vui-fg-secondary [&_button]:!min-h-8 [&>a]:!min-h-8",
   saveFooter:
     "vui-routes-configroute saveFooter !justify-between !bg-vui-surface-panel !px-12 !py-3 gap-3 [&>div:last-child]:ml-auto max-[980px]:!px-7 max-[720px]:!px-5 max-[720px]:[&_button]:!min-h-11",
   primaryButton:

@@ -39,6 +39,7 @@ function launcherWindowHandlers(bindings: {
     },
     assertTrustedIpcSender,
     trustedIpcOrigins: () => ["vibelution-launcher://launcher", "http://127.0.0.1:8000"],
+    recordUpdateReview: vi.fn(),
     currentLauncherUpdateFreshness: bindings.currentLauncherUpdateFreshness,
     windowProvider: bindings.openLauncher
       ? { openLauncher: bindings.openLauncher }

@@ -88,8 +88,9 @@ describe("Launcher assistant backend wait", () => {
     expect(waiting?.getAttribute("data-tone")).toBe("loading");
     expect(waiting?.getAttribute("aria-busy")).toBe("true");
     expect(waiting?.textContent).toContain("正在等待工作台后端启动");
-    // The underlying transport failure stays visible for diagnosability.
-    expect(waiting?.textContent).toContain("backend unreachable");
+    // The transport failure is explained in user-facing language.
+    expect(waiting?.textContent).toContain("无法连接工作台后端。");
+    expect(waiting?.textContent).not.toContain("backend unreachable");
     // Pulse skeleton lines are the light activity indicator.
     expect(waiting?.querySelectorAll('[aria-hidden="true"] .animate-pulse').length).toBeGreaterThan(0);
     // The conversation never mounts from a failed transport.
@@ -158,8 +159,9 @@ describe("Launcher assistant backend wait", () => {
     expect(closing?.querySelectorAll('[aria-hidden="true"] .animate-pulse').length).toBe(0);
     const retry = closing?.querySelector("button");
     expect(retry?.textContent).toContain("重试");
-    // The underlying transport failure stays visible for diagnosability.
-    expect(closing?.textContent).toContain("ASSISTANT_LIFECYCLE_CLOSING");
+    // The lifecycle refusal is explained without exposing the internal code.
+    expect(closing?.textContent).toContain("上次退出仍在收尾，请稍后重试。");
+    expect(closing?.textContent).not.toContain("ASSISTANT_LIFECYCLE_CLOSING");
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeNull();
   });
 
@@ -194,7 +196,8 @@ describe("Launcher assistant backend wait", () => {
     expect(unavailable?.getAttribute("data-tone")).toBe("unavailable");
     expect(unavailable?.textContent).toContain("工作台后端暂未响应");
     expect(unavailable?.textContent).toContain("自动等待已结束");
-    expect(unavailable?.textContent).toContain("backend unreachable");
+    expect(unavailable?.textContent).toContain("无法连接工作台后端。");
+    expect(unavailable?.textContent).not.toContain("backend unreachable");
     expect(unavailable?.querySelector("button")?.textContent).toContain("重试");
     // Once the bounded window is spent, automatic probing stops.
     const reads = statusCalls();
@@ -275,7 +278,8 @@ describe("Launcher assistant backend wait", () => {
     const surface = container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]');
     expect(surface?.getAttribute("data-tone")).toBe("unavailable");
     expect(surface?.textContent).toContain("个人助理后端不可用");
-    expect(surface?.textContent).toContain("ASSISTANT_HOST_UNAVAILABLE");
+    expect(surface?.textContent).toContain("个人助理进程暂不可用，请稍后重试。");
+    expect(surface?.textContent).not.toContain("ASSISTANT_HOST_UNAVAILABLE");
     expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
     expect(surface?.querySelector("button")?.textContent).toContain("重试");
     const reads = statusCalls();
@@ -289,6 +293,11 @@ describe("Launcher assistant backend wait", () => {
     await renderRoute({ missingBridge: true });
     const surface = container.querySelector('[data-launcher-assistant-waiting="bridge-unavailable"]');
     expect(surface?.getAttribute("data-tone")).toBe("unavailable");
+    expect(surface?.getAttribute("data-fill")).toBe("false");
+    const bridgeLayout = surface?.closest('[data-launcher-assistant-bridge-layout]');
+    expect(bridgeLayout).toBeTruthy();
+    expect(bridgeLayout?.className).toContain("place-items-center");
+    expect(surface?.className).toContain("max-w-[min(100%,34rem)]");
     expect(surface?.textContent).toContain("请在 Vibelution 桌面应用中打开助理");
     expect(surface?.textContent).toContain("请从系统托盘打开启动器");
     expect(surface?.textContent).not.toContain("正在等待工作台后端启动");

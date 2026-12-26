@@ -280,12 +280,29 @@ export function AgentConversationDirectory({
     resolveAgentActivityTone(sectionAgents.map((agent) => activityByAgentId.get(agent.agentId) || "none")),
   );
 
+  // Shared default portraits provide no identity cue. Keep distinct portraits
+  // and use readable initials for rows sharing the same asset.
+  const repeatedPortraits = useMemo(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const agent of agents) {
+      const url = agent.avatarImageUrl?.trim();
+      if (!url) continue;
+      if (seen.has(url)) duplicates.add(url);
+      seen.add(url);
+    }
+    return duplicates;
+  }, [agents]);
+
   const renderAgent = (agent: AgentInstance, showRole: boolean) => {
     const agentId = String(agent.agentId || "").trim();
     const latestSession = latestSessionByAgentId.get(agentId);
     const display = agentDisplayInfo(agent, lang, { resolveModelLabel });
     const active = agentId === activeAgentId;
-    const avatarUrl = String(agent.avatarImageUrl || "").trim();
+    const portrait = String(agent.avatarImageUrl || "").trim();
+    const avatarUrl = repeatedPortraits.has(portrait) ? "" : portrait;
+    const initials = Array.from(display.name.trim()).slice(0, 2).join("").toLocaleUpperCase()
+      || avatarInitials(agent.agentCode, display.name, agentId);
     const activityTone = activityByAgentId.get(agentId) || "none";
     const activityLabel = sessionActivityLabel(activityTone, lang);
     const modelLabel = display.modelLabel || (lang === "zh" ? "未配置模型" : "No model");
@@ -309,7 +326,7 @@ export function AgentConversationDirectory({
         onContextMenu={(event) => { management.setMenu(null); onContextMenu(event, agent, latestSession ?? null); }}
         onPress={() => onOpenAgent(agent, latestSession ?? null)}
       >
-        <span className={styles.agentAvatar} aria-hidden="true">
+        <span className={avatarUrl ? styles.agentAvatar : styles.agentMonogram} aria-hidden="true">
           {avatarUrl ? (
             <img
               className={styles.agentAvatarImage}
@@ -321,12 +338,12 @@ export function AgentConversationDirectory({
                 const parent = image.parentElement;
                 if (parent && !parent.dataset.avatarFallback) {
                   parent.dataset.avatarFallback = "1";
-                  parent.textContent = avatarInitials(agent.agentCode, display.name, agentId);
+                  parent.textContent = initials;
                 }
               }}
             />
           ) : (
-            avatarInitials(agent.agentCode, display.name, agentId)
+            initials
           )}
         </span>
         <span className={styles.agentCopy}>

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { createSourceFile, isFunctionDeclaration, ScriptTarget, transpileModule } from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { executeLauncherUpdate, projectLauncherUpdateFreshness, retainKnownDesktopShell, type LauncherUpdateProgress } from "../src/process/launcherUpdate.js";
+import { recordUpdateReview, takeUpdateReview, updateWorkKey, executeLauncherUpdate, projectLauncherUpdateFreshness, retainKnownDesktopShell, type LauncherUpdateProgress } from "../src/process/launcherUpdate.js";
 import { decidePackagedDesktopShellRefresh, type DesktopShellStatus } from "../src/process/desktopShellFreshness.js";
 import { createLauncherFreshnessObservation } from "../src/process/launcherFreshnessObservation.js";
 import { parseBranchInstanceRecords } from "../src/protocol/launcherControlClient.js";
@@ -546,6 +546,42 @@ describe("guarded local Launcher update", () => {
     expect(input.scheduleReplacement).not.toHaveBeenCalled();
   });
 
+  it("keeps a window review private and consumes it once", () => {
+    const window = {};
+    const active: ActiveWorkStatus = { state: "active", message: "", count: 1, items: [{ runId: "private-run" }] };
+    const work = updateWorkKey(active);
+    expect(work).not.toContain("private-run");
+    recordUpdateReview(window, { activeWorkKey: work, diskHeadCommit: "d".repeat(40) });
+    expect(takeUpdateReview({})).toBeNull();
+    expect(takeUpdateReview(window)).toEqual({ work, head: "d".repeat(40) });
+    expect(takeUpdateReview(window)).toBeNull();
+  });
+
+  it.each(["new", "replaced", "lost", "head", "unchanged"])("checks window approval again after preparation (%s)", async change => {
+    const idle: ActiveWorkStatus = { state: "idle", message: "", count: 0 };
+    const active: ActiveWorkStatus = { state: "active", message: "", count: 1, items: [{ runId: "first" }] };
+    const initial = change === "new" ? idle : active;
+    const input = updateInputs(initial);
+    input.activeWork.mockResolvedValueOnce(initial).mockResolvedValueOnce(change === "replaced"
+      ? { ...active, items: [{ runId: "second" }] } : change === "lost" ? { state: "unknown" } : active);
+    const head = "b".repeat(40);
+    const result = await executeLauncherUpdate({ ...input, interruptActiveWork: true,
+      review: { work: updateWorkKey(initial), head },
+      readHead: vi.fn().mockResolvedValueOnce(head).mockResolvedValueOnce(change === "head" ? "e".repeat(40) : head) });
+    expect(input.prepare).toHaveBeenCalledOnce();
+    expect(result.accepted).toBe(change === "unchanged");
+    expect(input.stopWorkspaces).toHaveBeenCalledTimes(change === "unchanged" ? 1 : 0);
+    expect(input.scheduleReplacement).toHaveBeenCalledTimes(change === "unchanged" ? 1 : 0);
+  });
+
+  it("declines a window update without a preceding review", async () => {
+    const input = updateInputs();
+    expect(await executeLauncherUpdate({ ...input, interruptActiveWork: true, review: null })).toMatchObject({
+      accepted: false, code: "update_scope_changed"
+    });
+    expect(input.prepare).not.toHaveBeenCalled();
+  });
+
   it("rechecks tasks that start during a build", async () => {
     const input = updateInputs();
     input.activeWork.mockResolvedValueOnce({ state: "idle", message: "" }).mockResolvedValueOnce({ state: "active", count: 1, message: "" });
@@ -718,6 +754,7 @@ describe("Launcher freshness serves the settled state-refresh snapshot before sp
       process: { env: {} },
       recordSupervisorEventFallbackLocally: vi.fn(),
       projectLauncherUpdateFreshness,
+      withLauncherReleaseNotes: async (_root: string, state: unknown) => state,
       retainKnownDesktopShell,
       activeWorkStatusFromLauncherStatus,
       parseBranchInstanceRecords,
@@ -739,6 +776,17 @@ describe("Launcher freshness serves the settled state-refresh snapshot before sp
     runInNewContext(code, sandbox);
     return sandbox;
   }
+
+  it("breaks down the same snapshot without exposing task contents", async () => {
+    const store = settledSnapshotStore();
+    store.projectStatus = () => ({ lifecycleProof: { activeWorkRuns: { count: 2, items: [] } } });
+    const input = snapshotFreshnessHarness(store);
+    input.residentAssistantActiveWork.mockResolvedValue({ state: "active", count: 1, items: [{ title: "private-run" }] });
+    const result = await input.readFreshness();
+    expect(result).toMatchObject({ activeWorkState: "active", activeWorkCount: 3,
+      activeWorkScopes: { workbench: 2, branches: 0, assistant: 1 } });
+    expect(JSON.stringify(result)).not.toContain("private-run");
+  });
 
   it("answers a recent settled snapshot without spawning the launcher CLI", async () => {
     const input = snapshotFreshnessHarness(settledSnapshotStore({ observedAt: new Date(Date.now() - 5_000) }));

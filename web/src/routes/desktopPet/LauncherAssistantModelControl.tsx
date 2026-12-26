@@ -1,4 +1,4 @@
-import { Lock, SlidersHorizontal } from "lucide-react";
+import { Lock, Settings2, SlidersHorizontal } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import type { LauncherAssistantModelChoice } from "../../api/launcherAssistant";
@@ -10,6 +10,7 @@ import {
 import { ConversationModelControlTrigger } from "../../components/conversation/ConversationModelControlTrigger";
 import { VButton, VPopover } from "../../components/vui";
 import styles from "./LauncherAssistantModelControl.styles";
+import { launcherAssistantModelSetupState } from "./launcherAssistantModel";
 
 /** States that mean the upstream model cannot serve a turn right now. */
 const UNAVAILABLE_ASSISTANT_MODEL_STATES = new Set([
@@ -251,7 +252,7 @@ export function launcherAssistantModelGroups(
 
 /** Native Launcher model actions in the shared conversation toolbar recipe. */
 export function LauncherAssistantModelControl({
-  lang, modelId, modelDisplay, choices = [], pending, selectionDisabled,
+  lang, modelId, modelDisplay, choices: choicesProp, pending, selectionDisabled,
   onModelChange, onOpenSettings,
 }: {
   lang: "zh" | "en";
@@ -263,10 +264,13 @@ export function LauncherAssistantModelControl({
   onModelChange: (modelId: string) => void;
   onOpenSettings?: () => void;
 }) {
+  const choices = choicesProp ?? [];
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [recentModelIds, setRecentModelIds] = useState<string[]>(readRecentModelIds);
   const zh = lang === "zh";
+  const setupState = launcherAssistantModelSetupState(modelId, choicesProp);
+  const needsSetupEntry = Boolean(onOpenSettings) && (setupState === "unbound" || setupState === "no-usable-model");
   const label = choices.find(choice => choice.modelId === modelId)?.label || modelDisplay;
   const locked = pending || selectionDisabled;
   const groups = useMemo(
@@ -362,5 +366,16 @@ export function LauncherAssistantModelControl({
         </VButton>
       </div> : null}
     </VPopover>
+    {needsSetupEntry ? <VButton
+      type="button"
+      variant="primary"
+      density="compact"
+      className={styles.setupButton}
+      icon={<Settings2 size={13} aria-hidden="true" />}
+      title={zh ? "打开模型连接，添加可用服务并完成个人助理绑定" : "Open Model connection to add a usable service and bind the assistant"}
+      onClick={() => { setOpen(false); setQuery(""); onOpenSettings?.(); }}
+    >
+      {zh ? "配置模型服务" : "Configure model service"}
+    </VButton> : null}
   </div>;
 }

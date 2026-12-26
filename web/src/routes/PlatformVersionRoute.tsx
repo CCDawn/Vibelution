@@ -18,10 +18,18 @@ import {
 } from "../components/vui";
 import { platformVersionStyles as styles } from "./PlatformVersionRoute.styles";
 
+function localVersionTime(value: string, lang: string) {
+  const time = new Date(value);
+  if (!Number.isFinite(time.getTime())) return value || "—";
+  return time.toLocaleString(lang === "zh" ? "zh-CN" : "en-GB", {
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
 const COPY = {
   zh: {
     title: "平台演进版本",
-    subtitle: "本地演进节奏，不参与打包或发布。",
+    subtitle: "这里记录本地变更。桌面应用是否需要更新，请在启动器中查看。",
     live: "实时",
     connecting: "正在连接实时更新",
     reconnecting: "实时连接中断，正在重连",
@@ -29,29 +37,29 @@ const COPY = {
     loadFailed: "版本读取失败",
     refresh: "刷新",
     current: "当前版本",
-    build: "Build",
+    build: "构建",
     patchProgress: "小版本进度",
     minorProgress: "中版本进度",
-    anchor: "文件锚点",
-    anchorLag: "投影落后于账本",
-    anchorAligned: "投影与账本一致",
-    pending: "Unreleased 待结算",
+    anchor: "版本文件",
+    anchorLag: "版本文件尚未同步",
+    anchorAligned: "已同步",
+    pending: "待记录变更",
     pendingHint: "合入 main 后自动升号",
-    idle: "暂无待结算变更",
-    history: "结算记录",
-    empty: "账本尚未初始化。",
+    idle: "暂无待记录的变更",
+    history: "版本记录",
+    empty: "还没有版本记录。",
     seq: "序号",
     version: "版本",
     kind: "类型",
     summary: "变更",
     time: "时间",
-    error: "观察器异常",
+    error: "版本记录暂时无法更新",
     loading: "读取中",
     cadence: "进位规则",
   },
   en: {
     title: "Platform evolution version",
-    subtitle: "A local cadence. It never participates in packaging or release.",
+    subtitle: "Local change history. Check the launcher for desktop updates.",
     live: "Live",
     connecting: "Connecting to live updates",
     reconnecting: "Live connection lost. Reconnecting.",
@@ -184,10 +192,10 @@ export function PlatformVersionRoute() {
             <span className={styles.rowMuted}>
               {copy.anchor}: {data?.fileVersion || "—"}
               {" · "}
-              {data?.fileBehind ? copy.anchorLag : copy.anchorAligned}
+              {!data ? "—" : data.fileBehind ? copy.anchorLag : copy.anchorAligned}
             </span>
             <span className={styles.rowMuted}>
-              {data?.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
+              {!data ? "—" : data.unreleasedPending ? `${copy.pending}: ${data.unreleasedSummary}` : copy.idle}
             </span>
           </div>
         </VDenseRow>
@@ -229,14 +237,16 @@ export function PlatformVersionRoute() {
                     <td className={styles.tdMuted}>
                       <span className={styles.summaryCell}>{entry.summary || entry.head_subject}</span>
                     </td>
-                    <td className={styles.tdMuted}>{entry.recorded_at}</td>
+                    <td className={styles.tdTime}>
+                      <time dateTime={entry.recorded_at}>{localVersionTime(entry.recorded_at, lang)}</time>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <p className={styles.empty}>{query.isLoading ? copy.loading : copy.empty}</p>
+          <p className={styles.empty}>{query.isLoading ? copy.loading : query.isError ? copy.loadFailed : copy.empty}</p>
         )}
       </VPanel>
     </div>

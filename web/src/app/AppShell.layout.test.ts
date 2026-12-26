@@ -700,6 +700,9 @@ describe("AppShell layout contract", () => {
     expect(restartRegion).toContain("restartWaitsForDocumentReloadRef.current = true");
     expect(restartRegion).toContain('target === "shell"');
     expect(restartRegion).toContain("await resolveUpdateRestartTarget");
+    expect(restartRegion).toContain("Promise.all([runtimeQuery.refetch(), codeFreshnessQuery.refetch()])");
+    expect(restartRegion).toContain("workbenchUpdateScope(work.data) !== workbenchUpdateScope(runtimeQuery.data)");
+    expect(restartRegion.indexOf("UPDATE_SCOPE_CHANGED")).toBeLessThan(restartRegion.indexOf('requestLifecycle("restart")'));
     expect(restartRegion).toContain("requestWorkbenchShellUpdate()");
     expect(restartRegion).toContain('requestLifecycle("restart")');
     expect(restartRegion).toContain("updateBannerRestartHoldsForShellExit(payload.operation, payload.accepted)");
@@ -747,7 +750,10 @@ describe("AppShell layout contract", () => {
     expect(bannerRegion).not.toContain("defaultOpen");
     expect(bannerRegion).toContain('role="status"');
     expect(bannerRegion).toContain("updateBannerVisible ?");
+    expect(bannerRegion).toContain('onPress={() => setConfirmUpdate(true)}');
+    expect(bannerRegion).toContain("description={updateConfirmation}");
     expect(bannerRegion).toContain('beginRestart("update")');
+    expect(shellSource).toContain("updateConsentKey(latest) !== updateConsentKey(launcherFreshnessQuery.data)");
     expect(bannerRegion).toContain("isDisabled={updateBannerRestartDisabled}");
     expect(bannerRegion).toContain("{updateBannerRestartNotice}");
     expect(bannerRegion).toContain("title={updateBannerRestartNotice || updateBannerRestartActionLabel}");

@@ -1,5 +1,6 @@
 const styles={
-  root:"absolute left-1/2 top-[clamp(28px,13vh,140px)] bottom-[150px] z-[1] flex w-[min(600px,calc(100%_-_56px))] -translate-x-1/2 flex-col items-center overflow-y-auto text-center [scrollbar-width:none] max-[700px]:top-8 max-[700px]:w-[calc(100%_-_32px)] [@media(max-height:700px)]:top-5",
+  root:"absolute left-1/2 top-[clamp(16px,7vh,88px)] bottom-[186px] z-[1] flex w-[min(600px,calc(100%_-_56px))] -translate-x-1/2 flex-col items-center overflow-y-auto text-center [scrollbar-width:none] max-[700px]:top-8 max-[700px]:w-[calc(100%_-_32px)] [@media(max-height:700px)]:top-5",
+  setup:"grid min-w-0 justify-items-center gap-2 [&_button]:!mt-3 [&_button]:!min-h-9 [&_button]:!px-4",
   mark:"mb-4 grid size-14 shrink-0 place-items-center [border-radius:18px] border border-vui-border-subtle bg-vui-surface-raised text-vui-fg-secondary max-[700px]:size-12 [@media(max-height:700px)]:hidden",
   eyebrow:"text-vui-micro-11 text-vui-fg-tertiary",
   heading:"mb-3 mt-3 [font-size:1.5rem] font-semibold leading-snug tracking-wide text-vui-fg-primary max-[700px]:text-vui-title max-[700px]:[line-height:var(--tw-leading,var(--vui-line-slot-xl))]",

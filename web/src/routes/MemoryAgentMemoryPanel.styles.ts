@@ -49,7 +49,24 @@ const styles = {
   notice: `my-4 text-sm leading-6 ${muted}`,
   sourceFields: "grid gap-2 text-sm [&_dt]:text-[var(--fg-tertiary)] [&_dd]:mb-3 [&_dd]:break-all [&_dd]:leading-6",
   raw: "mt-4 overflow-x-auto whitespace-pre-wrap rounded-lg bg-[var(--vui-status-info-bg)] p-4 text-xs leading-6 [overflow-wrap:anywhere]",
-  emptyLibrary: "flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-6 pb-12 text-center text-vui-fg-secondary [&>svg]:text-[var(--accent-cool)] [&>h3]:m-0 [&>h3]:max-w-full [&>h3]:break-words [&>h3]:text-vui-md [&>h3]:font-semibold [&>h3]:text-vui-fg-primary [&>p]:m-0 [&>p]:max-w-sm [&>p]:text-vui-xs [&>p]:leading-relaxed",
+  emptyLibrary: "flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-5 py-8",
+  emptyCard:
+    "grid w-full max-w-[540px] min-w-0 content-start gap-3 rounded-xl border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-base)] p-6 text-left max-sm:p-4",
+  emptyIcon:
+    "grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--vui-control-muted)] text-[var(--accent-cool)]",
+  emptyIntro:
+    "grid min-w-0 gap-1.5 [&>h3]:m-0 [&>h3]:min-w-0 [&>h3]:[overflow-wrap:anywhere] [&>h3]:text-vui-md [&>h3]:font-semibold [&>h3]:text-vui-fg-primary",
+  emptyLead:
+    "m-0 min-w-0 text-sm font-medium leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
+  emptyHint:
+    "m-0 min-w-0 text-vui-xs leading-relaxed text-[var(--fg-tertiary)] [overflow-wrap:anywhere]",
+  emptyActions: "flex min-w-0 flex-wrap items-center gap-2",
+  emptyFacts:
+    "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-[var(--vui-border-subtle)] pt-3",
+  factChip:
+    "inline-flex min-w-0 max-w-full items-center rounded-full border border-[var(--vui-border-subtle)] bg-[var(--vui-surface-panel)] px-2 py-0.5 text-vui-xs leading-relaxed text-[var(--fg-secondary)] [overflow-wrap:anywhere]",
+  emptyPath:
+    "m-0 grid min-w-0 gap-1 text-vui-xs leading-relaxed text-[var(--fg-tertiary)] [&_code]:min-w-0 [&_code]:[overflow-wrap:anywhere] [&_code]:rounded-md [&_code]:bg-[var(--vui-surface-panel)] [&_code]:px-2 [&_code]:py-1 [&_code]:text-vui-xs [&_code]:text-[var(--fg-secondary)]",
   emptyReader: "p-6 text-vui-xs text-vui-fg-secondary",
 } as const;
 export default styles;

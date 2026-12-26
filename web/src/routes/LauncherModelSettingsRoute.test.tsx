@@ -71,6 +71,13 @@ describe("Launcher model connection", () => {
     vi.stubGlobal("vibelutionLauncher", undefined);
     await render();
     expect(host.querySelector('a[href="/config?section=models-profiles&page=model-connection"]')).toBeTruthy();
+    const layout = host.querySelector<HTMLElement>("[data-launcher-model-settings-bridge-layout]");
+    expect(layout).toBeTruthy();
+    expect(layout?.className).toContain("place-items-center");
+    const surface = layout?.querySelector<HTMLElement>('[data-launcher-model-settings-no-bridge="true"]');
+    expect(surface).toBeTruthy();
+    expect(surface?.getAttribute("data-fill")).toBe("false");
+    expect(surface?.className).toContain("max-w-[min(100%,36rem)]");
     expect(launcherInvoke).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -243,5 +250,111 @@ describe("Launcher model connection", () => {
     expect(launcherInvoke.mock.calls.map(([{ init }]) => init.body.action)).toEqual(["workspace", "workspace", "apply", "apply"]);
     expect(launcherInvoke.mock.calls[3][0].init.body.body.baseHash).toBe("saved-first");
     assertNoWorkbenchCalls();
+  });
+
+  it.each([
+    ["zh", "首次连接个人助理", "当前第 1 步，共 4 步", "开始配置服务", "配置向导已在下方打开"],
+    ["en", "Connect the personal assistant", "Step 1 of 4", "Start service setup", "The setup wizard is open below"],
+  ] as const)("starts a first-time setup guide in %s without claiming completion", async (language, title, summary, start, opened) => {
+    const fresh = workspace({ llm: { providers: {} } });
+    fresh.language = language;
+    fresh.providerOptions = [];
+    fresh.modelCatalog = { schemaVersion: 2, providerCount: 0, modelCount: 0, providers: {} };
+    fresh.modelLibraryCount = 0;
+    launcherInvoke.mockResolvedValue(passed(fresh));
+    await render();
+    const guide = await waitForElement(() => host.querySelector<HTMLElement>("[data-launcher-assistant-setup-guide]"));
+    expect(guide.getAttribute("data-launcher-assistant-setup-step")).toBe("1");
+    expect(guide.textContent).toContain(title);
+    expect(guide.textContent).toContain(summary);
+    expect(button(start, guide)).toBeTruthy();
+    expect(host.querySelector('a[href="/launcher/assistant"]')).toBeNull();
+
+    await act(async () => button(start, guide)!.click());
+    await waitForElement(() => host.textContent?.includes(opened) ? host : null);
+    expect(assistantInvoke).not.toHaveBeenCalled();
+  });
+
+  it("walks from an edited service through explicit restart and verified binding back to chat", async () => {
+    let saved = workspace();
+    let bound = "relay/first";
+    let applies = 0;
+    launcherInvoke.mockImplementation(async ({ init }) => {
+      const { action, body } = init.body;
+      if (action === "workspace") return passed(saved);
+      if (action === "apply") {
+        applies += 1;
+        saved = workspace(body.publicConfig, `saved-walkthrough-${applies}`);
+        return passed(saved);
+      }
+      throw new Error(`Unexpected operation ${String(action)}`);
+    });
+    assistantInvoke.mockImplementation(async (request: Record<string, unknown>) => {
+      if (request.operation === "restartHost") return { restarted: true, state: "ready" };
+      if (request.operation === "setModel") {
+        bound = String(request.modelId);
+        return { modelId: bound };
+      }
+      if (request.operation === "status") {
+        return {
+          assistant: { agentId: "pa", directSessionId: "sid", displayName: "助理" },
+          settings: { ok: true, displayName: "助理", modelId: bound,
+            preferences: { characterId: "xiaoluo", showStatus: true, showTitles: true, showCompletion: true, idleMessage: "" },
+            modelChoices: ["first", "second"].map(name => ({
+              modelId: `relay/${name}`, label: name, providerLabel: "Relay", providerEnabled: true,
+              isDefault: name === "second", providerHealthy: true, missingApiKey: false, availability: "pinned",
+            })) },
+        };
+      }
+      throw new Error(`Unexpected launcher assistant operation ${String(request.operation)}`);
+    });
+    const router = await render();
+    const guideStep = () => host.querySelector<HTMLElement>("[data-launcher-assistant-setup-guide]")
+      ?.getAttribute("data-launcher-assistant-setup-step");
+    await waitForElement(() => guideStep() === "4" ? host : null);
+    expect(host.textContent).toContain("查看并绑定对话模型");
+
+    const input = await openModel();
+    await changeLabel(input, "Updated walkthrough model");
+    await waitForElement(() => guideStep() === "2" ? host : null);
+    expect(host.textContent).toContain("重启后新配置才生效");
+    expect(host.textContent).toContain("不会自动重启个人助理");
+
+    await act(async () => button("保存")!.click());
+    await waitForElement(() => guideStep() === "3" ? host : null);
+    expect(applies).toBe(1);
+    expect(assistantInvoke.mock.calls.filter(([call]) => call.operation === "restartHost")).toHaveLength(0);
+    expect(host.textContent).toContain("重启会中断助理正在处理的对话");
+
+    const restart = host.querySelector<HTMLButtonElement>('[data-launcher-assistant-setup-detail="3"] button');
+    expect(restart?.textContent).toContain(CONFIG_COPY.zh.restartAssistant);
+    await act(async () => restart!.click());
+    await waitForElement(() => guideStep() === "4" ? host : null);
+    expect(assistantInvoke).toHaveBeenCalledWith({ operation: "restartHost", reason: "user_request" });
+    expect(assistantInvoke).not.toHaveBeenCalledWith({ operation: "restartHost", reason: "config_apply" });
+
+    await act(async () => button("查看助理模型")!.click());
+    await waitForElement(() => host.querySelector('a[href="/launcher/assistant"]') ? host : null);
+    expect(guideStep()).toBe("0");
+    expect(host.textContent).toContain("个人助理已就绪");
+
+    const trigger = await waitForElement(() => host.querySelector<HTMLButtonElement>("[data-launcher-assistant-model-control] button"));
+    await act(async () => trigger.click());
+    const second = await waitForElement(() => [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find(node => node.textContent?.includes("second")));
+    await act(async () => second.click());
+    await waitForElement(() => host.textContent?.includes("已核实切换") ? host : null);
+    expect(host.textContent).toContain("当前绑定 relay/second");
+    expect(assistantInvoke.mock.calls.map(([call]) => call.operation)).toEqual([
+      "restartHost", "status", "setModel", "status",
+    ]);
+
+    const returnLink = host.querySelector<HTMLAnchorElement>('a[href="/launcher/assistant"]');
+    expect(returnLink?.textContent).toContain("返回对话");
+    await act(async () => returnLink!.dispatchEvent(new MouseEvent("click", {
+      bubbles: true, cancelable: true, button: 0,
+    })));
+    await waitForElement(() => host.textContent?.includes("Launcher conversation") ? host : null);
+    expect(router.state.location.pathname).toBe("/launcher/assistant");
   });
 });

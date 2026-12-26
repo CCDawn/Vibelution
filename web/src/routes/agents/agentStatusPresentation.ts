@@ -158,23 +158,23 @@ export function runtimeNextStep(agent: AgentConfigWorkspaceAgent | null | undefi
   const state = runtimeStatusTone(agent);
   if (state === "running") {
     return lang === "zh"
-      ? "先打开会话确认实时输出；如果出现卡住，再进入日志证据查看当前 run。"
-      : "Open the session first to inspect live output; if it stalls, open log evidence for the current run.";
+      ? "先打开会话查看实时输出；如果像是卡住了，再到“运行记录与日志”查看这次运行。"
+      : "Open the session first to check live output; if it seems stuck, inspect this run under Runs and logs.";
   }
   if (state === "failed") {
     return lang === "zh"
-      ? "优先打开日志证据，定位失败事件和 raw log；再对照下方运行历史。"
-      : "Open log evidence first to locate the failed event and raw log, then compare the run history below.";
+      ? "先点“查看日志”定位失败原因，再对照下方运行历史了解前后经过。"
+      : "Open View logs first to find why it failed, then compare the run history below.";
   }
   if (state === "blocked") {
     return lang === "zh"
-      ? "先检查 Inbox 和运行历史，确认是在等输入、等证据，还是需要人工复核。"
-      : "Check Inbox and run history first to see whether it is waiting for input, evidence, or review.";
+      ? "先看看 Inbox 和运行历史，确认它是在等输入、等补充信息，还是需要你确认。"
+      : "Check Inbox and run history to see whether it is waiting for input, more information, or your approval.";
   }
   if (state === "stopped") {
     return lang === "zh"
-      ? "查看最近运行记录确认停止原因；需要继续时从关联会话恢复上下文。"
-      : "Inspect the latest run record for the stop reason; resume from the linked session when needed.";
+      ? "查看最近一次运行记录确认停止原因；需要继续时从关联会话接着做。"
+      : "Inspect the latest run record for the stop reason; continue from the linked session when needed.";
   }
   if (state === "archived") {
     return lang === "zh"
@@ -183,28 +183,28 @@ export function runtimeNextStep(agent: AgentConfigWorkspaceAgent | null | undefi
   }
   if (state === "unknown") {
     return lang === "zh"
-      ? "运行态来源不可用；先刷新配置，再查看日志总入口确认是否缺少 WorkRun 快照。"
-      : "Runtime status is unavailable; refresh config, then inspect Logs to confirm whether WorkRun snapshots are missing.";
+      ? "暂时读不到运行状态；先刷新页面，再点“查看日志”确认是否还没有运行记录。"
+      : "Runtime status is unavailable; refresh first, then open View logs to see whether a run record exists yet.";
   }
   return lang === "zh"
-    ? "当前没有活跃运行；可查看最近运行历史、Inbox，或打开直连会话分配下一步任务。"
-    : "No active run is visible; inspect recent run history, Inbox, or open the direct session for the next task.";
+    ? "当前没有正在运行的任务；可以查看最近运行历史、Inbox，或打开会话安排下一步。"
+    : "Nothing is running right now; check run history or Inbox, or open the session to set up the next task.";
 }
 
 export function runtimeEvidenceReasonLabel(reason: RuntimeFocusEvidenceReason, lang: "zh" | "en") {
   const zh: Record<RuntimeFocusEvidenceReason, string> = {
-    run: "按 run 命中",
-    source_run: "按 source run 命中",
-    session: "按 session 命中",
-    fallback: "回落证据",
-    missing: "暂无证据",
+    run: "来自本次运行",
+    source_run: "来自来源运行",
+    session: "来自关联会话",
+    fallback: "来自备用记录",
+    missing: "暂无运行记录",
   };
   const en: Record<RuntimeFocusEvidenceReason, string> = {
-    run: "Matched by run",
-    source_run: "Matched by source run",
-    session: "Matched by session",
-    fallback: "Fallback evidence",
-    missing: "No evidence",
+    run: "This run",
+    source_run: "Source run",
+    session: "Linked session",
+    fallback: "Fallback record",
+    missing: "No run record yet",
   };
   return (lang === "zh" ? zh : en)[reason];
 }

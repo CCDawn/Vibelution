@@ -1,3 +1,5 @@
+import { VConfirmDialog } from "../components/vui";
+import { updateConsentKey, updateImpact } from "./launcherUpdateImpact";
 import { VDialog } from "../components/vui/primitives/VDialog";
 import { VSplitWorkspace } from "../components/vui/layout/VSplitWorkspace";
 import { VWorkbenchFrame } from "../components/vui/layout/VWorkbenchFrame";
@@ -997,6 +999,14 @@ export function buildShutdownLocallyCompleteTelemetry(reason: string): BrowserTe
   };
 }
 
+function workbenchUpdateScope(snapshot: RuntimeSummary | undefined) {
+  if (!snapshot) return null;
+  const active = deriveActiveWorkIndicator(snapshot);
+  const runs = active?.items.map(item => [item.kind, item.runId, item.href]).sort() ?? [];
+  const tasks = countedRuntimeTasks(active, snapshot.runtimeTasks?.running ?? []).map(task => task.taskId).sort();
+  return JSON.stringify([active?.count ?? 0, runs, tasks]);
+}
+
 function isFrontendOrphanedWorkbench(workbench: RuntimeSummary["workbench"] | null | undefined): boolean {
   const lifecycleConsistency = String(workbench?.lifecycleConsistency ?? "").trim().toLowerCase();
   return Boolean(workbench?.frontendOrphaned) || lifecycleConsistency === "orphaned_browser";
@@ -1608,11 +1618,24 @@ export function AppShell() {
   const activeWorkRestartNotice = (activeWorkIndicator?.items.length ?? 0) > 0
     ? restartActiveWorkNoticeMessage(lang, activeWorkLabels)
     : "";
+  const [confirmUpdate, setConfirmUpdate] = useState(false);
+  const desktopImpact = updateImpact(launcherFreshnessQuery.isError ? undefined : launcherFreshnessQuery.data, lang !== "en");
+  const updateConfirmation = launcherShellUpdate
+    ? [desktopImpact.range, desktopImpact.notice, activeWorkLabels].filter(Boolean).join("\n")
+    : [lang === "en" ? "Restarting the workbench interrupts any tasks still running here. Saved records are kept."
+      : "重启工作台会中断这里仍在运行的任务，已有记录会保留。",
+      activeWorkUnavailable || activeWorkLoading || runtimeQuery.isRefetchError
+        ? (lang === "en" ? "Current tasks could not be verified." : "当前任务状态暂时无法确认。")
+        : (lang === "en" ? "Current workbench tasks " : "当前工作台任务 ") + activeWorkCountDisplay,
+      activeWorkLabels].filter(Boolean).join("\n");
   const updateBannerRestartDisabled =
     updatePreparationActive
     || restartRequested
     || shutdownRequested
     || (shutdownOpen && !shutdownSettled);
+  useEffect(() => {
+    if (!updateBannerVisible || updateBannerRestartDisabled) setConfirmUpdate(false);
+  }, [updateBannerVisible, updateBannerRestartDisabled]);
   const updateBannerRestartNotice = updatePreparationActive
     ? ""
     : switchRejectedRestartDemand
@@ -2100,8 +2123,25 @@ export function AppShell() {
       // background queries may arrive in either order; never restart a
       // workbench before knowing whether the desktop app needs replacement.
       const target = mode === "update"
-        ? await resolveUpdateRestartTarget({ hasBridge: hasLauncherFreshnessBridge(), readFreshness: getLauncherFreshness })
+        ? await resolveUpdateRestartTarget({ hasBridge: hasLauncherFreshnessBridge(), readFreshness: async () => {
+            const latest = await getLauncherFreshness();
+            if (latest.updateInProgress || updateConsentKey(latest) !== updateConsentKey(launcherFreshnessQuery.data)
+              || updateRestartTarget(latest) !== updateRestartTarget(launcherFreshnessQuery.data)) {
+              queryClient.setQueryData(queryKeys.launcherFreshness(), latest);
+              throw new Error("UPDATE_SCOPE_CHANGED");
+            }
+            return latest;
+          } })
         : mode;
+      if (mode === "update" && target === "workbench") {
+        const [work, version] = await Promise.all([runtimeQuery.refetch(), codeFreshnessQuery.refetch()]);
+        if (!work.isSuccess || !version.isSuccess) throw new Error("UPDATE_VERSION_UNAVAILABLE");
+        if (workbenchUpdateScope(work.data) !== workbenchUpdateScope(runtimeQuery.data)
+          || version.data.backend.disk?.head !== codeFreshnessQuery.data?.backend.disk?.head
+          || version.data.requiredAction !== codeFreshnessQuery.data?.requiredAction) {
+          throw new Error("UPDATE_SCOPE_CHANGED");
+        }
+      }
       updateVersionConfirmed = true;
       if (requestSeq !== lifecycleRequestSeqRef.current) return;
       const previousBackendPid = backendPidAtRestartRef.current;
@@ -2251,7 +2291,9 @@ export function AppShell() {
       setShutdownTitle(restartTimedOut ? restartTimedOutTitle : restartUnconfirmedTitle);
       const taskCleanupFailed = /explicit user restart.*not confirmed|user_restart_pause_failed/i.test(errorMessage);
       setShutdownDetail(updateCheckFailed
-        ? (lang === "en" ? "The update version could not be confirmed. Nothing was restarted; close this notice and retry." : "暂时无法确认更新版本，尚未重启。关闭提示后重试。")
+        ? errorMessage === "UPDATE_SCOPE_CHANGED"
+          ? (lang === "en" ? "Tasks or the target version changed. No restart was requested. Review the update again." : "任务或目标版本发生了变化，未提交重启请求。请重新查看更新。")
+          : (lang === "en" ? "Could not confirm tasks or the update version. Nothing was restarted. Close this notice and retry." : "暂时无法确认任务或更新版本，尚未重启。关闭提示后重试。")
         : taskCleanupFailed
         ? (lang === "en"
           ? "Task state could not be saved before restart. Existing records are retained; close this notice and retry."
@@ -2281,6 +2323,12 @@ export function AppShell() {
   }, [
     activeWorkLabels,
     activeWorkRestartNotice,
+    runtimeQuery.data,
+    runtimeQuery.refetch,
+    codeFreshnessQuery.data,
+    codeFreshnessQuery.refetch,
+    launcherFreshnessQuery.data,
+    queryClient,
     cancelSupersededLifecycleCommand,
     clearRestartCompletionDismissTimer,
     emitBrowserTelemetry,
@@ -3346,7 +3394,7 @@ export function AppShell() {
                 ) : (
                   <VButton type="button" variant="secondary"
                     className={styles.updateBannerRestartButton}
-                    onPress={() => { void beginRestart("update"); }} isDisabled={updateBannerRestartDisabled}
+                    onPress={() => setConfirmUpdate(true)} isDisabled={updateBannerRestartDisabled}
                     title={updateBannerRestartNotice || updateBannerRestartActionLabel}>
                     {updateBannerRestartActionLabel}
                   </VButton>
@@ -3362,6 +3410,15 @@ export function AppShell() {
             </div>
           </VPopover>
         ) : null}
+        <VConfirmDialog open={confirmUpdate && updateBannerVisible && !updateBannerRestartDisabled}
+          onOpenChange={setConfirmUpdate} title={lang === "en" ? "Update and restart?" : "更新并重启？"}
+          description={updateConfirmation} confirmLabel={lang === "en" ? "Confirm update" : "确认更新"}
+          cancelLabel={lang === "en" ? "Cancel" : "取消"} onConfirm={() => {
+            setConfirmUpdate(false);
+            if (updateBannerVisible && !updateBannerRestartDisabled && !reloadActionActive && !assistantReloadActionActive) {
+              void beginRestart("update");
+            }
+          }} />
         <PlatformVersionBadge health={backendHealthQuery.data} lang={lang} freshnessAction={effectiveAction} />
         </div>
         <div className={styles.activeWorkSlot} data-shell-group="active-work">

@@ -106,6 +106,7 @@ async function renderControl(
     modelId?: string;
     modelDisplay?: string;
     omitSettings?: boolean;
+    lang?: "zh" | "en";
   } = {},
 ) {
   const onModelChange = vi.fn();
@@ -116,7 +117,7 @@ async function renderControl(
   root = createRoot(container);
   await act(async () => root!.render(
     <LauncherAssistantModelControl
-      lang="zh"
+      lang={props.lang ?? "zh"}
       modelId={modelId}
       modelDisplay={props.modelDisplay ?? "当前对话模型"}
       choices={props.choices ?? CHOICES}
@@ -392,5 +393,42 @@ describe("Launcher model toolbar control", () => {
       await new Promise(resolve => setTimeout(resolve, 30));
     });
     expect(document.activeElement).toBe(searchInput());
+  });
+
+  it("shows a primary model-service entry outside the popover when no model is bound", async () => {
+    const { trigger, onOpenSettings } = await renderControl({
+      choices: [], modelId: "", modelDisplay: "未绑定模型",
+    });
+    const setup = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => node.textContent?.trim() === "配置模型服务");
+    expect(setup).toBeTruthy();
+    expect(setup?.closest("[data-launcher-assistant-model-control]")).toBe(container.firstElementChild);
+    expect(container.querySelector('[role="option"]')).toBeNull();
+    expect(trigger.textContent).toContain("未绑定模型");
+    expect(trigger.parentElement?.className).toContain("flex-wrap");
+
+    await act(async () => setup!.click());
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+    expect(searchInput()).toBeNull();
+  });
+
+  it("shows the entry for an unusable bound model, including its English label", async () => {
+    const { onOpenSettings } = await renderControl({
+      choices: [CHOICES[2]!], modelId: "unavailable", modelDisplay: "缺少密钥", lang: "en",
+    });
+    const setup = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find(node => node.textContent?.trim() === "Configure model service");
+    expect(setup).toBeTruthy();
+    expect(setup?.title).toBe("Open Model connection to add a usable service and bind the assistant");
+    await act(async () => setup!.click());
+    expect(onOpenSettings).toHaveBeenCalledOnce();
+  });
+
+  it("omits the setup entry for a ready binding or when no navigation callback exists", async () => {
+    await renderControl();
+    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
+    await unmountControl();
+    await renderControl({ choices: [], modelId: "", modelDisplay: "未绑定模型", omitSettings: true });
+    expect([...container.querySelectorAll("button")].some(node => node.textContent?.trim() === "配置模型服务")).toBe(false);
   });
 });

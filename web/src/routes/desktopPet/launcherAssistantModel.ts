@@ -1,4 +1,4 @@
-import type { LauncherAssistantControlContinuation, LauncherAssistantDispatch, LauncherAssistantSessionEvent } from "../../api/launcherAssistant";
+import type { LauncherAssistantControlContinuation, LauncherAssistantDispatch, LauncherAssistantModelChoice, LauncherAssistantSessionEvent } from "../../api/launcherAssistant";
 import type { PetActivityTone, PetAnimationState } from "../../api/types/petActivity";
 import type { ConversationMessage, SessionDetail, SessionPendingQuestion, SessionQueuedTurn, SessionReferenceAttachment } from "../../api/types";
 import { exactAcceptedSubmitTurnId, findSubmitAcceptanceEvidence } from "../chat/chatSubmitAcceptanceReadback";
@@ -407,4 +407,144 @@ export function launcherAssistantEditBackfillDraft(message: { role: Conversation
   if (message.role !== "user") return null;
   const content = String(message.content ?? "");
   return content.trim() ? content : null;
+}
+
+const LAUNCHER_ASSISTANT_UNAVAILABLE_MODEL_STATES = new Set([
+  "missing",
+  "missing_remote",
+  "stale",
+  "unavailable",
+]);
+
+/** Whether a catalogue row can actually serve a turn right now. Legacy rows
+ * without a provider switch stay ineligible until the host reports it enabled. */
+export function launcherAssistantModelChoiceUsable(choice: LauncherAssistantModelChoice): boolean {
+  return choice.providerEnabled === true
+    && choice.missingApiKey !== true
+    && choice.providerHealthy !== false
+    && !LAUNCHER_ASSISTANT_UNAVAILABLE_MODEL_STATES.has(String(choice.availability ?? "").trim().toLowerCase());
+}
+
+export type LauncherAssistantModelSetupState = "ready" | "unbound" | "no-usable-model" | "unknown";
+
+/** Distinguish a missing binding from a bound model that cannot serve right
+ * now. An absent catalogue is "unknown" while a model is bound, so legacy
+ * payloads do not claim the assistant is unconfigured. */
+export function launcherAssistantModelSetupState(
+  modelId: string | undefined | null,
+  choices: readonly LauncherAssistantModelChoice[] | undefined,
+): LauncherAssistantModelSetupState {
+  const bound = String(modelId ?? "").trim();
+  if (!bound) return "unbound";
+  if (!choices) return "unknown";
+  const boundChoice = choices.find(choice => choice.modelId === bound);
+  return boundChoice && launcherAssistantModelChoiceUsable(boundChoice) ? "ready" : "no-usable-model";
+}
+
+export type LauncherAssistantMenuPlacementInput = {
+  x: number;
+  y: number;
+  menuWidth: number;
+  menuHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  margin?: number;
+};
+
+/** Keep the assistant's context menu fully inside the current viewport. The
+ * menu is positioned at the pointer first, then shifted back from whichever
+ * edge would clip it. Missing DOM measurements fall back to the safe margin. */
+export function launcherAssistantMenuPlacement(input: LauncherAssistantMenuPlacementInput): { left: number; top: number } {
+  const finite = (value: number, fallback: number) => Number.isFinite(value) ? value : fallback;
+  const margin = Math.max(0, finite(input.margin ?? 8, 8));
+  const viewportWidth = Math.max(0, finite(input.viewportWidth, 0));
+  const viewportHeight = Math.max(0, finite(input.viewportHeight, 0));
+  const menuWidth = Math.max(0, finite(input.menuWidth, 0));
+  const menuHeight = Math.max(0, finite(input.menuHeight, 0));
+  const x = finite(input.x, margin);
+  const y = finite(input.y, margin);
+  if (viewportWidth <= 0 || viewportHeight <= 0) return { left: Math.round(margin), top: Math.round(margin) };
+  const maxLeft = Math.max(margin, viewportWidth - menuWidth - margin);
+  const maxTop = Math.max(margin, viewportHeight - menuHeight - margin);
+  return {
+    left: Math.round(Math.min(Math.max(margin, x), maxLeft)),
+    top: Math.round(Math.min(Math.max(margin, y), maxTop)),
+  };
+}
+
+type LauncherAssistantErrorCopy = { zh: string; en: string };
+
+const LAUNCHER_ASSISTANT_ERROR_COPY: Record<string, LauncherAssistantErrorCopy> = {
+  ASSISTANT_QUIESCING: { zh: "助理正忙，当前消息未进入对话，请稍后重试。", en: "The assistant is busy and the message did not enter the conversation. Try again shortly." },
+  ASSISTANT_QUIESCENCE_BUSY: { zh: "助理正忙，当前消息未进入对话，请稍后重试。", en: "The assistant is busy and the message did not enter the conversation. Try again shortly." },
+  ASSISTANT_STOPPING: { zh: "个人助理正在停止上一条任务，请稍后重试。", en: "The assistant is stopping the previous task. Try again shortly." },
+  ASSISTANT_NOT_READY: { zh: "个人助理尚未就绪，请稍后重试。", en: "The assistant is not ready yet. Try again shortly." },
+  ASSISTANT_SESSION_CONFLICT: { zh: "会话已变化，原消息未进入新会话，请重试。", en: "The session changed and the message was not sent to the new session. Try again." },
+  ASSISTANT_LIFECYCLE_CLOSING: { zh: "上次退出仍在收尾，请稍后重试。", en: "The previous exit is still finishing. Try again shortly." },
+  ASSISTANT_HOST_UNAVAILABLE: { zh: "个人助理进程暂不可用，请稍后重试。", en: "The assistant process is unavailable. Try again shortly." },
+  ASSISTANT_EXITED: { zh: "个人助理进程已退出，请重试启动。", en: "The assistant process exited. Try starting it again." },
+  ASSISTANT_STARTUP_TIMEOUT: { zh: "个人助理启动超时，请重试。", en: "The assistant timed out while starting. Try again." },
+  ASSISTANT_STOPPED: { zh: "个人助理已停止，请重试。", en: "The assistant stopped. Try again." },
+  ASSISTANT_WINDOW_UNAVAILABLE: { zh: "个人助理窗口暂不可用，请从系统托盘重新打开。", en: "The assistant window is unavailable. Reopen it from the system tray." },
+  ASSISTANT_REGISTRY_UNCONFIRMED: { zh: "无法确认个人助理的注册状态，请重试。", en: "The assistant registration could not be confirmed. Try again." },
+  ASSISTANT_SENDER_FORBIDDEN: { zh: "当前窗口无权操作个人助理。", en: "This window is not allowed to control the assistant." },
+  ASSISTANT_REQUEST_INVALID: { zh: "请求内容未通过校验，未进入对话，请检查后重试。", en: "The request was rejected before entering the conversation. Check it and try again." },
+  ASSISTANT_HOST_RESTART_FAILED: { zh: "个人助理未能重新启动，请稍后重试。", en: "The assistant could not restart. Try again shortly." },
+  ASSISTANT_BRIDGE_UNAVAILABLE: { zh: "当前环境无法连接个人助理，请在 Vibelution 桌面应用中打开。", en: "The assistant cannot be reached here. Open it in the Vibelution desktop app." },
+  ASSISTANT_MODEL_BUSY: { zh: "当前模型正忙，请稍后重试。", en: "The current model is busy. Try again shortly." },
+  ASSISTANT_SESSION_OWNER_UNSUPPORTED: { zh: "当前会话由虚拟人或陪伴功能托管，不支持普通发送或控制，请在对应入口操作。", en: "This session is managed by a virtual person or companion. Use its own entry point." },
+};
+
+const LAUNCHER_ASSISTANT_TECHNICAL_PHRASES: ReadonlyArray<{ needle: string; copy: LauncherAssistantErrorCopy }> = [
+  { needle: "backend unreachable", copy: { zh: "无法连接工作台后端。", en: "The workbench backend could not be reached." } },
+  { needle: "host restarting", copy: { zh: "个人助理正在重新启动，请稍后重试。", en: "The assistant is restarting. Try again shortly." } },
+  { needle: "detail read failed", copy: { zh: "暂时无法读取对话详情。", en: "The conversation details could not be read." } },
+  { needle: "lost acknowledgement", copy: { zh: "未收到送达确认，请核对当前消息后重试。", en: "Delivery was not acknowledged. Check the message and try again." } },
+  { needle: "lost ack", copy: { zh: "未收到送达确认，请核对当前消息后重试。", en: "Delivery was not acknowledged. Check the message and try again." } },
+  { needle: "still unavailable", copy: { zh: "服务仍不可用，请稍后重试。", en: "The service is still unavailable. Try again shortly." } },
+];
+
+function launcherAssistantFlattenError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+export function launcherAssistantErrorPresentation(
+  error: unknown,
+  lang: "zh" | "en",
+): { message: string; diagnostic: string } {
+  const raw = launcherAssistantFlattenError(error).slice(0, 500);
+  const codeMatch = raw.match(/\bASSISTANT_[A-Z0-9_]+\b/);
+  const name = error instanceof Error ? error.name : "";
+  const code = codeMatch?.[0] || (/^[A-Z][A-Z0-9_]{2,}$/.test(name) && name !== "ERROR" ? name : "");
+  if (code) {
+    const mapped = LAUNCHER_ASSISTANT_ERROR_COPY[code];
+    return {
+      message: mapped?.[lang] || (lang === "zh"
+        ? "个人助理暂时无法完成此操作，请稍后重试。"
+        : "The assistant could not complete this action. Try again shortly."),
+      diagnostic: code,
+    };
+  }
+  const normalized = raw.toLowerCase();
+  const phrase = LAUNCHER_ASSISTANT_TECHNICAL_PHRASES.find(item => normalized.includes(item.needle));
+  if (phrase) return { message: phrase.copy[lang], diagnostic: phrase.needle };
+  if (normalized.startsWith("error invoking remote method")
+      || /^[a-z][a-z0-9_]*(?::[a-z0-9_]+)?$/.test(raw)) {
+    return {
+      message: lang === "zh" ? "操作未完成，请稍后重试。" : "The operation did not finish. Try again shortly.",
+      diagnostic: raw,
+    };
+  }
+  return {
+    message: raw || (lang === "zh" ? "操作未完成，请稍后重试。" : "The operation did not finish. Try again shortly."),
+    diagnostic: "",
+  };
+}
+
+/** Human-readable copy for every visible assistant error surface. The
+ * underlying identifier stays available to telemetry without leaking a
+ * technical code into the conversation. */
+export function launcherAssistantErrorText(error: unknown, lang: "zh" | "en"): string {
+  return launcherAssistantErrorPresentation(error, lang).message;
 }

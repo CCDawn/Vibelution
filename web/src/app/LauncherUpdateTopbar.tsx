@@ -1,3 +1,4 @@
+import { updateConsentKey, updateImpact } from "./launcherUpdateImpact";
 import { useNowTick } from "./useNowTick";
 import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -9,11 +10,18 @@ import styles from "./LauncherUpdateTopbar.styles";
 import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
 import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useRetireLauncherUpdates, useUpdateFreshnessFocus } from "./updateFreshness";
 
-export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
+export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onDefer?: () => void }) {
   const zh = lang === "zh";
   const canRestart = hasLauncherIpcBridge();
   const [confirming, setConfirming] = useState(false);
   const updateLock = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const [validating, setValidating] = useState(false);
+  const [reviewChanged, setReviewChanged] = useState(false);
   const queryClient = useQueryClient();
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
   const lastAttempt = updateAttempts.at(-1);
@@ -61,8 +69,7 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
     || (settledAfterAcceptance && hasUpdate ? (zh ? "更新未完成，Launcher 仍在运行旧版本。请重试。" : "The update did not finish. Launcher is still running the previous version. Please retry.") : "");
   const unknown = freshnessQuery.isError || (!hasUpdate && !verifiedCurrent);
   const checking = freshnessQuery.isFetching && unknown;
-  const active = freshness?.activeWorkState === "active";
-  const taskUnknown = freshness?.activeWorkState !== "idle" && !active;
+  const { caution, range, notice } = updateImpact(freshness, zh);
   const updatePhase = freshness?.updateInProgress === true ? freshness.updatePhase : undefined;
   const phaseStatus = updatePhase === "checking" ? (zh ? "正在检查更新" : "Checking for updates")
     : updatePhase === "desktop" ? (zh ? "正在准备桌面程序" : "Preparing the desktop app")
@@ -80,15 +87,26 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
           : hasUpdate ? (freshness?.availableBuildState === "not_built"
             ? (zh ? "有更新，待构建" : "Update requires a build") : (zh ? "发现更新" : "Update available"))
             : (zh ? "已是最新版本" : "Up to date");
-  const count = freshness?.activeWorkCount;
-  const activeSummary = typeof count === "number" && count > 0
-    ? (zh ? "有 " + count + " 个进行中的任务。" : count + (count === 1 ? " task is running. " : " tasks are running. "))
-    : (zh ? "有任务正在运行。" : "Tasks are running. ");
-  const notice = active
-    ? activeSummary + (zh ? "更新会中断任务并保存已有记录，启动后可回到会话继续。" : "Updating will interrupt active tasks and save existing records. You can return to the conversation after restart.")
-    : taskUnknown ? (zh ? "暂时无法确认任务状态。更新会中断任务并保存已有记录。" : "Task status is unavailable. Updating interrupts tasks and saves existing records.")
-      : (zh ? "更新会中断重启时仍在运行的任务，并保存已有记录。" : "Restarting interrupts any tasks still running and saves their existing records.");
   const showRestart = canRestart && !unknown && (hasUpdate || Boolean(failure));
+  const notes = freshness?.releaseNotes;
+  async function validateUpdate() {
+    if (updateLock.current || busy || !showRestart) return;
+    updateLock.current = true;
+    setValidating(true);
+    try {
+      const check = await freshnessQuery.refetch();
+      if (!mounted.current) return;
+      if (!check.isSuccess || check.data.updateInProgress || !isLauncherUpdateAvailable(check.data)
+          || updateConsentKey(check.data) !== updateConsentKey(freshness)) {
+        setReviewChanged(true);
+        updateLock.current = false;
+        return;
+      }
+      updateMutation.mutate();
+    } finally {
+      if (mounted.current) setValidating(false);
+    }
+  }
   const hint = !canRestart
     ? (zh ? "请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "Open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")
     : unknown
@@ -108,25 +126,45 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
     <div role="status" aria-live="polite" className={styles.pageStatus}>{status}</div>
     {!busy && !checking ? <p className={styles.metadata}>{hint}</p> : null}
     {elapsedSeconds !== null ? <p className={styles.metadata} aria-live="off">{zh ? `已用时 ${elapsedSeconds} 秒` : `Elapsed ${elapsedSeconds}s`}</p> : null}
-    <dl className={styles.versions}>
+    {!unknown && (notes?.runningVersion || notes?.availableVersion) ? <div className={styles.versionSummary}>
+      <span>{zh ? "当前版本" : "Installed"} <strong>{notes.runningVersion || "—"}</strong></span>
+      {hasUpdate ? <span>{freshness?.availableBuildState === "not_built" ? (zh ? "待构建源码版本" : "Source version") : (zh ? "更新至" : "Update to")} <strong>{notes.availableVersion || "—"}</strong></span> : null}
+    </div> : null}
+    {hasUpdate && !unknown && !busy ? <section className={styles.changes}>
+      <h2 className={styles.sectionTitle}>{zh ? "本次变化" : "What’s changing"}</h2>
+      {notes?.changes?.length ? <ul className={styles.changeList}>
+        {notes.changes.map((line, index) => <li key={index}>{line}</li>)}
+      </ul> : <p className={styles.metadata}>{zh ? "未找到对应的更新说明。更新将重新加载桌面程序和工作台。" : "No matching release notes. Updating reloads the desktop app and workbench."}</p>}
+    </section> : null}
+    {canRestart ? <details className={styles.details}>
+      <summary className={styles.summary}>{zh ? "构建详情" : "Build details"}</summary>
+      <dl className={styles.versions}>
       <dt className={styles.metadata}>{zh ? "当前版本" : "Current version"}</dt><dd className={styles.version} title={freshness?.runningBuild?.id}>{freshness?.runningBuild ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.runningBuild.id.slice(0, 12)}` : (zh ? "未知" : "Unknown")}</dd>
       <dt className={styles.metadata}>{zh ? "可用版本" : "Available version"}</dt><dd className={styles.version} title={freshness?.availableBuild?.id}>{freshness?.availableBuildState === "ready" && freshness.availableBuild
         ? `${zh ? "桌面构建" : "Desktop build"} ${freshness.availableBuild.id.slice(0, 12)}`
         : freshness?.availableBuildState === "not_built" ? (zh ? "待构建" : "Not built yet") : (zh ? "未知" : "Unknown")}</dd>
-    </dl>
+      </dl>
+    </details> : null}
     {failure ? <p className={progressUnknown && !requestFailure ? styles.metadata : styles.failure} role={progressUnknown && !requestFailure ? "status" : "alert"}>{failure}</p> : null}
-    {showRestart && !busy && (active || taskUnknown) ? <p className={styles.warning} role="status">{notice}</p> : null}
+    {reviewChanged && !busy ? <p role="alert" className={styles.warning}>
+      {zh ? "本次未重启。版本或任务状态发生变化，或暂时无法核实，请重新检查。" : "No restart was requested. The version or task status changed or could not be verified. Please check again."}
+    </p> : null}
+    {showRestart && !busy ? <section className={caution ? styles.warning : styles.changes} role="status">
+      <h2 className={styles.sectionTitle}>{zh ? "重启影响" : "Restart impact"}</h2>
+      <p>{range}</p><p>{notice}</p>
+    </section> : null}
     <div className={styles.pageActions}>
+      {showRestart && !busy && onDefer ? <VButton variant={caution ? "primary" : "secondary"} isDisabled={validating} onPress={onDefer}>
+        {zh ? "暂不更新" : "Not now"}
+      </VButton> : null}
       {busy || showRestart
-        ? <VButton variant="primary" isPending={busy} isDisabled={busy} onPress={() => setConfirming(true)}>{busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
+        ? <VButton variant={caution && !busy ? "secondary" : "primary"} isPending={busy || validating} isDisabled={busy || validating} onPress={() => { setReviewChanged(false); setConfirming(true); }}>{validating ? (zh ? "正在核对任务" : "Checking tasks") : busy ? (progressUnknown ? (zh ? "更新处理中" : "Updating") : phaseStatus) : failure ? (zh ? "重试更新" : "Retry update") : (zh ? "更新并重启" : "Update and restart")}</VButton>
         : <VButton variant="primary" isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton>}
-      {busy || showRestart ? <VButton isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
+      {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
     </div>
-    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={notice} confirmLabel={zh ? "确认更新" : "Confirm update"} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
+    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={zh ? "确认更新" : "Confirm update"} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
       setConfirming(false);
-      if (updateLock.current || busy || !showRestart) return;
-      updateLock.current = true;
-      updateMutation.mutate();
+      void validateUpdate();
     }} />
   </div>;
 }

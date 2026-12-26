@@ -1346,8 +1346,11 @@ export type LauncherFreshness = {
   shellStale?: boolean;
   shellReason?: string;
   updateAvailable?: boolean;
-  activeWorkState?: "idle" | "active" | "unknown";
+  activeWorkState?: "idle" | "active" | "unknown" | "unobservable";
   activeWorkCount?: number;
+  activeWorkKey?: string;
+  activeWorkScopes?: { workbench: number | null; branches: number | null; assistant: number | null };
+  releaseNotes?: { runningVersion?: string; availableVersion?: string; changes: string[] };
   updateInProgress?: boolean;
   updatePhase?: "checking" | "preparing" | "desktop" | "frontend" | "package" | "saving" | "replacing";
   updateStartedAt?: number;

@@ -553,7 +553,7 @@ export function AgentsRoute() {
       ? (lang === "zh" ? "状态暂不可用" : "Health unavailable")
       : fullWorkspaceNeeded
         ? (lang === "zh" ? "检查中…" : "Checking…")
-        : (lang === "zh" ? "待检查" : "Not checked");
+        : (lang === "zh" ? "尚未检查" : "Not checked yet");
   const agentWorkspaceInitialLoading = !hasAgentWorkspace && (
     agentSummaryQuery.isPending
     || (fullWorkspaceNeeded && workspaceQuery.isPending)
@@ -2067,7 +2067,9 @@ export function AgentsRoute() {
           id: "context",
           icon: "context",
           label: copy.context,
-          value: `${selectedAgent.groupContextEvents?.length ?? 0} group events`,
+          value: lang === "zh"
+            ? `${selectedAgent.groupContextEvents?.length ?? 0} 条群组上下文`
+            : `${selectedAgent.groupContextEvents?.length ?? 0} group events`,
         },
         {
           id: "runtime",
@@ -2079,7 +2081,9 @@ export function AgentsRoute() {
           id: "communication",
           icon: "communication",
           label: copy.communication,
-          value: `${selectedAgent.agentInboxPendingCount ?? 0} pending`,
+          value: lang === "zh"
+            ? `${selectedAgent.agentInboxPendingCount ?? 0} 条待处理`
+            : `${selectedAgent.agentInboxPendingCount ?? 0} pending`,
         },
         {
           id: "delegation",

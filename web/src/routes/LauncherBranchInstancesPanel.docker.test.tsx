@@ -381,7 +381,7 @@ describe("Launcher branch workspace interactions", () => {
     );
     if (!menuItem) throw new Error("force-stop menu item not found");
     await click(menuItem);
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("普通停止无法收口时使用");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("仅在普通停止无效时使用，未保存的进度可能丢失");
     await click(button("强制停止", document.querySelector('[role="dialog"]')!));
 
     expect(onLifecycle).toHaveBeenCalledWith(stoppingWorktree.id, "force-stop");
@@ -412,7 +412,7 @@ describe("Launcher branch workspace interactions", () => {
     if (!menuItem) throw new Error("force-stop menu item not found");
     await click(menuItem);
 
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("普通停止无法收口时使用");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("仅在普通停止无效时使用，未保存的进度可能丢失");
     await click(button("强制停止", document.querySelector('[role="dialog"]')!));
 
     expect(onLifecycle).toHaveBeenCalledWith(deadWorktree.id, "force-stop");

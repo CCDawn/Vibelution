@@ -145,7 +145,7 @@ export function LauncherBranchInstancesPanel({
         retryStart: "重试启动",
         stop: "停止",
         forceStop: "强制停止",
-        forceStopHint: "普通停止无法收口时使用",
+        forceStopHint: "仅在普通停止无效时使用，未保存的进度可能丢失",
         forceStopStaleHint: "状态可能过期，将按真实进程核对处理",
         close: "关闭",
         stopAll: "停止全部",
@@ -490,7 +490,7 @@ export function LauncherBranchInstancesPanel({
         {showOpen && !singleLifecycleButton ? (
           <VButton
             type="button"
-            variant={detailId === item.id ? "primary" : "secondary"}
+            variant={detailId === item.id || item.current ? "primary" : "secondary"}
             density="compact"
             isDisabled={admissionBlocked}
             title={recovering ? labels.recoverWorkbenchHint : openAction === "switch" ? labels.switchWorkbenchHint : undefined}
@@ -519,6 +519,7 @@ export function LauncherBranchInstancesPanel({
         {showForceStopInline ? (
           <VButton
             type="button"
+            className={styles.forceAction}
             variant={forceStopTierValue === "danger" ? "danger" : "secondary"}
             density="compact"
             title={forceStopTierValue === "danger" ? labels.forceStopHint : labels.forceStopStaleHint}

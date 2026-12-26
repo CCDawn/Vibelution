@@ -44,23 +44,27 @@ const styles = {
     "col-start-1 m-0 min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-xs)] leading-5 text-[var(--fg-secondary)]",
   activityMeta:
     "col-start-2 row-start-1 min-w-0 max-w-[220px] truncate text-right [font-size:var(--vui-font-xs)] text-[var(--fg-tertiary)] max-[560px]:col-start-1 max-[560px]:row-start-auto max-[560px]:max-w-full max-[560px]:text-left @max-[560px]/agent-overview:col-start-1 @max-[560px]/agent-overview:row-start-auto @max-[560px]/agent-overview:max-w-full @max-[560px]/agent-overview:text-left",
-  identityGrid: "grid min-w-0 grid-cols-2 gap-2 max-[480px]:grid-cols-1",
-  identityItem:
-    "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",
+  identityGrid: "grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5 max-[480px]:grid-cols-1",
+  identityItem: "grid min-w-0 content-start gap-0.5",
   identityLabel:
     "[font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-tertiary)]",
   identityValue:
     "min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-sm)] font-bold text-[var(--fg-primary)]",
-  teamList: "col-span-full flex min-w-0 flex-wrap gap-1.5 max-[480px]:col-span-1",
+  teamList:
+    "col-span-full grid min-w-0 gap-1.5 border-t border-[var(--vui-border-hairline)] pt-2 max-[480px]:col-span-1",
+  teamListLabel:
+    "[font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-tertiary)]",
+  teamListItems: "flex min-w-0 flex-wrap gap-1.5",
   teamChip:
     "inline-flex min-h-6 max-w-full items-center rounded-full border border-[var(--vui-border-hairline)] bg-[var(--vui-surface-row)] px-2 [font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-secondary)] [&>span]:truncate",
-  healthGrid: "grid min-w-0 grid-cols-2 gap-2",
-  healthMetric:
-    "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",
+  healthGrid: "grid min-w-0 grid-cols-2 gap-x-4 gap-y-2.5",
+  healthMetric: "grid min-w-0 content-start gap-0.5",
   healthValue:
-    "min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-lg)] font-bold text-[var(--fg-primary)]",
+    "min-w-0 [overflow-wrap:anywhere] [font-size:var(--vui-font-md)] font-bold text-[var(--fg-primary)]",
   healthLabel:
     "[font-size:var(--vui-font-xs)] font-semibold text-[var(--fg-tertiary)]",
+  healthNote: "m-0 pt-1 text-vui-xs leading-relaxed text-vui-fg-secondary",
+  emptyInline: "m-0 text-vui-xs leading-relaxed text-vui-fg-secondary",
   attentionList: "grid min-w-0 content-start gap-1",
   attentionItem:
     "grid min-w-0 gap-1 rounded-lg bg-vui-surface-row px-3 py-2",

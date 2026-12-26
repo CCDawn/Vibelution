@@ -128,8 +128,9 @@ function copyFor(lang: "zh" | "en") {
         model: "模型",
         revision: "版本",
         latestRun: "最近运行",
+        neverRun: "暂无运行",
         effective: "有效配置",
-        effectiveHint: "展示实际生效的值与来源，不重复完整编辑表单。",
+        effectiveHint: "这里是这个 Agent 当前实际使用的设置。",
         field: "配置项",
         value: "有效值",
         source: "来源",
@@ -144,7 +145,7 @@ function copyFor(lang: "zh" | "en") {
         editConfig: "打开配置",
         activity: "最近活动",
         allActivity: "查看全部",
-        noActivity: "暂无运行、消息或配置变更记录。",
+        noActivity: "还没有运行、消息或配置变更记录。",
         activityLoading: "正在加载最近活动…",
         activityError: "最近活动暂时不可用，请到活动页重试。",
         identity: "身份与团队",
@@ -157,12 +158,14 @@ function copyFor(lang: "zh" | "en") {
         health: "运行健康",
         runCount: "运行次数",
         successRate: "成功率",
-        p95: "P95 时延",
+        p95: "95% 运行耗时",
         approvals: "待审批",
-        insufficient: "不足以计算",
+        insufficient: "数据不足",
+        healthEmpty: "最近 24 小时还没有运行记录。",
+        healthPending: "还没有已结束的运行，暂时无法计算成功率。",
         attention: "需要关注",
         noAttention: "当前没有阻塞、警告或待处理配置项。",
-        noEffective: "暂时无法显示生效配置。",
+        noEffective: "暂时无法显示生效配置，可打开配置查看或重试。",
       }
     : {
         summary: "Agent overview summary",
@@ -170,8 +173,9 @@ function copyFor(lang: "zh" | "en") {
         model: "Model",
         revision: "Revision",
         latestRun: "Latest run",
+        neverRun: "No runs yet",
         effective: "Effective configuration",
-        effectiveHint: "Shows values actually in effect and their sources without repeating the full editor.",
+        effectiveHint: "Settings this Agent is using right now.",
         field: "Field",
         value: "Effective value",
         source: "Source",
@@ -186,7 +190,7 @@ function copyFor(lang: "zh" | "en") {
         editConfig: "Open config",
         activity: "Recent activity",
         allActivity: "View all",
-        noActivity: "No run, message, or configuration activity is available yet.",
+        noActivity: "No runs, messages, or configuration changes yet.",
         activityLoading: "Loading recent activity…",
         activityError: "Recent activity is unavailable. Retry from the Activity tab.",
         identity: "Identity and team",
@@ -199,13 +203,27 @@ function copyFor(lang: "zh" | "en") {
         health: "Runtime health",
         runCount: "Runs",
         successRate: "Success rate",
-        p95: "P95 latency",
+        p95: "95% run time",
         approvals: "Approvals",
-        insufficient: "Insufficient data",
+        insufficient: "Not enough data",
+        healthEmpty: "No runs in the last 24 hours.",
+        healthPending: "No finished runs yet, so success rate is not available.",
         attention: "Needs attention",
         noAttention: "No blockers, warnings, or pending configuration actions.",
-        noEffective: "The current configuration is unavailable.",
+        noEffective: "Effective configuration is unavailable right now. Open config to review it or try again.",
       };
+}
+
+function workspaceScopeLabel(value: string, lang: "zh" | "en") {
+  const scope = value.trim().toLowerCase();
+  if (lang === "zh") {
+    if (scope === "private") return "私有工作区";
+    if (scope === "shared") return "共享工作区";
+  } else {
+    if (scope === "private") return "Private workspace";
+    if (scope === "shared") return "Shared workspace";
+  }
+  return value;
 }
 
 function effectiveTone(status: string): VStatusTone {
@@ -273,6 +291,9 @@ export function AgentFocusedOverviewPanel({
   const visibleFields = effectiveFields.slice(0, 8);
   const visibleActivities = activities.slice(0, 6);
   const visibleAttention = attentionItems.slice(0, 6);
+  const latestRunLabel = summary.latestRunLabel && summary.latestRunLabel !== "-"
+    ? summary.latestRunLabel
+    : copy.neverRun;
 
   return (
     <div className={styles.overview} data-agent-focused-overview="true">
@@ -293,7 +314,7 @@ export function AgentFocusedOverviewPanel({
             detail: summary.modelDetail,
           },
           { id: "revision", label: copy.revision, value: summary.revisionLabel },
-          { id: "latest-run", label: copy.latestRun, value: summary.latestRunLabel },
+          { id: "latest-run", label: copy.latestRun, value: latestRunLabel },
         ]}
       />
 
@@ -407,16 +428,15 @@ export function AgentFocusedOverviewPanel({
               </div>
               <div className={styles.identityItem}>
                 <span className={styles.identityLabel}>{copy.workspace}</span>
-                <strong className={styles.identityValue}>{identity.workspaceLabel || "-"}</strong>
-              </div>
-              <div className={styles.identityItem}>
-                <span className={styles.identityLabel}>{copy.team}</span>
-                <strong className={styles.identityValue}>{identity.teamNames.length || "-"}</strong>
+                <strong className={styles.identityValue}>{workspaceScopeLabel(identity.workspaceLabel || "-", lang)}</strong>
               </div>
               <div className={styles.teamList} aria-label={copy.team}>
+                <span className={styles.teamListLabel}>{copy.team}</span>
+                <span className={styles.teamListItems}>
                 {identity.teamNames.length ? identity.teamNames.map((team) => (
                   <span key={team} className={styles.teamChip}><Users size={12} /><span>{team}</span></span>
-                )) : <span className={styles.empty}>{copy.noTeam}</span>}
+                )) : <span className={styles.emptyInline}>{copy.noTeam}</span>}
+                </span>
               </div>
             </div>
           </VSurface>
@@ -431,11 +451,16 @@ export function AgentFocusedOverviewPanel({
                 [copy.approvals, String(pendingApprovalCount)],
               ].map(([label, value]) => (
                 <div key={label} className={styles.healthMetric}>
-                  <strong className={styles.healthValue}>{value}</strong>
                   <span className={styles.healthLabel}>{label}</span>
+                  <strong className={styles.healthValue}>{value}</strong>
                 </div>
               ))}
             </div>
+            {runHealth.runCount24h === 0
+              ? <p className={styles.healthNote}>{copy.healthEmpty}</p>
+              : runHealth.successRate === null
+                ? <p className={styles.healthNote}>{copy.healthPending}</p>
+                : null}
           </VSurface>
 
           <VSurface className={styles.surface} tone="panel" padding="normal" ariaLabel={copy.attention}>

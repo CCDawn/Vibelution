@@ -1,4 +1,5 @@
 import type { OrchestratedLifecycleResult } from "../protocol/launcherIpcHost.js";
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ActiveWorkStatus } from "../shutdown/shutdownCoordinator.js";
 import { ACTIVE_WORK_BLOCK_MESSAGE_RESTART } from "./activeWorkGuard.js";
@@ -23,11 +24,44 @@ function preparationOwnedByAnotherRefresh(prepared: unknown): boolean {
   return (electron as { reason?: unknown }).reason === "refresh_in_progress";
 }
 
+type UpdateWork = ActiveWorkStatus & { scopes?: { workbench: number | null; branches: number | null; assistant: number | null } };
+export type UpdateReview = { work: string; head: string };
+
+// Compare the observed identities without sending run/session ids to the renderer.
+export function updateWorkKey(status: UpdateWork): string {
+  const s = status.scopes;
+  const ids = (status.items ?? []).map(item => JSON.stringify([item.kind, item.runId, item.sessionId, item.taskId])).sort();
+  return createHash("sha256").update(JSON.stringify([status.state, status.count ?? ids.length,
+    s?.workbench, s?.branches, s?.assistant, ids])).digest("hex");
+}
+
+// A window can use only its own most recent, completed review. The renderer
+// cannot submit a made-up review in the lifecycle request.
+const reviews = new WeakMap<object, UpdateReview>();
+export function recordUpdateReview(sender: object, value: unknown) {
+  const snapshot = value as Record<string, unknown> | null;
+  if (typeof snapshot?.activeWorkKey !== "string" || snapshot.updateInProgress) {
+    reviews.delete(sender);
+    return;
+  }
+  const head = String(snapshot.diskHeadCommit || snapshot.headCommit || "").trim();
+  reviews.set(sender, { work: snapshot.activeWorkKey, head: /^[a-f0-9]{40,64}$/i.test(head) ? head : "" });
+}
+
+export function takeUpdateReview(sender: object): UpdateReview | null {
+  const review = reviews.get(sender);
+  reviews.delete(sender);
+  return review ?? null;
+}
+
 /** A version read is not permission to stop a workspace. Recheck after preparation. */
 export async function executeLauncherUpdate(input: {
   /** Explicit operator refresh saves active tasks through stopWorkspaces. */
   interruptActiveWork?: boolean;
-  activeWork: () => Promise<ActiveWorkStatus>;
+  activeWork: () => Promise<UpdateWork>;
+  /** Only explicitly reviewed window updates carry this constraint. */
+  review?: UpdateReview | null;
+  readHead?: () => Promise<string | null>;
   prepare: () => Promise<unknown>;
   stopWorkspaces: () => Promise<void>;
   scheduleReplacement: () => Promise<void>;
@@ -46,6 +80,14 @@ export async function executeLauncherUpdate(input: {
       status = await input.activeWork();
     } catch {
       status = { state: "unknown", message: "" };
+    }
+    if (input.review !== undefined) {
+      const { review } = input;
+      const currentHead = review?.head ? await input.readHead?.().catch(() => null) : null;
+      if (!review || updateWorkKey(status) !== review.work || (review.head && currentHead?.trim() !== review.head)) {
+        return { schemaVersion: 1, accepted: false, operation: "restart-latest-shell", code: "update_scope_changed",
+          message: "任务或目标版本已变化，或无法重新核实。本次未重启，请重新检测并确认更新。" };
+      }
     }
     // An explicit operator update already authorized the interrupt. Unknown is
     // not a reason to cancel: stopWorkspaces still saves records first.
@@ -138,7 +180,7 @@ export function projectLauncherUpdateFreshness(input: {
   raw: unknown;
   packaged: boolean;
   shell?: DesktopShellStatus;
-  activeWork: ActiveWorkStatus;
+  activeWork: UpdateWork;
   updating: boolean;
   runningBuild?: LauncherBuild | null;
   progress?: LauncherUpdateProgress | null;
@@ -166,6 +208,8 @@ export function projectLauncherUpdateFreshness(input: {
     shellReason: input.packaged ? (shell?.reason ?? "inspection_failed") : raw.shellReason,
     updateAvailable: nativeUpdate || buildsDiffer || (hasBuildSnapshot && availableBuildState === "not_built"),
     activeWorkState: input.activeWork.state,
+    activeWorkScopes: input.activeWork.scopes,
+    activeWorkKey: updateWorkKey(input.activeWork),
     activeWorkCount: input.activeWork.count ?? input.activeWork.items?.length ?? 0,
     updateInProgress: input.updating,
     updatePhase: input.updating ? input.progress?.phase : undefined,

@@ -1,5 +1,7 @@
 const styles = {
   root: "desktop-pet-root",
+  bridgeLayout: "grid h-full min-h-0 w-full place-items-center overflow-y-auto p-3",
+  bridgeNotice: "w-full max-w-[min(100%,34rem)]",
   stage: "desktop-pet-stage",
   toolbar: "desktop-pet-toolbar",
   toolbarActions: "desktop-pet-toolbar__actions",

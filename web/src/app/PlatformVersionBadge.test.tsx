@@ -59,6 +59,15 @@ function badge() {
 }
 
 describe("PlatformVersionBadge layered action marker", () => {
+  it("keeps build ids behind an accessible details button", async () => {
+    await mount({ health, freshnessAction: "none" });
+    expect(badge()?.textContent).toBe("v3.6.1");
+    expect(badge()?.getAttribute("aria-label")).toBe("版本详情 v3.6.1");
+    await act(async () => badge()?.click());
+    expect(document.body.textContent).toContain("构建序号 12");
+    expect(document.body.textContent).toContain("8fb7a9925f");
+  });
+
   it("waits for the existing health poll to report feature readiness", async () => {
     await mount({ health: { ...health, routesReady: false } });
     expect(platformVersion.fetchJson).not.toHaveBeenCalled();

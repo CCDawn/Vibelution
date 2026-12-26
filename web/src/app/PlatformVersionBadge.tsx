@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
+import { VButton, VPopover } from "../components/vui";
 import { fetchJson } from "../api/client";
 import type { BackendHealth, CodeFreshnessRequiredAction } from "../api/types";
 import { describeServingBuild } from "./servingBuildLabel";
@@ -65,21 +66,14 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
     ? serving.warning === "fallback"
     : serving.source === "legacy-dist";
 
+  const detail = [`v${version} · build ${build}`, serving.title].filter(Boolean).join(" · ");
+  const label = en ? "Version details" : "版本详情";
   return (
-    <span
-      className={styles.wrapper}
-      title={[`v${version} · build ${build}`, serving.title].filter(Boolean).join(" · ")}
-      data-serving-source={serving.source || "unknown"}
-      data-serving-stale={showRestart ? "1" : "0"}
-    >
+    <VPopover align="end" side="bottom" sideOffset={6} aria-label={label}
+      trigger={<VButton variant="ghost" contentLayout="plain" aria-label={label + " v" + version}
+        className={styles.wrapper} title={detail} data-serving-source={serving.source || "unknown"}
+        data-serving-stale={showRestart ? "1" : "0"}>
       <span className={styles.version}>v{version}</span>
-      <span className={styles.progress}>{patch}/{perMinor}</span>
-      {serving.release ? (
-        <span className={styles.serving} data-serving-release={serving.release}>
-          {serving.release}
-        </span>
-      ) : null}
-      {serving.startedAt ? <span className={styles.clock}>{serving.startedAt}</span> : null}
       {showRestart || showRefresh || showFallback ? (
         <span className={styles.warning} role="status" data-badge-action={showRestart ? "restart" : showRefresh ? "refresh" : "fallback"}>
           {showRestart
@@ -89,6 +83,13 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
               : (en ? "legacy" : "旧产物")}
         </span>
       ) : null}
-    </span>
+    </VButton>}>
+      <div className={styles.detail}>
+        <strong>{label} · v{version}</strong>
+        <span>{en ? "Build" : "构建序号"} {build} · {en ? "Patch progress" : "小版本进度"} {patch}/{perMinor}</span>
+        {serving.release ? <span data-serving-release={serving.release}>{en ? "Interface" : "前端版本"} {serving.release}</span> : null}
+        {serving.startedAt ? <span>{en ? "Started" : "启动时间"} {serving.startedAt}</span> : null}
+      </div>
+    </VPopover>
   );
 }

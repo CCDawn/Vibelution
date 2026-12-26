@@ -109,10 +109,11 @@ it("retries an unconfirmed send with the identical request and attachment IDs", 
   await act(async () => conversation.onSubmit()); await settle(); await settle();
   expect(conversation.composerAttachments).toHaveLength(1);
   expect(conversation.composerAttachmentInputDisabled).toBe(true);
-  // Unknown outcome: the unconfirmed banner keeps the backend's own message
-  // visible next to it instead of silently discarding the diagnosis.
+  // Unknown outcome: the unconfirmed banner explains what happened in plain
+  // language without leaking the transport's technical identifier.
   expect(document.body.textContent).toContain("尚未确认消息是否收到");
-  expect(document.body.textContent).toContain("lost acknowledgement");
+  expect(document.body.textContent).toContain("未收到送达确认，请核对当前消息后重试。");
+  expect(document.body.textContent).not.toContain("lost acknowledgement");
   const first = invoke.mock.calls.find(([request]) => request.operation === "send")?.[0];
   setSendFailure(null);
   await act(async () => conversation.onSubmit()); await settle(); await settle();
@@ -144,7 +145,7 @@ it("unlocks the composer after a definite pre-admission rejection instead of dea
   expect(sends[1].requestId).not.toBe(sends[0]!.requestId);
 });
 
-it("unlocks the composer on a retryable-busy host code, naming it, without the unconfirmed banner", async () => {
+it("unlocks the composer on a retryable-busy host code with plain-language feedback", async () => {
   const { invoke, setSendFailure } = await setup(true);
   await act(async () => conversation.onComposerChange!("稍后重试的草稿"));
   // Electron wraps the structured 503 quiescence gate across the context bridge.
@@ -157,9 +158,10 @@ it("unlocks the composer on a retryable-busy host code, naming it, without the u
   expect(conversation.composerDisabled).toBe(false);
   expect(conversation.composerValue).toBe("稍后重试的草稿");
   expect(conversation.composerError).toBe("");
-  // The busy feedback names what happened and keeps the raw code for diagnosis.
+  // The busy feedback names what happened without exposing the internal code.
   expect(document.body.textContent).toContain("助理正忙");
-  expect(document.body.textContent).toContain("ASSISTANT_QUIESCING");
+  expect(document.body.textContent).toContain("助理正忙，当前消息未进入对话，请稍后重试。");
+  expect(document.body.textContent).not.toContain("ASSISTANT_QUIESCING");
   // No unknown-outcome retry banner anywhere on the page.
   expect(document.body.textContent).not.toContain("尚未确认消息是否收到");
   // The retry resends from the unlocked composer (a fresh request identity,

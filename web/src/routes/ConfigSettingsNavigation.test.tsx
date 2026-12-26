@@ -326,6 +326,26 @@ describe("direct settings category interactions", () => {
     expect(onNavigate).not.toHaveBeenCalled();
   });
 
+  it("lets the keyboard open a setting and clear results without leaving the search box", async () => {
+    const { onNavigate } = await mountSidebar();
+    const input = container.querySelector("input")!;
+    input.focus();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "助理称呼");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const key = async (value: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true }));
+    });
+    await key("Enter");
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("avatar-pet", "personal-assistant", "pet", "pet.name");
+    await key("ArrowDown");
+    expect(document.activeElement?.textContent).toContain("助理称呼");
+    await key("Escape");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("");
+  });
+
   it("preserves field-level search navigation across the category split", async () => {
     const { onNavigate } = await mountSidebar();
     const input = container.querySelector("input")!;

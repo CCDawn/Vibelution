@@ -27,6 +27,7 @@ const styles = {
     `agentRowActive [&_.agentTitle]:font-semibold [&_.agentTitle]:!text-[var(--accent-cool-2)] !border-0 [border:0] ${vuiStateSelectedOpaqueRowClass} shadow-[var(--vui-sheen)]`,
   agentAvatar:
     "agentAvatar grid h-9 w-9 shrink-0 place-items-center self-center overflow-hidden rounded-[9px] border border-[var(--vui-border-subtle)] bg-[var(--vui-control-muted)] [font-size:var(--vui-font-xs)] font-medium [color:var(--fg-secondary)]",
+  agentMonogram: "grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border border-vui-border-subtle bg-vui-surface-panel text-vui-xs font-semibold text-[var(--accent-cool-2)]",
   agentAvatarImage:
     "agentAvatarImage h-full w-full object-cover",
   agentCopy:

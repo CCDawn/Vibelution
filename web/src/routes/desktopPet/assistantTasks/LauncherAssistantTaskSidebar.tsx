@@ -62,6 +62,7 @@ export function LauncherAssistantTaskSidebar({lang="zh",onNavigate}:{lang?:"zh"|
  const group=chosen&&chosen.identity===model.identity?chosen.group:initial;
  const filtered=model.tasks.filter(task=>taskGroup(task)===group);
  return <section className={styles.root} aria-label={copy.label} data-assistant-task-cards>
+  <p className={styles.scope}>{lang==="zh"?"助理派发与团队任务":"Assistant & team tasks"}</p>
   <VTabs value={group} onValueChange={value=>setChosen({identity:model.identity,group:value as Group})} aria-label={lang==="zh"?"任务分类":"Task categories"}
    className={styles.tabs} listClassName={styles.tabList} triggerClassName={styles.tab}
    items={groups.map(value=>({id:value,label:(value==="attention"?(lang==="zh"?"待处理":"Needs you"):copy[value])+" "+count(value)}))}/>

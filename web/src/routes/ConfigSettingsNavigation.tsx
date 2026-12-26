@@ -269,10 +269,42 @@ export function ConfigSettingsSidebar({
             placeholder={language === "zh" ? "主题、API Key、压缩…" : "Theme, API key, compression…"}
             aria-label={language === "zh" ? "搜索设置" : "Search settings"}
             onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape" && searchQuery) {
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
+              } else if (event.key === "Enter" && searchHits[0]) {
+                event.preventDefault();
+                selectHit(searchHits[0]);
+              } else if (event.key === "ArrowDown" && searchHits.length) {
+                event.preventDefault();
+                event.currentTarget.closest("aside")?.querySelector<HTMLButtonElement>("nav button")?.focus();
+              }
+            }}
           />
         </label>
         {searchHits.length > 0 ? (
-          <nav className={styles.searchResults} aria-label={language === "zh" ? "搜索结果" : "Search results"}>
+          <nav className={styles.searchResults} aria-label={language === "zh" ? "搜索结果" : "Search results"}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              const input = event.currentTarget.closest("aside")?.querySelector<HTMLInputElement>('input[type="search"]');
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setSearchQuery("");
+                input?.focus();
+              } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                const hits = Array.from(event.currentTarget.querySelectorAll("button"));
+                const index = hits.indexOf(event.target as HTMLButtonElement);
+                const next = index + (event.key === "ArrowUp" ? -1 : 1);
+                if (next < 0) input?.focus();
+                else hits[next]?.focus();
+              }
+            }}>
+            <span className={styles.searchLabel}>{language === "zh" ? "回车打开首项 · Esc 清空" : "Enter opens first · Esc clears"}</span>
             {searchHits.map((hit) => (
               <VButton
                 key={`${hit.groupId}:${hit.pageId}:${hit.sectionId ?? ""}:${hit.fieldId ?? ""}:${hit.title}`}

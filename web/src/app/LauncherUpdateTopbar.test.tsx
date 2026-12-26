@@ -70,6 +70,48 @@ describe("shared Launcher update topbar", () => {
     expect(api.restartLatestLauncher).not.toHaveBeenCalled();
   });
 
+  it("stops before restart if new work appears, including while confirming", async () => {
+    await mount();
+    await click("更新并重启");
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "active", activeWorkCount: 2,
+      activeWorkScopes: { workbench: 1, branches: 1, assistant: null },
+      releaseNotes: { runningVersion: "8.6.2", availableVersion: "8.6.4", changes: ["支持断线重试"] } });
+    await click("确认更新");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+    for (const label of ["本次未重启", "其他分支 1", "个人助理 未知", "8.6.4", "支持断线重试"]) expect(host.textContent).toContain(label);
+    await click("更新并重启");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("当前工作台 1");
+    await click("取消");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+  it("distinguishes a busy assistant from exact task counts", async () => {
+    api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkCount: 2,
+      activeWorkState: "active", activeWorkScopes: { workbench: 1, branches: 0, assistant: 1 } });
+    await mount();
+    expect(host.textContent).toContain("个人助理 忙碌");
+    expect(host.textContent).not.toContain("有 2 个进行中的任务");
+  });
+
+  it("abandons a pending final check when the user leaves updates", async () => {
+    await mount();
+    await click("更新并重启");
+    let resolveCheck!: (value: typeof available) => void;
+    api.getLauncherFreshness.mockReturnValueOnce(new Promise(resolve => { resolveCheck = resolve; }));
+    await click("确认更新");
+    await act(async () => { root.render(null); });
+    await act(async () => { resolveCheck(available); await new Promise(resolve => setTimeout(resolve, 20)); });
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+  });
+
+  it("does not act on cached confirmation after a failed final check", async () => {
+    await mount();
+    await click("更新并重启");
+    api.getLauncherFreshness.mockRejectedValueOnce(new Error("offline"));
+    await click("确认更新");
+    expect(api.restartLatestLauncher).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("本次未重启");
+  });
+
   it("warns before the dialog and can cancel without interrupting work", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, activeWorkState: "active", activeWorkCount: 3 });
     await mount();
@@ -218,7 +260,7 @@ describe("shared Launcher update topbar", () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, updateInProgress: false });
     await act(async () => { window.dispatchEvent(new Event("focus")); await new Promise((resolve) => setTimeout(resolve, 10)); });
     await click("更新并重启");
-    api.getLauncherFreshness.mockResolvedValue({ ...available, updateInProgress: true });
+    api.getLauncherFreshness.mockResolvedValueOnce(available).mockResolvedValue({ ...available, updateInProgress: true });
     await click("确认更新");
     expect(progressButton().disabled).toBe(true);
     await act(async () => root.render(<QueryClientProvider client={client}><div /></QueryClientProvider>));
@@ -391,7 +433,7 @@ describe("shared Launcher update topbar", () => {
   it("keeps update acceptance separate from a failed status read and permits read-only recovery", async () => {
     await mount();
     await click("更新并重启");
-    api.getLauncherFreshness.mockRejectedValue(new Error("offline"));
+    api.getLauncherFreshness.mockResolvedValueOnce(available).mockRejectedValue(new Error("offline"));
     await click("确认更新");
     expect(host.textContent).toContain("无法确认更新状态");
     expect(progressButton().disabled).toBe(true);
@@ -442,7 +484,7 @@ describe("shared Launcher update topbar", () => {
   it("shows rechecking and preserves the real update error", async () => {
     api.restartLatestLauncher.mockResolvedValueOnce({ accepted: false, message: "构建失败" });
     await mount();
-    api.getLauncherFreshness.mockRejectedValueOnce(new Error("offline"));
+    api.getLauncherFreshness.mockResolvedValueOnce(available).mockRejectedValueOnce(new Error("offline"));
     await click("更新并重启");
     await click("确认更新");
     expect(host.textContent).toContain("构建失败");

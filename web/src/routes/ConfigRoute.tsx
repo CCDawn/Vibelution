@@ -196,6 +196,7 @@ import {
   deriveProviderRegistryRows,
   initialProviderQuickSetupState,
   initialProviderWizardState,
+  isReadyProviderAsset,
   providerQuickSetupReducer,
   providerRouteSelection,
   providerWizardReducer,
@@ -232,6 +233,89 @@ import { useConfigProviderModelDomain } from "./config/useConfigProviderModelDom
 import { useConfigApi } from "./config/configTransport";
 type NoticeTone = "neutral" | "success" | "error";
 
+function AssistantModelConnectionGuide({
+  copy,
+  lang,
+  providerReady,
+  saveConfirmed,
+  hasLocalChanges,
+  needsReload,
+  restartConfirmed,
+  restarting,
+  busy,
+  bridgeAvailable,
+  providerSetupOpen,
+  bindingConfirmed,
+  onStartProviderSetup,
+  onRestart,
+  binding,
+}: {
+  copy: ConfigCopy;
+  lang: "zh" | "en";
+  providerReady: boolean;
+  saveConfirmed: boolean;
+  hasLocalChanges: boolean;
+  needsReload: boolean;
+  restartConfirmed: boolean;
+  restarting: boolean;
+  busy: boolean;
+  bridgeAvailable: boolean;
+  providerSetupOpen: boolean;
+  bindingConfirmed: boolean;
+  onStartProviderSetup: () => void;
+  onRestart: () => void;
+  binding: ReactNode;
+}) {
+  const zh = lang === "zh";
+  const stepOneDone = providerReady;
+  const stepTwoDone = stepOneDone && !hasLocalChanges && (saveConfirmed || !needsReload);
+  // A fresh existing setup is already loaded; only a saved change needs
+  // the explicit restart before the binding can be presented as complete.
+  const stepThreeDone = stepTwoDone && !needsReload && (!saveConfirmed || restartConfirmed);
+  const stepFourDone = stepThreeDone && bindingConfirmed;
+  const activeStep = !stepOneDone ? 1 : !stepTwoDone ? 2 : !stepThreeDone ? 3 : !stepFourDone ? 4 : 0;
+  const title = activeStep === 0 ? (zh ? "个人助理已就绪" : "Assistant ready")
+    : activeStep === 1 ? (zh ? "首次连接个人助理" : "Connect the personal assistant")
+    : activeStep === 2 ? (zh ? "保存模型配置" : "Save settings")
+    : activeStep === 3 ? (zh ? "让新配置生效" : "Apply to the assistant")
+    : (zh ? "查看并绑定对话模型" : "Choose a chat model");
+  return <VSurface as="section" className={styles.setupGuide} padding="none"
+    data-launcher-assistant-setup-guide data-launcher-assistant-setup-step={activeStep}
+    aria-labelledby="launcher-assistant-setup-guide-title">
+    <div className={styles.setupGuideHeader}>
+      <h2 id="launcher-assistant-setup-guide-title" className={styles.setupGuideTitle}>{title}</h2>
+      {activeStep > 0 ? <span className={styles.setupGuideSummary} role="status">
+        {zh ? "当前第 " + activeStep + " 步，共 4 步" : "Step " + activeStep + " of 4"}
+      </span> : null}
+    </div>
+    {activeStep === 1 ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="1">
+      {providerSetupOpen ? <span role="status">{zh ? "配置向导已在下方打开，填写后选择「测试并保存」。"
+        : "The setup wizard is open below. Complete the form and select Test and save."}</span> : <>
+        <span>{zh ? "启用下方已有的服务和模型，或添加新服务。" : "Enable an existing service and model below, or add a service."}</span>
+        <VButton variant="primary" isDisabled={busy} onPress={onStartProviderSetup}>
+          {zh ? "开始配置服务" : "Start service setup"}
+        </VButton>
+      </>}
+    </div> : null}
+    {activeStep === 2 ? <p className={styles.setupStepDetail} data-launcher-assistant-setup-detail="2">
+      {zh ? "选择下方「保存」。保存不会自动重启个人助理，重启后新配置才生效。"
+        : "Select Save below. The assistant keeps running until you restart it to apply these changes."}
+    </p> : null}
+    {activeStep === 3 ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="3">
+      <span>{zh ? "重启会中断助理正在处理的对话，请等任务结束后再操作。" : "Restarting interrupts active assistant conversations. Wait for tasks to finish."}</span>
+      {bridgeAvailable ? <VButton variant="primary" isDisabled={busy || restarting} isPending={restarting}
+        title={copy.restartAssistantHint} onPress={onRestart}>{copy.restartAssistant}</VButton> : null}
+    </div> : null}
+    {stepThreeDone ? <div className={styles.setupStepDetail} data-launcher-assistant-setup-detail="4"
+      data-launcher-assistant-setup-complete={stepFourDone ? "true" : undefined}>
+      {bridgeAvailable ? binding : (zh ? "请在桌面启动器中选择模型。" : "Choose a model in the desktop Launcher.")}
+      {stepFourDone ? <VRouteLinkButton to="/launcher/assistant" variant="primary">
+        {zh ? "返回对话" : "Return to chat"}
+      </VRouteLinkButton> : null}
+    </div> : null}
+  </VSurface>;
+}
+
 
 export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = queryKeys.configWorkspace() }: {
   modelConnectionOnly?: boolean;
@@ -267,6 +351,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
   const [assistantBridgeAvailable] = useState(() => hasAssistantHostRestartBridge());
   const [assistantRestarting, setAssistantRestarting] = useState(false);
   const [assistantNeedsReload, setAssistantNeedsReload] = useState(false);
+  const [assistantSaveConfirmed, setAssistantSaveConfirmed] = useState(false);
+  const [assistantRestartConfirmed, setAssistantRestartConfirmed] = useState(false);
+  const [assistantBindingConfirmed, setAssistantBindingConfirmed] = useState(false);
   const [providerConnecting, setProviderConnecting] = useState(false);
   const [discardDraftOpen, setDiscardDraftOpen] = useState(false);
   const [providerShowMore, setProviderShowMore] = useState(false);
@@ -424,6 +511,8 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     ),
     [draftConfig, workspace?.modelCatalog, workspace?.providerOptions, workspace?.publicConfig],
   );
+  const assistantProviderReady = providerRows.some((row) =>
+    row.enabled && isReadyProviderAsset(row) && row.models.some((model) => model.availability === "pinned"));
 
   useEffect(() => {
     if (!settingsGroups.length) {
@@ -952,11 +1041,13 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
    * return null and get neither a restart nor notice noise. */
   async function restartAssistantHostWithNotice(context: "save" | "manual") {
     setAssistantRestarting(true);
+    setAssistantRestartConfirmed(false);
     try {
       const outcome = await restartAssistantHost(context === "save" ? "config_apply" : "user_request");
       if (!outcome) return;
       if (outcome.restarted) {
         setAssistantNeedsReload(false);
+        setAssistantRestartConfirmed(true);
         void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", "model-binding"] });
         void queryClient.invalidateQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
         setNotice({ tone: "success", text: context === "save" ? copy.saveAssistantRestartDone : copy.restartAssistantDone });
@@ -966,6 +1057,13 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     } finally {
       setAssistantRestarting(false);
     }
+  }
+
+  function startAssistantProviderSetup() {
+    if (providerQuickSetupState.phase === "success") dispatchProviderQuickSetup({ type: "reset" });
+    setModelSettingsView("services");
+    setProviderShowMore(false);
+    setProviderConnecting(true);
   }
 
   function requireDraft(): PublicConfigShape {
@@ -1312,6 +1410,9 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
       // Launcher lets the user choose when to interrupt the current conversation.
       if (modelConnectionOnly) {
         setAssistantNeedsReload(true);
+        setAssistantSaveConfirmed(true);
+        setAssistantRestartConfirmed(false);
+        setAssistantBindingConfirmed(false);
         setNotice({ tone: "success", text: modelConnectionSavedNotice });
       } else if (hasAssistantHostRestartBridge()) {
         setNotice({ tone: "neutral", text: copy.saveAssistantRestarting });
@@ -1429,9 +1530,12 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
     if (hasWorkingDraft) syncWorkspace(projected, "neutral", { resetBase: false });
     if (!modelConnectionOnly) publishConfigDraftPresence(hasWorkingDraft || pendingConfigDraftCount > 0);
     if (projectionError) markError(`${copy.rowStatusApplied}: ${readableErrorMessage(projectionError)}`);
-    else if (modelConnectionOnly) {
+    if (modelConnectionOnly) {
       setAssistantNeedsReload(true);
-      setNotice({ tone: "success", text: modelConnectionSavedNotice });
+      setAssistantSaveConfirmed(true);
+      setAssistantRestartConfirmed(false);
+      setAssistantBindingConfirmed(false);
+      if (!projectionError) setNotice({ tone: "success", text: modelConnectionSavedNotice });
     }
     await refreshSavedWorkspace(saved);
   }
@@ -1804,13 +1908,13 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
                   </VButton>
                 </VActionGroup>
             ) : null}
-            {isSectionVisible("models") && workspace.schemaVersion === 2 && !providerConnecting ? (
+            {isSectionVisible("models") && workspace.schemaVersion === 2 && !providerConnecting && (!modelConnectionOnly || assistantProviderReady) ? (
               <VButton variant="primary" icon={<Plus size={14} />} isDisabled={structuredActionsDisabled || Boolean(busyAction)}
                 onPress={() => { setModelSettingsView("services"); setProviderConnecting(true); }}>{MODEL_SETTINGS_COPY[currentLanguage === "en" ? "en" : "zh"].addService}</VButton>
             ) : null}
             {isSectionVisible("overview") ? <VButton variant="ghost" icon={<RotateCcw size={14} />} isDisabled={Boolean(busyAction)}
               onPress={() => { if (hasLocalConfigChanges) setDiscardDraftOpen(true); else void reloadWorkspace(); }}>{copy.refresh}</VButton> : null}
-            {assistantBridgeAvailable ? <VButton variant="ghost" icon={<RefreshCw size={14} />} isDisabled={Boolean(busyAction) || assistantRestarting}
+            {assistantBridgeAvailable && !(modelConnectionOnly && assistantNeedsReload && assistantProviderReady && !hasLocalConfigChanges) ? <VButton variant="ghost" icon={<RefreshCw size={14} />} isDisabled={Boolean(busyAction) || assistantRestarting}
               isPending={assistantRestarting} title={copy.restartAssistantHint}
               onPress={() => { void restartAssistantHostWithNotice("manual"); }}>{copy.restartAssistant}</VButton> : null}
           </div>
@@ -1842,9 +1946,26 @@ export function ConfigRoute({ modelConnectionOnly = false, workspaceQueryKey = q
           sections={workspaceSections} language={currentLanguage} onNavigate={handleNavigateSettings}
         /> : null}
 
-        {modelConnectionOnly && assistantBridgeAvailable ? <LauncherAssistantBinding
+        {modelConnectionOnly ? <AssistantModelConnectionGuide
+          copy={copy}
           lang={currentLanguage === "en" ? "en" : "zh"}
-          disabled={Boolean(busyAction) || assistantRestarting || assistantNeedsReload || hasLocalConfigChanges} /> : null}
+          providerReady={assistantProviderReady}
+          saveConfirmed={assistantSaveConfirmed}
+          hasLocalChanges={hasLocalConfigChanges}
+          needsReload={assistantNeedsReload}
+          restartConfirmed={assistantRestartConfirmed}
+          restarting={assistantRestarting}
+          busy={Boolean(busyAction)}
+          bridgeAvailable={assistantBridgeAvailable}
+          providerSetupOpen={providerConnecting}
+          bindingConfirmed={assistantBindingConfirmed}
+          onStartProviderSetup={startAssistantProviderSetup}
+          onRestart={() => { void restartAssistantHostWithNotice("manual"); }}
+          binding={assistantBridgeAvailable ? <LauncherAssistantBinding
+            lang={currentLanguage === "en" ? "en" : "zh"}
+            disabled={Boolean(busyAction) || assistantRestarting || assistantNeedsReload || hasLocalConfigChanges || !assistantProviderReady}
+            onBound={() => setAssistantBindingConfirmed(true)}
+            onVerified={() => setAssistantBindingConfirmed(true)} /> : null} /> : null}
         {notice.text && (modelConnectionOnly || !providerSetupVisible) ? (
           <div
             role={modelConnectionOnly ? notice.tone === "error" ? "alert" : "status" : undefined}

@@ -84,6 +84,8 @@ export function AgentDetailHeaderPanel<TPane extends string>({
 }: AgentDetailHeaderPanelProps<TPane>) {
   // Keep roleTone in the stable component contract; identity now uses one quiet eyebrow.
   void roleTone;
+  // Some Agents use their name as the only function label; avoid printing it twice.
+  const showRoleEyebrow = Boolean(roleLabel && roleLabel !== "-" && roleLabel.trim() !== agentName.trim());
 
   return (
     <div className={styles.detailHeaderFrame}>
@@ -106,7 +108,7 @@ export function AgentDetailHeaderPanel<TPane extends string>({
             onSelectAvatar={onSelectAvatar}
           />
           <div className={styles.detailIdentityCopy}>
-            <p className={styles.panelEyebrow}>{roleLabel}</p>
+            {showRoleEyebrow ? <p className={styles.panelEyebrow}>{roleLabel}</p> : null}
             <h2>{agentName}</h2>
             <span
               className={styles.detailHealthStatus}

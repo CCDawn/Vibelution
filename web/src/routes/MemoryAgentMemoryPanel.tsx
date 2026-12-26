@@ -132,7 +132,7 @@ type MemoryAgentMemoryPanelProps = {
 };
 
 export function MemoryAgentMemoryPanel({
-  lang = "zh", selectedAgentId, copy, searchText, onSearchTextChange, agents, selectedAgent, items,
+  lang = "zh", selectedAgentId, copy, summary, searchText, onSearchTextChange, agents, selectedAgent, items,
   inventoryPending, inventoryErrorText, detailPending, detailFetching, detailErrorText,
   onSelectAgent, onSelectItem,
 }: MemoryAgentMemoryPanelProps) {
@@ -142,6 +142,7 @@ export function MemoryAgentMemoryPanel({
   const noMemory = agents.filter((agent) => !agent.hasPrivateMemory);
   const searching = Boolean(searchText.trim());
   const grouped = !searching && hasMemory.length > 0 && noMemory.length > 0;
+  const totalAgentCount = summary.agentCount || agents.length;
   const text = readerCopy[lang];
   const chooseAgent = (id: string) => {
     if (noMemory.some(agent => agent.id === id)) setExpanded(true);
@@ -178,7 +179,12 @@ export function MemoryAgentMemoryPanel({
             {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span>{copy.groupNoMemory}</span><span>{noMemory.length}</span>
           </VButton>
           {expanded && <div className={styles.agentList}>{agentRows(noMemory)}</div>}
-        </> : <div className={styles.agentList}>{agentRows(agents)}</div>}
+        </> : <>
+          {!searching && agents.length > 0 && noMemory.length === agents.length
+            ? <p className={styles.groupHeading}>{copy.groupNoMemory}<span>{noMemory.length}</span></p>
+            : null}
+          <div className={styles.agentList}>{agentRows(agents)}</div>
+        </>}
       </div>
     </div>
   );
@@ -190,7 +196,8 @@ export function MemoryAgentMemoryPanel({
       {selectedAgent?.name || copy.privateMemorySwitchAgent}<ChevronDown size={14} />
     </VButton>
     <AgentMemoryLibrary key={ownerKey} lang={lang} copy={copy} items={items} selectedAgent={selectedAgent}
-      pending={detailPending} fetching={detailFetching} error={detailErrorText} onSelectItem={onSelectItem} />
+      selectedAgentId={selectedAgentId} savedAgents={hasMemory} totalAgentCount={totalAgentCount} searching={searching}
+      pending={detailPending} fetching={detailFetching} error={detailErrorText} onSelectItem={onSelectItem} onSelectAgent={onSelectAgent} />
   </div>;
   return <div className={styles.agentMemoryWorkspace} data-vui-region="memory-agent-workspace">
     <VSplitWorkspace chrome="workbench" className={styles.workspace} resize={{layoutId: WORKBENCH_LAYOUT_IDS.memory, sidebar: {id: "agent-list", defaultWidth: 220, minWidth: 180, maxWidth: 320}}} sidebar={rail} main={detail} />
@@ -198,10 +205,12 @@ export function MemoryAgentMemoryPanel({
   </div>;
 }
 
-function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetching, error, onSelectItem }: {
+function AgentMemoryLibrary({ lang, copy, items, selectedAgent, selectedAgentId, savedAgents, totalAgentCount, searching, pending, fetching, error, onSelectItem, onSelectAgent }: {
   lang: "zh" | "en"; copy: MemoryAgentMemoryPanelCopy; items: MemoryAgentMemoryItemView[];
-  selectedAgent: MemoryAgentMemorySelectedAgentView | null; pending: boolean; fetching: boolean;
-  error: string; onSelectItem: (id: string) => void;
+  selectedAgent: MemoryAgentMemorySelectedAgentView | null; selectedAgentId?: string;
+  savedAgents: MemoryAgentMemoryAgentView[]; totalAgentCount: number; searching: boolean;
+  pending: boolean; fetching: boolean; error: string; onSelectItem: (id: string) => void;
+  onSelectAgent: (agentId: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
@@ -209,11 +218,40 @@ function AgentMemoryLibrary({ lang, copy, items, selectedAgent, pending, fetchin
   const text = readerCopy[lang];
   const records = useMemo(() => buildAgentMemoryReaderItems(items, lang), [items, lang]);
   if (!records.length && !pending && !error) {
+    const firstSavedAgent = savedAgents.find((agent) => agent.id !== selectedAgentId) ?? null;
+    const savedAgentCount = savedAgents.length;
+    const emptyHint = selectedAgent
+      ? (firstSavedAgent ? text.emptyHintSaved : text.emptyHintNone)
+      : text.selectAgentHint;
     return (
-      <div className={styles.emptyLibrary}>
-        <BookOpen size={32} strokeWidth={1.5} aria-hidden="true" />
-        <h3>{selectedAgent ? text.owner(selectedAgent.name) : copy.agentMemorySelectPrompt}</h3>
-        {selectedAgent && <p>{copy.agentMemoryNoPrivateMemory}</p>}
+      <div className={styles.emptyLibrary} data-vui="memory-empty-library">
+        <div className={styles.emptyCard}>
+          <span className={styles.emptyIcon}><BookOpen size={22} strokeWidth={1.75} aria-hidden="true" /></span>
+          <div className={styles.emptyIntro}>
+            <h3>{selectedAgent ? text.owner(selectedAgent.name) : copy.agentMemorySelectPrompt}</h3>
+            <p className={styles.emptyLead}>{selectedAgent ? copy.agentMemoryNoPrivateMemory : copy.privateMemoryReadingHint}</p>
+            <p className={styles.emptyHint}>{emptyHint}</p>
+          </div>
+          {selectedAgent && firstSavedAgent ? (
+            <div className={styles.emptyActions}>
+              <VButton variant="secondary" density="compact" data-vui="memory-open-saved-agent" onClick={() => onSelectAgent(firstSavedAgent.id)}>
+                {text.viewSavedAgent(firstSavedAgent.name)}
+              </VButton>
+            </div>
+          ) : null}
+          <div className={styles.emptyFacts}>
+            {!searching && totalAgentCount > 0
+              ? <span className={styles.factChip}>{text.savedAgentsSummary(savedAgentCount, totalAgentCount)}</span>
+              : null}
+            {selectedAgent?.formalKnowledgeBaseCount
+              ? <span className={styles.factChip}>{copy.agentMemoryFormalBases} {selectedAgent.formalKnowledgeBaseCount}</span>
+              : null}
+            <span className={styles.factChip}>{copy.privateMemoryIsolationHint}</span>
+          </div>
+          {selectedAgent?.privateRoot ? (
+            <p className={styles.emptyPath}><span>{copy.agentMemoryPrivateRoot}</span><code>{selectedAgent.privateRoot}</code></p>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -285,9 +323,14 @@ function MemoryRecord({ item, copy, lang, ownerName }: {
 
 const readerCopy = {
   zh: {
-    owner: (name: string) => `${name} 的私有记忆`,
+    owner: (name: string) => `${name}的私有记忆`,
     noAgents: "没有匹配的 Agent", clearSearch: "清空搜索", resetFilters: "清除筛选",
     filterHint: "试试其他关键词，或将记录类型切换为「全部」。",
+    selectAgentHint: "从左侧选择一个 Agent，查看它保存的私有记忆。",
+    emptyHintSaved: "可以先查看其他已有记忆的 Agent；这个 Agent 保存私有记忆后，文件会列在这里。",
+    emptyHintNone: "目前所有 Agent 都还没有保存的私有记忆。保存后，记忆会按文件列在这里，并且只由对应的 Agent 读取。",
+    savedAgentsSummary: (saved: number, total: number) => `${total} 个 Agent 中 ${saved} 个有私有记忆`,
+    viewSavedAgent: (name: string) => `查看 ${name} 的记忆`,
     list: "记忆列表", search: "搜索记忆正文", category: "记录类型", all: "全部", content: "记忆文件", initialization: "初始化",
     read: "正文", sources: "来源与变化", usage: "对话使用记录", view: "记忆查看方式", noMatches: "没有匹配的记忆", format: "文件格式",
     initializationHint: "这是初始化记录，尚未积累有效记忆。", noHistory: "当前接口只提供文件快照，未提供来源会话或修改历史。文件更新时间不代表记忆形成时间。",
@@ -297,6 +340,11 @@ const readerCopy = {
     owner: (name: string) => `Private memory for ${name}`,
     noAgents: "No matching agents", clearSearch: "Clear search", resetFilters: "Clear filters",
     filterHint: "Try another keyword or select All record types.",
+    selectAgentHint: "Select an Agent on the left to read its saved private memory.",
+    emptyHintSaved: "Open an Agent that already has memory, or come back after this Agent saves some. Saved files will appear here.",
+    emptyHintNone: "No Agent has saved private memory yet. Once saved, memory is listed here by file and read only by its own Agent.",
+    savedAgentsSummary: (saved: number, total: number) => `${saved} of ${total} Agents have private memory`,
+    viewSavedAgent: (name: string) => `View ${name}'s memory`,
     list: "Memory list", search: "Search memory content", category: "Record type", all: "All", content: "Memory file", initialization: "Initial state",
     read: "Content", sources: "Sources & changes", usage: "Conversation usage", view: "Memory view", noMatches: "No matching memories", format: "File format",
     initializationHint: "This is an initialization record, not accumulated memory.", noHistory: "The API provides a file snapshot, not source conversations or revision history. File modification time is not memory formation time.",

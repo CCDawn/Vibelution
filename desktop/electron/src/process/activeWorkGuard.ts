@@ -19,6 +19,8 @@ const NON_BLOCKING_STATUSES = new Set<string>([
 const WORK_RUN_KIND_DIRS = [
   "chat_turn",
   "chat_room_round",
+  "source_collection_run",
+  "formal_run",
   "supervised_worktree_evolution_run"
 ] as const;
 
@@ -140,7 +142,7 @@ export function listActiveWorkRuns(workspaceRoot: string): ActiveWorkRun[] {
     const activeRunId = String(index?.activeRunId || "").trim();
     for (const payload of listRunPayloads(kindDir)) {
       const runId = String(payload.runId || payload.roundId || payload.sessionId || payload.id || "").trim();
-      if (activeRunId && runId === activeRunId) {
+      if (kind !== "formal_run" && activeRunId && runId === activeRunId) {
         append(kind, payload, { ignoreStale: true });
         continue;
       }

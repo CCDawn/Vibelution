@@ -1,0 +1,192 @@
+// @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { ConversationViewProps } from "../../components/conversation/conversationViewTypes";
+import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
+
+vi.mock("./DesktopPetCharacter", () => ({ DesktopPetCharacter: () => createElement("div", { "data-testid": "pet-character" }) }));
+let conversation: ConversationViewProps | undefined;
+vi.mock("../../components/conversation/LazyConversationView", () => ({
+  LazyConversationView: (props: ConversationViewProps) => {
+    conversation = props;
+    return createElement("div", { "data-testid": "native-conversation" },
+      props.composerPrecedingContent, props.composerModelControl);
+  },
+}));
+
+const PREFERENCES = { characterId: "dafeiyu", showStatus: true, showTitles: true, showCompletion: true, idleMessage: "在的，随时吩咐。" };
+const READY_CHOICE = {
+  modelId: "relay/ready", label: "可用模型", providerLabel: "Relay", isDefault: true,
+  providerEnabled: true, providerHealthy: true, missingApiKey: false, availability: "pinned",
+};
+
+function status(settings: Record<string, unknown> = {}) {
+  return {
+    assistant: { agentId: "a", directSessionId: "s", displayName: "助理" },
+    settings: { ok: true, displayName: "助理", preferences: PREFERENCES, ...settings },
+  };
+}
+
+let root: Root | undefined;
+let container: HTMLDivElement;
+let client: QueryClient | undefined;
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  container?.remove();
+  client?.clear();
+  conversation = undefined;
+  document.body.innerHTML = "";
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+async function settle() {
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+}
+
+async function renderRoute(options: {
+  statusResult?: unknown;
+  embedded?: boolean;
+  onOpenModelSettings?: () => void;
+} = {}) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("HTTP forbidden"); }));
+  const invoke = vi.fn(async (request: Record<string, unknown>) => {
+    switch (request.operation) {
+      case "status": return options.statusResult ?? status();
+      case "config": return { language: "zh" };
+      case "detail": return { id: "s", agentId: "a", status: "ready", messages: [] };
+      case "approvals": return [];
+      case "dispatches": return { dispatches: [] };
+      case "operatorAsset": return { schemaVersion: 1, kind: request.kind, image: null, readability: "standard" };
+      case "openLauncher": case "openLauncherModelConnection": return { opened: true };
+      case "setExpanded": return { expanded: request.expanded };
+      default: throw new Error(`Unexpected operation ${String(request.operation)}`);
+    }
+  });
+  vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => root!.render(createElement(QueryClientProvider, { client },
+    createElement(LauncherAssistantRoute, {
+      embedded: options.embedded ?? true,
+      onOpenModelSettings: options.onOpenModelSettings,
+    }))));
+  await settle();
+  await settle();
+  return { invoke };
+}
+
+function buttonByText(text: string, scope: ParentNode = container) {
+  return [...scope.querySelectorAll<HTMLButtonElement>("button")]
+    .find(node => node.textContent?.trim() === text);
+}
+
+describe("Launcher assistant onboarding entry", () => {
+  it("puts a clear configure-service entry above the composer when no model is bound", async () => {
+    const onOpenModelSettings = vi.fn();
+    const { invoke } = await renderRoute({
+      embedded: true,
+      onOpenModelSettings,
+      statusResult: status({ modelId: "", modelChoices: [] }),
+    });
+    const card = container.querySelector<HTMLElement>('[data-launcher-assistant-model-setup="unbound"]');
+    expect(card).toBeTruthy();
+    expect(card?.textContent).toContain("为个人助理选择对话模型");
+    expect(card?.textContent).toContain("保存后重启个人助理并选择模型");
+    expect(document.querySelector('[role="option"]')).toBeNull();
+
+    const configure = buttonByText("配置模型服务", card!);
+    expect(configure).toBeTruthy();
+    await act(async () => configure!.click());
+    expect(onOpenModelSettings).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
+  });
+
+  it("explains an unusable bound model and falls back to the native model-connection bridge", async () => {
+    const { invoke } = await renderRoute({
+      embedded: true,
+      statusResult: status({
+        modelId: "relay/unavailable",
+        modelChoices: [{ ...READY_CHOICE, modelId: "relay/unavailable", label: "缺少密钥", missingApiKey: true, availability: "unavailable" }],
+      }),
+    });
+    const card = container.querySelector<HTMLElement>('[data-launcher-assistant-model-setup="no-usable-model"]');
+    expect(card).toBeTruthy();
+    expect(card?.textContent).toContain("当前对话模型不可用");
+    await act(async () => buttonByText("配置模型服务", card!)!.click());
+    expect(invoke).toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
+  });
+
+  it("keeps the conversation clear of setup warnings when a usable model is bound", async () => {
+    await renderRoute({ embedded: true, statusResult: status({ modelId: "relay/ready", modelChoices: [READY_CHOICE] }) });
+    expect(container.querySelector("[data-launcher-assistant-model-setup]")).toBeNull();
+    expect(conversation?.composerModelControl).toBeTruthy();
+  });
+});
+
+describe("Launcher assistant context menu", () => {
+  it("clamps to the viewport, exposes menu semantics, supports arrow keys, and restores focus on Escape", async () => {
+    await renderRoute({ embedded: false });
+    const character = container.querySelector<HTMLButtonElement>(".desktop-pet-character-button")!;
+    const menu = container.querySelector<HTMLElement>("#launcher-assistant-pet-menu")!;
+    expect(character.getAttribute("aria-haspopup")).toBe("menu");
+    expect(character.getAttribute("aria-expanded")).toBe("false");
+    expect(character.getAttribute("aria-controls")).toBe("launcher-assistant-pet-menu");
+    expect(menu.getAttribute("role")).toBe("menu");
+    expect(menu.style.display).toBe("none");
+
+    await act(async () => character.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, clientX: 100_000, clientY: 100_000,
+    })));
+    await settle();
+    expect(menu.style.display).toBe("flex");
+    expect(menu.getAttribute("data-open")).toBe("true");
+    expect(character.getAttribute("aria-expanded")).toBe("true");
+    const left = Number.parseFloat(menu.style.left);
+    const top = Number.parseFloat(menu.style.top);
+    expect(left).toBeGreaterThanOrEqual(8);
+    expect(top).toBeGreaterThanOrEqual(8);
+    expect(left + 188).toBeLessThanOrEqual(window.innerWidth - 8 + 1);
+    expect(top + 220).toBeLessThanOrEqual(window.innerHeight - 8 + 1);
+
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')];
+    expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(document.activeElement).toBe(items[0]);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    expect(document.activeElement).toBe(items[1]);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
+    expect(document.activeElement).toBe(items[items.length - 1]);
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })));
+    expect(document.activeElement).toBe(items[0]);
+
+    await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(menu.style.display).toBe("none");
+    expect(character.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(character);
+  });
+
+  it("closes when a pointer goes outside or the viewport reflows", async () => {
+    await renderRoute({ embedded: false });
+    const character = container.querySelector<HTMLButtonElement>(".desktop-pet-character-button")!;
+    const menu = container.querySelector<HTMLElement>("#launcher-assistant-pet-menu")!;
+    const open = async () => {
+      await act(async () => character.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })));
+      expect(menu.style.display).toBe("flex");
+    };
+    await open();
+    await act(async () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true })));
+    expect(menu.style.display).toBe("none");
+    await open();
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    expect(menu.style.display).toBe("none");
+  });
+});

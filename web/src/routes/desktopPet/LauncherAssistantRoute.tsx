@@ -1,7 +1,7 @@
 import "../../design/route-css/desktop-pet.tailwind.css";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   getLauncherAssistantDetail, getLauncherAssistantDispatches, getLauncherAssistantSubmissionReceipt, setLauncherAssistantModel,
   hideLauncherAssistant, sendLauncherAssistantMessage, setLauncherAssistantExpanded,
@@ -66,11 +66,12 @@ import { applyComposerAttachmentUploadOutcomes, classifyComposerFiles, mergeComp
 import {
   launcherAssistantActivity, launcherAssistantMessageOverLimit, launcherAssistantPollInterval, launcherAssistantSubmission,
   launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
-  launcherAssistantSendBusyCode, launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
+  launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
   launcherAssistantSessionOwnerUnsupported, launcherAssistantSseHealthy,
   launcherAssistantStatusDegradeTone, launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState,
   launcherAssistantContextRing, launcherAssistantModelDisplay,
   launcherAssistantEditBackfillDraft,
+  launcherAssistantErrorText, launcherAssistantMenuPlacement, launcherAssistantModelSetupState, launcherAssistantModelChoiceUsable,
   LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS,
   type LauncherAssistantSubmission, type LauncherAssistantQueuedAcceptance, type LauncherAssistantQuestionDraft,
 } from "./launcherAssistantModel";
@@ -618,7 +619,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       if (mounted.current && sessionIdRef.current === sessionId) {
         client.setQueryData<SessionDetail>(["launcher-assistant", "detail", sessionId], previous => mergeSessionDetailMessageWindow(previous, page));
       }
-    } catch (error) { if (mounted.current && sessionIdRef.current === sessionId) setFeedback(errorMessage(error)); }
+    } catch (error) { if (mounted.current && sessionIdRef.current === sessionId) setFeedback(errorMessage(error, lang)); }
     finally { historyGate.current = false; if (mounted.current) setEarlierMessagesLoading(false); }
   }
   useEffect(() => {
@@ -953,7 +954,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       if (!expanded) void status.refetch();
       if (sending.current) setSendUnconfirmed(true);
     } catch (error) {
-      if (mounted.current && requestEpoch === epochRef.current) setFeedback(errorMessage(error));
+      if (mounted.current && requestEpoch === epochRef.current) setFeedback(errorMessage(error, lang));
     } finally {
       resizing.current = false;
       if (mounted.current) setResizePending(false);
@@ -964,7 +965,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     // The embedded Launcher page has no window to hide.
     if (embedded) return;
     try { await hideLauncherAssistant(); }
-    catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
+    catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
   }
 
   async function openLauncher(openModelConnection = false) {
@@ -978,12 +979,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         : await openLauncherFromAssistant();
       if (!opened) throw new Error(lang === "zh" ? "启动器未能打开，请重试。" : "Could not open Launcher. Try again.");
     }
-    catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
+    catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
     finally { launcherGate.current = false; if (mounted.current) setLauncherPending(false); }
   }
 
   function openModelConnectionSettings() {
-    if (embedded) { onOpenModelSettings?.(); return; }
+    if (embedded && onOpenModelSettings) { onOpenModelSettings(); return; }
     void openLauncher(true);
   }
 
@@ -1012,7 +1013,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       });
       void client.invalidateQueries({ queryKey: statusKey, exact: true });
       void client.invalidateQueries({ queryKey: [launcherConversationApi.cacheKey, "config"], exact: true });
-    } catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
+    } catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
     finally { modelConfigGate.current = false; if (mounted.current) setModelConfigPending(false); }
   }
 
@@ -1171,7 +1172,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       setFeedback(result.message);
       if (result.ok && draftRef.current.trim() === text) changeDraft("");
     } catch (error) {
-      if (mounted.current) setFeedback(errorMessage(error));
+      if (mounted.current) setFeedback(errorMessage(error, lang));
     } finally {
       dawnGate.current = false;
       if (mounted.current) setDawnPending(false);
@@ -1333,13 +1334,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
           saveComposer({ outstanding: null });
           setSendUnconfirmed(false);
           setSendUnknownDetail("");
-          const code = launcherAssistantSendBusyCode(error);
-          setFeedback(code ? `${copy.sendBusy} (${code})` : copy.sendBusy);
+          setFeedback(launcherAssistantErrorText(error, lang));
         } else {
           // A rejection of a retry cannot settle the earlier attempt. Keep its
           // original request and draft until native acceptance can be read.
           setSendUnconfirmed(true);
-          setSendUnknownDetail(boundedErrorDetail(error));
+          setSendUnknownDetail(boundedErrorDetail(error, lang));
           // Confirm the original request through this surface's IPC reader;
           // shared evidence rules never mistake local paint for admission.
           if (!supportsSubmissionReceipt) await readbackSubmitAcceptance(client, sessionId, submission.requestId, submitReadbackRuntime);
@@ -1366,7 +1366,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       const resolved = await resolveLauncherAssistantApproval(request, decision);
       if (mounted.current) client.setQueryData<SessionToolApprovalRequest[]>(["launcher-assistant", "approvals", sessionId, epoch], previous => previous?.map(row => row.requestId === resolved.requestId ? resolved : row));
     } catch (error) {
-      if (mounted.current) setApprovalError(errorMessage(error));
+      if (mounted.current) setApprovalError(errorMessage(error, lang));
     } finally {
       approvalGate.current = false;
       if (mounted.current) {
@@ -1427,7 +1427,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     } catch (error) {
       if (mounted.current && sessionIdRef.current === sessionId) {
         client.setQueryData<SessionDetail>(detailKey, current => current ? clearSessionDetailStopping(current, { requestedAt, previous }) : current);
-        setFeedback(errorMessage(error));
+        setFeedback(errorMessage(error, lang));
       }
     } finally {
       controlGate.current = false;
@@ -1475,7 +1475,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
           setContinuationUnconfirmed(false);
           setFeedback(copy.sessionOwnerUnsupportedContinue);
         } else {
-          setContinuationUnconfirmed(true); setFeedback(errorMessage(error));
+          setContinuationUnconfirmed(true); setFeedback(errorMessage(error, lang));
           await readbackSubmitAcceptance(client, sessionId, attempt.requestId, submitReadbackRuntime);
         }
       }
@@ -1504,7 +1504,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       // window wholesale instead of merging earlier pages from the old branch.
       client.setQueryData<SessionDetail>(["launcher-assistant", "detail", sessionId], next);
     } catch (error) {
-      if (mounted.current) setFeedback(errorMessage(error));
+      if (mounted.current) setFeedback(errorMessage(error, lang));
     } finally {
       controlGate.current = false;
       if (mounted.current) { setSwitchHeadPending(false); void detail.refetch(); }
@@ -1572,7 +1572,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         } else {
           client.setQueryData<SessionDetail>(detailKey, current => current === optimisticDetail ? previousDetail : current);
           setActiveLayer(sessionStream.rejectSubmission(attempt.requestId));
-          setFeedback(errorMessage(error));
+          setFeedback(errorMessage(error, lang));
         }
       }
     } finally {
@@ -1612,7 +1612,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       saveComposer({ draft: remaining });
       setDraft(remaining);
     } catch (error) {
-      if (mounted.current) setFeedback(errorMessage(error));
+      if (mounted.current) setFeedback(errorMessage(error, lang));
     } finally {
       if (mounted.current) { setGuidancePendingMode(""); void detail.refetch(); }
     }
@@ -1626,6 +1626,74 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     ? { "--workbench-theme-background-image": `url(${JSON.stringify(backgroundImage.url)})` } as CSSProperties
     : undefined;
   const petMenu = useRef<HTMLDivElement>(null);
+  const [petMenuOpen, setPetMenuOpen] = useState(false);
+  const [petMenuAnchor, setPetMenuAnchor] = useState({ x: 8, y: 8 });
+  const [petMenuPosition, setPetMenuPosition] = useState({ left: 8, top: 8 });
+  function openPetMenuAt(clientX: number, clientY: number) {
+    const anchor = { x: clientX + 4, y: clientY + 4 };
+    setPetMenuAnchor(anchor);
+    setPetMenuPosition(launcherAssistantMenuPlacement({
+      x: anchor.x, y: anchor.y, menuWidth: 188, menuHeight: 220,
+      viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+    }));
+    setPetMenuOpen(true);
+  }
+  useLayoutEffect(() => {
+    if (!petMenuOpen || expanded) return;
+    const menu = petMenu.current;
+    if (!menu) return;
+    const bounds = menu.getBoundingClientRect();
+    if (bounds.width > 0 || bounds.height > 0) {
+      const next = launcherAssistantMenuPlacement({
+        x: petMenuAnchor.x, y: petMenuAnchor.y,
+        menuWidth: bounds.width, menuHeight: bounds.height,
+        viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+      });
+      setPetMenuPosition(current => current.left === next.left && current.top === next.top ? current : next);
+    }
+    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [expanded, petMenuAnchor, petMenuOpen]);
+  useEffect(() => {
+    if (expanded) setPetMenuOpen(false);
+  }, [expanded]);
+  useEffect(() => {
+    if (!petMenuOpen) return;
+    const close = () => setPetMenuOpen(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPetMenuOpen(false);
+        petMenu.current?.parentElement?.querySelector<HTMLButtonElement>(".desktop-pet-character-button")?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key === "Tab") {
+        setPetMenuOpen(false);
+        return;
+      }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      const items = [...(petMenu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])];
+      if (!items.length) return;
+      event.preventDefault();
+      const current = items.indexOf(document.activeElement as HTMLButtonElement);
+      const next = event.key === "Home" ? 0
+        : event.key === "End" ? items.length - 1
+        : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      items[next]?.focus({ preventScroll: true });
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (petMenu.current && !petMenu.current.contains(event.target as Node)) close();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [petMenuOpen]);
   const [classicWhale, setClassicWhale] = useState(() => {
     try { return localStorage.getItem("vibelution.pet.classicWhale") === "true"; }
     catch { return false; }
@@ -1786,6 +1854,10 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     refreshMarker: `${detail.data?.llmUsage?.recordedAt ?? ""}:${detail.data?.status ?? ""}`,
     running: detail.data?.status === "running" });
   const modelDisplay = launcherAssistantModelDisplay(status.data?.settings?.modelId, lang);
+  const modelSetupState = status.data?.settings
+    ? launcherAssistantModelSetupState(status.data.settings.modelId, status.data.settings.modelChoices)
+    : "unknown";
+  const modelSetupNeeded = modelSetupState === "unbound" || modelSetupState === "no-usable-model";
   // The header keeps the normal session status line for a weakly degraded poll;
   // "unavailable" is reserved for the hard-down case (persistent failure AND a
   // dead push channel), and the cold-boot wait keeps its own wording.
@@ -1811,13 +1883,17 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // the cold-boot backend wait (loading skeleton with pulse lines) unless a
   // prior success proves the identity itself broke; collapsed keeps its status
   // line visible through the wait.
-  if (bridgeUnavailable && !detail.data) return <VStateSurface fill tone="unavailable"
-    data-launcher-assistant-waiting="bridge-unavailable" title={copy.bridgeUnavailableTitle}
-    actions={!embedded ? <VButton onClick={() => window.location.assign("/")}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VButton> : undefined}>
-    {copy.bridgeUnavailableHint}
-  </VStateSurface>;
+  if (bridgeUnavailable && !detail.data) return <div
+    className={petStyles.bridgeLayout}
+    data-launcher-assistant-bridge-layout>
+    <VStateSurface className={petStyles.bridgeNotice} tone="unavailable"
+      data-launcher-assistant-waiting="bridge-unavailable" title={copy.bridgeUnavailableTitle}
+      actions={!embedded ? <VButton onClick={() => window.location.assign("/")}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VButton> : undefined}>
+      {copy.bridgeUnavailableHint}
+    </VStateSurface>
+  </div>;
   if (expanded && !detail.data && (initialStatusState || status.isError)) {
-    const diagnostic = notificationsHosted ? "" : status.error?.message || "";
+    const diagnostic = notificationsHosted ? "" : status.error ? launcherAssistantErrorText(status.error, lang) : "";
     const retryAction = notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
       onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>;
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
@@ -1834,7 +1910,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     return <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
       actions={notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
         onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>}>
-      {notificationsHosted ? null : status.error?.message}</VStateSurface>;
+      {notificationsHosted ? null : status.error ? launcherAssistantErrorText(status.error, lang) : null}</VStateSurface>;
   }
 
   const refreshAll = () => {
@@ -1858,10 +1934,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         <VNativeButton className={petStyles.close} aria-label={copy.hide} onClick={() => void hide()}><X size={14} /></VNativeButton>
       </div>
       <VNativeButton className={petStyles.characterButton} aria-label={lang === "zh" ? "打开 Launcher" : "Open Launcher"}
+        aria-haspopup="menu" aria-expanded={petMenuOpen} aria-controls="launcher-assistant-pet-menu"
         disabled={launcherPending} onClick={characterClicked}
         onContextMenu={event => {
           event.preventDefault();
-          petMenu.current?.showPopover();
+          openPetMenuAt(event.clientX, event.clientY);
         }}
         onPointerDown={beginCharacterDrag}
         onPointerMove={moveCharacterDrag}
@@ -1869,24 +1946,32 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         onPointerCancel={cancelCharacterDrag}>
         <DesktopPetCharacter characterId={preferences.characterId} classicWhale={classicWhale} name={displayName} tone={tone} animationState={animationState} />
       </VNativeButton>
-      <div ref={petMenu} popover="auto" className={petStyles.petMenu} onClick={() => petMenu.current?.hidePopover()}>
-        <VNativeButton disabled={launcherPending} onClick={() => void openLauncher()}>
+      <div id="launcher-assistant-pet-menu" ref={petMenu} role="menu"
+        aria-label={lang === "zh" ? "个人助理快捷菜单" : "Personal assistant quick menu"}
+        className={petStyles.petMenu} data-open={petMenuOpen ? "true" : "false"}
+        style={{
+          position: "fixed", inset: "auto", left: `${petMenuPosition.left}px`, top: `${petMenuPosition.top}px`,
+          zIndex: 1000, margin: 0, maxWidth: "calc(100vw - 16px)", maxHeight: "calc(100dvh - 16px)",
+          overflowY: "auto", display: petMenuOpen ? "flex" : "none", flexDirection: "column", gap: "4px",
+        }}
+        onClick={() => setPetMenuOpen(false)}>
+        <VNativeButton role="menuitem" disabled={launcherPending} onClick={() => void openLauncher()}>
           {lang === "zh" ? "打开 Launcher" : "Open Launcher"}
         </VNativeButton>
-        <VNativeButton disabled={launcherPending} onClick={openModelConnectionSettings}>
+        <VNativeButton role="menuitem" disabled={launcherPending} onClick={openModelConnectionSettings}>
           {lang === "zh" ? "模型连接" : "Model connection"}
         </VNativeButton>
-        {firstLoadUnavailable ? <VNativeButton disabled={statusRetryPending} onClick={() => void retryStatus()}>
+        {firstLoadUnavailable ? <VNativeButton role="menuitem" disabled={statusRetryPending} onClick={() => void retryStatus()}>
           {statusRetryPending ? copy.retrying : copy.retry}
         </VNativeButton> : null}
-        {preferences.characterId === "dafeiyu" && <VNativeButton onClick={() => {
+        {preferences.characterId === "dafeiyu" && <VNativeButton role="menuitem" onClick={() => {
           setClassicWhale(!classicWhale);
           try { localStorage.setItem("vibelution.pet.classicWhale", String(!classicWhale)); }
           catch { /* The selection still applies to the current window. */ }
         }}>
           {classicWhale ? (lang === "zh" ? "换成绒绒鲸" : "Use plush whale") : (lang === "zh" ? "换回原形象" : "Use original character")}
         </VNativeButton>}
-        <VNativeButton onClick={() => void hide()}>{copy.hide}</VNativeButton>
+        <VNativeButton role="menuitem" onClick={() => void hide()}>{copy.hide}</VNativeButton>
       </div>
     </div>
   </main>;
@@ -1936,6 +2021,15 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
 
   const showWelcome = navigationOwned && Boolean(detail.data && !detail.isError && !detail.data.messages.length
     && !detail.data.activeTurnId && !detail.data.queuedTurns?.length && !approval && !dispatchApproval && !sendUnconfirmed);
+  const canChooseModel = status.data?.settings?.modelChoices?.some(launcherAssistantModelChoiceUsable);
+  const setupTitle = modelSetupState === "unbound"
+    ? (lang === "zh" ? "为个人助理选择对话模型" : "Choose a model for your assistant")
+    : (lang === "zh" ? "当前对话模型不可用" : "The current model is unavailable");
+  const setupHint = canChooseModel
+    ? (lang === "zh" ? "在输入框下方选择可用模型，也可以添加其他服务。" : "Select a model below the message box or add a service.")
+    : (lang === "zh" ? "先连接模型服务，保存后重启个人助理并选择模型。草稿会保留。" : "Connect a service, then restart the assistant and choose a model. Your draft will be kept.");
+  const setupAction = <VButton variant={canChooseModel ? "secondary" : "primary"} isDisabled={modelConfigPending || launcherPending}
+    onClick={openModelConnectionSettings}>{lang === "zh" ? "配置模型服务" : "Configure model service"}</VButton>;
   function changeDraft(value: string) { draftRef.current = value; setDraft(value); saveComposer({ draft: value }); }
   // Assistant edit affordance: backfill the composer with a previous user
   // message's text for a NEW send. The native facade owns no edit-resubmit
@@ -1998,9 +2092,10 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       actions={<><VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void requestWorkbenchTheme(readStoredWorkbenchTheme()).then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用助理主题" : "Use assistant theme"}</VButton>
         <VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void useAuthorityTheme().then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用全局主题" : "Use global theme"}</VButton></>} /> : null}
     {!notificationsHosted && status.isError && statusDegradeTone === "error" ? <VStateSurface density="compact" tone="error" title={copy.statusStale}
-      actions={<VButton onClick={() => void status.refetch()}>{copy.retry}</VButton>}>{status.error.message}</VStateSurface>
+      actions={<VButton onClick={() => void status.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(status.error, lang)}</VStateSurface>
       : !notificationsHosted && statusDegradeTone === "soft" ? <VStateSurface density="compact" tone="unavailable" title={copy.statusDelayed} /> : null}
-    {showWelcome ? <LauncherAssistantWelcome lang={lang} onPrompt={changeDraft}/> : null}
+    {showWelcome ? <LauncherAssistantWelcome lang={lang} onPrompt={changeDraft}
+      setup={modelSetupNeeded ? { state: modelSetupState, title: setupTitle, hint: setupHint, action: setupAction } : undefined} /> : null}
     {detail.data ? <FollowupQueueTogglePauseContext.Provider value={queueEnabled ? followupQueue.handleFollowupQueueTogglePause : null}>
     <LazyConversationView
       runtimeApi={launcherConversationApi}
@@ -2075,8 +2170,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={openModelConnectionSettings} /> : undefined}
+        onOpenSettings={modelSetupNeeded ? undefined : openModelConnectionSettings} /> : undefined}
       composerPrecedingContent={<>
+      {modelSetupNeeded && !showWelcome ? <VStateSurface density="compact" tone="unavailable"
+        data-launcher-assistant-model-setup={modelSetupState} title={setupTitle} actions={setupAction}>
+        {setupHint}
+      </VStateSurface> : null}
       {sendUnconfirmed && !outstanding.current?.answerQuestion ? <VStateSurface density="compact" tone="error" title={copy.unknownSend}
         actions={<VButton onClick={() => void submit()} isDisabled={sendPending || controlPending || stopping}>{copy.retry}</VButton>}>{sendUnknownDetail}</VStateSurface> : null}
       {pendingQuestion ? <LauncherAssistantQuestionCard key={sessionId + ":" + pendingQuestion.id}
@@ -2099,7 +2198,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       fallback={<VStateSurface fill tone="loading" title={copy.loading} />}
     />
     </FollowupQueueTogglePauseContext.Provider> : <VStateSurface fill tone={detail.isError ? notificationsHosted ? "unavailable" : "error" : "loading"} title={detail.isError ? notificationsHosted ? copy.conversationUnavailable : copy.unavailable : copy.loading}
-      actions={detail.isError && !notificationsHosted ? <VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton> : undefined}>{notificationsHosted ? null : detail.error?.message}</VStateSurface>}
+      actions={detail.isError && !notificationsHosted ? <VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton> : undefined}>{notificationsHosted ? null : detail.error ? launcherAssistantErrorText(detail.error, lang) : null}</VStateSurface>}
     {!detail.data ? approvalPrompt : null}
     {!notificationsHosted && historyAttachments.missingGenerated ? <VStateSurface tone="error" title={lang === "zh" ? "历史图片缺少附件标识，暂不可查看" : "Historical image has no artifact ID"}
       actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>} /> : null}
@@ -2124,7 +2223,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         : (lang === "zh" ? "所选任务审批已失效或暂不可用，请刷新回执核对。" : "The selected task approval is unavailable; refresh its receipt.")}
       actions={<><VButton onClick={() => void dispatches.refetch()}>{copy.refresh}</VButton><VButton onClick={() => approvalNavigation?.dismiss(selectedApprovalTarget.nonce)}>{lang === "zh" ? "关闭定位" : "Close selection"}</VButton></>} /> : null}
     {approvalError || !notificationsHosted && approvals.isError ? <VStateSurface tone="error" title={approvalError || (lang === "zh" ? "待授权查询暂不可用" : "Pending approvals unavailable")}
-      actions={<VButton onClick={() => { setApprovalError(""); setDecidedDispatchKey(""); setPreviewAttempt(value => value + 1); void approvals.refetch(); void dispatches.refetch(); }}>{copy.retry}</VButton>}>{notificationsHosted ? null : approvals.error?.message}</VStateSurface> : null}
+      actions={<VButton onClick={() => { setApprovalError(""); setDecidedDispatchKey(""); setPreviewAttempt(value => value + 1); void approvals.refetch(); void dispatches.refetch(); }}>{copy.retry}</VButton>}>{notificationsHosted ? null : approvals.error ? launcherAssistantErrorText(approvals.error, lang) : null}</VStateSurface> : null}
     {(!queueEnabled && detail.data?.queuedTurns?.length) || detail.data?.queueHold
       || (queuedAcceptance && !queuedAcceptance.observed) || queueReadback.removed ? <section data-launcher-assistant-queue
       className={petStyles.receiptPanel}
@@ -2142,9 +2241,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       actions={<VButton onClick={() => void continueTurn()} isDisabled={controlPending || sendPending || stopping}>{copy.retry}</VButton>} /> : null}
     {recoverySaveFailed ? <VStateSurface tone="error" title={lang === "zh" ? "恢复记录未能保存，请保留当前页面并重试。" : "Recovery could not be saved; keep this page open and retry."} /> : null}
     {!notificationsHosted && detail.isError && detail.data && statusDegradeTone !== "error" ? <VStateSurface tone="error" title={copy.unavailable}
-      actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>}>{detail.error.message}</VStateSurface> : null}
+      actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(detail.error, lang)}</VStateSurface> : null}
     {!notificationsHosted && dispatches.isError ? <VStateSurface tone="error" title={copy.receipts}
-      actions={<VButton onClick={() => void dispatches.refetch()}>{copy.retry}</VButton>}>{dispatches.error.message}</VStateSurface> : null}
+      actions={<VButton onClick={() => void dispatches.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(dispatches.error, lang)}</VStateSurface> : null}
     <VConfirmDialog open={Boolean(dawnConfirmation)}
       onOpenChange={open => { if (!open && !dawnPending && !dawnGate.current) setDawnConfirmation(null); }}
       title={lang === "zh" ? `确认${dawnActionCopy?.zh ?? "发送指令"}？` : `Confirm ${dawnActionCopy?.en ?? "Dawn command"}?`} size="sm" tone="neutral"
@@ -2158,16 +2257,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   </VDenseOpsPage>;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+function errorMessage(error: unknown, lang: "zh" | "en"): string {
+  return launcherAssistantErrorText(error, lang);
 }
 
-/** A bounded, single-line extract of the backend's own failure text for the
- * unknown-send banner. Transport wrappers can be long and multiline; the
- * conversation only needs the diagnosis, so collapse whitespace and cap it. */
-function boundedErrorDetail(error: unknown): string {
-  const flat = (error instanceof Error ? error.message : "").replace(/\s+/g, " ").trim();
-  return flat.length > 200 ? `${flat.slice(0, 200)}…` : flat;
+/** User-facing copy for the unknown-send banner; internal identifiers stay out
+ * of the conversation surface. */
+function boundedErrorDetail(error: unknown, lang: "zh" | "en"): string {
+  return launcherAssistantErrorText(error, lang);
 }
 
 /** Launcher control-surface session page: the same assistant conversation

@@ -1,8 +1,6 @@
 export const platformVersionBadgeStyles = {
-  wrapper: "flex items-center gap-1.5 whitespace-nowrap text-vui-2xs leading-none tabular-nums text-[var(--fg-primary)]",
-  version: "max-sm:hidden font-semibold",
-  progress: "max-sm:hidden text-[var(--fg-secondary)]",
-  serving: "max-sm:hidden font-mono text-vui-micro-11 text-[var(--fg-secondary)]",
-  clock: "max-sm:hidden text-vui-micro-11 text-[var(--fg-secondary)]",
+  wrapper: "!inline-flex !min-h-8 !items-center !gap-1.5 !px-2 whitespace-nowrap !text-vui-xs tabular-nums text-vui-fg-secondary max-sm:!hidden max-sm:has-[[data-badge-action]]:!inline-flex",
+  version: "max-sm:hidden font-medium",
+  detail: "grid min-w-0 max-w-[min(20rem,80vw)] gap-1 p-3 text-vui-sm [overflow-wrap:anywhere]",
   warning: "font-semibold text-[var(--vui-status-warning-fg)]",
 } as const;
