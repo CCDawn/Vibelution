@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import React, { act } from "react";
+import React, { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +7,11 @@ import type { AgentInstance, SessionSummary } from "../../api/types";
 import { VuiProvider } from "../../components/vui";
 import { markSessionActivitySeen, sessionActivityStamp } from "../sessionActivityIndicator";
 import styles from "./ChatSessionBrowser.styles";
-import { ChatSessionBrowser, type ChatSessionBrowserProps } from "./ChatSessionBrowser";
+import {
+  ChatSessionBrowser,
+  type ChatSessionBrowserProps,
+  type TaskCenterView,
+} from "./ChatSessionBrowser";
 
 type Receipt = { passed?: number; failed?: number; degraded?: number };
 type SessionFixture = SessionSummary & { toolReceipt?: Receipt | null };
@@ -78,6 +82,28 @@ function changeInput(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
   setter?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+async function pressEnter(input: HTMLInputElement, init: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent("keydown", {
+    key: "Enter",
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  await act(async () => {
+    input.dispatchEvent(event);
+  });
+  return event;
+}
+
+function toolsFor(host: HTMLElement) {
+  return host.querySelector<HTMLInputElement>('input[type="search"]')!.closest("label")!.parentElement!;
+}
+
+function clearFiltersButton(host: HTMLElement) {
+  return [...host.querySelectorAll<HTMLButtonElement>("button")]
+    .find((button) => button.textContent?.trim() === "清除筛选");
 }
 
 function filterButton(host: HTMLElement, id: string) {
@@ -424,7 +450,8 @@ describe("ChatSessionBrowser task center", () => {
 
       expect(root.classList.contains("!mx-auto")).toBe(true);
       expect(root.classList.contains("!max-w-[960px]")).toBe(true);
-      expect(tools.classList.contains("sm:!flex-row")).toBe(true);
+      expect(tools.nextElementSibling?.contains(filters)).toBe(true);
+      expect(styles.filterAction).toContain("max-sm:!min-h-11");
       expect(filters.classList.contains("grid-cols-2")).toBe(true);
       expect(filters.classList.contains("sm:!grid-cols-4")).toBe(true);
       expect(filter.classList.contains("!min-h-11")).toBe(true);
@@ -486,22 +513,96 @@ describe("ChatSessionBrowser task center", () => {
     }
   });
 
-  it("shows a no-match state and clears both the query and group filter", async () => {
+  it("shows clear beside search only for an active query or status filter and clears both", async () => {
     const preview = await mount(props({
       sessions: [session("ended", { lastTurnStatus: "completed" }), session("ready")],
     }));
     try {
-      await act(async () => filterButton(preview.host, "ended").click());
       const search = preview.host.querySelector<HTMLInputElement>('input[type="search"]')!;
+      expect(clearFiltersButton(preview.host)).toBeUndefined();
+
       await act(async () => changeInput(search, "no-such-session"));
       expect(preview.host.textContent).toContain("没有找到匹配的任务会话");
-      const clear = [...preview.host.querySelectorAll<HTMLButtonElement>("button")]
-        .find((button) => button.textContent?.includes("清除筛选"));
-      expect(clear).toBeDefined();
-      await act(async () => clear!.click());
+      const queryClear = clearFiltersButton(preview.host);
+      expect(queryClear).toBeDefined();
+      expect(toolsFor(preview.host).contains(queryClear!)).toBe(true);
+      expect([...preview.host.querySelectorAll<HTMLButtonElement>("button")]
+        .filter((button) => button.textContent?.trim() === "清除筛选")).toHaveLength(1);
+      await act(async () => queryClear!.click());
       expect(search.value).toBe("");
       expect(filterButton(preview.host, "all").getAttribute("aria-pressed")).toBe("true");
       expect(visibleRowIds(preview.host)).toEqual(["ended", "ready"]);
+
+      await act(async () => filterButton(preview.host, "ended").click());
+      expect(toolsFor(preview.host).contains(clearFiltersButton(preview.host)!)).toBe(true);
+      await act(async () => changeInput(search, "no-such-session"));
+      expect(preview.host.textContent).toContain("没有找到匹配的任务会话");
+      expect([...preview.host.querySelectorAll<HTMLButtonElement>("button")]
+        .filter((button) => button.textContent?.trim() === "清除筛选")).toHaveLength(1);
+      await act(async () => clearFiltersButton(preview.host)!.click());
+      expect(search.value).toBe("");
+      expect(filterButton(preview.host, "all").getAttribute("aria-pressed")).toBe("true");
+      expect(visibleRowIds(preview.host)).toEqual(["ended", "ready"]);
+    } finally {
+      await preview.unmount();
+    }
+  });
+
+  it("restores a workbench's view after opening a result without leaking into a new workbench", async () => {
+    const viewRef = createRef<TaskCenterView>();
+    const data = props({ sessions: [session("ready"), session("ended", { lastTurnStatus: "completed" })], viewRef });
+    const first = await mount(data);
+    await act(async () => filterButton(first.host, "ready").click());
+    await act(async () => changeInput(first.host.querySelector("input")!, "rea"));
+    await act(async () => first.host.querySelector<HTMLButtonElement>("[data-task-briefing-toggle]")!.click());
+    await first.unmount();
+
+    const back = await mount(data);
+    expect(back.host.textContent).toContain("返回任务列表");
+    await act(async () => back.host.querySelector<HTMLButtonElement>("[data-task-briefing-toggle]")!.click());
+    expect(back.host.querySelector("input")!.value).toBe("rea");
+    expect(filterButton(back.host, "ready").getAttribute("aria-pressed")).toBe("true");
+    expect(visibleRowIds(back.host)).toEqual(["ready"]);
+    const fresh = await mount({ ...data, viewRef: createRef<TaskCenterView>() });
+    expect(fresh.host.querySelector("input")!.value).toBe("");
+    expect(visibleRowIds(fresh.host)).toEqual(["ended", "ready"]);
+    await fresh.unmount();
+    await act(async () => clearFiltersButton(back.host)!.click());
+    expect(viewRef.current).toMatchObject({ query: "", statusFilter: "all", briefing: false });
+    await back.unmount();
+  });
+
+  it("only opens an unambiguous, fully loaded search on plain Enter", async () => {
+    const onOpen = vi.fn();
+    const data = props({ sessions: [session("one"), session("two")], onOpen });
+    const preview = await mount(data);
+    const input = preview.host.querySelector("input")!;
+    try {
+      for (const term of [" ", "summary", "absent"]) {
+        await act(async () => changeInput(input, term));
+        await pressEnter(input);
+      }
+      await act(async () => changeInput(input, "one"));
+      for (const init of [
+        { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true },
+        { repeat: true }, { isComposing: true }, { keyCode: 229 }, { key: "Escape" },
+      ]) {
+        expect((await pressEnter(input, init)).defaultPrevented).toBe(false);
+      }
+      for (const state of [{ loading: true }, { error: "offline" }]) {
+        await preview.update({ ...data, ...state });
+        await pressEnter(input);
+        await act(async () => changeInput(input, "absent"));
+        expect(preview.host.textContent).not.toContain("没有找到匹配的任务会话");
+        expect(preview.host.textContent).not.toContain("显示 0 / 2 个会话");
+        await act(async () => changeInput(input, "one"));
+      }
+      expect(onOpen).not.toHaveBeenCalled();
+      await preview.update(data);
+      expect(input.getAttribute("aria-keyshortcuts")).toBe("Enter");
+      expect((await pressEnter(input)).defaultPrevented).toBe(true);
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(onOpen).toHaveBeenCalledWith("one");
     } finally {
       await preview.unmount();
     }

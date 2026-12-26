@@ -201,7 +201,7 @@ import {
 import { ChatCenterSessionSurface } from "./ChatCenterSessionSurface";
 import centerSurfaceStyles from "./ChatCenterSessionSurface.styles";
 import { isTaskCenterEntry } from "./chatSelectionProjection";
-import type { ChatSessionBrowserProps } from "./ChatSessionBrowser";
+import type { ChatSessionBrowserProps, TaskCenterView } from "./ChatSessionBrowser";
 import { ChatCodingCenterTabs } from "./ChatCodingCenterTabs";
 import { ChatConversationIndexPanel } from "./ChatConversationIndexPanel";
 import { ChatSessionWorkbenchShell } from "./ChatSessionWorkbenchShell";
@@ -269,7 +269,7 @@ import {
 import { useComposerCacheUsage } from "./useComposerCacheUsage";
 import { useChatCacheDetailDialog } from "./useChatCacheDetailDialog";
 import { useAgentPermissionPresetMutation } from "./useAgentPermissionPresetMutation";
-import { useChatWorkbenchCatalogQueries } from "./useChatWorkbenchCatalogQueries";
+import { useChatWorkbenchCatalogQueries, useRemainingPages } from "./useChatWorkbenchCatalogQueries";
 import {
   useChatGroupDraftState,
   useSyncChatGroupManageDrafts,
@@ -547,6 +547,7 @@ export function ChatCodingRouteWorkbench() {
 
   const taskCenterEntry = isTaskCenterEntry(location.pathname, location.search);
   const [sessionBrowserOpen, setSessionBrowserOpen] = useState(false);
+  const taskCenterView = useRef<TaskCenterView | null>(null);
   useEffect(() => {
     setSessionBrowserOpen(false);
   }, [location.key]);
@@ -1966,9 +1967,12 @@ export function ChatCodingRouteWorkbench() {
   const sessionDetailErrorMessage = sessionDetailQuery.isError && !tempSessionShell
     ? describeError(sessionDetailQuery.error, t("loadFailed"))
     : "";
+  const archiveError = showArchivedSessions && archivedSessionsQuery.isError
+    ? describeError(archivedSessionsQuery.error, t("loadFailed"))
+    : "";
   const sessionsErrorMessage = sessionsQuery.isError
     ? describeError(sessionsQuery.error, t("loadFailed"))
-    : "";
+    : archiveError;
   const cacheDetailViewModel = useMemo(
     () => buildChatCacheDetailViewModel({
       detail,
@@ -2807,23 +2811,7 @@ export function ChatCodingRouteWorkbench() {
     groupedConversations,
     directoryTeamIds,
   });
-  useEffect(() => {
-    if (
-      financeSurface
-      || !rawSessionsQuery.hasMore
-      || rawSessionsQuery.isLoadingMore
-      || rawSessionsQuery.isFetchNextPageError
-    ) {
-      return;
-    }
-    void rawSessionsQuery.loadMore();
-  }, [
-    financeSurface,
-    rawSessionsQuery.hasMore,
-    rawSessionsQuery.isLoadingMore,
-    rawSessionsQuery.isFetchNextPageError,
-    rawSessionsQuery.loadMore,
-  ]);
+  useRemainingPages(!financeSurface, rawSessionsQuery);
   const teamRoomsByTeamId = useMemo(() => {
     const roomsByTeamId = new Map<string, ConversationSummary[]>();
     for (const conversation of conversationsQuery.data ?? []) {
@@ -3720,6 +3708,7 @@ export function ChatCodingRouteWorkbench() {
               // the browser chunk loads on first activation only.
               <Suspense fallback={<div className={centerSurfaceStyles.dockHost} data-chat-session-browser="loading" />}>
                 <ChatSessionBrowserLazy
+                  viewRef={taskCenterView}
                   sessions={allVisibleSessions}
                   agentsById={agentsById}
                   activeSessionId={activeSessionId}
@@ -3728,8 +3717,12 @@ export function ChatCodingRouteWorkbench() {
                   runtimeRunningSessionIds={runtimeRunningSessionIds}
                   optimisticRunningSessionIds={optimisticRunningSessionIds}
                   sessionIdsNeedingApproval={sessionIdsNeedingApproval}
-                  loading={conversationIndexLoading || (!agentsQuery.data && agentsQuery.isPending)}
-                  error={sessionsErrorMessage || (agentsQuery.isError ? describeError(agentsQuery.error, t("loadFailed")) : "")}
+                  loading={conversationIndexLoading || (!agentsQuery.data && agentsQuery.isPending)
+                    || (rawSessionsQuery.hasMore && !rawSessionsQuery.isError)
+                    || (showArchivedSessions && !archivedSessionsQuery.isError
+                      && (archivedSessionsQuery.isPending || archivedSessionsQuery.hasNextPage))}
+                  error={sessionsErrorMessage
+                    || (agentsQuery.isError ? describeError(agentsQuery.error, t("loadFailed")) : "")}
                   createPending={createSessionMutation.isPending}
                   createDisabled={!selectedChatAgentId}
                   onOpen={(sessionId) => {
@@ -3740,7 +3733,12 @@ export function ChatCodingRouteWorkbench() {
                     setSessionBrowserOpen(false);
                     handleCreateSession();
                   }}
-                  onRetry={() => { void Promise.allSettled([rawSessionsQuery.refetch(), agentsQuery.refetch()]); }}
+                  onRetry={() => {
+                    for (const query of [rawSessionsQuery, showArchivedSessions ? archivedSessionsQuery : null]) {
+                      if (query?.isError) void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch());
+                    }
+                    if (agentsQuery.isError) void agentsQuery.refetch();
+                  }}
                 />
               </Suspense>
             ) : paneDock.showCenterPane ? (

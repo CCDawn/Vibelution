@@ -48,6 +48,28 @@ def _empty_query_payload() -> dict[str, Any]:
     return {"items": [], "nextCursor": "", "totalEstimate": 0}
 
 
+def _all_directory_rows(store: Any, **filters: Any) -> list[dict[str, Any]]:
+    """Collect the store's recency pages before applying a different global order."""
+    rows: list[dict[str, Any]] = []
+    before: tuple[int, str, int | None] | None = None
+    while True:
+        page = store.repository.list_directory_page(
+            **filters,
+            limit=_DIRECTORY_LIST_PAGE,
+            before=before,
+        )
+        batch = list(page.get("rows") or [])
+        rows.extend(batch)
+        next_cursor = str(page.get("nextCursor") or "")
+        if not batch or not next_cursor:
+            break
+        next_before = parse_directory_cursor_entry(next_cursor)
+        if next_before is None or next_before == before:
+            break
+        before = next_before
+    return rows
+
+
 def query_session_summaries(
     *,
     limit: int = 50,
@@ -163,7 +185,8 @@ def query_session_summaries(
             cursor=cursor,
         )
     if normalized_sort != "updatedAt_desc":
-        page = store.repository.list_directory_page(
+        rows = _all_directory_rows(
+            store,
             agent_id=normalized_agent_id,
             session_kind=normalized_session_kind,
             status=normalized_state,
@@ -171,7 +194,6 @@ def query_session_summaries(
             include_hidden=include_hidden,
             matching_agent_ids=matching_agent_ids,
             agent_ids=agent_ids,
-            limit=_DIRECTORY_LIST_PAGE,
         )
         summaries = [
             _summary_from_directory_row(
@@ -181,7 +203,7 @@ def query_session_summaries(
                 runtime_statuses=runtime_statuses,
                 agent_inbox_pending_count_cache=agent_inbox_pending_count_cache,
             )
-            for row in page["rows"]
+            for row in rows
         ]
         summaries = _filter_user_directory_summaries(
             summaries,
@@ -201,7 +223,6 @@ def query_session_summaries(
             key=s._session_query_sort_key(normalized_sort),
             reverse=normalized_sort.endswith("_desc"),
         )
-        start = 0
         offset_cursor = s._coerce_nonnegative_int(cursor)
         start = min(offset_cursor, len(summaries))
         end = min(start + normalized_limit, len(summaries))
@@ -437,22 +458,7 @@ def list_session_summaries(*, include_hidden: bool = False) -> list[dict[str, An
         return None
     s = _service()
     agent_by_id = s._agent_lookup_for_conversations()
-    rows: list[dict[str, Any]] = []
-    before: tuple[int, str] | None = None
-    while True:
-        page = store.repository.list_directory_page(
-            include_hidden=include_hidden,
-            limit=_DIRECTORY_LIST_PAGE,
-            before=before,
-        )
-        batch = list(page.get("rows") or [])
-        rows.extend(batch)
-        next_cursor = str(page.get("nextCursor") or "")
-        if not batch or not next_cursor:
-            break
-        before = parse_directory_cursor_entry(next_cursor)
-        if before is None:
-            break
+    rows = _all_directory_rows(store, include_hidden=include_hidden)
     _, experiment_bindings = _chat_state_directory_overlay()
     runtime_statuses = _session_runtime_status_snapshot()
     agent_inbox_pending_count_cache: dict[str, int] = {}

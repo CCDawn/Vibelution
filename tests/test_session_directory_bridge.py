@@ -470,6 +470,33 @@ def _patch_directory_list_paths(monkeypatch, rows):
     monkeypatch.setattr(session_service, "_agent_lookup_for_conversations", lambda: {})
 
 
+def test_created_order_collects_directory_pages_before_offset_paging(monkeypatch):
+    _patch_directory_list_paths(monkeypatch, [])
+    store = directory_runtime.get_open_directory_store()
+    rows = [{"sessionId": f"s-{index:03d}"} for index in range(251)]
+
+    def read_page(*, before=None, limit, **kwargs):
+        assert kwargs["status"] == "ready"
+        start = 0 if before is None else int(before[1][2:]) + 1
+        batch = rows[start:start + limit]
+        cursor = f"1:{batch[-1]['sessionId']}" if start + len(batch) < len(rows) else ""
+        return {"rows": batch, "nextCursor": cursor}
+
+    store.repository.list_directory_page = read_page
+    # All timestamps tie. The first result by descending id is on store page 2.
+    seen = []
+    cursor = ""
+    for _ in range(6):
+        result = directory_bridge.query_session_summaries(
+            sort="createdAt_desc", state="ready", cursor=cursor, limit=50,
+        )
+        assert result["totalEstimate"] == len(rows)
+        seen.extend(item["id"] for item in result["items"])
+        cursor = result["nextCursor"]
+    assert cursor == ""
+    assert seen == [row["sessionId"] for row in reversed(rows)]
+
+
 def test_list_session_summaries_orders_same_second_rows_by_session_id_desc(monkeypatch):
     """Same-second rows tiebreak on session id DESC (SQL repository direction)."""
 

@@ -1,9 +1,8 @@
 import { usePendingWork } from "./usePendingWork";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import {
   ArrowUpRight,
   Clock3,
-  ListChecks,
   MessageSquareText,
   Plus,
   Search,
@@ -36,10 +35,18 @@ import {
 import { TaskBriefing } from "./TaskBriefing";
 import styles from "./ChatSessionBrowser.styles";
 
+export type TaskCenterView = {
+  query: string;
+  statusFilter: TaskCenterFilter;
+  includeEmpty: boolean;
+  briefing: boolean;
+};
+
 export type ChatSessionBrowserProps = {
   sessions: SessionSummary[];
   agentsById: Map<string, AgentInstance>;
   activeSessionId: string | null;
+  viewRef?: RefObject<TaskCenterView | null>;
   lang: "zh" | "en";
   resolveModelLabel: (modelId: string) => string | undefined;
   runtimeRunningSessionIds?: readonly string[];
@@ -70,15 +77,11 @@ const STATUS_CLASS: Record<TaskCenterState, string> = {
 
 const COPY = {
   zh: {
-    eyebrow: "工作区",
     title: "任务中心",
-    description: "按状态筛选任务，打开原会话查看证据或继续工作。",
     create: "新建会话",
     search: "搜索任务标题、结果、下一步、Agent 或团队",
     overviewTitle: "任务总览",
-    overviewHint: "点击分组查看对应任务",
     overviewLabel: "任务分组与计数",
-    historyNote: "按日期浏览历史会话",
     filters: {
       all: "全部会话",
       approval: "待审批",
@@ -110,15 +113,11 @@ const COPY = {
     team: "团队",
   },
   en: {
-    eyebrow: "WORKSPACE",
     title: "Task center",
-    description: "Track progress, action items, and result summaries while keeping full session history searchable.",
     create: "New session",
     search: "Search tasks, results, next steps, Agents, or teams",
     overviewTitle: "Task overview",
-    overviewHint: "Select a group to filter tasks",
     overviewLabel: "Task groups and counts",
-    historyNote: "Browse session history by date",
     filters: {
       all: "All sessions",
       approval: "Approval",
@@ -179,6 +178,7 @@ export function ChatSessionBrowser({
   sessions,
   agentsById,
   activeSessionId,
+  viewRef,
   lang,
   resolveModelLabel,
   runtimeRunningSessionIds = [],
@@ -192,10 +192,14 @@ export function ChatSessionBrowser({
   onCreate,
   onRetry,
 }: ChatSessionBrowserProps) {
-  const [briefing, setBriefing] = useState(false);
-  const [query, setQuery] = useState("");
-  const [includeEmpty, setIncludeEmpty] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>("all");
+  const [briefing, setBriefing] = useState(() => viewRef?.current?.briefing ?? false);
+  const [query, setQuery] = useState(() => viewRef?.current?.query ?? "");
+  const [includeEmpty, setIncludeEmpty] = useState(() => viewRef?.current?.includeEmpty ?? false);
+  const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>(() => viewRef?.current?.statusFilter ?? "all");
+  useEffect(() => {
+    if (!viewRef) return;
+    viewRef.current = { query, statusFilter, includeEmpty, briefing };
+  }, [viewRef, query, statusFilter, includeEmpty, briefing]);
   const copy = COPY[lang];
   const locale = lang === "zh" ? "zh-CN" : "en-US";
   const nowMs = Date.now();
@@ -229,12 +233,14 @@ export function ChatSessionBrowser({
     && !task.receipt.total && !session.pinnedAtMs && session.title === session.agentDisplayName).map(({ session }) => session.id));
   const canCollapse = !normalizedQuery && statusFilter === "all" && emptyIds.size > 0;
   const collapsed = canCollapse && !includeEmpty;
-  const hasActiveFilter = Boolean(normalizedQuery) || statusFilter !== "all" || collapsed;
+  const hasQueryOrStatusFilter = Boolean(normalizedQuery) || statusFilter !== "all";
+  const incomplete = loading || Boolean(error) || receiptsLoading;
   const filteredRows = briefing ? [] : rows.filter(({ session, display, task, teamName }) => {
     if (collapsed && emptyIds.has(session.id)) return false;
     if (statusFilter !== "all" && task.state !== statusFilter) {
       return false;
     }
+    if (!normalizedQuery) return true;
     const searchable = [
       task.title,
       session.title,
@@ -273,6 +279,15 @@ export function ChatSessionBrowser({
   }, [filteredSessions, nowMs]);
   const rowById = new Map(filteredRows.map((row) => [row.session.id, row]));
 
+  const canOpenMatch = !incomplete && Boolean(normalizedQuery) && filteredRows.length === 1;
+  function handleSearchKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
+    if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing || event.keyCode === 229
+      || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || !canOpenMatch) return;
+    event.preventDefault();
+    onOpen(filteredRows[0].session.id);
+  }
+
   const zh = lang === "zh";
   const receiptWarning = receiptsUnavailable
     ? (zh ? "部分任务结果暂时无法更新，请打开原会话核对。" : "Some results could not refresh. Check the source session.")
@@ -295,11 +310,10 @@ export function ChatSessionBrowser({
     <main className={styles.root} aria-labelledby="chat-session-browser-title">
       <header className={styles.header}>
         <div className={styles.headingCopy}>
-          <span className={styles.eyebrow}>{copy.eyebrow}</span>
           <h1 id="chat-session-browser-title" className={styles.title}>{copy.title}</h1>
-          <p className={styles.description}>{showBriefing
-            ? (zh ? "工作简报 · 回顾进展、核对证据，优先处理需要你决定的事项。" : "Work briefing · Review progress, evidence and decisions.")
-            : copy.description}</p>
+          {showBriefing && <p className={styles.description}>
+            {zh ? "工作简报 · 回顾进展、核对证据，优先处理需要你决定的事项。" : "Work briefing · Review progress, evidence and decisions."}
+          </p>}
         </div>
         <div className={styles.headerButtons}>
           {sessions.length > 0 && <VButton variant="secondary" className={styles.createButton}
@@ -319,14 +333,34 @@ export function ChatSessionBrowser({
       ) : <>
       {receiptWarning && <p role="status">{receiptWarning}</p>}
 
+      <div className={styles.tools}>
+        <label className={styles.search}>
+          <Search size={16} aria-hidden="true" />
+          <VInput
+            type="search"
+            className={styles.searchInput}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={copy.search}
+            aria-label={copy.search}
+            aria-keyshortcuts={canOpenMatch ? "Enter" : undefined}
+            autoComplete="off"
+          />
+        </label>
+        {hasQueryOrStatusFilter ? (
+          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" onPress={() => { setQuery(""); setStatusFilter("all"); }}>
+            {copy.clearFilters}
+          </VButton>
+        ) : canCollapse ? (
+          <VButton type="button" variant="secondary" className={styles.filterAction} density="compact" aria-expanded={!collapsed} onPress={() => setIncludeEmpty(!includeEmpty)}>
+            {lang === "zh" ? (collapsed ? "显示无摘要会话" : "收起无摘要会话") : (collapsed ? "Show sessions without summaries" : "Hide sessions without summaries")} ({emptyIds.size})
+          </VButton>
+        ) : null}
+      </div>
+
       <section className={styles.overview} aria-labelledby="chat-session-task-overview-title">
-        <div className={styles.overviewHeading}>
-          <h2 id="chat-session-task-overview-title" className={styles.overviewTitle}>
-            <ListChecks size={14} aria-hidden="true" />
-            {copy.overviewTitle}
-          </h2>
-          <span className={styles.overviewHint}>{copy.overviewHint}</span>
-        </div>
+        <h2 id="chat-session-task-overview-title" className="sr-only">{copy.overviewTitle}</h2>
         <div className={styles.filters} role="group" aria-label={copy.overviewLabel}>
           {TASK_CENTER_FILTER_ORDER.map((filterId) => {
             const label = copy.filters[filterId];
@@ -351,26 +385,6 @@ export function ChatSessionBrowser({
           })}
         </div>
       </section>
-
-      <div className={styles.tools}>
-        <label className={styles.search}>
-          <Search size={16} aria-hidden="true" />
-          <VInput
-            type="search"
-            className={styles.searchInput}
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            placeholder={copy.search}
-            aria-label={copy.search}
-            autoComplete="off"
-          />
-        </label>
-        {canCollapse ? (
-          <VButton type="button" variant="secondary" density="compact" aria-expanded={!collapsed} onPress={() => setIncludeEmpty(!includeEmpty)}>
-            {lang === "zh" ? (collapsed ? "显示无摘要会话" : "收起无摘要会话") : (collapsed ? "Show sessions without summaries" : "Hide sessions without summaries")} ({emptyIds.size})
-          </VButton>
-        ) : <span className={styles.toolsNote}>{copy.historyNote}</span>}
-      </div>
 
       {loading && sessions.length === 0 ? (
         <VStateSurface
@@ -405,7 +419,7 @@ export function ChatSessionBrowser({
         </VStateSurface>
       ) : (
         <>
-          {loading ? (
+          {loading || receiptsLoading ? (
             <VStateSurface tone="loading" density="compact" title={copy.refreshing} className={styles.inlineState} />
           ) : null}
           {error ? (
@@ -419,10 +433,13 @@ export function ChatSessionBrowser({
               {error}
             </VStateSurface>
           ) : null}
-          <div className={styles.resultCount} aria-live="polite">
-            {copy.resultCount(filteredRows.length, sessions.length, hasActiveFilter)}
-          </div>
-          {filteredRows.length === 0 && collapsed ? (
+          {!incomplete && (
+            <div className={styles.resultCount} aria-live="polite">
+              {copy.resultCount(filteredRows.length, sessions.length, hasQueryOrStatusFilter || collapsed)}
+              {canOpenMatch && <span className={styles.enterHint}>{zh ? "回车打开" : "Enter to open"}</span>}
+            </div>
+          )}
+          {filteredRows.length === 0 && incomplete ? null : filteredRows.length === 0 && collapsed ? (
             <VStateSurface tone="empty" fill title={lang === "zh" ? "暂时没有需要处理的任务" : "No tasks need your attention"}>
               {lang === "zh" ? "可以新建对话，或展开无摘要会话继续查看。" : "Start a conversation or show sessions without summaries."}
             </VStateSurface>
@@ -432,14 +449,6 @@ export function ChatSessionBrowser({
               fill
               icon={<SearchX size={17} aria-hidden="true" />}
               title={copy.noMatchesTitle}
-              actions={(
-                <VButton
-                  variant="secondary"
-                  onPress={() => { setQuery(""); setStatusFilter("all"); }}
-                >
-                  {copy.clearFilters}
-                </VButton>
-              )}
               className={styles.state}
             >
               {copy.noMatchesDescription}

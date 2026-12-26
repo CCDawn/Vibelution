@@ -21,7 +21,7 @@ const directoryReads = vi.hoisted(() => ({
   sessions: vi.fn(async (_filters: unknown, _options?: unknown): Promise<SessionQueryResponse> => ({ items: [], nextCursor: "" })),
   conversations: vi.fn(async () => ({ items: [], nextCursor: "" })),
   teams: vi.fn(async () => []),
-  archived: vi.fn(async () => ({ items: [] })),
+  archived: vi.fn(async (): Promise<SessionQueryResponse> => ({ items: [], nextCursor: "" })),
 }));
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 function pendingRead(name: string, signal?: AbortSignal): Promise<never> {
@@ -114,6 +114,33 @@ function bootstrapPayload(items: SessionSummary[] = []) {
 }
 
 describe("Chat bootstrap session cache reuse", () => {
+  it("reads beyond 200 archives on demand, retaining page one when the next page needs a retry", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const input = catalogInput(client, { showArchivedSessions: true });
+    const items = Array.from({ length: 200 }, (_, i) => ({ id: String(i) } as SessionSummary));
+    directoryReads.archived
+      .mockResolvedValueOnce({ items, nextCursor: "200", totalEstimate: 201 })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ items: [{ id: "200" } as SessionSummary], nextCursor: "", totalEstimate: 201 });
+    let result!: ReturnType<typeof useChatWorkbenchCatalogQueries>;
+    function Page() { result = useChatWorkbenchCatalogQueries(input); return null; }
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Page /></QueryClientProvider>));
+      expect(await actUntil(() => result.archivedSessionsQuery.isFetchNextPageError)).toBe(true);
+      expect(result.archivedSessionsQuery.data?.items).toHaveLength(200);
+      expect(directoryReads.archived).toHaveBeenCalledTimes(2);
+      await act(async () => { await result.archivedSessionsQuery.fetchNextPage(); });
+      expect(await actUntil(() => result.archivedSessionsQuery.data?.items.length === 201)).toBe(true);
+      expect(result.archivedSessionsQuery.data?.items.at(-1)?.id).toBe("200");
+      expect(directoryReads.archived).toHaveBeenCalledTimes(3);
+      expect(directoryReads.archived).toHaveBeenLastCalledWith({ cursor: "200", signal: expect.any(AbortSignal) });
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+    }
+  });
+
   it.each([{}, { requestedSessionId: "requested-session", activeSessionId: "requested-session" }])(
     "falls back to directory reads when the first bootstrap never settles for %j", async (route) => {
     vi.useFakeTimers();

@@ -4,7 +4,7 @@
  * chat-room catalog and expanded agent detail windows — not session detail SSE.
  */
 
-import { useInfiniteQuery, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, type QueryClient, type UseInfiniteQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { listAgentSummaries } from "../../api/agents";
@@ -17,7 +17,7 @@ import {
 import { fetchConfigBootstrap } from "../../api/config";
 import { listProjectAgentBusTimeline } from "../../api/projectAgentBus";
 import { fetchRuntimeSummary } from "../../api/runtime";
-import { listArchivedChatSessions } from "../../api/sessionArchive";
+import { listArchivedChatSessions, type SessionArchiveListResponse } from "../../api/sessionArchive";
 import { fetchSkillLibrary } from "../../api/skills";
 import { listTeams } from "../../api/teams";
 import { queryKeys } from "../../api/queryKeys";
@@ -134,6 +134,24 @@ export type ChatWorkbenchCatalogQueriesInput = {
   /** Finance reuses the conversation center without displaying the directory. */
   sessionDirectoryEnabled?: boolean;
 };
+
+function combineArchivePages({ pages }: { pages: SessionArchiveListResponse[] }) {
+  return {
+    items: pages.flatMap((page) => page.items),
+    totalEstimate: pages.at(-1)?.totalEstimate ?? 0,
+  };
+}
+
+// The directory filters locally. Keep earlier pages usable and wait for an
+// explicit retry after errors instead of continually requesting a failing page.
+export function useRemainingPages(enabled: boolean, query: Pick<UseInfiniteQueryResult<unknown, unknown>,
+  "hasNextPage" | "isFetching" | "isError" | "fetchNextPage" | "dataUpdatedAt"
+>) {
+  const { hasNextPage, isFetching, isError, fetchNextPage, dataUpdatedAt } = query;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetching, isError, fetchNextPage, dataUpdatedAt]);
+}
 
 export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQueriesInput) {
   const {
@@ -324,12 +342,17 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     }),
     [rawSessionsQuery, visibleSessionsData],
   );
-  const archivedSessionsQuery = useQuery({
+  const archivesEnabled = sessionDirectoryEnabled && input.showArchivedSessions;
+  const archivedSessionsQuery = useInfiniteQuery({
     queryKey: queryKeys.sessionArchive(),
-    queryFn: ({ signal }) => listArchivedChatSessions({ signal }),
-    enabled: sessionDirectoryEnabled && input.showArchivedSessions,
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) => listArchivedChatSessions({ signal, cursor: pageParam }),
+    getNextPageParam: (page) => page.nextCursor || undefined,
+    enabled: archivesEnabled,
     staleTime: 5_000,
+    select: combineArchivePages,
   });
+  useRemainingPages(archivesEnabled, archivedSessionsQuery);
   const conversationsQueryRaw = useInfiniteQuery({
     queryKey: queryKeys.conversationsCatalogQuery(CONVERSATIONS_CATALOG_PAGE_SIZE),
     initialPageParam: "",
@@ -350,19 +373,7 @@ export function useChatWorkbenchCatalogQueries(input: ChatWorkbenchCatalogQuerie
     },
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
   });
-  // The rail renders every team room, so exhaust the cursor like the session
-  // index does instead of stopping at the first catalog page.
-  useEffect(() => {
-    if (!sessionDirectoryEnabled || !conversationsQueryRaw.hasNextPage || conversationsQueryRaw.isFetchingNextPage) {
-      return;
-    }
-    void conversationsQueryRaw.fetchNextPage();
-  }, [
-    sessionDirectoryEnabled,
-    conversationsQueryRaw.hasNextPage,
-    conversationsQueryRaw.isFetchingNextPage,
-    conversationsQueryRaw.fetchNextPage,
-  ]);
+  useRemainingPages(sessionDirectoryEnabled && secondaryChatDataEnabled && bootstrapSettled, conversationsQueryRaw);
   const conversationsQuery = useMemo(() => {
     const data = filterOutTombstonedConversations(
       conversationsQueryRaw.data?.pages.flatMap((page) => page.items ?? []),

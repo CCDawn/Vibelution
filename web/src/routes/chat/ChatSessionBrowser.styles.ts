@@ -1,29 +1,22 @@
 const styles = {
   root:
     "chatSessionBrowser !mx-auto flex h-full min-h-0 min-w-0 w-full !max-w-[960px] flex-col overflow-y-auto px-4 py-5 sm:!px-[clamp(16px,4vw,44px)] sm:!py-[clamp(20px,3.5vw,42px)] max-[390px]:!px-[13px]",
-  header:
-    "flex min-w-0 flex-wrap items-start justify-between gap-3 pb-5 sm:!gap-4",
-  headingCopy: "min-w-0 flex-1 basis-full sm:!basis-auto",
-  eyebrow:
-    "mb-1.5 block text-[11px] font-medium tracking-[0.025em] text-[var(--fg-tertiary)]",
+  header: "flex min-w-0 flex-wrap items-center justify-between gap-2 pb-3",
+  headingCopy: "min-w-0",
   title:
     "m-0 text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[var(--fg-primary)] sm:text-[24px]",
   description:
     "mb-0 mt-1.5 max-w-[58ch] text-[length:var(--vui-font-xs)] leading-relaxed text-[var(--fg-secondary)]",
-  createButton: "mt-0 shrink-0 !min-h-[44px] sm:!mt-4 sm:!min-h-8",
-  headerButtons: "flex flex-wrap items-end gap-2 max-sm:!w-full max-sm:[&>button]:!flex-1",
+  createButton: "shrink-0 !min-h-11 sm:!min-h-8",
+  headerButtons: "flex max-w-full flex-wrap items-center gap-2",
   overview: "min-w-0 py-3",
-  overviewHeading: "mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2",
-  overviewTitle:
-    "m-0 flex items-center gap-1.5 text-[length:var(--vui-font-xs)] font-semibold text-[var(--fg-primary)] [&>svg]:text-[var(--fg-tertiary)]",
-  overviewHint: "text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)]",
-  tools:
-    "flex min-w-0 flex-col gap-2 border-y border-[var(--vui-border-subtle)] py-2 sm:!flex-row sm:!items-center sm:!justify-between sm:!gap-3",
+  tools: "flex min-w-0 flex-wrap items-center gap-2 border-y border-[var(--vui-border-subtle)] py-1 sm:!gap-3",
+  filterAction: "max-sm:!min-h-11",
+  enterHint: "ml-3 max-sm:!hidden",
   search:
-    "flex min-w-0 flex-1 items-center gap-2 text-[var(--fg-tertiary)]",
+    "flex min-w-0 flex-[1_1_150px] items-center gap-2 text-[var(--fg-tertiary)]",
   searchInput:
-    "min-w-0 flex-1 !border-transparent !bg-transparent !shadow-none focus-visible:!border-[var(--vui-border-subtle)]",
-  toolsNote: "hidden max-w-full shrink-0 text-[length:var(--vui-font-2xs)] text-[var(--fg-tertiary)] sm:block",
+    "min-w-0 flex-1 max-sm:!min-h-11 !border-transparent !bg-transparent !shadow-none focus-visible:!border-[var(--vui-border-subtle)]",
   filters: "grid min-w-0 grid-cols-2 gap-2 sm:!grid-cols-4 xl:!grid-cols-7",
   filter:
     "!h-auto !min-h-11 w-full min-w-0 !justify-between !gap-2 !rounded-[var(--radius-control)] !border !border-[var(--vui-border-subtle)] !bg-[var(--vui-surface-panel)] !px-3 !py-2 !text-left !text-[var(--fg-secondary)] !shadow-none hover:!bg-[var(--vui-control-muted-hover)]",
