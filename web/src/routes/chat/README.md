@@ -62,6 +62,12 @@ Only the cards are rendered in batches, with a keyboard-accessible continuation.
 When a route and its permission to connect change together, let the stream
 owner attach before evaluating whether a reconnect is needed.
 
+For more than 48 ungrouped sessions, the horizontal strip uses 200 px slots
+and renders the viewport plus four neighbours on each side. Keep the active
+tab, keyboard endpoints and interaction targets mounted. Navigation, ordering
+and accessibility positions use the full navigable list. Shrinking the rail
+keeps a previously visible selection in view without undoing manual browsing.
+
 ## Background task views
 
 The transcript requests active tasks only. The side panel and task center request

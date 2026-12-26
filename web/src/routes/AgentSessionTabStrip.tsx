@@ -54,6 +54,7 @@ import {
   type SessionActivityTone,
 } from "./sessionActivityIndicator";
 import styles from "./AgentSessionTabStrip.styles";
+import { SessionTabWindow } from "./SessionTabWindow";
 
 /** Palette accent per group colour; the swatch colours live in the styles module. */
 /** Colour names are localised palette labels; the stored value stays a token. */
@@ -372,10 +373,8 @@ export function AgentSessionTabStrip({
   onRailRowTabSelect,
   onRailRowTabClose,
 }: AgentSessionTabStripProps) {
-  // The strip scrolls horizontally, so every session of the selected agent
-  // stays reachable. Truncating to a recent window silently hid older rows
-  // (they vanished from the strip with no overflow entry); the active / edit
-  // ids no longer need pinning because nothing is dropped anymore.
+  // Keep the full order for grouping, drag-and-drop, and keyboard navigation.
+  // Only the ungrouped strip's rendering is windowed.
   const agentTabScopeId = String(sessions[0]?.agentId || "").trim();
   // Manual drag order wins over server order. localStorage is not reactive, so a
   // tick forces a recompute after each drop.
@@ -726,6 +725,8 @@ export function AgentSessionTabStrip({
           className={tabMainActionClassName}
           id={agentSessionTabElementId("session", session.id)}
           role="tab"
+          aria-posinset={keyboardIndex + 1}
+          aria-setsize={keyboardTabs.length}
           aria-selected={tabActive}
           aria-current={tabActive ? "true" : undefined}
           tabIndex={keyboardIndex === activeKeyboardTabIndex ? 0 : -1}
@@ -1193,7 +1194,7 @@ export function AgentSessionTabStrip({
 
   return (
     <div className={styles.sessionHeader}>
-    <div className={styles.agentSessionTabRail}>
+    <div className={styles.agentSessionTabRail} data-session-tab-rail="">
       <div
         className={styles.agentSessionTabGroup}
         ref={tabGroupRef}
@@ -1255,7 +1256,13 @@ export function AgentSessionTabStrip({
         >
           {renderSessionTabGroupHeader(section)}
           {section.ungrouped
-            ? section.sessions.map((session) => renderSessionTab(session, section.groupId))
+            ? section.sessions.length > 48
+              ? <SessionTabWindow
+                  sessions={section.sessions}
+                  keep={[activeSessionId, editingSessionId, contextMenuSessionId, dragOrderSessionId, armedCloseSessionId]}
+                  renderTab={(session) => renderSessionTab(session, section.groupId)}
+                />
+              : section.sessions.map((session) => renderSessionTab(session, section.groupId))
             : pinnedSession
               ? renderSessionTab(pinnedSession, section.groupId)
               : null}

@@ -60,7 +60,9 @@ function agent(overrides: Partial<AgentInstance> = {}): AgentInstance {
   };
 }
 
-function renderStrip(overrides: Partial<ComponentProps<typeof AgentSessionTabStrip>> = {}) {
+function stripProps(
+  overrides: Partial<ComponentProps<typeof AgentSessionTabStrip>> = {},
+): ComponentProps<typeof AgentSessionTabStrip> {
   const root = session();
   const child = session({
     id: "session-child",
@@ -76,7 +78,7 @@ function renderStrip(overrides: Partial<ComponentProps<typeof AgentSessionTabStr
       summary: "结果摘要",
     },
   });
-  const props: ComponentProps<typeof AgentSessionTabStrip> = {
+  return {
     activeSessionId: "session-child",
     agentsById: new Map([["agent-1", agent()]]),
     buildSessionReferencePayload: (item: SessionSummary, displayName: string, summary: string): SessionReferenceAttachment => ({
@@ -111,6 +113,10 @@ function renderStrip(overrides: Partial<ComponentProps<typeof AgentSessionTabStr
     onSubmitRename: () => undefined,
     ...overrides,
   };
+}
+
+function renderStrip(overrides: Partial<ComponentProps<typeof AgentSessionTabStrip>> = {}) {
+  const props = stripProps(overrides);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const render = (node: ReactNode) => renderToStaticMarkup(
     <QueryClientProvider client={client}>{node}</QueryClientProvider>,
@@ -890,5 +896,67 @@ describe("AgentSessionTabStrip two-stage close confirm", () => {
     expect(markup).toContain("空组");
     expect(markup).toContain('data-session-tab-group="ga"');
     expect(markup).toContain('aria-label="新建分组"');
+  });
+});
+
+describe("AgentSessionTabStrip long session rail", () => {
+  const sessions = Array.from({ length: 500 }, (_, i) => session({ id: "long-" + i, title: "会话 " + i }));
+  let host: HTMLDivElement;
+  let root: Root;
+  let client: QueryClient;
+  const open = vi.fn();
+
+  beforeEach(() => {
+    localStorage.clear();
+    open.mockClear();
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    client.clear();
+  });
+
+  function render(index: number, overrides: Partial<ComponentProps<typeof AgentSessionTabStrip>> = {}) {
+    const props = stripProps({
+      sessions, activeSessionId: sessions[index].id, onOpenDirectSession: open, ...overrides,
+    });
+    act(() => root.render(
+      <QueryClientProvider client={client}><AgentSessionTabStrip {...props} /></QueryClientProvider>,
+    ));
+    const tab = host.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+    expect(tab.textContent).toContain(sessions[index].title);
+    expect(tab.tabIndex).toBe(0);
+    // A rename editor replaces a tab until the edit ends.
+    const navigable = sessions.filter(item => item.id !== overrides.editingSessionId);
+    expect(tab.getAttribute("aria-posinset")).toBe(String(navigable.indexOf(sessions[index]) + 1));
+    expect(tab.getAttribute("aria-setsize")).toBe(String(navigable.length));
+    expect(host.querySelectorAll('[role="tab"]').length).toBeLessThanOrEqual(60);
+    return tab;
+  }
+
+  it("keeps activation, focus and Home/End navigation across the full list", () => {
+    const middle = render(250);
+    act(() => middle.focus());
+    expect(document.activeElement).toBe(middle);
+    act(() => { middle.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+    expect(open).toHaveBeenLastCalledWith(sessions[499].id);
+    const last = render(499);
+    act(() => last.focus());
+    expect(document.activeElement).toBe(last);
+    act(() => { last.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true })); });
+    expect(open).toHaveBeenLastCalledWith(sessions[0].id);
+    render(0);
+  });
+
+  it("mounts a distant rename target without losing the current tab", () => {
+    render(499);
+    expect(host.querySelector("#agent-session-tab-session-long-230")).toBeNull();
+    render(499, { editingSessionId: "long-230", editingSessionTitle: "离屏重命名" });
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="renameSession"]')?.value).toBe("离屏重命名");
   });
 });
