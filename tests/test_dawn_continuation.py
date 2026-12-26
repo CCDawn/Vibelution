@@ -380,6 +380,59 @@ def test_review_instruction_not_routed_to_image_lookup():
     assert session.ask("lead", prompt, "propose") == prompt
 
 
+def test_review_session_shares_decision_definitions_and_keeps_roles_separate():
+    from types import SimpleNamespace
+
+    history = [{"action": "main", "branch": None}]
+
+    class Review:
+        def __init__(self, bridge, history, revision):
+            self.bridge = bridge
+            self.history = history
+            self.revision = revision
+            self.brief = "原始冻结证据。"
+            self.evidence = "a" * 64
+            self.snapshot = "snapshot"
+            self.requests = []
+
+        def ask(self, role, prompt, title):
+            self.requests.append((role, prompt, title, self.brief))
+            return prompt + "\n" + self.brief
+
+    session = cycle.review_session(
+        SimpleNamespace(Review=Review),
+        SimpleNamespace(reviewer="review"),
+        history,
+        7,
+    )
+    prefix = "原始冻结证据。\n"
+    assert session.brief.startswith(prefix)
+    definition = session.brief.removeprefix(prefix)
+    assert 0 < len(definition) <= 135
+    assert "主要决策独立分类" in definition
+    assert "main 直接检验" in definition
+    assert "diagnose 定位" in definition
+    assert "verify 按预定标准核对" in definition
+    assert "可保留意见" in definition
+
+    lead_prompt = "LEAD_ONLY_CLASS=main"
+    review_prompt = "REVIEW_ONLY_CLASS=verify"
+    lead = session.ask("lead", lead_prompt, "propose")
+    review = session.ask("review", review_prompt, "review")
+    assert lead == lead_prompt + "\n" + session.brief
+    assert review == review_prompt + "\n" + session.brief
+    assert lead.count(definition) == review.count(definition) == 1
+    assert review_prompt not in lead and lead_prompt not in review
+    assert session.requests == [
+        ("lead", lead_prompt, "propose", session.brief),
+        ("review", review_prompt, "review", session.brief),
+    ]
+    assert session.history is history
+    assert session.revision == 7
+    assert session.evidence == "a" * 64
+    assert session.snapshot == "snapshot"
+
+
 def test_invalidated_while_reviewer_worked(tmp_path, monkeypatch):
     team, _, _, control, _ = seed(tmp_path, hold=True)
 
