@@ -222,7 +222,7 @@ export function ChatCodingCenterTabs({
           icon={<List size={14} strokeWidth={1.5} aria-hidden="true" />}
           onPress={() => setSessionBrowserOpen(current => !current)}
         >
-          <span className="max-[600px]:sr-only">{lang === "zh" ? "任务中心" : "Tasks"}</span>
+          {lang === "zh" ? "任务中心" : "Tasks"}
           {sessionIdsNeedingApproval.length > 0 && <span> {sessionIdsNeedingApproval.length}</span>}
         </VButton>
       ) : null}

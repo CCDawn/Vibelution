@@ -79,8 +79,9 @@ export function ChatCenterTabStrip({
   const railOpen = rightRailOpen ?? statusRailOverlayOpen;
   // Collapse belongs to the open rail's own header; this row only restores it.
   const showRightToggle = !railOpen && (Boolean(rightRailLabel) || (statusRailAvailable && !rightOverlayVisible));
+  const stacked = showSessionTabs && !companionHeader;
   return (
-    <div className={styles.tabStrip}>
+    <div className={stacked ? `${styles.tabStrip} max-[600px]:!h-auto max-[600px]:flex-wrap max-[600px]:!gap-y-0` : styles.tabStrip}>
       {conversationIndexControl}
       {chatReturnTarget && !groupPanelActive ? (
         <Link
@@ -93,7 +94,7 @@ export function ChatCenterTabStrip({
           <span>{lang === "zh" ? "返回" : "Back"}</span>
         </Link>
       ) : null}
-      <div className={styles.tabStripSessions}>
+      <div className={stacked ? `${styles.tabStripSessions} max-[600px]:min-h-10` : styles.tabStripSessions}>
         {companionHeader ?? (
           <>
             {groupPanelActive ? (
@@ -117,7 +118,9 @@ export function ChatCenterTabStrip({
         {companionHeader ? null : <Suspense fallback={null}>{fileTabs}</Suspense>}
       </div>
       {tokenSpeedControl || sessionBrowserControl || taskProgressControl || sessionActionsControl || !leftOverlayVisible || showRightToggle ? (
-        <div className={`${styles.overlayPaneControls} max-[600px]:[&>button]:!px-1 max-[600px]:[&>button]:!min-w-8 max-[600px]:!max-w-[calc(100%-136px)]`} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
+        <div className={stacked
+          ? `${styles.overlayPaneControls} max-[600px]:basis-full max-[600px]:!max-w-full max-[600px]:min-h-9 max-[600px]:justify-between max-[600px]:[&>button]:!px-1 max-[600px]:[&>button]:!min-w-8 max-[600px]:[&>[data-idle=true]]:!hidden`
+          : styles.overlayPaneControls} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
           {tokenSpeedControl}
           {sessionBrowserControl}
           {taskProgressControl}

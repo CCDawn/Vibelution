@@ -19,12 +19,12 @@ export const gitRouteStyles = {
     "grid h-full min-h-0 min-w-0 max-w-full grid-rows-[auto_auto_auto_minmax(0,1fr)] overflow-hidden overflow-x-hidden text-vui-fg-primary max-[860px]:overflow-auto",
   mobileOverviewBody: "max-[860px]:!block max-[860px]:!overflow-y-auto",
   header:
-    "min-w-0",
+    "min-w-0 max-[860px]:[&_span.truncate]:whitespace-normal",
   panelEyebrow: "m-0 mb-0.5 [font-size:var(--vui-font-xs)] uppercase tracking-[0.08em] text-[var(--fg-tertiary)]",
   refreshButton:
     "h-[var(--vui-control-height-sm)] min-h-8 w-[var(--vui-control-height-sm)] flex-none p-0",
   summaryGrid:
-    "mx-2 mt-1 min-h-[48px] min-w-0 max-w-full overflow-x-auto",
+    "mx-2 mt-1 shrink-0 min-h-[48px] min-w-0 max-w-full overflow-x-auto",
   notice:
     "mx-2 mt-1.5 rounded-[var(--radius-panel)] border border-[color-mix(in_srgb,var(--state-error)_var(--vui-alpha-line),transparent)] bg-[color-mix(in_srgb,var(--state-error)_var(--vui-alpha-wash-strong),transparent)] px-2.5 py-2 [font-size:var(--vui-font-xs)] text-[var(--state-error)]",
   workspace:

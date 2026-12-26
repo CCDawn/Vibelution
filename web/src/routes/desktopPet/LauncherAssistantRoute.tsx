@@ -401,6 +401,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       await client.cancelQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
       const result = await status.refetch({ cancelRefetch: true });
       recovered = result.isSuccess;
+      // Status and the transcript have separate caches. A successful status
+      // read alone must not leave the user staring at the old offline error.
+      if (recovered && mounted.current && detail.isError && sessionId && result.data?.assistant.directSessionId === sessionId) {
+        recovered = (await detail.refetch({ cancelRefetch: true })).isSuccess;
+      }
       if (mounted.current) {
         setStatusRetryFeedback(recovered ? copy.statusRetrySuccess : copy.statusRetryFailed);
         if (recovered) setHostRestartConfirmationScope(null);
@@ -431,7 +436,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       const probe = launcherAssistantHostRestartEligible(status.error)
         ? await status.refetch({ cancelRefetch: true })
         : await detail.refetch({ cancelRefetch: true });
-      if (!mounted.current || !launcherAssistantHostRestartEligible(probe.error)) return;
+      if (!mounted.current) return;
+      if (!launcherAssistantHostRestartEligible(probe.error)) {
+        if (probe.isSuccess && detail.isError && launcherAssistantHostRestartEligible(status.error)) await detail.refetch();
+        return;
+      }
       const outcome = await restartAssistantHost("user_request");
       if (!mounted.current) return;
       if (!outcome) {

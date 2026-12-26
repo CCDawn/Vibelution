@@ -319,6 +319,38 @@ describe("Launcher assistant status degradation", () => {
     expect(invoke.mock.calls.filter(([request]) => request.operation === "restartHost")).toHaveLength(1);
   });
 
+  it.each(["重试", "重启助理"])("recovers the conversation with %s without restarting a recovered host", async (action) => {
+    let disconnected = false;
+    await renderEmbedded({
+      status: async () => {
+        if (disconnected) throw new Error("ASSISTANT_HOST_UNAVAILABLE");
+        return STATUS;
+      },
+      detail: async () => {
+        if (disconnected) throw new Error("ASSISTANT_HOST_UNAVAILABLE");
+        return DETAIL;
+      },
+    });
+    disconnected = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await settle(); await settle();
+    if (action === "重启助理") {
+      await act(async () => button(action)!.click());
+      await settle();
+      disconnected = false;
+      const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+        .find(node => node.textContent === "确认重启助理")!;
+      await act(async () => confirm.click());
+    } else {
+      disconnected = false;
+      await act(async () => button(action)!.click());
+    }
+    await settle(); await settle();
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "restartHost")).toHaveLength(0);
+    expect(container.textContent).not.toContain("暂时无法加载对话");
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+  });
+
   it("clears a pending restart confirmation when status reconnects and never replays it after another disconnect", async () => {
     let disconnected = false;
     await renderEmbedded({
