@@ -418,6 +418,16 @@ def review_package(folder, batch, child, revision, pin, out, check, *, sealed=Fa
             },
         )
     result = read(marker)
+    if (
+        extra is not None
+        and result.get("action") == "return_main"
+        and result.get("reason") == "new_evidence_required"
+        and (batch / "wire-audit/formal-route.json").is_file()
+    ):
+        from scripts.research_dawn_decisive import wire_review
+
+        check()
+        return wire_review(batch, child, revision, sha)
     return dict(state="release_reviewed", **result)
 
 

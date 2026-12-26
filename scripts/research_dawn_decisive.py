@@ -357,3 +357,94 @@ def evidence_note(extra):
         f"第6步完全正确时末答对{a}/{b}，有错时对{c}/{d}，另有{len(rows) - b - d}题格式不合未计。"
         "该关联受表达格式、题难和簇内相关混杂，不能证明内部机制。请独立判断该观察能否支撑此干预，若足以改变决策请在assessment.new_evidence写明数据及理由，否则维持停判。"
     )
+
+
+def wire_review(batch, child, revision, sha):
+    """Reconcile an independently reviewed wire study. Never create an approval."""
+    dispatch = batch.parent / "dispatch"
+    wire = batch / "wire-audit"
+    require(not wire.is_symlink(), "indirect wire")
+    outcome = read(wire / "formal-route.json")
+    receipt = read(dispatch / f"control.db.reviews/{child}.{revision}.json")
+    require(re.fullmatch("[0-9a-f]{64}", receipt["subject"]), "invalid review subject")
+    sem = dispatch / "semantic-receipts"
+    original = read(sem / (receipt["subject"] + ".json"))
+    route = outcome["route"]
+    require(
+        original["result"] == route
+        and route["action"] == receipt["action"] == "diagnose"
+        and route["review_verdict"] == receipt["verdict"] == "accept"
+        and route["assessment"]["new_evidence"].strip()
+        and outcome["evidence"] == route["evidence"] == receipt["evidence"]
+        and outcome["revision"] == receipt["revision"] == revision
+        and outcome["release"] == receipt["release"] == sha
+        and outcome["child"] == receipt["round"] == child,
+        "unbound wire review",
+    )
+    for name in (
+        "lead.json",
+        "review.json",
+        "plan.json",
+        "registration.json",
+        "result.json",
+    ):
+        read(wire / name, outcome["checks"][name])
+    proof = read(wire / "result.json")
+    reg = read(wire / "registration.json")
+    require(
+        reg["release"] == sha
+        and reg["source"] == proof["source"]
+        and proof["updates"] == 0
+        and all(proof[k] is True for k in ("zero", "amp", "unchanged", "recovered")),
+        "wire failure",
+    )
+    q = read(wire / "scope-question.json")
+    require(
+        q["release"] == sha
+        and q["revision"] == revision
+        and q["evidence"] == receipt["evidence"]
+        and METHOD in q["question"],
+        "different scope",
+    )
+    sessions = set()
+    for tag, key, suffix in (
+        ("lead", "agent", "你是实验负责人。"),
+        ("review", "review_agent", "你是独立复核人员。"),
+    ):
+        scope = read(wire / (tag + "-scope.json"))
+        require(
+            scope["role"] == route[key] == receipt[key] and scope["release"] == sha,
+            "wrong scope reviewer",
+        )
+        matches = [
+            p
+            for p in sem.glob("*/request.json")
+            if not p.is_symlink() and digest(p.read_bytes()) == scope["request"]
+        ]
+        require(len(matches) == 1, "missing scope receipt")
+        req = read(matches[0])
+        ans = read(matches[0].with_name("accepted.json"))
+        decision = json.loads(
+            ans["answer"].strip().removeprefix("```json").removesuffix("```").strip()
+        )
+        require(
+            req["digest"] == digest((q["question"] + suffix).encode())
+            and req["agent"] == ans["agent"] == scope["role"]
+            and ans["request"] == scope["request"]
+            and ans["session"] == scope["session"] == req["source"]
+            and decision == scope["answer"]
+            and decision["verdict"] == "accept"
+            and decision["allowTemporaryFit"] is True
+            and decision["maxSteps"] == 384,
+            "unconfirmed fit limits",
+        )
+        sessions.add(ans["session"])
+    require(len(sessions) == 2, "shared scope session")
+    return {
+        "state": "release_reviewed",
+        "child": child,
+        "release": sha,
+        "revision": revision,
+        "action": route["action"],
+        "reason": route["reason_code"],
+    }

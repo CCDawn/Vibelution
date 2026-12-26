@@ -311,3 +311,10 @@ def test_only_incomplete_evidence_can_receive_one_supplement(
         assert result["action"] in ("hold", "return_main")
     assert len(calls) == int(reason == "new_evidence_required")
     assert original.read_bytes() == before
+
+
+def test_wire_proof_is_not_a_grant(tmp_path):
+    batch = tmp_path / "batch"
+    put(batch / "wire-audit/formal-route.json", route={"action": "diagnose"})
+    with pytest.raises(ValueError, match="missing"):
+        study.wire_review(batch, "child", 42, "sha")
