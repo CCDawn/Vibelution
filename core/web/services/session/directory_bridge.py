@@ -896,11 +896,11 @@ def _with_terminal_states(
     return summaries
 
 
-def _session_runtime_status_snapshot() -> dict[str, str] | None:
-    """Read and reconcile active chat-turn state once per directory request."""
+def _session_runtime_status_snapshot(*, reconcile: bool = True) -> dict[str, str] | None:
+    """Read active chat-turn state once per request, optionally reconciling stale turns."""
     s = _service()
     try:
-        active_items = s.list_active_session_work_runs(reconcile=True)
+        active_items = s.list_active_session_work_runs(reconcile=reconcile)
     except Exception as exc:
         # Losing this read silently renders running sessions as idle.
         note_session_read_degraded(

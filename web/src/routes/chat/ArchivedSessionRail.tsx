@@ -44,7 +44,7 @@ export function ArchivedSessionRail({
   const visible = visibleArchivedSessions(matches, expanded);
   const count = Math.max(totalCount, sessions.length);
   const day = (row: SessionSummary) => {
-    const stamp = archiveSortStamp(row, sortBy);
+    const stamp = archiveSortStamp(row);
     return stamp ? dates.format(stamp) : (zh ? "日期未知" : "Undated");
   };
 

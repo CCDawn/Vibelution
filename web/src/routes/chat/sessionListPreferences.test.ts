@@ -19,9 +19,9 @@ function memoryStorage(initial: Record<string, string> = {}) {
 }
 
 describe("sessionListPreferences", () => {
-  it("defaults to updatedAt order with timeline grouping off", () => {
+  it("defaults to newest order with timeline grouping off", () => {
     expect(DEFAULT_SESSION_LIST_PREFERENCES).toEqual({
-      sortBy: "updatedAt",
+      sortBy: "newest",
       timelineGrouping: false,
     });
     expect(loadSessionListPreferences(memoryStorage())).toEqual(
@@ -32,9 +32,9 @@ describe("sessionListPreferences", () => {
 
   it("round-trips preferences through storage", () => {
     const storage = memoryStorage();
-    saveSessionListPreferences({ sortBy: "createdAt", timelineGrouping: true }, storage);
+    saveSessionListPreferences({ sortBy: "oldest", timelineGrouping: true }, storage);
     expect(loadSessionListPreferences(storage)).toEqual({
-      sortBy: "createdAt",
+      sortBy: "oldest",
       timelineGrouping: true,
     });
   });
@@ -43,11 +43,12 @@ describe("sessionListPreferences", () => {
     expect(normalizeSessionListPreferences(null)).toEqual(DEFAULT_SESSION_LIST_PREFERENCES);
     expect(normalizeSessionListPreferences("junk")).toEqual(DEFAULT_SESSION_LIST_PREFERENCES);
     expect(normalizeSessionListPreferences({ sortBy: "weird", timelineGrouping: "yes" })).toEqual({
-      sortBy: "updatedAt",
+      sortBy: "newest",
       timelineGrouping: false,
     });
-    expect(normalizeSessionListSortBy("createdAt")).toBe("createdAt");
-    expect(normalizeSessionListSortBy(undefined)).toBe("updatedAt");
+    expect(normalizeSessionListSortBy("createdAt")).toBe("newest");
+    expect(normalizeSessionListSortBy("oldest")).toBe("oldest");
+    expect(normalizeSessionListSortBy(undefined)).toBe("newest");
   });
 
   it("survives malformed stored JSON", () => {

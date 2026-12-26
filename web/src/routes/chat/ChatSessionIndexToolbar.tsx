@@ -46,10 +46,10 @@ export function ChatSessionIndexToolbar({ lang, archived, preferences, onPrefere
           icon={<ArrowUpDown size={16} aria-hidden="true" />} />}>
         <div className={styles.optionLabel} id={sortId}>{zh ? "排序方式" : "Sort by"}</div>
         <div role="radiogroup" aria-labelledby={sortId}>
-          {(["updatedAt", "createdAt"] as const).map(value => <label key={value} className={styles.radio}>
+          {(["newest", "oldest"] as const).map(value => <label key={value} className={styles.radio}>
             <VNativeInput type="radio" name={sortId} value={value} checked={preferences.sortBy === value}
               onChange={() => onPreferencesChange({ sortBy: value })} />
-            {value === "updatedAt" ? (zh ? "最近更新优先" : "Recently updated") : (zh ? "最近创建优先" : "Recently created")}
+            {value === "newest" ? (zh ? "最近归档优先" : "Most recently archived") : (zh ? "最早归档优先" : "Oldest archived first")}
           </label>)}
         </div>
         <div className={styles.divider} />

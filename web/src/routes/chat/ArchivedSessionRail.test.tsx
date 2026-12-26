@@ -9,8 +9,7 @@ import { ChatConversationIndexPanel, type ChatConversationIndexPanelProps } from
 const sessions = Array.from({ length: 21 }, (_, i) => ({
   id: String(i), title: `Notes ${i}`, taskSummary: "", status: "ready", currentPhase: "ready", lastActive: "",
   updatedAt: new Date(2026, 10, i + 1).toISOString(),
-  createdAt: new Date(2026, 9, 21 - i).toISOString(),
-  archiveState: { status: "archived", source: "session_archive" },
+  archiveState: { archivedAt: new Date(2026, 9, i + 1).toISOString(), status: "archived", source: "session_archive" },
 } satisfies SessionSummary));
 
 async function renderArchive() {
@@ -24,7 +23,7 @@ async function renderArchive() {
       showArchivedSessions: true, archivedSessions: sessions, archiveVisibleAgents: [],
       sessionsById: new Map(), allVisibleSessions: [], sessionComposerErrors: {},
       sessionArchiveMutation: { isPending: false }, archivedTotalEstimate: sessions.length,
-      sessionListPrefs: { sortBy: "updatedAt", timelineGrouping: false }, lang: "zh",
+      sessionListPrefs: { sortBy: "newest", timelineGrouping: false }, lang: "zh",
       t: (key: string) => key, handleOpenDirectSession: open, handleArchiveSession: restore,
       onRetryArchive: retry, ...patch,
     } as unknown as ChatConversationIndexPanelProps;
@@ -40,7 +39,7 @@ it("shows the archive in place and finds a row beyond the collapsed list", async
   try {
     expect(view.ids()).toHaveLength(20);
     expect(view.ids()[0]).toBe("20");
-    await view.render({ sessionListPrefs: { sortBy: "createdAt", timelineGrouping: true } });
+    await view.render({ sessionListPrefs: { sortBy: "oldest", timelineGrouping: true } });
     expect(view.ids()[0]).toBe("0");
     expect(view.host.querySelectorAll("h3")).toHaveLength(20);
     const input = view.host.querySelector("input")!;

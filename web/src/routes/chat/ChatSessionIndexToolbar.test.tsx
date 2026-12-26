@@ -37,7 +37,7 @@ async function mount({ lang = "zh", archived: initialArchived = false }: { lang?
   const onCollapse = vi.fn();
   function Harness() {
     const [archived, setArchived] = useState(initialArchived);
-    const [preferences, setPreferences] = useState<SessionListPreferences>({ sortBy: "updatedAt", timelineGrouping: false });
+    const [preferences, setPreferences] = useState<SessionListPreferences>({ sortBy: "newest", timelineGrouping: false });
     const [createOpen, setCreateOpen] = useState(false);
     const [optionsOpen, setOptionsOpen] = useState(false);
     return <VuiProvider><ChatSessionIndexToolbar lang={lang} archived={archived} preferences={preferences}
@@ -111,15 +111,15 @@ describe("session index toolbar", () => {
     await act(async () => button("排序与分组").click());
     const popover = document.querySelector<HTMLElement>('[data-vui="chat-session-display-options"]');
     expect(popover).toBeTruthy();
-    const updated = popover!.querySelector<HTMLInputElement>('input[value="updatedAt"]')!;
-    const created = popover!.querySelector<HTMLInputElement>('input[value="createdAt"]')!;
-    expect(updated.checked).toBe(true);
-    expect(created.checked).toBe(false);
-    expect(popover!.textContent).toContain("最近更新优先");
-    expect(popover!.textContent).toContain("最近创建优先");
-    await act(async () => created.click());
-    expect(created.checked).toBe(true);
-    expect(updated.checked).toBe(false);
+    const newest = popover!.querySelector<HTMLInputElement>('input[value="newest"]')!;
+    const oldest = popover!.querySelector<HTMLInputElement>('input[value="oldest"]')!;
+    expect(newest.checked).toBe(true);
+    expect(oldest.checked).toBe(false);
+    expect(popover!.textContent).toContain("最近归档优先");
+    expect(popover!.textContent).toContain("最早归档优先");
+    await act(async () => oldest.click());
+    expect(oldest.checked).toBe(true);
+    expect(newest.checked).toBe(false);
 
     const groupingHost = popover!.querySelector<HTMLElement>('[data-vui="chat-session-timeline-toggle"]')!;
     expect(groupingHost.textContent).toContain("按日期分组");
@@ -140,7 +140,7 @@ describe("session index toolbar", () => {
     await act(async () => button("查看已归档").click());
     await act(async () => button("排序与分组").click());
     const reopened = document.querySelector<HTMLElement>('[data-vui="chat-session-display-options"]')!;
-    expect(reopened.querySelector<HTMLInputElement>('input[value="createdAt"]')?.checked).toBe(true);
+    expect(reopened.querySelector<HTMLInputElement>('input[value="oldest"]')?.checked).toBe(true);
     expect(reopened.querySelector<HTMLInputElement>('[data-vui="chat-session-timeline-toggle"] input[type="checkbox"]')?.checked).toBe(true);
   });
 

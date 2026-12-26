@@ -68,6 +68,11 @@ def test_archive_unarchive_round_trip(tmp_path, monkeypatch):
     archived_page = client.get("/api/session-archive").json()
     assert [item["id"] for item in archived_page["items"]] == [session_id]
     assert archived_page["totalEstimate"] == 1
+    row = archived_page["items"][0]
+    assert row["status"] == row["currentPhase"] == "ready"
+    assert row["archiveState"]["archivedAt"] == payload["archivedAt"]
+    assert row["lastActive"] == row["updatedAt"]
+    assert "messages" not in row and not any(key.startswith("_") for key in row)
 
     # Unarchive restores mutability and clears the flag.
     unarchived = client.post(f"/api/sessions/{session_id}/unarchive")
@@ -89,6 +94,59 @@ def test_archive_unarchive_round_trip(tmp_path, monkeypatch):
     re_archived = client.post(f"/api/sessions/{session_id}/archive")
     assert re_archived.status_code == 200, re_archived.text
     assert re_archived.json()["changed"] is True
+
+
+def test_archive_page_projects_runtime_without_reconciling(tmp_path, monkeypatch):
+    session_id = _create_session(tmp_path, monkeypatch)["id"]
+    assert client.post(f"/api/sessions/{session_id}/archive").status_code == 200
+    reads = []
+
+    def active_runs(*, reconcile):
+        reads.append(reconcile)
+        return [{"sessionId": session_id, "status": "queued"}]
+
+    monkeypatch.setattr(session_service, "list_active_session_work_runs", active_runs)
+    row = session_archive_service.list_archived_sessions()["items"][0]
+    assert row["status"] == row["currentPhase"] == "queued"
+    assert reads == [False]
+
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _: True)
+    monkeypatch.setattr(session_service, "list_active_session_work_runs", lambda **kw: [])
+    assert session_archive_service.list_archived_sessions()["items"][0]["status"] == "running"
+
+    def unavailable(**kwargs):
+        raise OSError("runtime unreachable")
+
+    monkeypatch.setattr(session_service, "_is_session_running", lambda _: False)
+    monkeypatch.setattr(session_service, "list_active_session_work_runs", unavailable)
+    assert session_archive_service.list_archived_sessions()["items"][0]["status"] == "unknown"
+
+
+def test_archive_projects_only_requested_rows_in_archive_order(tmp_path, monkeypatch):
+    _use_tmp_project_root(tmp_path, monkeypatch)
+    rows = [
+        {
+            "conversation_id": str(n),
+            "updated_at": f"2026-01-{4-n:02d}",
+            "archive_state": {
+                "status": "archived", "source": "session_archive", "archivedAt": f"2026-02-{n:02d}",
+            },
+        }
+        for n in (1, 2, 3)
+    ]
+    projected = []
+
+    def project(raw, **kwargs):
+        projected.append((raw["conversation_id"], kwargs["load_message_preview"]))
+        return {"id": raw["conversation_id"], "lastTurnStatus": "ready"}
+
+    monkeypatch.setattr(session_service, "load_chat_state", lambda root: {"conversations": rows})
+    monkeypatch.setattr(session_service, "_agent_lookup_for_conversations", lambda: {})
+    monkeypatch.setattr(session_service, "_normalize_conversation", project)
+    monkeypatch.setattr(session_service, "list_active_session_work_runs", lambda **kw: [])
+    page = session_archive_service.list_archived_sessions(limit=1)
+    assert page["totalEstimate"] == 3 and page["nextCursor"] == "1"
+    assert projected == [("3", False)]
 
 
 def test_archive_is_idempotent(tmp_path, monkeypatch):

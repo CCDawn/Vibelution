@@ -312,27 +312,16 @@ def list_archived_sessions(
             # lifecycle view, not the user's session archive.
             and _archive_state_source(raw) == _ARCHIVE_SOURCE
         ]
-    agent_by_id = s._agent_lookup_for_conversations()
-    archived = []
-    for raw in archived_raw:
-        session_id = str(raw.get("conversation_id") or raw.get("conversationId") or "").strip()
-        normalized = s._normalize_conversation(
-            raw,
-            agent_by_id=agent_by_id,
-            ensure_workspace=False,
-            lightweight=True,
-        ) or {"id": session_id}
-        archived.append(normalized)
-    # ``id`` is the session id; DESC tiebreak matches the session list's
-    # session_id DESC so same-second rows keep one deterministic order.
-    archived.sort(
-        key=lambda item: (
-            str(item.get("updatedAt") or ""),
-            str(item.get("id") or ""),
+    # The archive date is stable across renames. Legacy rows only have an
+    # update time. Keep the ID tiebreak consistent across page boundaries.
+    archived_raw.sort(
+        key=lambda row: (
+            str(_conversation_archive_state(row).get("archivedAt") or row.get("updated_at") or row.get("updatedAt") or ""),
+            str(row.get("conversation_id") or row.get("conversationId") or ""),
         ),
         reverse=True,
     )
-    total = len(archived)
+    total = len(archived_raw)
     try:
         limit_value = int(limit)
     except (TypeError, ValueError):
@@ -343,7 +332,38 @@ def list_archived_sessions(
     except (TypeError, ValueError):
         offset = 0
     offset = max(0, min(offset, total))
-    page = archived[offset : offset + normalized_limit]
+    raw_page = archived_raw[offset : offset + normalized_limit]
+    page = []
+    if raw_page:
+        from .session.directory_bridge import _session_runtime_status_snapshot
+
+        # Use the directory activity contract only for returned rows. Reading
+        # archives must not settle turns or convert a failed lookup to idle.
+        statuses = _session_runtime_status_snapshot(reconcile=False)
+        agent_by_id = s._agent_lookup_for_conversations()
+        for raw in raw_page:
+            session_id = str(raw.get("conversation_id") or raw.get("conversationId") or "").strip()
+            row = s._normalize_conversation(
+                raw,
+                agent_by_id=agent_by_id,
+                ensure_workspace=False,
+                lightweight=True,
+                load_message_preview=False,
+            ) or {"id": session_id}
+            session_id = row["id"]
+            phase = "unknown"
+            if statuses is not None:
+                phase = s._conversation_phase(
+                    session_id,
+                    row,
+                    active_work_run_status=statuses.get(session_id, ""),
+                    reconcile_work_runs=False,
+                )
+            row["status"] = row["currentPhase"] = phase
+            row["lastActive"] = row.get("updatedAt") or ""
+            row["taskSummary"] = row.get("taskTitle") or ""
+            row["agentDisplayName"] = (row.get("_agent") or {}).get("displayName") or ""
+            page.append({key: value for key, value in row.items() if not key.startswith("_") and key != "messages"})
     next_offset = offset + len(page)
     return {
         "items": page,

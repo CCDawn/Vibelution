@@ -4,7 +4,7 @@
  * pure normalization and the storage round-trip independently.
  */
 
-export type SessionListSortBy = "updatedAt" | "createdAt";
+export type SessionListSortBy = "newest" | "oldest";
 
 export type SessionListPreferences = {
   sortBy: SessionListSortBy;
@@ -13,14 +13,14 @@ export type SessionListPreferences = {
 };
 
 export const DEFAULT_SESSION_LIST_PREFERENCES: SessionListPreferences = {
-  sortBy: "updatedAt",
+  sortBy: "newest",
   timelineGrouping: false,
 };
 
 const SESSION_LIST_PREFERENCES_STORAGE_KEY = "vibelution.sessionList.preferences.v1";
 
 export function normalizeSessionListSortBy(value: unknown): SessionListSortBy {
-  return value === "createdAt" ? "createdAt" : "updatedAt";
+  return value === "oldest" ? "oldest" : "newest";
 }
 
 export function normalizeSessionListPreferences(value: unknown): SessionListPreferences {

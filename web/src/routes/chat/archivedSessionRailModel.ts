@@ -8,28 +8,25 @@ import type { SessionListSortBy } from "./sessionListPreferences";
 
 export const ARCHIVED_SESSION_RAIL_COLLAPSED_LIMIT = 20;
 
-export function archiveSortStamp(session: SessionSummary, sortBy: SessionListSortBy): number {
-  const candidates = sortBy === "createdAt"
-    ? [session.createdAt, session.updatedAt, session.lastActive]
-    : [session.updatedAt, session.lastActive, session.createdAt];
-  for (const value of candidates) {
-    const stamp = value && Date.parse(value);
-    if (stamp && Number.isFinite(stamp)) return stamp;
+export function archiveSortStamp(session: SessionSummary): number {
+  for (const value of [session.archiveState?.archivedAt, session.updatedAt, session.lastActive]) {
+    if (!value) continue;
+    const stamp = Date.parse(value);
+    if (Number.isFinite(stamp)) return stamp;
   }
   return 0;
 }
 
-/** Newest first. Ties fall back to title so the order stays stable. */
+/** Match the archive cursor's ID tiebreak. Legacy undated rows stay last. */
 export function sortArchivedSessions(
   sessions: readonly SessionSummary[],
   sortBy: SessionListSortBy,
 ): SessionSummary[] {
+  const direction = sortBy === "oldest" ? 1 : -1;
   return [...sessions].sort((left, right) => {
-    const delta = archiveSortStamp(right, sortBy) - archiveSortStamp(left, sortBy);
-    if (delta !== 0) {
-      return delta;
-    }
-    return String(left.title || left.id).localeCompare(String(right.title || right.id));
+    const a = archiveSortStamp(left), b = archiveSortStamp(right);
+    if (!a || !b) return b - a;
+    return direction * (a - b || left.id.localeCompare(right.id));
   });
 }
 

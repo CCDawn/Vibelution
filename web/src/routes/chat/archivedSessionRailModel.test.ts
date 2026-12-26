@@ -7,7 +7,7 @@ import {
   visibleArchivedSessions,
 } from "./archivedSessionRailModel";
 
-function session(id: string, updatedAt: string, createdAt = updatedAt): SessionSummary {
+function session(id: string, updatedAt: string, archivedAt = updatedAt): SessionSummary {
   return {
     id,
     title: id,
@@ -15,7 +15,7 @@ function session(id: string, updatedAt: string, createdAt = updatedAt): SessionS
     taskSummary: "",
     lastActive: updatedAt,
     updatedAt,
-    createdAt,
+    archiveState: { archivedAt },
     currentPhase: "idle",
     conversationIndexErrors: [],
   };
@@ -24,12 +24,12 @@ function session(id: string, updatedAt: string, createdAt = updatedAt): SessionS
 describe("archived session rail model", () => {
   it("uses the chosen date, falls back for legacy rows, and does not reorder its input", () => {
     const recent = session("recent", "2026-11-03", "2026-01-01");
-    const created = session("created", "2026-10-14", "2026-10-14");
+    const archived = session("archived", "2026-10-14", "2026-10-14");
     const legacy = session("legacy", "2026-08-03", "invalid");
-    const rows = [legacy, recent, created];
-    expect(sortArchivedSessions(rows, "updatedAt")).toEqual([recent, created, legacy]);
-    expect(sortArchivedSessions(rows, "createdAt")).toEqual([created, legacy, recent]);
-    expect(rows).toEqual([legacy, recent, created]);
+    const rows = [legacy, recent, archived];
+    expect(sortArchivedSessions(rows, "newest")).toEqual([archived, legacy, recent]);
+    expect(sortArchivedSessions(rows, "oldest")).toEqual([recent, legacy, archived]);
+    expect(rows).toEqual([legacy, recent, archived]);
   });
 
   it("sorts by the rail preference and keeps the collapsed page at 20", () => {
@@ -38,12 +38,12 @@ describe("archived session rail model", () => {
       `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`,
       `2026-01-${String((index % 28) + 1).padStart(2, "0")}T00:00:00.000Z`,
     ));
-    const byUpdated = sortArchivedSessions(sessions, "updatedAt");
-    expect(byUpdated[0]?.id).toBe("s-20");
-    expect(visibleArchivedSessions(byUpdated, false)).toHaveLength(ARCHIVED_SESSION_RAIL_COLLAPSED_LIMIT);
-    expect(visibleArchivedSessions(byUpdated, true)).toHaveLength(21);
+    const newest = sortArchivedSessions(sessions, "newest");
+    expect(newest[0]?.id).toBe("s-20");
+    expect(visibleArchivedSessions(newest, false)).toHaveLength(ARCHIVED_SESSION_RAIL_COLLAPSED_LIMIT);
+    expect(visibleArchivedSessions(newest, true)).toHaveLength(21);
 
-    const byCreated = sortArchivedSessions(sessions, "createdAt");
-    expect(byCreated[0]?.id).toBe("s-20");
+    const oldest = sortArchivedSessions(sessions, "oldest");
+    expect(oldest[0]?.id).toBe("s-0");
   });
 });
