@@ -2977,7 +2977,7 @@ export function ChatCodingRouteWorkbench() {
     directoryGatePending,
   });
   const openSessionReportLibrary = useCallback((session: SessionSummary) => {
-    const row = financialAssistants.data?.find((item) => item.agentId === session.agentId);
+    const row = financialAssistants.data?.find((item) => item.agentId === session.agentId && item.knowledgeBaseId);
     if (!row?.knowledgeBaseId) {
       return;
     }
@@ -3733,7 +3733,9 @@ export function ChatCodingRouteWorkbench() {
             onClearHistory={handleClearSessionHistory}
             onDelete={handleDeleteSession}
             onOpenAgentConfig={openSessionAgentConfig}
-            onOpenReportLibrary={openSessionReportLibrary}
+            onOpenReportLibrary={financialAssistants.data?.some((item) =>
+              item.agentId === contextMenuSession.agentId && item.knowledgeBaseId)
+              ? openSessionReportLibrary : undefined}
             onRename={beginRenameSession}
             onTogglePin={handleTogglePinSession}
             onDismiss={() => setSessionContextMenu(null)}
