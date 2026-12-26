@@ -15,6 +15,7 @@ import {
   VStatusChip,
   type VStatusTone,
 } from "../../components/vui";
+import { EvidenceArchive } from "./TeamEvidence";
 import { TeamResearchHistory } from "./TeamResearchHistory";
 import { TeamResearchWorkflow } from "./TeamResearchWorkflow";
 import { TeamRoundPackage } from "./TeamRoundPackage";
@@ -717,6 +718,10 @@ export function TeamResearchLedger({ teamId, lang, active }: TeamResearchLedgerP
         </div>
       ) : null}
 
+      {data && active && (
+        <EvidenceArchive key={"archive-" + scopedTeamId} teamId={scopedTeamId} zh={lang === "zh"}
+          onRound={id => { setStatusFilter("all"); setSearchQuery(id); }} />
+      )}
       {data && active && (
         <TeamResearchHistory
           key={scopedTeamId}

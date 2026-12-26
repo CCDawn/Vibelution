@@ -6,6 +6,7 @@ import {
   type TeamResearchHistoryEvidenceLevel,
 } from "../../api/teamResearchLedger";
 import { VButton, VInput } from "../../components/vui";
+import { LedgerMatches } from "./TeamEvidence";
 import styles from "./TeamResearchHistory.module.css";
 
 const levels = {
@@ -79,8 +80,10 @@ export function TeamResearchHistory({teamId, lang, onRound}: Props) {
               </VButton>
             ))}
           </div>
-          <span>{zh ? "按编号查找，同号不同来源分别列出。记录与文件数量不代表实验通过。" : "Grouped by number and source. Counts do not indicate successful runs."}</span>
-          {!found.length && <p>{zh ? "没有匹配的历史记录" : "No matching records"}</p>}
+          {!filter && <LedgerMatches teamId={teamId} zh={zh} term={term} onRound={onRound} />}
+          <strong>{zh ? "手工登记目录 · 等级筛选仅用于以下记录" : "Imported records · Level filters apply below"}</strong>
+          <span>{zh ? "记录与文件数量不代表实验通过。" : "Counts do not indicate successful runs."}</span>
+          {!found.length && <p>{zh ? "没有匹配的手工登记记录" : "No matching imported records"}</p>}
           {found.slice(start, start + pageSize).map(row => (
             <div className={styles.record} key={row.number} data-history-round={row.number}>
               <VButton type="button" variant="ghost" density="compact" contentLayout="plain"

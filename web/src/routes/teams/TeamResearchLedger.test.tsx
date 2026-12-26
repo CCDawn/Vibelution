@@ -19,6 +19,8 @@ const getTeamResearchLedgerWorkflow = vi.hoisted(() => vi.fn());
 const getTeamResearchHandoff = vi.hoisted(() => vi.fn());
 const copyHandoff = vi.hoisted(() => vi.fn());
 vi.mock("../../components/vui/lib/clipboard", () => ({ copyTextToClipboard: copyHandoff }));
+const findEvidence = vi.hoisted(() => vi.fn());
+vi.mock("../../api/teamEvidence", () => ({ findEvidence }));
 const getTeamResearchHistory = vi.hoisted(() => vi.fn());
 const getTeamResearchHistoryRuns = vi.hoisted(() => vi.fn());
 const getTeamResearchRoundPackage = vi.hoisted(() => vi.fn());
@@ -278,6 +280,14 @@ beforeEach(() => {
   getTeamResearchLedgerWorkflow.mockReset();
   getTeamResearchHandoff.mockReset();
   copyHandoff.mockReset();
+  findEvidence.mockReset().mockResolvedValue({
+    teamId: "team-alpha", hasMore: false, items: [{
+      project: "自动归档项目", roundId: "round-late", roundTitle: "R401", title: "温度",
+      experimentId: "exp-late", status: "rejected", roundStatus: "completed",
+      updatedAt: "2026-12-26", summary: "样本不足", objective: "校准",
+      planned: 2, decided: 1, entries: 0, conflicting: true,
+    }],
+  });
   getTeamResearchHistory.mockReset();
   getTeamResearchHistoryRuns.mockReset();
   getTeamResearchRoundPackage.mockReset();
@@ -474,6 +484,8 @@ describe("TeamResearchLedger", () => {
       await Promise.resolve();
     });
     await waitFor(() => Boolean(host?.querySelector('[data-history-round="7"]')));
+    await waitFor(() => Boolean(host?.textContent?.includes("自动归档项目")));
+    expect(host?.textContent).toContain("同项目同名实验结论不同");
 
     const row = host?.querySelector<HTMLButtonElement>('[data-history-round="7"] > button');
     expect(row?.getAttribute("aria-expanded")).toBe("false");
@@ -483,6 +495,24 @@ describe("TeamResearchLedger", () => {
     });
     expect(row?.getAttribute("aria-expanded")).toBe("true");
     expect(host?.querySelector('[data-history-round="7"]')?.textContent).toContain("历史核验摘要");
+  });
+
+  it("loads the archive on demand and drafts a review without creating work", async () => {
+    getTeamResearchLedgerWorkflow.mockResolvedValue(ledgerPayload);
+    await mount(<TeamResearchLedger teamId="team-alpha" lang="zh" active />);
+    const button = (label: string) => Array.from(host!.querySelectorAll("button"))
+      .find(node => node.textContent?.trim() === label);
+    await waitFor(() => Boolean(button("科研证据归档")));
+    expect(findEvidence).not.toHaveBeenCalled();
+    await act(async () => { button("科研证据归档")!.click(); });
+    await waitFor(() => Boolean(button("拟下一轮")));
+    expect(host?.textContent).toContain("已决 / 计划 1 / 2");
+    await act(async () => { button("拟下一轮")!.click(); });
+    const draft = host?.querySelector<HTMLTextAreaElement>('textarea[aria-label="下一轮草稿"]');
+    expect(draft?.value).toContain("样本不足");
+    expect(draft?.value).toContain("驳回原因");
+    expect(draft?.value).toContain("补齐");
+    expect(findEvidence).toHaveBeenCalledTimes(1);
   });
 
   it("searches rounds, experiments and conclusions while folding long ids and explanations by default", async () => {

@@ -102,33 +102,74 @@ def details(team_id: str, number: int) -> Details:
     return item
 
 
+def _validated_entry(team_id: str, row: Record, detail: Details) -> tuple[str, str]:
+    files = [entry for run in detail.runs for entry in run.files]
+    if (
+        detail.teamId != team_id or detail.number != row.number
+        or row.runs != len(detail.runs) or row.files != len(files)
+        or row.logs != sum(entry.kind == "log" for entry in files)
+        or row.checkpoints != sum(entry.kind == "checkpoint" for entry in files)
+        or (row.level == "indexed") != bool(row.roundIds)
+        or (row.level == "located") != (bool(files) and not row.roundIds)
+    ):
+        raise ValueError("历史批次与汇总不一致")
+    body = detail.model_dump_json()
+    if len(body.encode()) > 4194304:
+        raise ValueError("单轮目录超出上限")
+    return row.model_dump_json(), body
+
+
 def register(team_id: str, records: list[tuple[Record, Details]]) -> None:
-    """Internal import only. Validate all rows before committing the batch."""
-    packed = []
-    seen = set()
+    """Internal import only. Validate all rows and conflicts before committing."""
+    prepared: dict[int, tuple[Record, Details, str, str]] = {}
     for row, detail in records:
-        files = [f for run in detail.runs for f in run.files]
-        if (
-            row.number in seen or detail.teamId != team_id or detail.number != row.number
-            or row.runs != len(detail.runs) or row.files != len(files)
-            or row.logs != sum(f.kind == "log" for f in files)
-            or row.checkpoints != sum(f.kind == "checkpoint" for f in files)
-            or (row.level == "indexed") != bool(row.roundIds)
-            or (row.level == "located") != (bool(files) and not row.roundIds)
-        ):
-            raise ValueError("历史批次与汇总不一致")
-        seen.add(row.number)
-        body = detail.model_dump_json()
-        if len(body.encode()) > 4194304:
-            raise ValueError("单轮目录超出上限")
-        packed.append((team_id, row.number, row.model_dump_json(), body))
+        summary, body = _validated_entry(team_id, row, detail)
+        previous = prepared.get(row.number)
+        if previous is not None:
+            previous_row, previous_detail, _, _ = previous
+            if previous_row.source != row.source:
+                raise ValueError(
+                    f"历史索引来源冲突（批内）：团队 {team_id!r} 第 {row.number} 号记录"
+                    f"同时来自来源 {previous_row.source!r} 和 {row.source!r}"
+                )
+            if previous_row != row or previous_detail != detail:
+                raise ValueError(
+                    f"历史索引批内冲突：团队 {team_id!r} 第 {row.number} 号记录内容不一致"
+                )
+            continue
+        prepared[row.number] = (row, detail, summary, body)
     path = _path(team_id)
     if path.is_symlink() or path.parent.is_symlink():
         raise ValueError("索引路径异常")
     with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS history (team TEXT, number INTEGER, "
                    "summary TEXT NOT NULL, details TEXT NOT NULL, PRIMARY KEY(team,number))")
-        db.executemany(
-            "INSERT INTO history VALUES (?,?,?,?) ON CONFLICT(team,number) DO UPDATE "
-            "SET summary=excluded.summary,details=excluded.details", packed,
-        )
+        packed = []
+        for number, (row, _, summary, body) in prepared.items():
+            existing = db.execute(
+                "SELECT summary, details FROM history WHERE team=? AND number=?",
+                (team_id, number),
+            ).fetchone()
+            if existing is None:
+                packed.append((team_id, number, summary, body))
+                continue
+            try:
+                current = Record.model_validate_json(existing[0])
+            except ValidationError as error:
+                raise ValueError(
+                    f"历史索引现有记录格式无效：团队 {team_id!r} 第 {number} 号记录"
+                ) from error
+            if current.source != row.source:
+                raise ValueError(
+                    f"历史索引来源冲突：团队 {team_id!r} 第 {number} 号记录已由来源 "
+                    f"{current.source!r} 登记，拒绝来源 {row.source!r} 覆盖"
+                )
+            if existing[0] == summary and existing[1] == body:
+                continue
+            packed.append((team_id, number, summary, body))
+        if packed:
+            db.executemany(
+                "INSERT INTO history VALUES (?,?,?,?) ON CONFLICT(team,number) DO UPDATE "
+                "SET summary=excluded.summary,details=excluded.details", packed,
+            )

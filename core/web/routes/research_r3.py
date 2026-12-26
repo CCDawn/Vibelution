@@ -30,6 +30,7 @@ from core.web.routes.research_r3_models import (
     ResearchRoundPackageResponse,
 )
 from core.web.services import (
+    research_evidence,
     research_handoff,
     research_history_index,
     research_ledger_projection,
@@ -220,6 +221,15 @@ def research_r3_handoff(request: Request, team_id: str) -> dict[str, Any]:
             research_r4=getattr(request.app.state, "research_r4", None),
         )
     )
+
+
+@router.post("/teams/{team_id}/research-r3/evidence")
+def research_evidence_search(
+    team_id: str, payload: research_evidence.EvidenceQuery,
+) -> research_evidence.EvidencePage:
+    """Keep draft task text out of URLs and access logs."""
+    _ensure_team_exists(team_id)
+    return _run(lambda: research_evidence.read_evidence(team_id, payload))
 
 
 @router.get("/teams/{team_id}/research-r3/history")

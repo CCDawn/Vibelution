@@ -6,6 +6,7 @@ import type { Team } from "../../../api/types";
 import { useShellI18n } from "../../../i18n/useShellI18n";
 import { WorkflowDesignFields, WorkflowDesignFooter, WorkflowInspectorFrame } from "./WorkflowInspector";
 import { WorkflowWorkspaceLoading } from "./WorkflowWorkspaceLoading";
+import { TaskEvidence } from "../TeamEvidence";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { agentCenterConfigRoute } from "../../agentCenterRoutes";
 import { workflowTeamParams } from "./workspaceRouteModel";
@@ -53,6 +54,7 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const [launchFlow, setLaunchFlow] = useState<Flow | null>(null);
     const [launchTeamId, setLaunchTeamId] = useState("");
     const [launchKey, setLaunchKey] = useState("");
+    const firstOwner = launchFlow?.steps.find(step => step.kind === "agent")?.owner || "";
     const [values, setValues] = useState<Record<string, string>>({});
     const [formError, setFormError] = useState("");
     const [notice, setNotice] = useState("");
@@ -185,6 +187,11 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
         setLaunchFlow(null); }} title={isZh ? "开始一次运行" : "Start a run"} description={launchFlow?.name} size="lg" footer={<><VButton density="normal" onClick={() => setLaunchFlow(null)}>取消</VButton><VButton type="submit" form="launch-form" density="normal" variant="primary" className={primary} isPending={workspace.pending} isDisabled={workspace.pending} icon={<Play size={14}/>}>开始运行</VButton></>}>
       <form id="launch-form" onSubmit={event => { event.preventDefault(); startRun(); }} className={styles.grid6}>
         {launchFlow?.fields.map(item => <div key={item.id} className={styles.grid5}><label htmlFor={`run-${item.id}`} className={styles.text7}>{item.label}{item.required && <span className={styles.text8} aria-label={isZh ? "必填" : "Required"}>*</span>}</label>{item.kind === "paragraph" ? <VTextarea id={`run-${item.id}`} aria-label={item.label} aria-required={item.required} value={values[item.id] || ""} onChange={event => updateValue(item.id, event.target.value)} rows={4} placeholder={`请输入${item.label}`} className={styles.text9}/> : item.kind === "select" ? <VSelect id={`run-${item.id}`} aria-label={item.label} selectedKey={values[item.id] || null} placeholder={`请选择${item.label}`} options={item.options.map(option => ({ id: option, label: option }))} onSelectionChange={key => updateValue(item.id, String(key))}/> : <VInput id={`run-${item.id}`} aria-label={item.label} aria-required={item.required} value={values[item.id] || ""} onChange={event => updateValue(item.id, event.target.value)} placeholder={`请输入${item.label}`} className={field}/>}</div>)}
+        {launchFlow && launchTeamId === team.teamId && launchFlow.fields.some(item => item.id === "goal") &&
+          <TaskEvidence key={team.teamId} teamId={team.teamId} zh={isZh} goal={values.goal || ""}
+            agentId={firstOwner} agentName={ownerName(firstOwner)} sources={values.sources || ""}
+            onChange={launchFlow.fields.some(item => item.id === "sources" && item.kind === "paragraph")
+              ? value => updateValue("sources", value) : undefined} />}
         {launchFlow?.fields.length === 0 && <p className={[styles.text6, muted].filter(Boolean).join(" ")}>此流程无需额外输入，可以直接开始。</p>}
         {(formError || workspace.error) && <p role="alert" className={styles.surface3}>{formError || workspace.error}</p>}
       </form>
