@@ -201,7 +201,8 @@ export function PlatformVersionRoute() {
         </VDenseRow>
         {data && cadence ? (
           <p className={styles.cadenceNote}>
-            {copy.cadence}: {cadence.patchPerMinor} × PATCH → MINOR · {cadence.minorPerMajor} × MINOR → MAJOR
+            {lang === "zh" ? "每 " + cadence.patchPerMinor + " 个小版本升一个中版本，每 " + cadence.minorPerMajor + " 个中版本升一个大版本。"
+              : copy.cadence + ": " + cadence.patchPerMinor + " × PATCH → MINOR · " + cadence.minorPerMajor + " × MINOR → MAJOR"}
           </p>
         ) : null}
         {data?.lastError ? (
@@ -228,13 +229,13 @@ export function PlatformVersionRoute() {
               <tbody>
                 {data.entries.map((entry) => (
                   <tr key={`${entry.seq}-${entry.version}`} className={styles.tr}>
-                    <td className={styles.tdMuted}>{entry.seq}</td>
+                    <td className={styles.seq}>{entry.seq}</td>
                     <td className={styles.tdVersion}>
                       {entry.version}
                       <span className={styles.buildBadge}>#{entry.build}</span>
                     </td>
                     <td className={styles.tdMuted}>{kindLabel(entry.kind, lang)}</td>
-                    <td className={styles.tdMuted}>
+                    <td className={styles.summary}>
                       <span className={styles.summaryCell}>{entry.summary || entry.head_subject}</span>
                     </td>
                     <td className={styles.tdTime}>

@@ -282,16 +282,21 @@ export function AgentConversationDirectory({
 
   // Shared default portraits provide no identity cue. Keep distinct portraits
   // and use readable initials for rows sharing the same asset.
-  const repeatedPortraits = useMemo(() => {
+  const { repeatedPortraits, repeatedNames } = useMemo(() => {
+    const names = new Set<string>();
+    const repeatedNames = new Set<string>();
     const seen = new Set<string>();
     const duplicates = new Set<string>();
     for (const agent of agents) {
+      const prefix = Array.from((agent.displayName || "").trim()).slice(0, 2).join("");
+      if (names.has(prefix)) repeatedNames.add(prefix);
+      names.add(prefix);
       const url = agent.avatarImageUrl?.trim();
       if (!url) continue;
       if (seen.has(url)) duplicates.add(url);
       seen.add(url);
     }
-    return duplicates;
+    return { repeatedPortraits: duplicates, repeatedNames };
   }, [agents]);
 
   const renderAgent = (agent: AgentInstance, showRole: boolean) => {
@@ -301,7 +306,10 @@ export function AgentConversationDirectory({
     const active = agentId === activeAgentId;
     const portrait = String(agent.avatarImageUrl || "").trim();
     const avatarUrl = repeatedPortraits.has(portrait) ? "" : portrait;
-    const initials = Array.from(display.name.trim()).slice(0, 2).join("").toLocaleUpperCase()
+    const letters = Array.from(display.name.trim());
+    const prefix = letters.slice(0, 2).join("");
+    const initials = (letters.length >= 4 && repeatedNames.has(prefix) && /^\p{Script=Han}+$/u.test(display.name)
+      ? letters.slice(-2).join("") : prefix).toLocaleUpperCase()
       || avatarInitials(agent.agentCode, display.name, agentId);
     const activityTone = activityByAgentId.get(agentId) || "none";
     const activityLabel = sessionActivityLabel(activityTone, lang);

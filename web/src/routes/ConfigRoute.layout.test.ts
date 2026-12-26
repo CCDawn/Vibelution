@@ -95,7 +95,9 @@ describe("ConfigRoute layout contract", () => {
     const cssSource = readFileSync(resolve(import.meta.dirname, "ConfigSettingsWorkbench.css"), "utf8");
 
     expect(cssSource).not.toContain(":not(.modelPage)");
-    expect(cssSource).toContain('[data-vui-recipe="config-settings-workbench"].page { height: auto !important; min-height: 0 !important; overflow: visible !important; }');
+    expect(cssSource).toContain('[data-vui-recipe="config-settings-workbench"].page { height: 100% !important; min-height: 0 !important; overflow: auto !important; }');
+    expect(cssSource).toContain(".mobileCategory > .searchLabel { display: none; }");
+    expect(cssSource).not.toContain(".mobileCategory > span { display: none; }");
     expect(cssSource).toContain(".settingsSplit[data-vui=\"split-workspace\"] { display: flex !important; flex-direction: column !important; height: auto !important; overflow: visible !important; }");
     expect(cssSource).toContain("width: 100% !important; max-width: none !important; flex: 0 0 auto !important; flex-basis: auto !important; height: auto !important; min-height: 0 !important; overflow: visible !important;");
     expect(cssSource).toContain(".searchStack { grid-column: 1 / -1; grid-row: 2; min-width: 0; }");

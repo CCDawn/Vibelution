@@ -90,7 +90,7 @@ function renderWithQuery(node: React.ReactElement) {
 
 describe("AgentConversationDirectory", () => {
   it("uses names for repeated placeholder portraits but retains a distinct portrait", () => {
-    const agents = ["翻译", "审阅", "写作"].map((displayName, i) => agent({
+    const agents = ["资料翻译", "资料审阅", "写作"].map((displayName, i) => agent({
       agentId: "person-" + i, agentCode: "A10" + i, displayName,
       avatarImageUrl: i === 2 ? "/my-photo.png" : "/placeholder.png",
     }));

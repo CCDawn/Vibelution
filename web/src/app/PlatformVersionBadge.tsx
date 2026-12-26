@@ -85,7 +85,7 @@ export function PlatformVersionBadge({ health, lang = "zh", freshnessAction }: P
       ) : null}
     </VButton>}>
       <div className={styles.detail}>
-        <strong>{label} · v{version}</strong>
+        <strong>{en ? "Platform evolution" : "平台演进版本"} · v{version}</strong>
         <span>{en ? "Build" : "构建序号"} {build} · {en ? "Patch progress" : "小版本进度"} {patch}/{perMinor}</span>
         {serving.release ? <span data-serving-release={serving.release}>{en ? "Interface" : "前端版本"} {serving.release}</span> : null}
         {serving.startedAt ? <span>{en ? "Started" : "启动时间"} {serving.startedAt}</span> : null}
