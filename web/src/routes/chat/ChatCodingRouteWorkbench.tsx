@@ -49,7 +49,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { shouldWaitForChatStartupRestore, useChatSessionDetailQueries } from "./useChatSessionDetailQueries";
 import { useReportWorkbenchStartupReady } from "../../app/workbenchStartupReady";
 import { useChatSessionWarmup } from "./useChatSessionWarmup";
-import { listArchivedChatSessions } from "../../api/sessionArchive";
 import {
   listVirtualHumanCompanionBindings,
   listVirtualHumanCompanionActivity,
@@ -127,7 +126,6 @@ import {
 import {
   loadSessionListPreferences,
   saveSessionListPreferences,
-  sessionListSortQueryValue,
   type SessionListPreferences,
 } from "./sessionListPreferences";
 import { isTempSessionId } from "../sessionOptimisticIds";
@@ -148,12 +146,8 @@ import {
   agentDisplayInfo,
   sessionAgentDisplayInfo,
 } from "../agentDisplay";
-import { directoryTeamBlockIds } from "../agentConversationDirectoryModel";
 import { teamWorkspaceRoute } from "../teams/researchWorkspaceModel";
-import {
-  isSessionArchived,
-  useConversationIndexModel,
-} from "../conversationIndexModel";
+import { isSessionArchived } from "../conversationIndexModel";
 import {
   activeTurnTerminalRefreshKey,
   isActiveTurnSettledByDetail,
@@ -245,12 +239,10 @@ import { useChatSelectionPersistence } from "./useChatSelectionPersistence";
 import { useChatWorkspaceLifecycle } from "./useChatWorkspaceLifecycle";
 import { useChatSessionDetailMutations } from "./useChatSessionDetailMutations";
 import { useChatWorkspaceActions } from "./useChatWorkspaceActions";
-import { useChatSessionBulkSelection } from "./useChatSessionBulkSelection";
 import { useChatWorkbenchConfirmDialog } from "./useChatWorkbenchConfirmDialog";
 import { useChatVisibleSessionCatalog } from "./useChatVisibleSessionCatalog";
 import { mergeArchivedSessionSummaries } from "./chatVisibleSessionCatalogModel";
 import { useChatAgentSessionTabs } from "./useChatAgentSessionTabs";
-import { useChatSessionIndexRailModel } from "./useChatSessionIndexRailModel";
 import { useChatGroupRoomChromeModel } from "./useChatGroupRoomChromeModel";
 import { useChatAgentDirectoryMaps } from "./useChatAgentDirectoryMaps";
 import { useChatIndexDerivedState } from "./useChatIndexDerivedState";
@@ -464,8 +456,6 @@ export function ChatCodingRouteWorkbench() {
   useEffect(() => {
     saveSessionListPreferences(sessionListPrefs);
   }, [sessionListPrefs]);
-  const sessionListSort = sessionListSortQueryValue(sessionListPrefs.sortBy);
-  const [railSectionCollapsed, setRailSectionCollapsed] = useState<Record<string, boolean>>({});
   const composerFocusSequenceRef = useRef(0);
   const [composerFocusRequest, setComposerFocusRequest] = useState({ sessionId: "", signal: "" });
   const requestSessionComposerFocus = useCallback((sessionId: string) => {
@@ -854,12 +844,7 @@ export function ChatCodingRouteWorkbench() {
   const projectBusActive = chatRouteSelection.kind === "project_bus";
   const groupPanelActive = Boolean(activeGroupRoomId);
   const standardGroupRoomActive = groupPanelActive && !projectBusActive;
-  const {
-    collapsedConversationGroups,
-    rightIndexPanel,
-    setRightIndexPanel,
-    toggleConversationGroup,
-  } = useChatConversationIndexChrome({ standardGroupRoomActive });
+  const { rightIndexPanel, setRightIndexPanel } = useChatConversationIndexChrome({ standardGroupRoomActive });
   const directSessionPanelActive = Boolean(activeSessionId) && !groupPanelActive;
   const sessionQueryText = sessionFilter.trim();
   const [directSessionBackgroundSyncActive, setDirectSessionBackgroundSyncActive] = useState(false);
@@ -1133,7 +1118,7 @@ export function ChatCodingRouteWorkbench() {
     chatSecondaryPollPolicy,
     chatLiveQueryPolicy,
     sessionQueryText,
-    sessionListSort,
+    sessionListSort: "updatedAt_desc",
     activeSessionId: activeSessionId || "",
     activeGroupRoomId,
     expandedGroupAgentSessionIds,
@@ -1345,7 +1330,6 @@ export function ChatCodingRouteWorkbench() {
     deleteGroupRoomMutation,
     resetGroupRoomMutation,
     deleteSessionMutation,
-    bulkDeleteSessionsMutation,
     clearSessionHistoryMutation,
     renameSessionMutation,
     addSessionToReviewMutation,
@@ -1466,7 +1450,6 @@ export function ChatCodingRouteWorkbench() {
   });
   const teams = teamsQuery.data?.teams ?? [];
   const {
-    linkedTeamRoomIds,
     activeGroupTeam,
     activeGroupTeamOwned,
     availableGroupParticipants,
@@ -1972,7 +1955,7 @@ export function ChatCodingRouteWorkbench() {
     : "";
   const sessionsErrorMessage = sessionsQuery.isError
     ? describeError(sessionsQuery.error, t("loadFailed"))
-    : archiveError;
+    : "";
   const cacheDetailViewModel = useMemo(
     () => buildChatCacheDetailViewModel({
       detail,
@@ -2546,12 +2529,6 @@ export function ChatCodingRouteWorkbench() {
     pendingArchiveAgentIds,
   });
 
-  const rawSessionsWithArchived = useMemo(() => {
-    if (!showArchivedSessions || archivedSessions.length === 0) {
-      return rawSessionsQuery.data;
-    }
-    return mergeArchivedSessionSummaries(rawSessionsQuery.data, archivedSessions);
-  }, [archivedSessions, rawSessionsQuery.data, showArchivedSessions]);
   useEffect(() => {
     if (!requestedSessionId || requestedCompanionId || requestedRoomId || !requestedCompanionAgentId) {
       return;
@@ -2687,7 +2664,6 @@ export function ChatCodingRouteWorkbench() {
   }, [agentKnowledgeBasesQuery.data, agentKnowledgeItemsQuery.data, detail, t]);
 
   const {
-    rightIndexSessions,
     agentSessionTabs,
   } = useChatAgentSessionTabs({
     queryClient,
@@ -2785,32 +2761,6 @@ export function ChatCodingRouteWorkbench() {
     resolveModelLabel,
     avatarImageUrlFrom,
   });
-  const {
-    filteredConversations,
-    filteredStandaloneGroupConversations,
-    filteredTeams,
-    groupedConversations,
-    searchHasTerm,
-  } = useConversationIndexModel({
-    agents: agentsQuery.data,
-    conversations: conversationsQuery.data,
-    includeArchivedSessions: showArchivedSessions,
-    lang,
-    linkedTeamRoomIds,
-    rawSessions: rawSessionsWithArchived,
-    rightIndexSessions,
-    sessionFilter,
-    sessionsById,
-    teams,
-  });
-  const directoryTeamIds = useMemo(() => directoryTeamBlockIds(teams), [teams]);
-  const {
-    groupedGroupConversations,
-    groupedGroupConversationCount,
-  } = useChatSessionIndexRailModel({
-    groupedConversations,
-    directoryTeamIds,
-  });
   useRemainingPages(!financeSurface, rawSessionsQuery);
   const teamRoomsByTeamId = useMemo(() => {
     const roomsByTeamId = new Map<string, ConversationSummary[]>();
@@ -2824,25 +2774,6 @@ export function ChatCodingRouteWorkbench() {
     }
     return roomsByTeamId;
   }, [conversationsQuery.data]);
-  const {
-    selectedBulkSessionIds,
-    selectedBulkSessions,
-    allVisibleSessionsSelected,
-    bulkSessionPending,
-    sessionBulkNotice,
-    sessionBulkCopy,
-    clearBulkSessions,
-    selectVisibleBulkSessions,
-    toggleBulkSession,
-    bulkRemoveSessions,
-    visibleDirectSessionIds,
-  } = useChatSessionBulkSelection({
-    filteredConversations,
-    sessionsById,
-    bulkDeleteSessionsMutation,
-    lang,
-    t,
-  });
   const {
     handleCreateSession,
     handleOpenDirectSession: openDirectSessionRoute,
@@ -2970,45 +2901,6 @@ export function ChatCodingRouteWorkbench() {
       archive: !isSessionArchived(session),
     });
   }, [sessionArchiveMutation, setSessionContextMenu]);
-  const refreshArchivedSessions = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: queryKeys.sessionArchive() });
-    void queryClient.invalidateQueries({ queryKey: ["sessions", "finance"] });
-    void queryClient.invalidateQueries({ queryKey: ["sessions", "finance-archived"] });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.financialAssistants() });
-  }, [queryClient]);
-  const handleDeleteArchivedSession = useCallback((session: SessionSummary) => {
-    if (sessionBlocksMutation(session)) return;
-    deleteSessionMutation.mutate(
-      { sessionId: session.id },
-      { onSettled: refreshArchivedSessions },
-    );
-  }, [deleteSessionMutation, refreshArchivedSessions]);
-  const handleDeleteAllArchivedSessions = useCallback(() => {
-    void (async () => {
-      const sessionIds: string[] = [];
-      let cursor = "";
-      do {
-        const page = await listArchivedChatSessions({ limit: 200, cursor });
-        for (const item of page.items) {
-          if (!item.id || sessionBlocksMutation(item)) {
-            continue;
-          }
-          sessionIds.push(item.id);
-        }
-        cursor = page.nextCursor || "";
-      } while (cursor);
-      try {
-        for (let index = 0; index < sessionIds.length; index += 100) {
-          await bulkDeleteSessionsMutation.mutateAsync({
-            sessionIds: sessionIds.slice(index, index + 100),
-          });
-        }
-      } finally {
-        refreshArchivedSessions();
-      }
-    })();
-  }, [bulkDeleteSessionsMutation, refreshArchivedSessions]);
-
   const handleTogglePinSession = useCallback((session: SessionSummary) => {
     setSessionContextMenu(null);
     pinSessionMutation.mutate({
@@ -3097,115 +2989,58 @@ export function ChatCodingRouteWorkbench() {
       returnTo: `/chat?session=${encodeURIComponent(session.id)}`,
     }));
   }, [financialAssistants.data, navigate, setSessionContextMenu]);
-  const sessionReportLibraryOpener = (
-    contextMenuSession && financialAssistants.data?.some((item) =>
-      item.agentId === contextMenuSession.agentId && item.knowledgeBaseId)
-  )
-    ? openSessionReportLibrary
-    : undefined;
   const conversationIndexPanel = (
     <ChatConversationIndexPanel
       activeGroupRoomId={activeGroupRoomId}
       activeSessionId={activeSessionId}
       agentContextMenu={agentContextMenu}
       agentRenameDraft={agentRenameDraft}
-      agentsById={agentsById}
       allVisibleSessions={allVisibleSessions}
-      allVisibleSessionsSelected={allVisibleSessionsSelected}
       archiveVisibleAgents={archiveVisibleAgents}
       archivedSessions={archivedSessions}
-      archivedSessionsPending={archivedSessionsQuery.isPending}
+      archivedSessionsPending={archivedSessionsQuery.isPending || (archivedSessionsQuery.hasNextPage && !archivedSessionsQuery.isError)}
+      archiveError={archiveError}
+      onRetryArchive={() => {
+        void (archivedSessionsQuery.isFetchNextPageError ? archivedSessionsQuery.fetchNextPage() : archivedSessionsQuery.refetch());
+      }}
       archivedTotalEstimate={archivedSessionsQuery.data?.totalEstimate ?? 0}
-      beginRenameSession={beginRenameSession}
-      bulkDeleteSessionsMutation={bulkDeleteSessionsMutation}
-      bulkRemoveSessions={bulkRemoveSessions}
-      bulkSessionPending={bulkSessionPending}
       cancelAgentRename={cancelAgentRename}
-      cancelRenameSession={cancelRenameSession}
-      clearBulkSessions={clearBulkSessions}
-      collapsedConversationGroups={collapsedConversationGroups}
-      contextMenuAddToReviewDisabled={contextMenuAddToReviewDisabled}
-      contextMenuAddToReviewPending={contextMenuAddToReviewPending}
       contextMenuAgentArchivePending={contextMenuAgentArchivePending}
-      contextMenuClearHistoryDisabled={contextMenuClearHistoryDisabled}
-      contextMenuClearHistoryPending={contextMenuClearHistoryPending}
-      contextMenuClearHistoryVisible={contextMenuClearHistoryVisible}
-      contextMenuDeleteDisabled={contextMenuDeleteDisabled}
-      contextMenuSession={contextMenuSession}
-      contextMenuSessionId={contextMenuSessionId}
       conversationIndexLoading={conversationIndexLoading}
       createSessionMutation={createSessionMutation}
-      deleteSessionMutation={deleteSessionMutation}
       directoryFilterText=""
-      editingSessionId={editingSessionId}
-      editingSessionTitle={editingSessionTitle}
-      filteredConversations={filteredConversations}
-      filteredStandaloneGroupConversations={filteredStandaloneGroupConversations}
-      filteredTeams={filteredTeams}
       formatConversationIndexTime={formatConversationIndexTime}
-      groupPanelActive={groupPanelActive}
-      groupedGroupConversationCount={groupedGroupConversationCount}
-      groupedGroupConversations={groupedGroupConversations}
-      handleAddSessionToReview={handleAddSessionToReview}
       handleArchiveAgent={handleArchiveAgent}
       handleArchiveSession={handleArchiveSession}
-      handleClearSessionHistory={handleClearSessionHistory}
       handleCreateAgentSession={handleCreateAgentSession}
-      handleDeleteAllArchivedSessions={handleDeleteAllArchivedSessions}
-      handleDeleteArchivedSession={handleDeleteArchivedSession}
-      handleDeleteSession={handleDeleteSession}
       handleOpenAgent={handleOpenAgent}
       handleOpenAgentConfig={handleOpenAgentConfig}
       handleOpenAgentLatestSession={handleOpenAgentLatestSession}
       handleOpenDirectSession={handleOpenDirectSession}
       handleOpenGroupRoom={handleOpenGroupRoom}
-      handlePrefetchDirectSession={handlePrefetchDirectSession}
       handleRenameAgent={handleRenameAgent}
-      handleTogglePinSession={handleTogglePinSession}
       lang={lang}
-      onOpenReportLibrary={sessionReportLibraryOpener}
       openAgentContextMenu={openAgentContextMenu}
-      openSessionAgentConfig={openSessionAgentConfig}
-      openSessionContextMenu={openSessionContextMenu}
-      pinSessionMutation={pinSessionMutation}
-      railSectionCollapsed={railSectionCollapsed}
       renameAgentMutation={renameAgentMutation}
-      renameSessionMutation={renameSessionMutation}
       resolveModelLabel={resolveModelLabel}
       runtimeRunningSessionIds={runtimeRunningSessionIds}
       optimisticRunningSessionIds={optimisticRunningSessionIds}
-      searchHasTerm={searchHasTerm}
-      selectVisibleBulkSessions={selectVisibleBulkSessions}
-      selectedBulkSessionIds={selectedBulkSessionIds}
-      selectedBulkSessions={selectedBulkSessions}
       selectedChatAgentId={selectedChatAgentId}
       sessionArchiveMutation={sessionArchiveMutation}
-      sessionBulkCopy={sessionBulkCopy}
-      sessionBulkNotice={sessionBulkNotice}
       sessionComposerErrors={sessionComposerErrors}
-      sessionContextMenu={sessionContextMenu}
       sessionIdsNeedingApproval={sessionIdsNeedingApproval}
       sessionListPrefs={sessionListPrefs}
       sessionsBlockingError={Boolean(sessionsErrorState.blockingError)}
-      sessionsById={sessionsById}
       sessionsErrorMessage={sessionsErrorMessage}
       sessionsTransientError={Boolean(sessionsErrorState.transientError)}
       setAgentContextMenu={setAgentContextMenu}
       setAgentRenameDraftName={setAgentRenameDraftName}
-      setEditingSessionTitle={setEditingSessionTitle}
-      setRailSectionCollapsed={setRailSectionCollapsed}
-      setSessionContextMenu={setSessionContextMenu}
-      setSessionListPrefs={setSessionListPrefs}
       showArchivedSessions={showArchivedSessions}
       statusLabel={statusLabel}
       submitAgentRename={submitAgentRename}
-      submitRenameSession={submitRenameSession}
       t={t}
       teamRoomsByTeamId={teamRoomsByTeamId}
       teams={teams}
-      toggleBulkSession={toggleBulkSession}
-      toggleConversationGroup={toggleConversationGroup}
-      visibleDirectSessionIds={visibleDirectSessionIds}
     />
   );
 
@@ -3721,7 +3556,7 @@ export function ChatCodingRouteWorkbench() {
                     || (rawSessionsQuery.hasMore && !rawSessionsQuery.isError)
                     || (showArchivedSessions && !archivedSessionsQuery.isError
                       && (archivedSessionsQuery.isPending || archivedSessionsQuery.hasNextPage))}
-                  error={sessionsErrorMessage
+                  error={sessionsErrorMessage || archiveError
                     || (agentsQuery.isError ? describeError(agentsQuery.error, t("loadFailed")) : "")}
                   createPending={createSessionMutation.isPending}
                   createDisabled={!selectedChatAgentId}
@@ -3809,7 +3644,7 @@ export function ChatCodingRouteWorkbench() {
         lang={lang}
         locale={locale}
         t={t}
-        standardGroupRoomActive={standardGroupRoomActive}
+        standardGroupRoomActive={standardGroupRoomActive && !showArchivedSessions}
         rightIndexPanel={rightIndexPanel}
         setRightIndexPanel={setRightIndexPanel}
         availableGroupParticipantCount={availableGroupParticipantCount}

@@ -6,7 +6,6 @@ import {
   normalizeSessionListPreferences,
   normalizeSessionListSortBy,
   saveSessionListPreferences,
-  sessionListSortQueryValue,
 } from "./sessionListPreferences";
 
 function memoryStorage(initial: Record<string, string> = {}) {
@@ -49,11 +48,6 @@ describe("sessionListPreferences", () => {
     });
     expect(normalizeSessionListSortBy("createdAt")).toBe("createdAt");
     expect(normalizeSessionListSortBy(undefined)).toBe("updatedAt");
-  });
-
-  it("maps the sort preference onto backend sort values", () => {
-    expect(sessionListSortQueryValue("updatedAt")).toBe("updatedAt_desc");
-    expect(sessionListSortQueryValue("createdAt")).toBe("createdAt_desc");
   });
 
   it("survives malformed stored JSON", () => {

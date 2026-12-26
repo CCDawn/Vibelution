@@ -8,12 +8,15 @@ import type { SessionListSortBy } from "./sessionListPreferences";
 
 export const ARCHIVED_SESSION_RAIL_COLLAPSED_LIMIT = 20;
 
-function sortStamp(session: SessionSummary, sortBy: SessionListSortBy): number {
-  const raw = sortBy === "createdAt"
-    ? session.createdAt || session.updatedAt || session.lastActive
-    : session.updatedAt || session.lastActive || session.createdAt;
-  const parsed = Date.parse(raw || "");
-  return Number.isFinite(parsed) ? parsed : 0;
+export function archiveSortStamp(session: SessionSummary, sortBy: SessionListSortBy): number {
+  const candidates = sortBy === "createdAt"
+    ? [session.createdAt, session.updatedAt, session.lastActive]
+    : [session.updatedAt, session.lastActive, session.createdAt];
+  for (const value of candidates) {
+    const stamp = value && Date.parse(value);
+    if (stamp && Number.isFinite(stamp)) return stamp;
+  }
+  return 0;
 }
 
 /** Newest first. Ties fall back to title so the order stays stable. */
@@ -22,7 +25,7 @@ export function sortArchivedSessions(
   sortBy: SessionListSortBy,
 ): SessionSummary[] {
   return [...sessions].sort((left, right) => {
-    const delta = sortStamp(right, sortBy) - sortStamp(left, sortBy);
+    const delta = archiveSortStamp(right, sortBy) - archiveSortStamp(left, sortBy);
     if (delta !== 0) {
       return delta;
     }

@@ -1,5 +1,5 @@
 /**
- * Session list display preferences (sort + timeline grouping), persisted in
+ * Archive list display preferences (sort + timeline grouping), persisted in
  * localStorage. Kept separate from the query hook so tests can exercise the
  * pure normalization and the storage round-trip independently.
  */
@@ -18,11 +18,6 @@ export const DEFAULT_SESSION_LIST_PREFERENCES: SessionListPreferences = {
 };
 
 const SESSION_LIST_PREFERENCES_STORAGE_KEY = "vibelution.sessionList.preferences.v1";
-
-/** Backend sort value for the session index query. */
-export function sessionListSortQueryValue(sortBy: SessionListSortBy): string {
-  return sortBy === "createdAt" ? "createdAt_desc" : "updatedAt_desc";
-}
 
 export function normalizeSessionListSortBy(value: unknown): SessionListSortBy {
   return value === "createdAt" ? "createdAt" : "updatedAt";

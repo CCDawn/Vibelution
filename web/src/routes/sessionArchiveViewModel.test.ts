@@ -158,17 +158,18 @@ describe("session archive UI wiring", () => {
     expect(archiveCopySource).toContain("关闭归档");
   });
 
-  it("keeps the archived view wired without a separate rail", () => {
+  it("replaces the Agent directory only during explicit archive browsing", () => {
     expect(workbenchSource).toContain("sessionArchiveMutation");
     expect(sessionMutationsSource).toContain("archiveChatSession");
     expect(sessionMutationsSource).toContain("unarchiveChatSession");
     expect(workbenchSource).toContain("handleArchiveSession");
     expect(workbenchSource).toContain("includeArchivedSessions: showArchivedSessions");
-    expect(workbenchSource).toContain("rawSessionsWithArchived");
+    expect(workbenchSource).toContain("mergeArchivedSessionSummaries(base, archivedSessions)");
     expect(workbenchSource).toContain("onArchive={handleArchiveSession}");
-    expect(workbenchSource).toContain('queryKey: queryKeys.sessionArchive()');
-    expect(indexPanelSource).not.toContain("<ArchivedSessionRail");
-    expect(indexPanelSource).toContain("showArchivedSessions ? null : <>");
+    expect(sessionMutationsSource).toContain('queryKey: queryKeys.sessionArchive()');
+    expect(workbenchSource).not.toContain("sessionListSortQueryValue");
+    expect(indexPanelSource).toContain("if (showArchivedSessions)");
+    expect(indexPanelSource).toContain("onUnarchive={handleArchiveSession}");
     expect(workbenchSource).not.toContain("readOnly: variables.archive");
     expect(toolbarSource).toContain('data-vui="chat-session-timeline-toggle"');
   });

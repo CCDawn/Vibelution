@@ -22,6 +22,16 @@ function session(id: string, updatedAt: string, createdAt = updatedAt): SessionS
 }
 
 describe("archived session rail model", () => {
+  it("uses the chosen date, falls back for legacy rows, and does not reorder its input", () => {
+    const recent = session("recent", "2026-11-03", "2026-01-01");
+    const created = session("created", "2026-10-14", "2026-10-14");
+    const legacy = session("legacy", "2026-08-03", "invalid");
+    const rows = [legacy, recent, created];
+    expect(sortArchivedSessions(rows, "updatedAt")).toEqual([recent, created, legacy]);
+    expect(sortArchivedSessions(rows, "createdAt")).toEqual([created, legacy, recent]);
+    expect(rows).toEqual([legacy, recent, created]);
+  });
+
   it("sorts by the rail preference and keeps the collapsed page at 20", () => {
     const sessions = Array.from({ length: 21 }, (_, index) => session(
       `s-${index}`,
