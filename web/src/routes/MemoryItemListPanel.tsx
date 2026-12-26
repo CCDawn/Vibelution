@@ -96,6 +96,9 @@ export function MemoryItemListPanel({
         const sourcePath = item.path || item.source;
         const sourceFileLabel = compactPathLabel(sourcePath);
         const statusLabel = item.inPrompt ? copy.inPrompt : item.agentVisible ? copy.canUse : copy.manualOnly;
+        const accessBadge = item.exists ? (
+          <VStatusChip tone={statusTone(item.agentVisible, item.inPrompt)}>{statusLabel}</VStatusChip>
+        ) : null;
         const managedStateBadges = (
           <>
             {item.managedState?.userManaged ? <VStatusChip tone="neutral">{copy.userManaged}</VStatusChip> : null}
@@ -131,7 +134,7 @@ export function MemoryItemListPanel({
             <span className={styles.manageItemFooter}>
               <span className={styles.manageItemSummary}>{item.summary}</span>
               <span className={styles.manageItemBadges}>
-                <VStatusChip tone={statusTone(item.agentVisible, item.inPrompt)}>{statusLabel}</VStatusChip>
+                {accessBadge}
                 {managedStateBadges}
               </span>
             </span>
@@ -149,7 +152,7 @@ export function MemoryItemListPanel({
             <span className={styles.itemPath}>{sourcePath}</span>
             <span className={styles.itemSummary}>{item.summary}</span>
             <span className={styles.itemBadges}>
-              <VStatusChip tone={statusTone(item.agentVisible, item.inPrompt)}>{statusLabel}</VStatusChip>
+              {accessBadge}
               {managedStateBadges}
               {channelPills(item).map((pill) => (
                 <span key={`${item.id}:${pill.label}`} className={styles.channelPill} title={pill.hint}>

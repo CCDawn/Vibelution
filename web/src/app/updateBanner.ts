@@ -150,8 +150,8 @@ export function assistantHostReloadBannerCopy(lang: string): { title: string; de
 /** Shown after a reload attempt was refused because the host is busy. */
 export function assistantHostBusyNote(lang: string): string {
   return lang === "en"
-    ? "The personal assistant is working; it will reload automatically once idle."
-    : "个人助理正在处理任务，结束后会自动重载。";
+    ? "The assistant is busy. It will try to reload when idle. You can also retry later."
+    : "个人助理正在处理任务。空闲后会尝试自动重载，也可稍后手动重试。";
 }
 
 /** Shown after an explicit reload attempt failed for a non-busy reason. */
@@ -317,18 +317,25 @@ function updateBannerStorage(): Storage | null {
   }
 }
 
-export function readStoredUpdateBannerDismissedHead(): string {
+/** A shell notice has its own target identity. A backend refresh must not unmute it. */
+export function shellUpdateNoticeId(data: LauncherFreshness | undefined): string {
+  return JSON.stringify([data?.availableBuild?.id, data?.diskHeadCommit || data?.headCommit || data?.headShort]);
+}
+
+export const SHELL_NOTICE_KEY = "vibelution.workbench.dismissed-shell.v1";
+
+export function readStoredUpdateBannerDismissedHead(key = UPDATE_BANNER_DISMISSED_STORAGE_KEY): string {
   try {
-    return String(updateBannerStorage()?.getItem(UPDATE_BANNER_DISMISSED_STORAGE_KEY) ?? "").trim();
+    return String(updateBannerStorage()?.getItem(key) ?? "").trim();
   } catch {
     // Storage unavailable: treat as no dismissal for this visit.
     return "";
   }
 }
 
-export function storeUpdateBannerDismissedHead(head: string): void {
+export function storeUpdateBannerDismissedHead(head: string, key = UPDATE_BANNER_DISMISSED_STORAGE_KEY): void {
   try {
-    updateBannerStorage()?.setItem(UPDATE_BANNER_DISMISSED_STORAGE_KEY, String(head ?? "").trim());
+    updateBannerStorage()?.setItem(key, String(head ?? "").trim());
   } catch {
     // The in-memory dismissal state still covers this page visit.
   }

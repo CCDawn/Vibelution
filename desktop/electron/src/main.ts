@@ -723,6 +723,14 @@ function requestOpenLauncherFromAssistant(target: AssistantLauncherEntryTarget =
       await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncher();
       launcherAssistantWindow?.hideFloat();
     },
+    presentProjects: async () => {
+      await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncherProjects();
+      launcherAssistantWindow?.hideFloat();
+    },
+    presentConversation: async () => {
+      await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncherConversation();
+      launcherAssistantWindow?.hideFloat();
+    },
     presentModelConnection: async () => {
       await (windowProvider ?? standaloneAssistantLauncherProvider()).openLauncherModelConnection();
       launcherAssistantWindow?.hideFloat();
@@ -746,7 +754,7 @@ function assistantBrowserOwner(): AssistantBrowser {
 }
 
 async function requestOpenAssistantBrowserWorkspace(): Promise<void> {
-  await requestOpenLauncherFromAssistant();
+  await requestOpenLauncherFromAssistant("conversation");
   const window = assistantBrowserWindow();
   if (!window) throw new Error("BROWSER_UNAVAILABLE");
   if (window.webContents.isLoadingMainFrame()) {
@@ -1024,8 +1032,8 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
       migrationDialog.current = controller;
       void dialog.showMessageBox({ type: "info", title: "个人助理正在准备",
         message: "正在等待当前工作完成并处理迁移，个人助理会自动继续。",
-        detail: "也可以打开 Launcher，或退出并安全停止迁移。",
-        buttons: ["继续等待", "打开 Launcher", "退出"], cancelId: 0, noLink: true, signal: controller.signal,
+        detail: "也可以打开启动器，或退出并安全停止迁移。",
+        buttons: ["继续等待", "打开启动器", "退出"], cancelId: 0, noLink: true, signal: controller.signal,
       }).then(({ response }) => {
         if (controller.signal.aborted || shutdownApproved) return;
         if (response === 1) void requestOpenLauncherFromAssistant().catch(() => console.warn("ASSISTANT_LAUNCHER_UNAVAILABLE"));
@@ -1040,7 +1048,7 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
       open: () => { if (launcherAssistantWindow) void launcherAssistantWindow.open().then(() => flushAssistantMigrationFeedback?.()).catch(() => console.warn("ASSISTANT_WINDOW_FAILED"));
         else showMigrationWait(true); },
       openLauncher: () => { void requestOpenLauncherFromAssistant().catch(() => {
-        void dialog.showMessageBox({ type: "error", title: "Launcher 暂不可用",
+        void dialog.showMessageBox({ type: "error", title: "启动器暂不可用",
           message: "未能打开项目管理，请确认选择的是可用的 Vibelution 项目目录后重试。" });
       }); },
       quit: () => { if (!assistantOnly) { void requestDesktopShellExit().catch(() => console.warn("ASSISTANT_STOP_FAILED")); return; }
@@ -1678,7 +1686,8 @@ function startLauncherAssistant(paths: DesktopPaths): Promise<void> {
           });
         }
         launcherAssistantWindow = new AssistantWindow(paths, host, () => shutdownApproved,
-          requestOpenLauncherFromAssistant, () => requestOpenLauncherFromAssistant("modelConnection"));
+          requestOpenLauncherFromAssistant, () => requestOpenLauncherFromAssistant("modelConnection"),
+          () => requestOpenLauncherFromAssistant("conversation"), () => requestOpenLauncherFromAssistant("projects"));
         // Resident host session-event pump: light envelopes only, fanned out to
         // the float and the launcher control window. Host retirement aborts the
         // leased generation signal and the pump re-leases the next generation;
@@ -2083,6 +2092,8 @@ ipcMain.handle(IPC_CHANNELS.assistantInvoke, async (event, payload: unknown) => 
     return await invokeAssistant(event, payload, {
       host,
       openLauncher: requestOpenLauncherFromAssistant,
+      openLauncherConversation: () => requestOpenLauncherFromAssistant("conversation"),
+      openLauncherProjects: () => requestOpenLauncherFromAssistant("projects"),
       openLauncherModelConnection: () => requestOpenLauncherFromAssistant("modelConnection"),
       isWorkbenchSender: isWorkbenchMainSender,
       isLauncherControlSender: candidate => candidate === sender && isTrustedLauncherControlFrame(event),

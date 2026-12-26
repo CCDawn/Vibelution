@@ -10,7 +10,7 @@ import styles from "./LauncherUpdateTopbar.styles";
 import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
 import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useRetireLauncherUpdates, useUpdateFreshnessFocus } from "./updateFreshness";
 
-export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onDefer?: () => void }) {
+export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "en"; onDefer?: () => void; onBack?: () => void }) {
   const zh = lang === "zh";
   const canRestart = hasLauncherIpcBridge();
   const [confirming, setConfirming] = useState(false);
@@ -69,7 +69,7 @@ export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onD
     || (settledAfterAcceptance && hasUpdate ? (zh ? "更新未完成，Launcher 仍在运行旧版本。请重试。" : "The update did not finish. Launcher is still running the previous version. Please retry.") : "");
   const unknown = freshnessQuery.isError || (!hasUpdate && !verifiedCurrent);
   const checking = freshnessQuery.isFetching && unknown;
-  const { caution, range, notice } = updateImpact(freshness, zh);
+  const { caution, unknown: workUnknown, range, notice } = updateImpact(freshness, zh);
   const updatePhase = freshness?.updateInProgress === true ? freshness.updatePhase : undefined;
   const phaseStatus = updatePhase === "checking" ? (zh ? "正在检查更新" : "Checking for updates")
     : updatePhase === "desktop" ? (zh ? "正在准备桌面程序" : "Preparing the desktop app")
@@ -87,7 +87,7 @@ export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onD
           : hasUpdate ? (freshness?.availableBuildState === "not_built"
             ? (zh ? "有更新，待构建" : "Update requires a build") : (zh ? "发现更新" : "Update available"))
             : (zh ? "已是最新版本" : "Up to date");
-  const showRestart = canRestart && !unknown && (hasUpdate || Boolean(failure));
+  const showRestart = canRestart && !unknown && hasUpdate;
   const notes = freshness?.releaseNotes;
   async function validateUpdate() {
     if (updateLock.current || busy || !showRestart) return;
@@ -121,6 +121,12 @@ export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onD
   const now = useNowTick(busy && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0, 1_000, startedAt);
   const elapsedSeconds = typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0
     ? Math.max(0, Math.floor((now - startedAt) / 1_000)) : null;
+
+  if (!canRestart) return <div className={styles.pageContent}>
+    <h2 className={styles.pageStatus}>{zh ? "请在桌面应用中更新" : "Update from the desktop app"}</h2>
+    <p className={styles.metadata}>{hint}</p>
+    {onBack ? <VButton variant="primary" onPress={onBack}>{zh ? "返回工作台" : "Back to workbench"}</VButton> : null}
+  </div>;
 
   return <div className={styles.pageContent}>
     <div role="status" aria-live="polite" className={styles.pageStatus}>{status}</div>
@@ -162,9 +168,16 @@ export function LauncherUpdateTopbar({ lang, onDefer }: { lang: "zh" | "en"; onD
         : <VButton variant="primary" isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton>}
       {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
     </div>
-    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={zh ? "确认更新" : "Confirm update"} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
+    <VConfirmDialog open={confirming} onOpenChange={setConfirming} title={zh ? "更新并重启？" : "Update and restart?"} description={range + (zh ? "。 " : ". ") + notice} confirmLabel={workUnknown ? (zh ? "仍要重启" : "Restart anyway") : (zh ? "确认更新" : "Confirm update")}
+      tone={workUnknown ? "danger" : undefined} cancelLabel={zh ? "取消" : "Cancel"} onConfirm={() => {
       setConfirming(false);
       void validateUpdate();
-    }} />
+    }}>
+      {workUnknown ? <VButton variant="secondary" onPress={() => {
+        setConfirming(false);
+        setReviewChanged(false);
+        void refreshUpdateFreshness(queryClient);
+      }}>{zh ? "重新检测任务" : "Check tasks again"}</VButton> : null}
+    </VConfirmDialog>
   </div>;
 }

@@ -14,14 +14,29 @@ describe("ordinary Agent model authority", () => {
   });
 
   it("displays the bound Agent model without requiring the full choice list", () => {
-    const start = workbenchSource.indexOf("const agentModel = sessionLlmOptions?.model");
+    const start = workbenchSource.indexOf("const sessionModelOptionsError");
     expect(start).toBeGreaterThan(0);
     const modelControls = workbenchSource.slice(start, workbenchSource.indexOf("\n  useEffect", start));
+    expect(modelControls).toContain("describeSessionModelOptionsError(sessionLlmOptionsQuery.error, lang)");
+    expect(modelControls).toContain('const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model"');
+    expect(modelControls).toContain("const agentModel = unboundSessionModel ? null : sessionLlmOptions?.model ?? null");
     expect(modelControls).toContain("model: agentModel");
+    expect(modelControls).toContain("error: sessionLlmOptionsQuery.isError && !unboundSessionModel");
+    expect(modelControls).toContain("SessionModelOptionsRecoveryNotice");
+    expect(modelControls).toContain("const handleOpenAgentModelConfig = useCallback");
+    expect(modelControls).toContain("navigate(sessionModelConfigHref)");
+    expect(modelControls).toContain("onRetry={() => void sessionLlmOptionsQuery.refetch()}");
+    expect(modelControls).toContain('configSection: "models"');
+    expect(modelControls).toContain('returnLabel: "chat"');
+    expect(modelControls).toContain("returnTo: `${location.pathname}${location.search}`");
     expect(modelControls).not.toContain("choices");
     expect(modelControls).not.toContain("onSelectionChange");
     expect(modelControls).not.toContain("setTurnModelSelections");
-    expect(surfaceModelSource).toContain("handleOpenAgentConfig(activeSessionAgent, sessionsById.get(activeSessionId ?? \"\") ?? null)");
+    expect(workbenchSource).toContain("preface: sessionModelRecoveryNotice");
+    expect(surfaceModelSource).toContain("handleOpenAgentModelConfig: () => void");
+    expect(surfaceModelSource).toContain("onOpenAgentModelConfig: !financeSurface && !verifiedCompanionMode && activeSessionAgent");
+    expect(surfaceModelSource).toContain("? handleOpenAgentModelConfig");
+    expect(surfaceModelSource).not.toContain("? () => handleOpenAgentConfig(activeSessionAgent");
     expect(workbenchSource).toContain("useChatSessionDetailQueries({");
     expect(sessionDetailQueriesSource).toContain('refetchOnMount: "always"');
   });

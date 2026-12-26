@@ -10,6 +10,6 @@ export function LauncherUpdatesRoute() {
   const navigate = useNavigate();
   return <VDenseOpsPage hideHeader className={styles.page} bodyClassName={styles.body}>
     <h1 className={styles.title}>{lang === "zh" ? "版本更新" : "Updates"}</h1>
-    <LauncherUpdateTopbar lang={lang} onDefer={() => navigate("/launcher")} />
+    <LauncherUpdateTopbar lang={lang} onBack={() => navigate("/")} onDefer={() => navigate("/launcher")} />
   </VDenseOpsPage>;
 }

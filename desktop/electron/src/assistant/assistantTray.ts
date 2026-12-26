@@ -7,7 +7,7 @@ export function createAssistantTray(sourceRoot: string, actions: { open: () => v
   tray.setToolTip("Vibelution 个人助理");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开个人助理", click: actions.open },
-    { label: "打开 Launcher", click: actions.openLauncher },
+    { label: "打开启动器", click: actions.openLauncher },
     { type: "separator" },
     { label: "退出个人助理", click: actions.quit },
   ]));

@@ -194,7 +194,9 @@ describe("ConversationTurnModelControl", () => {
     expect(renderControl({ loading: true })).not.toContain("Luna 5.6");
     expect(renderControl({ error: true })).toContain("模型读取失败");
     expect(renderControl({ error: true })).not.toContain("Luna 5.6");
-    expect(renderControl({ model: null })).toContain("未绑定模型");
+    const unbound = renderControl({ model: null });
+    expect(unbound).toContain("未绑定模型");
+    expect(unbound).not.toContain("模型读取失败");
   });
 
   it("requires an Agent revision and a valid model maximum before editing", () => {

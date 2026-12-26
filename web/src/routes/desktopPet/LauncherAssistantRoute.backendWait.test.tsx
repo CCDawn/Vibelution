@@ -8,6 +8,8 @@ import { LauncherNotificationProvider, useLauncherNotices, type LauncherNotice }
 import { LauncherAssistantEmbeddedRoute, LauncherAssistantRoute } from "./LauncherAssistantRoute";
 
 vi.mock("./DesktopPetCharacter", () => ({ DesktopPetCharacter: () => createElement("div", { "data-testid": "pet-character" }) }));
+const i18nMock = vi.hoisted(() => ({ lang: "zh" as "zh" | "en" }));
+vi.mock("../../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: i18nMock.lang }) }));
 // Keep the real route and transport validators; only the transcript renderer is
 // replaced with its public composer contract.
 let conversation: ConversationViewProps | undefined;
@@ -35,7 +37,7 @@ function HostedNoticeProbe() { hostedNotices = useLauncherNotices(); return null
 afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined;
   container?.remove(); conversation = undefined; hostedNotices = [];
-  vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers();
+  vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); i18nMock.lang = "zh";
 });
 async function settle() {
   await act(async () => {
@@ -48,19 +50,23 @@ async function renderRoute(options: {
   status?: () => Promise<unknown>;
   missingBridge?: boolean;
   hosted?: boolean;
+  language?: "zh" | "en";
+  onRestart?: (request: Record<string, unknown>) => Promise<unknown> | unknown;
 } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  i18nMock.lang = options.language ?? "zh";
   forbiddenFetch = vi.fn(() => { throw new Error("HTTP is forbidden in this window"); });
   vi.stubGlobal("fetch", forbiddenFetch);
   invoke = vi.fn(async (request: Record<string, unknown>) => {
     switch (request.operation) {
       case "status": return options.status ? options.status() : STATUS;
-      case "config": return { language: "zh" };
+      case "config": return { language: options.language ?? "zh" };
       case "detail": return DETAIL;
       case "approvals": return [];
       case "dispatches": return { dispatches: [] };
       case "operatorAsset": return { schemaVersion: 1, kind: request.kind, image: null, readability: "standard" };
-      case "openLauncher": return { opened: true };
+      case "openLauncher": case "openLauncherConversation": case "openLauncherProjects": return { opened: true };
+      case "restartHost": return options.onRestart ? options.onRestart(request) : { restarted: true, state: "ready" };
       default: throw new Error("unexpected_operation");
     }
   });
@@ -317,7 +323,7 @@ describe("Launcher assistant backend wait", () => {
     expect(pet?.getAttribute("data-waiting")).toBe("backend-unavailable");
     expect(pet?.querySelector('[role="status"]')?.getAttribute("data-notice")).toBe("true");
     expect(pet?.textContent).toContain("个人助理暂不可用，请重试");
-    expect(pet?.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]')?.disabled).toBe(false);
+    expect(pet?.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]')?.disabled).toBe(false);
   });
 
   it("offers Workbench instead of a dead native button when the float URL is opened in a browser", async () => {
@@ -325,7 +331,7 @@ describe("Launcher assistant backend wait", () => {
     const surface = container.querySelector('[data-launcher-assistant-waiting="bridge-unavailable"]');
     expect(surface?.textContent).toContain("请从系统托盘打开启动器");
     expect(surface?.querySelector("button")?.textContent).toContain("返回工作台");
-    expect(container.querySelector('button[aria-label="打开 Launcher"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="打开对话"]')).toBeNull();
   });
 
   it("publishes an enabled Launcher retry for a hung embedded first read and replaces the old request", async () => {
@@ -341,7 +347,7 @@ describe("Launcher assistant backend wait", () => {
     await settle();
     const surface = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
     expect(surface).toBeTruthy();
-    expect(surface?.querySelector("button")).toBeNull();
+    expect([...surface!.querySelectorAll<HTMLButtonElement>("button")].map(button => button.textContent)).toContain("重试");
     const notice = hostedNotices.find(candidate => candidate.id.endsWith(":assistant-reads"));
     expect(notice?.title).toBe("聊天没能刷新");
     const retry = notice?.actions?.find(action => action.id === "refresh");
@@ -355,5 +361,121 @@ describe("Launcher assistant backend wait", () => {
     await act(async () => { resolveStale(STATUS); await Promise.resolve(); });
     await settle();
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+  });
+
+  it("offers an explicit assistant-only restart after host recovery is exhausted, never auto-restarts, and recovers on confirmation", async () => {
+    vi.useFakeTimers();
+    let restarted = false;
+    await renderRoute({
+      status: async () => {
+        if (restarted) return STATUS;
+        throw new Error("ASSISTANT_HOST_UNAVAILABLE");
+      },
+      onRestart: () => { restarted = true; return { restarted: true, state: "ready" }; },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    await settle();
+    const restartCalls = () => invoke.mock.calls.filter(([request]) => request.operation === "restartHost");
+    expect(restartCalls()).toHaveLength(0);
+    const surface = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]')!;
+    expect(surface.textContent).toContain("个人助理后端不可用");
+    expect(surface.textContent).toContain("自动恢复未成功");
+    expect(surface.textContent).toContain("只重启个人助理进程");
+    const retry = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重试");
+    const restart = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重启助理");
+    expect(retry).toBeTruthy();
+    expect(restart).toBeTruthy();
+
+    await act(async () => restart!.click());
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("只重启个人助理？");
+    expect(dialog?.textContent).toContain("重启可能中断个人助理正在处理的请求。工作台和其他项目将继续运行。");
+    const cancel = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "取消")!;
+    await act(async () => cancel.click());
+    await settle();
+    expect(restartCalls()).toHaveLength(0);
+
+    const restartAgain = [...container.querySelectorAll<HTMLButtonElement>('[data-launcher-assistant-waiting="host-unavailable"] button')]
+      .find(button => button.textContent === "重启助理")!;
+    await act(async () => restartAgain.click());
+    await settle();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent === "确认重启助理");
+    expect(confirm).toBeTruthy();
+    const readsBefore = statusCalls();
+    await act(async () => confirm!.click());
+    await settle(); await settle();
+    expect(restartCalls().map(([request]) => request)).toEqual([{ operation: "restartHost", reason: "user_request" }]);
+    expect(statusCalls()).toBeGreaterThan(readsBefore);
+    expect(container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]')).toBeNull();
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+    expect(container.querySelector('[data-launcher-assistant-status-feedback]')?.textContent).toBe("个人助理已重启。");
+    expect(container.textContent).toContain("在的，随时吩咐。");
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+    await settle();
+    expect(restartCalls()).toHaveLength(1);
+  });
+
+  it("shows pending, failure and still-disconnected feedback for a confirmed restart without claiming success", async () => {
+    vi.useFakeTimers();
+    let finishRestart!: (value: unknown) => void;
+    let attempts = 0;
+    await renderRoute({
+      status: async () => { throw new Error("ASSISTANT_HOST_UNAVAILABLE"); },
+      onRestart: () => {
+        attempts += 1;
+        if (attempts === 1) return new Promise(resolve => { finishRestart = resolve; });
+        return { restarted: true, state: "ready" };
+      },
+    });
+    const surface = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]')!;
+    const restart = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重启助理")!;
+    await act(async () => restart.click());
+    await settle();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent === "确认重启助理")!;
+    await act(async () => confirm.click());
+    await settle();
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "restartHost")).toHaveLength(1);
+    expect(container.textContent).toContain("正在重启助理…");
+    await act(async () => finishRestart({ restarted: false, state: "ASSISTANT_HOST_RESTART_FAILED" }));
+    await settle(); await settle();
+    const failed = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]');
+    expect(failed?.textContent).toContain("个人助理未能重新启动，请稍后重试。");
+    const again = [...failed!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重启助理");
+    expect(again?.disabled).toBe(false);
+    await act(async () => again!.click());
+    await settle();
+    const confirmAgain = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(button => button.textContent === "确认重启助理")!;
+    await act(async () => confirmAgain.click());
+    await settle(); await settle();
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "restartHost")).toHaveLength(2);
+    expect(container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]')?.textContent)
+      .toContain("个人助理已重启，但尚未重新连接，请重试。");
+  });
+
+  it("keeps the English retry and confirmed-restart flow explicit", async () => {
+    vi.useFakeTimers();
+    await renderRoute({ language: "en", status: async () => { throw new Error("ASSISTANT_HOST_UNAVAILABLE"); } });
+    const surface = container.querySelector<HTMLElement>('[data-launcher-assistant-waiting="host-unavailable"]')!;
+    expect(surface.textContent).toContain("Assistant backend unavailable");
+    expect(surface.textContent).toContain("Retry the connection");
+    const retry = [...surface.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Retry")!;
+    await act(async () => retry.click());
+    await settle(); await settle();
+    expect(container.querySelector('[data-launcher-assistant-waiting="host-unavailable"]')?.textContent)
+      .toContain("Still unable to reach the personal assistant. Try again shortly.");
+    const restart = [...container.querySelectorAll<HTMLButtonElement>('[data-launcher-assistant-waiting="host-unavailable"] button')]
+      .find(button => button.textContent === "Restart assistant")!;
+    await act(async () => restart.click());
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("Restart the personal assistant only?");
+    expect(dialog?.textContent).toContain("Restarting may interrupt requests the personal assistant is currently handling. Workbench and other projects will keep running.");
+    const cancel = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Cancel");
+    expect(cancel).toBeTruthy();
+    await act(async () => cancel!.click());
   });
 });

@@ -80,6 +80,8 @@ import {
   frontendReloadBannerCopy,
   frontendSwitchRejectedNote,
   readStoredUpdateBannerDismissedHead,
+  SHELL_NOTICE_KEY,
+  shellUpdateNoticeId,
   shouldShowUpdateBanner,
   storeUpdateBannerDismissedHead,
   updateBannerAssistantReloadLabel,
@@ -1549,6 +1551,8 @@ export function AppShell() {
   // frontend-only changes as a reload, and restart prompts only survive when
   // a restart (or shell replacement) is genuinely the minimal action.
   const updateBannerVerdict = codeFreshnessQuery.data?.verdict ?? null;
+  const [dismissedShell, setDismissedShell] = useState(() => readStoredUpdateBannerDismissedHead(SHELL_NOTICE_KEY));
+  const shellTarget = shellUpdateNoticeId(launcherFreshnessQuery.data);
   const launcherShellUpdate = updateRestartTarget(launcherFreshnessQuery.data) === "shell";
   const updatePreparationActive = restartPhase === "preparing";
   const updateBannerDiskHead = codeFreshnessQuery.data?.backend.disk?.head || launcherFreshnessQuery.data?.headShort || "";
@@ -1563,11 +1567,11 @@ export function AppShell() {
     ? { action: "restart_backend" }
     : pageFreshnessAction;
   const effectiveAction = effectiveFreshnessAction.action;
-  const reloadActionActive = effectiveAction === "reload_page";
+  const reloadActionActive = !launcherShellUpdate && effectiveAction === "reload_page";
   // Only the resident assistant host is behind: the page-level action is
   // deliberately "none" (this page needs nothing), so the banner decision
   // reads the layered requiredAction directly instead of effectiveAction.
-  const assistantReloadActionActive = codeFreshnessQuery.data?.requiredAction === "reload_assistant_host";
+  const assistantReloadActionActive = !launcherShellUpdate && codeFreshnessQuery.data?.requiredAction === "reload_assistant_host";
   useEffect(() => {
     if (metaLoadedRelease) return;
     const serving = backendHealthQuery.data?.servingRelease?.trim();
@@ -1582,12 +1586,12 @@ export function AppShell() {
   // A rejected hot switch turns the reload notice into a restart demand even
   // when the layered verdict itself never asked for a restart.
   const switchRejectedRestartDemand = switchAndReloadState === "needsRestart";
-  const updateBannerVisible = updatePreparationActive
-    || launcherShellUpdate
-    || (reloadActionActive && !reloadNoticeDismissed)
+  const updateBannerVisible = updatePreparationActive || (launcherShellUpdate
+    ? dismissedShell !== shellTarget
+    : (reloadActionActive && !reloadNoticeDismissed)
     || (assistantReloadActionActive && !assistantReloadNoticeDismissed)
     || (effectiveAction !== "none" && !reloadActionActive
-      && (legacyBannerChannelActive || switchRejectedRestartDemand));
+      && (legacyBannerChannelActive || switchRejectedRestartDemand)));
   const updateBannerText = updatePreparationActive
     ? updatePreparingBannerCopy(lang)
     : launcherShellUpdate
@@ -1614,7 +1618,9 @@ export function AppShell() {
   const updateBannerRestartActionLabel = updatePreparationActive
     ? updatePreparingBannerActionLabel(lang)
     : updateBannerRestartLabel(lang);
-  const updateBannerDismissActionLabel = updateBannerDismissLabel(lang);
+  const updateBannerDismissActionLabel = launcherShellUpdate
+    ? (lang === "en" ? "Dismiss until the next desktop update" : "下次有新版本时再提醒")
+    : updateBannerDismissLabel(lang);
   const activeWorkRestartNotice = (activeWorkIndicator?.items.length ?? 0) > 0
     ? restartActiveWorkNoticeMessage(lang, activeWorkLabels)
     : "";
@@ -1646,6 +1652,11 @@ export function AppShell() {
           ? assistantHostReloadFailedNote(lang)
           : activeWorkRestartNotice;
   const dismissUpdateBanner = useCallback(() => {
+    if (launcherShellUpdate) {
+      setDismissedShell(shellTarget);
+      storeUpdateBannerDismissedHead(shellTarget, SHELL_NOTICE_KEY);
+      return;
+    }
     if (reloadActionActive) {
       setReloadNoticeDismissed(true);
       return;
@@ -1656,7 +1667,7 @@ export function AppShell() {
     }
     setUpdateBannerDismissedHead(updateBannerDiskHead);
     storeUpdateBannerDismissedHead(updateBannerDiskHead);
-  }, [assistantReloadActionActive, reloadActionActive, updateBannerDiskHead]);
+  }, [assistantReloadActionActive, launcherShellUpdate, reloadActionActive, shellTarget, updateBannerDiskHead]);
   const reloadAssistantHost = useCallback(() => {
     if (assistantReloadState === "pending") return;
     setAssistantReloadState("pending");

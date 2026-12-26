@@ -577,6 +577,7 @@ describe("MemoryRoute layout contract", () => {
     expect(managePanelStyles.manageDetailStack).toContain("[&>.detailPanel]:!h-auto");
     expect(managePanelStyles.manageSourceFilters).toContain("flex-nowrap");
     expect(managePanelStyles.manageSourceFilters).toContain("overflow-x-auto");
+    expect(managePanelStyles.manageSourceFilters).toContain("max-[640px]:flex-wrap");
     expect(managePanelStyles.manageSourceFilters).not.toContain("max-h-[74px]");
     expect(managePanelStyles.filterTabsList).toContain("flex-nowrap");
     expect(managePanelStyles.filterTabsList).toContain("overflow-x-auto");

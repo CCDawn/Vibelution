@@ -107,7 +107,7 @@ describe("Launcher management-permission state", () => {
     write = async () => { throw new Error("ASSISTANT_REQUEST_INVALID"); };
     await act(async () => state.choose("auto_review")); await settle();
     expect(state.value).toBe("request_approval"); expect(state.disabled).toBe(true);
-    expect(state.error).toContain("更新 Launcher");
+    expect(state.error).toContain("更新启动器");
     await act(async () => state.choose("full_access"));
     expect(state.confirmationOpen).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(1);
@@ -121,6 +121,7 @@ describe("Launcher management-permission state", () => {
     expect(state.value).toBe("request_approval"); expect(state.disabled).toBe(false);
     expect(state.error).toBe("权限设置暂不可用，请稍后重试。");
     expect(container.textContent).not.toContain("更新 Launcher");
+    expect(container.textContent).not.toContain("Launcher");
     write = availableWrite;
     await act(async () => state.choose("auto_review")); await settle();
     expect(state.value).toBe("auto_review"); expect(state.disabled).toBe(false); expect(state.error).toBe("");

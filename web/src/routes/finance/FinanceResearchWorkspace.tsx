@@ -7,9 +7,11 @@ import { fetchSessionDetail, querySessions } from "../../api/chat";
 import { createFinancialAssistant, listFinancialAssistants, type FinancialAssistant } from "../../api/financialAssistant";
 import { queryKeys } from "../../api/queryKeys";
 import { fetchFinancialStock, financialMarketKeys, searchFinancialStocks, type StockIdentity, type StockMarketCode, type StockPeriod } from "../../api/financialMarket";
-import type { AssistantConversationTurn, SessionSummary } from "../../api/types";
+import type { AssistantConversationTurn, SessionLlmOptions, SessionSummary } from "../../api/types";
 import { VButton, VDialog, VDropdownMenu, VIconButton, VInput, VRouteLinkButton, VSelect, VSkeleton, VStateSurface, VTabs, VToolbar } from "../../components/vui";
 import { ChatCodingRoute } from "../ChatCodingRoute";
+import { SessionModelOptionsRecoveryNotice } from "../chat/SessionModelOptionsRecoveryNotice";
+import { describeSessionModelOptionsError } from "../chat/sessionModelOptionsError";
 import { ChatComposerSessionReferencesContext } from "../chat/ChatComposerPlusMenu";
 import { financeSessionReferences } from "./financeSessionReferences";
 import { agentCenterConfigRoute } from "../agentCenterRoutes";
@@ -164,6 +166,23 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
   const archivedHistory = useInfiniteQuery({ queryKey: ["sessions", "finance-archived", assistant.agentId], queryFn: ({ signal, pageParam }) => listArchivedChatSessions({ signal, limit: 200, cursor: pageParam || undefined }), enabled: sidebarCollection === "archived" || (area === "reports" && reportCollection === "archived"), initialPageParam: "", getNextPageParam: (page) => page.nextCursor || undefined, staleTime: 15_000, retry: false });
   const archivedRecords = (archivedHistory.data?.pages.flatMap((page) => page.items) ?? []).filter((row) => row.agentId === assistant.agentId && row.archiveState?.status === "archived" && !isSessionDeleteTombstoned(row.id));
   const nativeReady = view?.sessionId === sessionId && view?.agentId === assistant.agentId, currentView = nativeReady ? view : null;
+  const sessionModelOptionsError = currentView?.sessionLlmOptionsError
+    ? describeSessionModelOptionsError(
+      client.getQueryState(queryKeys.sessionLlmOptions(sessionId))?.error ?? undefined,
+      zh ? "zh" : "en",
+    )
+    : null;
+  const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model";
+  const researchConfigLlmOptions: SessionLlmOptions | undefined = unboundSessionModel
+    ? {
+      sessionId,
+      currentModelId: "",
+      currentReasoningEffort: "",
+      model: null,
+      agentId: assistant.agentId,
+      choices: [],
+    }
+    : currentView?.sessionLlmOptions;
   const messages = currentView?.messages ?? EMPTY_FINANCIAL_MESSAGES;
   const report = useMemo(() => projectStockReport(messages, currentView), [messages, currentView?.terminalReason, currentView?.lastTurnStatus, currentView?.lastTurnTerminalTurnId]);
   const stockReport = reportMatchesStock(report, messages, stocks.selected) ? report : null;
@@ -356,7 +375,7 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
   const settings = stocks.workspace.query.data;
   const defaultsApplied = useRef(Boolean(initialDraft));
   useEffect(() => { if (!settings || defaultsApplied.current) return; defaultsApplied.current = true; const profile = settings.profiles.find((row) => row.isDefault); if (profile) { setSelectedProfileId(profile.id); setConfig((current) => ({ ...current, scope: profile.scope, depth: profile.depth, period: profile.period, instructions: profile.instructions })); } }, [settings]);
-  const researchConfig = <>{reflection.isError ? <VStateSurface tone="error" density="compact" title={zh ? "复盘参考读取失败" : "Reflection context unavailable"} actions={<VButton onPress={() => void reflection.refetch()}>{zh ? "重试" : "Retry"}</VButton>}>{reflection.error.message}</VStateSurface> : reflection.data?.items.length ? <span className={styles.small}>{zh ? `本次研究已读取 ${reflection.data.items.length} 条已确认教训` : `${reflection.data.items.length} confirmed lessons loaded`}</span> : null}<FinanceResearchConfig value={config} onChange={editConfig} onStart={startResearch} disabled={researchDisabled || !isValidResearchDate(config.date)} pending={creating || launching} zh={zh} sessionId={nativeReady ? sessionId : undefined} sessionLlmOptions={currentView?.sessionLlmOptions} sessionLlmOptionsLoading={currentView?.sessionLlmOptionsLoading} sessionLlmOptionsError={currentView?.sessionLlmOptionsError} turnModelSelection={currentView?.turnModelSelection} onTurnModelSelectionChange={(selection) => currentView?.onTurnModelSelectionChange?.(sessionId, selection)} agentConfigHref={assistantConfigRoute} /><FinanceResearchProfiles profiles={settings?.profiles ?? []} ready={Boolean(settings)} value={config} onChange={editConfig} selectedProfileId={selectedProfileId} onSelectProfile={setSelectedProfileId} pending={stocks.pending} onSave={(change) => stocks.workspace.update((current) => ({ profiles: change(current.profiles) }))} zh={zh} /></>;
+  const researchConfig = <>{reflection.isError ? <VStateSurface tone="error" density="compact" title={zh ? "复盘参考读取失败" : "Reflection context unavailable"} actions={<VButton onPress={() => void reflection.refetch()}>{zh ? "重试" : "Retry"}</VButton>}>{reflection.error.message}</VStateSurface> : reflection.data?.items.length ? <span className={styles.small}>{zh ? `本次研究已读取 ${reflection.data.items.length} 条已确认教训` : `${reflection.data.items.length} confirmed lessons loaded`}</span> : null}<FinanceResearchConfig value={config} onChange={editConfig} onStart={startResearch} disabled={researchDisabled || !isValidResearchDate(config.date)} pending={creating || launching} zh={zh} sessionId={nativeReady ? sessionId : undefined} sessionLlmOptions={researchConfigLlmOptions} sessionLlmOptionsLoading={currentView?.sessionLlmOptionsLoading} sessionLlmOptionsError={unboundSessionModel ? false : currentView?.sessionLlmOptionsError} turnModelSelection={currentView?.turnModelSelection} onTurnModelSelectionChange={(selection) => currentView?.onTurnModelSelectionChange?.(sessionId, selection)} agentConfigHref={assistantConfigRoute} /><FinanceResearchProfiles profiles={settings?.profiles ?? []} ready={Boolean(settings)} value={config} onChange={editConfig} selectedProfileId={selectedProfileId} onSelectProfile={setSelectedProfileId} pending={stocks.pending} onSave={(change) => stocks.workspace.update((current) => ({ profiles: change(current.profiles) }))} zh={zh} /></>;
   const reportCatalog = (casesOnly = false, reviewsOnly = false) => <FinanceReportsCenter onNewResearch={requestNewResearch} key={casesOnly ? "cases" : reviewsOnly ? "reviews" : "reports"} agentId={assistant.agentId} cases={settings?.reviewCases ?? []} onSaveCases={(change) => stocks.workspace.update((current) => ({ reviewCases: change(current.reviewCases) }))} selectedReport={selectedReport} onSelectedReportChange={(selectedReport) => navigation.update({ selectedReport })} onReportContextChange={setReportContext} pending={stocks.pending} onOpenSession={(id) => routeRef.current.openSession(id, { surface: "chat", replace: false, telemetrySource: "finance_exact_report" })} casesOnly={casesOnly} initialKind={reviewsOnly ? "review" : ""} zh={zh} />;
   const activeGroup = financeWorkspaceGroup(area);
   function navigateArea(next: string) { if (next === "team") setRequestedTeamRunId(""); if (next === "workspace") hydratedSession.current = ""; setAttentionOnly(false); navigation.update({ area: next, ...(next === "workspace" ? { tab: "research" } : {}), ...(next === "review" && reviewTab === "backtest" ? { reviewTab: "trades" } : {}), asideTab: "overview", preparing: false, selectedReport: null }); }
@@ -414,11 +433,17 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
     meta={area === "workspace" && researchKind === "stock" ? researchStock?.ticker : undefined}
     actions={area === "workspace" ? <><VDropdownMenu align="end" trigger={<VIconButton variant="ghost" className={styles.workspacePaneAction} label={zh ? "股票资料与研究设置" : "Stock data and research settings"} icon={<Settings2 size={15} />} />} items={[{ id: "investment", label: zh ? "我的投资条件" : "My investment conditions", onSelect: () => setInvestmentOpen(true) }, { id: "advisor", label: zh ? "回到投资主会话" : "Advisor conversation", onSelect: () => { void newResearch(); } }, { id: "overview", label: researchKind === "topic" ? (zh ? "研究设置" : "Research settings") : (zh ? "股票概览与研究设置" : "Overview and settings"), onSelect: () => setTab("overview") }, ...(researchKind === "stock" ? [{ id: "news", label: zh ? "新闻公告" : "News", onSelect: () => setTab("news") }, { id: "fundamentals", label: zh ? "财务指标" : "Financials", onSelect: () => setTab("fundamentals") }] : [])]} />{tab !== "report" ? <VButton variant="ghost" className={styles.workspacePaneAction} icon={<FileText size={14} />} onPress={() => setTab("report")}>{zh ? "报告" : "Report"}</VButton> : null}</> : undefined}>
     {createError || lifecycle.error ? <VStateSurface tone="error" title={zh ? "操作未完成" : "Could not complete action"}><span className={styles.workspaceErrorText}>{createError || lifecycle.error}</span></VStateSurface> : null}
-    {nativeReady && modelGateIssue && !currentView?.sessionLlmOptionsLoading && (currentView?.sessionLlmOptionsError || currentView?.sessionLlmOptions) && !isBacktest ? <VStateSurface tone="error" density="compact" title={currentView?.sessionLlmOptionsError ? (zh ? "模型选项读取失败" : "Could not read model options") : (zh ? "研究模型暂不可用" : "Research model unavailable")} actions={currentView?.sessionLlmOptionsError
-      ? <VButton onPress={() => void client.invalidateQueries({ queryKey: queryKeys.sessionLlmOptions(sessionId), exact: true })}>{zh ? "重试读取" : "Retry"}</VButton>
-      : <VRouteLinkButton to={assistantConfigRoute}>{zh ? "检查助手配置" : "Check assistant settings"}</VRouteLinkButton>}>{currentView?.sessionLlmOptionsError
-        ? (zh ? "无法从服务端读取模型选项，请重试。" : "Could not load session model options. Retry.")
-        : (zh ? "请检查助手默认模型后重新开始研究。" : "Check the assistant's default model before starting research.")}</VStateSurface> : null}
+    {nativeReady && modelGateIssue && !currentView?.sessionLlmOptionsLoading && (currentView?.sessionLlmOptionsError || currentView?.sessionLlmOptions) && !isBacktest ? (
+      sessionModelOptionsError ? (
+        <SessionModelOptionsRecoveryNotice
+          error={sessionModelOptionsError}
+          configHref={assistantConfigRoute}
+          onRetry={() => void client.invalidateQueries({ queryKey: queryKeys.sessionLlmOptions(sessionId), exact: true })}
+        />
+      ) : (
+        <VStateSurface tone="error" density="compact" title={zh ? "研究模型暂不可用" : "Research model unavailable"} actions={<VRouteLinkButton to={assistantConfigRoute}>{zh ? "检查助手配置" : "Check assistant settings"}</VRouteLinkButton>}>{zh ? "请检查助手默认模型后重新开始研究。" : "Check the assistant's default model before starting research."}</VStateSurface>
+      )
+    ) : null}
     {canOfferStageReport ? <VStateSurface tone="unavailable" density="compact" title={zh ? "研究待继续" : "Research needs continuation"} actions={<VButton onPress={() => prepareResearchPrompt(stageReportPrompt)}>{zh ? "生成阶段报告" : "Draft stage report"}</VButton>}>{zh ? "本轮受额度或预算限制，可先整理已获得的证据。" : "This turn reached a quota or budget limit. Draft a report from evidence already collected."}</VStateSurface> : null}
     {lifecycle.dialog}
     <VDialog open={investmentOpen} onOpenChange={setInvestmentOpen} title={zh ? "我的投资条件" : "My investment conditions"} size="lg">{investmentOpen ? <FinanceInvestmentSettings agentId={assistant.agentId} zh={zh} /> : null}</VDialog>

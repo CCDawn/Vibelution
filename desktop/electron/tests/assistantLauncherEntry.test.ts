@@ -68,6 +68,39 @@ describe("Resident assistant Launcher entry", () => {
     expect(present).not.toHaveBeenCalled();
     await expect(open()).resolves.toEqual({ opened: true });
   });
+  it("serializes conversation, projects, model and legacy opens on their fixed callbacks", async () => {
+    let finishConversation!: () => void;
+    const presentConversation = vi.fn()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishConversation = resolve; }))
+      .mockResolvedValue(undefined);
+    const presentProjects = vi.fn(async () => undefined);
+    const presentModelConnection = vi.fn(async () => undefined);
+    const present = vi.fn(async () => undefined);
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present,
+      presentConversation, presentProjects, presentModelConnection });
+    const conversation = open("conversation");
+    const projects = open("projects");
+    const model = open("modelConnection");
+    const legacy = open();
+    expect(presentConversation).toHaveBeenCalledOnce();
+    expect(presentProjects).not.toHaveBeenCalled();
+    expect(presentModelConnection).not.toHaveBeenCalled();
+    expect(present).not.toHaveBeenCalled();
+    finishConversation();
+    await expect(Promise.all([conversation, projects, model, legacy])).resolves.toEqual([
+      { opened: true }, { opened: true }, { opened: true }, { opened: true },
+    ]);
+    expect(presentConversation).toHaveBeenCalledExactlyOnceWith();
+    expect(presentProjects).toHaveBeenCalledExactlyOnceWith();
+    expect(presentModelConnection).toHaveBeenCalledExactlyOnceWith();
+    expect(present).toHaveBeenCalledExactlyOnceWith();
+  });
+  it.each(["conversation", "projects"] as const)("fails closed when the fixed %s callback is absent", async target => {
+    const present = vi.fn(async () => undefined);
+    const open = createAssistantLauncherEntry({ isQuitting: () => false, present });
+    await expect(open(target)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    expect(present).not.toHaveBeenCalled();
+  });
   it("rejects any destination outside the closed whitelist", async () => {
     const present = vi.fn(async () => undefined);
     const presentModelConnection = vi.fn(async () => undefined);

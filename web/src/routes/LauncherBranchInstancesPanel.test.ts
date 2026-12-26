@@ -6,6 +6,13 @@ import detailSource from "./LauncherBranchDetailPanel.tsx?raw";
 import panelStyles from "./LauncherBranchInstancesPanel.styles";
 import {
   BRANCH_INSTANCE_PAGE_SIZE,
+  BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH,
+  BRANCH_INSTANCE_TABLE_BRANCH_READABLE_WIDTH,
+  BRANCH_INSTANCE_TABLE_GIT_WIDTH,
+  BRANCH_INSTANCE_TABLE_SELECT_WIDTH,
+  BRANCH_INSTANCE_TABLE_STATE_WIDTH,
+  branchInstanceTableRequiredWidth,
+  resolveBranchInstanceListLayout,
   canStartInstance,
   canForceStopInstance,
   canStopInstance,
@@ -86,6 +93,49 @@ function instance(overrides: Partial<LauncherBranchInstance> = {}): LauncherBran
 }
 
 describe("LauncherBranchInstancesPanel contracts", () => {
+  it("switches between table and list from measured content width rather than viewport breakpoints", () => {
+    const fullWidth = branchInstanceTableRequiredWidth({ selectable: true, git: true });
+    expect(fullWidth).toBe(
+      BRANCH_INSTANCE_TABLE_BRANCH_READABLE_WIDTH
+      + BRANCH_INSTANCE_TABLE_STATE_WIDTH
+      + BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH
+      + BRANCH_INSTANCE_TABLE_GIT_WIDTH
+      + BRANCH_INSTANCE_TABLE_SELECT_WIDTH,
+    );
+    expect(fullWidth).toBe(888);
+    expect(branchInstanceTableRequiredWidth({ selectable: false, git: false })).toBe(736);
+    expect(branchInstanceTableRequiredWidth({ selectable: true, git: false })).toBe(772);
+    expect(branchInstanceTableRequiredWidth({ selectable: false, git: true })).toBe(852);
+
+    expect(resolveBranchInstanceListLayout(null, fullWidth)).toBe("table");
+    expect(resolveBranchInstanceListLayout(undefined, fullWidth)).toBe("table");
+    expect(resolveBranchInstanceListLayout(0, fullWidth)).toBe("table");
+    expect(resolveBranchInstanceListLayout(Number.NaN, fullWidth)).toBe("table");
+    for (const contentWidth of [390, 444, 512, fullWidth - 1]) {
+      expect(resolveBranchInstanceListLayout(contentWidth, fullWidth)).toBe("list");
+    }
+    expect(resolveBranchInstanceListLayout(fullWidth, fullWidth)).toBe("table");
+    expect(resolveBranchInstanceListLayout(960, fullWidth)).toBe("table");
+
+    expect(panelStyles.desktopList).not.toContain("hidden");
+    expect(panelStyles.desktopList).not.toContain("max-[700px]");
+    expect(panelStyles.mobileList).not.toContain("hidden");
+    expect(panelStyles.mobileList).not.toContain("max-[700px]");
+    expect(panelStyles.mobileBranchName).toContain("whitespace-normal");
+    expect(panelStyles.mobileBranchName).toContain("[overflow-wrap:anywhere]");
+    expect(panelStyles.mobileGitStatus).toContain("[&>span]:min-w-0");
+    expect(panelStyles.actionButtonsList).toContain("flex-wrap");
+    expect(panelStyles.actionButtonsList).toContain("!min-h-10");
+    expect(panelSource).toContain("new ResizeObserver");
+    expect(panelSource).toContain('window.addEventListener("resize", measure)');
+    expect(panelSource).toContain("data-branch-instance-layout={listLayout}");
+    expect(panelSource).toContain('listLayout === "table" ? (');
+    expect(panelSource).toContain('renderLifecycleActions(item, "list")');
+    expect(panelSource).toContain('aria-label={`${labels.forceStop} ${launcherBranchDisplayName(item)}`}');
+    expect(panelSource).toContain('aria-label={`${labels.stop} ${launcherBranchDisplayName(item)}`}');
+    expect(panelSource).toContain('<div className={styles.mobileGitStatus}>{renderGitStatus(item)}</div>');
+  });
+
   it("renders a compact branch table with a branch filter and status-driven actions", () => {
     expect(panelSource).toContain("from \"../components/vui\"");
     expect(panelSource).toContain("<VStringSelect");

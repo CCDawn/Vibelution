@@ -22,7 +22,7 @@ export function updateImpact(data: LauncherFreshness | undefined, zh: boolean) {
   const warning = active || unknown
     ? (zh ? "更新会中断任务并保存已有记录，启动后可回到会话继续。" : "Updating will interrupt active tasks and save existing records. You can return to the conversation after restart.")
     : (zh ? "更新会中断重启时仍在运行的任务，并保存已有记录。" : "Restarting interrupts any tasks still running and saves their existing records.");
-  return { caution: active || unknown, range, notice: summary + detail + warning };
+  return { caution: active || unknown, unknown, range, notice: summary + detail + warning };
 }
 
 // Include both scope and target. A user who agreed to an idle restart has

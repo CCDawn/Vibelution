@@ -62,6 +62,7 @@ async function renderEmbedded(options: {
   detail?: () => Promise<unknown>;
   dispatches?: Array<Record<string, unknown>>;
   onDecide?: (request: Record<string, unknown>) => Promise<unknown>;
+  onRestart?: (request: Record<string, unknown>) => Promise<unknown> | unknown;
   onSessionEvent?: (listener: (value: unknown) => void) => (() => void) | void;
 } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -78,6 +79,7 @@ async function renderEmbedded(options: {
       case "decideDispatchApproval": return options.onDecide
         ? options.onDecide(request)
         : { dispatchId: request.dispatchId, taskId: request.taskId, approvalId: request.approvalId, revision: request.revision, decision: request.decision };
+      case "restartHost": return options.onRestart ? options.onRestart(request) : { restarted: true, state: "ready" };
       default: throw new Error("unexpected_operation");
     }
   });
@@ -151,8 +153,35 @@ describe("Launcher assistant status degradation", () => {
     expect(container.querySelector('section[data-vui="state-surface"][data-density="compact"][data-tone="unavailable"]')).toBeNull();
     expect(container.textContent).not.toContain("个人助理暂不可用");
     expect(container.textContent).toContain("在的，随时吩咐。");
+    expect(container.querySelector('[data-launcher-assistant-status-feedback]')?.textContent).toBe("已重新连接个人助理。");
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
     expect(conversation?.composerPlaceholder).toBe("和个人助理聊一聊…");
+  });
+
+  it("keeps explicit retry failure and recovery feedback visible in the mounted conversation", async () => {
+    let statusFails = false;
+    await renderEmbedded({ status: async () => { if (statusFails) throw new Error("host restarting"); return STATUS; } });
+    statusFails = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await settle(); await settle();
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await settle(); await settle();
+    const retry = [...container.querySelectorAll<HTMLButtonElement>('[data-launcher-assistant-status-retry] button')]
+      .find(button => button.textContent === "重试");
+    expect(retry).toBeTruthy();
+    await act(async () => retry!.click());
+    await settle(); await settle();
+    expect(container.querySelector('[data-launcher-assistant-status-feedback]')?.textContent)
+      .toBe("仍无法连接个人助理，请稍后重试。");
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+    statusFails = false;
+    const retryAgain = [...container.querySelectorAll<HTMLButtonElement>('[data-launcher-assistant-status-retry] button')]
+      .find(button => button.textContent === "重试");
+    await act(async () => retryAgain!.click());
+    await settle(); await settle();
+    expect(container.querySelector('[data-launcher-assistant-status-feedback]')?.textContent).toBe("已重新连接个人助理。");
+    expect(container.textContent).toContain("在的，随时吩咐。");
+    expect(container.querySelector('[data-launcher-assistant-status-retry]')).toBeNull();
   });
 
   it("keeps the weak hint while push events prove the conversation is still live", async () => {
@@ -193,8 +222,9 @@ describe("Launcher assistant status degradation", () => {
     await settle(); await settle();
     expect(container.querySelector('section[data-vui="state-surface"][data-density="compact"][data-tone="error"]')).toBeNull();
     const detailBanner = container.querySelector('section[data-vui="state-surface"][data-tone="error"]');
-    expect(detailBanner?.textContent).toContain("个人助理暂不可用");
+    expect(detailBanner?.textContent).toContain("暂时无法加载对话");
     expect(detailBanner?.textContent).toContain("暂时无法读取对话详情。");
+    expect(detailBanner?.textContent).toContain("重试");
     expect(detailBanner?.textContent).not.toContain("detail read failed");
     // Second flip: the status banner turns red and the detail banner stands
     // down, so the jitter shows exactly one red surface.
@@ -215,6 +245,36 @@ describe("Launcher assistant status degradation", () => {
     expect(surface?.textContent).not.toContain("host restarting");
     expect(container.querySelector('[data-testid="native-conversation"]')).toBeNull();
     expect(container.querySelector('[data-assistant-embedded="true"]')).toBeNull();
+  });
+
+  it("offers a confirmed assistant-only restart when a mounted conversation reports an exhausted host", async () => {
+    let detailFails = false;
+    let restarted = false;
+    await renderEmbedded({
+      detail: async () => {
+        if (restarted) return DETAIL;
+        if (detailFails) throw new Error("ASSISTANT_HOST_UNAVAILABLE");
+        return DETAIL;
+      },
+      onRestart: () => { restarted = true; return { restarted: true, state: "ready" }; },
+    });
+    detailFails = true;
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await settle(); await settle();
+    const banner = container.querySelector<HTMLElement>('section[data-vui="state-surface"][data-tone="error"]');
+    expect(banner?.textContent).toContain("暂时无法加载对话");
+    const restart = [...banner!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重启助理");
+    expect(restart).toBeTruthy();
+    await act(async () => restart!.click());
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain("重启可能中断个人助理正在处理的请求。工作台和其他项目将继续运行。");
+    const confirm = [...dialog!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "确认重启助理")!;
+    await act(async () => confirm.click());
+    await settle(); await settle();
+    expect(invoke.mock.calls.filter(([request]) => request.operation === "restartHost").map(([request]) => request))
+      .toEqual([{ operation: "restartHost", reason: "user_request" }]);
+    expect(container.querySelector('[data-launcher-assistant-status-feedback]')?.textContent).toBe("个人助理已重启。");
   });
 });
 

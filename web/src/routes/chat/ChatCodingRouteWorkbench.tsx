@@ -168,6 +168,8 @@ import {
   useActiveTurnLayersSignalFlag,
 } from "./activeTurnLayersStore";
 import { agentCenterConfigRoute, agentCenterMemoryRoute } from "../agentCenterRoutes";
+import { SessionModelOptionsRecoveryNotice } from "./SessionModelOptionsRecoveryNotice";
+import { describeSessionModelOptionsError } from "./sessionModelOptionsError";
 import { useFinancialResearchSessionBridge } from "../finance/FinancialResearchBridge";
 import { useFinancialAssistants } from "../finance/useFinancialAssistants";
 import {
@@ -2336,9 +2338,23 @@ export function ChatCodingRouteWorkbench() {
       [activeSessionId]: enabled,
     }));
   }, [activeSessionId]);
+  const sessionModelOptionsError = sessionLlmOptionsQuery.isError
+    ? describeSessionModelOptionsError(sessionLlmOptionsQuery.error, lang)
+    : null;
+  const unboundSessionModel = sessionModelOptionsError?.kind === "unbound_model";
   const sessionLlmOptions = sessionLlmOptionsQuery.data;
   const turnModelSelection = activeSessionId ? turnModelSelections[activeSessionId] ?? null : null;
-  const agentModel = sessionLlmOptions?.model ?? null;
+  const agentModel = unboundSessionModel ? null : sessionLlmOptions?.model ?? null;
+  const modelConfigAgentId = String(activeSessionAgent?.agentId || detail?.agentId || "").trim();
+  const sessionModelConfigHref = modelConfigAgentId
+    ? agentCenterConfigRoute({
+      agentId: modelConfigAgentId,
+      pane: "config",
+      configSection: "models",
+      returnLabel: "chat",
+      returnTo: `${location.pathname}${location.search}`,
+    })
+    : "";
   const turnModelControl = activeSessionId ? {
     sessionId: activeSessionId,
     agentId: sessionLlmOptions?.agentId,
@@ -2348,7 +2364,7 @@ export function ChatCodingRouteWorkbench() {
     maxContextWindow: sessionLlmOptions?.maxContextWindow,
     currentReasoningEffort: sessionLlmOptions?.currentReasoningEffort ?? "",
     loading: sessionLlmOptionsQuery.isLoading,
-    error: sessionLlmOptionsQuery.isError,
+    error: sessionLlmOptionsQuery.isError && !unboundSessionModel,
     pending: modelParametersControlPending,
     errorMessage: sessionModelParametersMutation.isError
       && sessionModelParametersMutation.variables?.sessionId === activeSessionId
@@ -2402,6 +2418,20 @@ export function ChatCodingRouteWorkbench() {
       });
     },
   } : undefined;
+  const handleOpenAgentModelConfig = useCallback(() => {
+    if (sessionModelConfigHref) navigate(sessionModelConfigHref);
+  }, [navigate, sessionModelConfigHref]);
+  const sessionModelRecoveryNotice = !financeSurface && !verifiedCompanionMode && sessionModelOptionsError
+    ? (
+      <div className={centerSurfaceStyles.modelRecovery}>
+        <SessionModelOptionsRecoveryNotice
+          error={sessionModelOptionsError}
+          configHref={sessionModelConfigHref || undefined}
+          onRetry={() => void sessionLlmOptionsQuery.refetch()}
+        />
+      </div>
+    )
+    : null;
   // Composer plus-menu budget dialog state. Ordinary direct sessions only —
   // finance/companion surfaces and group rooms keep their existing surfaces.
   const composerBudgetControl: ChatComposerBudgetControl | undefined = (
@@ -3264,7 +3294,7 @@ export function ChatCodingRouteWorkbench() {
     handleForkSessionFromNode,
     handleLoadEarlierSessionMessages,
     handleMentalModelEnabledChange,
-    handleOpenAgentConfig,
+    handleOpenAgentModelConfig,
     handleOpenDirectSession,
     handlePrefetchDirectSession,
     handlePromptSuggestionEnabledChange,
@@ -3297,7 +3327,6 @@ export function ChatCodingRouteWorkbench() {
     sessionBusy,
     modelParametersSavePending,
     sessionTranscriptPending,
-    sessionsById,
     setGroupManageDialogOpen,
     settleSessionComposerFocusRequest,
     slashCommandSuggestions,
@@ -3373,7 +3402,7 @@ export function ChatCodingRouteWorkbench() {
               conversationFrame={{
                 conversation: conversationModel,
                 conversationFocused: statusRailCollapsed,
-                preface: null,
+                preface: sessionModelRecoveryNotice,
                 hideExportControl: verifiedCompanionMode || headerExportVisible,
                 notices: activeRuntimeNotices,
                 activeTurnStreamState,

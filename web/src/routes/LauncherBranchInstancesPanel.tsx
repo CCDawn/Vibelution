@@ -1,5 +1,5 @@
 import { GitBranch, Ellipsis, LoaderCircle, Search } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { getLauncherCleanupMergeStatus, requestBranchInstanceCleanup, type LauncherBranchInstance } from "../api/launcher";
@@ -7,6 +7,13 @@ import { VActionGroup, VButton, VCheckbox, VConfirmDialog, VDenseTable, VEmptySt
 import type { LauncherOperation } from "../api/types";
 import { LauncherBranchStatusHelp } from "./LauncherBranchStatusHelp";
 import {
+  BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH,
+  BRANCH_INSTANCE_TABLE_GIT_WIDTH,
+  BRANCH_INSTANCE_TABLE_SELECT_WIDTH,
+  BRANCH_INSTANCE_TABLE_STATE_WIDTH,
+  branchInstanceTableRequiredWidth,
+  resolveBranchInstanceListLayout,
+  type BranchInstanceListLayout,
   canRequestOpenInstance,
   canForceStopInstance,
   canStopInstance,
@@ -35,6 +42,8 @@ import {
 } from "./LauncherBranchInstancesPanel.model";
 import styles from "./LauncherBranchInstancesPanel.styles";
 import { LauncherBranchDetailPanel, launcherBranchDisplayName } from "./LauncherBranchDetailPanel";
+
+const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type LauncherBranchInstancesCopy = {
   branchInstances: string;
@@ -250,6 +259,36 @@ export function LauncherBranchInstancesPanel({
   const [noticeTone, setNoticeTone] = useState<"neutral" | "error">("neutral");
   const [openReject, setOpenReject] = useState<{ id: string; reason: "duplicate" | "blocked" } | null>(null);
   const openClickGuardsRef = useRef(new Set<string>());
+  const [listHost, setListHost] = useState<HTMLDivElement | null>(null);
+  const [listWidth, setListWidth] = useState<number | null>(null);
+  useBrowserLayoutEffect(() => {
+    if (!listHost) {
+      return;
+    }
+    const updateWidth = (nextWidth: number) => {
+      if (Number.isFinite(nextWidth) && nextWidth > 0) {
+        setListWidth((current) => (current === nextWidth ? current : nextWidth));
+      }
+    };
+    const measure = () => {
+      updateWidth(listHost.clientWidth || listHost.getBoundingClientRect().width);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entryWidth = entries[0]?.contentRect?.width;
+      if (typeof entryWidth === "number" && Number.isFinite(entryWidth) && entryWidth > 0) {
+        updateWidth(entryWidth);
+      } else {
+        measure();
+      }
+    });
+    observer.observe(listHost);
+    return () => observer.disconnect();
+  }, [listHost]);
   const metadataTargets = useMemo(() => {
     const wanted = new Set<string>();
     if (filters.unmerged) {
@@ -299,6 +338,13 @@ export function LauncherBranchInstancesPanel({
   const priorityItems = allItems.filter((item) => item.current || item.kind === "main" || instanceRuntimeState(item, pendingOperation) !== "stopped");
   const defaultItems = priorityItems.length ? priorityItems : allItems.slice(0, 1);
   const activeRows = activeTab === "all" ? (query.trim() ? [...allItems, ...visibleItems.filter((item) => item.kind === "retired")] : showMore ? allItems : defaultItems) : activeTab === "running" ? grouped.running : activeTab === "attention" ? grouped.attention : activeTab === "retired" ? visibleItems.filter((item) => item.kind === "retired") : grouped.startable;
+  const hasSelectableRows = activeRows.some(isCleanupEligible);
+  const hasGitStatus = (item: LauncherBranchInstance) => item.dirty || isDirtyUnknown(item) || item.mergedToMain === false;
+  const hasGitStatusColumn = activeRows.some(hasGitStatus);
+  const listLayout = resolveBranchInstanceListLayout(
+    listWidth,
+    branchInstanceTableRequiredWidth({ selectable: hasSelectableRows, git: hasGitStatusColumn }),
+  );
   const hiddenCount = allItems.length - defaultItems.length;
   const displayName = (item: LauncherBranchInstance) => {
     const full = launcherBranchDisplayName(item);
@@ -396,7 +442,7 @@ export function LauncherBranchInstancesPanel({
     setActiveTab("all");
   };
 
-  const renderLifecycleActions = (item: LauncherBranchInstance) => {
+  const renderLifecycleActions = (item: LauncherBranchInstance, layout: BranchInstanceListLayout = "table") => {
     const state = instanceRuntimeState(item, pendingOperation);
     const startBusy = shouldHoldOpenClickGuard(state);
     const stopBusy = state === "stopping";
@@ -423,15 +469,13 @@ export function LauncherBranchInstancesPanel({
     const stoppable = canStopInstance(item, pendingOperation);
     const showRowStop = stoppable && !singleLifecycleButton;
     // Reachability (confirm dialog + dispatch) stays with canForceStopInstance.
-    // A row shown as stopped, with no live backend or window, does not offer
-    // force-stop. A live row keeps the red button. An in-flight row that
-    // already has one lifecycle button, and a verified-dead spawn, put it
-    // in the overflow menu.
+    // In a narrow list, move force stop away from routine actions. The row menu
+    // still identifies the target, and the dialog confirms it before dispatch.
     const forceStopTierValue = forceStopTier(item, pendingOperation);
     const forceStopMenuOnly = canForceStopInstance(item) && forceStopTierValue === "menu";
     const showForceStop = canForceStopInstance(item) && (forceStopTierValue === "danger" || forceStopTierValue === "secondary");
-    const showForceStopInline = showForceStop && !singleLifecycleButton;
-    const forceStopInMenu = forceStopMenuOnly || (showForceStop && singleLifecycleButton);
+    const showForceStopInline = showForceStop && !singleLifecycleButton && layout === "table";
+    const forceStopInMenu = forceStopMenuOnly || (showForceStop && !showForceStopInline);
     const requestOpen = () => {
       if (startBusy || admissionBlocked || openClickGuardsRef.current.has(item.id)) {
         return;
@@ -452,17 +496,18 @@ export function LauncherBranchInstancesPanel({
     };
     const feedback = rowFeedback?.instanceId === item.id ? rowFeedback : null;
     return (
-      <div className={styles.actionStack}>
+      <div className={layout === "list" ? styles.actionStackList : styles.actionStack}>
       <VActionGroup
         ariaLabel={labels.actions}
         aria-busy={building || startingOrRestarting || stopBusy || undefined}
-        className={styles.actionButtons}
+        className={layout === "list" ? styles.actionButtonsList : styles.actionButtons}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
       >
         {inFlightStart ? (
           <VButton
             type="button"
+            aria-label={`${labels.stop} ${launcherBranchDisplayName(item)}`}
             variant="secondary"
             density="compact"
             isDisabled={!stoppable}
@@ -479,6 +524,7 @@ export function LauncherBranchInstancesPanel({
         {stopBusy ? (
           <VButton
             type="button"
+            aria-label={`${instanceRuntimeStateLabel(state, zh)} ${launcherBranchDisplayName(item)}`}
             variant="secondary"
             density="compact"
             isDisabled={stopBusy}
@@ -490,6 +536,7 @@ export function LauncherBranchInstancesPanel({
         {showOpen && !singleLifecycleButton ? (
           <VButton
             type="button"
+            aria-label={`${openLabel} ${launcherBranchDisplayName(item)}`}
             variant={detailId === item.id || item.current ? "primary" : "secondary"}
             density="compact"
             isDisabled={admissionBlocked}
@@ -509,6 +556,7 @@ export function LauncherBranchInstancesPanel({
         {showRowStop ? (
           <VButton
             type="button"
+            aria-label={`${instanceStopLabel(item, zh, pendingOperation)} ${launcherBranchDisplayName(item)}`}
             variant="secondary"
             density="compact"
             onPress={() => askBatchStop([item.id], "stop")}
@@ -519,7 +567,8 @@ export function LauncherBranchInstancesPanel({
         {showForceStopInline ? (
           <VButton
             type="button"
-            className={styles.forceAction}
+            aria-label={`${labels.forceStop} ${launcherBranchDisplayName(item)}`}
+            className={layout === "table" ? styles.forceAction : undefined}
             variant={forceStopTierValue === "danger" ? "danger" : "secondary"}
             density="compact"
             title={forceStopTierValue === "danger" ? labels.forceStopHint : labels.forceStopStaleHint}
@@ -556,6 +605,16 @@ export function LauncherBranchInstancesPanel({
   const tabEmptyText = labels.filteredEmptyTitle;
   const detailItem = annotatedItems.find((item) => item.id === detailId);
   const forceStopItem = items.find((item) => item.id === forceStopId);
+  const renderGitStatus = (item: LauncherBranchInstance) => {
+    const state = instanceRuntimeState(item, pendingOperation);
+    if (!hasGitStatus(item)) return null;
+    return (
+      <LauncherBranchStatusHelp item={item} state={state} isZh={zh} kind="git">
+        <span>{formatGitStatus(item, zh)}</span>
+      </LauncherBranchStatusHelp>
+    );
+  };
+
   const primaryColumns: VDenseTableColumn<LauncherBranchInstance>[] = [
     {
       id: "branch",
@@ -572,7 +631,7 @@ export function LauncherBranchInstancesPanel({
     {
       id: "state",
       header: copy.instanceState,
-      width: 176,
+      width: BRANCH_INSTANCE_TABLE_STATE_WIDTH,
       minWidth: 150,
       render: (item: LauncherBranchInstance) => {
         const state = instanceRuntimeState(item, pendingOperation);
@@ -591,23 +650,15 @@ export function LauncherBranchInstancesPanel({
     {
       id: "git",
       header: labels.git,
-      width: 116,
+      width: BRANCH_INSTANCE_TABLE_GIT_WIDTH,
       minWidth: 92,
-      render: (item: LauncherBranchInstance) => {
-        const state = instanceRuntimeState(item, pendingOperation);
-        if (!item.dirty && !isDirtyUnknown(item) && item.mergedToMain !== false) return null;
-        return (
-          <LauncherBranchStatusHelp item={item} state={state} isZh={zh} kind="git">
-            <span>{formatGitStatus(item, zh)}</span>
-          </LauncherBranchStatusHelp>
-        );
-      },
+      render: renderGitStatus,
     },
     {
       id: "actions",
       header: "",
       align: "right",
-      width: 320,
+      width: BRANCH_INSTANCE_TABLE_ACTIONS_WIDTH,
       minWidth: 250,
       truncate: false,
       className: styles.actionCell,
@@ -626,7 +677,7 @@ export function LauncherBranchInstancesPanel({
       />
     ),
     align: "center",
-    width: 36,
+    width: BRANCH_INSTANCE_TABLE_SELECT_WIDTH,
     minWidth: 36,
     resizable: false,
     truncate: false,
@@ -677,15 +728,48 @@ export function LauncherBranchInstancesPanel({
           ))}
         </div>
       ) : !hasAnyItems ? <VEmptyState className={styles.globalEmpty} title={labels.globalEmptyTitle} icon={<GitBranch size={18} />}>{labels.globalEmptyHint}</VEmptyState> : filteredEmpty || activeRows.length === 0 ? <VEmptyState className={styles.globalEmpty} title={labels.filteredEmptyTitle} actions={<VButton variant="secondary" onPress={clearSearch}>{labels.clearSearch}</VButton>}>{labels.filteredEmptyHint}</VEmptyState> : (
-        <div className={styles.tabBody}>
-          <div className={styles.desktopList}><VDenseTable ariaLabel={activeHint} className={styles.statusTable} resizable rows={activeRows} emptyText={tabEmptyText} getRowKey={(item) => item.id}
-            onRowClick={(item) => { onSelect(item.id); setDetailId(item.id); }}
-            getRowState={(item) => ({selected: cleanupSelected.includes(item.id)})}
-            columns={[...(activeRows.some(isCleanupEligible) ? [selectColumn] : []), ...primaryColumns.filter(column => column.id !== "git" || activeRows.some(item => item.dirty || isDirtyUnknown(item) || item.mergedToMain === false))]} /></div>
-          <div className={styles.mobileList} role="list" aria-label={activeHint}>{activeRows.map((item) => <div key={item.id} role="listitem" className={styles.mobileRow}>
-            <VButton variant="ghost" className={styles.mobileBranchButton} title={launcherBranchDisplayName(item)} onPress={() => { onSelect(item.id); setDetailId(item.id); }}><span className={styles.mobileBranchName}>{displayName(item)}{item.current ? (zh ? " · 当前" : " · Current") : ""}</span></VButton>
-            <div className={styles.mobileActions}>{primaryColumns[1].render(item)}{renderLifecycleActions(item)}</div>
-          </div>)}</div>
+        <div className={styles.tabBody} ref={setListHost} data-branch-instance-layout={listLayout}>
+          {listLayout === "table" ? (
+            <div className={styles.desktopList}><VDenseTable ariaLabel={activeHint} className={styles.statusTable} resizable rows={activeRows} emptyText={tabEmptyText} getRowKey={(item) => item.id}
+              onRowClick={(item) => { onSelect(item.id); setDetailId(item.id); }}
+              getRowState={(item) => ({selected: cleanupSelected.includes(item.id)})}
+              columns={[...(activeRows.some(isCleanupEligible) ? [selectColumn] : []), ...primaryColumns.filter(column => column.id !== "git" || hasGitStatusColumn)]} /></div>
+          ) : (
+            <div className={styles.mobileList} role="list" aria-label={activeHint}>
+              {activeRows.map((item) => (
+                <div key={item.id} role="listitem" className={styles.mobileRow} data-branch-instance-id={item.id}>
+                  <div className={styles.mobileRowHeader}>
+                    {hasSelectableRows ? (isCleanupEligible(item) ? (
+                      <span className={styles.mobileSelect} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+                        <VCheckbox
+                          aria-label={`${labels.cleanup} ${launcherBranchDisplayName(item)}`}
+                          isSelected={cleanupSelected.includes(item.id)}
+                          onChange={(next) => toggleSelected(item, next)}
+                        />
+                      </span>
+                    ) : (
+                      <span className={styles.mobileSelectSpacer} aria-hidden="true" />
+                    )) : null}
+                    <VButton
+                      variant="ghost"
+                      contentLayout="plain"
+                      className={styles.mobileBranchButton}
+                      title={launcherBranchDisplayName(item)}
+                      onPress={() => { onSelect(item.id); setDetailId(item.id); }}
+                    >
+                      <span className={styles.mobileBranchName}>{displayName(item)}</span>
+                      {item.current ? <small className={styles.currentMarker}>{zh ? "当前" : "Current"}</small> : null}
+                    </VButton>
+                  </div>
+                  <div className={styles.mobileMeta}>
+                    <div className={styles.mobileMetaItem}>{primaryColumns[1].render(item)}</div>
+                    {hasGitStatus(item) ? <div className={styles.mobileGitStatus}>{renderGitStatus(item)}</div> : null}
+                  </div>
+                  <div className={styles.mobileActions}>{renderLifecycleActions(item, "list")}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
       <div className={styles.listFooter}><span>{zh ? "显示 " : "Showing "}{(!hasAnyItems && listError) || showListLoading ? "—" : activeRows.length} {zh ? "个工作区" : "workspaces"}</span></div>

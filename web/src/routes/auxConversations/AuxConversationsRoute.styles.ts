@@ -9,7 +9,7 @@ const rowGrid = "grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-s
 
 const routeClass = "grid h-full min-h-0 min-w-0 max-w-full grid-rows-[auto_minmax(0,1fr)] overflow-hidden overflow-x-hidden !bg-vui-surface-panel";
 const headerClass = "mx-2 mt-1.5 min-w-0 !rounded-none !border-0 !bg-transparent !shadow-none !backdrop-blur-none";
-const headerActionsClass = "flex flex-wrap items-center justify-end gap-2 max-[720px]:items-stretch max-[720px]:flex-col";
+const headerActionsClass = "flex flex-wrap items-center justify-end gap-2 max-[720px]:justify-start";
 const kindFilterClass = "flex w-fit max-w-full min-w-[190px] items-center gap-2 [font-size:var(--vui-font-xs)] text-vui-fg-secondary";
 const kindFilterLabelClass = "whitespace-nowrap [font-size:var(--vui-font-xs)] font-bold";
 const iconButtonClass = "h-[var(--vui-control-height-md)] w-[var(--vui-control-height-md)] min-h-[var(--vui-control-height-md)] rounded-[var(--radius-control)] border border-[color-mix(in_srgb,var(--vui-border-soft)_78%,transparent)] bg-[color-mix(in_srgb,var(--vui-control-muted)_74%,transparent)] text-vui-fg-secondary hover:border-[var(--border-strong)] hover:bg-[color-mix(in_srgb,var(--vui-control-muted-hover)_84%,transparent)] hover:text-vui-fg-primary";
@@ -73,6 +73,7 @@ const styles = {
   kindFilterLabelClass,
   iconButtonClass,
   workspaceClass,
+  singlePane: "min-h-0 min-w-0 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden px-2 pb-2 [&>main:empty]:hidden [&>aside]:h-full [&>main]:h-full [&>aside>section]:h-full [&>main>section]:h-full",
   paneClass,
   taskPaneClass,
   panelHeaderClass,

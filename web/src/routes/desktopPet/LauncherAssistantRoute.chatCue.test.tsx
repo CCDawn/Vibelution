@@ -30,7 +30,7 @@ async function renderCollapsedFloat() {
   const invoke = vi.fn(async (request: Record<string, unknown>) => {
     switch (request.operation) {
       case "status": return { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" } };
-      case "openLauncherModelConnection": case "openLauncher": return { opened: true };
+      case "openLauncherModelConnection": case "openLauncher": case "openLauncherConversation": case "openLauncherProjects": return { opened: true };
       case "config": return { language: "zh" };
       case "detail": return { id: "s", agentId: "a", status: "ready", messages: [] };
       case "approvals": return [];
@@ -58,7 +58,13 @@ it("opens from the character without duplicate chat or idle controls", async () 
   document.head.append(presentation);
   expect(getComputedStyle(stage.querySelector(".desktop-pet-close")!).opacity).toBe("0");
   await act(async () => stage.querySelector<HTMLButtonElement>(".desktop-pet-character-button")!.click());
-  expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncher")).toHaveLength(1);
+  expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncherConversation")).toHaveLength(1);
+  expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncher")).toHaveLength(0);
+  const menu = container.querySelector<HTMLElement>(".desktop-pet-menu");
+  expect(menu?.textContent).toContain("打开对话");
+  expect(menu?.textContent).toContain("项目管理");
+  expect(menu?.textContent).toContain("模型连接");
+  expect(menu?.textContent).not.toContain("Launcher");
   const model = [...container.querySelectorAll<HTMLButtonElement>(".desktop-pet-menu button")].find(node => node.textContent === "模型连接");
   expect(model).toBeTruthy();
   await act(async () => model!.click());

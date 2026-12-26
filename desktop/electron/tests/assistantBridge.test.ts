@@ -22,6 +22,8 @@ function setup() {
   const contents = { mainFrame, isDestroyed: () => false };
   const owner = { contents, host: { start: vi.fn(async () => ({})), request: vi.fn(async (_payload: unknown) => ({ accepted: true })) },
     hide: vi.fn(), setExpanded: vi.fn((expanded: boolean) => ({ expanded })), openLauncher: vi.fn(async () => ({ opened: true })),
+    openLauncherConversation: vi.fn(async () => ({ opened: true })),
+    openLauncherProjects: vi.fn(async () => ({ opened: true })),
     openLauncherModelConnection: vi.fn(async () => ({ opened: true })) };
   return { owner, event: { sender: contents, senderFrame: mainFrame } };
 }
@@ -217,6 +219,24 @@ describe("Launcher assistant private bridge", () => {
     owner.openLauncher.mockRejectedValueOnce(new Error("private path"));
     await expect(invokeAssistant(event, { operation: "openLauncher" }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
   });
+  it.each(["openLauncherConversation", "openLauncherProjects"] as const)(
+    "routes the closed %s destination without renderer routes or host start", async operation => {
+      const { owner, event } = setup();
+      await expect(invokeAssistant(event, { operation }, owner)).resolves.toEqual({ opened: true });
+      expect(owner[operation]).toHaveBeenCalledExactlyOnceWith();
+      expect(owner.openLauncher).not.toHaveBeenCalled();
+      expect(owner.openLauncherModelConnection).not.toHaveBeenCalled();
+      expect(owner.host.start).not.toHaveBeenCalled();
+      expect(owner.host.request).not.toHaveBeenCalled();
+      for (const extra of [{ root: "untrusted" }, { url: "http://example.test" }, { path: "/launcher" }, { target: "assistant" }])
+        await expect(invokeAssistant(event, { operation, ...extra }, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+      await expect(invokeAssistant({ ...event, sender: {} }, { operation }, owner)).rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
+      owner[operation].mockRejectedValueOnce(new Error("private path"));
+      await expect(invokeAssistant(event, { operation }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+      delete (owner as unknown as Record<string, unknown>)[operation];
+      await expect(invokeAssistant(event, { operation }, owner)).rejects.toThrow("ASSISTANT_LAUNCHER_UNAVAILABLE");
+      expect(owner.host.start).not.toHaveBeenCalled();
+    });
   it("opens the fixed Launcher model-connection destination without renderer routes or host start", async () => {
     const { owner, event } = setup();
     await expect(invokeAssistant(event, { operation: "openLauncherModelConnection" }, owner)).resolves.toEqual({ opened: true });

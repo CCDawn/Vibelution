@@ -28,6 +28,8 @@ function instance(overrides: {
   branch?: string;
   current?: boolean;
   state?: LauncherBranchInstance["runtime"]["lifecycleState"];
+  dirty?: boolean;
+  mergedToMain?: boolean;
   alive?: boolean;
   windowOpen?: boolean;
   backend?: Partial<LauncherBranchInstance["runtime"]["backend"]>;
@@ -48,8 +50,9 @@ function instance(overrides: {
     head: "abc123",
     current: overrides.current ?? false,
     legacy: false,
-    dirty: false,
+    dirty: overrides.dirty ?? false,
     checkedOut: true,
+    ...(overrides.mergedToMain !== undefined ? { mergedToMain: overrides.mergedToMain } : {}),
     alive,
     observedState: state,
     port: alive ? 8000 : 0,
@@ -161,6 +164,71 @@ function findDialogConfirmButton(scope: ParentNode | null | undefined): HTMLButt
   return [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
     (candidate) => (candidate.textContent || "").trim().startsWith("清理"),
   );
+}
+
+type ResizeObserverRecord = {
+  callback: (entries: Array<{ contentRect: { width: number } }>) => void;
+  targets: Element[];
+  disconnected: boolean;
+};
+
+async function withContentWidthObserver(
+  run: (setWidth: (width: number) => Promise<void>) => Promise<void>,
+) {
+  const records: ResizeObserverRecord[] = [];
+  class ResizeObserverMock {
+    private record: ResizeObserverRecord;
+
+    constructor(callback: ResizeObserverCallback) {
+      const record: ResizeObserverRecord = {
+        callback: callback as unknown as ResizeObserverRecord["callback"],
+        targets: [],
+        disconnected: false,
+      };
+      this.record = record;
+      records.push(record);
+    }
+
+    observe(target: Element) {
+      this.record.targets.push(target);
+    }
+
+    unobserve(target: Element) {
+      this.record.targets = this.record.targets.filter((candidate) => candidate !== target);
+    }
+
+    disconnect() {
+      this.record.disconnected = true;
+      this.record.targets = [];
+    }
+  }
+
+  const original = globalThis.ResizeObserver;
+  Object.defineProperty(globalThis, "ResizeObserver", {
+    configurable: true,
+    writable: true,
+    value: ResizeObserverMock,
+  });
+  try {
+    await run(async (width) => {
+      const record = [...records].reverse().find((candidate) => !candidate.disconnected && candidate.targets.length > 0);
+      if (!record) throw new Error("content-width observer not attached");
+      await act(async () => {
+        record.callback([{ contentRect: { width } }]);
+        await Promise.resolve();
+      });
+    });
+  } finally {
+    if (original === undefined) {
+      delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    } else {
+      Object.defineProperty(globalThis, "ResizeObserver", {
+        configurable: true,
+        writable: true,
+        value: original,
+      });
+    }
+  }
 }
 
 beforeEach(() => {
@@ -457,6 +525,108 @@ describe("Launcher branch workspace interactions", () => {
     await click(stopAction);
     expect(onLifecycle).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("确认停止这些工作台");
+  });
+
+  it("switches table and narrow list from measured content width rather than viewport width", async () => {
+    await withContentWidthObserver(async (setWidth) => {
+      const running = instance({ id: "worktree:responsive", branch: "codex/responsive" });
+      await renderPanel([running]);
+
+      const surface = () => host.querySelector<HTMLElement>("[data-branch-instance-layout]");
+      expect(surface()?.dataset.branchInstanceLayout).toBe("table");
+      expect(host.querySelector('[role="table"]')).not.toBeNull();
+      expect(host.querySelector('[role="list"]')).toBeNull();
+
+      for (const width of [512, 444, 390]) {
+        await setWidth(width);
+        expect(surface()?.dataset.branchInstanceLayout).toBe("list");
+        expect(host.querySelector('[role="list"]')).not.toBeNull();
+        expect(host.querySelector('[role="table"]')).toBeNull();
+      }
+
+      await setWidth(960);
+      expect(surface()?.dataset.branchInstanceLayout).toBe("table");
+      expect(host.querySelector('[role="table"]')).not.toBeNull();
+      expect(host.querySelector('[role="list"]')).toBeNull();
+    });
+  });
+
+  it("keeps long names, statuses, selection and targeted row actions usable in the narrow list", async () => {
+    await withContentWidthObserver(async (setWidth) => {
+      const longBranch = "feature/really-long-branch-name-that-must-wrap-on-390px";
+      const running = instance({
+        id: "worktree:long",
+        branch: longBranch,
+        state: "running",
+        dirty: true,
+        mergedToMain: false,
+        windowOpen: true,
+        backend: { alive: true, healthy: true, listening: true },
+      });
+      await renderPanel([running]);
+      await setWidth(390);
+
+      expect(host.querySelector('[role="table"]')).toBeNull();
+      expect(host.querySelector('[role="list"]')).not.toBeNull();
+      const row = () => host.querySelector<HTMLElement>('[role="listitem"]');
+      expect(row()?.dataset.branchInstanceId).toBe(running.id);
+
+      const branchButton = () => [...(row()?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
+        .find((candidate) => candidate.title === longBranch);
+      const action = (label: string) => row()?.querySelector<HTMLButtonElement>(
+        'button[aria-label="' + label + ' ' + longBranch + '"]',
+      );
+
+      expect(branchButton()).toBeTruthy();
+      expect(branchButton()?.textContent).toContain(longBranch);
+      const branchName = branchButton()?.querySelector<HTMLElement>("span");
+      expect(branchName?.textContent).toBe(longBranch);
+      expect(branchName?.className).toContain("whitespace-normal");
+      expect(branchName?.className).toContain("[overflow-wrap:anywhere]");
+
+      expect(row()?.textContent).toContain("正常运行");
+      expect(row()?.textContent).toContain("有未提交 · 未合入 main");
+
+      const checkbox = row()?.querySelector<HTMLInputElement>(
+        'input[type="checkbox"][aria-label="清理 ' + longBranch + '"]',
+      );
+      expect(checkbox).toBeTruthy();
+      expect(action("切换到工作台")).toBeTruthy();
+      expect(action("停止")).toBeTruthy();
+      expect(action("强制停止")).toBeFalsy();
+
+      await click(checkbox!);
+      expect(checkbox!.checked).toBe(true);
+      expect(button("清理所选 (1)", host)).toBeTruthy();
+
+      await click(action("切换到工作台")!);
+      expect(onLifecycle).toHaveBeenCalledWith(running.id, "start");
+
+      await click(row()!.querySelector('button[aria-label$="更多操作"]')!);
+      const forceItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "强制停止",
+      );
+      expect(forceItem).toBeTruthy();
+      await click(forceItem!);
+      const dialogWith = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
+        .find((dialog) => dialog.textContent?.includes(text));
+      await waitForDialog(() => Boolean(dialogWith("仅在普通停止无效时使用")));
+      const forceDialog = dialogWith("仅在普通停止无效时使用")!;
+      expect(forceDialog.textContent).toContain(longBranch);
+      await click(button("强制停止", forceDialog));
+      expect(onLifecycle).toHaveBeenCalledWith(running.id, "force-stop");
+
+      await click(action("停止")!);
+      await waitForDialog(() => Boolean(dialogWith("确认停止这些工作台")));
+      const stopDialog = dialogWith("确认停止这些工作台")!;
+      expect(stopDialog.textContent).toContain(longBranch);
+      await click(button("停止", stopDialog));
+      expect(onStopMany).toHaveBeenCalledWith([running.id]);
+
+      await click(branchButton()!);
+      expect(onSelect).toHaveBeenCalledWith(running.id);
+      expect(host.textContent).toContain(longBranch);
+    });
   });
 
   it("opens the branch detail view and updates the selected branch when a row is clicked", async () => {

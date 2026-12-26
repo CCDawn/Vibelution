@@ -12,13 +12,15 @@ import {
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
   regenerateLauncherAssistantMessage, guideLauncherAssistantTurn,
   controlLauncherAssistantDawn, parseLauncherAssistantDawnInput,
-  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, openLauncherModelConnectionFromAssistant, uploadLauncherAttachment,
+  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherConversationFromAssistant,
+  openLauncherProjectsFromAssistant, openLauncherModelConnectionFromAssistant, uploadLauncherAttachment,
   uploadLauncherUserSecret,
   readLauncherAttachment, subscribeLauncherAssistantSessionEvent,
   launcherAssistantBudgetQueryKey,
   type LauncherAssistantStatus, type LauncherAssistantDawnAction,
 } from "../../api/launcherAssistant";
 import type { ConversationMessage, SessionDetail, SessionReferenceAttachment } from "../../api/types";
+import { restartAssistantHost } from "../../api/config";
 import { queryKeys } from "../../api/queryKeys";
 import type { SessionToolApprovalRequest } from "../../api/types";
 import { LazyConversationView } from "../../components/conversation/LazyConversationView";
@@ -69,6 +71,7 @@ import {
   launcherAssistantSendDefinitelyRejected, launcherAssistantSendRetryableBusy,
   launcherAssistantSessionOwnerUnsupported, launcherAssistantSseHealthy,
   launcherAssistantStatusDegradeTone, launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState,
+  launcherAssistantHostRestartEligible,
   launcherAssistantContextRing, launcherAssistantModelDisplay,
   launcherAssistantEditBackfillDraft,
   launcherAssistantErrorText, launcherAssistantMenuPlacement, launcherAssistantModelSetupState, launcherAssistantModelChoiceUsable,
@@ -95,6 +98,8 @@ const COPY = {
     title: "个人助理", expand: "展开个人助理聊天", hide: "隐藏个人助理",
     collapse: "收起聊天", loading: "正在打开对话…", unavailable: "个人助理暂不可用", conversationUnavailable: "暂时无法加载对话",
     retry: "重试", retrying: "正在重试…", refresh: "刷新", placeholder: "和个人助理聊一聊…", send: "发送", sending: "正在发送…",
+    statusRetrySuccess: "已重新连接个人助理。",
+    statusRetryFailed: "仍无法连接个人助理，请稍后重试。",
     unknownSend: "尚未确认消息是否收到。输入已保留，重试会核对同一条消息。",
     sendRejected: "本次发送已被拒绝，未进入对话；请修改后重新发送。",
     sessionOwnerUnsupportedSend: "当前会话由虚拟人或陪伴功能托管，不支持普通发送，请在对应入口操作。",
@@ -103,12 +108,23 @@ const COPY = {
     sendBusy: "助理正忙（如迁移、停止中或会话已切换），请稍后重试",
     tooLong: "消息超出 64,000 字上限，请精简后再发送。",
     imageUnsupported: "当前模型不支持图片输入，请移除图片附件后再发送。",
-    receipts: "任务状态暂不可用", checking: "正在连接 Launcher…",
+    receipts: "任务状态暂不可用", checking: "正在连接个人助理…",
     waitingBackend: "正在等待工作台后端启动…",
     backendUnavailableTitle: "工作台后端暂未响应",
     backendUnavailableHint: "自动等待已结束。请确认桌面应用仍在运行，然后重试。若需重启，请先等运行中的任务结束。",
     hostUnavailableTitle: "个人助理后端不可用",
-    hostUnavailableHint: "请先重试。若需重启桌面应用，请先等运行中的任务结束。",
+    hostUnavailableHint: "自动恢复未成功。你可以重试连接，或确认后只重启个人助理进程；项目和其他正在运行的任务不会中断。",
+    restartAssistant: "重启助理",
+    restartAssistantPending: "正在重启助理…",
+    restartAssistantTitle: "只重启个人助理？",
+    restartAssistantDescription: "重启可能中断个人助理正在处理的请求。工作台和其他项目将继续运行。",
+    restartAssistantConfirm: "确认重启助理",
+    restartAssistantSuccess: "个人助理已重启。",
+    restartAssistantReconnecting: "个人助理已重启，但尚未重新连接，请重试。",
+    restartAssistantFailed: "未能重启个人助理，请稍后重试。",
+    restartAssistantNoBridge: "当前页面无法连接桌面应用，无法重启个人助理。",
+    continuationReadbackFailed: "未能核对上次继续请求是否收到。原请求已保留，请重试核对，不会重复发送。",
+    continuationUnconfirmedDetail: "继续请求尚未确认是否收到，原请求已保留；重试时会先核对原请求。",
     bridgeUnavailableTitle: "请在 Vibelution 桌面应用中打开助理",
     bridgeUnavailableHint: "请从系统托盘打开启动器，选择左侧「对话」。浏览器中可以继续使用工作台。",
     bridgeUnavailableStatus: "请从桌面应用打开个人助理",
@@ -125,6 +141,8 @@ const COPY = {
     title: "Personal assistant", expand: "Open assistant chat", hide: "Hide assistant",
     collapse: "Collapse chat", loading: "Opening conversation…", unavailable: "Assistant unavailable", conversationUnavailable: "Conversation could not be loaded",
     retry: "Retry", retrying: "Retrying…", refresh: "Refresh", placeholder: "Chat with your assistant…", send: "Send", sending: "Sending…",
+    statusRetrySuccess: "Reconnected to the personal assistant.",
+    statusRetryFailed: "Still unable to reach the personal assistant. Try again shortly.",
     unknownSend: "Delivery is unconfirmed. Your input is retained; retry checks the same message.",
     sendRejected: "This send was rejected and never entered the conversation; edit and send again.",
     sessionOwnerUnsupportedSend: "This session is managed by a virtual person or companion; ordinary sends are not supported. Use the corresponding entry point.",
@@ -138,7 +156,18 @@ const COPY = {
     backendUnavailableTitle: "Workbench backend is not responding",
     backendUnavailableHint: "Automatic waiting has ended. Check that the Vibelution desktop app is still running, then retry. Wait for running tasks to finish before restarting the app.",
     hostUnavailableTitle: "Assistant backend unavailable",
-    hostUnavailableHint: "The backend could not start or has exited. Retry first. Wait for running tasks to finish before restarting the app.",
+    hostUnavailableHint: "Automatic recovery did not succeed. Retry the connection, or confirm a restart of the personal assistant process only; projects and other running tasks will not be interrupted.",
+    restartAssistant: "Restart assistant",
+    restartAssistantPending: "Restarting assistant…",
+    restartAssistantTitle: "Restart the personal assistant only?",
+    restartAssistantDescription: "Restarting may interrupt requests the personal assistant is currently handling. Workbench and other projects will keep running.",
+    restartAssistantConfirm: "Restart assistant",
+    restartAssistantSuccess: "The personal assistant restarted.",
+    restartAssistantReconnecting: "The personal assistant restarted, but it is still disconnected. Try again.",
+    restartAssistantFailed: "The personal assistant could not restart. Try again shortly.",
+    restartAssistantNoBridge: "This page cannot reach the desktop app, so the personal assistant cannot be restarted here.",
+    continuationReadbackFailed: "Could not verify whether the last continuation request was received. The original request was kept; retry to check it without sending a duplicate.",
+    continuationUnconfirmedDetail: "The continuation request is unconfirmed. The original request was kept and will be checked before any retry.",
     bridgeUnavailableTitle: "Open the assistant in the Vibelution desktop app",
     bridgeUnavailableHint: "Open Launcher from the system tray and choose Chat. Workbench is still available in your browser.",
     bridgeUnavailableStatus: "Open the assistant from the desktop app",
@@ -269,7 +298,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const [resizePending, setResizePending] = useState(false);
   const [sendUnconfirmed, setSendUnconfirmed] = useState(false);
   const [continuationUnconfirmed, setContinuationUnconfirmed] = useState(false);
+  const [continuationFeedback, setContinuationFeedback] = useState("");
+  const [continuationReadbackPending, setContinuationReadbackPending] = useState(false);
   const [recoverySaveFailed, setRecoverySaveFailed] = useState(false);
+  const [hostRestartConfirmationOpen, setHostRestartConfirmationOpen] = useState(false);
+  const [hostRestartPending, setHostRestartPending] = useState(false);
+  const [hostRestartFeedback, setHostRestartFeedback] = useState("");
+  const hostRestartGate = useRef(false);
   // The unknown-outcome state keeps the backend's own message (bounded) next to
   // the conservative banner instead of silently discarding it.
   const [sendUnknownDetail, setSendUnknownDetail] = useState("");
@@ -341,23 +376,88 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // the query settles. `cancelRefetch` also replaces a first read that hangs.
   const statusRetryGate = useRef(false);
   const [statusRetryPending, setStatusRetryPending] = useState(false);
-  async function retryStatus() {
-    if (statusRetryGate.current) return;
+  const [statusRetryFeedback, setStatusRetryFeedback] = useState("");
+  useEffect(() => {
+    // A fresh poll failure invalidates an older success note, but must not wipe
+    // the explicit failure text produced by the retry that just settled.
+    if (!status.isError) return;
+    setStatusRetryFeedback(current => current === copy.statusRetrySuccess ? "" : current);
+    setHostRestartFeedback(current => current === copy.restartAssistantSuccess ? "" : current);
+  }, [status.isError, status.errorUpdatedAt, copy.statusRetrySuccess, copy.restartAssistantSuccess]);
+  async function retryStatus(): Promise<boolean> {
+    if (statusRetryGate.current) return false;
     statusRetryGate.current = true;
     backendWaitStartedAt.current = Date.now();
     setBackendWaitTimedOut(false);
     setFeedback("");
+    setStatusRetryFeedback("");
+    setHostRestartFeedback("");
     setStatusRetryPending(true);
+    let recovered = false;
     try {
       // React Query otherwise reuses an in-flight first read forever. Cancel
       // its retryer first so the retry really issues another status request.
       await client.cancelQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
-      await status.refetch({ cancelRefetch: true });
+      const result = await status.refetch({ cancelRefetch: true });
+      recovered = result.isSuccess;
+      if (mounted.current) {
+        setStatusRetryFeedback(recovered ? copy.statusRetrySuccess : copy.statusRetryFailed);
+      }
     }
     catch { /* The query retains the failure and renders its diagnostic. */ }
     finally {
       statusRetryGate.current = false;
       if (mounted.current) setStatusRetryPending(false);
+    }
+    return recovered;
+  }
+  function openAssistantRestartConfirmation() {
+    if (hostRestartGate.current || hostRestartPending) return;
+    setHostRestartFeedback("");
+    setHostRestartConfirmationOpen(true);
+  }
+  async function confirmAssistantRestart() {
+    if (hostRestartGate.current) return;
+    hostRestartGate.current = true;
+    setHostRestartConfirmationOpen(false);
+    setHostRestartPending(true);
+    setHostRestartFeedback("");
+    try {
+      const outcome = await restartAssistantHost("user_request");
+      if (!mounted.current) return;
+      if (!outcome) {
+        setHostRestartFeedback(copy.restartAssistantNoBridge);
+        setFeedback(copy.restartAssistantNoBridge);
+        return;
+      }
+      if (!outcome.restarted) {
+        const message = /^ASSISTANT_[A-Z_]+$/.test(outcome.state)
+          ? launcherAssistantErrorText(new Error(outcome.state), lang)
+          : copy.restartAssistantFailed;
+        const visible = message || copy.restartAssistantFailed;
+        setHostRestartFeedback(visible);
+        setFeedback(visible);
+        return;
+      }
+      const recovered = await retryStatus();
+      if (mounted.current) {
+        if (recovered) {
+          setStatusRetryFeedback("");
+          setHostRestartFeedback(copy.restartAssistantSuccess);
+          setFeedback("");
+        } else {
+          setHostRestartFeedback(copy.restartAssistantReconnecting);
+          setFeedback(copy.restartAssistantReconnecting);
+        }
+      }
+    } catch {
+      if (mounted.current) {
+        setHostRestartFeedback(copy.restartAssistantFailed);
+        setFeedback(copy.restartAssistantFailed);
+      }
+    } finally {
+      hostRestartGate.current = false;
+      if (mounted.current) setHostRestartPending(false);
     }
   }
   useEffect(() => {
@@ -534,6 +634,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     setAnsweredQuestion(null);
     setSendUnconfirmed(Boolean(saved?.outstanding));
     setContinuationUnconfirmed(Boolean(saved?.continuation && !saved.continuation.accepted));
+    setContinuationFeedback("");
+    setContinuationReadbackPending(false);
     setRecoverySaveFailed(false);
     setAcceptedTurnId(saved?.acceptedTurnId || "");
     setQueuedAcceptance(saved?.queuedAcceptance || null);
@@ -753,6 +855,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (attempt.expected.agentId !== assistantAgentId) return;
     saveComposer({ continuation: { ...attempt, accepted: true }, acceptedTurnId: turnId });
     setContinuationUnconfirmed(false);
+    setContinuationFeedback("");
+    setContinuationReadbackPending(false);
     setAcceptedTurnId(turnId);
     setFeedback("");
   }, [client, detail.data, sessionId]);
@@ -929,7 +1033,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       suppressClickRef.current = false;
       return;
     }
-    void openLauncher();
+    void openLauncher("conversation");
   }
 
   async function toggle() {
@@ -968,16 +1072,22 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
   }
 
-  async function openLauncher(openModelConnection = false) {
+  async function openLauncher(destination: "conversation" | "projects" | "modelConnection" = "conversation") {
     if (launcherGate.current) return;
     launcherGate.current = true;
     setLauncherPending(true);
     setFeedback("");
     try {
-      const opened = openModelConnection
+      const opened = destination === "modelConnection"
         ? await openLauncherModelConnectionFromAssistant()
-        : await openLauncherFromAssistant();
-      if (!opened) throw new Error(lang === "zh" ? "启动器未能打开，请重试。" : "Could not open Launcher. Try again.");
+        : destination === "projects"
+          ? await openLauncherProjectsFromAssistant()
+          : await openLauncherConversationFromAssistant();
+      if (!opened) throw new Error(destination === "projects"
+        ? (lang === "zh" ? "未能打开项目管理，请重试。" : "Could not open projects. Try again.")
+        : destination === "modelConnection"
+          ? (lang === "zh" ? "未能打开模型连接，请重试。" : "Could not open model connection. Try again.")
+          : (lang === "zh" ? "未能打开对话，请重试。" : "Could not open chat. Try again."));
     }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error, lang)); }
     finally { launcherGate.current = false; if (mounted.current) setLauncherPending(false); }
@@ -985,7 +1095,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
 
   function openModelConnectionSettings() {
     if (embedded && onOpenModelSettings) { onOpenModelSettings(); return; }
-    void openLauncher(true);
+    void openLauncher("modelConnection");
   }
 
   const modelConfigGate = useRef(false);
@@ -1441,11 +1551,35 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (previous && !previous.accepted) {
       if (previous.expected.agentId !== assistantAgentId) return;
       requestReadbackGate.current = true;
+      if (mounted.current) setContinuationReadbackPending(true);
       try {
-        const readback = await readbackSubmitAcceptance(client, sessionId, previous.requestId, submitReadbackRuntime);
-        if (!mounted.current || sessionIdRef.current !== sessionId || readback.status === "readback_failed") return;
-        if (readback.evidence && exactAcceptedSubmitTurnId(client.getQueryData<SessionDetail>(detailKey), previous.requestId, readback.evidence)) return;
-      } finally { requestReadbackGate.current = false; }
+        let readback: Awaited<ReturnType<typeof readbackSubmitAcceptance>>;
+        try {
+          readback = await readbackSubmitAcceptance(client, sessionId, previous.requestId, submitReadbackRuntime);
+        } catch {
+          readback = { evidence: null, status: "readback_failed" };
+        }
+        if (!mounted.current || sessionIdRef.current !== sessionId) return;
+        if (readback.status === "readback_failed") {
+          setContinuationUnconfirmed(true);
+          setContinuationFeedback(copy.continuationReadbackFailed);
+          setFeedback(copy.continuationReadbackFailed);
+          return;
+        }
+        const acceptedTurnIdFromReadback = readback.evidence
+          ? exactAcceptedSubmitTurnId(client.getQueryData<SessionDetail>(detailKey), previous.requestId, readback.evidence) : "";
+        if (acceptedTurnIdFromReadback) {
+          saveComposer({ continuation: { ...previous, accepted: true }, acceptedTurnId: acceptedTurnIdFromReadback });
+          setContinuationUnconfirmed(false);
+          setContinuationFeedback("");
+          setAcceptedTurnId(acceptedTurnIdFromReadback);
+          setFeedback("");
+          return;
+        }
+      } finally {
+        requestReadbackGate.current = false;
+        if (mounted.current) setContinuationReadbackPending(false);
+      }
     }
     const expected = resolveConversationContinuation(detail.data, sessionId);
     if (!expected && (!previous || previous.accepted)) return;
@@ -1459,12 +1593,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     controlGate.current = true;
     setControlPendingMode("continue");
     setFeedback("");
+    setContinuationFeedback("");
     try {
       const accepted = await continueLauncherAssistantTurn(attempt.expected, attempt.requestId);
       if (!mounted.current || sessionIdRef.current !== sessionId) return;
       saveComposer({ continuation: { ...attempt, accepted: true }, acceptedTurnId: accepted.turnId });
       setActiveLayer(sessionStream.acceptSubmission(attempt.requestId, accepted.turnId));
       setContinuationUnconfirmed(false);
+      setContinuationFeedback("");
       if (mounted.current) setAcceptedTurnId(accepted.turnId);
     } catch (error) {
       if (mounted.current && sessionIdRef.current === sessionId) {
@@ -1473,10 +1609,35 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
           // drop the attempt instead of locking continuation as unconfirmed.
           saveComposer({ continuation: undefined });
           setContinuationUnconfirmed(false);
+          setContinuationFeedback("");
           setFeedback(copy.sessionOwnerUnsupportedContinue);
         } else {
-          setContinuationUnconfirmed(true); setFeedback(errorMessage(error, lang));
-          await readbackSubmitAcceptance(client, sessionId, attempt.requestId, submitReadbackRuntime);
+          setContinuationUnconfirmed(true);
+          const initialError = errorMessage(error, lang);
+          setFeedback(initialError);
+          let readback: Awaited<ReturnType<typeof readbackSubmitAcceptance>>;
+          try {
+            readback = await readbackSubmitAcceptance(client, sessionId, attempt.requestId, submitReadbackRuntime);
+          } catch {
+            readback = { evidence: null, status: "readback_failed" };
+          }
+          if (!mounted.current || sessionIdRef.current !== sessionId) return;
+          const evidenceDetail = readback.evidence ? client.getQueryData<SessionDetail>(detailKey) : undefined;
+          const acceptedTurnIdFromReadback = readback.evidence
+            ? exactAcceptedSubmitTurnId(evidenceDetail, attempt.requestId, readback.evidence) : "";
+          if (acceptedTurnIdFromReadback) {
+            saveComposer({ continuation: { ...attempt, accepted: true }, acceptedTurnId: acceptedTurnIdFromReadback });
+            setContinuationUnconfirmed(false);
+            setContinuationFeedback("");
+            setAcceptedTurnId(acceptedTurnIdFromReadback);
+            setFeedback("");
+          } else if (readback.status === "readback_failed") {
+            const message = initialError + " " + copy.continuationReadbackFailed;
+            setContinuationFeedback(message);
+            setFeedback(message);
+          } else {
+            setContinuationFeedback(copy.continuationUnconfirmedDetail);
+          }
         }
       }
     } finally {
@@ -1800,6 +1961,22 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     now: Date.now(), sseHealthy: launcherAssistantSseHealthy(sseAliveAt.current, Date.now()),
   });
   const statusHardDown = statusDegradeTone === "error";
+  const hostRestartEligible = launcherAssistantHostRestartEligible(status.error)
+    || launcherAssistantHostRestartEligible(detail.error);
+  const recoveryActions = <>
+    <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
+      onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>
+    {hostRestartEligible ? <VButton variant="secondary" isPending={hostRestartPending}
+      isDisabled={hostRestartPending || statusRetryPending}
+      onClick={openAssistantRestartConfirmation}>{hostRestartPending ? copy.restartAssistantPending : copy.restartAssistant}</VButton> : null}
+  </>;
+  const hostRestartDialog = <VConfirmDialog open={hostRestartConfirmationOpen}
+    onOpenChange={open => { if (!open && !hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationOpen(false); }}
+    title={copy.restartAssistantTitle} size="sm" tone="neutral"
+    description={copy.restartAssistantDescription}
+    confirmLabel={copy.restartAssistantConfirm} cancelLabel={lang === "zh" ? "取消" : "Cancel"}
+    confirmPending={hostRestartPending} onConfirm={() => void confirmAssistantRestart()}
+    onCancel={() => { if (!hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationOpen(false); }} />;
   const petUnavailable = Boolean(initialStatusState) || statusHardDown || detail.isError;
   const { tone, animationState } = launcherAssistantActivity(detail.data, {
     celebrating, needsAttention: Boolean(approval || pendingQuestion),
@@ -1868,14 +2045,21 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     : backendUnavailable ? copy.backendUnavailableStatus
     : hostUnavailable ? copy.hostUnavailableStatus
     : bridgeUnavailable ? copy.bridgeUnavailableStatus : "";
-  const statusText = statusRetryPending ? copy.retrying : feedback || attentionStatusText || queueStatusText || (initialStatusText || (petUnavailable ? copy.unavailable
+  const transientStatusFeedback = statusRetryPending ? copy.retrying
+    : hostRestartPending ? copy.restartAssistantPending
+    : hostRestartFeedback || statusRetryFeedback;
+  const normalStatusText = feedback || attentionStatusText || queueStatusText || (initialStatusText || (petUnavailable ? copy.unavailable
     : status.isPending ? copy.checking
     : detail.data ? !detail.isError && !approval && !stopping && !acceptedTurnId && !sendPending && !sendUnconfirmed && preferences.idleMessage
         && (activity.execution === "idle" || (activity.execution === "settled" && activity.outcome === "completed"))
       ? preferences.idleMessage : sessionActivityStatusLabel(activity, lang)
       : copy.title));
-  const displayedStatusText = notificationsHosted && detail.data && !feedback && !queueStatusText && (statusHardDown || detail.isError)
-    ? `${sessionActivityStatusLabel(activity, lang)} · ${lang === "zh" ? "上次已知状态" : "Last known status"}` : statusText;
+  // The collapsed pet has no separate feedback row, so its status pill carries
+  // the transient retry/restart message. The expanded header shows the same
+  // message in its own polite status row and keeps its normal status line.
+  const statusText = transientStatusFeedback || normalStatusText;
+  const displayedStatusText = notificationsHosted && detail.data && !feedback && !queueStatusText && !transientStatusFeedback && (statusHardDown || detail.isError)
+    ? `${sessionActivityStatusLabel(activity, lang)} · ${lang === "zh" ? "上次已知状态" : "Last known status"}` : normalStatusText;
 
   // A status refresh failure no longer discards the mounted conversation.
   // While any session content exists (detail data), the page stays mounted
@@ -1893,24 +2077,24 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     </VStateSurface>
   </div>;
   if (expanded && !detail.data && (initialStatusState || status.isError)) {
-    const diagnostic = notificationsHosted ? "" : status.error ? launcherAssistantErrorText(status.error, lang) : "";
-    const retryAction = notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
-      onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>;
+    const diagnostic = [status.error ? launcherAssistantErrorText(status.error, lang) : "", hostRestartFeedback || statusRetryFeedback]
+      .filter(Boolean).join(" ");
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
       data-launcher-assistant-waiting="backend" title={copy.waitingBackend}>{diagnostic || null}</VStateSurface>;
     if (initialStatusState === "lifecycle-closing") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
       data-launcher-assistant-waiting="lifecycle-closing" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.lifecycleClosing} actions={retryAction}>{diagnostic || null}</VStateSurface>;
+      title={copy.lifecycleClosing} actions={recoveryActions}>{diagnostic || null}</VStateSurface>;
     if (initialStatusState === "backend-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
       data-launcher-assistant-waiting="backend-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.backendUnavailableTitle} actions={retryAction}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
-    if (initialStatusState === "host-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
-      data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.hostUnavailableTitle} actions={retryAction}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+      title={copy.backendUnavailableTitle} actions={recoveryActions}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+    if (initialStatusState === "host-unavailable") return <>
+      <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+        data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+        title={copy.hostUnavailableTitle} actions={recoveryActions}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>
+      {hostRestartDialog}
+    </>;
     return <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
-      actions={notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
-        onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>}>
-      {notificationsHosted ? null : status.error ? launcherAssistantErrorText(status.error, lang) : null}</VStateSurface>;
+      actions={recoveryActions}>{diagnostic || null}</VStateSurface>;
   }
 
   const refreshAll = () => {
@@ -1921,7 +2105,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     void client.invalidateQueries({ queryKey: composerCacheUsageQueryKey("assistant", status.data?.assistant.agentId || "", sessionId), exact: true });
   };
 
-  const petNotice = feedback || attentionStatusText || firstLoadUnavailable || statusRetryPending || (!waitingForBackend && statusHardDown);
+  const petNotice = Boolean(transientStatusFeedback)
+    || feedback || attentionStatusText || firstLoadUnavailable || statusRetryPending || (!waitingForBackend && statusHardDown);
   if (!expanded) return <main className={petStyles.root} data-vui-domain-recipe="launcher-assistant"
     data-expanded="false" data-tone={tone} aria-label={displayName}
     data-waiting={initialStatusState === "waiting-backend" ? "backend" : initialStatusState || undefined}
@@ -1933,7 +2118,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         </span>
         <VNativeButton className={petStyles.close} aria-label={copy.hide} onClick={() => void hide()}><X size={14} /></VNativeButton>
       </div>
-      <VNativeButton className={petStyles.characterButton} aria-label={lang === "zh" ? "打开 Launcher" : "Open Launcher"}
+      <VNativeButton className={petStyles.characterButton} aria-label={lang === "zh" ? "打开对话" : "Open chat"}
         aria-haspopup="menu" aria-expanded={petMenuOpen} aria-controls="launcher-assistant-pet-menu"
         disabled={launcherPending} onClick={characterClicked}
         onContextMenu={event => {
@@ -1955,8 +2140,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
           overflowY: "auto", display: petMenuOpen ? "flex" : "none", flexDirection: "column", gap: "4px",
         }}
         onClick={() => setPetMenuOpen(false)}>
-        <VNativeButton role="menuitem" disabled={launcherPending} onClick={() => void openLauncher()}>
-          {lang === "zh" ? "打开 Launcher" : "Open Launcher"}
+        <VNativeButton role="menuitem" disabled={launcherPending} onClick={() => void openLauncher("conversation")}>
+          {lang === "zh" ? "打开对话" : "Open chat"}
+        </VNativeButton>
+        <VNativeButton role="menuitem" disabled={launcherPending} onClick={() => void openLauncher("projects")}>
+          {lang === "zh" ? "项目管理" : "Projects"}
         </VNativeButton>
         <VNativeButton role="menuitem" disabled={launcherPending} onClick={openModelConnectionSettings}>
           {lang === "zh" ? "模型连接" : "Model connection"}
@@ -2067,10 +2255,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       <VButton density="compact" variant="ghost" aria-pressed={computerOpen}
         onClick={() => setComputerOpen(value => !value)}>{lang === "zh" ? "电脑操作" : "Computer"}</VButton>
       <VButton density="compact" variant="ghost" isPending={launcherPending} isDisabled={launcherPending}
-        onClick={() => void openLauncher()}>{lang === "zh" ? "打开 Launcher" : "Open Launcher"}</VButton>
+        onClick={() => void openLauncher("conversation")}>{lang === "zh" ? "打开对话" : "Open chat"}</VButton>
       <VNativeButton className={petStyles.close} aria-label={copy.refresh} onClick={refreshAll}><RefreshCw size={14} /></VNativeButton>
       <VNativeButton className={petStyles.close} aria-label={copy.collapse} disabled={resizePending} onClick={() => void toggle()}><X size={14} /></VNativeButton>
     </header>}>
+    {expanded && transientStatusFeedback ? <p className={petStyles.chatStatus} role="status" aria-live="polite"
+      data-launcher-assistant-status-feedback>{transientStatusFeedback}</p> : null}
     {subscriptions?.state === "unavailable" ? <span className={petStyles.chatStatus} role="status">
       {lang === "zh" ? "托管会话状态暂不可用" : "Managed conversation status unavailable"}
     </span> : subscriptions?.state === "ready" && (subscriptions.active > 0 || subscriptions.paused > 0 || subscriptions.unread > 0) ?
@@ -2091,9 +2281,19 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     {themeSyncState !== "applied" ? <VStateSurface tone="error" title={themeSyncState === "unknown" ? (lang === "zh" ? "主题变更结果未确认" : "Theme change is unconfirmed") : themeSyncState === "conflict" ? (lang === "zh" ? "助理主题与全局主题不同" : "Assistant and global themes differ") : (lang === "zh" ? "主题尚未同步" : "Theme is not synchronized")}
       actions={<><VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void requestWorkbenchTheme(readStoredWorkbenchTheme()).then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用助理主题" : "Use assistant theme"}</VButton>
         <VButton isDisabled={themePending} onClick={() => { if (themeGate.current) return; themeGate.current = true; setThemePending(true); void useAuthorityTheme().then(result => { if (result !== "superseded") setThemeSyncState(result); }).finally(() => { themeGate.current = false; setThemePending(false); }); }}>{lang === "zh" ? "使用全局主题" : "Use global theme"}</VButton></>} /> : null}
-    {!notificationsHosted && status.isError && statusDegradeTone === "error" ? <VStateSurface density="compact" tone="error" title={copy.statusStale}
-      actions={<VButton onClick={() => void status.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(status.error, lang)}</VStateSurface>
-      : !notificationsHosted && statusDegradeTone === "soft" ? <VStateSurface density="compact" tone="unavailable" title={copy.statusDelayed} /> : null}
+    {expanded && status.data && status.isError && statusDegradeTone !== "quiet" ? <VStateSurface density="compact"
+      tone={statusDegradeTone === "error" && !notificationsHosted ? "error" : "unavailable"}
+      title={statusDegradeTone === "error" ? copy.statusStale : copy.statusDelayed}
+      data-launcher-assistant-status-retry
+      actions={<>
+        <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
+          onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>
+        {hostRestartEligible ? <VButton variant="secondary" isPending={hostRestartPending}
+          isDisabled={hostRestartPending || statusRetryPending}
+          onClick={openAssistantRestartConfirmation}>{hostRestartPending ? copy.restartAssistantPending : copy.restartAssistant}</VButton> : null}
+      </>}>
+      {status.error ? launcherAssistantErrorText(status.error, lang) : null}
+    </VStateSurface> : null}
     {showWelcome ? <LauncherAssistantWelcome lang={lang} onPrompt={changeDraft}
       setup={modelSetupNeeded ? { state: modelSetupState, title: setupTitle, hint: setupHint, action: setupAction } : undefined} /> : null}
     {detail.data ? <FollowupQueueTogglePauseContext.Provider value={queueEnabled ? followupQueue.handleFollowupQueueTogglePause : null}>
@@ -2198,7 +2398,8 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       fallback={<VStateSurface fill tone="loading" title={copy.loading} />}
     />
     </FollowupQueueTogglePauseContext.Provider> : <VStateSurface fill tone={detail.isError ? notificationsHosted ? "unavailable" : "error" : "loading"} title={detail.isError ? notificationsHosted ? copy.conversationUnavailable : copy.unavailable : copy.loading}
-      actions={detail.isError && !notificationsHosted ? <VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton> : undefined}>{notificationsHosted ? null : detail.error ? launcherAssistantErrorText(detail.error, lang) : null}</VStateSurface>}
+      actions={detail.isError ? <VButton isPending={detail.isFetching} isDisabled={detail.isFetching}
+        onClick={() => void detail.refetch()}>{detail.isFetching ? copy.retrying : copy.retry}</VButton> : undefined}>{detail.error ? launcherAssistantErrorText(detail.error, lang) : null}</VStateSurface>}
     {!detail.data ? approvalPrompt : null}
     {!notificationsHosted && historyAttachments.missingGenerated ? <VStateSurface tone="error" title={lang === "zh" ? "历史图片缺少附件标识，暂不可查看" : "Historical image has no artifact ID"}
       actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>} /> : null}
@@ -2237,13 +2438,26 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       {!queueEnabled ? detail.data?.queuedTurns?.map(row => <p key={row.id} role="status">{launcherAssistantQueueLabel(row.status, lang)}{row.lastError ? ` · ${row.lastError}` : ""}</p>) : null}
       {queueReadback.removed ? <p role="status">{removedQueueText}</p> : null}
     </section> : null}
-    {continuationUnconfirmed ? <VStateSurface tone="unavailable" title={lang === "zh" ? "尚未确认继续请求是否收到，将先核对原请求。" : "Continuation is unconfirmed; the original request will be checked first."}
-      actions={<VButton onClick={() => void continueTurn()} isDisabled={controlPending || sendPending || stopping}>{copy.retry}</VButton>} /> : null}
+    {continuationUnconfirmed ? <VStateSurface tone="unavailable"
+      title={continuationFeedback || (lang === "zh" ? "尚未确认继续请求是否收到，将先核对原请求。" : "Continuation is unconfirmed; the original request will be checked first.")}
+      actions={<VButton isPending={continuationReadbackPending}
+        isDisabled={controlPending || sendPending || stopping || continuationReadbackPending}
+        onClick={() => void continueTurn()}>{continuationReadbackPending ? copy.retrying : copy.retry}</VButton>} /> : null}
     {recoverySaveFailed ? <VStateSurface tone="error" title={lang === "zh" ? "恢复记录未能保存，请保留当前页面并重试。" : "Recovery could not be saved; keep this page open and retry."} /> : null}
-    {!notificationsHosted && detail.isError && detail.data && statusDegradeTone !== "error" ? <VStateSurface tone="error" title={copy.unavailable}
-      actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(detail.error, lang)}</VStateSurface> : null}
+    {detail.isError && detail.data && statusDegradeTone !== "error" ? <VStateSurface
+      tone={notificationsHosted ? "unavailable" : "error"} title={copy.conversationUnavailable}
+      actions={<>
+        <VButton isPending={detail.isFetching} isDisabled={detail.isFetching || hostRestartPending}
+          onClick={() => void detail.refetch()}>{detail.isFetching ? copy.retrying : copy.retry}</VButton>
+        {hostRestartEligible ? <VButton variant="secondary" isPending={hostRestartPending}
+          isDisabled={hostRestartPending || detail.isFetching}
+          onClick={openAssistantRestartConfirmation}>{hostRestartPending ? copy.restartAssistantPending : copy.restartAssistant}</VButton> : null}
+      </>}>
+      {launcherAssistantErrorText(detail.error, lang)}
+    </VStateSurface> : null}
     {!notificationsHosted && dispatches.isError ? <VStateSurface tone="error" title={copy.receipts}
       actions={<VButton onClick={() => void dispatches.refetch()}>{copy.retry}</VButton>}>{launcherAssistantErrorText(dispatches.error, lang)}</VStateSurface> : null}
+    {hostRestartDialog}
     <VConfirmDialog open={Boolean(dawnConfirmation)}
       onOpenChange={open => { if (!open && !dawnPending && !dawnGate.current) setDawnConfirmation(null); }}
       title={lang === "zh" ? `确认${dawnActionCopy?.zh ?? "发送指令"}？` : `Confirm ${dawnActionCopy?.en ?? "Dawn command"}?`} size="sm" tone="neutral"
