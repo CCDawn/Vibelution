@@ -49,7 +49,10 @@ describe("research workflow workspace responsibility contract", () => {
     expect(source).toContain('const archiveOpen = location.panel === "question"');
     expect(source).toContain("canvas={archiveOpen ? (");
     expect(source).toContain('data-vui="research-question-archive-canvas"');
-    expect(source).toContain("inspector={archiveOpen ? null : (");
+    expect(source).toContain("inspector={archiveOpen || emptyKnowledgeHistory ? null : (");
+    expect(source).toContain("teamId === KNOWLEDGE_EXPANSION_TEAM_ID && !hasSelectedExperiment");
+    expect(source).toContain('location.panel === "node" && !location.questionPickerOpen');
+    expect(source).toContain("打开团队知识库");
     expect(source).not.toContain("inspector={inspectorPane ? (");
     expect(source).toContain("<ResearchCurrentTaskInspector");
     expect(source).toContain("{inspectorPane}");

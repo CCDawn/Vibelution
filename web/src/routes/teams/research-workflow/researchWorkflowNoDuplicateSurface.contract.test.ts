@@ -1,3 +1,4 @@
+import { usesResearchProcessWorkspace } from "../researchWorkspaceModel";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -58,7 +59,9 @@ describe("researchWorkflowNoDuplicateSurface", () => {
 
   it("keeps challenge-cup primary column on ResearchProcessWorkspace", () => {
     expect(primarySource).toContain("ResearchProcessWorkspace");
-    expect(primarySource).toContain("challengeCupResearchTeamSelected && researchWorkspaceView === \"overview\"");
+    expect(primarySource).toContain("usesResearchProcessWorkspace(researchWorkspaceView, challengeCupResearchTeamSelected)");
+    expect(usesResearchProcessWorkspace("overview", true)).toBe(true);
+    expect(usesResearchProcessWorkspace("workflow", false)).toBe(true);
     expect(primarySource).toContain("renderResearchProcessWorkflowSurface");
     expect(primarySource).toContain("toolbarLeading");
     expect(workspaceSource).toContain("railTitle={toolbarLeading ?? teamName}");
