@@ -31,7 +31,7 @@ beforeEach(() => {
     cleanupBusy: false, canCleanCompleted: true,
     refresh: vi.fn(async () => {}), more: vi.fn(async () => {}), openTask: vi.fn(), remove: vi.fn(), cleanCompleted: vi.fn(), reviewRequest: null };
   returnToDesktop = vi.fn(async () => {});
-  vi.stubGlobal("vibelutionLauncher", { returnToDesktop });
+  vi.stubGlobal("vibelutionLauncher", { launcherInvoke: vi.fn(), returnToDesktop });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
 });
