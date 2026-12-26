@@ -13,6 +13,7 @@
 @source "../../routes/ToolsRoute.styles.ts";
 @source "../../routes/ToolsRouteAgentScopePanel.tsx";
 @source "../../routes/ToolsRouteAgentScopePanel.styles.ts";
+@source "../../routes/PlatformVersionRoute.styles.ts";
 @source "../../routes/LogsRoute.tsx";
 @source "../../routes/LogsRoute.styles.ts";
 @source "../../routes/LauncherRoute.tsx";

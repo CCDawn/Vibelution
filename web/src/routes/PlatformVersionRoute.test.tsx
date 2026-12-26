@@ -10,6 +10,8 @@ import type {
   PlatformVersionStreamState,
 } from "../api/platformVersion";
 import { PlatformVersionRoute } from "./PlatformVersionRoute";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import routeSource from "./PlatformVersionRoute.tsx?raw";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -60,6 +62,12 @@ function snapshot(version: string, build = 1): PlatformVersionSnapshot {
 }
 
 describe("PlatformVersionRoute live reading", () => {
+  it("loads the responsive history styles even on a direct visit", () => {
+    expect(routeSource).toContain('import "../design/route-css/workbench-secondary.tailwind.css"');
+    const secondaryCss = readFileSync(resolve(import.meta.dirname, "../design/route-css/workbench-secondary.tailwind.css"), "utf8");
+    expect(secondaryCss).toContain('@source "../../routes/PlatformVersionRoute.styles.ts"');
+  });
+
   let host: HTMLDivElement;
   let root: Root;
   let client: QueryClient;
