@@ -67,7 +67,7 @@ describe("Config bootstrap transport", () => {
 
   it("does not fall back to HTTP when the launcher window has no assistant bridge", async () => {
     vi.stubGlobal("vibelutionLauncherAssistant", undefined);
-    await expect(fetchConfigBootstrap()).rejects.toThrow("Launcher");
+    await expect(fetchConfigBootstrap()).rejects.toThrow("此页面需要在 Vibelution 桌面应用的个人助理窗口中打开。");
     expect(fetchJson).not.toHaveBeenCalled();
   });
 
@@ -83,14 +83,14 @@ describe("Config bootstrap transport", () => {
 
   it.each([null, {}, { invoke: false }])("rejects a malformed dedicated bridge without HTTP fallback: %j", async bridge => {
     vi.stubGlobal("vibelutionLauncherAssistant", bridge);
-    await expect(fetchConfigBootstrap()).rejects.toThrow("Launcher");
+    await expect(fetchConfigBootstrap()).rejects.toThrow("此页面需要在 Vibelution 桌面应用的个人助理窗口中打开。");
     expect(fetchJson).not.toHaveBeenCalled();
   });
 
   it.each([[], null, {}, { language: "fr" }, { language: ["en"] }])("rejects malformed native config without HTTP fallback: %j", async value => {
     const invoke = vi.fn().mockResolvedValue(value);
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
-    await expect(fetchConfigBootstrap()).rejects.toThrow("Launcher");
+    await expect(fetchConfigBootstrap()).rejects.toThrow("个人助理配置暂不可用。");
     expect(fetchJson).not.toHaveBeenCalled();
   });
 
