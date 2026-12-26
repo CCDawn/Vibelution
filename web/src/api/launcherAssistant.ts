@@ -1185,7 +1185,7 @@ export async function hideLauncherAssistant(): Promise<void> {
   await launcherAssistantBridge().invoke({ operation: "hide" });
 }
 
-async function launcherOpenedReceipt(result: unknown): Promise<boolean> {
+function launcherOpenedReceipt(result: unknown): boolean {
   if (!exactFields(result, ["opened"]) || typeof result.opened !== "boolean") {
     throw new Error("Launcher 暂时未能打开，请重试。");
   }

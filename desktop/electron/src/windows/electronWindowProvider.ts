@@ -1,3 +1,4 @@
+import { queueLauncherOpens } from "./launcherOpenQueue.js";
 import type { DesktopPaths } from "../paths.js";
 import { isLauncherAppUrl, launcherAppOriginFor } from "../protocol/launcherAppProtocol.js";
 import { assertLocalHttpUrl } from "../security/urlPolicy.js";
@@ -202,14 +203,7 @@ export class ElectronWindowProvider {
   private readonly instanceCloseInFlight = new Set<string>();
   private readonly instanceCloseCallbacks = new Map<string, number>();
   private workbenchCloseCallbacks = 0;
-  private launcherOpen: Promise<ManagedWindowState> | null = null;
-  private launcherOpenTarget: LauncherOpenTarget | null = null;
-  private launcherQueued: {
-    target: LauncherOpenTarget;
-    promise: Promise<ManagedWindowState>;
-    resolve(value: ManagedWindowState): void;
-    reject(error: unknown): void;
-  } | null = null;
+  private readonly requestLauncher = queueLauncherOpens((target: LauncherOpenTarget) => this.presentLauncher(target));
   private readonly launcherContentVersion?: () => string;
   private launcherLoadedVersion: string | null = null;
   private readonly attachedWindows = new Set<ElectronWindowLike>();
@@ -277,38 +271,6 @@ export class ElectronWindowProvider {
    * model-connection destination and reuses or creates the Launcher for it. */
   openLauncherModelConnection(): Promise<ManagedWindowState> {
     return this.requestLauncher("model-connection");
-  }
-
-  private requestLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
-    if (this.launcherOpen) {
-      if (this.launcherOpenTarget === target) return this.launcherOpen;
-      if (this.launcherQueued?.target === target) return this.launcherQueued.promise;
-      let resolve!: (value: ManagedWindowState) => void;
-      let reject!: (error: unknown) => void;
-      const promise = new Promise<ManagedWindowState>((ok, fail) => { resolve = ok; reject = fail; });
-      this.launcherQueued = { target, promise, resolve, reject };
-      return promise;
-    }
-    return this.startLauncher(target);
-  }
-
-  private startLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
-    const operation = this.presentLauncher(target);
-    this.launcherOpen = operation;
-    this.launcherOpenTarget = target;
-    const settle = () => {
-      if (this.launcherOpen !== operation) return;
-      this.launcherOpen = null;
-      this.launcherOpenTarget = null;
-      const next = this.launcherQueued;
-      this.launcherQueued = null;
-      if (next) {
-        const queuedOperation = this.startLauncher(next.target);
-        queuedOperation.then(next.resolve, next.reject);
-      }
-    };
-    operation.then(settle, settle);
-    return operation;
   }
 
   /**

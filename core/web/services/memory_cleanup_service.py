@@ -722,7 +722,7 @@ def _execute_compact_path(cleanup_path: CleanupPath) -> dict[str, Any]:
         path,
         cleanup_path.kind,
         cleanup_path.action,
-        "deleted" if freed else "skipped",
+        "compacted" if freed else "skipped",
         file_count=1,
         byte_count=freed,
         message=f"compacted database; estimated reclaimable bytes before compact: {reclaimable}",

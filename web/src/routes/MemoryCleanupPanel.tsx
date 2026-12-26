@@ -206,7 +206,9 @@ export function MemoryCleanupPanel({
                     <div className={styles.cleanupPathList}>
                       {target.paths.map((path) => (
                         <span key={`${target.targetKey}:${path.path}:${path.action}`}>
-                          <small>{path.action}{path.status ? ` · ${path.status}` : ""}</small>
+                          <small>{path.kind === "database_compact" && path.status === "compacted"
+                            ? (zh ? "已释放空间" : "Space reclaimed")
+                            : <>{path.action}{path.status ? ` · ${path.status}` : ""}</>}</small>
                           <strong>{path.path}</strong>
                           <em>{path.rowCount ? `${path.rowCount} ${copy.cleanupRows}` : path.fileCount ? `${path.fileCount} ${copy.cleanupFiles}` : path.exists ? path.kind : copy.missing}</em>
                         </span>

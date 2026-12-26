@@ -105,15 +105,15 @@ const COPY = {
     receipts: "任务状态暂不可用", checking: "正在连接 Launcher…",
     waitingBackend: "正在等待工作台后端启动…",
     backendUnavailableTitle: "工作台后端暂未响应",
-    backendUnavailableHint: "自动等待已结束。请确认 Vibelution 桌面应用仍在运行，然后重试；若持续失败，请重启桌面应用。",
+    backendUnavailableHint: "自动等待已结束。请确认桌面应用仍在运行，然后重试。若需重启，请先等运行中的任务结束。",
     hostUnavailableTitle: "个人助理后端不可用",
-    hostUnavailableHint: "后端未能启动或已经退出。请重试；若仍失败，请重启 Vibelution 桌面应用。",
+    hostUnavailableHint: "请先重试。若需重启桌面应用，请先等运行中的任务结束。",
     bridgeUnavailableTitle: "请在 Vibelution 桌面应用中打开助理",
-    bridgeUnavailableHint: "当前页面缺少桌面连接，无法读取个人助理。请从 Vibelution 桌面应用打开个人助理窗口，或进入 Launcher 的助理页面。",
+    bridgeUnavailableHint: "请从系统托盘打开启动器，选择左侧「对话」。浏览器中可以继续使用工作台。",
     bridgeUnavailableStatus: "请从桌面应用打开个人助理",
     backendUnavailableStatus: "个人助理暂不可用，请重试",
     hostUnavailableStatus: "个人助理后端不可用，请重试",
-    lifecycleClosing: "助理已随上一次退出停止，请重试；若仍无法恢复，请重启应用。",
+    lifecycleClosing: "助理已随上一次退出停止，请重试。若需重启，请先等运行中的任务结束。",
     statusStale: "个人助理状态轮询暂不可用，会话内容可能未更新",
     statusDelayed: "状态刷新延迟，会话内容可能未更新",
     editAsNew: "编辑为新消息",
@@ -135,15 +135,15 @@ const COPY = {
     receipts: "Task status unavailable", checking: "Connecting to Launcher…",
     waitingBackend: "Waiting for the workbench backend…",
     backendUnavailableTitle: "Workbench backend is not responding",
-    backendUnavailableHint: "Automatic waiting has ended. Check that the Vibelution desktop app is still running, then retry. Restart the desktop app if it keeps failing.",
+    backendUnavailableHint: "Automatic waiting has ended. Check that the Vibelution desktop app is still running, then retry. Wait for running tasks to finish before restarting the app.",
     hostUnavailableTitle: "Assistant backend unavailable",
-    hostUnavailableHint: "The backend could not start or has exited. Retry, or restart the Vibelution desktop app if it keeps failing.",
+    hostUnavailableHint: "The backend could not start or has exited. Retry first. Wait for running tasks to finish before restarting the app.",
     bridgeUnavailableTitle: "Open the assistant in the Vibelution desktop app",
-    bridgeUnavailableHint: "This page has no desktop connection, so it cannot read the personal assistant. Open the assistant window from the Vibelution desktop app, or open the assistant page in Launcher.",
+    bridgeUnavailableHint: "Open Launcher from the system tray and choose Chat. Workbench is still available in your browser.",
     bridgeUnavailableStatus: "Open the assistant from the desktop app",
     backendUnavailableStatus: "Assistant unavailable. Try again.",
     hostUnavailableStatus: "Assistant backend unavailable. Try again.",
-    lifecycleClosing: "The assistant stopped with the previous exit. Retry, or restart the app if it does not recover.",
+    lifecycleClosing: "The assistant stopped with the previous exit. Retry first. Wait for running tasks to finish before restarting the app.",
     statusStale: "Assistant status polling is unavailable; conversation content may be stale",
     statusDelayed: "Status refresh is delayed; conversation content may be stale",
     editAsNew: "Edit as new message",
@@ -1755,10 +1755,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     .some(key => (status.data?.patrol?.deliveryStates[key] || 0) > 0);
   const coverage = !deliveryUnavailable && !launcherNoticeReadFailed(status)
     ? patrolNotice(status.data?.patrol?.platform, lang) : undefined;
-  const notificationsHosted = usePublishLauncherNotices(expanded ? launcherAssistantPageNotices({
+  const notificationsHosted = usePublishLauncherNotices(expanded && !bridgeUnavailable ? launcherAssistantPageNotices({
     lang,
     reads: [
-      { label: lang === "zh" ? "状态刷新" : "Status refresh", feature: "assistant", failed: (!taskNoticeOwner && launcherNoticeReadFailed(status)) || (!launcherNoticeReadFailed(status) && statusDegradeTone !== "quiet"), pending: status.isFetching, error: status.error, retry: status.refetch },
+      { label: lang === "zh" ? "状态刷新" : "Status refresh", feature: "assistant",
+        failed: (!taskNoticeOwner && launcherNoticeReadFailed(status)) || firstLoadUnavailable
+          || (!launcherNoticeReadFailed(status) && statusDegradeTone !== "quiet"),
+        pending: statusRetryPending || (status.isFetching && !firstLoadUnavailable),
+        error: status.error, retry: retryStatus },
       { label: lang === "zh" ? "会话刷新" : "Conversation refresh", feature: "conversation", failed: reading && launcherNoticeReadFailed(detail), pending: detail.isFetching, error: detail.error, retry: detail.refetch },
       { label: lang === "zh" ? "待授权查询" : "Pending approvals", feature: "approvals", failed: reading && launcherNoticeReadFailed(approvals), pending: approvals.isFetching, error: approvals.error, retry: approvals.refetch },
       { label: lang === "zh" ? "任务状态" : "Task status", feature: "tasks", failed: reading && launcherNoticeReadFailed(dispatches), pending: dispatches.isFetching, error: dispatches.error, retry: dispatches.refetch },
@@ -1807,6 +1811,11 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // the cold-boot backend wait (loading skeleton with pulse lines) unless a
   // prior success proves the identity itself broke; collapsed keeps its status
   // line visible through the wait.
+  if (bridgeUnavailable && !detail.data) return <VStateSurface fill tone="unavailable"
+    data-launcher-assistant-waiting="bridge-unavailable" title={copy.bridgeUnavailableTitle}
+    actions={!embedded ? <VButton onClick={() => window.location.assign("/")}>{lang === "zh" ? "返回工作台" : "Back to Workbench"}</VButton> : undefined}>
+    {copy.bridgeUnavailableHint}
+  </VStateSurface>;
   if (expanded && !detail.data && (initialStatusState || status.isError)) {
     const diagnostic = notificationsHosted ? "" : status.error?.message || "";
     const retryAction = notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
@@ -1822,9 +1831,6 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (initialStatusState === "host-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
       data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
       title={copy.hostUnavailableTitle} actions={retryAction}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
-    if (initialStatusState === "bridge-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
-      data-launcher-assistant-waiting="bridge-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.bridgeUnavailableTitle}>{[copy.bridgeUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
     return <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
       actions={notificationsHosted ? undefined : <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
         onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>}>
@@ -1867,6 +1873,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         <VNativeButton disabled={launcherPending} onClick={() => void openLauncher()}>
           {lang === "zh" ? "打开 Launcher" : "Open Launcher"}
         </VNativeButton>
+        <VNativeButton disabled={launcherPending} onClick={openModelConnectionSettings}>
+          {lang === "zh" ? "模型连接" : "Model connection"}
+        </VNativeButton>
+        {firstLoadUnavailable ? <VNativeButton disabled={statusRetryPending} onClick={() => void retryStatus()}>
+          {statusRetryPending ? copy.retrying : copy.retry}
+        </VNativeButton> : null}
         {preferences.characterId === "dafeiyu" && <VNativeButton onClick={() => {
           setClassicWhale(!classicWhale);
           try { localStorage.setItem("vibelution.pet.classicWhale", String(!classicWhale)); }

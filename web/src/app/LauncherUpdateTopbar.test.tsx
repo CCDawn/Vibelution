@@ -91,6 +91,17 @@ describe("shared Launcher update topbar", () => {
     expect(host.textContent).toContain("已是最新版本");
     expect(host.textContent).not.toContain("重试更新");
     expect(host.textContent).not.toContain("无法保存");
+    api.getLauncherFreshness.mockRejectedValueOnce(new Error("offline"));
+    await click("重新检测");
+    expect(host.textContent).toContain("无法确认版本");
+    expect(host.textContent).not.toContain("无法保存");
+    api.getLauncherFreshness.mockResolvedValue(available);
+    await click("重新检测");
+    expect(host.textContent).toContain("发现更新");
+    expect(host.textContent).not.toContain("重试更新");
+    await click("更新并重启");
+    expect(document.body.textContent).toContain("中断重启时仍在运行的任务");
+    await click("取消");
   });
 
   it("shows not-built honestly while keeping the existing prepare-and-restart action", async () => {

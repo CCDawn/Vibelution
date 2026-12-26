@@ -26,7 +26,7 @@ import styles from "./LauncherShell.styles";
 import { applyWorkbenchDocumentTheme, readStoredWorkbenchTheme, subscribeStoredWorkbenchTheme } from "./themePreference";
 import { applyUiFontBasePx, readStoredUiFontBasePx } from "./uiFontPreference";
 import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
-import { UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useUpdateFreshnessFocus } from "./updateFreshness";
+import { UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useRetireLauncherUpdates, useUpdateFreshnessFocus } from "./updateFreshness";
 
 export function LauncherShell() {
   const routeContent = useMemo(() => <Outlet />, []);
@@ -50,6 +50,7 @@ export function LauncherShell() {
   useUpdateFreshnessFocus(queryClient, watchUpdates);
   const freshnessQuery = useQuery({ ...UPDATE_FRESHNESS_QUERY_OPTIONS, queryKey:queryKeys.launcherFreshness(), queryFn:getLauncherFreshness,
     enabled:watchUpdates, refetchInterval:watchUpdates ? UPDATE_FRESHNESS_INTERVAL_MS : false, refetchOnWindowFocus:watchUpdates ? "always" : false, retry:false });
+  useRetireLauncherUpdates(queryClient, freshnessQuery);
   const updateAvailable = isLauncherUpdateAvailable(freshnessQuery.data);
   const updateAttempts = useMutationState({ filters: { mutationKey: LAUNCHER_UPDATE_MUTATION_KEY }, select: (mutation) => mutation.state });
   const updateFailed = Boolean(freshnessQuery.data?.refreshError || (updateAttempts.at(-1)?.status === "error"

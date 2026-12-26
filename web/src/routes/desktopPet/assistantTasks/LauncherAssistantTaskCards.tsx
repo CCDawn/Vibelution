@@ -7,6 +7,7 @@ import { assistantTaskErrorProbeInterval, ASSISTANT_TASK_KEEPALIVE_INTERVAL_MS }
 import { taskCleanupTargets, taskGroup, taskTime, useAssistantTaskCleanup, type AssistantCleanupCollection, type AssistantCleanupSourceError } from "./assistantTaskCleanup";
 import { LauncherTaskCleanupDialog } from "./LauncherTaskCleanupDialog";
 import { LauncherAssistantTaskDetail } from "./LauncherAssistantTaskDetail";
+import { launcherAssistantBridgeUnavailable } from "../launcherAssistantModel";
 import { LauncherTaskContext, usePublishLauncherTaskNotices, type TaskReviewRequest } from "./LauncherTaskContext";
 import { LauncherAssistantTaskSidebar } from "./LauncherAssistantTaskSidebar";
 import { readLauncherAssistantTaskSource } from "../launcherAssistantTaskReads";
@@ -294,7 +295,9 @@ export function LauncherAssistantTaskCards({onReview,onApproval,onOpenConversati
 // so record the first failure of each feed once per identity and failure count.
 // Recovery needs no event because the bounded probe resumes reads on its own.
 const reportedReadFailures = useRef(new Map<string, number>());
+const missingDesktop = !status.data && launcherAssistantBridgeUnavailable(status.error);
 useEffect(() => {
+if (missingDesktop) return;
 const recordReadFailure = (operation: string, query: { isError: boolean; failureCount: number; data: unknown; error: unknown }) => {
 if (!query.isError) return;
 const key = `${identity}:${operation}`;
@@ -317,13 +320,13 @@ error: (query.error instanceof Error ? `${query.error.name}: ${query.error.messa
 recordReadFailure("status", status);
 recordReadFailure("dispatches", dispatches);
 if (teamSupported) recordReadFailure("team-task-cards", teamRuns);
-}, [status.isError, status.failureCount, dispatches.isError, dispatches.failureCount, teamRuns.isError, teamRuns.failureCount, identityConfirmed, teamSupported]);
+}, [missingDesktop, status.isError, status.failureCount, dispatches.isError, dispatches.failureCount, teamRuns.isError, teamRuns.failureCount, identityConfirmed, teamSupported]);
 usePublishLauncherTaskNotices({...context,
   projectsSuspended:teamSupported && /\bASSISTANT_PROJECTS_SUSPENDED\b/.test(teamRuns.error?.message ?? ""),
-  unavailable:launcherNoticeReadFailed(status)||launcherNoticeReadFailed(dispatches),
+  unavailable:!missingDesktop && (launcherNoticeReadFailed(status)||launcherNoticeReadFailed(dispatches)),
   teamUnavailable:teamSupported&&launcherNoticeReadFailed(teamRuns),
  },lang);
- return <LauncherTaskContext.Provider value={context}>
+ return <LauncherTaskContext.Provider value={missingDesktop ? null : context}>
   {children??<LauncherAssistantTaskSidebar lang={lang}/>}
   {selected?<LauncherAssistantTaskDetail key={JSON.stringify([identity,selected.id])} task={selected} lang={lang}
    actionsEnabled={reading} cleanupBusy={cleanup.busy} onClose={closeTask} onReview={review} onApproval={approve} onDelete={remove}

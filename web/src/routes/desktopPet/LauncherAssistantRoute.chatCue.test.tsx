@@ -30,7 +30,7 @@ async function renderCollapsedFloat() {
   const invoke = vi.fn(async (request: Record<string, unknown>) => {
     switch (request.operation) {
       case "status": return { assistant: { agentId: "a", directSessionId: "s", displayName: "助理" } };
-      case "openLauncher": return { opened: true };
+      case "openLauncherModelConnection": case "openLauncher": return { opened: true };
       case "config": return { language: "zh" };
       case "detail": return { id: "s", agentId: "a", status: "ready", messages: [] };
       case "approvals": return [];
@@ -59,4 +59,8 @@ it("opens from the character without duplicate chat or idle controls", async () 
   expect(getComputedStyle(stage.querySelector(".desktop-pet-close")!).opacity).toBe("0");
   await act(async () => stage.querySelector<HTMLButtonElement>(".desktop-pet-character-button")!.click());
   expect(invoke.mock.calls.filter(([request]) => request.operation === "openLauncher")).toHaveLength(1);
+  const model = [...container.querySelectorAll<HTMLButtonElement>(".desktop-pet-menu button")].find(node => node.textContent === "模型连接");
+  expect(model).toBeTruthy();
+  await act(async () => model!.click());
+  expect(invoke).toHaveBeenCalledWith({ operation: "openLauncherModelConnection" });
 });

@@ -7,7 +7,7 @@ import { queryKeys } from "../api/queryKeys";
 import { VButton, VConfirmDialog } from "../components/vui";
 import styles from "./LauncherUpdateTopbar.styles";
 import { isLauncherBuildCurrent, isLauncherUpdateAvailable, LAUNCHER_UPDATE_MUTATION_KEY } from "./updateBanner";
-import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useUpdateFreshnessFocus } from "./updateFreshness";
+import { refreshUpdateFreshness, UPDATE_FRESHNESS_INTERVAL_MS, UPDATE_FRESHNESS_QUERY_OPTIONS, useRetireLauncherUpdates, useUpdateFreshnessFocus } from "./updateFreshness";
 
 export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
   const zh = lang === "zh";
@@ -33,6 +33,7 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
     refetchOnWindowFocus: confirming ? false : "always",
     retry: false,
   });
+  useRetireLauncherUpdates(queryClient, freshnessQuery);
   const updateMutation = useMutation({
     mutationKey: LAUNCHER_UPDATE_MUTATION_KEY,
     mutationFn: async () => {
@@ -86,7 +87,7 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
   const notice = active
     ? activeSummary + (zh ? "更新会中断任务并保存已有记录，启动后可回到会话继续。" : "Updating will interrupt active tasks and save existing records. You can return to the conversation after restart.")
     : taskUnknown ? (zh ? "暂时无法确认任务状态。更新会中断任务并保存已有记录。" : "Task status is unavailable. Updating interrupts tasks and saves existing records.")
-      : (zh ? "更新会保存已有任务记录并重启。" : "Updating saves existing task records and restarts.");
+      : (zh ? "更新会中断重启时仍在运行的任务，并保存已有记录。" : "Restarting interrupts any tasks still running and saves their existing records.");
   const showRestart = canRestart && !unknown && (hasUpdate || Boolean(failure));
   const hint = !canRestart
     ? (zh ? "请从系统托盘打开启动器，选择「设置 → 版本更新」检查并更新桌面应用。" : "Open Launcher from the system tray and choose Settings → Updates to check and update the desktop app.")

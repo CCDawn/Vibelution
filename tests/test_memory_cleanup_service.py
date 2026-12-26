@@ -213,6 +213,7 @@ def test_memory_cleanup_sqlite_compact_reclaims_free_pages_without_deleting_rows
         confirmation_phrase=preview["confirmationPhrase"],
         preview_token=preview["previewToken"],
     )
+    assert result["targets"][0]["paths"][0]["status"] == "compacted"
     assert result["hardDelete"] is False
     assert result["confirmationPhrase"] == preview["confirmationPhrase"]
 

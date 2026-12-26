@@ -4,6 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConversationViewProps } from "../../components/conversation/conversationViewTypes";
+import { LauncherNotificationProvider, useLauncherNotices, type LauncherNotice } from "../../app/LauncherNotifications";
 import { LauncherAssistantEmbeddedRoute, LauncherAssistantRoute } from "./LauncherAssistantRoute";
 
 vi.mock("./DesktopPetCharacter", () => ({ DesktopPetCharacter: () => createElement("div", { "data-testid": "pet-character" }) }));
@@ -29,9 +30,11 @@ let root: Root | undefined;
 let container: HTMLDivElement;
 let invoke: ReturnType<typeof vi.fn>;
 let forbiddenFetch: ReturnType<typeof vi.fn>;
+let hostedNotices: LauncherNotice[] = [];
+function HostedNoticeProbe() { hostedNotices = useLauncherNotices(); return null; }
 afterEach(async () => {
   await act(async () => root?.unmount()); root = undefined;
-  container?.remove(); conversation = undefined;
+  container?.remove(); conversation = undefined; hostedNotices = [];
   vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers();
 });
 async function settle() {
@@ -44,6 +47,7 @@ async function renderRoute(options: {
   embedded?: boolean;
   status?: () => Promise<unknown>;
   missingBridge?: boolean;
+  hosted?: boolean;
 } = {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   forbiddenFetch = vi.fn(() => { throw new Error("HTTP is forbidden in this window"); });
@@ -66,7 +70,10 @@ async function renderRoute(options: {
   const page = options.embedded === false
     ? createElement(LauncherAssistantRoute)
     : createElement(LauncherAssistantEmbeddedRoute);
-  await act(async () => root!.render(createElement(QueryClientProvider, { client }, page)));
+  const content = options.hosted
+    ? createElement(LauncherNotificationProvider, null, createElement(HostedNoticeProbe), page)
+    : page;
+  await act(async () => root!.render(createElement(QueryClientProvider, { client }, content)));
   await settle(); await settle();
 }
 function statusCalls() {
@@ -283,7 +290,7 @@ describe("Launcher assistant backend wait", () => {
     const surface = container.querySelector('[data-launcher-assistant-waiting="bridge-unavailable"]');
     expect(surface?.getAttribute("data-tone")).toBe("unavailable");
     expect(surface?.textContent).toContain("请在 Vibelution 桌面应用中打开助理");
-    expect(surface?.textContent).toContain("进入 Launcher 的助理页面");
+    expect(surface?.textContent).toContain("请从系统托盘打开启动器");
     expect(surface?.textContent).not.toContain("正在等待工作台后端启动");
     const initialFetchCalls = forbiddenFetch.mock.calls.length;
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -304,12 +311,40 @@ describe("Launcher assistant backend wait", () => {
     expect(pet?.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]')?.disabled).toBe(false);
   });
 
-  it("keeps the collapsed pet honest and the Launcher entry usable for bridge and host failures", async () => {
+  it("offers Workbench instead of a dead native button when the float URL is opened in a browser", async () => {
     await renderRoute({ embedded: false, missingBridge: true });
-    const pet = container.querySelector('[data-vui-domain-recipe="launcher-assistant"][data-expanded="false"]');
-    expect(pet?.getAttribute("data-waiting")).toBe("bridge-unavailable");
-    expect(pet?.textContent).toContain("请从桌面应用打开个人助理");
-    const launcher = pet?.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]');
-    expect(launcher?.disabled).toBe(false);
+    const surface = container.querySelector('[data-launcher-assistant-waiting="bridge-unavailable"]');
+    expect(surface?.textContent).toContain("请从系统托盘打开启动器");
+    expect(surface?.querySelector("button")?.textContent).toContain("返回工作台");
+    expect(container.querySelector('button[aria-label="打开 Launcher"]')).toBeNull();
+  });
+
+  it("publishes an enabled Launcher retry for a hung embedded first read and replaces the old request", async () => {
+    vi.useFakeTimers();
+    let resolveStale!: (value: unknown) => void;
+    let reads = 0;
+    await renderRoute({ hosted: true, status: () => {
+      reads += 1;
+      if (reads === 1) return new Promise(resolve => { resolveStale = resolve; });
+      return Promise.resolve(STATUS);
+    } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    await settle();
+    const surface = container.querySelector('[data-launcher-assistant-waiting="backend-unavailable"]');
+    expect(surface).toBeTruthy();
+    expect(surface?.querySelector("button")).toBeNull();
+    const notice = hostedNotices.find(candidate => candidate.id.endsWith(":assistant-reads"));
+    expect(notice?.title).toBe("聊天没能刷新");
+    const retry = notice?.actions?.find(action => action.id === "refresh");
+    expect(retry?.label).toBe("再试一次");
+    expect(retry?.pending).toBe(false);
+    expect(retry?.disabled).not.toBe(true);
+    await act(async () => { await retry?.run(); });
+    await settle(); await settle();
+    expect(statusCalls()).toBe(2);
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
+    await act(async () => { resolveStale(STATUS); await Promise.resolve(); });
+    await settle();
+    expect(container.querySelector('[data-testid="native-conversation"]')).toBeTruthy();
   });
 });
