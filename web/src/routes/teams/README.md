@@ -16,7 +16,7 @@ A human step with `returnTo` can return work to the first of the two preceding A
 | F1 SC controller | `source-collection/createSourceCollectionController.tsx` | `TeamsRoute` must not define stage-advance or call `createSourceCollectionInjectRenderers` |
 | F3 SC presentation split | `presentationCountText` + `presentationExtractionMetrics` + `presentationActionReadiness` + `presentationStepStates` | Prefer pure modules over editing the 2k-line hook body for copy/metrics/readiness |
 | F4 Experiment controller | `createExperimentController.tsx` | Stage chrome/refresh via controller; primary surface uses it once per factory |
-| ④ SC panels | `source-collection/ui/*` + root re-exports | Pack imports stay stable via `teamSourceCollectionPanels.ts` |
+| ④ SC panels | `source-collection/ui/*` + remaining compatibility exports | Pack imports stay stable via `teamSourceCollectionPanels.ts` |
 | ⑤ Overview/Canvas/Gate composers | `TeamsOverviewComposer` + `TeamsCanvasComposer` + `TeamsShellGateSurface` | Board/canvas/gate branches mount composers; do not re-inline `VCanvasWorkbenchPage` |
 | TeamsRoute shell | `routes/TeamsRoute.tsx` re-export | Implementation: `teams/TeamsRouteWorkbench.tsx` |
 | R1-a SC composition | `useTeamsScComposition.ts` | presentation + stage modules + controller |
@@ -120,15 +120,15 @@ Contracts: `composers.contract.test.ts`, `source-collection/createSourceCollecti
 | Research loop (template / evidence / decision) | `../TeamResearchLoopPanel.tsx` (via secondary pack) | create/record mutations + drafts |
 | Experiment planning ledger | `../TeamExperimentPlanningLedgerPanel.tsx` (via secondary pack) | plan/baseline/smoke/full-run mutations + loop render prop |
 | Knowledge-collection completion flow graph | `../TeamKnowledgeCollectionCompletionFlowPanel.tsx` (via secondary pack) | stage chat + retry injectables |
-| SC conversation / raw-records workspace | `../TeamSourceCollectionConversationWorkspacePanel.tsx` (via secondary pack) | filter/pagination injectables |
-| SC screening / review workspace | `../TeamSourceCollectionScreeningWorkspacePanel.tsx` (via secondary pack) | quality/chunk mutations injectables |
-| SC extraction recovery workspace | `../TeamSourceCollectionExtractionRecoveryWorkspacePanel.tsx` (via secondary pack) | stage session + screening injectables |
-| SC candidate workspace | `../TeamSourceCollectionCandidateWorkspacePanel.tsx` (via secondary pack) | recovery render prop + selection |
-| SC graph workspace | `../TeamSourceCollectionGraphWorkspacePanel.tsx` (via secondary pack) | graph query + candidate map injectables |
-| SC memory / ingestion workspace | `../TeamSourceCollectionMemoryWorkspacePanel.tsx` (via secondary pack) | knowledge-ingestion status injectables |
-| SC selected-source detail workspace | `../TeamSourceCollectionSelectedSourceWorkspacePanel.tsx` (via secondary pack) | storage-open injectables |
-| SC controls / side-rail workspace | `../TeamSourceCollectionControlsWorkspacePanel.tsx` (via secondary pack) | run start + writeback + stage agents injectables |
-| SC active-stage workspace | `../TeamSourceCollectionActiveStageWorkspacePanel.tsx` (via secondary pack) | stage chat + panel render props |
+| SC conversation / raw-records workspace | `source-collection/ui/TeamSourceCollectionConversationWorkspacePanel.tsx` (via secondary pack) | filter/pagination injectables |
+| SC screening / review workspace | `source-collection/ui/TeamSourceCollectionScreeningWorkspacePanel.tsx` (via secondary pack) | quality/chunk mutations injectables |
+| SC extraction recovery workspace | `source-collection/ui/TeamSourceCollectionExtractionRecoveryWorkspacePanel.tsx` (via secondary pack) | stage session + screening injectables |
+| SC candidate workspace | `source-collection/ui/TeamSourceCollectionCandidateWorkspacePanel.tsx` (via secondary pack) | recovery render prop + selection |
+| SC graph workspace | `source-collection/ui/TeamSourceCollectionGraphWorkspacePanel.tsx` (via secondary pack) | graph query + candidate map injectables |
+| SC memory / ingestion workspace | `source-collection/ui/TeamSourceCollectionMemoryWorkspacePanel.tsx` (via secondary pack) | knowledge-ingestion status injectables |
+| SC selected-source detail workspace | `source-collection/ui/TeamSourceCollectionSelectedSourceWorkspacePanel.tsx` (via secondary pack) | storage-open injectables |
+| SC controls / side-rail workspace | `source-collection/ui/TeamSourceCollectionControlsWorkspacePanel.tsx` (via secondary pack) | run start + writeback + stage agents injectables |
+| SC active-stage workspace | `source-collection/ui/TeamSourceCollectionActiveStageWorkspacePanel.tsx` (via secondary pack) | stage chat + panel render props |
 | Source-collection panel shell alias | `TeamsSourceCollectionPanel.tsx` | full route wiring |
 | Workflow graph **layout math** | `../TeamWorkflowGraphLayout.ts` | Graph SVG view |
 | Workflow graph **SVG view** | `../TeamWorkflowGraphView.tsx` (via secondary pack) | layout pure math |

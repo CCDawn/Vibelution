@@ -1,11 +1,4 @@
-import type { TaskCenterState } from "./chatSessionTaskCenterModel";
-
-const CARRIED_STATES: ReadonlySet<TaskCenterState> = new Set<TaskCenterState>([
-  "approval",
-  "needs_continue",
-  "tool_issue",
-  "running",
-]);
+import { needsTaskAction, type TaskCenterState } from "./chatSessionTaskCenterModel";
 
 type BriefingEntry<T> = {
   row: T;
@@ -58,7 +51,7 @@ export function selectBriefingRows<
       recent.push({ row, timeMs, future: false, order });
       return;
     }
-    if (CARRIED_STATES.has(row.task.state)) {
+    if (row.task.state === "running" || needsTaskAction(row.task)) {
       carried.push({ row, timeMs, future, order });
       return;
     }

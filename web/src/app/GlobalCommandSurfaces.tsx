@@ -158,7 +158,7 @@ export function GlobalCommandSurfaces() {
         ? [{ to: "/finance", label: lang === "zh" ? "炒股智能体" : "Investment assistant", keywords: "finance 金融 炒股" }, { to: "/companions", label: t("navCompanions"), keywords: "companions 伴侣 虚拟人" }]
         : []),
       { to: "/teams", label: t("navTeams"), keywords: "teams 团队" },
-      { to: "/kernel", label: "Kernel", keywords: "kernel 内核 任务" },
+      { to: "/kernel", label: lang === "zh" ? "运行诊断" : "Runtime diagnostics", keywords: "kernel 内核 运行内核 TaskLedger WorkRun" },
       { to: "/memory", label: t("navMemory"), keywords: "memory 记忆" },
       { to: "/memory/team", label: lang === "zh" ? "团队知识库" : "Team libraries", keywords: "knowledge base 知识库 共享 团队记忆" },
       { to: "/memory/knowledge", label: lang === "zh" ? "知识管理" : "Knowledge management", keywords: "knowledge sources 知识库 知识来源" },

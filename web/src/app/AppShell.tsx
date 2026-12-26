@@ -1190,7 +1190,7 @@ export function AppShell() {
   // Older backends omit routesReady; preserve compatibility for those hosts.
   const shellOptionalReady = shellBackgroundReady && backendHealthQuery.data?.routesReady !== false;
   shellOptionalReadyRef.current = shellOptionalReady;
-  const shellDeferredPollReady = useBootStaggeredPollReady(shellOptionalReady);
+  const shellDeferredPollReady = useBootStaggeredPollReady(shellOptionalReady) && frontendVisible && !lifecycleControlActive;
   // Phase-1 shell ready depends only on config + health; runtime summary is a phase-2 enhancement.
   useEffect(() => {
     if (configQuery.data && backendHealthQuery.data) {
@@ -1261,7 +1261,7 @@ export function AppShell() {
     refetchInterval: resolvePollingInterval(shellPollingVisible, UPDATE_FRESHNESS_INTERVAL_MS),
     retry: false,
   });
-  useUpdateFreshnessFocus(queryClient, shellDeferredPollReady && !restartRequested && !shutdownRequested);
+  useUpdateFreshnessFocus(queryClient, shellDeferredPollReady);
 
   // Top-bar read-only badges: Git merge pressure and unseen agent broadcasts.
   // Both share existing endpoints with their owning pages and poll gently —
@@ -1272,7 +1272,7 @@ export function AppShell() {
   const shellGitStatusQuery = useQuery({
     queryKey: queryKeys.gitStatus(),
     queryFn: ({ signal }) => fetchGitStatus({ limit: 500, signal }),
-    enabled: shellDeferredPollReady,
+    enabled: shellDeferredPollReady && location.pathname !== "/git",
     // The badge only reads counts/summary; a 5-minute cadence keeps it fresh
     // enough while a cold git-status scan costs seconds. Mutations invalidate.
     refetchInterval: resolvePollingInterval(shellPollingVisible, 300_000),
@@ -1280,10 +1280,12 @@ export function AppShell() {
     staleTime: 30_000,
     notifyOnChangeProps: ["data", "error", "isError", "isPending", "isSuccess", "isRefetchError"],
   });
+  // The visible panel already reads the timeline and reports its newest event.
+  const noticesOpen = projectUtilities.opened && projectUtilities.selected && projectUtilities.model.activeId === "project_notices";
   const agentBroadcastLatestQuery = useQuery({
     queryKey: queryKeys.projectAgentBusLatestEvent(),
     queryFn: ({ signal }) => listProjectAgentBusTimeline(1, { signal }),
-    enabled: shellDeferredPollReady,
+    enabled: shellDeferredPollReady && !noticesOpen,
     refetchInterval: resolvePollingInterval(shellPollingVisible, 60_000),
     refetchIntervalInBackground: false,
     staleTime: 30_000,
@@ -1401,7 +1403,7 @@ export function AppShell() {
     if (pathname.startsWith("/evolution/workspace")) return lang === "en" ? "Task improvement history" : "任务改进历史";
     if (pathname.startsWith("/teams")) return t("navTeams");
     if (pathname.startsWith("/platform-version")) return t("navPlatformVersion");
-    if (pathname.startsWith("/kernel")) return "Kernel";
+    if (pathname.startsWith("/kernel")) return lang === "zh" ? "运行诊断" : "Runtime diagnostics";
     if (pathname.startsWith("/memory")) return t("navMemory");
     if (pathname.startsWith("/agents/tools") || pathname.startsWith("/tools")) return t("navTools");
     if (pathname.startsWith("/agents/skills") || pathname.startsWith("/skills")) return t("navSkills");
@@ -1413,7 +1415,7 @@ export function AppShell() {
     if (pathname.startsWith("/git")) return t("navGit");
     if (pathname.startsWith("/aux")) return auxCenterLabel;
     return t("appTitle");
-  }, [auxCenterLabel, location.pathname, t]);
+  }, [auxCenterLabel, lang, location.pathname, t]);
   const handleReturnNavigation = useCallback(() => {
     if (!returnNavigationTarget) {
       return;
@@ -3474,7 +3476,7 @@ export function AppShell() {
           <span className={styles.settingsTriggerIconSlot}><GitBranch size={17} />{(shellGitStatus?.counts.total ?? 0) > 0 ? <span className={styles.settingsTriggerAlertDot} aria-hidden="true" /> : null}</span>
         </VButton>
         <VButton variant="ghost" className={styles.settingsTrigger} aria-label={lang === "en" ? "Notifications" : "通知"} title={agentBroadcastTriggerLabel}
-          aria-pressed={projectUtilities.opened && projectUtilities.selected && projectUtilities.model.activeId === "project_notices"}
+          aria-pressed={noticesOpen}
           onPress={() => { closeUtilityMenu(); openProjectUtilityRail("project_notices"); }}>
           <span className={styles.settingsTriggerIconSlot}><Bell size={17} />{agentBroadcastHasUnread ? <span className={styles.settingsTriggerAlertDot} aria-hidden="true" /> : null}</span>
         </VButton>

@@ -8,7 +8,7 @@ import pytest
 
 from core.web.services import agent_directory_service as directory
 from core.web.services import personal_assistant_service as service
-from core.web.services import pet_activity_service, session_service
+from core.web.services import activity_snapshot, pet_activity_service, session_service
 from core.web.services.session import directory_runtime
 from core.web.services.session_archive_service import conversation_is_archived
 from tests.test_financial_knowledge_service import finance_env as _finance_env
@@ -27,6 +27,13 @@ def personal_env(finance_env, monkeypatch):
     monkeypatch.setattr(session_service, "default_session_llm_bindings", dict)
     monkeypatch.setattr(service, "get_web_language", lambda: "zh")
     return finance_env
+
+
+@pytest.fixture(autouse=True)
+def reset_platform_overview_cache():
+    service._reset_platform_overview_cache_for_tests()
+    yield
+    service._reset_platform_overview_cache_for_tests()
 
 
 def _profile_agents():
@@ -458,7 +465,7 @@ def test_invalid_name_cannot_create_an_identity(personal_env, name):
     assert service.get_personal_assistant() == {"assistant": None}
 
 
-def test_platform_overview_uses_native_activity_and_only_projects_safe_summaries(
+def test_platform_overview_uses_shared_activity_without_pet_or_duplicate_scans(
     personal_env, monkeypatch
 ):
     sensitive = "private-payload-must-never-escape"
@@ -496,24 +503,17 @@ def test_platform_overview_uses_native_activity_and_only_projects_safe_summaries
             ("idle", "ready"),
         )
     ]
-    calls = []
-    real_activity = pet_activity_service.get_pet_activity
+    sessions[0]["title"] += r" C:\Users\Alice\secret.txt sk-leaksecret123456"
+    session_scans = []
+    runtime_scans = []
 
-    def observe_activity(*args, **kwargs):
-        calls.append(1)
-        return real_activity(*args, **kwargs)
+    def read_sessions(*args, **kwargs):
+        session_scans.append(1)
+        return sessions
 
-    monkeypatch.setattr(directory, "list_agents", lambda *args, **kwargs: agents)
-    monkeypatch.setattr(
-        session_service, "list_sessions", lambda *args, **kwargs: sessions
-    )
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: sessions)
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", observe_activity)
-    monkeypatch.setattr(session_service, "load_chat_turn_work_run_summary", lambda: pet_activity_service.load_chat_turn_work_run_summary())
-    monkeypatch.setattr(
-        pet_activity_service,
-        "load_chat_turn_work_run_summary",
-        lambda: {
+    def read_runtime():
+        runtime_scans.append(1)
+        return {
             "activeItems": [
                 {
                     "sessionId": "live",
@@ -521,10 +521,18 @@ def test_platform_overview_uses_native_activity_and_only_projects_safe_summaries
                     "userMessage": sensitive,
                 }
             ]
-        },
-    )
+        }
+
+    def forbid_pet(*args, **kwargs):
+        pytest.fail("personal assistant must not read pet activity")
+
+    monkeypatch.setattr(directory, "list_agents", lambda *args, **kwargs: agents)
+    monkeypatch.setattr(session_service, "list_sessions", read_sessions)
+    monkeypatch.setattr(session_service, "load_chat_turn_work_run_summary", read_runtime)
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", lambda _sid: pytest.fail("unexpected completion read"))
+    monkeypatch.setattr(pet_activity_service, "get_pet_activity", forbid_pet)
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot,
         "list_tool_approval_requests",
         lambda session_id, status="": (
             [{"requestId": "approval-one", "toolArgs": sensitive}]
@@ -537,7 +545,9 @@ def test_platform_overview_uses_native_activity_and_only_projects_safe_summaries
 
     overview = service.get_platform_overview()
 
-    assert calls == [1]
+    assert not hasattr(service, "pet_activity_service")
+    assert session_scans == [1]
+    assert runtime_scans == [1]
     assert set(overview) == {"generatedAt", "counts", "agents", "sessions", "attention", "pagination"}
     assert overview["counts"] == {
         "agents": 2,
@@ -563,7 +573,11 @@ def test_platform_overview_uses_native_activity_and_only_projects_safe_summaries
         set(row) <= {"id", "kind", "title", "sessionId"}
         for row in overview["attention"]
     )
-    assert sensitive not in str(overview)
+    assert [row["kind"] for row in overview["attention"] if row["id"] == "approval"] == ["approval"]
+    serialized = str(overview)
+    assert sensitive not in serialized
+    assert "C:\\Users\\Alice\\secret.txt" not in serialized
+    assert "sk-leaksecret123456" not in serialized
 
 
 def test_overview_counts_match_execution_groups_without_inventing_unknown_owners(monkeypatch):
@@ -572,11 +586,16 @@ def test_overview_counts_match_execution_groups_without_inventing_unknown_owners
             for name in ("paused", "stopping", "blocked", "unknown")]
     monkeypatch.setattr(session_service, "list_sessions", lambda: rows)
     monkeypatch.setattr(session_service, "current_session_turn_id", lambda _: "")
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", lambda _sid: pytest.fail("unexpected completion read"))
+    monkeypatch.setattr(
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda *_args, **_kwargs: [],
+    )
     monkeypatch.setattr(session_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": [
         {"sessionId": name, "runId": name, "status": status, "currentPhase": "thinking"}
         for name, status in (("paused", "paused"), ("stopping", "stopping"), ("blocked", "blocked"), ("unknown", "future_state"))
     ]})
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", lambda: {"sessions": [], "generatedAt": ""})
     public = service._build_platform_overview_snapshot()["public"]
     assert public["counts"] == {"agents": 0, "sessions": 4, "running": 1, "waiting": 1, "failed": 0}
     states = {row["id"]: row for row in public["sessions"]}
@@ -605,12 +624,15 @@ def test_platform_overview_keeps_total_counts_when_summaries_are_bounded(
     monkeypatch.setattr(directory, "list_agents", lambda **_kwargs: agents)
     monkeypatch.setattr(session_service, "list_sessions", lambda: sessions)
     monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
-            "generatedAt": "test",
-            "sessions": [],
-        },
+        session_service,
+        "load_chat_turn_work_run_summary",
+        lambda: {"activeItems": []},
+    )
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", lambda _sid: pytest.fail("unexpected completion read"))
+    monkeypatch.setattr(
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda *_args, **_kwargs: [],
     )
     overview = service.get_platform_overview()
     assert overview["counts"]["agents"] == overview["counts"]["sessions"] == 125
@@ -639,27 +661,59 @@ def test_platform_overview_reuses_projection_until_the_poll_ttl_expires(
         scans.append(name)
         return []
 
+    def collect_runtime():
+        scans.append("workRuns")
+        return {"activeItems": []}
+
     monkeypatch.setattr(directory, "list_agents", lambda **_kwargs: collect("agents"))
     monkeypatch.setattr(session_service, "list_sessions", lambda: collect("sessions"))
+    monkeypatch.setattr(session_service, "load_chat_turn_work_run_summary", collect_runtime)
     monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
-            "generatedAt": "test",
-            "sessions": [],
-        },
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda *_args, **_kwargs: [],
     )
 
     first = service.get_platform_overview()
     second = service.get_platform_overview()
-    assert scans == ["agents", "sessions"]
+    assert scans == ["agents", "sessions", "workRuns"]
     assert second == first
     assert second is not first
 
     with service._PLATFORM_OVERVIEW_CACHE_LOCK:
         service._PLATFORM_OVERVIEW_CACHE["expires_at"] = 0.0
     service.get_platform_overview()
-    assert scans == ["agents", "sessions", "agents", "sessions"]
+    assert scans == [
+        "agents",
+        "sessions",
+        "workRuns",
+        "agents",
+        "sessions",
+        "workRuns",
+    ]
+
+
+def test_platform_overview_cache_is_scoped_to_project_root(monkeypatch, tmp_path):
+    scans = []
+    monkeypatch.setattr(directory, "list_agents", lambda **_kwargs: scans.append("agents") or [])
+    monkeypatch.setattr(session_service, "list_sessions", lambda: scans.append("sessions") or [])
+    monkeypatch.setattr(
+        session_service,
+        "load_chat_turn_work_run_summary",
+        lambda: scans.append("workRuns") or {"activeItems": []},
+    )
+    monkeypatch.setattr(
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda *_args, **_kwargs: [],
+    )
+
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path / "one")
+    service.get_platform_overview()
+    monkeypatch.setattr(session_service, "PROJECT_ROOT", tmp_path / "two")
+    service.get_platform_overview()
+
+    assert scans == ["agents", "sessions", "workRuns", "agents", "sessions", "workRuns"]
 
 
 def test_created_assistant_can_execute_personal_memory_tools(personal_env):

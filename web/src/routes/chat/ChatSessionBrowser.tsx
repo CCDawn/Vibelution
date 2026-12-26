@@ -1,6 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { fetchPendingWork } from "../../api/personalAssistant";
-import { usePageVisibility } from "../../app/pollingPolicy";
+import { usePendingWork } from "./usePendingWork";
 import { useMemo, useState } from "react";
 import {
   ArrowUpRight,
@@ -170,13 +168,7 @@ function teamNameFor(session: SessionSummary) {
 }
 
 export function SessionTaskCenter(props: ChatSessionBrowserProps) {
-  const visible = usePageVisibility();
-  const outcomes = useQuery({
-    queryKey: ["personal-assistant", "pending-work"],
-    queryFn: ({ signal }) => fetchPendingWork(signal),
-    refetchInterval: visible ? 15_000 : false,
-    retry: 1,
-  });
+  const outcomes = usePendingWork();
   const sessions = useMemo(() => withTaskReceipts(props.sessions, outcomes.data), [props.sessions, outcomes.data]);
   return <ChatSessionBrowser {...props} sessions={sessions} receiptsLoading={outcomes.isPending} receiptsUnavailable={outcomes.isError}/>;
 }

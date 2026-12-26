@@ -68,6 +68,9 @@ describe("KernelTaskCenterRoute layout contract", () => {
   it("is wired as a read-only kernel route", () => {
     expect(routerSource).toContain('path: "kernel"');
     expect(routerSource).toContain("<KernelTaskCenterRoute />");
+    expect(routeSource).toContain('title: "运行诊断"');
+    expect(routeSource).toContain('title: "Runtime diagnostics"');
+    expect(routeSource).not.toContain("任务中心");
     expect(routeSource).toContain("listKernelTasks(status, 120)");
     expect(routeSource).toContain("getKernelTaskTimeline(selectedTaskId)");
     expect(routeSource).toContain("useSearchParams");

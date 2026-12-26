@@ -84,11 +84,11 @@ describe("HomeRedirect loading contract", () => {
     expect(renderToStaticMarkup(<HomeRedirect />)).toContain('data-navigate-to="/chat"');
   });
 
-  it("keeps the configured homepage for a fresh profile or disabled chat", () => {
+  it("resolves retired homepages for a fresh profile or disabled chat", () => {
     queryState.current = { ...queryState.current, data: { defaultRoute: "/self-evolution" }, isPending: false, isFetching: false };
-    expect(renderToStaticMarkup(<HomeRedirect />)).toContain('data-navigate-to="/self-evolution"');
+    expect(renderToStaticMarkup(<HomeRedirect />)).toContain('data-navigate-to="/chat"');
     vi.mocked(readCurrentChatSelectionPreference).mockReturnValue({ agentId: "last-agent" });
     queryState.current.data = { defaultRoute: "/self-evolution", domainAvailability: { chat: false, evolution: true } };
-    expect(renderToStaticMarkup(<HomeRedirect />)).toContain('data-navigate-to="/self-evolution"');
+    expect(renderToStaticMarkup(<HomeRedirect />)).toContain('data-navigate-to="/config"');
   });
 });

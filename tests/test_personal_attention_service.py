@@ -35,7 +35,7 @@ from core.web.services import (
 
     personal_assistant_service as service,
 
-    pet_activity_service,
+    activity_snapshot,
 
     team_service,
 
@@ -832,10 +832,10 @@ def test_overview_route_appends_new_sources_without_touching_existing_rows(
 
     from core.web.services import session_service
 
-    # Counts consume native execution/result facts; pet rows only supply attention.
+    # Counts consume native execution/result facts; pending approvals come from the shared activity snapshot.
     monkeypatch.setattr(session_service, "list_sessions", lambda: [
-        {"id": "approval", "status": "ready", "currentPhase": "ready"},
-        {"id": "failed", "status": "ready", "currentPhase": "ready", "terminalReason": "failed_runtime"},
+        {"id": "approval", "title": "等待批准", "status": "ready", "currentPhase": "ready"},
+        {"id": "failed", "title": "执行失败", "status": "ready", "currentPhase": "ready", "terminalReason": "failed_runtime"},
         {"id": "live", "status": "running", "currentPhase": "thinking", "activeTurnId": "live-turn"},
     ])
     monkeypatch.setattr(session_service, "current_session_turn_id", lambda sid: "live-turn" if sid == "live" else "")
@@ -872,29 +872,9 @@ def test_overview_route_appends_new_sources_without_touching_existing_rows(
     )
 
     monkeypatch.setattr(
-
-        pet_activity_service,
-
-        "get_pet_activity",
-
-        lambda: {
-
-            "generatedAt": "2026-10-18T00:00:00+00:00",
-
-            "sessions": [
-
-                {"sessionId": "approval", "tone": "approval", "title": "等待批准"},
-
-                {"sessionId": "failed", "tone": "error", "title": "执行失败"},
-
-                {"sessionId": "live", "tone": "running", "title": "运行中"},
-
-            ],
-
-        },
-
+        activity_snapshot, "list_tool_approval_requests",
+        lambda sid, status: [{"id": "p"}] if sid == "approval" and status == "pending" else [],
     )
-
 
     client = TestClient(
 
@@ -1425,16 +1405,10 @@ def test_overview_route_serializes_human_gate_rows_with_actions_and_meta(
     try:
         _patch_read_store(monkeypatch, store)
         _patch_teams(monkeypatch, _team("research-team"))
-        monkeypatch.setattr(
-            pet_activity_service,
-            "get_pet_activity",
-            lambda: {
-                "generatedAt": "2026-10-18T00:00:00+00:00",
-                "sessions": [
-                    {"sessionId": "live", "tone": "running", "title": "运行中"},
-                ],
-            },
-        )
+        monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: [
+            {"id": "live", "title": "运行中", "status": "running"},
+        ])
+        monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *args, **kw: [])
         client = TestClient(
             create_app(), headers={CONTROL_TOKEN_HEADER: get_control_token()}
         )

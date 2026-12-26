@@ -1,10 +1,42 @@
 """Small execution receipts, independent of goal acceptance and conversation status."""
 from __future__ import annotations
 
-from collections import Counter
+import os
+import threading
+import time
+from collections import Counter, OrderedDict
 from typing import Any
 
 from core.chat.turn_journal import EVENT_TOOL_RESULT, EVENT_TURN_COMPLETED, load_latest_turn_events_for_preview
+
+TOOL_RECEIPT_CACHE_TTL_SECONDS = 30.0
+TOOL_RECEIPT_CACHE_MAX_ENTRIES = 256
+_TOOL_RECEIPT_KEYS = frozenset({"passed", "failed", "degraded", "unfinished", "checklistTotal"})
+_TOOL_RECEIPT_CACHE_LOCK = threading.Lock()
+# One settled head per project and session. Identity also includes agent and turn.
+_TOOL_RECEIPT_CACHE: OrderedDict[
+    tuple[str, str], tuple[tuple[str, str], float, dict[str, int]]
+] = OrderedDict()
+
+
+def _monotonic_now() -> float:
+    return time.monotonic()
+
+
+def _reset_tool_receipt_cache_for_tests() -> None:
+    with _TOOL_RECEIPT_CACHE_LOCK:
+        _TOOL_RECEIPT_CACHE.clear()
+
+
+def _validated_tool_receipt(value: Any) -> dict[str, int] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    if not all(
+        key in _TOOL_RECEIPT_KEYS and type(count) is int and 0 <= count <= 100000
+        for key, count in value.items()
+    ):
+        return None
+    return dict(value)
 
 
 def tool_receipt(events, turn_id: str, calls: list[dict[str, Any]]) -> dict[str, int]:
@@ -50,22 +82,41 @@ def tool_receipt(events, turn_id: str, calls: list[dict[str, Any]]) -> dict[str,
 
 def attach_tool_receipts(rows: list[dict], project_root) -> None:
     """Opt-in on notification panel open. Only expose validated counts for the exact settled head."""
+    root = os.path.normcase(os.path.realpath(os.fsdecode(project_root or ".")))
+    now = _monotonic_now()
     for row in rows:
-        turn_id = row.get("lastTurnTerminalTurnId")
-        if not turn_id or row.get("activeTurnId") or row.get("status") not in {"ready", "completed", "idle"}:
+        if not isinstance(row, dict):
             continue
+        row.pop("toolReceipt", None)
+        session_id = str(row.get("id") or "").strip()
+        if not session_id:
+            continue
+        key = (root, session_id)
+        turn_id = str(row.get("lastTurnTerminalTurnId") or "").strip()
+        head = (str(row.get("agentId") or ""), turn_id)
+        with _TOOL_RECEIPT_CACHE_LOCK:
+            cached = _TOOL_RECEIPT_CACHE.pop(key, None)
+            if not turn_id or row.get("activeTurnId") or row.get("status") not in {"ready", "completed", "idle"}:
+                continue
+            if cached and cached[0] == head and now < cached[1]:
+                _TOOL_RECEIPT_CACHE[key] = cached
+                row["toolReceipt"] = dict(cached[2])
+                continue
+        # Never hold the process-wide lock during journal I/O.
         try:
-            events, _, safe = load_latest_turn_events_for_preview(project_root, row["id"], limit=2)
+            events, _, safe = load_latest_turn_events_for_preview(project_root, session_id, limit=2)
             if not safe or not events:
                 continue
             terminal = events[-1]
             if terminal.turn_id != turn_id or terminal.event_type != EVENT_TURN_COMPLETED:
                 continue
-            receipt = terminal.payload.get("toolReceipt")
-            if isinstance(receipt, dict) and receipt and all(
-                key in {"passed", "failed", "degraded", "unfinished", "checklistTotal"} and type(value) is int and 0 <= value <= 100000
-                for key, value in receipt.items()
-            ):
-                row["toolReceipt"] = dict(receipt)
+            receipt = _validated_tool_receipt(terminal.payload.get("toolReceipt"))
         except (OSError, ValueError, TypeError):
             continue
+        if receipt is None:
+            continue
+        with _TOOL_RECEIPT_CACHE_LOCK:
+            _TOOL_RECEIPT_CACHE[key] = (head, now + TOOL_RECEIPT_CACHE_TTL_SECONDS, receipt)
+            while len(_TOOL_RECEIPT_CACHE) > TOOL_RECEIPT_CACHE_MAX_ENTRIES:
+                _TOOL_RECEIPT_CACHE.popitem(last=False)
+        row["toolReceipt"] = dict(receipt)

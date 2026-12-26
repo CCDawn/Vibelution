@@ -35,7 +35,7 @@ const STATUS_OPTIONS = ["queued", "running", "succeeded", "blocked", "failed", "
 
 const COPY = {
   zh: {
-    title: "Kernel Task Center",
+    title: "运行诊断",
     subtitle: "TaskLedger / WorkRun / Outcome",
     taskList: "任务",
     detail: "详情",
@@ -68,7 +68,7 @@ const COPY = {
     noTimeline: "选择一个任务查看链路",
   },
   en: {
-    title: "Kernel Task Center",
+    title: "Runtime diagnostics",
     subtitle: "TaskLedger / WorkRun / Outcome",
     taskList: "Tasks",
     detail: "Detail",
@@ -321,7 +321,7 @@ export function KernelTaskCenterRoute() {
       columnsClassName=""
       layoutId={WORKBENCH_LAYOUT_IDS.kernelTaskCenter}
       data-vui-domain-recipe="kernel-task-center-workbench"
-      title={lang === "zh" ? "任务中心" : "Task center"}
+      title={copy.title}
       actions={initialTaskLoad ? undefined : (
         <VActionGroup ariaLabel={copy.status} className={styles.headerActionsClass}>
           <div className={styles.statusFilterClass}>

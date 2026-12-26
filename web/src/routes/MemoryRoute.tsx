@@ -60,7 +60,7 @@ import {
 import { resolvePollingInterval, usePageVisibility } from "../app/pollingPolicy";
 import { type PaneSpec } from "../components/layout/paneLayoutPersistence";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
-import { VButton, VCanvasWorkbenchPage, VDenseOpsPage, VRouteLinkButton, VSplitWorkspace, VStateSurface, VStatusChip, VStringSelect, VTabs } from "../components/vui";
+import { copyTextToClipboard, VButton, VCanvasWorkbenchPage, VDenseOpsPage, VRouteLinkButton, VSplitWorkspace, VStateSurface, VStatusChip, VStringSelect, VTabs } from "../components/vui";
 import { memoryProposalStatusTone, memoryVisibilityTone } from "./memoryStatusTone";
 import { useShellI18n } from "../i18n/useShellI18n";
 import { useMemoryItemMutations } from "./memory/useMemoryItemMutations";
@@ -1823,27 +1823,6 @@ function pairSelectionKey(sectionId: string, itemId: string) {
   return `${sectionId}:${itemId}`;
 }
 
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  if (!copied) {
-    throw new Error("copy failed");
-  }
-}
-
 function normalizeFilterMode(value: string | null): FilterMode {
   return FILTER_MODES.includes(value as FilterMode) ? (value as FilterMode) : "all";
 }
@@ -3352,10 +3331,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     if (!activeSection || !resolvedActiveItem) {
       return;
     }
-    try {
-      await copyText(buildInspectionText(copy, activeSection, resolvedActiveItem, currentUrl));
+    if (await copyTextToClipboard(buildInspectionText(copy, activeSection, resolvedActiveItem, currentUrl))) {
       setCopyFeedback({ tone: "success", text: `${copy.copySourceSummary} · ${copy.copyDone}` });
-    } catch {
+    } else {
       setCopyFeedback({ tone: "error", text: `${copy.copySourceSummary} · ${copy.copyFailed}` });
     }
   };
@@ -3367,10 +3345,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     if (!sourcePath) {
       return;
     }
-    try {
-      await copyText(sourcePath);
+    if (await copyTextToClipboard(sourcePath)) {
       setCopyFeedback({ tone: "success", text: `${copy.copySourcePath} · ${copy.copyDone}` });
-    } catch {
+    } else {
       setCopyFeedback({ tone: "error", text: `${copy.copySourcePath} · ${copy.copyFailed}` });
     }
   };
@@ -3378,10 +3355,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     if (!resolvedActiveItem?.content) {
       return;
     }
-    try {
-      await copyText(resolvedActiveItem.content);
+    if (await copyTextToClipboard(resolvedActiveItem.content)) {
       setCopyFeedback({ tone: "success", text: `${copy.copyRawContentAction} · ${copy.copyDone}` });
-    } catch {
+    } else {
       setCopyFeedback({ tone: "error", text: `${copy.copyRawContentAction} · ${copy.copyFailed}` });
     }
   };
@@ -3389,10 +3365,9 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     if (!currentUrl) {
       return;
     }
-    try {
-      await copyText(currentUrl);
+    if (await copyTextToClipboard(currentUrl)) {
       setCopyFeedback({ tone: "success", text: `${copy.copyCurrentLink} · ${copy.copyDone}` });
-    } catch {
+    } else {
       setCopyFeedback({ tone: "error", text: `${copy.copyCurrentLink} · ${copy.copyFailed}` });
     }
   };

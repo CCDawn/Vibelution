@@ -24,7 +24,7 @@ In the example below, an agent reads `TaskBoard.tsx` and documents Tab, Enter an
 | Ship a feature | Assign roles on the [team canvas](#teams), then inspect tool calls, changes and test results in [chat](#conversation). |
 | Catch up on projects | Ask your [personal assistant](#personal-assistant) which tasks are running and which need your input. |
 | Investigate a question | Organize a discussion on the [research canvas](#research) and keep findings with their sources in the [knowledge base](#knowledge). |
-| Improve an agent | Compare a candidate with its baseline and read an independent [evaluation](#evolution). |
+| Improve an agent | Start in chat and [review the evidence](#evolution). |
 | Follow a company or sector | Collect market data, filings, reports and simulated portfolios in the [financial research workspace](#finance). |
 | Continue a personal conversation | Give a [virtual companion](#companion) a character, schedule and long-term memory. |
 
@@ -106,15 +106,13 @@ Select **Dennard scaling** to see its summary, ownership, revisions and recorded
 
 <a id="evolution"></a>
 
-## Agent evolution · Did the change help?
+## Agent improvement and review
 
-In **self-evolution**, an agent inspects a problem, proposes a change and checks it against a goal. Continuous runs require approval and stopping criteria. **Supervised evolution** keeps the baseline, candidate and independent evaluation available for review.
+Start improvement work in an ordinary chat. Agents can delegate through A2A tasks. Open the task center to follow progress and return to the original session for approvals or additional input.
 
-[![Supervised evolution with review conversations, proposed changes and stage progress](docs/assets/readme/showcase/evolution.webp)](docs/assets/readme/showcase/evolution.webp)
+Use `/evolution/workspace` for read-only historical evidence and `/supervised-evolution/review` for reviews and datasets. The old standalone entry points open chat. If chat is disabled, the workbench opens settings. This routing does not change agent execution modes.
 
-The scores shown here apply to this evaluation only. After comparing scores, you can still inspect the review, check whether the candidate was merged and verify which version is running.
-
-[Evolution modes](core/web/services/evolution_services.md) · [Evaluation settings](docs/ops/config/06-agent-evolution.md)
+[Execution modes](core/web/services/evolution_services.md) · [Evaluation settings](docs/ops/config/06-agent-evolution.md)
 
 <a id="finance"></a>
 

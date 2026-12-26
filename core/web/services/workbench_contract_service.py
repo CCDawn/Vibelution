@@ -58,30 +58,6 @@ def _resolve_default_mode(config, mode_availability: dict[str, bool], domain_ava
     return "config"
 
 
-def _default_route(
-    default_mode: str,
-    mode_availability: dict[str, bool],
-    domain_availability: dict[str, bool],
-) -> str:
-    if default_mode == AgentMode.CHAT.value:
-        if domain_availability["chat"] and mode_availability[AgentMode.CHAT.value]:
-            return "/chat"
-    elif default_mode == AgentMode.SELF_EVOLUTION.value:
-        if domain_availability["evolution"] and mode_availability[AgentMode.SELF_EVOLUTION.value]:
-            return "/self-evolution"
-    elif default_mode == AgentMode.SUPERVISED_EVOLUTION.value:
-        if domain_availability["evolution"] and mode_availability[AgentMode.SUPERVISED_EVOLUTION.value]:
-            return "/supervised-evolution"
-
-    if domain_availability["chat"] and mode_availability[AgentMode.CHAT.value]:
-        return "/chat"
-    if domain_availability["evolution"] and mode_availability[AgentMode.SUPERVISED_EVOLUTION.value]:
-        return "/supervised-evolution"
-    if domain_availability["evolution"] and mode_availability[AgentMode.SELF_EVOLUTION.value]:
-        return "/self-evolution"
-    return "/config"
-
-
 def get_workbench_contract(public_config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return the frontend-facing workbench defaults and availability contract."""
 
@@ -100,7 +76,8 @@ def get_workbench_contract(public_config: dict[str, Any] | None = None) -> dict[
 
     return {
         "defaultMode": default_mode,
-        "defaultRoute": _default_route(default_mode, mode_availability, domain_availability),
+        # Execution modes survive the retirement of their standalone shell pages.
+        "defaultRoute": "/chat" if domain_availability["chat"] else "/config",
         "intakeMode": intake_mode,
         "modeAvailability": mode_availability,
         "domainAvailability": domain_availability,

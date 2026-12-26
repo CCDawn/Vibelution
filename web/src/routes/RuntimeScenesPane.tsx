@@ -37,7 +37,7 @@ import {
 import { paneWidthCssVar } from "../components/layout/paneCssVariables";
 import { usePersistedPaneResize } from "../components/layout/usePersistedPaneResize";
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
-import { VButton, VConfirmDialog, VIconButton, VNativeInput, VTabs } from "../components/vui";
+import { copyTextToClipboard, VButton, VConfirmDialog, VIconButton, VNativeInput, VTabs } from "../components/vui";
 import { resolvePollingInterval, usePageVisibility } from "../app/pollingPolicy";
 import { TranslationKey } from "../i18n/dictionary";
 import { classifyRuntimeSceneEvent, type LogSeverityFilter, matchesSeverityFilter } from "../logs/logSeverity";
@@ -860,27 +860,6 @@ function summarizeFields(fields: Record<string, unknown>) {
     .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(", ") : String(value)}`);
 }
 
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  if (!copied) {
-    throw new Error("copy failed");
-  }
-}
-
 export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSceneId = "", initialPath = "" }: RuntimeScenesPaneProps) {
   const queryClient = useQueryClient();
   const [sceneSearch, setSceneSearch] = useState("");
@@ -1167,12 +1146,7 @@ export function RuntimeScenesPane({ activeRoot, lang, t, statusLabel, initialSce
     if (!sceneContentQuery.data?.content) {
       return;
     }
-    try {
-      await copyText(sceneContentQuery.data.content);
-      setCopyState("copied");
-    } catch {
-      setCopyState("error");
-    }
+    setCopyState(await copyTextToClipboard(sceneContentQuery.data.content) ? "copied" : "error");
   }
 
   function buildDeleteConfirmationLabel(sceneIds: string[]) {

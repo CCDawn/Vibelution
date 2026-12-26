@@ -44,6 +44,7 @@ import {
   LogTreeResponse,
 } from "../api/types";
 import {
+  copyTextToClipboard,
   cn,
   VActionGroup,
   VButton,
@@ -310,27 +311,6 @@ function renderLogPreviewState({
       {detail}
     </VStateSurface>
   );
-}
-
-async function copyText(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-
-  const textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.setAttribute("readonly", "true");
-  textArea.style.position = "absolute";
-  textArea.style.opacity = "0";
-  textArea.style.pointerEvents = "none";
-  document.body.appendChild(textArea);
-  textArea.select();
-  const copied = document.execCommand("copy");
-  document.body.removeChild(textArea);
-  if (!copied) {
-    throw new Error("copy failed");
-  }
 }
 
 export function LogsRoute() {
@@ -648,12 +628,7 @@ export function LogsRoute() {
     if (!contentQuery.data?.content) {
       return;
     }
-    try {
-      await copyText(contentQuery.data.content);
-      setCopyState("copied");
-    } catch {
-      setCopyState("error");
-    }
+    setCopyState(await copyTextToClipboard(contentQuery.data.content) ? "copied" : "error");
   }
 
   function handleOpenFile(path: string) {

@@ -6,16 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.web.services import pet_activity_service
+from core.web.services import activity_snapshot, pet_activity_service
 
 NOW = datetime(2026, 9, 8, 2, 0, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
 def clear_completion_receipts():
-    pet_activity_service._COMPLETION_RECEIPTS.clear()
+    activity_snapshot._COMPLETION_RECEIPTS.clear()
     yield
-    pet_activity_service._COMPLETION_RECEIPTS.clear()
+    activity_snapshot._COMPLETION_RECEIPTS.clear()
 
 
 def test_revisiting_old_success_does_not_create_a_new_completion(monkeypatch):
@@ -24,11 +24,11 @@ def test_revisiting_old_success_does_not_create_a_new_completion(monkeypatch):
         "terminalReason": "success",
         "lastTurnTerminalTurnId": "turn-completed-once",
     }
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: [session])
-    monkeypatch.setattr(pet_activity_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_a, **_k: [])
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: [session])
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_a, **_k: [])
     monkeypatch.setattr(
-        pet_activity_service, "_read_completion_events",
+        activity_snapshot, "_read_completion_events",
         lambda _sid: [SimpleNamespace(
             turn_id="turn-completed-once", event_type="turn_completed", status="completed",
             timestamp=(NOW - timedelta(minutes=8)).isoformat(),
@@ -40,11 +40,11 @@ def test_revisiting_old_success_does_not_create_a_new_completion(monkeypatch):
 
 def test_paused_work_run_does_not_animate_output_or_replay_historical_success(monkeypatch):
     session = {**_session("paused", status="ready"), "terminalReason": "success"}
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: [session])
-    monkeypatch.setattr(pet_activity_service, "load_chat_turn_work_run_summary", lambda: {
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: [session])
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", lambda: {
         "activeItems": [{"sessionId": "paused", "status": "paused", "currentPhase": "thinking"}],
     })
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_a, **_k: [])
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_a, **_k: [])
     payload = pet_activity_service.get_pet_activity(now=NOW)
     assert payload["aggregateTone"] == "idle"
     assert payload["activeCount"] == 0
@@ -81,9 +81,9 @@ def test_pet_activity_aggregates_all_sessions_without_leaking_runtime_payloads(m
         _session("approval", status="tooling"),
         _session("idle", status="ready", updated_at=NOW - timedelta(hours=1)),
     ]
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: sessions)
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: sessions)
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot.session_service,
         "load_chat_turn_work_run_summary",
         lambda: {
             "activeItems": [
@@ -97,7 +97,7 @@ def test_pet_activity_aggregates_all_sessions_without_leaking_runtime_payloads(m
         },
     )
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot,
         "list_tool_approval_requests",
         lambda session_id, status="": ([{"requestId": "approval-1", "toolArgs": "secret"}]
                                         if session_id == "approval" and status == "pending" else []),
@@ -128,15 +128,15 @@ def test_pet_activity_maps_running_phases_and_recent_completion(monkeypatch):
         _session("completed", status="completed", updated_at=NOW - timedelta(seconds=5)),
         _session("old-completed", status="completed", updated_at=NOW - timedelta(minutes=1)),
     ]
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: sessions)
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: sessions)
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot.session_service,
         "load_chat_turn_work_run_summary",
         lambda: {"activeItems": []},
     )
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(
-        pet_activity_service, "_read_completion_events",
+        activity_snapshot, "_read_completion_events",
         lambda sid: [SimpleNamespace(
             turn_id=f"turn-{sid}", event_type="turn_completed", status="completed",
             timestamp=next(s["updatedAt"] for s in sessions if s["id"] == sid),
@@ -158,16 +158,16 @@ def test_pet_activity_maps_running_phases_and_recent_completion(monkeypatch):
 
 def test_pet_activity_returns_idle_when_no_visible_activity(monkeypatch):
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot.session_service,
         "list_sessions",
         lambda: [_session("idle", status="ready", updated_at=NOW - timedelta(hours=1))],
     )
     monkeypatch.setattr(
-        pet_activity_service,
+        activity_snapshot.session_service,
         "load_chat_turn_work_run_summary",
         lambda: {"activeItems": []},
     )
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_args, **_kwargs: [])
 
     payload = pet_activity_service.get_pet_activity(now=NOW)
 
@@ -180,13 +180,13 @@ def test_pet_activity_returns_idle_when_no_visible_activity(monkeypatch):
 
 @pytest.mark.parametrize("status", ["paused", "paused_limit", "stopped_by_user", "cancelled", "needs_continue", "superseded"])
 def test_interrupted_turns_never_celebrate(status):
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         _session("s", status=status), runtime_running=False, needs_approval=False, now=NOW,
     ) == "idle"
 
 
 def test_live_turn_overrides_previous_failure():
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         _session("s", status="failed_runtime"), runtime_running=True, needs_approval=False, now=NOW,
     ) == "running"
 
@@ -194,24 +194,24 @@ def test_live_turn_overrides_previous_failure():
 def test_ready_uses_actual_last_turn_outcome():
     session = _session("s", status="ready")
     session["lastTurnStatus"] = "completed"
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         session, runtime_running=False, needs_approval=False, now=NOW,
         completion_at=NOW.isoformat(),
     ) == "completed"
     # ``ready`` is the idle phase, never a turn outcome. Treating it as a
     # success made a settled session announce a completion it never had.
     session["lastTurnStatus"] = "ready"
-    assert pet_activity_service._resolve_tone(session, runtime_running=False, needs_approval=False, now=NOW) == "idle"
+    assert activity_snapshot._resolve_tone(session, runtime_running=False, needs_approval=False, now=NOW) == "idle"
     session["lastTurnStatus"] = "stopped_by_user"
-    assert pet_activity_service._resolve_tone(session, runtime_running=False, needs_approval=False, now=NOW) == "idle"
+    assert activity_snapshot._resolve_tone(session, runtime_running=False, needs_approval=False, now=NOW) == "idle"
 
 
 def test_historical_errors_stay_accessible_without_masking_live_work(monkeypatch):
     sessions = [_session("old", status="failed_runtime", updated_at=NOW - timedelta(days=6)),
                 _session("live", status="running")]
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: sessions)
-    monkeypatch.setattr(pet_activity_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_a, **_k: [])
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: sessions)
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_a, **_k: [])
     result = pet_activity_service.get_pet_activity(now=NOW)
     assert result["aggregateTone"] == "running"
     assert result["attentionCount"] == 0
@@ -222,7 +222,7 @@ def test_historical_errors_stay_accessible_without_masking_live_work(monkeypatch
 
 def test_legacy_local_timestamps_use_session_timebase():
     local_time = NOW.astimezone().replace(tzinfo=None)
-    assert pet_activity_service._parse_timestamp(local_time.isoformat()) == NOW
+    assert activity_snapshot._parse_timestamp(local_time.isoformat()) == NOW
 
 
 def test_running_candidate_wins_over_stale_success_outcome():
@@ -235,7 +235,7 @@ def test_running_candidate_wins_over_stale_success_outcome():
         "childStatus": "ready",
         "lastTurnStatus": "completed",
     }
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         session, runtime_running=False, needs_approval=False, now=NOW,
     ) == "running"
 
@@ -243,7 +243,7 @@ def test_running_candidate_wins_over_stale_success_outcome():
 def test_settled_success_still_reports_completion():
     # Guard the happy path: a genuinely settled success keeps its completion.
     session = {**_session("s", status="ready"), "lastTurnStatus": "completed"}
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         session, runtime_running=False, needs_approval=False, now=NOW,
         completion_at=NOW.isoformat(),
     ) == "completed"
@@ -255,11 +255,11 @@ def test_settled_success_still_reports_completion():
 ])
 def test_success_projection_requires_a_successful_journal_receipt(monkeypatch, event_type, status):
     session = {**_session("s", status="ready"), "terminalReason": "success"}
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: [session])
-    monkeypatch.setattr(pet_activity_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_a, **_k: [])
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: [session])
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_a, **_k: [])
     monkeypatch.setattr(
-        pet_activity_service, "_read_completion_events",
+        activity_snapshot, "_read_completion_events",
         lambda _sid: [SimpleNamespace(
             turn_id="turn-s", event_type=event_type, status=status, timestamp=NOW.isoformat(),
         )],
@@ -271,9 +271,9 @@ def test_unreadable_completion_receipt_stays_idle(monkeypatch):
     def unavailable(_sid):
         raise OSError("journal unavailable")
 
-    monkeypatch.setattr(pet_activity_service, "_read_completion_events", unavailable)
-    assert pet_activity_service._completion_receipt(_session("s", status="completed")) == {}
-    assert pet_activity_service._completion_receipt({"id": "s"}) == {}
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", unavailable)
+    assert activity_snapshot._completion_receipt(_session("s", status="completed")) == {}
+    assert activity_snapshot._completion_receipt({"id": "s"}) == {}
 
 
 def test_completion_polls_reuse_small_receipts_and_refresh_only_new_turns(monkeypatch):
@@ -288,10 +288,10 @@ def test_completion_polls_reuse_small_receipts_and_refresh_only_new_turns(monkey
             timestamp=(NOW if len(reads) > 65 else NOW - timedelta(hours=1)).isoformat(),
         )]
 
-    monkeypatch.setattr(pet_activity_service, "list_sessions", lambda: sessions)
-    monkeypatch.setattr(pet_activity_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
-    monkeypatch.setattr(pet_activity_service, "list_tool_approval_requests", lambda *_a, **_k: [])
-    monkeypatch.setattr(pet_activity_service, "_read_completion_events", terminal_events)
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: sessions)
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", lambda: {"activeItems": []})
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *_a, **_k: [])
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", terminal_events)
     assert pet_activity_service.get_pet_activity(now=NOW)["sessions"] == []
     assert pet_activity_service.get_pet_activity(now=NOW)["sessions"] == []
     assert len(reads) == 65
@@ -301,19 +301,19 @@ def test_completion_polls_reuse_small_receipts_and_refresh_only_new_turns(monkey
     assert rows[0]["completionIdentity"] == "new-terminal-turn"
     sessions.pop(0)
     pet_activity_service.get_pet_activity(now=NOW)
-    assert len(pet_activity_service._COMPLETION_RECEIPTS) == 64
+    assert len(activity_snapshot._COMPLETION_RECEIPTS) == 64
 
 
 def test_terminal_tail_reader_inherits_runtime_project_root(monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(pet_activity_service.session_service, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(activity_snapshot.session_service, "PROJECT_ROOT", tmp_path)
 
     def bounded_reader(root, sid, *, limit):
         seen.append((root, sid, limit))
         return [], False, True
 
-    monkeypatch.setattr(pet_activity_service, "load_latest_turn_events_for_preview", bounded_reader)
-    assert pet_activity_service._read_completion_events("s") == []
+    monkeypatch.setattr(activity_snapshot, "load_latest_turn_events_for_preview", bounded_reader)
+    assert activity_snapshot._read_completion_events("s") == []
     assert seen == [(tmp_path, "s", 128)]
 
 
@@ -329,32 +329,155 @@ def test_real_terminal_tail_projects_completion_receipt(monkeypatch, tmp_path):
         source="test", payload={},
     )
     path.write_text(json.dumps(event.to_dict()) + "\n", encoding="utf-8")
-    reader = pet_activity_service.load_latest_turn_events_for_preview
-    monkeypatch.setattr(pet_activity_service.session_service, "PROJECT_ROOT", tmp_path)
+    reader = activity_snapshot.load_latest_turn_events_for_preview
+    monkeypatch.setattr(activity_snapshot.session_service, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(
-        pet_activity_service, "load_latest_turn_events_for_preview",
+        activity_snapshot, "load_latest_turn_events_for_preview",
         lambda root, sid, *, limit: reader(root, sid, limit=limit, journal_workspace_root=journal_root),
     )
-    assert pet_activity_service._completion_receipt(_session("s", status="completed")) == {
+    assert activity_snapshot._completion_receipt(_session("s", status="completed")) == {
         "completionIdentity": "turn-s", "completedAt": NOW.isoformat(),
     }
 
 
 def test_previous_turn_running_is_not_current_execution():
     session = {**_session("s", status="ready"), "lastTurnStatus": "running"}
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         session, runtime_running=False, needs_approval=False, now=NOW,
     ) == "idle"
 
 
 def test_explicit_unknown_current_status_does_not_fall_back_to_success():
     session = {**_session("s", status="future_status"), "lastTurnStatus": "completed"}
-    assert pet_activity_service._resolve_tone(
+    assert activity_snapshot._resolve_tone(
         session, runtime_running=False, needs_approval=False, now=NOW,
     ) == "idle"
 
 
 def test_live_status_only_work_run_does_not_hide_current_activity_phase():
-    assert pet_activity_service._resolve_phase(
+    assert activity_snapshot._resolve_phase(
         _session("s", status="reading"), live_item={"status": "running", "currentPhase": "running"}, tone="running",
     ) == "reading"
+
+
+def test_activity_snapshot_reads_sessions_and_work_runs_once(monkeypatch):
+    scans = []
+    sessions = [_session("live", status="running")]
+
+    def read_sessions():
+        scans.append("sessions")
+        return sessions
+
+    def read_runtime():
+        scans.append("workRuns")
+        return {"activeItems": []}
+
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", read_sessions)
+    monkeypatch.setattr(activity_snapshot.session_service, "load_chat_turn_work_run_summary", read_runtime)
+    monkeypatch.setattr(
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda *_args, **_kwargs: scans.append("approvals") or [],
+    )
+
+    payload = pet_activity_service.get_pet_activity(now=NOW)
+
+    assert scans == ["sessions", "workRuns", "approvals"]
+    assert [row["sessionId"] for row in payload["sessions"]] == ["live"]
+
+
+def test_pending_approval_wins_without_reading_a_completion_receipt(monkeypatch):
+    session = {**_session("approval", status="completed"), "terminalReason": "success"}
+    reads = []
+    monkeypatch.setattr(activity_snapshot.session_service, "list_sessions", lambda: [session])
+    monkeypatch.setattr(
+        activity_snapshot.session_service,
+        "load_chat_turn_work_run_summary",
+        lambda: {"activeItems": []},
+    )
+    monkeypatch.setattr(
+        activity_snapshot,
+        "list_tool_approval_requests",
+        lambda session_id, status="": [{"requestId": "approval-one"}]
+        if session_id == "approval" and status == "pending"
+        else [],
+    )
+    monkeypatch.setattr(
+        activity_snapshot,
+        "_read_completion_events",
+        lambda session_id: reads.append(session_id) or [],
+    )
+
+    payload = pet_activity_service.get_pet_activity(now=NOW)
+
+    assert reads == []
+    assert payload["aggregateTone"] == "approval"
+    assert payload["sessions"][0]["tone"] == "approval"
+    assert payload["sessions"][0]["phase"] == "waiting"
+
+
+def test_completion_receipt_cache_is_scoped_by_project_root(monkeypatch, tmp_path):
+    reads = []
+
+    def completion_events(session_id):
+        reads.append((str(activity_snapshot.session_service.PROJECT_ROOT), session_id))
+        return [SimpleNamespace(
+            turn_id=f"turn-{session_id}",
+            event_type="turn_completed",
+            status="completed",
+            timestamp=NOW.isoformat(),
+        )]
+
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", completion_events)
+    monkeypatch.setattr(activity_snapshot.session_service, "PROJECT_ROOT", tmp_path / "one")
+    first = activity_snapshot._completion_receipt(_session("s", status="completed"))
+    monkeypatch.setattr(activity_snapshot.session_service, "PROJECT_ROOT", tmp_path / "two")
+    second = activity_snapshot._completion_receipt(_session("s", status="completed"))
+
+    assert first == second == {
+        "completionIdentity": "turn-s",
+        "completedAt": NOW.isoformat(),
+    }
+    assert reads == [(str(tmp_path / "one"), "s"), (str(tmp_path / "two"), "s")]
+
+
+def test_completion_receipt_cache_is_bounded(monkeypatch):
+    monkeypatch.setattr(activity_snapshot, "_COMPLETION_RECEIPT_LIMIT", 3)
+    reads = []
+
+    def completion_events(session_id):
+        reads.append(session_id)
+        return [SimpleNamespace(
+            turn_id=f"turn-{session_id}",
+            event_type="turn_completed",
+            status="completed",
+            timestamp=NOW.isoformat(),
+        )]
+
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", completion_events)
+    for index in range(6):
+        activity_snapshot._completion_receipt(_session(str(index), status="completed"))
+
+    assert len(reads) == 6
+    assert len(activity_snapshot._COMPLETION_RECEIPTS) == 3
+
+
+@pytest.mark.parametrize("warm", [True, False])
+def test_completion_feed_uses_cached_or_indexed_rows_without_listing(monkeypatch, warm):
+    sessions = [dict(_session("s", status="completed"), terminalReason="success")]
+    service = activity_snapshot.session_service
+    monkeypatch.setattr(service, "list_sessions", lambda: pytest.fail("unexpected full scan"))
+    monkeypatch.setattr(service, "_session_list_source_signature", lambda: ("snapshot",))
+    monkeypatch.setattr(service, "_get_session_list_cache", lambda **kw: (sessions, 0, 1, 1) if warm else None)
+    monkeypatch.setattr(service, "load_chat_turn_work_run_summary", lambda: {})
+    monkeypatch.setattr(activity_snapshot, "list_tool_approval_requests", lambda *a, **kw: [])
+    def indexed_page(*, limit, sort):
+        assert not warm and limit == 100 and sort == "updatedAt_desc"
+        return {"items": sessions}
+    monkeypatch.setattr(activity_snapshot.directory_bridge, "query_session_summaries", indexed_page)
+    monkeypatch.setattr(activity_snapshot, "_read_completion_events", lambda sid: [
+        SimpleNamespace(turn_id="turn-s", event_type="turn_completed", status="completed", timestamp=NOW.isoformat())
+    ])
+    snapshot = activity_snapshot.get_activity_snapshot(now=NOW, view="completions")
+    assert snapshot.sessions == sessions
+    assert [row["completionIdentity"] for row in snapshot.activity["sessions"]] == ["turn-s"]

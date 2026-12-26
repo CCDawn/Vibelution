@@ -1,4 +1,4 @@
-import { taskEvidenceLabel, taskNextStepLabel, taskStatusLabel, type TaskSessionView } from "./chatSessionTaskCenterModel";
+import { needsTaskAction, taskEvidenceLabel, taskNextStepLabel, taskStatusLabel, type TaskSessionView } from "./chatSessionTaskCenterModel";
 import { selectBriefingRows } from "./taskBriefingWindow";
 
 export type BriefingRow = {
@@ -26,10 +26,6 @@ function sectionFor(task: TaskSessionView) {
   return "other";
 }
 
-function needsAction(task: TaskSessionView) {
-  return task.state === "approval" || task.state === "needs_continue" || task.state === "tool_issue";
-}
-
 export function buildBriefing(rows: readonly BriefingRow[], hours: number, now: number, lang: Language, actionOnly: boolean) {
   const start = now - hours * 3_600_000;
   // Agent provisioning creates empty direct sessions. They have a fresh
@@ -41,7 +37,7 @@ export function buildBriefing(rows: readonly BriefingRow[], hours: number, now: 
   const groups = new Map<keyof typeof sections.zh, BriefingRow[]>();
   const counts = { action: 0, running: 0, ended: 0 };
   const include = (row: BriefingRow, key: keyof typeof sections.zh) => {
-    const action = needsAction(row.task);
+    const action = needsTaskAction(row.task);
     if (action) counts.action++;
     if (row.task.state === "running") counts.running++;
     if (row.task.state === "ended") counts.ended++;
@@ -79,7 +75,7 @@ export function briefingDetail(row: BriefingRow, lang: Language, format: Intl.Da
   const live = task.state === "approval" || task.state === "running";
   const lines = [
     !live && task.resultSummary,
-    (live || needsAction(task) || task.nextStep) && (zh ? "下一步 · " : "Next · ") + taskNextStepLabel(live ? { ...task, nextStep: "" } : task, lang),
+    (live || needsTaskAction(task) || task.nextStep) && (zh ? "下一步 · " : "Next · ") + taskNextStepLabel(live ? { ...task, nextStep: "" } : task, lang),
     !live && taskEvidenceLabel(task, lang),
     !live && task.changedFiles.length && (zh ? "文件 · " : "Files · ") + task.changedFiles.join(" · "),
     !live && task.validations.length && (zh ? "验证 · " : "Checks · ") + task.validations.join(" · "),

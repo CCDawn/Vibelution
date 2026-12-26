@@ -1,38 +1,23 @@
 import { describe, expect, it } from "vitest";
 
-import { isWorkbenchDomainEnabled, isWorkbenchModeEnabled, resolveEvolutionHomePath, resolveWorkbenchHomePath } from "./workbenchContract";
+import { isWorkbenchDomainEnabled, isWorkbenchModeEnabled, resolveWorkbenchHomePath } from "./workbenchContract";
 
 describe("workbenchContract", () => {
   it("falls back to chat as the default home path before config loads", () => {
     expect(resolveWorkbenchHomePath()).toBe("/chat");
   });
 
-  it("maps the legacy evolution home route to the default evolution mode", () => {
-    expect(
-      resolveWorkbenchHomePath({
-        defaultRoute: "/evolution",
-        defaultMode: "self_evolution",
-        modeAvailability: {
-          chat: false,
-          self_evolution: true,
-          supervised_evolution: true,
-        },
-      }),
-    ).toBe("/self-evolution");
-  });
-
-  it("prefers supervised evolution when resolving the dedicated evolution home path", () => {
-    expect(
-      resolveEvolutionHomePath({
-        defaultMode: "chat",
-        modeAvailability: {
-          chat: true,
-          self_evolution: true,
-          supervised_evolution: true,
-        },
-      }),
-    ).toBe("/supervised-evolution");
-  });
+  it.each(["/self-evolution", "/supervised-evolution", "/evolution", "/chat"])(
+    "keeps %s defaults on an available shell route", defaultRoute => {
+      expect(resolveWorkbenchHomePath({ defaultRoute })).toBe("/chat");
+      expect(resolveWorkbenchHomePath({ defaultRoute, modeAvailability: {
+        chat: false, self_evolution: true, supervised_evolution: true,
+      } })).toBe("/config");
+      expect(resolveWorkbenchHomePath({ defaultRoute, domainAvailability: {
+        chat: false, evolution: true, config: true,
+      } })).toBe("/config");
+    },
+  );
 
   it("treats missing availability as enabled but respects explicit disable flags", () => {
     expect(isWorkbenchDomainEnabled(undefined, "chat")).toBe(true);

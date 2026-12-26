@@ -396,9 +396,10 @@ describe("AppShell layout contract", () => {
     expect(shellSource).toMatch(
       /queryKey: queryKeys\.codeFreshness\(\),[\s\S]*?enabled: shellDeferredPollReady,/,
     );
-    expect(shellSource).toMatch(/queryKey: queryKeys\.gitStatus\(\),[\s\S]*?enabled: shellDeferredPollReady,/);
+    expect(shellSource).toContain("useBootStaggeredPollReady(shellOptionalReady) && frontendVisible && !lifecycleControlActive");
+    expect(shellSource).toContain('enabled: shellDeferredPollReady && location.pathname !== "/git"');
     expect(shellSource).toMatch(
-      /queryKey: queryKeys\.projectAgentBusLatestEvent\(\),[\s\S]*?enabled: shellDeferredPollReady,/,
+      /queryKey: queryKeys\.projectAgentBusLatestEvent\(\),[\s\S]*?enabled: shellDeferredPollReady && !noticesOpen,/,
     );
     // Background chrome waits for route data; explicit lifecycle/menu actions
     // can still demand fresh state before the initial route has settled.

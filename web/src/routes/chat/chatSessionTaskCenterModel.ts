@@ -1,6 +1,6 @@
 import type { PersonalAssistantOverview } from "../../api/types/personalAssistant";
 import type { SessionSummary } from "../../api/types";
-import { activityOutcome, resolveSessionActivity } from "../sessionActivityState";
+import { activityOutcome, resolveSessionActivity, type SessionActivitySource } from "../sessionActivityState";
 
 export type TaskCenterFilter =
   | "all"
@@ -60,7 +60,13 @@ export type TaskSessionView = {
   reason: string;
 };
 
-type SessionWithReceipt = SessionSummary & {
+export function needsTaskAction(task: Pick<TaskSessionView, "state">) {
+  return task.state === "approval" || task.state === "needs_continue" || task.state === "tool_issue";
+}
+
+type TaskSource = Pick<SessionSummary, "id" | "title" | "status" | "currentPhase">
+  & Partial<Pick<SessionSummary, "resultCard" | "taskTitle" | "taskSummary">>
+  & SessionActivitySource & {
   toolReceipt?: {
     unfinished?: number;
     checklistTotal?: number;
@@ -126,8 +132,8 @@ function receiptCount(value: unknown) {
   return Math.min(100000, Math.floor(parsed));
 }
 
-function readReceipt(session: SessionSummary): TaskReceiptCounts {
-  const raw = (session as SessionWithReceipt).toolReceipt;
+function readReceipt(session: TaskSource): TaskReceiptCounts {
+  const raw = session.toolReceipt;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { passed: 0, failed: 0, degraded: 0, total: 0 };
   }
@@ -185,7 +191,7 @@ export function withTaskReceipts(sessions: SessionSummary[], overview?: Personal
 }
 
 export function classifyTaskSession(
-  session: SessionSummary,
+  session: TaskSource,
   options: TaskSessionOptions = {},
 ): TaskSessionView {
   const card = session.resultCard && typeof session.resultCard === "object"
@@ -196,7 +202,6 @@ export function classifyTaskSession(
     normalized(session.status),
     normalized(session.currentPhase),
   ];
-  const statuses = [...liveStatuses, cardStatus];
   const receipt = readReceipt(session);
   const hasReceiptIssue = receipt.failed > 0 || receipt.degraded > 0;
   const activity = resolveSessionActivity(session, {
@@ -209,6 +214,10 @@ export function classifyTaskSession(
   if (options.needsApproval || liveStatuses.some((value) => APPROVAL_STATUSES.has(value))) {
     state = "approval";
     detail = "approval";
+  } else if (!options.optimisticRunning && liveStatuses.some(value => WAITING_INPUT_STATUSES.has(value))) {
+    // A turn can still own execution while waiting for a human reply.
+    state = "needs_continue";
+    detail = "waiting_input";
   } else if (options.optimisticRunning) {
     state = "running";
     detail = activity.execution === "queued"
@@ -264,7 +273,7 @@ export function classifyTaskSession(
   } else if (isFailureSignal(cardStatus)) {
     state = "tool_issue";
     detail = "execution_failed";
-  } else if (statuses.some((value) => WAITING_INPUT_STATUSES.has(value))) {
+  } else if (WAITING_INPUT_STATUSES.has(cardStatus)) {
     state = "needs_continue";
     detail = "waiting_input";
   } else if (isContinuationSignal(cardStatus)) {
@@ -278,7 +287,7 @@ export function classifyTaskSession(
     detail = "unknown";
   }
 
-  const remaining = receiptCount((session as SessionWithReceipt).toolReceipt?.unfinished);
+  const remaining = receiptCount(session.toolReceipt?.unfinished);
   if (remaining && (state === "ended" || state === "ready") && detail !== "superseded") {
     state = "needs_continue";
     detail = "needs_continue";
@@ -287,7 +296,7 @@ export function classifyTaskSession(
     state,
     detail,
     remaining,
-    checklistTotal: receiptCount((session as SessionWithReceipt).toolReceipt?.checklistTotal),
+    checklistTotal: receiptCount(session.toolReceipt?.checklistTotal),
     title: cleanText(session.taskTitle)
       || cleanText(session.title)
       || cleanText(card?.title)

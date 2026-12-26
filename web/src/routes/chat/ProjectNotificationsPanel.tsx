@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BellRing, ExternalLink, Megaphone, RefreshCw } from "lucide-react";
 
-import { fetchPendingWork } from "../../api/personalAssistant";
+import { usePendingWork } from "./usePendingWork";
 import { pendingWork } from "./pendingWork";
 import { queryKeys } from "../../api/queryKeys";
 import {
@@ -179,13 +179,7 @@ export function ProjectNotificationsPanel({
     pageVisible,
   });
   const [showAll, setShowAll] = useState(false);
-  const pending = useQuery({
-    queryKey: ["personal-assistant", "pending-work"],
-    queryFn: ({ signal }) => fetchPendingWork(signal),
-    enabled: Boolean(onOpenTarget),
-    refetchInterval: pageVisible ? 15_000 : false,
-    retry: 1,
-  });
+  const pending = usePendingWork(Boolean(onOpenTarget));
   const tasks = pending.data ? pendingWork(pending.data, lang) : [];
   const timelineQuery = useQuery({
     queryKey: queryKeys.projectAgentBus(),

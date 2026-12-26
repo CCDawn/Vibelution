@@ -17,7 +17,7 @@ from core.web.services import (
     agent_directory_service,
     personal_attention_completion_service as completion,
     personal_attention_service as attention,
-    pet_activity_service,
+    activity_snapshot,
     session_service,
 )
 from core.web.services import personal_assistant_dispatches_service as dispatches_service
@@ -251,7 +251,14 @@ def test_run_completed_attention_caps_and_degrades(active_team, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def _pet_row(
+def _mock_activity(monkeypatch, read):
+    def snapshot(*, view):
+        assert view == "completions"
+        return activity_snapshot.ActivitySnapshot(session_service.list_sessions(), {}, read())
+    monkeypatch.setattr(activity_snapshot, "get_activity_snapshot", snapshot)
+
+
+def _activity_row(
     session_id, updated_at, *, tone="completed", title="量子纠错调研",
     agent="研究员-01", agent_id="agent-1",
 ):
@@ -269,13 +276,10 @@ def _pet_row(
 
 
 def test_session_completed_attention_maps_recent_completion_to_session_page(monkeypatch):
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
+    _mock_activity(monkeypatch, lambda: {
             "sessions": [
-                _pet_row("session-a", _iso(NOW - 5)),
-                _pet_row("session-running", _iso(NOW - 3), tone="running"),
+                _activity_row("session-a", _iso(NOW - 5)),
+                _activity_row("session-running", _iso(NOW - 3), tone="running"),
             ]
         },
     )
@@ -292,14 +296,11 @@ def test_session_completed_attention_maps_recent_completion_to_session_page(monk
 
 
 def test_session_completed_attention_excludes_research_fanout_workers(monkeypatch):
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
+    _mock_activity(monkeypatch, lambda: {
             "sessions": [
-                _pet_row("session-child", _iso(NOW - 5)),
-                _pet_row("session-parented", _iso(NOW - 4)),
-                _pet_row("session-mine", _iso(NOW - 3)),
+                _activity_row("session-child", _iso(NOW - 5)),
+                _activity_row("session-parented", _iso(NOW - 4)),
+                _activity_row("session-mine", _iso(NOW - 3)),
             ]
         },
     )
@@ -327,16 +328,13 @@ def test_session_completed_attention_excludes_self_wake_workers_only(monkeypatch
         return []
 
     monkeypatch.setattr(agent_directory_service, "find_agent_ids_by_metadata", find_agents)
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
+    _mock_activity(monkeypatch, lambda: {
             "sessions": [
-                _pet_row("hidden-work", _iso(NOW - 1), agent_id="self-wake-worker"),
-                _pet_row("visible-probe", _iso(NOW - 2), agent_id="self-wake-worker"),
-                _pet_row("companion-chat", _iso(NOW - 3), agent_id="companion"),
+                _activity_row("hidden-work", _iso(NOW - 1), agent_id="self-wake-worker"),
+                _activity_row("visible-probe", _iso(NOW - 2), agent_id="self-wake-worker"),
+                _activity_row("companion-chat", _iso(NOW - 3), agent_id="companion"),
                 # A display name alone must never suppress an ordinary chat.
-                _pet_row("normal-chat", _iso(NOW - 4), agent="洛天依的自主行动"),
+                _activity_row("normal-chat", _iso(NOW - 4), agent="洛天依的自主行动"),
             ]
         },
     )
@@ -364,10 +362,7 @@ def test_session_completed_attention_self_wake_identity_failure_stays_silent(mon
         raise RuntimeError("Agent registry unavailable")
 
     monkeypatch.setattr(agent_directory_service, "find_agent_ids_by_metadata", unavailable)
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {"sessions": [_pet_row("visible-probe", _iso(NOW - 1))]},
+    _mock_activity(monkeypatch, lambda: {"sessions": [_activity_row("visible-probe", _iso(NOW - 1))]},
     )
     monkeypatch.setattr(session_service, "list_sessions", lambda: [])
     monkeypatch.setattr(completion, "collect_dispatch_receipt_attention", lambda: [{"id": "receipt"}])
@@ -380,10 +375,7 @@ def test_session_completed_attention_self_wake_identity_failure_stays_silent(mon
 
 def test_session_completed_attention_new_turn_gets_new_id(monkeypatch):
     stamps = [_iso(NOW - 30), _iso(NOW - 5)]
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {"sessions": [_pet_row("session-a", stamps.pop())]},
+    _mock_activity(monkeypatch, lambda: {"sessions": [_activity_row("session-a", stamps.pop())]},
     )
     monkeypatch.setattr(session_service, "list_sessions", lambda: [])
 
@@ -395,11 +387,11 @@ def test_session_completed_attention_new_turn_gets_new_id(monkeypatch):
 
 def test_session_completion_id_is_stable_when_directory_recency_changes(monkeypatch):
     row = {
-        **_pet_row("session-a", _iso(NOW - 5)),
+        **_activity_row("session-a", _iso(NOW - 5)),
         "completionIdentity": "same-terminal-turn",
         "completedAt": _iso(NOW - 5),
     }
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", lambda: {"sessions": [row]})
+    _mock_activity(monkeypatch, lambda: {"sessions": [row]})
     monkeypatch.setattr(session_service, "list_sessions", lambda: [])
     first = completion.collect_session_completed_attention(now=NOW)
     row["updatedAt"] = _iso(NOW)
@@ -409,8 +401,8 @@ def test_session_completion_id_is_stable_when_directory_recency_changes(monkeypa
 
 
 def test_different_turns_completed_in_the_same_second_get_different_ids(monkeypatch):
-    row = _pet_row("session-a", _iso(NOW - 5))
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", lambda: {"sessions": [row]})
+    row = _activity_row("session-a", _iso(NOW - 5))
+    _mock_activity(monkeypatch, lambda: {"sessions": [row]})
     monkeypatch.setattr(session_service, "list_sessions", lambda: [])
     first = completion.collect_session_completed_attention(now=NOW)
     row["completionIdentity"] = "another-terminal-turn"
@@ -419,23 +411,20 @@ def test_different_turns_completed_in_the_same_second_get_different_ids(monkeypa
 
 
 def test_directory_time_without_a_terminal_identity_cannot_notify(monkeypatch):
-    row = _pet_row("session-a", _iso(NOW - 5))
+    row = _activity_row("session-a", _iso(NOW - 5))
     row.pop("completionIdentity")
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", lambda: {"sessions": [row]})
+    _mock_activity(monkeypatch, lambda: {"sessions": [row]})
     monkeypatch.setattr(session_service, "list_sessions", lambda: [])
     assert completion.collect_session_completed_attention(now=NOW) == []
 
 
 def test_session_completed_attention_skips_rows_without_stable_updated_at(monkeypatch):
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
+    _mock_activity(monkeypatch, lambda: {
             "sessions": [
                 # 缺 updatedAt：id 时间戳段没有稳定来源，15s 脉冲内逐轮都会
                 # 生成新 id，账本压不住 → 直接跳过，不产通知。
-                _pet_row("session-nostamp", ""),
-                _pet_row("session-stamped", _iso(NOW - 5)),
+                _activity_row("session-nostamp", ""),
+                _activity_row("session-stamped", _iso(NOW - 5)),
             ]
         },
     )
@@ -447,12 +436,9 @@ def test_session_completed_attention_skips_rows_without_stable_updated_at(monkey
 
 
 def test_session_completed_attention_caps_and_degrades(monkeypatch):
-    monkeypatch.setattr(
-        pet_activity_service,
-        "get_pet_activity",
-        lambda: {
+    _mock_activity(monkeypatch, lambda: {
             "sessions": [
-                _pet_row(f"session-{index}", _iso(NOW - index)) for index in range(8)
+                _activity_row(f"session-{index}", _iso(NOW - index)) for index in range(8)
             ]
         },
     )
@@ -464,7 +450,7 @@ def test_session_completed_attention_caps_and_degrades(monkeypatch):
     def _boom():
         raise RuntimeError("activity unavailable")
 
-    monkeypatch.setattr(pet_activity_service, "get_pet_activity", _boom)
+    _mock_activity(monkeypatch, _boom)
     assert completion.collect_session_completed_attention(now=NOW) == []
 
 

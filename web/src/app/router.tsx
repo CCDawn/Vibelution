@@ -206,6 +206,7 @@ export const router = createBrowserRouter([
     errorElement: routeErrorElement("workbench"),
     children: [
       { index: true, element: <HomeRedirect /> },
+      { path: "evolution", element: <Navigate to="/chat" replace /> },
       {
         path: "chat",
         ...guardedLazyElement(

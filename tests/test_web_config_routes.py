@@ -4751,7 +4751,7 @@ def test_config_and_evolution_share_intake_mode(monkeypatch):
     assert overview_response.json()["intakeMode"] == "auto"
 
 
-def test_chat_disable_redirects_home_contract_to_evolution(monkeypatch):
+def test_chat_disable_keeps_execution_mode_but_routes_home_to_config(monkeypatch):
     public_config = copy.deepcopy(load_public_config())
     agent_cfg = public_config.setdefault("agent", {})
     modes_cfg = agent_cfg.setdefault("modes", {})
@@ -4773,8 +4773,8 @@ def test_chat_disable_redirects_home_contract_to_evolution(monkeypatch):
     config_payload = config_response.json()
     runtime_payload = runtime_response.json()
 
-    assert config_payload["defaultRoute"] == "/self-evolution"
-    assert runtime_payload["defaultRoute"] == "/self-evolution"
+    assert config_payload["defaultRoute"] == "/config"
+    assert runtime_payload["defaultRoute"] == "/config"
     assert config_payload["defaultMode"] == "self_evolution"
     assert runtime_payload["mode"] == "self_evolution"
     assert config_payload["domainAvailability"]["chat"] is False

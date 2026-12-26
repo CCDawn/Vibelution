@@ -24,7 +24,7 @@
 | 开发一个功能 | [组织团队](#teams)分配任务，在[对话工作区](#conversation)检查工具调用、文件改动和测试结果。 |
 | 跟进手头的项目 | 问[个人助理](#personal-assistant)哪些任务还在运行、哪些在等你确认。 |
 | 研究一个问题 | 在[研究画布](#research)组织讨论，把结论和原始资料一起存入[知识库](#knowledge)。 |
-| 改进一个 Agent | 在[进化工作台](#evolution)比较基线和候选方案，查看复评结果，再决定是否采用。 |
+| 改进一个 Agent | 在普通会话发起协作，再[复核历史证据](#evolution)。 |
 | 跟踪公司或行业 | 在[金融研究工作台](#finance)整理行情、财报、研究报告与模拟组合。 |
 | 日常陪伴 | 为启用[虚拟人插件](#companion)的 Agent 配置人物、日程和长期记忆。 |
 
@@ -106,15 +106,13 @@ Agent 的私有记忆、团队资料和正式知识分开管理。团队可以�
 
 <a id="evolution"></a>
 
-## Agent 进化 · 怎么判断一次修改有没有用？
+## Agent 改进与复核
 
-**自进化**让 Agent 围绕指定目标检查问题、提出修改并验证。持续运行前需要用户批准，并设定停止条件。**监督进化**会保留修改前的基线、候选方案和独立复评记录，供你审核。
+在普通会话中发起改进，Agent 可以通过 A2A 任务协作。在任务中心跟踪进度，需要审批或补充信息时回到原会话。排查底层执行链路时，从设置打开「运行诊断」。
 
-[![监督进化工作台，展示评审对话、候选改动和各阶段进度](docs/assets/readme/showcase/evolution.webp)](docs/assets/readme/showcase/evolution.webp)
+在 `/evolution/workspace` 只读查看历史证据，在 `/supervised-evolution/review` 查看审核与数据集。旧的独立进化首页转到普通会话。聊天关闭时，工作台首页进入设置。跳转规则不改变 Agent 的执行模式。
 
-图里的分数只适用于这次评测。即使候选方案得分更高，也可以继续检查评审意见、是否已合入，以及正在运行的版本是否已切换。
-
-[两种进化模式](core/web/services/evolution_services.md) · [进化配置](docs/ops/config/06-agent-evolution.md)
+[执行模式](core/web/services/evolution_services.md) · [进化配置](docs/ops/config/06-agent-evolution.md)
 
 <a id="finance"></a>
 

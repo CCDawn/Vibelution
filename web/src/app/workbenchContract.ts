@@ -3,32 +3,13 @@ import { ConfigSummary } from "../api/types";
 export type WorkbenchDomain = "chat" | "evolution";
 export type WorkbenchMode = "chat" | "self_evolution" | "supervised_evolution";
 
-export function resolveEvolutionHomePath(
-  summary?: Pick<ConfigSummary, "defaultMode" | "modeAvailability"> | null,
-): string {
-  const selfEnabled = summary?.modeAvailability?.self_evolution ?? true;
-  const supervisedEnabled = summary?.modeAvailability?.supervised_evolution ?? true;
-
-  if (summary?.defaultMode === "self_evolution" && selfEnabled) {
-    return "/self-evolution";
-  }
-  if (summary?.defaultMode === "supervised_evolution" && supervisedEnabled) {
-    return "/supervised-evolution";
-  }
-  if (supervisedEnabled) {
-    return "/supervised-evolution";
-  }
-  if (selfEnabled) {
-    return "/self-evolution";
-  }
-  return "/config";
-}
-
+// Legacy modes still control execution, but their standalone pages have retired.
 export function resolveWorkbenchHomePath(
-  summary?: Pick<ConfigSummary, "defaultRoute" | "defaultMode" | "modeAvailability"> | null,
+  summary?: Pick<ConfigSummary, "defaultRoute" | "defaultMode" | "modeAvailability" | "domainAvailability"> | null,
 ): string {
   const route = summary?.defaultRoute || "/chat";
-  return route === "/evolution" ? resolveEvolutionHomePath(summary) : route;
+  if (!["/evolution", "/self-evolution", "/supervised-evolution", "/chat"].includes(route)) return route;
+  return isWorkbenchModeEnabled(summary, "chat") ? "/chat" : "/config";
 }
 
 export function isWorkbenchDomainEnabled(

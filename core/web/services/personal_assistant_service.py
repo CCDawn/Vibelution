@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from core.web.services import agent_directory_service as directory
-from core.web.services import pet_activity_service, session_service
+from core.web.services import activity_snapshot, session_service
 from core.web.services.i18n import get_web_language, text_for
 from core.web.services.session_archive_service import conversation_is_archived
 
@@ -771,7 +771,7 @@ def create_personal_assistant(
 PLATFORM_OVERVIEW_CACHE_TTL_SECONDS = 10.0
 
 _PLATFORM_OVERVIEW_CACHE_LOCK = threading.Lock()
-_PLATFORM_OVERVIEW_CACHE: dict[str, Any] = {"expires_at": 0.0, "snapshot": None}
+_PLATFORM_OVERVIEW_CACHE: dict[str, Any] = {"expires_at": 0.0, "snapshot": None, "root": None}
 
 
 def _reset_platform_overview_cache_for_tests() -> None:
@@ -779,13 +779,15 @@ def _reset_platform_overview_cache_for_tests() -> None:
     with _PLATFORM_OVERVIEW_CACHE_LOCK:
         _PLATFORM_OVERVIEW_CACHE["expires_at"] = 0.0
         _PLATFORM_OVERVIEW_CACHE["snapshot"] = None
+        _PLATFORM_OVERVIEW_CACHE["root"] = None
 
 
 def _build_platform_overview_snapshot() -> dict:
     agents = directory.list_agents(detail="summary")
-    sessions = session_service.list_sessions()
-    activity = pet_activity_service.get_pet_activity()
-    runtime = session_service.load_chat_turn_work_run_summary()
+    snapshot = activity_snapshot.get_activity_snapshot(view="overview")
+    sessions = snapshot.sessions
+    activity = snapshot.activity
+    runtime = snapshot.work_run_summary
     runtime_by_session = {
         str(item.get("sessionId") or ""): item
         for item in (runtime.get("activeItems") or []) if isinstance(item, dict)
@@ -832,7 +834,7 @@ def _build_platform_overview_snapshot() -> dict:
             {
                 "id": row["id"],
                 "agentId": str(row.get("agentId") or ""),
-                "title": pet_activity_service.safe_session_title(
+                "title": activity_snapshot.safe_session_title(
                     row.get("title"),
                     session_id=row["id"],
                     agent_name=row.get("agentDisplayName"),
@@ -864,19 +866,24 @@ def get_platform_overview(*, offset: int = 0, limit: int = 100) -> dict:
         or not 1 <= limit <= 100
     ):
         raise ValueError(_text("概览 offset 必须为非负整数，limit 必须为 1–100。", "Overview offset must be a non-negative integer and limit must be between 1 and 100."))
+    project_root = str(session_service.PROJECT_ROOT)
     with _PLATFORM_OVERVIEW_CACHE_LOCK:
         snapshot = _PLATFORM_OVERVIEW_CACHE["snapshot"]
-        if snapshot is None or time.monotonic() >= float(_PLATFORM_OVERVIEW_CACHE["expires_at"]):
+        if (
+            snapshot is None
+            or _PLATFORM_OVERVIEW_CACHE["root"] != project_root
+            or time.monotonic() >= float(_PLATFORM_OVERVIEW_CACHE["expires_at"])
+        ):
             snapshot = _build_platform_overview_snapshot()
-            _PLATFORM_OVERVIEW_CACHE["snapshot"] = copy.deepcopy(snapshot)
+            _PLATFORM_OVERVIEW_CACHE["snapshot"] = snapshot
+            _PLATFORM_OVERVIEW_CACHE["root"] = project_root
             _PLATFORM_OVERVIEW_CACHE["expires_at"] = (
                 time.monotonic() + PLATFORM_OVERVIEW_CACHE_TTL_SECONDS
             )
-        else:
-            snapshot = copy.deepcopy(snapshot)
     public = snapshot["public"]
     end = offset + limit
-    return {
+    # Copy just this page. Callers enrich rows with receipts outside the cache.
+    return copy.deepcopy({
         "generatedAt": snapshot["generatedAt"],
         "counts": public["counts"],
         "agents": public["agents"][offset:end],
@@ -890,7 +897,7 @@ def get_platform_overview(*, offset: int = 0, limit: int = 100) -> dict:
             if end < max(len(public["agents"]), len(public["sessions"]), len(public["attention"]))
             else None,
         },
-    }
+    })
 
 
 def profile_agent() -> dict | None:

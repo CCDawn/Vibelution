@@ -1,5 +1,7 @@
 # 进化工作台
 
+当前入口为普通会话和 A2A 任务。历史证据在 /evolution/workspace 只读展示，审核与数据集位于 /supervised-evolution/review。旧的独立首页跳转至聊天，聊天禁用时进入配置。下文记录旧组件设计，不能用作当前导航说明。
+
 ## SupervisedConversationWorkspace
 
 ### 功能

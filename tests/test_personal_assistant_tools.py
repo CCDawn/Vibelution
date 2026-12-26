@@ -420,7 +420,8 @@ def test_overview_supplies_native_turn_for_managed_stop(assistant_runtime, monke
     monkeypatch.setattr(directory, "list_agents", lambda **_kwargs: [directory.get_agent(assistant_runtime["agentId"])])
     monkeypatch.setattr(session_service, "list_sessions", lambda: [{"id": "worker-session", "agentId": "worker", "title": "工作", "status": "running"}])
     monkeypatch.setattr(session_service, "_current_session_turn_id", lambda session_id: "native-worker-turn" if session_id == "worker-session" else "")
-    monkeypatch.setattr(service.pet_activity_service, "get_pet_activity", lambda: {"generatedAt": "test", "sessions": []})
+    monkeypatch.setattr(service.activity_snapshot, "list_tool_approval_requests", lambda *a, **kw: [])
+    monkeypatch.setattr(session_service, "load_chat_turn_work_run_summary", lambda: {})
     calls = []
     monkeypatch.setattr(session_service, "request_stop_session_turn", lambda session_id, **kwargs: calls.append((session_id, kwargs)) or {"id": session_id})
     overview = json.loads(tools.personal_assistant_overview_tool())

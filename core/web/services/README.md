@@ -274,6 +274,7 @@
 
 | Facade | 职责（docstring） | Pack | Routes（主） | Tests（启发式） |
 | --- | --- | --- | --- | --- |
+| `activity_snapshot.py` | Shared session, work run and approval projection. Overview skips completion reads. Notifications reuse the session cache or read the latest 100 indexed rows on cold start. | — | Personal assistant, completion feed and desktop pet | `test_pet_activity_service.py`, `test_personal_assistant_service.py` |
 | `pet_activity_service.py` | Read-only desktop-pet projection over native Session authorities. | — | `pet.py` | `test_pet_web_actions.py`, `test_pet_activity_service.py` |
 | `pet_service.py` | Pet space summary helpers. | — | `pet.py` | `test_pet_web_actions.py` |
 
