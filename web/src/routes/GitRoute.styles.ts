@@ -17,13 +17,14 @@ export const gitRouteStyles = {
   pendingChangePanel: "!grid-rows-[auto_minmax(0,1fr)]",
   route:
     "grid h-full min-h-0 min-w-0 max-w-full grid-rows-[auto_auto_auto_minmax(0,1fr)] overflow-hidden overflow-x-hidden text-vui-fg-primary max-[860px]:overflow-auto",
+  overviewBody: "max-[1400px]:!block max-[1400px]:!overflow-y-auto",
   header:
-    "min-w-0",
+    "min-w-0 max-[860px]:[&_span.truncate]:whitespace-normal",
   panelEyebrow: "m-0 mb-0.5 [font-size:var(--vui-font-xs)] uppercase tracking-[0.08em] text-[var(--fg-tertiary)]",
   refreshButton:
     "h-[var(--vui-control-height-sm)] min-h-8 w-[var(--vui-control-height-sm)] flex-none p-0",
   summaryGrid:
-    "mx-2 mt-1 min-h-[48px] min-w-0 max-w-full overflow-x-auto",
+    "mx-2 mt-1 shrink-0 min-h-[48px] min-w-0 max-w-full overflow-x-auto",
   notice:
     "mx-2 mt-1.5 rounded-[var(--radius-panel)] border border-[color-mix(in_srgb,var(--state-error)_var(--vui-alpha-line),transparent)] bg-[color-mix(in_srgb,var(--state-error)_var(--vui-alpha-wash-strong),transparent)] px-2.5 py-2 [font-size:var(--vui-font-xs)] text-[var(--state-error)]",
   workspace:
@@ -32,7 +33,7 @@ export const gitRouteStyles = {
   // (workspace + workspaceOverview are combined). Without !grid-cols, left rail stays
   // ~320px and nested 本地提交|WORKTREE cards crush/overlap text.
   workspaceOverview:
-    "!grid-cols-[minmax(360px,1fr)_minmax(0,1.2fr)_minmax(300px,0.85fr)] !gap-2 max-[1400px]:!grid-cols-[minmax(0,1fr)_minmax(300px,0.9fr)] max-[1400px]:!grid-rows-[minmax(240px,0.95fr)_minmax(220px,0.85fr)] max-[1400px]:!gap-y-2 max-[860px]:!grid-cols-[minmax(0,1fr)] max-[860px]:!grid-rows-none max-[860px]:!content-start max-[860px]:!gap-1.5",
+    "workspaceOverview !grid-cols-[minmax(360px,1fr)_minmax(0,1.2fr)_minmax(300px,0.85fr)] !gap-2 max-[1400px]:!grid-cols-[minmax(0,1fr)_minmax(300px,0.9fr)] max-[1400px]:!grid-rows-[minmax(380px,auto)_minmax(230px,auto)] max-[1400px]:!h-auto max-[1400px]:!gap-y-2 max-[860px]:!grid-cols-[minmax(0,1fr)] max-[860px]:!grid-rows-none max-[860px]:!content-start max-[860px]:!gap-1.5 max-[860px]:!auto-rows-max max-[860px]:!overflow-visible",
   // Wave 6A: PaneCollapseHandle owns the visual rule; breakpoint hide only.
   resizeHandle: "w-2.5 max-[1200px]:w-2 max-[860px]:hidden",
   changePanel:
@@ -47,12 +48,12 @@ export const gitRouteStyles = {
     "grid min-h-0 min-w-0 grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] gap-2 max-[1200px]:grid-cols-1",
   gitSituationCard:
     `grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] gap-2 ${panelSurface} p-2.5 [&_h2]:m-0 [&_h2]:min-w-0 [&_h2]:text-vui-md [&_h2]:text-vui-fg-primary`,
-  situationList: "grid min-h-0 content-start gap-2.5 overflow-auto pr-1",
-  worktreeList: "grid min-h-0 content-start gap-2.5 overflow-auto pr-1",
+  situationList: "grid max-[1400px]:max-h-[50vh] min-h-0 content-start gap-2.5 overflow-auto pr-1",
+  worktreeList: "grid max-[1400px]:max-h-[50vh] min-h-0 content-start gap-2.5 overflow-auto pr-1",
   worktreeItem:
     `grid w-full min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-start gap-2 ${rowSurface} px-2 py-2 text-left text-inherit ${rowSurfaceHover} max-[520px]:grid-cols-[minmax(0,1fr)] [&_div]:grid [&_div]:min-w-0 [&_div]:gap-0.5 [&_strong]:min-w-0 [&_strong]:overflow-hidden [&_strong]:text-ellipsis [&_strong]:whitespace-nowrap [&_strong]:[font-size:var(--vui-font-xs)] [&_strong]:text-vui-fg-primary [&_span]:min-w-0 [&_span]:overflow-hidden [&_span]:text-ellipsis [&_span]:whitespace-nowrap [&_span]:[font-size:var(--vui-font-xs)] [&_span]:text-vui-fg-tertiary [&_code]:shrink-0 [&_code]:whitespace-nowrap [&_code]:font-mono [&_code]:[font-size:var(--vui-font-xs)] [&_code]:text-[var(--accent-warm-2)]`,
   historyPanel:
-    "[.workspaceOverview_&]:ml-0 grid-rows-[auto_minmax(0,1fr)] max-[1200px]:[.workspaceOverview_&]:col-start-2 max-[1200px]:[.workspaceOverview_&]:row-[1/span_2] max-[1200px]:[.workspaceOverview_&]:grid-cols-1 max-[1200px]:[.workspaceOverview_&]:grid-rows-[auto_minmax(0,1fr)] max-[860px]:[.workspaceOverview_&]:col-auto max-[860px]:[.workspaceOverview_&]:row-auto",
+    "[.workspaceOverview_&]:ml-0 grid-rows-[auto_minmax(0,1fr)] min-[860px]:max-[1400px]:[.workspaceOverview_&]:!col-[2] min-[860px]:max-[1400px]:[.workspaceOverview_&]:!row-[1/span_2] max-[1200px]:[.workspaceOverview_&]:grid-cols-1 max-[1200px]:[.workspaceOverview_&]:grid-rows-[auto_minmax(0,1fr)] max-[860px]:[.workspaceOverview_&]:col-auto max-[860px]:[.workspaceOverview_&]:row-auto",
   paneCollapsed: "overflow-hidden p-0 invisible",
   panelHeader: "flex items-center justify-between gap-2 [&_h2]:m-0 [&_h2]:text-vui-sm",
   countPill:
@@ -71,7 +72,7 @@ export const gitRouteStyles = {
   selectionButton:
     mutedControl,
   fileList: "grid min-h-0 content-start gap-1.5 overflow-auto pr-1",
-  commitList: "grid min-h-0 content-start gap-2.5 overflow-auto pr-1",
+  commitList: "grid max-[1400px]:[.workspaceOverview_&]:max-h-[75vh] max-[860px]:max-h-[60vh] min-h-0 content-start gap-2.5 overflow-auto pr-1",
   fileButton:
     `grid w-full grid-cols-[22px_34px_minmax(0,1fr)] items-start gap-1.5 ${rowSurface} p-1.5 text-left text-vui-fg-primary ${rowSurfaceHover}`,
   fileButtonActive:

@@ -475,7 +475,10 @@ export function GitRoute() {
       files.length === 0,
   );
   const localCommitPreview = (status?.localCommits?.commits ?? []).slice(0, 6);
-  const pendingWorktrees = (status?.worktrees?.items ?? []).filter((item) => !item.isMain && item.hasCommits);
+  // isMain marks the checkout running the server, which may itself be a
+  // feature branch. Use the same predicate as the status counter.
+  const pendingWorktrees = (status?.worktrees?.items ?? []).filter((item) => item.hasCommits);
+  const cleanDetail = status?.summary?.replace(/^(?:工作区干净|Clean worktree)(?:[；;.]\s*|$)/i, "").trim();
   const pendingWorktreePreview = pendingWorktrees.slice(0, 8);
   const recentCommits = commitsQuery.data?.commits ?? [];
   const commitBlockReason = getGitCommitBlockReason(
@@ -643,6 +646,7 @@ export function GitRoute() {
     <VDenseOpsPage
       chrome="workspace"
       className={styles.route}
+      bodyClassName={noChangedFiles ? styles.overviewBody : undefined}
       headerClassName={`${styles.header} ${VUI_WORKBENCH_TOOLBAR_CLASS}`}
       data-vui-domain-recipe="git-workbench"
       ariaLabel={t("gitPageTitle")}
@@ -771,7 +775,7 @@ export function GitRoute() {
                   <p className={styles.panelEyebrow}>{lang === "zh" ? "状态" : "Status"}</p>
                   <h2>{lang === "zh" ? "工作区干净" : "Clean worktree"}</h2>
                 </div>
-                <span>{status?.summary || (lang === "zh" ? "没有文件变更。" : "No changed files.")}</span>
+                {cleanDetail && <span>{cleanDetail}</span>}
               </VNativeButton>
               <div className={styles.gitSituationGrid}>
                 <section className={styles.gitSituationCard}>
@@ -816,13 +820,17 @@ export function GitRoute() {
                           <strong>{worktreeDisplayName(item)}</strong>
                           <span>{displayGitPath(item.path)}</span>
                         </div>
-                        <code>+{item.aheadMain} / -{item.behindMain}</code>
+                        {item.aheadMain || item.behindMain
+                          ? <code>+{item.aheadMain} / -{item.behindMain}</code>
+                          : <code>{lang === "zh" ? "待合入" : "Pending"}</code>}
                       </VNativeButton>
                     ))}
                     {!pendingWorktreePreview.length ? (
                       <VStateSurface
                         tone="empty"
-                        title={lang === "zh" ? "没有待合入 worktree 分支" : "No worktree branches with pending commits"}
+                        title={worktreeBranchCount > 0
+                          ? (lang === "zh" ? "当前列表未包含待合入分支" : "Pending branches are outside this preview")
+                          : (lang === "zh" ? "没有待合入 worktree 分支" : "No worktree branches with pending commits")}
                       />
                     ) : null}
                   </div>

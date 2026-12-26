@@ -357,7 +357,11 @@ describe("ConfigRoute layout contract", () => {
     expect(routeSource).toContain("if (structuredActionsDisabled || !providerCredentialValue.trim()) return;");
     expect(routeSource).toContain('credentialProvider.credentialState === "not_required"');
     expect(routeSource).toContain("updateProviderCredential(providerId, providerCredentialValue)");
-    expect(routeSource).toContain('onSelectProvider={(providerId) => {');
+    expect(routeSource).toContain("onSelectProvider={handleSelectProvider}");
+    const selection = routeSource.slice(routeSource.indexOf("const handleSelectProvider ="), routeSource.indexOf("function handleEditProviderCredential"));
+    expect(selection).toContain("if (providerId === selectedProviderId) return;");
+    expect(selection).toContain("clearProviderCredentialDraftState()");
+    expect(selection).toMatch(/if \(hasExistingProviderDraft\)\s*\{\s*setPendingProviderDraftAction\(\{ run: switchProvider \}\);\s*return;/);
     expect(routeSource).toContain('setProviderCredentialEditId("")');
     expect(routeSource).toContain('setProviderCredentialValue("")');
     expect(routeSource).toContain("setSelectedProviderId(providerId)");

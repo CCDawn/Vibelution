@@ -320,7 +320,10 @@ export function createLauncherIpcHost(input: {
           payload: overlayLauncherWindowTruth(apiRoute, input.resolveLocalStatus(), resolveWindowTruth())
         };
       }
-      if (apiRoute === "branch-instances" && input.resolveLocalBranchInstances && !wantsCleanupMetadata(normalized.path)) {
+      // Recovery must observe backend health after consent, even when the
+      // periodic branch list still holds an orphaned-window snapshot.
+      const runtimeCheck = normalized.path === "branch-instances?runtimeOnly=true";
+      if (apiRoute === "branch-instances" && input.resolveLocalBranchInstances && !runtimeCheck && !wantsCleanupMetadata(normalized.path)) {
         await ensureAdmissionLoaded(admissionStorePath);
         return {
           ok: true,
@@ -359,7 +362,7 @@ export function createLauncherIpcHost(input: {
           const result = await input.orchestrateLauncherApi(normalized.path, normalized);
           return {
             ok: true,
-            payload: overlayLauncherWindowTruth(apiRoute, result, resolveWindowTruth())
+            payload: overlayLauncherWindowTruth(apiRoute, result, resolveWindowTruth(), runtimeCheck ? input.resolveLifecycleInFlight : undefined)
           };
         } catch (error: unknown) {
           return launcherIpcError(

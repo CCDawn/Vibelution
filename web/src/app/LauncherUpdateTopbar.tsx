@@ -88,7 +88,15 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
             ? (zh ? "有更新，待构建" : "Desktop update requires a build") : (zh ? "发现更新" : "Desktop update available"))
             : (zh ? "已是最新版本" : "Desktop app is up to date");
   const showRestart = canRestart && !unknown && hasUpdate;
+  const [showAllChanges, setShowAllChanges] = useState(false);
   const notes = freshness?.releaseNotes;
+  const recordedChanges = notes?.changes ?? [];
+  const previewChanges = recordedChanges.slice(0, 5);
+  const fullChanges = notes?.fullChanges?.length ? notes.fullChanges : recordedChanges;
+  const totalChangeCount = Math.max(notes?.changeCount ?? recordedChanges.length, recordedChanges.length);
+  const hasAdditionalChanges = fullChanges.length > previewChanges.length;
+  const visibleChanges = showAllChanges && hasAdditionalChanges ? fullChanges : previewChanges;
+  const fullChangesTruncated = showAllChanges && totalChangeCount > fullChanges.length;
   async function validateUpdate() {
     if (updateLock.current || busy || !showRestart) return;
     updateLock.current = true;
@@ -159,11 +167,22 @@ export function LauncherUpdateTopbar({ lang, onDefer, onBack }: { lang: "zh" | "
       {busy || showRestart ? <VButton isDisabled={validating} isPending={freshnessQuery.isFetching} onPress={() => { void refreshUpdateFreshness(queryClient); }}>{zh ? "重新检测" : "Check again"}</VButton> : null}
     </div>
     {hasUpdate && !unknown && !busy ? <details className={styles.releaseNotes} data-update-section="release-notes">
-      <summary className={styles.summary}>{zh ? `本次变化${notes?.changes?.length ? `（${notes.changes.length} 项）` : ""}` : `What’s changing${notes?.changes?.length ? ` (${notes.changes.length})` : ""}`}</summary>
+      <summary className={styles.summary}>{zh ? `本次变化${totalChangeCount ? `（${totalChangeCount} 项）` : ""}` : `What’s changing${totalChangeCount ? ` (${totalChangeCount})` : ""}`}</summary>
       <div className={styles.releaseNotesBody}>
-        {notes?.changes?.length ? <ul className={styles.changeList}>
-          {notes.changes.map((line, index) => <li key={index}>{line}</li>)}
+        {visibleChanges.length ? <ul className={styles.changeList}>
+          {visibleChanges.map((line, index) => <li key={index}>{line}</li>)}
         </ul> : <p className={styles.metadata}>{zh ? "未找到对应的更新说明。更新将重新加载桌面应用和工作台。" : "No matching release notes. Updating reloads the desktop app and workbench."}</p>}
+        {hasAdditionalChanges ? <div className={styles.releaseNotesActions}>
+          <VButton variant="ghost" density="compact" contentLayout="plain" aria-expanded={showAllChanges}
+            onPress={() => setShowAllChanges((value) => !value)}>
+            {showAllChanges
+              ? (zh ? `收起，仅看前 ${previewChanges.length} 项` : `Show fewer (first ${previewChanges.length})`)
+              : (fullChanges.length < totalChangeCount
+                ? (zh ? `查看完整说明（已载入 ${fullChanges.length} / 共 ${totalChangeCount} 项）` : `View loaded ${fullChanges.length} of ${totalChangeCount}`)
+                : (zh ? `查看全部 ${totalChangeCount} 项` : `View all ${totalChangeCount} items`))}
+          </VButton>
+        </div> : null}
+        {fullChangesTruncated ? <p className={styles.metadata}>{zh ? `说明过长，仅显示前 ${fullChanges.length} 项，共 ${totalChangeCount} 项。` : `Long notes are capped at ${fullChanges.length} of ${totalChangeCount} items.`}</p> : null}
       </div>
     </details> : null}
     {canRestart ? <details className={styles.details} data-update-section="build-details">

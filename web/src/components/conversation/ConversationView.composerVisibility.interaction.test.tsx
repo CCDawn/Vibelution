@@ -6,6 +6,15 @@ import { expect, it, vi } from "vitest";
 import { queryKeys } from "../../api/queryKeys";
 import { dictionary } from "../../i18n/dictionary";
 import { ConversationView } from "./ConversationView";
+import styles from "./ConversationView.styles";
+
+it("fits a wrapped example only while the Codex input is empty, leaving draft autosize in control", () => {
+  const rules = styles.inputCodex.split(/\s+/);
+  expect(rules).toContain("placeholder-shown:[field-sizing:content]");
+  expect(rules).toContain("supports-[field-sizing:content]:placeholder-shown:!h-auto");
+  expect(rules).not.toContain("!h-auto");
+  expect(rules).not.toContain("[field-sizing:content]");
+});
 
 // Server UI preferences are unrelated to editor mounting. Keep that read local
 // while retaining the real ConversationView, composer and input elements.

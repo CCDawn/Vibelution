@@ -6,6 +6,8 @@ export type LauncherReleaseNotes = {
   runningVersion?: string;
   availableVersion?: string;
   changes: string[];
+  changeCount: number;
+  fullChanges: string[];
 };
 
 type GitFileRead =
@@ -27,6 +29,7 @@ const RESULT_CACHE_LIMIT = 64;
 const TRANSIENT_FAILURE_TTL_MS = 15_000;
 const STABLE_FAILURE_TTL_MS = 5 * 60_000;
 const MAX_CHANGE_ITEMS = 5;
+const MAX_FULL_CHANGE_ITEMS = 100;
 const MAX_CHANGE_LENGTH = 160;
 
 const GIT_REPOSITORY_ENV_KEYS = new Set([
@@ -222,13 +225,21 @@ function truncateChange(text: string): string {
   return cut;
 }
 
-function addedChanges(runningChangelog: string, availableChangelog: string): string[] {
+type AddedChanges = {
+  total: number;
+  preview: string[];
+  full: string[];
+};
+
+function addedChanges(runningChangelog: string, availableChangelog: string): AddedChanges {
   const remaining = new Map<string, number>();
   for (const item of changelogItems(runningChangelog)) {
     remaining.set(item, (remaining.get(item) ?? 0) + 1);
   }
 
-  const changes: string[] = [];
+  const preview: string[] = [];
+  const full: string[] = [];
+  let total = 0;
   for (const item of changelogItems(availableChangelog)) {
     const count = remaining.get(item) ?? 0;
     if (count > 0) {
@@ -236,10 +247,14 @@ function addedChanges(runningChangelog: string, availableChangelog: string): str
       else remaining.set(item, count - 1);
       continue;
     }
-    changes.push(truncateChange(item));
-    if (changes.length >= MAX_CHANGE_ITEMS) break;
+    total += 1;
+    if (full.length < MAX_FULL_CHANGE_ITEMS) {
+      const change = truncateChange(item);
+      full.push(change);
+      if (preview.length < MAX_CHANGE_ITEMS) preview.push(change);
+    }
   }
-  return changes;
+  return { total, preview, full };
 }
 
 function fullObjectHash(value: unknown): string | undefined {
@@ -285,9 +300,10 @@ async function computeReleaseNotes(
       && availableChangelogFile.status === "ok"
       && runningVersion !== undefined
       && availableVersion !== undefined;
-    const changes = snapshotsComplete && check.newer
+    const added = snapshotsComplete && check.newer
       ? addedChanges(runningChangelogFile.text, availableChangelogFile.text)
-      : [];
+      : { total: 0, preview: [], full: [] };
+    const changes = added.preview;
     const notes: LauncherReleaseNotes | undefined = runningVersion !== undefined
       || availableVersion !== undefined
       || changes.length > 0
@@ -295,6 +311,8 @@ async function computeReleaseNotes(
           ...(runningVersion !== undefined ? { runningVersion } : {}),
           ...(availableVersion !== undefined ? { availableVersion } : {}),
           changes,
+          changeCount: added.total,
+          fullChanges: added.full,
         }
       : undefined;
 
@@ -332,6 +350,8 @@ export async function withLauncherReleaseNotes(
         ...(notes.runningVersion !== undefined ? { runningVersion: notes.runningVersion } : {}),
         ...(notes.availableVersion !== undefined ? { availableVersion: notes.availableVersion } : {}),
         changes: [...notes.changes],
+        changeCount: notes.changeCount,
+        fullChanges: [...notes.fullChanges],
       },
     };
   } catch {

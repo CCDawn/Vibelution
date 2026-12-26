@@ -253,7 +253,7 @@ export function launcherAssistantModelGroups(
 /** Native Launcher model actions in the shared conversation toolbar recipe. */
 export function LauncherAssistantModelControl({
   lang, modelId, modelDisplay, choices: choicesProp, pending, selectionDisabled,
-  onModelChange, onOpenSettings,
+  onModelChange, onOpenSettings, showSetupAction = true,
 }: {
   lang: "zh" | "en";
   modelId: string;
@@ -263,6 +263,7 @@ export function LauncherAssistantModelControl({
   selectionDisabled: boolean;
   onModelChange: (modelId: string) => void;
   onOpenSettings?: () => void;
+  showSetupAction?: boolean;
 }) {
   const choices = choicesProp ?? [];
   const [open, setOpen] = useState(false);
@@ -270,7 +271,8 @@ export function LauncherAssistantModelControl({
   const [recentModelIds, setRecentModelIds] = useState<string[]>(readRecentModelIds);
   const zh = lang === "zh";
   const setupState = launcherAssistantModelSetupState(modelId, choicesProp);
-  const needsSetupEntry = Boolean(onOpenSettings) && (setupState === "unbound" || setupState === "no-usable-model");
+  const needsSetupEntry = showSetupAction && Boolean(onOpenSettings)
+    && (setupState === "unbound" || setupState === "no-usable-model");
   const label = choices.find(choice => choice.modelId === modelId)?.label || modelDisplay;
   const locked = pending || selectionDisabled;
   const groups = useMemo(

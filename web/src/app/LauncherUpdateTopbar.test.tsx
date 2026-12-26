@@ -535,14 +535,20 @@ describe("shared Launcher update topbar", () => {
     expect(homeSource).not.toContain("vibelution.launcher-update-dismissed");
   });
 
-  it("keeps restart impact and actions above a collapsed long release summary", async () => {
+  it("keeps impact and actions first while previewing five of eight changes with a full entry", async () => {
     const changes = Array.from({ length: 8 }, (_, index) => `第${index + 1}项：${"很长的桌面更新说明".repeat(8)}`);
     api.getLauncherFreshness.mockResolvedValue({
       ...available,
       activeWorkState: "active",
       activeWorkCount: 2,
       activeWorkScopes: { workbench: 1, branches: 1, assistant: 0 },
-      releaseNotes: { runningVersion: "8.6.4", availableVersion: "8.8.2", changes },
+      releaseNotes: {
+        runningVersion: "8.8.2",
+        availableVersion: "8.9.4",
+        changes: changes.slice(0, 5),
+        changeCount: changes.length,
+        fullChanges: changes,
+      },
     });
     await mount(false, () => {});
     const sections = [...host.querySelectorAll("[data-update-section]")]
@@ -552,7 +558,16 @@ describe("shared Launcher update topbar", () => {
     expect(sections.indexOf("actions")).toBeLessThan(sections.indexOf("release-notes"));
     const notes = host.querySelector('details[data-update-section="release-notes"]') as HTMLDetailsElement;
     expect(notes.open).toBe(false);
+    expect(notes.querySelector("summary")?.textContent).toBe("本次变化（8 项）");
+    expect(notes.textContent).toContain("第1项");
+    expect(notes.textContent).toContain("第5项");
+    expect(notes.textContent).not.toContain("第6项");
+    expect(notes.textContent).not.toContain("第8项");
+    await click("查看全部 8 项");
+    expect(notes.querySelectorAll("li")).toHaveLength(8);
+    expect(notes.textContent).toContain("第6项");
     expect(notes.textContent).toContain("第8项");
+    expect([...notes.querySelectorAll("button")].some((node) => node.textContent?.trim() === "收起，仅看前 5 项")).toBe(true);
     expect(host.textContent).toContain("桌面应用版本");
     expect(host.textContent).toContain("不检查远程发布");
     expect(sections.indexOf("desktop-version")).toBeLessThan(sections.indexOf("actions"));
@@ -587,19 +602,32 @@ describe("shared Launcher update topbar", () => {
   });
 
 
-  it("uses clear English labels for the desktop app version and restart risk", async () => {
+  it("uses clear English labels for release counts, full notes and restart risk", async () => {
+    const changes = Array.from({ length: 8 }, (_, index) => `English update ${index + 1}`);
     api.getLauncherFreshness.mockResolvedValue({
       ...available,
       activeWorkState: "active",
       activeWorkCount: 1,
       activeWorkScopes: { workbench: 1, branches: 0, assistant: 0 },
-      releaseNotes: { runningVersion: "8.6.4", availableVersion: "8.8.2", changes: ["Long summary"] },
+      releaseNotes: {
+        runningVersion: "8.8.2",
+        availableVersion: "8.9.4",
+        changes: changes.slice(0, 5),
+        changeCount: changes.length,
+        fullChanges: changes,
+      },
     });
     await mount(false, () => {}, "en");
     expect(host.textContent).toContain("Desktop update available");
     expect(host.textContent).toContain("Only local desktop builds are compared");
     expect(host.textContent).toContain("Remote releases are not checked");
     expect(host.textContent).toContain("Desktop app version");
+    const notes = host.querySelector('details[data-update-section="release-notes"]') as HTMLDetailsElement;
+    expect(notes.querySelector("summary")?.textContent).toBe("What’s changing (8)");
+    expect(notes.textContent).not.toContain("English update 6");
+    await click("View all 8 items");
+    expect(notes.querySelectorAll("li")).toHaveLength(8);
+    expect(notes.textContent).toContain("English update 8");
     expect(button("Not now").getAttribute("data-variant")).toBe("primary");
     expect(button("Update and restart").getAttribute("data-variant")).toBe("danger");
     await click("Update and restart");

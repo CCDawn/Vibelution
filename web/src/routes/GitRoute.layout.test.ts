@@ -385,6 +385,9 @@ describe("GitRoute layout contract", () => {
   });
 
   it("keeps the clean Git overview history panel single-column at narrow desktop widths", () => {
+    expect(gitRouteStyles.workspaceOverview).toContain("workspaceOverview ");
+    expect(gitRouteStyles.workspaceOverview).toContain("max-[1400px]:!grid-rows-[minmax(380px,auto)_minmax(230px,auto)]");
+    expect(gitRouteStyles.overviewBody).toContain("max-[1400px]:!overflow-y-auto");
     expect(stylesSource).toContain("historyPanel:");
     expect(stylesSource).toContain("max-[1200px]:[.workspaceOverview_&]:grid-cols-1");
     expect(stylesSource).toContain("max-[1200px]:[.workspaceOverview_&]:grid-rows-[auto_minmax(0,1fr)]");

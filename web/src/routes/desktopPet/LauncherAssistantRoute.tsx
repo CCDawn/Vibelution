@@ -29,6 +29,7 @@ import { useLauncherAssistantFollowupQueue } from "./useLauncherAssistantFollowu
 import { guidanceDeliveryAccepted, guidanceReceiptMatchesOwner } from "../chat/useComposerFollowupQueue";
 import { LauncherAssistantWelcome } from "./LauncherAssistantWelcome";
 import { LauncherAssistantQuestionCard } from "./LauncherAssistantQuestionCard";
+import { LauncherRestartDialog } from "../LauncherRestartDialog";
 import { VButton, VConfirmDialog, VDenseOpsPage, VNativeButton, VStateSurface } from "../../components/vui";
 import { ChatComposerPlusMenu, type ChatComposerSecretAttachmentInput } from "../chat/ChatComposerPlusMenu";
 import { resolveAssistantSecretRequest } from "../chat/assistantSecretRequest";
@@ -301,7 +302,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const [continuationFeedback, setContinuationFeedback] = useState("");
   const [continuationReadbackPending, setContinuationReadbackPending] = useState(false);
   const [recoverySaveFailed, setRecoverySaveFailed] = useState(false);
-  const [hostRestartConfirmationOpen, setHostRestartConfirmationOpen] = useState(false);
+  const [hostRestartConfirmationScope, setHostRestartConfirmationScope] = useState<string | null>(null);
   const [hostRestartPending, setHostRestartPending] = useState(false);
   const [hostRestartFeedback, setHostRestartFeedback] = useState("");
   const hostRestartGate = useRef(false);
@@ -400,8 +401,14 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       await client.cancelQueries({ queryKey: ["launcher-assistant", "status"], exact: true });
       const result = await status.refetch({ cancelRefetch: true });
       recovered = result.isSuccess;
+      // Status and the transcript have separate caches. A successful status
+      // read alone must not leave the user staring at the old offline error.
+      if (recovered && mounted.current && detail.isError && sessionId && result.data?.assistant.directSessionId === sessionId) {
+        recovered = (await detail.refetch({ cancelRefetch: true })).isSuccess;
+      }
       if (mounted.current) {
         setStatusRetryFeedback(recovered ? copy.statusRetrySuccess : copy.statusRetryFailed);
+        if (recovered) setHostRestartConfirmationScope(null);
       }
     }
     catch { /* The query retains the failure and renders its diagnostic. */ }
@@ -412,17 +419,28 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     return recovered;
   }
   function openAssistantRestartConfirmation() {
-    if (hostRestartGate.current || hostRestartPending) return;
+    if (!hostRestartEligible || hostRestartGate.current || hostRestartPending) return;
     setHostRestartFeedback("");
-    setHostRestartConfirmationOpen(true);
+    setHostRestartConfirmationScope(hostRestartFailureScope);
   }
   async function confirmAssistantRestart() {
-    if (hostRestartGate.current) return;
+    if (hostRestartGate.current || hostRestartPending || !hostRestartEligible
+      || hostRestartConfirmationScope === null || hostRestartConfirmationScope !== hostRestartFailureScope) return;
     hostRestartGate.current = true;
-    setHostRestartConfirmationOpen(false);
+    setHostRestartConfirmationScope(null);
     setHostRestartPending(true);
     setHostRestartFeedback("");
     try {
+      // Probe the failing endpoint again. Another window may already have
+      // recovered the host while this confirmation was open.
+      const probe = launcherAssistantHostRestartEligible(status.error)
+        ? await status.refetch({ cancelRefetch: true })
+        : await detail.refetch({ cancelRefetch: true });
+      if (!mounted.current) return;
+      if (!launcherAssistantHostRestartEligible(probe.error)) {
+        if (probe.isSuccess && detail.isError && launcherAssistantHostRestartEligible(status.error)) await detail.refetch();
+        return;
+      }
       const outcome = await restartAssistantHost("user_request");
       if (!mounted.current) return;
       if (!outcome) {
@@ -1976,6 +1994,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   const statusHardDown = statusDegradeTone === "error";
   const hostRestartEligible = launcherAssistantHostRestartEligible(status.error)
     || launcherAssistantHostRestartEligible(detail.error);
+  const hostRestartFailureScope = [status.isError ? "s" : "", detail.isError ? "d" : "",
+    status.dataUpdatedAt, detail.dataUpdatedAt].join(":");
+  const hostRestartConfirmationOpen = hostRestartEligible && hostRestartConfirmationScope === hostRestartFailureScope;
+  useEffect(() => {
+    if (hostRestartConfirmationScope === null || hostRestartPending || hostRestartGate.current) return;
+    if (!hostRestartConfirmationOpen) setHostRestartConfirmationScope(null);
+  }, [hostRestartConfirmationOpen, hostRestartConfirmationScope, hostRestartPending]);
   const recoveryActions = <>
     <VButton isPending={statusRetryPending} isDisabled={statusRetryPending}
       onClick={() => void retryStatus()}>{statusRetryPending ? copy.retrying : copy.retry}</VButton>
@@ -1983,13 +2008,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       isDisabled={hostRestartPending || statusRetryPending}
       onClick={openAssistantRestartConfirmation}>{hostRestartPending ? copy.restartAssistantPending : copy.restartAssistant}</VButton> : null}
   </>;
-  const hostRestartDialog = <VConfirmDialog open={hostRestartConfirmationOpen}
-    onOpenChange={open => { if (!open && !hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationOpen(false); }}
+  const hostRestartDialog = <LauncherRestartDialog scope="assistant" zh={lang === "zh"} open={hostRestartConfirmationOpen}
+    onOpenChange={open => { if (!open && !hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationScope(null); }}
     title={copy.restartAssistantTitle} size="sm" tone="neutral"
     description={copy.restartAssistantDescription}
     confirmLabel={copy.restartAssistantConfirm} cancelLabel={lang === "zh" ? "取消" : "Cancel"}
     confirmPending={hostRestartPending} onConfirm={() => void confirmAssistantRestart()}
-    onCancel={() => { if (!hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationOpen(false); }} />;
+    onCancel={() => { if (!hostRestartPending && !hostRestartGate.current) setHostRestartConfirmationScope(null); }} />;
   const petUnavailable = Boolean(initialStatusState) || statusHardDown || detail.isError;
   const { tone, animationState } = launcherAssistantActivity(detail.data, {
     celebrating, needsAttention: Boolean(approval || pendingQuestion),
@@ -2089,20 +2114,29 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       .filter(Boolean).join(" ");
     if (initialStatusState === "waiting-backend") return <VStateSurface fill tone="loading"
       data-launcher-assistant-waiting="backend" title={copy.waitingBackend}>{diagnostic || null}</VStateSurface>;
-    if (initialStatusState === "lifecycle-closing") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
-      data-launcher-assistant-waiting="lifecycle-closing" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.lifecycleClosing} actions={recoveryActions}>{diagnostic || null}</VStateSurface>;
-    if (initialStatusState === "backend-unavailable") return <VStateSurface fill tone="unavailable" busy={statusRetryPending}
-      data-launcher-assistant-waiting="backend-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
-      title={copy.backendUnavailableTitle} actions={recoveryActions}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>;
+    if (initialStatusState === "lifecycle-closing") return <>
+      <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+        data-launcher-assistant-waiting="lifecycle-closing" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+        title={copy.lifecycleClosing} actions={recoveryActions}>{diagnostic || null}</VStateSurface>
+      {hostRestartDialog}
+    </>;
+    if (initialStatusState === "backend-unavailable") return <>
+      <VStateSurface fill tone="unavailable" busy={statusRetryPending}
+        data-launcher-assistant-waiting="backend-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
+        title={copy.backendUnavailableTitle} actions={recoveryActions}>{[copy.backendUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>
+      {hostRestartDialog}
+    </>;
     if (initialStatusState === "host-unavailable") return <>
       <VStateSurface fill tone="unavailable" busy={statusRetryPending}
         data-launcher-assistant-waiting="host-unavailable" data-launcher-assistant-retrying={statusRetryPending ? "true" : undefined}
         title={copy.hostUnavailableTitle} actions={recoveryActions}>{[copy.hostUnavailableHint, diagnostic].filter(Boolean).join(" ")}</VStateSurface>
       {hostRestartDialog}
     </>;
-    return <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
-      actions={recoveryActions}>{diagnostic || null}</VStateSurface>;
+    return <>
+      <VStateSurface fill tone={notificationsHosted ? "unavailable" : "error"} title={notificationsHosted ? copy.conversationUnavailable : copy.unavailable}
+        actions={recoveryActions}>{diagnostic || null}</VStateSurface>
+      {hostRestartDialog}
+    </>;
   }
 
   const refreshAll = () => {
@@ -2378,7 +2412,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={openModelConnectionSettings} /> : undefined}
+        onOpenSettings={openModelConnectionSettings} showSetupAction={false} /> : undefined}
       composerPrecedingContent={<>
       {modelSetupNeeded && !showWelcome ? <VStateSurface density="compact" tone="unavailable"
         data-launcher-assistant-model-setup={modelSetupState} title={setupTitle} actions={setupAction}>

@@ -1082,7 +1082,10 @@ describe("LauncherBranchInstancesPanel contracts", () => {
     expect(panelSource).not.toContain("isDisabled={startBusy || stopBusy || admissionBlocked}");
     expect(panelSource).not.toContain("disabled: lifecyclePending || inFlight");
     expect(panelSource).not.toContain("isDisabled={lifecyclePending || startBusy || stopBusy}");
-    expect(panelSource).toContain("if (startBusy || admissionBlocked || openClickGuardsRef.current.has(item.id))");
+    const dispatch = panelSource.slice(panelSource.indexOf("const dispatchOpen ="), panelSource.indexOf("const canRecover ="));
+    expect(dispatch).toContain("shouldHoldOpenClickGuard(instanceRuntimeState(item, pendingOperation))");
+    expect(dispatch).toContain("|| isAdmissionBlocked(item) || openClickGuardsRef.current.has(item.id)");
+    expect(dispatch).not.toContain("lifecyclePending");
     expect(panelSource).not.toContain("if (clickGuardRef.current || startBusy)");
     expect(panelSource).not.toContain("if (clickGuardRef.current || lifecyclePending || inFlight)");
   });

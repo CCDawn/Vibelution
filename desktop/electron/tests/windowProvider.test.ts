@@ -1704,6 +1704,30 @@ describe("Electron window provider state", () => {
     expect(launcher.loadedUrls).toEqual(["http://127.0.0.1:8765/launcher/model-connection"]);
   });
 
+  it("defers the watched release while model settings are open without losing the pending version", async () => {
+    const url = "vibelution-launcher://launcher/launcher";
+    const window = new FakeWindow(7, url, 7070);
+    let version = "release-a";
+    const provider = new ElectronWindowProvider(desktopPaths, url, "http://127.0.0.1:8000", {
+      createLauncherWindow: () => window,
+      createWorkbenchWindow: (target) => new FakeWindow(42, target, 4242),
+      launcherContentVersion: () => version,
+    });
+    await provider.openLauncher();
+    await window.loadURL(url + "/model-connection/?tab=edit");
+    version = "release-b";
+    expect(provider.refreshLauncherIfReleaseChanged()).toBe(false);
+    expect(window.reloadCount).toBe(0);
+    window.emit("webContents:did-navigate-in-page");
+    expect(window.reloadCount).toBe(0);
+    await window.loadURL(url + "/projects");
+    window.emit("webContents:did-navigate-in-page");
+    expect(window.reloadCount).toBe(1);
+    await provider.openLauncher();
+    expect(window.reloadCount).toBe(1);
+    expect(provider.refreshLauncherIfReleaseChanged()).toBe(false);
+  });
+
   it("refreshLauncherIfReleaseChanged reloads an open window without reopening it", async () => {
     const launcherWindow = new FakeWindow(7, "http://127.0.0.1:8765/launcher", 7070);
     let version = "C:/repo/web/.vibelution-builds/release-a";

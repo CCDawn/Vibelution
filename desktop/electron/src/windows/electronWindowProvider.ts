@@ -209,6 +209,7 @@ export class ElectronWindowProvider {
   private readonly requestLauncher = queueLauncherOpens((target: LauncherOpenTarget) => this.presentLauncher(target));
   private readonly launcherContentVersion?: () => string;
   private launcherLoadedVersion: string | null = null;
+  private launcherReloadDeferred = false;
   private readonly attachedWindows = new Set<ElectronWindowLike>();
   private readonly documentTokens = new WeakMap<ElectronWindowLike, object>();
   private readonly documentListeners = new WeakSet<ElectronWindowLike>();
@@ -302,6 +303,13 @@ export class ElectronWindowProvider {
     }
     const version = this.currentLauncherContentVersion();
     if (!version || this.launcherLoadedVersion === version) {
+      return false;
+    }
+    // A file-watcher reload bypasses the router's leave guard. Keep the
+    // previous version pending until the router actually leaves the form.
+    const modelPage = launcherTargetUrl(launcherWindowUrl(this.launcherUrl), "model-connection");
+    if (sameLauncherPage(currentWindowUrl(window), modelPage)) {
+      this.launcherReloadDeferred = true;
       return false;
     }
     this.reloadLauncherIfStale(window, version);
@@ -1087,6 +1095,13 @@ export class ElectronWindowProvider {
     this.attachedWindows.add(window);
     if (role === "launcher") {
       this.interceptLauncherWindowOpenRequests(window);
+      this.launcherReloadDeferred = false;
+      window.webContents.on("did-navigate-in-page", () => {
+        if (this.launcherReloadDeferred && this.launcherWindow === window) {
+          this.launcherReloadDeferred = false;
+          this.refreshLauncherIfReleaseChanged();
+        }
+      });
       window.on("close", (event) => {
         if (!this.shouldInterceptLauncherClose()) {
           return;

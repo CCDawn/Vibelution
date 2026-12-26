@@ -55,6 +55,44 @@ function workspace(publicConfig: Record<string, unknown> = originalConfig, baseH
   };
 }
 
+const twoServiceConfig = {
+  llm: { providers: {
+    relay: {
+      label: "Existing Relay", enabled: true,
+      base_url: "https://relay.original.test/v1", driver: "openai", credential_ref: "env:RELAY_API_KEY",
+      protocols: { default: "responses", allowed: ["responses"] }, context_window: 16000,
+      models: { "model.v1": { upstream_id: "remote-v1", label: "Original label" } },
+    },
+    backup: {
+      label: "Backup Relay", enabled: true,
+      base_url: "https://backup.original.test/v1", driver: "openai", credential_ref: "env:BACKUP_API_KEY",
+      protocols: { default: "chat_completions", allowed: ["chat_completions"] }, context_window: 8000,
+      models: { "model.v1": { upstream_id: "backup-v1", label: "Backup model" } },
+    },
+  } },
+};
+
+function twoServiceWorkspace() {
+  const result = workspace(twoServiceConfig);
+  result.providerOptions = [
+    {
+      provider_id: "relay", label: "Existing Relay", enabled: true, context_window: 16000,
+      base_url: "https://relay.original.test/v1",
+      service_class: "relay", vendor: "multi_model", driver: "openai", credential_state: "configured",
+      default_protocol: "responses", pinned_count: 1,
+    },
+    {
+      provider_id: "backup", label: "Backup Relay", enabled: true, context_window: 8000,
+      base_url: "https://backup.original.test/v1",
+      service_class: "relay", vendor: "multi_model", driver: "openai", credential_state: "configured",
+      default_protocol: "chat_completions", pinned_count: 1,
+    },
+  ];
+  result.modelCatalog = { schemaVersion: 2, providerCount: 2, modelCount: 2, providers: {} };
+  result.modelLibraryCount = 2;
+  return result;
+}
+
 const failed = (message: string) => ({ ok: false, error: { code: "TEST_FAILURE", message } });
 const passed = (payload: unknown) => ({ ok: true, payload });
 
@@ -152,11 +190,29 @@ describe("Launcher model connection", () => {
 
   async function setInputValue(suffix: string, value: string) {
     const control = await waitForElement(() => inputBySuffix(suffix));
+    return await setControlValue(control, value);
+  }
+
+  async function setControlValue(control: HTMLInputElement, value: string) {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(control, value);
       control.dispatchEvent(new Event("input", { bubbles: true }));
     });
     return control;
+  }
+
+  function providerButton(name: string) {
+    return [...host.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")]
+      .find((item) => item.title.startsWith(`${name}\n`) || item.title === name);
+  }
+
+  function activeProviderText() {
+    return host.querySelector<HTMLButtonElement>('button[aria-pressed="true"][title]')?.textContent ?? "";
+  }
+
+  function routeBaseUrlInput() {
+    return [...host.querySelectorAll<HTMLInputElement>("input")]
+      .find((input) => input.closest("label")?.textContent?.includes(CONFIG_COPY.zh.routeFieldBaseUrl));
   }
 
   async function chooseProvider(value: string) {
@@ -559,6 +615,172 @@ describe("Launcher model connection", () => {
     expect(inputBySuffix("endpoint")?.value).toBe("");
     expect(inputBySuffix("credential")?.value).toBe("");
     expect(inputBySuffix("model")?.value).toBe("");
+  });
+
+  it("protects an existing service's temporary address and protocol edits across navigation, settings changes, re-entry, and service switches", async () => {
+    const copy = CONFIG_COPY.zh;
+    launcherInvoke.mockResolvedValue(passed(twoServiceWorkspace()));
+    const router = await render();
+    await waitForElement(() => providerButton("Existing Relay"));
+    const connectionTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((item) => item.textContent?.trim() === "连接")!;
+    await act(async () => connectionTab.click());
+    if (!activeProviderText().includes("Existing Relay")) {
+      await act(async () => providerButton("Existing Relay")!.click());
+    }
+
+    await act(async () => (await waitForElement(() => button(copy.editRouteAction))).click());
+    const baseUrl = await waitForElement(routeBaseUrlInput);
+    expect(baseUrl.value).toBe("https://relay.original.test/v1");
+    await setControlValue(baseUrl, "https://relay.edited.test/v1");
+    await waitUntil(() => host.textContent?.includes(copy.unsavedChanges) === true);
+
+    // Clicking edit again must keep the current input instead of resetting it from config.
+    await act(async () => button(copy.editRouteAction)!.click());
+    expect(routeBaseUrlInput()?.value).toBe("https://relay.edited.test/v1");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => { await router.navigate("/launcher/assistant"); });
+    const leaveDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(leaveDialog.textContent).toContain(copy.providerSetupLeaveTitle);
+    expect(leaveDialog.textContent).toContain(copy.providerSetupLeaveBody);
+    expect(router.state.location.pathname).toBe(path);
+    expect(routeBaseUrlInput()?.value).toBe("https://relay.edited.test/v1");
+    await act(async () => button(copy.providerSetupStay, leaveDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(routeBaseUrlInput()?.value).toBe("https://relay.edited.test/v1");
+
+    const originalSearch = router.state.location.search;
+    await act(async () => { await router.navigate(`${path}?section=models-profiles&page=model-connection`); });
+    const settingsDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(settingsDialog.textContent).toContain(copy.providerSetupLeaveTitle);
+    expect(router.state.location.search).toBe(originalSearch);
+    expect(routeBaseUrlInput()?.value).toBe("https://relay.edited.test/v1");
+    await act(async () => button(copy.providerSetupStay, settingsDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+
+    await act(async () => providerButton("Backup Relay")!.click());
+    const switchDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(switchDialog.textContent).toContain(copy.providerSetupLeaveTitle);
+    await act(async () => button(copy.providerSetupStay, switchDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(activeProviderText()).toContain("Existing Relay");
+    expect(routeBaseUrlInput()?.value).toBe("https://relay.edited.test/v1");
+
+    await act(async () => providerButton("Backup Relay")!.click());
+    const discardSwitch = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.providerSetupDiscardAndLeave, discardSwitch)!.click());
+    await waitUntil(() => !routeBaseUrlInput() && activeProviderText().includes("Backup Relay"));
+
+    await act(async () => providerButton("Existing Relay")!.click());
+    await waitUntil(() => activeProviderText().includes("Existing Relay"));
+    await act(async () => button(copy.editRouteAction)!.click());
+    const restored = await waitForElement(routeBaseUrlInput);
+    expect(restored.value).toBe("https://relay.original.test/v1");
+
+    const routeSurface = restored.closest("section") ?? host;
+    const protocolTrigger = await waitForElement(() => routeSurface.querySelector<HTMLElement>("[data-vui-select-trigger]"));
+    await act(async () => protocolTrigger.click());
+    const protocolOption = await waitForElement(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((item) => item.textContent?.includes(copy.quickSetupChatCompletionsLabel)));
+    await act(async () => protocolOption.click());
+    await waitUntil(() => host.textContent?.includes(copy.unsavedChanges) === true);
+    await act(async () => button(copy.cancel, routeSurface)!.click());
+    await waitUntil(() => !routeBaseUrlInput() && !host.textContent?.includes(copy.unsavedChanges));
+    await act(async () => button(copy.editRouteAction)!.click());
+    const restoredAgain = await waitForElement(routeBaseUrlInput);
+    const restoredSurface = restoredAgain.closest("section") ?? host;
+    expect(restoredAgain.value).toBe("https://relay.original.test/v1");
+    expect(restoredSurface.querySelector("[data-vui-select-trigger]")?.textContent).toContain(copy.resolvedRouteResponses);
+  });
+
+  it("keeps existing-service credential and context-window drafts in memory until explicit discard", async () => {
+    const copy = CONFIG_COPY.zh;
+    const secret = "sk-existing-service-memory-only";
+    launcherInvoke.mockResolvedValue(passed(twoServiceWorkspace()));
+    const router = await render();
+    await waitForElement(() => providerButton("Existing Relay"));
+    const connectionTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find((item) => item.textContent?.trim() === "连接")!;
+    await act(async () => connectionTab.click());
+    if (!activeProviderText().includes("Existing Relay")) {
+      await act(async () => providerButton("Existing Relay")!.click());
+    }
+
+    await act(async () => (await waitForElement(() => button(copy.updateApiKey))).click());
+    const secretInput = await waitForElement(() => host.querySelector<HTMLInputElement>('input[type="password"]'));
+    await setControlValue(secretInput, secret);
+    await waitUntil(() => host.textContent?.includes(copy.unsavedChanges) === true);
+    expect(storageContents()).not.toContain(secret);
+    expect(JSON.stringify(launcherInvoke.mock.calls)).not.toContain(secret);
+
+    await act(async () => button(copy.updateApiKey)!.click());
+    expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(secret);
+
+    await act(async () => providerButton("Backup Relay")!.click());
+    const credentialSwitch = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(credentialSwitch.textContent).toContain(copy.providerSetupLeaveTitle);
+    await act(async () => button(copy.providerSetupStay, credentialSwitch)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(secret);
+
+    await act(async () => button(copy.cancel)!.click());
+    await waitUntil(() => !host.querySelector('input[type="password"]') && !host.textContent?.includes(copy.unsavedChanges));
+    await act(async () => button(copy.updateApiKey)!.click());
+    const cleared = await waitForElement(() => host.querySelector<HTMLInputElement>('input[type="password"]'));
+    expect(cleared.value).toBe("");
+
+    await setControlValue(cleared, secret);
+    await act(async () => { await router.navigate("/launcher/assistant"); });
+    const credentialLeave = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.providerSetupDiscardAndLeave, credentialLeave)!.click());
+    await waitForElement(() => host.textContent?.includes("Launcher conversation") ? host : null);
+    expect(storageContents()).not.toContain(secret);
+    expect(JSON.stringify(launcherInvoke.mock.calls)).not.toContain(secret);
+
+    await act(async () => { await router.navigate(path); });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    await waitForElement(() => providerButton("Existing Relay"));
+    if (!activeProviderText().includes("Existing Relay")) {
+      await act(async () => providerButton("Existing Relay")!.click());
+    }
+    await act(async () => (await waitForElement(() => button(copy.updateApiKey))).click());
+    const reopenedSecret = await waitForElement(() => host.querySelector<HTMLInputElement>('input[type="password"]'));
+    expect(reopenedSecret.value).toBe("");
+    await act(async () => button(copy.cancel)!.click());
+    await waitUntil(() => !host.querySelector('input[type="password"]'));
+
+    const contextSummary = await waitForElement(() => [...host.querySelectorAll<HTMLElement>("summary")]
+      .find((item) => item.textContent?.includes(copy.adjustContextDetails)));
+    await act(async () => contextSummary.click());
+    const contextInput = await waitForElement(() => host.querySelector<HTMLInputElement>('input[type="number"]'));
+    expect(contextInput.value).toBe("16000");
+    await setControlValue(contextInput, "32000");
+    await waitUntil(() => host.textContent?.includes(copy.unsavedChanges) === true);
+
+    await act(async () => providerButton("Backup Relay")!.click());
+    const contextDialog = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.providerSetupStay, contextDialog)!.click());
+    await waitUntil(() => !document.querySelector('[role="dialog"]'));
+    expect(host.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("32000");
+
+    await act(async () => { await router.navigate("/launcher/assistant"); });
+    const contextLeave = await waitForElement(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    await act(async () => button(copy.providerSetupDiscardAndLeave, contextLeave)!.click());
+    await waitForElement(() => host.textContent?.includes("Launcher conversation") ? host : null);
+    await act(async () => { await router.navigate(path); });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    await waitForElement(() => providerButton("Existing Relay"));
+    if (!activeProviderText().includes("Existing Relay")) {
+      await act(async () => providerButton("Existing Relay")!.click());
+    }
+    await waitForElement(() => button(copy.updateApiKey));
+    const restoredSummary = await waitForElement(() => [...host.querySelectorAll<HTMLElement>("summary")]
+      .find((item) => item.textContent?.includes(copy.adjustContextDetails)));
+    await act(async () => restoredSummary.click());
+    const restoredContext = await waitForElement(() => host.querySelector<HTMLInputElement>('input[type="number"]'));
+    expect(restoredContext.value).toBe("16000");
+    expect(host.textContent).not.toContain(copy.unsavedChanges);
   });
 
 });

@@ -8,11 +8,11 @@ export function LauncherAssistantWelcome({ lang, onPrompt, setup }: {
   setup?: { state: string; title: string; hint: string; action: ReactNode };
 }) {
   const zh=lang === "zh";
-  return <section className={styles.root} aria-label={zh ? "开始与助理交流" : "Start a conversation"}>
-    <span className={styles.mark}><Bot size={27}/></span><span className={styles.eyebrow}>{zh ? "你的个人助理" : "Your personal assistant"}</span>
+  return <section className={setup ? [styles.root, styles.setupRoot].join(" ") : styles.root} data-launcher-assistant-welcome={setup ? "setup" : "start"} aria-label={zh ? "开始与助理交流" : "Start a conversation"}>
+    <span className={styles.mark}><Bot size={27}/></span><span className={setup ? [styles.eyebrow, styles.setupEyebrow].join(" ") : styles.eyebrow}>{zh ? "你的个人助理" : "Your personal assistant"}</span>
     {setup ? <div data-launcher-assistant-model-setup={setup.state} className={styles.setup}>
-      <h2 className={styles.heading}>{setup.title}</h2>
-      <p className={styles.description}>{setup.hint}</p>
+      <h2 className={[styles.heading, styles.setupHeading].join(" ")}>{setup.title}</h2>
+      <p className={[styles.description, styles.setupDescription].join(" ")}>{setup.hint}</p>
       {setup.action}
     </div> : <>
     <h2 className={styles.heading}>{zh ? "今天，想一起做点什么？" : "What would you like to work on today?"}</h2>

@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import { launchCliAgentTerminalSession, listCliAgentAdapters, type CliAgentLaunchMode } from "../../api/cliAgents";
 import { VButton, VConfirmDialog, VErrorSummary, VFieldRow, VInput, VStack, VStringSelect } from "../../components/vui";
+import styles from "./ChatCliAgentLaunchButton.styles";
 import { describeChatRouteError } from "./chatCodingRouteViewModel";
 
 type ChatCliAgentLaunchButtonProps = {
@@ -90,7 +91,7 @@ export function ChatCliAgentLaunchButton({ lang, sourceSessionId, onLaunched }: 
         icon={<Terminal size={14} aria-hidden="true" />}
         onPress={() => { void openDialog(); }}
       >
-        Codex
+        <span className={styles.label}>Codex</span>
       </VButton>
       <VConfirmDialog
         open={open}

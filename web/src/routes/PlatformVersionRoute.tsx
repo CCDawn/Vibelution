@@ -1,13 +1,16 @@
 import "../design/route-css/workbench-secondary.tailwind.css";
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { queryKeys } from "../api/queryKeys";
+import type { BackendHealth } from "../api/types";
 import {
   fetchPlatformVersionSnapshot,
   resolvePlatformVersionLanguage,
   subscribePlatformVersionEvents,
   type PlatformVersionStreamState,
 } from "../api/platformVersion";
+import { describeServingBuild } from "../app/servingBuildLabel";
 import {
   VButton,
   VDenseRow,
@@ -30,7 +33,7 @@ function localVersionTime(value: string, lang: string) {
 const COPY = {
   zh: {
     title: "工作台变更记录",
-    subtitle: "在顶部版本详情查看运行中的前端构建，在启动器的「版本更新」查看桌面应用版本。",
+    subtitle: "查看工作台变更记录与运行中的前端构建。桌面应用版本请在启动器的「版本更新」中查看。",
     live: "实时",
     connecting: "正在连接实时更新",
     reconnecting: "实时连接中断，正在重连",
@@ -39,6 +42,10 @@ const COPY = {
     refresh: "刷新",
     current: "本地记录版本",
     build: "记录序号",
+    runningBuild: "运行中的前端构建",
+    buildUnavailable: "暂时无法读取",
+    buildUnreported: "未报告运行构建",
+    buildRefreshFailed: "最近读取，刷新失败",
     patchProgress: "小版本进度",
     minorProgress: "中版本进度",
     anchor: "版本文件",
@@ -60,7 +67,7 @@ const COPY = {
   },
   en: {
     title: "Workbench change history",
-    subtitle: "Open version details in the top bar for the running frontend build. Check the desktop app version in Launcher under Updates.",
+    subtitle: "Workbench change history and the running frontend build. Check the desktop app version in Launcher under Updates.",
     live: "Live",
     connecting: "Connecting to live updates",
     reconnecting: "Live connection lost. Reconnecting.",
@@ -69,6 +76,10 @@ const COPY = {
     refresh: "Refresh",
     current: "Local version",
     build: "Record number",
+    runningBuild: "Running frontend build",
+    buildUnavailable: "temporarily unavailable",
+    buildUnreported: "not reported",
+    buildRefreshFailed: "last read, refresh failed",
     patchProgress: "Small-version progress",
     minorProgress: "Middle-version progress",
     anchor: "File anchor",
@@ -109,6 +120,14 @@ export function PlatformVersionRoute() {
     staleTime: 0,
   });
   const client = useQueryClient();
+  // Read the health snapshot owned by AppShell; route files never open HTTP
+  // transport themselves. When the shell has not populated it, we say so
+  // instead of inventing a running build.
+  const healthQuery = useQuery<BackendHealth>({
+    queryKey: queryKeys.backendHealth(),
+    queryFn: skipToken,
+    staleTime: Infinity,
+  });
   const [attempt, setAttempt] = useState(0);
   const [streamState, setStreamState] = useState<PlatformVersionStreamState>("connecting");
   const refetchRef = useRef(query.refetch);
@@ -131,6 +150,15 @@ export function PlatformVersionRoute() {
 
   const data = query.data;
   const cadence = data?.cadence;
+  const serving = describeServingBuild(healthQuery.data, lang);
+  const healthLoading = healthQuery.isFetching && !healthQuery.data;
+  const healthFailed = healthQuery.isError || healthQuery.isRefetchError || (!healthQuery.data && !healthLoading);
+  const runningBuildLabel = serving.title
+    ? (healthFailed ? serving.title + " · " + copy.buildRefreshFailed : serving.title)
+    : healthQuery.data ? copy.buildUnreported : healthFailed ? copy.buildUnavailable : copy.loading;
+  const runningBuildState = healthQuery.data
+    ? (healthFailed ? "stale" : serving.release ? "reported" : "unreported")
+    : healthFailed ? "unavailable" : "loading";
   const reconnecting = streamState === "reconnecting"
     || (streamState === "connecting" && attempt > 0);
   let statusLabel: string;
@@ -168,6 +196,7 @@ export function PlatformVersionRoute() {
           </VStatusChip>
           <VButton type="button" onClick={() => {
             void query.refetch();
+            void client.refetchQueries({ queryKey: queryKeys.backendHealth() });
             if (streamState !== "connected") setAttempt((value) => value + 1);
           }}>
             {copy.refresh}
@@ -188,6 +217,11 @@ export function PlatformVersionRoute() {
             value={data && cadence ? `${data.progress.minorInMajor}/${cadence.minorPerMajor}` : "—"}
           />
         </VDenseToolbar>
+        <VDenseRow>
+          <span className={styles.rowMuted} data-version-kind="running-frontend-build" data-build-state={runningBuildState}>
+            {copy.runningBuild}: {runningBuildLabel}
+          </span>
+        </VDenseRow>
         <VDenseRow>
           <div className={styles.rowBetween}>
             <span className={styles.rowMuted}>

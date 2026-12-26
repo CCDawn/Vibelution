@@ -364,7 +364,8 @@ describe("createLauncherIpcHost", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("loads cleanup metadata through one python api orchestrator instead of the memory snapshot", async () => {
+  it.each(["branch-instances?cleanupMetadata=1", "branch-instances?runtimeOnly=true"])(
+    "reads %s through the live orchestrator instead of the memory snapshot", async (path) => {
     const fetchImpl = vi.fn();
     const resolveLocalBranchInstances = vi.fn().mockReturnValue({ items: [] });
     const orchestrateLauncherApi = vi.fn().mockResolvedValue({
@@ -379,11 +380,11 @@ describe("createLauncherIpcHost", () => {
       orchestrateLauncherApi,
       fetchImpl,
     });
-    const result = await host.invoke(validPayload({ path: "branch-instances?cleanupMetadata=1" }));
+    const result = await host.invoke(validPayload({ path }));
     expect(result.ok).toBe(true);
     expect(resolveLocalBranchInstances).not.toHaveBeenCalled();
     expect(orchestrateLauncherApi).toHaveBeenCalledTimes(1);
-    expect(orchestrateLauncherApi.mock.calls[0][0]).toBe("branch-instances?cleanupMetadata=1");
+    expect(orchestrateLauncherApi.mock.calls[0][0]).toBe(path);
     if (result.ok) {
       const item = ((result.payload as Record<string, unknown>).items as Record<string, unknown>[])[0];
       expect(item.startable).toBe(false);

@@ -7,6 +7,7 @@ import { Link } from "react-router-dom";
 import { Suspense } from "react";
 
 import { VButton, VIconButton } from "../../components/vui";
+import { compactTabs } from "./ChatCenterTabStrip.styles";
 
 export type ChatCenterTabStripProps = {
   /** Route style map (ChatCodingRoute.styles is Record<string, string>). */
@@ -79,8 +80,9 @@ export function ChatCenterTabStrip({
   const railOpen = rightRailOpen ?? statusRailOverlayOpen;
   // Collapse belongs to the open rail's own header; this row only restores it.
   const showRightToggle = !railOpen && (Boolean(rightRailLabel) || (statusRailAvailable && !rightOverlayVisible));
+  const stacked = showSessionTabs && !companionHeader;
   return (
-    <div className={styles.tabStrip}>
+    <div className={stacked ? `${styles.tabStrip} ${compactTabs.row}` : styles.tabStrip}>
       {conversationIndexControl}
       {chatReturnTarget && !groupPanelActive ? (
         <Link
@@ -93,7 +95,7 @@ export function ChatCenterTabStrip({
           <span>{lang === "zh" ? "返回" : "Back"}</span>
         </Link>
       ) : null}
-      <div className={styles.tabStripSessions}>
+      <div className={stacked ? `${styles.tabStripSessions} ${compactTabs.sessions}` : styles.tabStripSessions}>
         {companionHeader ?? (
           <>
             {groupPanelActive ? (
@@ -117,7 +119,9 @@ export function ChatCenterTabStrip({
         {companionHeader ? null : <Suspense fallback={null}>{fileTabs}</Suspense>}
       </div>
       {tokenSpeedControl || sessionBrowserControl || taskProgressControl || sessionActionsControl || !leftOverlayVisible || showRightToggle ? (
-        <div className={styles.overlayPaneControls} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
+        <div className={stacked
+          ? `${styles.overlayPaneControls} ${compactTabs.actions}`
+          : styles.overlayPaneControls} role="group" aria-label={lang === "zh" ? "会话视图与操作" : "Session views and actions"}>
           {tokenSpeedControl}
           {sessionBrowserControl}
           {taskProgressControl}

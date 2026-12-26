@@ -120,16 +120,35 @@ describe("LogsRoute layout contract", () => {
     expect(styles.workspace).toContain("max-[760px]:grid-cols-[minmax(0,1fr)]");
     expect(styles.workspace).toContain("max-[760px]:overflow-y-auto");
     expect(styles.workspace).toContain("max-[760px]:overflow-x-hidden");
+    expect(styles.workspace).toContain("max-[760px]:!grid-rows-none");
+    expect(styles.workspace).toContain("max-[760px]:!auto-rows-max");
+    expect(styles.workspace).toContain("max-[760px]:content-start");
     expect(styles.resizableLayout).toContain("max-[760px]:grid-cols-[minmax(0,1fr)]");
-    expect(styles.resizableLayout).toContain("max-[760px]:overflow-y-auto");
+    expect(styles.resizableLayout).toContain("max-[760px]:!h-auto");
+    expect(styles.resizableLayout).toContain("max-[760px]:!grid-rows-[minmax(300px,46vh)_minmax(420px,70vh)]");
+    expect(styles.resizableLayout).toContain("max-[760px]:!overflow-y-visible");
     expect(styles.resizableLayout).toContain("max-[760px]:overflow-x-hidden");
-    expect(styles.sidebar).toContain("max-[760px]:max-h-[34vh]");
-    expect(styles.rightRail).toContain("max-[760px]:max-h-[34vh]");
+    expect(styles.sidebar).not.toContain("max-[760px]:max-h-[34vh]");
+    expect(styles.rightRail).toContain("max-[760px]:order-first");
+    expect(styles.rightRail).toContain("max-[760px]:h-[34vh]");
+    expect(styles.rightRail).toContain("max-[760px]:min-h-[180px]");
     expect(styles.resizeHandle).toContain("max-[760px]:hidden");
     expect(styles.headerCollapseButton).toBe("max-[760px]:!hidden");
     expect(routeSource.match(/className={styles\.headerCollapseButton}/g)).toHaveLength(2);
     expect(styles.previewStateFlow).toContain("max-[560px]:grid-cols-[repeat(2,minmax(0,1fr))]");
     expect(styles.stateFactRow).toContain("max-[560px]:grid-cols-[minmax(0,1fr)]");
+  });
+
+  it("keeps the narrow logs workspace in one outer scroll with usable run and content rows", () => {
+    expect(styles.workspace).toContain("max-[760px]:overflow-y-auto");
+    expect(styles.workspace).not.toContain("max-[760px]:grid-rows-[minmax(360px,1fr)_minmax(180px,34vh)]");
+    expect(styles.resizableLayout).not.toContain("max-[760px]:overflow-y-auto");
+    expect(styles.resizableLayout).not.toContain("minmax(180px,34vh)");
+    expect(styles.resizableLayout).not.toContain("minmax(360px,1fr)");
+    expect(styles.packageList).toContain("overflow-auto");
+    expect(styles.rootNav).toContain("overflow-auto");
+    expect(styles.rootNav).toContain("max-[760px]:max-h-[34vh]");
+    expect(styles.previewPane).toContain("overflow-auto");
   });
 
   it("keeps preview diagnostics and runtime evidence surfaces background-aware", () => {

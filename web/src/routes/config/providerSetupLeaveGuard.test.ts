@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import { initialProviderQuickSetupState, initialProviderWizardState, type ProviderWizardState } from "../configProviderLogic";
-import { hasUnsavedProviderSetup, type ProviderSetupLeaveGuardInput } from "./providerSetupLeaveGuard";
+import {
+  hasUnsavedExistingProviderDraft,
+  hasUnsavedProviderContextWindowDraft,
+  hasUnsavedProviderCredentialDraft,
+  hasUnsavedProviderRouteEdit,
+  hasUnsavedProviderSetup,
+  type ExistingProviderDraftGuardInput,
+  type ProviderSetupLeaveGuardInput,
+} from "./providerSetupLeaveGuard";
 
 function input(overrides: Partial<ProviderSetupLeaveGuardInput> = {}): ProviderSetupLeaveGuardInput {
   return {
@@ -72,5 +80,70 @@ describe("hasUnsavedProviderSetup", () => {
     const pinned = initialProviderWizardState();
     pinned.pinnedModelRefs = ["relay/model"];
     expect(hasUnsavedProviderSetup(input({ providerShowMore: true, wizardState: pinned }))).toBe(true);
+  });
+});
+
+const savedProvider = {
+  base_url: "https://relay.example.test/v1",
+  driver: "openai",
+  context_window: 16000,
+  protocols: { default: "responses", allowed: ["responses"] },
+};
+
+function existingDraft(overrides: Partial<ExistingProviderDraftGuardInput> = {}): ExistingProviderDraftGuardInput {
+  return {
+    draftConfig: { llm: { providers: { relay: savedProvider } } },
+    routeEditProviderId: "",
+    routeEditProvider: {},
+    credentialEditId: "",
+    credentialValue: "",
+    contextWindowDraft: null,
+    ...overrides,
+  };
+}
+
+describe("existing provider temporary edits", () => {
+  it("treats only actual address or protocol changes as a route draft", () => {
+    const clean = existingDraft({ routeEditProviderId: "relay", routeEditProvider: structuredClone(savedProvider) });
+    expect(hasUnsavedProviderRouteEdit(clean)).toBe(false);
+    expect(hasUnsavedExistingProviderDraft(clean)).toBe(false);
+
+    expect(hasUnsavedProviderRouteEdit({
+      ...clean,
+      routeEditProvider: { ...clean.routeEditProvider, base_url: "https://new.example.test/v1" },
+    })).toBe(true);
+    expect(hasUnsavedProviderRouteEdit({
+      ...clean,
+      routeEditProvider: {
+        ...clean.routeEditProvider,
+        driver: "anthropic",
+        protocols: { default: "anthropic_messages", allowed: ["responses", "anthropic_messages"] },
+      },
+    })).toBe(true);
+    expect(hasUnsavedProviderRouteEdit({
+      ...clean,
+      routeEditProvider: {
+        ...clean.routeEditProvider,
+        protocols: { default: "openai_responses", allowed: ["openai_responses"] },
+      },
+    })).toBe(false);
+  });
+
+  it("treats only a non-empty in-memory credential input as pending", () => {
+    expect(hasUnsavedProviderCredentialDraft(existingDraft({ credentialEditId: "relay", credentialValue: "  " }))).toBe(false);
+    expect(hasUnsavedProviderCredentialDraft(existingDraft({ credentialValue: "sk-test" }))).toBe(false);
+    expect(hasUnsavedProviderCredentialDraft(existingDraft({ credentialEditId: "relay", credentialValue: "sk-test" }))).toBe(true);
+  });
+
+  it("protects changed or invalid context-window text and ignores equivalent saved numbers", () => {
+    expect(hasUnsavedProviderContextWindowDraft(existingDraft({
+      contextWindowDraft: { providerId: "relay", value: "16000" },
+    }))).toBe(false);
+    expect(hasUnsavedProviderContextWindowDraft(existingDraft({
+      contextWindowDraft: { providerId: "relay", value: "32000" },
+    }))).toBe(true);
+    expect(hasUnsavedProviderContextWindowDraft(existingDraft({
+      contextWindowDraft: { providerId: "relay", value: "not-a-number" },
+    }))).toBe(true);
   });
 });

@@ -110,6 +110,7 @@ async function renderPanel(items: LauncherBranchInstance[], buildingStartPending
             lifecyclePending={buildingStartPending}
             pendingOperation={buildingStartPending ? { instanceId: items[0].id, operation: "start" } : undefined}
             onLifecycle={onLifecycle}
+            refreshInstance={async (id) => items.find((candidate) => candidate.id === id)}
             onStopMany={onStopMany}
           />
         </VuiProvider>
@@ -133,6 +134,9 @@ async function click(element: HTMLElement) {
     await Promise.resolve();
   });
 }
+
+const dialogWith = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
+  .find((dialog) => dialog.textContent?.includes(text));
 
 async function waitForDialog(condition: () => boolean, attempts = 80) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -317,16 +321,16 @@ describe("Launcher branch workspace interactions", () => {
 
     expect(action("codex/switch", "切换到工作台").title).toContain("已经打开的工作台");
     expect(action("codex/switch", "切换到工作台").title).toContain("不会更新代码");
-    expect(action("codex/recover", "恢复工作台")).toBeTruthy();
-    expect(action("codex/recover", "恢复工作台").title).toContain("保存当前任务记录");
-    expect(action("codex/recover", "恢复工作台").title).toContain("重启工作台");
+    expect(action("codex/recover", "重启以恢复")).toBeTruthy();
+    expect(action("codex/recover", "重启以恢复").title).toContain("保存当前任务记录");
+    expect(action("codex/recover", "重启以恢复").title).toContain("重启工作台");
     expect(action("codex/open", "打开工作台")).toBeTruthy();
     expect(action("codex/start", "启动工作台")).toBeTruthy();
     expect(action("codex/retry", "重试启动")).toBeTruthy();
 
     const labels: Record<string, string> = {
       "worktree:switch": "切换到工作台",
-      "worktree:recover": "恢复工作台",
+      "worktree:recover": "重启以恢复",
       "worktree:open": "打开工作台",
       "worktree:start": "启动工作台",
       "worktree:retry": "重试启动",
@@ -335,13 +339,29 @@ describe("Launcher branch workspace interactions", () => {
       const openAction = action(id.replace("worktree:", "codex/"), labels[id]);
       await click(openAction);
       if (id === "worktree:recover") {
+        const dialog = dialogWith("重启工作台以恢复连接")!;
+        expect(dialog.textContent).toContain("codex/recover");
+        expect(dialog.textContent).toContain("任务可能中断");
+        await click(button("取消", dialog));
+        expect(onLifecycle).not.toHaveBeenCalledWith(id, "restart");
         await click(openAction);
+        await click(button("确认重启", dialogWith("重启工作台以恢复连接")!));
       }
     }
     expect(onLifecycle.mock.calls).toEqual(items.map((item) => [
       item.id,
       item.id === "worktree:recover" ? "restart" : "start",
     ]));
+  });
+
+  it("does not restart a workbench that recovered while the dialog was open", async () => {
+    const items = [instance({ windowOpen: true, backend: { healthy: false } })];
+    await renderPanel(items);
+    await click(button("重启以恢复", host));
+    items[0] = instance({ windowOpen: true });
+    await click(button("确认重启", dialogWith("重启工作台以恢复连接")!));
+    await waitForDialog(() => Boolean(host.textContent?.includes("未重启")));
+    expect(onLifecycle).not.toHaveBeenCalled();
   });
 
   it("surfaces the window hint only when a running backend has no window", async () => {
@@ -623,8 +643,6 @@ describe("Launcher branch workspace interactions", () => {
       );
       expect(forceItem).toBeTruthy();
       await click(forceItem!);
-      const dialogWith = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
-        .find((dialog) => dialog.textContent?.includes(text));
       await waitForDialog(() => Boolean(dialogWith("仅在普通停止无效时使用")));
       const forceDialog = dialogWith("仅在普通停止无效时使用")!;
       expect(forceDialog.textContent).toContain(longBranch);

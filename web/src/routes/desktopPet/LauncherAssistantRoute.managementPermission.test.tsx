@@ -260,4 +260,12 @@ describe("Launcher permission composer toolbar integration", () => {
     expect(conversation!.composerLeadingControl).toBeTruthy(); expect(conversation!.composerModelControl).toBeTruthy();
     expect(calls("setManagementPermissionPreset")).toHaveLength(0);
   });
+
+  it("keeps the permission selector from being compressed in a narrow toolbar", async () => {
+    await renderRoute();
+    const root = container.querySelector<HTMLElement>("[data-launcher-management-permission]")!;
+    expect(root.className).toContain("shrink-0");
+    expect(root.className).toContain("[&_[data-testid=agent-permission-preset-control]]:shrink-0");
+    expect(root.querySelector('[data-testid="agent-permission-preset-control"]')).toBeTruthy();
+  });
 });

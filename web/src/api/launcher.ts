@@ -604,6 +604,12 @@ export function getLauncherBranchInstances(options?: { cleanupMetadata?: boolean
     .then(normalizeLauncherBranchInstances);
 }
 
+// Runtime-only reads omit dirty metadata and must never replace the full list.
+export async function checkLauncherRecoveryTarget(id: string) {
+  const payload = await fetchLauncherJson<LauncherBranchInstancesPayload>("branch-instances?runtimeOnly=true");
+  return normalizeLauncherBranchInstances(payload).items.find((item) => item.id === id);
+}
+
 export function getLocalBranchInstances(options?: { cleanupMetadata?: boolean }) {
   const suffix = options?.cleanupMetadata ? "?cleanupMetadata=1" : "";
   return fetchJson<LauncherBranchInstancesPayload>(`/api/launcher/branch-instances${suffix}`)
