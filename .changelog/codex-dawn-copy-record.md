@@ -1,0 +1,1 @@
+- Dawn 调度器识别已签收但未晋级的训练副本停判：核对 `evidence_receipt.json` 外层 `promote=false`、已认证 `signoff.json` 的未晋级标志、有序相异的两检查点 SHA256 及 pins/验包绑定，只返回 `hold / record_only`，不启动任务或放宽审批；旧零训练记录保持兼容。

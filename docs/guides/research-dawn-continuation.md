@@ -47,3 +47,5 @@ msa2 的 `vibelution-dawn-director.timer` 使用 `scripts/research_dawn_continua
 若事后观察仍未满足新证据要求，调度器不能自己放行。另行独立审批的无更新验线与正式包复审均已有完整回执时，可核对控制器独立决定、验线文件摘要及两位评审在原会话中对临时拟合步数的明确许可。缺任何一项均不发放。不签发新权限，不修改旧裁定。
 
 成对诊断结轮后，如果控制版本仍为该轮释放时的版本、未绑定后继、知识条目和签收材料均与原请求一致，且归档和科研裁定都要求停判，则返回 hold / record_only。此时不查询更早的回传票。控制指引变化或另有后继时恢复正常分流，签收冲突时不得继续执行。
+
+训练副本已签收但未晋级时，调度器仍可把过期回传票收敛为 `hold / record_only`。要求 `post-result.json` 为 `executedTraining=true`、`training=false`、`promote=false`、`followup=null`、`action=hold`，`resolution.json` 关闭训练、晋级和自动启动，已认证的 `signoff.json` 为 `modelsUpdated=true`、`baseUpdated=false`、`promote=false`，且 `evidence_receipt.json` 外层 `promote=false`。`fit-check.json` 及其 `fit0-branch.pt`、`fit1-branch.pt` 摘要须同时匹配签收 pins 与验包，`checkpoints` 仅接受 `[fit0摘要, fit1摘要]` 固定有序的两个不同 64 位小写 SHA256。外层伪标、未签收、缺失、错配、倒序、重复、对象或文件名均拒绝。该路径复用签收哈希绑定，不重读检查点文件，只返回停判，不签发任务、不启动执行器、不放宽审批。原有零训练记录语义不变。

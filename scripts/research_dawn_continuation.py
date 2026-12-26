@@ -609,13 +609,42 @@ def recorded_stop(
         and control._review_matches(parent, revision, pins["release.json"]),
         "recorded admission mismatch",
     )
+    direction = post.get("direction")
+    executed = post.get("executedTraining")
     require(
-        isinstance(post.get("direction"), dict)
-        and post["direction"].get("action") in ("return_main", "hold")
-        and post.get("executedTraining") is False
+        isinstance(direction, dict)
+        and (executed is False or executed is True)
         and post.get("followup", True) is None,
         "recorded post-result mismatch",
     )
+    if executed:
+        signoff = read(folder / "signoff.json", record["signoff"])
+        require(
+            direction.get("action") == "hold"
+            and post.get("training") is False
+            and post.get("promote") is False
+            and record.get("promote") is False
+            and signoff.get("modelsUpdated") is True
+            and signoff.get("baseUpdated") is False
+            and signoff.get("promote") is False,
+            "recorded post-result mismatch",
+        )
+        required = ("fit-check.json", "fit0-branch.pt", "fit1-branch.pt")
+        require(
+            all(name in pins and package.get(name) == pins[name] for name in required),
+            "recorded package mismatch",
+        )
+        fit_check = read(folder / "fit-check.json", pins["fit-check.json"])
+        expected = [pins["fit0-branch.pt"], pins["fit1-branch.pt"]]
+        require(
+            fit_check.get("checkpoints") == expected and expected[0] != expected[1],
+            "recorded checkpoint mismatch",
+        )
+    else:
+        require(
+            direction.get("action") in ("return_main", "hold"),
+            "recorded post-result mismatch",
+        )
     # Consensus on a future direction is not required to record agreed counts.
     require(
         resolution.get("raw") == pins["post-result.json"]
