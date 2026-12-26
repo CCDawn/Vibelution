@@ -5,7 +5,7 @@ import { queryKeys } from "../../api/queryKeys";
 import { fetchTeam, listTeams } from "../../api/teams";
 import type { Team, TeamKnowledgeBase } from "../../api/types";
 import { VButton, VDialog, VNativeInput, VStringSelect } from "../../components/vui";
-import styles from "./teamKnowledgeCatalog.styles";
+import styles from "./TeamKnowledgeCreate.styles";
 
 type Props = {
   lang: "zh" | "en";
