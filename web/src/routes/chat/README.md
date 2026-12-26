@@ -73,7 +73,11 @@ Guidance transport success does not establish delivery. Consumers check
 `guidanceDelivery`; a dropped insert retains the original queued message and
 the submitted draft/attachments for retry, without replacing newer edits.
 Queue removal follows a confirmed delivery receipt. Optimistic message cleanup
-also removes the exact identity from sticky paint caches.
+also removes the exact identity from sticky paint caches. If the POST response is
+lost, check the session cache and at most one bounded detail read for the
+same `steer:<clientSubmissionId>` on a committed guidance message or queued
+user row. Never replay a write or treat a local preview as proof. An older
+turn's receipt can acknowledge delivery without replacing the current turn.
 
 Queue freshness is independent of transcript sequence. A late guidance or
 delete failure must not restore a row already retired by native queue state;

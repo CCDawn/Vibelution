@@ -85,6 +85,7 @@ import {
   findSubmitAcceptanceEvidence,
   isCurrentRunningSessionTurn,
   readbackSubmitAcceptance,
+  readSubmissionDetail,
   reconcileAcceptedSubmitActiveTurnLayer,
   submitAcknowledgementOwnsLayer,
   useAcceptedSubmitProjectionReadback,
@@ -124,6 +125,22 @@ export function removeOptimisticUserMessageFromCache(
 ): void {
   removeOptimisticUserMessagePaint(sessionId, input);
   removeSessionSubmitPaint(queryClient, queryKeys.session(sessionId), input);
+}
+
+function guidanceReceipt(detail: SessionDetail | undefined, sessionId: string, identity: string): SessionDetail | undefined {
+  if (detail?.id !== sessionId || detail.guidanceDelivery === "dropped") return;
+  const message = detail.messages?.find(({ role, metadata, id }) => (
+    role === "user" && metadata?.clientSubmissionId === identity
+    && !metadata.optimistic && !metadata.optimisticUserMessage && !id.startsWith("optimistic-guidance-")
+    && (metadata.kind === "user_guidance" || metadata.kind === "user_interrupt_guidance")
+  ));
+  if (message) {
+    return { ...detail, guidanceDelivery: message.metadata?.kind === "user_interrupt_guidance" ? "interrupt" : "guide" };
+  }
+  if (detail.queuedTurns?.some(row => row.clientSubmissionId === identity
+    && (!row.kind || row.kind === "user") && row.status !== "dropped")) {
+    return { ...detail, guidanceDelivery: "queue" };
+  }
 }
 
 function removeOptimisticGuidanceFromCache(queryClient: QueryClient, sessionId: string, messageId: string | undefined) {
@@ -1281,15 +1298,24 @@ export function useChatComposerTurnMutations({
         clientSubmissionId,
         steeredQueuedTurnId,
       }: SessionGuidanceVariables,
-    ) =>
-      submitSessionGuidance(sessionId, {
-        steeredQueuedTurnId,
-        content,
-        mode,
-        attachmentIds,
-        references,
-        clientSubmissionId,
-      }),
+    ) => {
+      try {
+        return await submitSessionGuidance(sessionId, {
+          steeredQueuedTurnId, content, mode, attachmentIds, references, clientSubmissionId,
+        });
+      } catch (error) {
+        if (!clientSubmissionId?.trim()) throw error;
+        // A lost POST response is ambiguous. Never replay the write or accept our own preview.
+        const identity = `steer:${clientSubmissionId.trim()}`;
+        const cached = () => guidanceReceipt(queryClient.getQueryData(queryKeys.session(sessionId)), sessionId, identity);
+        const confirmed = cached();
+        if (confirmed) return confirmed;
+        const detail = await readSubmissionDetail(sessionId).catch(() => undefined);
+        const receipt = cached() ?? guidanceReceipt(detail, sessionId, identity);
+        if (!receipt) throw error;
+        return receipt;
+      }
+    },
     onMutate: (variables) => {
       const key = queryKeys.session(variables.sessionId);
       const submittedTurnId = queryClient.getQueryData<SessionDetail>(key)?.activeTurnId;

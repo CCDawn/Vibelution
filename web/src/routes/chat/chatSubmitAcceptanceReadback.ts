@@ -252,6 +252,37 @@ function retireAcceptedSubmitReadbackTask(
   task.unsubscribe.splice(0).forEach((unsubscribe) => unsubscribe());
 }
 
+/** Bound the post-error check without publishing an unverified snapshot. */
+export async function readSubmissionDetail(
+  sessionId: string,
+  readDetail?: (sessionId: string, signal: AbortSignal) => Promise<SessionDetail>,
+): Promise<SessionDetail> {
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(
+    () => controller.abort(),
+    SUBMIT_ACCEPTANCE_READBACK_TIMEOUT_MS,
+  );
+  let onAbort: (() => void) | undefined;
+  try {
+    // IPC reads cannot necessarily cancel their native work. Bound our wait and
+    // reject late results without claiming the underlying RPC was cancelled.
+    const readback = await Promise.race([
+      readDetail ? readDetail(sessionId, controller.signal) : fetchSessionDetailWindow(sessionId, {
+        includeSecondary: false, signal: controller.signal,
+      }),
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(controller.signal.reason);
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+    controller.signal.throwIfAborted();
+    return readback;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function readbackSubmitAcceptance(
   queryClient: QueryClient,
   sessionId: string,
@@ -271,25 +302,8 @@ export async function readbackSubmitAcceptance(
     return { evidence: cachedEvidence, status: "cache_confirmed" };
   }
 
-  const controller = new AbortController();
-  const timeoutId = globalThis.setTimeout(
-    () => controller.abort(),
-    SUBMIT_ACCEPTANCE_READBACK_TIMEOUT_MS,
-  );
-  let onAbort: (() => void) | undefined;
   try {
-    // IPC reads cannot necessarily cancel their native work. Bound our wait and
-    // reject late results without claiming the underlying RPC was cancelled.
-    const readback = await Promise.race([
-      runtime ? runtime.readDetail(sessionId, controller.signal) : fetchSessionDetailWindow(sessionId, {
-        includeSecondary: false, signal: controller.signal,
-      }),
-      new Promise<never>((_resolve, reject) => {
-        onAbort = () => reject(controller.signal.reason);
-        controller.signal.addEventListener("abort", onAbort, { once: true });
-      }),
-    ]);
-    controller.signal.throwIfAborted();
+    const readback = await readSubmissionDetail(sessionId, runtime?.readDetail);
     if (String(readback.id ?? "").trim() !== sessionId) {
       return { evidence: null, status: "not_found" };
     }
@@ -319,9 +333,6 @@ export async function readbackSubmitAcceptance(
     // The POST's original error remains the user-facing failure if this
     // best-effort authority check also fails or is cancelled.
     return { evidence: null, status: "readback_failed" };
-  } finally {
-    globalThis.clearTimeout(timeoutId);
-    if (onAbort) controller.signal.removeEventListener("abort", onAbort);
   }
 }
 

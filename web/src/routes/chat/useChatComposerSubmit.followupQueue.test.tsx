@@ -33,6 +33,7 @@ import { sessionReferenceId, type ComposerImageAttachment } from "./chatComposer
 import { sessionDetailStructuralSharing } from "./chatSessionQuerySeams";
 import { clearSessionDetailPaintCacheForTests, resolveStickySessionDetailPaint } from "./chatSessionPaintCache";
 import { readLiveComposerDraft } from "./composerLiveDraft";
+import { fetchSessionDetailWindow } from "./chatSessionDetailHelpers";
 
 vi.mock("./chatSubmitTelemetry", () => ({
   postSubmitTelemetry: vi.fn(),
@@ -57,6 +58,12 @@ vi.mock("../../api/chat", async (importOriginal) => {
     }),
   };
 });
+vi.mock("./chatSessionDetailHelpers", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./chatSessionDetailHelpers")>(),
+  fetchSessionDetailWindow: vi.fn(async () => {
+    throw new Error("readback unavailable");
+  }),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -291,6 +298,7 @@ type MutationsHarnessProps = {
     content: string;
     mode: SessionGuidanceMode;
     steeredQueuedTurnId?: string;
+    clientSubmissionId?: string;
   };
 };
 
@@ -578,6 +586,105 @@ describe("useChatComposerSubmitActions follow-up queue", () => {
     expect(container?.querySelector('[data-testid="images"]')?.textContent).toBe('["image.png"]');
     expect(container?.querySelector('[data-testid="references"]')?.textContent).toBe("1");
     expect(resolveStickySessionDetailPaint({ activeSessionId: sessionId, detail: queryClient.getQueryData(key) })?.messages).toEqual([]);
+  });
+
+  it.each([
+    "guide", "interrupt", "queue", "steer-queued", "next-turn", "cached",
+    "optimistic", "same-text", "wrong-session", "unprefixed-queue", "dropped", "unavailable",
+  ])("checks the exact guidance receipt after a lost response (%s)", async (scenario) => {
+    const sessionId = "lost-" + scenario;
+    const key = queryKeys.session(sessionId);
+    const client = new QueryClient();
+    client.setQueryDefaults(key, { structuralSharing: sessionDetailStructuralSharing });
+    const content = "Follow-up";
+    const steerQueue = scenario === "steer-queued";
+    const row = { id: "q-1", position: 1, status: "queued", content };
+    const running = {
+      id: sessionId, activeTurnId: "turn-1", status: "running", currentPhase: "thinking",
+      ledgerSeq: 10, messages: [], queuedTurns: steerQueue ? [row] : [],
+    } as unknown as SessionDetail;
+    client.setQueryData(key, running);
+    const nextRow = { ...row, id: "q-2", content: "New queued input" };
+    if (steerQueue) vi.mocked(listSessionQueuedTurns).mockResolvedValueOnce([nextRow]);
+
+    const click = async (id: string) => act(async () => {
+      container?.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)?.click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    let rejectPost!: (error: Error) => void;
+    vi.mocked(submitSessionGuidance).mockImplementationOnce(() => new Promise((_, reject) => { rejectPost = reject; }));
+    await mountNode(
+      <QueryClientProvider client={client}>
+        <MutationsHarness queryClient={client} draft={content}
+          guidanceVars={{ sessionId, content, mode: scenario === "interrupt" ? "interrupt" : "safe", clientSubmissionId: "manual" }}
+          steerQueue={steerQueue} submitWithAttachments={!steerQueue && scenario !== "interrupt"} />
+      </QueryClientProvider>,
+    );
+    await click(steerQueue ? "steer-queue" : scenario === "interrupt" ? "guide" : "submit");
+    const submissionId = vi.mocked(submitSessionGuidance).mock.calls[0][1].clientSubmissionId;
+    expect(submissionId).toBeTruthy();
+    const identity = "steer:" + submissionId;
+    const queued = scenario === "queue" || scenario === "unprefixed-queue";
+    const snapshot = {
+      ...running, id: scenario === "wrong-session" ? "other" : sessionId, ledgerSeq: 11,
+      guidanceDelivery: scenario === "dropped" ? "dropped" : undefined,
+      queuedTurns: queued ? [{ ...row, clientSubmissionId: scenario === "queue" ? identity : submissionId }] : [],
+      messages: queued ? [] : [{
+        id: "canonical", role: "user", content, timestamp: "2026-12-27T00:00:01Z",
+        metadata: {
+          kind: scenario === "interrupt" ? "user_interrupt_guidance" : "user_guidance",
+          source: "steer", turnId: "turn-1", optimistic: scenario === "optimistic",
+          clientSubmissionId: scenario === "same-text" ? "steer:other" : identity,
+        },
+      }],
+    } as SessionDetail;
+    const nextTask = { metadata: { turnId: "turn-2" } };
+    if (scenario === "cached") {
+      client.setQueryData(key, snapshot);
+    } else if (scenario === "next-turn") {
+      await click("type-newer-draft");
+      vi.mocked(fetchSessionDetailWindow).mockImplementationOnce(async () => {
+        client.setQueryData(key, {
+          ...running, ledgerSeq: 12, activeTurnId: "turn-2", currentPhase: "responding",
+          activeTask: nextTask, queuedTurns: [nextRow], messages: [{ id: "next", role: "user", content: "Next" }],
+        });
+        return snapshot;
+      });
+    } else if (scenario !== "unavailable") {
+      vi.mocked(fetchSessionDetailWindow).mockResolvedValueOnce(snapshot);
+    }
+    await act(async () => {
+      rejectPost(new Error("network lost"));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    const accepted = ["guide", "interrupt", "queue", "steer-queued", "next-turn", "cached"].includes(scenario);
+    const mutation = client.getMutationCache().getAll()[0];
+    await vi.waitFor(() => expect(mutation.state.status).toBe(accepted ? "success" : "error"));
+    expect(submitSessionGuidance).toHaveBeenCalledTimes(1);
+    expect(fetchSessionDetailWindow).toHaveBeenCalledTimes(scenario === "cached" ? 0 : 1);
+    const detail = client.getQueryData<SessionDetail>(key)!;
+    expect(detail.id).toBe(sessionId);
+    expect(detail.messages.some(m => m.metadata?.optimistic)).toBe(false);
+    expect(container?.querySelector('[data-testid="mutation-error"]')?.textContent).toBe(accepted ? "" : "network lost");
+    if (!accepted) {
+      expect(readLiveComposerDraft(sessionId)).toBe(content);
+      expect(detail.messages).toEqual([]);
+      return;
+    }
+    const delivery = scenario === "interrupt" || queued ? scenario : "guide";
+    expect(mutation.state.data).toMatchObject({ guidanceDelivery: delivery });
+    if (scenario === "next-turn") {
+      expect(readLiveComposerDraft(sessionId)).toBe("Newer draft");
+      expect(detail).toMatchObject({ activeTurnId: "turn-2", activeTask: nextTask, queuedTurns: [nextRow] });
+      // The stale snapshot proves acceptance only. Refresh the authoritative timeline in order.
+      expect(detail.messages.map(m => m.id)).toEqual(["next"]);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    } else {
+      if (steerQueue) expect(detail.queuedTurns).toEqual([nextRow]);
+      else expect(container?.querySelector('[data-testid="mutation-draft"]')?.textContent).toBe("");
+      if (queued) expect(detail.queuedTurns).toEqual(snapshot.queuedTurns);
+      else expect(detail.messages.map(m => m.id)).toEqual(["canonical"]);
+    }
   });
 
   it("consumes the first accepted guidance's attachments after a second mutation takes its observer, keeping the edited quote", async () => {
