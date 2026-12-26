@@ -301,7 +301,16 @@ def review_session(adapter, bridge, history, revision, *, sealed=False):
                 prompt = prompt.replace("按实际意图归类", "按实际目的归类")
             return super().ask(role, prompt, title)
 
-    return TextReview(bridge, history, revision)
+    service = TextReview(bridge, history, revision)
+    # Both roles get the same criteria, without sharing either role's vote.
+    service.brief = getattr(service, "brief", "") + (
+        "\n请按这一步要做的主要决策独立分类。"
+        "main 直接检验某项改动能否改善主目标。"
+        "diagnose 定位哪个环节导致问题。"
+        "verify 按预定标准核对证据或测量方法。"
+        "信息不足时可保留意见。"
+    )
+    return service
 
 
 def scientific_review(folder, proposal, revision, pin):
