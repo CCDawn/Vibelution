@@ -142,7 +142,7 @@ describe("message curation feedback (excerpt granularity comms)", () => {
     });
     queryClient.setQueryData(queryKeys.configPublic(), { language: "zh" });
     queryClient.setQueryData(["i18n", "dictionary-domains", "core,chat"], dictionary);
-    queryClient.setQueryData(queryKeys.runtimeTasks("", "session-curation"), { running: [] });
+    queryClient.setQueryData(queryKeys.runtimeTasks("", "session-curation", "active"), { running: [] });
 
     function Harness(transcript: TranscriptProps) {
       const [value, setValue] = useState("");

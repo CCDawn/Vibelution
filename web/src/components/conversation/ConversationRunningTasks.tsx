@@ -20,9 +20,6 @@ import { activeTurnElapsedSeconds } from "./conversationActiveTurnStatusPresenta
 /** Foreground poll beat; hidden conversation panes stop polling. */
 export const CONVERSATION_RUNNING_TASKS_POLL_MS = 4_000;
 
-/** Fallback jump target for running tasks that do not own a child session. */
-const AUX_CENTER_HREF = "/aux";
-
 const COPY = {
   zh: {
     section: "后台任务",
@@ -61,7 +58,7 @@ export function ConversationRunningTasks({ sessionId }: { sessionId: string }) {
   const queryClient = useQueryClient();
   const pageVisible = usePageVisibility();
 
-  const listKey = queryKeys.runtimeTasks("", sessionId);
+  const listKey = queryKeys.runtimeTasks("", sessionId, "active");
   const listQuery = useQuery({
     queryKey: listKey,
     queryFn: ({ signal }) =>
@@ -99,14 +96,13 @@ export function ConversationRunningTasks({ sessionId }: { sessionId: string }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const hasRunningTasks = runningTasks.length > 0;
   useEffect(() => {
-    if (!hasRunningTasks) {
-      return undefined;
-    }
+    if (!hasRunningTasks || !pageVisible) return;
+    setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [hasRunningTasks]);
+  }, [hasRunningTasks, pageVisible]);
 
   if (!hasRunningTasks) {
     return null;
@@ -120,27 +116,25 @@ export function ConversationRunningTasks({ sessionId }: { sessionId: string }) {
       data-conversation-running-tasks="true"
       aria-label={copy.section}
     >
-      {hasRunningTasks ? (
-        <div className={styles.list}>
-          {runningTasks.map((task) => (
-            <RunningTaskRow
-              key={task.taskId}
-              task={task}
-              lang={lang}
-              nowMs={nowMs}
-              stopRequested={stopRequestedIds.includes(task.taskId)}
-              stopPending={stopMutation.isPending && stopMutation.variables === task.taskId}
-              onAskStop={() => setStopTargetId(task.taskId)}
-              copy={copy}
-            />
-          ))}
-          {stopMutation.isError ? (
-            <span role="alert">{stopMutation.error instanceof Error && stopMutation.error.message
-              ? stopMutation.error.message
-              : copy.stopFailed}</span>
-          ) : null}
-        </div>
-      ) : null}
+      <div className={styles.list}>
+        {runningTasks.map((task) => (
+          <RunningTaskRow
+            key={task.taskId}
+            task={task}
+            lang={lang}
+            nowMs={nowMs}
+            stopRequested={stopRequestedIds.includes(task.taskId)}
+            stopPending={stopMutation.isPending && stopMutation.variables === task.taskId}
+            onAskStop={() => setStopTargetId(task.taskId)}
+            copy={copy}
+          />
+        ))}
+        {stopMutation.isError ? (
+          <span role="alert">{stopMutation.error instanceof Error && stopMutation.error.message
+            ? stopMutation.error.message
+            : copy.stopFailed}</span>
+        ) : null}
+      </div>
       <VConfirmDialog
         open={Boolean(stopTargetTask)}
         onOpenChange={(open) => {
@@ -187,7 +181,7 @@ function RunningTaskRow({
   const executionId = String(task.targetSessionId || task.childSessionId || "").trim();
   const openHref = executionId
     ? sessionHref(executionId)
-    : AUX_CENTER_HREF;
+    : `/aux?taskId=${encodeURIComponent(task.taskId)}`;
   return (
     <div
       className={styles.row}

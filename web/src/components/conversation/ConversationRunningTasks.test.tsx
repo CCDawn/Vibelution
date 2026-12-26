@@ -64,29 +64,7 @@ describe("ConversationRunningTasks", () => {
   let root: Root | null = null;
   let host: HTMLDivElement | null = null;
 
-  /**
-   * Seeds the list cache before mount so the first render already shows the
-   * rows: DOM assertions stay deterministic instead of racing act flushes.
-   * The polled refetch resolves the same payload, so later poll beats cannot
-   * wipe the seeded rows out from under the assertions. The shared fetch mock
-   * routes by status: the active strip and the ended-count probe each get
-   * their own payload.
-   */
-  async function mountStrip(
-    active: RuntimeTaskListPayload,
-    ended: RuntimeTaskListPayload = listPayload([]),
-  ) {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    runtimeApi.listRuntimeTasksRevisionAware.mockImplementation(
-      (options: { status?: string }) =>
-        Promise.resolve(options.status === "ended" ? ended : active),
-    );
-    queryClient.setQueryData(queryKeys.runtimeTasks("", SESSION_ID), active);
-    host = document.createElement("div");
-    document.body.appendChild(host);
-    root = createRoot(host);
+  async function renderStrip(queryClient: QueryClient) {
     await act(async () => {
       root?.render(
         <QueryClientProvider client={queryClient}>
@@ -96,6 +74,19 @@ describe("ConversationRunningTasks", () => {
         </QueryClientProvider>,
       );
     });
+  }
+
+  async function mountStrip(active: RuntimeTaskListPayload, history?: RuntimeTaskListPayload) {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(active);
+    if (history) queryClient.setQueryData(queryKeys.runtimeTasks("", SESSION_ID), history);
+    queryClient.setQueryData(queryKeys.runtimeTasks("", SESSION_ID, "active"), active);
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await renderStrip(queryClient);
     return queryClient;
   }
 
@@ -133,6 +124,14 @@ describe("ConversationRunningTasks", () => {
     root = null;
     host = null;
     document.querySelectorAll('[data-vui="dialog-content"]').forEach((node) => node.remove());
+  });
+
+  it("does not seed the full session history with the active-only response", async () => {
+    const active = listPayload([task({ taskId: "active" })]);
+    const client = await mountStrip(active);
+    await flushUntil(() => runtimeApi.listRuntimeTasksRevisionAware.mock.calls.length > 0);
+    expect(client.getQueryData(queryKeys.runtimeTasks("", SESSION_ID))).toBeUndefined();
+    expect(host?.textContent).toContain("任务 active");
   });
 
   it("renders nothing when no runtime tasks are running", async () => {
@@ -190,15 +189,15 @@ describe("ConversationRunningTasks", () => {
       '[data-testid="conversation-running-task-open-task-cli"]',
     );
     // Kinds without a child session jump to the aux task center.
-    expect(cliLink?.getAttribute("href")).toBe("/aux");
+    expect(cliLink?.getAttribute("href")).toBe("/aux?taskId=task-cli");
 
-    // With an ended count of zero the directory footer stays hidden.
     expect(host?.querySelector('[data-testid="conversation-running-tasks-ended-row"]')).toBeNull();
   });
 
   it("renders nothing when only ended tasks remain", async () => {
-    await mountStrip(listPayload([]), listPayload([], 3));
-    await flushUntil(() => !host?.querySelector('[data-conversation-running-tasks="true"]'));
+    const client = await mountStrip(listPayload([]), listPayload([], 3));
+    await flushUntil(() => client.isFetching() === 0);
+    expect(client.getQueryData(queryKeys.runtimeTasks("", SESSION_ID))).toEqual(listPayload([], 3));
 
     // Finished tasks belong to the right rail task panel, not the timeline tail.
     expect(host?.querySelector('[data-conversation-running-tasks="true"]')).toBeNull();
@@ -271,16 +270,23 @@ describe("ConversationRunningTasks", () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date("2026-10-01T12:00:00Z"));
-      runtimeApi.listRuntimeTasksRevisionAware.mockResolvedValue(
-        listPayload([task({ taskId: "task-1", startedAt: "2026-10-01T11:59:30.000Z" })]),
-      );
-      await mountStrip(listPayload([task({ taskId: "task-1", startedAt: "2026-10-01T11:59:30.000Z" })]));      const elapsed = () =>
+      const client = await mountStrip(listPayload([task({ taskId: "task-1", startedAt: "2026-10-01T11:59:30.000Z" })]));
+      async function changeVisibility(visible: boolean) {
+        pollingState.visible = visible;
+        await renderStrip(client);
+      }
+      const elapsed = () =>
         host!.querySelector('[data-testid="conversation-running-task-elapsed-task-1"]')?.textContent;
       expect(elapsed()).toBe("30s");
       await act(async () => {
         vi.advanceTimersByTime(1000);
       });
       expect(elapsed()).toBe("31s");
+      await changeVisibility(false);
+      await act(async () => { vi.advanceTimersByTime(5_000); });
+      expect(elapsed()).toBe("31s");
+      await changeVisibility(true);
+      expect(elapsed()).toBe("36s");
       expect(CONVERSATION_RUNNING_TASKS_POLL_MS).toBe(4_000);
     } finally {
       vi.useRealTimers();

@@ -92,8 +92,9 @@ export const queryKeys = {
   kernelTaskTimeline: (taskId: string) => ["kernel", "tasks", taskId, "timeline"] as const,
   // Aux runtime-task center — web/src/api/runtimeTasks.ts / /api/runtime-tasks.
   // The bare "runtime-tasks" prefix is the invalidation root for list+detail.
-  runtimeTasks: (kind = "", parentSessionId = "") =>
-    ["runtime-tasks", kind, parentSessionId] as const,
+  // Revisions describe the whole ledger, even when a response omits history.
+  runtimeTasks: (kind = "", parentSessionId = "", status: "all" | "active" | "ended" = "all") =>
+    ["runtime-tasks", kind, parentSessionId, status] as const,
   runtimeTask: (taskId: string) => ["runtime-tasks", "detail", taskId] as const,
   projectAgentBus: () => ["project-agent-bus"] as const,
   agentMessageDirectory: (limit: number) => ["agent-message-directory", limit] as const,

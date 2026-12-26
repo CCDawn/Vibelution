@@ -89,11 +89,7 @@ describe("composer Escape stop interaction", () => {
       { items: [] },
     );
     queryClient.setQueryData(
-      queryKeys.runtimeTasks("", "session-escape-stop"),
-      emptyRuntimeTaskList,
-    );
-    queryClient.setQueryData(
-      queryKeys.runtimeTasks("ended", "session-escape-stop"),
+      queryKeys.runtimeTasks("", "session-escape-stop", "active"),
       emptyRuntimeTaskList,
     );
     queryClient.setQueryData(["i18n", "dictionary-domains", "core,chat"], dictionary);

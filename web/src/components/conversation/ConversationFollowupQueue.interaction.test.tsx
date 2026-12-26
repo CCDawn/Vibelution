@@ -366,11 +366,7 @@ describe("ConversationView follow-up queue actions", () => {
     queryClient.setQueryData(queryKeys.configPublic(), { language: "zh" });
     queryClient.setQueryData(queryKeys.sessionMessageCuration("session-1"), { items: [] });
     queryClient.setQueryData(
-      queryKeys.runtimeTasks("", "session-1"),
-      emptyRuntimeTaskList,
-    );
-    queryClient.setQueryData(
-      queryKeys.runtimeTasks("ended", "session-1"),
+      queryKeys.runtimeTasks("", "session-1", "active"),
       emptyRuntimeTaskList,
     );
     queryClient.setQueryData(["i18n", "dictionary-domains", "core,chat"], dictionary);

@@ -54,6 +54,13 @@ edit. A later keystroke, including retyping the same text, owns the live
 draft, its workbench mirror and reload persistence. An unconfirmed failure
 keeps the edit available for retry.
 
+## Background task views
+
+The transcript requests active tasks only. The side panel and task center request
+both active tasks and a page of history. Keep the status filter in the list key
+because the same registry revision covers all three views, even when one
+response omits the history bucket.
+
 ## Stop and guidance intent
 
 Native snapshots own execution and terminal state. The client stopping patch

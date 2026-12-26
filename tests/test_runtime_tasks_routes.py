@@ -143,6 +143,37 @@ def test_list_filters_by_kind_and_parent(client):
     assert unknown_status.status_code == 400
 
 
+@pytest.mark.parametrize(("status", "visible"), [("active", "live"), ("ended", "done")])
+def test_filtered_list_only_projects_requested_cards(tmp_path, monkeypatch, status, visible):
+    store = _store(tmp_path)
+    _register(store, task_id="live", kind=registry.KIND_CLI_AGENT, status="running")
+    _register(store, task_id="done", kind=registry.KIND_CLI_AGENT, status="completed")
+    service = RuntimeTaskQueryService(store)
+    full = service.list_tasks()
+    projected = []
+    card = service._card
+
+    def record(state):
+        projected.append(state["taskId"])
+        return card(state)
+
+    monkeypatch.setattr(service, "_card", record)
+    result = service.list_tasks(status=status)
+    assert projected == [visible]
+    assert result["revision"] == full["revision"]
+    assert result["running"] == (full["running"] if status == "active" else [])
+    assert result["ended"] == (
+        full["ended"] if status == "ended" else {"items": [], "total": 0, "nextCursor": ""}
+    )
+
+
+def test_active_filter_still_rejects_invalid_history_cursor(client):
+    http, store = client
+    _register(store, task_id="done", kind=registry.KIND_CLI_AGENT, status="completed")
+    response = http.get("/api/runtime-tasks", params={"status": "active", "cursor": "invalid"})
+    assert response.status_code == 400
+
+
 def test_ended_pagination_follows_cursor_without_duplicates(client):
     http, store = client
     for index in range(5):

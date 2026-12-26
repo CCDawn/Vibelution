@@ -110,29 +110,25 @@ class RuntimeTaskQueryService:
             if parent_filter and str(state.get("sourceSessionId") or state.get("parentSessionId") or "") != parent_filter:
                 continue
             if runtime_task_registry.is_terminal_status(str(state.get("status") or "")):
-                ended.append(state)
-            else:
+                if status_filter != STATUS_ACTIVE:
+                    ended.append(state)
+                elif cursor and str(cursor).strip():
+                    # Preserve cursor validation without sorting the discarded history.
+                    _decode_cursor(str(cursor).strip())
+                    cursor = ""
+            elif status_filter != STATUS_ENDED:
                 running.append(state)
 
-        running_cards = [self._card(state) for state in self._sorted_running(running)]
-        ended_sorted = self._sorted_ended(ended)
-        ended_page, next_cursor = _page_ended(ended_sorted, cursor, page_limit)
-        revision = _revision_fingerprint(states)
-
-        payload: dict[str, Any] = {
-            "revision": revision,
-            "running": running_cards,
+        ended_page, next_cursor = _page_ended(self._sorted_ended(ended), cursor, page_limit)
+        return {
+            "revision": _revision_fingerprint(states),
+            "running": [self._card(state) for state in self._sorted_running(running)],
             "ended": {
                 "items": [self._card(state) for state in ended_page],
-                "total": len(ended_sorted),
+                "total": len(ended),
                 "nextCursor": next_cursor,
             },
         }
-        if status_filter == STATUS_ACTIVE:
-            payload["ended"] = {"items": [], "total": 0, "nextCursor": ""}
-        elif status_filter == STATUS_ENDED:
-            payload["running"] = []
-        return payload
 
     def active_cards(self) -> list[dict[str, Any]]:
         """Running cards from the registry index, for the shell snapshot.
