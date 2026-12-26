@@ -1,6 +1,7 @@
 import { applyBundleToPolicyDraft } from "./agents/agentRoutePolicyDraftModel";
 import "../design/route-css/workbench-secondary.tailwind.css";
 
+import { PolicyWebDiagnostics } from "./agents/WebToolDiagnostics";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, Box, CheckCircle2, CheckSquare, CircleSlash, FlaskConical, ListChecks, PanelLeftClose, Power, RefreshCw, Search, Square, Trash2, Wrench } from "lucide-react";
@@ -2522,6 +2523,7 @@ export function ToolsRoute() {
                   title={lang === "zh" ? "当前没有可分配工具" : "No assignable tools"}
                 />
               )}
+                {activePolicyAgent ? <PolicyWebDiagnostics key={activePolicyAgent.agentId} agentId={activePolicyAgent.agentId} lang={lang} /> : null}
                 <details className={styles.schemaDisclosure}><summary>{lang === "zh" ? "权限摘要与工作空间写入" : "Permission summary and workspace write"}</summary>
             <div className={styles.permissionSummaryGrid}>
               <div className={styles.permissionSummaryCards}>

@@ -8,7 +8,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { MemoryBodyLoading, type MemoryBodyKind } from "../app/PageFrameLoadingShell";
 import { FinancialAssistantStatusNote } from "./finance/FinancialAssistantStatusNote";
@@ -854,9 +854,9 @@ const COPY: Record<"zh" | "en", Copy> = {
     mutationDone: "操作已保存",
     mutationFailed: "操作失败",
     overviewView: "总览",
-    personalView: "个人",
-    teamView: "团队",
-    libraryView: "整个记忆库",
+    personalView: "我的记忆",
+    teamView: "知识库",
+    libraryView: "全部记忆",
     effectiveView: "生效范围",
     agentMemoryView: "Agent 记忆",
     manageView: "管理",
@@ -1362,8 +1362,8 @@ const COPY: Record<"zh" | "en", Copy> = {
     mutationDone: "Saved",
     mutationFailed: "Action failed",
     overviewView: "Overview",
-    personalView: "Personal",
-    teamView: "Team",
+    personalView: "My memory",
+    teamView: "Knowledge",
     libraryView: "Memory library",
     effectiveView: "Effective scope",
     agentMemoryView: "Agent memory",
@@ -2225,8 +2225,6 @@ type MemoryRouteProps = {
 const MEMORY_VIEWS: Array<{ key: MemoryRouteView; href: string }> = [
   { key: "personal", href: "/memory" },
   { key: "team", href: "/memory/team" },
-  { key: "library", href: "/memory/library" },
-  { key: "graph", href: "/memory/graph" },
   { key: "manage", href: "/memory/manage" },
 ];
 
@@ -2462,7 +2460,7 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
   const { lang } = useShellI18n();
   const copy = COPY[lang];
   const queryClient = useQueryClient();
-  const location = useLocation();
+  const navigate = useNavigate();
   const pageVisible = usePageVisibility();
   const [searchParams, setSearchParams] = useSearchParams();
   const searchParamText = searchParams.toString();
@@ -2487,7 +2485,6 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     text: "",
   });
   const [bulkActionPending, setBulkActionPending] = useState<BulkMemoryAction | null>(null);
-  const [manageTab, setManageTab] = useState<"sources" | "cleanup">("sources");
   const [activeKnowledgeBaseId, setActiveKnowledgeBaseId] = useState("");
   const [activeKnowledgeWorkspaceMode, setActiveKnowledgeWorkspaceMode] = useState<KnowledgeWorkspaceMode>("sources");
   const [showOwnerSourceForm, setShowOwnerSourceForm] = useState(false);
@@ -3631,29 +3628,38 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
     });
   };
 
+  const section = isPersonalMemoryView(forcedView) || forcedView === "library"
+    ? "personal" : forcedView === "team" || forcedView === "knowledge" ? "team" : "manage";
+  const detail = section === "personal"
+    ? { key: "library", href: "/memory/library", label: copy.libraryView }
+    : section === "team"
+      ? { key: "knowledge", href: "/memory/knowledge", label: lang === "zh" ? "知识管理" : "Manage knowledge" }
+      : { key: "graph", href: "/memory/graph", label: copy.graphView };
   const renderSubnav = () => (
-    <nav className={styles.subnav} aria-label={copy.title}>
-      {MEMORY_VIEWS.map((view) => {
-        const path = location.pathname;
-        const routeActive = view.key === "personal"
-          ? path === "/memory" || path === "/memory/" || path === "/memory/agents" || path.startsWith("/memory/agents/")
-          : view.key === "team"
-            ? path === "/memory/team" || path === "/memory/knowledge" || path.startsWith("/memory/team/") || path.startsWith("/memory/knowledge/")
-            : path === view.href || path.startsWith(`${view.href}/`);
-        const active = routeActive || forcedView === view.key;
-        return (
+    <>
+      <nav className={styles.subnav} aria-label={copy.title}>
+        {MEMORY_VIEWS.map(view => (
           <VRouteLinkButton
             key={view.key}
             chrome="shell-nav"
             to={view.href}
-            className={active ? `${styles.subnavLink} ${styles.subnavLinkActive}` : styles.subnavLink}
-            aria-current={active ? "page" : undefined}
+            className={[styles.subnavLink, section === view.key && styles.subnavLinkActive].filter(Boolean).join(" ")}
+            aria-current={section === view.key ? (forcedView === view.key ? "page" : "location") : undefined}
           >
             {memoryViewLabel(copy, view.key)}
           </VRouteLinkButton>
-        );
-      })}
-    </nav>
+        ))}
+      </nav>
+      <VRouteLinkButton
+        variant="ghost"
+        density="compact"
+        className="shrink-0"
+        to={detail.href}
+        aria-current={forcedView === detail.key ? "page" : undefined}
+      >
+        {detail.label}
+      </VRouteLinkButton>
+    </>
   );
 
   const renderMemoryList = (pairs: MemoryPair[], emptyText: string, compact = false, selectable = false, fillParent = false) => (
@@ -4161,14 +4167,14 @@ export function MemoryRoute({ forcedView = "personal" }: MemoryRouteProps) {
   };
 
   const createOpsPanel = () => {
-    const activeTab = forcedView === "cleanup" || manageTab === "cleanup" ? "cleanup" : "sources";
+    const activeTab = forcedView === "cleanup" ? "cleanup" : "sources";
     return (
       <div className={styles.viewStack}>
         <VTabs
           density="compact"
           aria-label={copy.manageView}
           value={activeTab}
-          onValueChange={(value) => setManageTab(value === "cleanup" ? "cleanup" : "sources")}
+          onValueChange={(value) => navigate(value === "cleanup" ? "/memory/cleanup" : "/memory/manage")}
           items={[
             { id: "sources", label: copy.sourcesView },
             { id: "cleanup", label: copy.cleanupView },

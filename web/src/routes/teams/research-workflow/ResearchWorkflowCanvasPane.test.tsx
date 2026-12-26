@@ -17,6 +17,8 @@ function makeQueryClient(language?: "zh" | "en") {
 
 async function renderPane(props: {
   graph?: WorkflowLayoutInput | null;
+  overview?: React.ReactNode;
+  selectedNodeId?: string;
   error?: string | null;
   language?: "zh" | "en";
   unavailableMessage?: string;
@@ -30,7 +32,8 @@ async function renderPane(props: {
       <QueryClientProvider client={makeQueryClient(props.language)}>
         <ResearchWorkflowCanvasPane
           graph={props.graph ?? null}
-          selectedNodeId={null}
+          selectedNodeId={props.selectedNodeId ?? null}
+          overview={props.overview}
           runtimeCurrentNodeIds={[]}
           error={props.error ?? null}
           unavailableMessage={props.unavailableMessage}
@@ -51,6 +54,24 @@ describe("ResearchWorkflowCanvasPane", () => {
       root = null;
     }
     document.body.innerHTML = "";
+  });
+
+  it("starts with the overview and keeps both canvas views available", async () => {
+    const rendered = await renderPane({ graph: { nodes: [], stages: [], edges: [] }, overview: <p>目标摘要</p> });
+    root = rendered.root;
+    const button = (title: string) => Array.from(rendered.container.querySelectorAll("button")).find(b => b.textContent === title)!;
+    expect(rendered.container.textContent).toContain("目标摘要");
+    for (const title of ["阶段聚焦", "全流程", "研究概览"]) {
+      await act(async () => button(title).click());
+      expect(button(title).getAttribute("aria-pressed")).toBe("true");
+      expect(rendered.container.textContent?.includes("目标摘要")).toBe(title === "研究概览");
+    }
+  });
+
+  it.each([{ selectedNodeId: "node" }, { error: "error" }, { graph: null }])("does not cover a deep link, error or unavailable graph", async (props) => {
+    const rendered = await renderPane({ graph: { nodes: [], stages: [], edges: [] }, overview: <p>目标摘要</p>, ...props });
+    root = rendered.root;
+    expect(rendered.container.textContent).not.toContain("目标摘要");
   });
 
   it("shows the loading state while the workflow definition is missing", async () => {

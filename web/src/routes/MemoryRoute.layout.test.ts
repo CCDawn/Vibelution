@@ -1290,7 +1290,13 @@ describe("MemoryRoute layout contract", () => {
     expect(routerSource).not.toContain("LegacyMemoryRedirect");
     expect(routeSource).toContain('{ key: "personal", href: "/memory" }');
     expect(routeSource).toContain('{ key: "team", href: "/memory/team" }');
-    expect(routeSource).toContain('{ key: "library", href: "/memory/library" }');
+    const mainViews = routeSource.slice(routeSource.indexOf("const MEMORY_VIEWS"), routeSource.indexOf("function memoryViewLabel"));
+    expect(mainViews.match(/href: "/g)).toHaveLength(3);
+    expect(mainViews).toContain('{ key: "manage", href: "/memory/manage" }');
+    expect(routeSource).toContain('href: "/memory/library"');
+    expect(routeSource).toContain('href: "/memory/graph"');
+    expect(routeSource).toContain('href: "/memory/knowledge"');
+    expect(routeSource).toContain('value === "cleanup" ? "/memory/cleanup" : "/memory/manage"');
     expect(routeSource).not.toContain("AgentManagementNav");
     expect(routeSource.indexOf("{renderSubnav()}")).toBeLessThan(routeSource.indexOf("className={viewStackClassName}"));
     expect(appShellSource).toContain('to="/memory"');

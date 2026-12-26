@@ -143,6 +143,9 @@ export type AgentCapabilitySnapshot = {
   diagnosticTemplateId: AgentCapabilityTemplateId;
   templates: AgentCapabilityTemplate[];
   diagnostics: AgentCapabilityDiagnostic[];
+  webTools?: Array<Pick<AgentCapabilityTool, "name" | "state" | "registered" | "detail"> & {
+    dependencyAvailable: boolean | null;
+  }>;
   policy: {
     policyId: string;
     allowedTools: string[];

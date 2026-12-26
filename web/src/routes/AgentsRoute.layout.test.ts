@@ -1048,18 +1048,16 @@ describe("AgentsRoute layout contract", () => {
     expect(agentCreateContractSource).toContain('providerId: model.providerId');
     expect(agentCreateContractSource).toContain('providerLabel: model.providerLabel');
     expect(agentCreateContractSource).toContain('selectedToolBundleIds: selectAvailableToolBundles');
-    expect(createPanelSource).toContain("const [activeStep, setActiveStep] = useState(0)");
-    expect(createPanelSource).toContain('aria-current={index === activeStep ? "step" : undefined}');
+    expect(createPanelSource).toContain("const [advancedOpen, setAdvancedOpen] = useState(false)");
+    expect(createPanelSource).toContain("hidden={!advancedOpen}");
+    expect(createPanelSource).toContain("aria-expanded={advancedOpen}");
     expect(createPanelSource).toContain("const providerChoices = useMemo");
     expect(createPanelSource).toContain("firstAvailableModelId(modelChoices, providerId)");
     expect(createPanelSource).toContain("onApplyPreset(preset.draft)");
-    expect(createPanelSource).toContain("setActiveStep(1)");
-    expect(createPanelSource).toContain("stepReady.slice(0, index).every(Boolean)");
-    expect(createPanelSource).toContain("isDisabled={!stepReady[activeStep] || pending}");
     expect(createPanelSource).toContain("isDisabled={!canCreate || pending}");
     expect(createPanelSource).toContain("summaryItems.map");
     expect(createPanelStyles).toHaveProperty("quickFill");
-    expect(createPanelStyles).toHaveProperty("wizardSteps");
+    expect(createPanelStyles).toHaveProperty("basicForm");
     expect(createPanelStyles).toHaveProperty("createSummary");
     expect(agentCreateDialogSource).toContain("<AgentCreatePanel");
     expect(agentCreateDialogSource).toContain("<VDialog");
@@ -1283,7 +1281,7 @@ describe("AgentsRoute layout contract", () => {
     expect(routeSource).toContain("buildAgentPolicyOptions(workspaceQuery.data, selectedAgent?.agentId, lang)");
     expect(agentCreateDialogSource).toContain("description={description}");
     expect(agentCreateDialogSource).toContain("const description = createdAgent");
-    expect(createPanelSource).toContain("styles.wizardSteps");
+    expect(createPanelSource).toContain("styles.basicForm");
     expect(createPanelSource).toContain("content={copy.createAgentToolBundlesHint}");
     expect(createPanelSource).not.toContain("title={copy.createAgentHint}");
     expect(createPanelSource).not.toContain("title={copy.createAgentToolBundlesHint}");
@@ -2238,7 +2236,7 @@ describe("AgentsRoute layout contract", () => {
     for (const [className, label] of [
       [createPanelStyles.createAgentPanel, "AgentCreate.createAgentPanel"],
       [createPanelStyles.createAgentGrid, "AgentCreate.createAgentGrid"],
-      [createPanelStyles.fieldWide, "AgentCreate.fieldWide"],
+      [createPanelStyles.basicGroup, "AgentCreate.basicGroup"],
       [debugResetStyles.resetZone, "AgentDebugReset.resetZone"],
       [debugResetStyles.resetOptionGrid, "AgentDebugReset.resetOptionGrid"],
       [coreConfigStyles.editorGrid, "AgentCoreConfig.editorGrid"],

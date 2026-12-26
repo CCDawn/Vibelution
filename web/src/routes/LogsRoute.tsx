@@ -54,7 +54,7 @@ import {
   VNativeButton,
   VNativeInput,
   VStateSurface,
-  VStatusStrip,
+  VRouteLinkButton,
   VSurface,
   VTabs,
   VTooltip,
@@ -840,14 +840,11 @@ export function LogsRoute() {
       title={t("logsTitle")}
       meta={logsCompactSubtitle}
       actions={(
-        <VStatusStrip
-          className={styles.headerMeta}
-          items={[
-            { label: lang === "zh" ? "预览" : "Preview", value: t("readonlyPreview") },
-            { label: lang === "zh" ? "复制" : "Copy", value: t("copyEnabled"), tone: "success" },
-            { label: lang === "zh" ? "清理" : "Clean", value: t("cleanupEnabled"), tone: "warning" },
-          ]}
-        />
+        <div className={styles.headerMeta}>
+          <VRouteLinkButton to="/kernel" variant="secondary" density="compact">
+            {lang === "zh" ? "运行诊断" : "Runtime diagnostics"}
+          </VRouteLinkButton>
+        </div>
       )}
     >
       <div

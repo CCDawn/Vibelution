@@ -300,6 +300,20 @@ def build_agent_capability_snapshot(
         authorization_error=authorization_error,
     )
 
+    # Keep web checks out of template requirements and permission drafts.
+    web_tools = []
+    for name in ("batch_web_search_tool", "web_fetch_tool", "web_search_tool"):
+        item = registry_by_name.get(name)
+        state, detail, _ = _tool_state(
+            name, item, executable_names=executable_names, reason=denied_by_name.get(name),
+            authorization_error=authorization_error,
+        )
+        dependency = (item or {}).get("dependencyStatus")
+        web_tools.append({
+            "name": name, "state": state, "detail": detail, "registered": item is not None,
+            "dependencyAvailable": dependency.get("available") if isinstance(dependency, dict) else None,
+        })
+
     return {
         "schemaVersion": CAPABILITY_SCHEMA_VERSION,
         "generatedAt": generated_at,
@@ -316,6 +330,7 @@ def build_agent_capability_snapshot(
         "diagnosticTemplateId": active_diagnostic_template_id,
         "templates": list_capability_templates(),
         "diagnostics": [active_diagnostic],
+        "webTools": web_tools,
         "policy": _policy_snapshot(agent),
         "authority": {
             "updatedAt": str(agent.get("updatedAt") or ""),

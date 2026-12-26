@@ -8,7 +8,6 @@ import {
   type AgentCapabilitySnapshot,
   type AgentCapabilityTemplateId,
   type AgentCapabilityTool,
-  type AgentCapabilityToolState,
 } from "../../api/agentCapabilities";
 import { updateAgent } from "../../api/agents";
 import type { AgentConfigWorkspaceAgent } from "../../api/types";
@@ -19,13 +18,13 @@ import {
   VDialog,
   VStatusChip,
   VSurface,
-  type VStatusTone,
 } from "../../components/vui";
 import type { AgentToolPolicyDraft } from "./agentRouteDraftModel";
 import {
   listCapabilityToolsForAllowlistDraft,
   stageCapabilityToolsInAllowlistDraft,
 } from "./agentCapabilityToolDraft";
+import { capabilityQueryKey, toolStateLabel, toolStateTone, WebToolDiagnostics } from "./WebToolDiagnostics";
 import styles from "./AgentCapabilityEntryPanel.styles";
 
 type AgentCapabilityEntryPanelProps = {
@@ -43,37 +42,10 @@ function label(lang: "zh" | "en", zh: string, en: string) {
   return lang === "zh" ? zh : en;
 }
 
-function capabilityQueryKey(agentId: string, templateId: string) {
-  return ["agents", agentId, "capabilities", templateId] as const;
-}
-
 function templateTitle(snapshot: AgentCapabilitySnapshot | undefined, templateId: string, lang: "zh" | "en") {
   const template = snapshot?.templates.find((item) => item.id === templateId);
   if (!template) return templateId || label(lang, "未选择", "Not selected");
   return label(lang, template.label, template.labelEn);
-}
-
-function toolStateLabel(state: AgentCapabilityToolState, lang: "zh" | "en") {
-  const labels: Record<string, [string, string]> = {
-    ready: ["就绪", "Ready"],
-    missing_registration: ["未注册", "Not registered"],
-    dependency_unavailable: ["依赖缺失", "Dependency unavailable"],
-    inactive_registration: ["未启用", "Inactive"],
-    policy_blocked: ["策略禁止", "Blocked by policy"],
-    policy_restricted: ["受策略限制", "Restricted by policy"],
-    policy_not_granted: ["未授予", "Not granted"],
-    approval_required: ["需审批", "Approval required"],
-    policy_unavailable: ["策略不可用", "Policy unavailable"],
-  };
-  const pair = labels[state] ?? [state, state];
-  return label(lang, pair[0], pair[1]);
-}
-
-function toolStateTone(state: AgentCapabilityToolState): VStatusTone {
-  if (state === "ready") return "success";
-  if (state === "policy_not_granted" || state === "approval_required") return "warning";
-  if (state === "policy_blocked" || state === "policy_unavailable") return "danger";
-  return "warning";
 }
 
 function gapAdvice(gap: AgentCapabilityGap, lang: "zh" | "en") {
@@ -425,6 +397,12 @@ export function AgentCapabilityEntryPanel({
                     {label(lang, "偏好", "Preferred")} {diagnostic?.readiness.preferredReady ?? 0}/{diagnostic?.readiness.preferredTotal ?? 0}
                   </VStatusChip>
                 </div>
+                {snapshot ? (
+                  <details>
+                    <summary>{label(lang, "网络搜索与网页读取诊断", "Web search and page diagnostics")}</summary>
+                    <WebToolDiagnostics snapshot={snapshot} lang={lang} />
+                  </details>
+                ) : null}
                 {diagnostic?.authorizationError ? (
                   <p className={styles.warningText}>
                     {label(lang, "授权服务返回错误，以下诊断仅供参考：", "Authorization evaluation failed; diagnostics are partial:")}

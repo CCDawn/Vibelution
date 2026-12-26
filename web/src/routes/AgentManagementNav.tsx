@@ -1,6 +1,6 @@
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
-import { VRouteLinkButton } from "../components/vui";
+import { VButton, VDropdownMenu, VRouteLinkButton } from "../components/vui";
 import { useShellI18n } from "../i18n/useShellI18n";
 import styles from "./AgentManagementNav.styles";
 
@@ -8,7 +8,6 @@ export type AgentManagementSection = "agents" | "prompts" | "tools" | "skills";
 
 const ITEMS: Array<{ key: AgentManagementSection; href: string }> = [
   { key: "agents", href: "/agents" },
-  { key: "prompts", href: "/agents/prompts" },
   { key: "tools", href: "/agents/tools" },
   { key: "skills", href: "/agents/skills" },
 ];
@@ -42,6 +41,7 @@ type AgentManagementNavProps = {
 export function AgentManagementNav({ active, className = "" }: AgentManagementNavProps) {
   const { lang } = useShellI18n();
   const location = useLocation();
+  const navigate = useNavigate();
   const label = lang === "zh" ? "Agent 管理导航" : "Agent management navigation";
 
   return (
@@ -60,6 +60,22 @@ export function AgentManagementNav({ active, className = "" }: AgentManagementNa
           </VRouteLinkButton>
         );
       })}
+      <VDropdownMenu
+        align="end"
+        trigger={(
+          <VButton
+            variant="ghost"
+            density="compact"
+            className={active === "prompts" ? styles.linkActiveClass : undefined}
+          >
+            {lang === "zh" ? "高级配置" : "Advanced"} ▾
+          </VButton>
+        )}
+        items={[
+          { id: "prompts", label: sectionLabel("prompts", lang), onSelect: () => navigate("/agents/prompts") },
+          { id: "history", label: lang === "zh" ? "任务改进历史" : "Improvement history", onSelect: () => navigate("/evolution/workspace") },
+        ]}
+      />
     </nav>
   );
 }

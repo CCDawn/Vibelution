@@ -5,6 +5,7 @@
 /* Shared recipe class literals (import constants are not followed by Tailwind). */
 @source "../vuiSurfaceRecipes.ts";
 @source "../vuiChromeRecipes.ts";
+@source "../../routes/agents/WebToolDiagnostics.styles.ts";
 
 @source "../../routes/AgentsRoute.tsx";
 @source "../../routes/AgentsRoute.styles.ts";

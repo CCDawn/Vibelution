@@ -13,6 +13,7 @@ import type { KernelDelivery, KernelTask, KernelTimelineItem } from "../api/type
 import { WORKBENCH_LAYOUT_IDS } from "../components/layout/workbenchLayoutIds";
 import {
   VActionGroup,
+  VRouteLinkButton,
   VButton,
   VIconButton,
   VListDetailPage,
@@ -324,6 +325,9 @@ export function KernelTaskCenterRoute() {
       title={copy.title}
       actions={initialTaskLoad ? undefined : (
         <VActionGroup ariaLabel={copy.status} className={styles.headerActionsClass}>
+          <VRouteLinkButton to="/logs" variant="secondary" density="compact">
+            {lang === "zh" ? "日志与运行场景" : "Logs and runtime scenes"}
+          </VRouteLinkButton>
           <div className={styles.statusFilterClass}>
             <span className={styles.statusFilterLabelClass}>{copy.status}</span>
             <VSelect

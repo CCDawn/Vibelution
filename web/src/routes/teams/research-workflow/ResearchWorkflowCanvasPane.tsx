@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 
 import type { WorkflowLayoutInput } from "../../../components/vui";
 import { VButton, VErrorSummary, VStateSurface, VWorkflowCanvas } from "../../../components/vui";
@@ -11,6 +11,7 @@ import { presentResearchWorkflowError } from "../researchWorkflowErrorModel";
 // stabilized by useMemo in ResearchProcessWorkspace.
 export const ResearchWorkflowCanvasPane = memo(function ResearchWorkflowCanvasPane(props: {
   graph: WorkflowLayoutInput | null;
+  overview?: ReactNode;
   unavailableMessage?: string;
   selectedNodeId: string | null;
   runtimeCurrentNodeIds: string[];
@@ -20,7 +21,9 @@ export const ResearchWorkflowCanvasPane = memo(function ResearchWorkflowCanvasPa
   onSelectNode: (nodeId: string | null) => void;
 }) {
   const { lang } = useShellI18n();
-  const [viewMode, setViewMode] = useState<"stage" | "canvas">("stage");
+  const [mode, setViewMode] = useState<"overview" | "stage" | "canvas">(props.selectedNodeId ? "stage" : "overview");
+  const canSummarize = Boolean(props.overview && !props.error);
+  const viewMode = mode === "overview" && !canSummarize ? "stage" : mode;
   const currentNodeIds = resolveCanvasCurrentNodeIds(
     props.runtimeCurrentNodeIds,
     props.currentTaskNodeId,
@@ -41,12 +44,13 @@ export const ResearchWorkflowCanvasPane = memo(function ResearchWorkflowCanvasPa
         />
       ) : null}
       {props.graph ? <div className={styles.controls} aria-label={lang === "zh" ? "画布展示范围" : "Canvas view scope"}>
+        {canSummarize ? <VButton density="compact" variant={viewMode === "overview" ? "primary" : "secondary"} aria-pressed={viewMode === "overview"} onClick={() => setViewMode("overview")}>{lang === "zh" ? "研究概览" : "Overview"}</VButton> : null}
         <VButton density="compact" variant={viewMode === "stage" ? "primary" : "secondary"} aria-pressed={viewMode === "stage"} onClick={() => setViewMode("stage")}>阶段聚焦</VButton>
         <VButton density="compact" variant={viewMode === "canvas" ? "primary" : "secondary"} aria-pressed={viewMode === "canvas"} onClick={() => setViewMode("canvas")}>全流程</VButton>
         <VButton density="compact" variant="secondary" isDisabled={!props.currentTaskNodeId} onClick={() => { setViewMode("stage"); props.onSelectNode(props.currentTaskNodeId ?? null); }}>定位当前任务</VButton>
       </div> : null}
       <div className={styles.stage}>
-        {props.graph ? (
+        {props.graph && viewMode === "overview" ? props.overview : props.graph && viewMode !== "overview" ? (
           <VWorkflowCanvas
             graph={props.graph}
             viewMode={viewMode}

@@ -94,6 +94,22 @@ def test_capability_templates_cover_required_product_modes():
     assert all(item["requiredTools"] for item in templates)
 
 
+def test_web_diagnostics_are_independent_of_template_and_never_grant_tools(monkeypatch):
+    decision = SimpleNamespace(executable_tools=("batch_web_search_tool",), denied=())
+    monkeypatch.setattr(service, "_authorization_decision", lambda agent, payload: (decision, ""))
+    registry = {"tools": [_tool("batch_web_search_tool"), _tool("web_fetch_tool")]}
+    snapshot = service.build_agent_capability_snapshot(_agent("coding"), registry, environment=_environment())
+    assert {row["name"]: row["state"] for row in snapshot["webTools"]} == {
+        "batch_web_search_tool": "ready",
+        "web_fetch_tool": "policy_not_granted",
+        "web_search_tool": "missing_registration",
+    }
+    assert not any(row["name"] == "web_fetch_tool" for row in snapshot["diagnostics"][0]["tools"])
+    registry["tools"][0]["dependencyStatus"] = {"available": False}
+    snapshot = service.build_agent_capability_snapshot(_agent("coding"), registry, environment=_environment())
+    assert snapshot["webTools"][0]["state"] == "dependency_unavailable"
+
+
 def test_snapshot_diagnoses_policy_and_registration_without_mutating_permissions(monkeypatch):
     required = service.capability_template("coding")["requiredTools"]
     tools = [_tool(name) for name in required]

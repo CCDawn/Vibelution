@@ -69,4 +69,18 @@ describe("AgentCreateWizardDialog contract", () => {
     expect(dialogStyles.confirmation).toContain("grid");
     expect(dialogStyles.success).toContain("min-h-[280px]");
   });
+
+  it("keeps ordinary creation on one basic form and collapses professional settings", () => {
+    expect(panelSource).toContain('data-testid="agent-create-basic"');
+    expect(panelSource).toContain("const [advancedOpen, setAdvancedOpen] = useState(false)");
+    expect(panelSource).toContain("aria-expanded={advancedOpen}");
+    expect(panelSource).toContain("aria-controls={advancedPanelId}");
+    expect(panelSource).toContain("默认权限范围");
+    expect(panelSource).toContain("Default permission scope");
+    expect(panelSource).not.toContain("activeStep");
+    expect(panelSource).not.toContain("setActiveStep");
+    expect(panelSource).not.toContain("wizardSteps");
+    expect(panelSource).not.toContain("workingDirectory");
+    expect(panelSource).not.toContain("permissionPreset");
+  });
 });

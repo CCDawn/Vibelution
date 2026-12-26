@@ -69,6 +69,7 @@ describe("KernelTaskCenterRoute layout contract", () => {
     expect(routerSource).toContain('path: "kernel"');
     expect(routerSource).toContain("<KernelTaskCenterRoute />");
     expect(routeSource).toContain('title: "运行诊断"');
+    expect(routeSource).toContain('to="/logs"');
     expect(routeSource).toContain('title: "Runtime diagnostics"');
     expect(routeSource).not.toContain("任务中心");
     expect(routeSource).toContain("listKernelTasks(status, 120)");
@@ -243,7 +244,7 @@ describe("KernelTaskCenterRoute layout contract", () => {
     expect(routeSource).not.toContain("运行证据");
     expect(routeSource).not.toContain("Runtime evidence");
     expect(routeSource).not.toContain("时间线");
-    expect(routeSource).not.toContain("/logs");
+    expect(routeSource.match(/to="\/logs"/g)).toHaveLength(1);
 
     expect(stylesSource).toContain("ledgerFlowClass");
     expect(stylesSource).toContain("ledgerBucketClass");

@@ -49,6 +49,7 @@ import {
 import styles from "./ResearchProcessWorkspace.styles";
 import { buildResearchRunInput } from "./researchRunLaunchContract";
 import { createResearchRunSafetyBudget } from "./researchRunSafetyBudget";
+import { ResearchProgressSummary } from "./ResearchProgressSummary";
 import { ResearchWorkflowCanvasPane } from "./ResearchWorkflowCanvasPane";
 import { buildResearchWorkflowContext } from "./researchWorkflowContextModel";
 import { ResearchWorkflowRecoveryEntry } from "./ResearchWorkflowRecoveryPanel";
@@ -943,6 +944,15 @@ export function ResearchProcessWorkspace({
             />
             <ResearchWorkflowCanvasPane
               key={`${teamId}:${chainQuestionId}:${location.runId}`}
+              overview={workflowContext.currentTask && experimentIdentity && !hypothesisFirstChain.scopeMismatch ? (
+                <ResearchProgressSummary
+                  goal={experimentIdentity.title}
+                  task={workflowContext.currentTask}
+                  selected={archiveSummary.selectedHypotheses}
+                  reviews={archiveSummary.effectiveReviews}
+                  onEvidence={() => location.openPanel("evidence")}
+                />
+              ) : null}
               unavailableMessage={workspaceModel.scopeMismatch ? "正在切换题目，旧画布已隐藏" : workspaceModel.resyncRequired ? "正在同步研究状态，画布将在同步后显示" : !workspaceReady ? "正在读取当前题目的研究状态" : undefined}
               graph={workspaceReady && !workspaceModel.scopeMismatch && !workspaceModel.resyncRequired ? graph : null}
               selectedNodeId={location.selectedNodeId}

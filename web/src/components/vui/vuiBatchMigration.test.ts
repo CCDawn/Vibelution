@@ -198,7 +198,7 @@ const routeShellTargets = [
   },
   {
     path: "routes/LogsRoute.tsx",
-    expected: ["VDenseOpsPage", "VStatusStrip"],
+    expected: ["VDenseOpsPage", "VRouteLinkButton"],
     forbidden: ["<header className={styles.header}", "<span className={styles.metaPill}>{t(\"readonlyPreview\")}</span>"],
   },
   {

@@ -248,4 +248,35 @@ describe("agent create contract", () => {
     expect(payload.toolPolicy.allowedTools).not.toContain("write_stdin");
     expect(payload.toolPolicy.maxCallsPerTurn).toBe(8);
   });
+
+  it("keeps default permission scopes and does not fabricate unsupported create fields", () => {
+    const draft = createDraftFromWorkspace({
+      agentModelChoices: [modelChoice({
+        modelId: "provider/model",
+        label: "Model",
+        model: "model",
+        providerId: "provider",
+        providerLabel: "Provider",
+        providerKind: "openai",
+        runtimeSelectable: true,
+        apiKeyConfigured: true,
+        missingApiKey: false,
+      })],
+      promptTemplates: [{ promptTemplateId: "prompt-chat-default", name: "Chat", category: "chat" }],
+    }, bundles, "zh");
+    const payload = createAgentPayload(draft, bundles);
+
+    expect(payload.toolPolicy).toEqual({
+      allowedTools: ["glob_tool", "grep_search_tool"],
+      preferredTools: ["grep_search_tool"],
+      readScopes: ["private"],
+      writeScopes: ["private"],
+      networkAccess: "controlled",
+      mutationAccess: "controlled",
+      maxCallsPerTurn: 32,
+    });
+    expect(payload).not.toHaveProperty("workingDirectory");
+    expect(payload).not.toHaveProperty("cwd");
+    expect(payload).not.toHaveProperty("permissionPreset");
+  });
 });
