@@ -8,6 +8,7 @@ from core.research.workflow.dawn_direction import (
     DECIDED_ACTIONS,
     GOAL,
     MAX_CONSECUTIVE_TROUBLESHOOTING,
+    TRACK_METRICS,
     decide,
 )
 
@@ -297,3 +298,92 @@ def test_module_loads_standalone_from_file():
 
     result = module.decide(make_proposal(), make_review(), [])
     assert result["action"] == "diagnose"
+
+def test_track_metric_mapping_is_exact():
+    assert TRACK_METRICS == {
+        "A": "retention",
+        "B": "net_solved",
+        "C": "transfer",
+    }
+
+
+@pytest.mark.parametrize(
+    "track,metric,expected_metric",
+    [
+        ("A", "net_solved", "retention"),
+        ("A", "transfer", "retention"),
+        ("B", "retention", "net_solved"),
+        ("B", "transfer", "net_solved"),
+        ("C", "net_solved", "transfer"),
+        ("C", "retention", "transfer"),
+    ],
+)
+def test_track_and_primary_metric_mismatch_fails_closed(
+    track, metric, expected_metric
+):
+    result = decide(make_proposal(track=track, metric=metric), make_review(), [])
+    assert result["action"] == "hold"
+    assert result["reason_code"] == "invalid_proposal"
+    assert expected_metric in result["reason"]
+
+
+@pytest.mark.parametrize("action", ["diagnose", "verify"])
+def test_same_action_on_same_branch_cannot_repeat_in_one_cycle(action):
+    first = accepted(action, "sub-1")
+    assert first["action"] == action
+
+    second = accepted(action, "sub-1", [first])
+    assert second["action"] == "return_main"
+    assert second["reason_code"] == "same_action_repeated"
+
+
+def test_different_action_on_same_branch_is_allowed_once():
+    first = accepted("diagnose", "sub-1")
+    second = accepted("verify", "sub-1", [first])
+    assert second["action"] == "verify"
+    assert second["reason_code"] == "verify_accepted"
+
+
+def test_same_action_on_renamed_branch_is_still_bounded_by_total_cap():
+    first = accepted("diagnose", "alpha")
+    second = accepted("diagnose", "beta", [first])
+    assert second["action"] == "diagnose"
+
+    third = accepted("diagnose", "gamma", [first, second])
+    assert third["action"] == "return_main"
+    assert third["reason_code"] == "troubleshooting_cap_reached"
+
+
+@pytest.mark.parametrize("action", ["diagnose", "verify"])
+def test_completed_subproblem_rule_takes_priority_over_duplicate_action(action):
+    history = [
+        {"action": "diagnose", "branch": "alpha"},
+        {"action": "verify", "branch": "alpha"},
+    ]
+    result = accepted(action, "alpha", history)
+    assert result["action"] == "return_main"
+    assert result["reason_code"] == "same_subproblem_completed"
+
+
+def test_total_cap_takes_priority_over_duplicate_action():
+    history = [
+        {"action": "diagnose", "branch": "alpha"},
+        {"action": "verify", "branch": "beta"},
+    ]
+    result = accepted("verify", "beta", history)
+    assert result["action"] == "return_main"
+    assert result["reason_code"] == "troubleshooting_cap_reached"
+
+
+def test_main_cycle_reset_allows_same_action_again_after_mainline():
+    first = accepted("diagnose", "alpha")
+    main = decide(
+        make_proposal(action="main", branch="mainline"),
+        make_review(),
+        [first],
+    )
+    assert main["action"] == "main"
+
+    again = accepted("diagnose", "alpha", [first, main])
+    assert again["action"] == "diagnose"
+    assert again["reason_code"] == "diagnose_accepted"

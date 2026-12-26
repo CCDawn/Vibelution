@@ -2,10 +2,12 @@
 
 ``decide`` binds a proposal to its primary metric, the decision it may
 change, and a falsifier, then requires a review from a different agent and
-session on the same evidence.  After the same subproblem has a recorded
-diagnosis and verification, or once the consecutive troubleshooting cap is
-reached, routing returns to the main line.  Renaming a branch does not reset
-the consecutive cap; only an accepted ``main`` action starts a new cycle.
+session on the same evidence.  Each track has one primary metric: A binds
+retention, B binds net_solved, and C binds transfer.  After the same subproblem
+has a recorded diagnosis and verification, once the consecutive troubleshooting
+cap is reached, or when the same action repeats for a branch in the same
+mainline cycle, routing returns to the main line.  Renaming a branch does not
+reset the consecutive cap; only an accepted ``main`` action starts a new cycle.
 
 The function is deterministic, side-effect free, and returns only bounded
 routing actions.  It never grants training, launches work, or executes
@@ -18,8 +20,13 @@ from collections.abc import Mapping
 from typing import Any
 
 GOAL = "dawn-continuous-v1"
-TRACKS = frozenset({"A", "B", "C"})
-METRICS = frozenset({"net_solved", "retention", "transfer"})
+TRACK_METRICS = {
+    "A": "retention",
+    "B": "net_solved",
+    "C": "transfer",
+}
+TRACKS = frozenset(TRACK_METRICS)
+METRICS = frozenset(TRACK_METRICS.values())
 PROPOSAL_ACTIONS = frozenset({"main", "diagnose", "verify", "hold"})
 REVIEW_VERDICTS = frozenset({"accept", "return_main", "hold"})
 DECIDED_ACTIONS = PROPOSAL_ACTIONS | frozenset({"return_main"})
@@ -64,6 +71,8 @@ def _normalize_proposal(proposal: Any) -> tuple[dict[str, str] | None, str | Non
         return None, "missing primary metric"
     if metric not in METRICS:
         return None, "invalid primary metric"
+    if metric != TRACK_METRICS[track]:
+        return None, f"track {track} requires primary metric {TRACK_METRICS[track]}"
     action = proposal.get("action")
     if not isinstance(action, str) or action not in PROPOSAL_ACTIONS:
         return None, "invalid action"
@@ -150,7 +159,9 @@ def _normalize_history(
     return records, None
 
 
-def _history_state(history: list[dict[str, str | None]]) -> tuple[int, frozenset[str]]:
+def _history_state(
+    history: list[dict[str, str | None]],
+) -> tuple[int, frozenset[str], dict[str, frozenset[str]]]:
     cycle_start = 0
     for index, entry in enumerate(history):
         if entry["action"] == "main":
@@ -170,7 +181,10 @@ def _history_state(history: list[dict[str, str | None]]) -> tuple[int, frozenset
         for branch, actions in actions_by_branch.items()
         if {"diagnose", "verify"} <= actions
     )
-    return count, completed
+    seen_actions = {
+        branch: frozenset(actions) for branch, actions in actions_by_branch.items()
+    }
+    return count, completed, seen_actions
 
 
 def _hold(reason_code: str, reason: str) -> dict[str, Any]:
@@ -219,7 +233,8 @@ def decide(proposal: dict, review: dict, history: list[dict]) -> dict:
             ``reason``.
         history: prior routed records in chronological order.  Each mapping
             needs an ``action`` in DECIDED_ACTIONS; diagnose and verify
-            records also need a ``branch``.
+            records also need a ``branch``.  Only records after the latest
+            ``main`` belong to the current mainline cycle.
 
     Returns:
         A mapping with ``action`` and ``reason``, plus binding fields for
@@ -272,7 +287,7 @@ def decide(proposal: dict, review: dict, history: list[dict]) -> dict:
     if action == "main":
         return _bound("main", "mainline unlocked", "mainline_unlocked", prop, rev)
 
-    count, completed = _history_state(records)
+    count, completed, branch_actions = _history_state(records)
     if prop["branch"] in completed:
         return _bound(
             "return_main",
@@ -287,6 +302,15 @@ def decide(proposal: dict, review: dict, history: list[dict]) -> dict:
             "return_main",
             "consecutive troubleshooting cap reached; return to mainline",
             "troubleshooting_cap_reached",
+            prop,
+            rev,
+            troubleshoot_count=count,
+        )
+    if action in branch_actions.get(prop["branch"], ()):
+        return _bound(
+            "return_main",
+            "same action already used for this branch in the current mainline cycle; return to mainline",
+            "same_action_repeated",
             prop,
             rev,
             troubleshoot_count=count,
