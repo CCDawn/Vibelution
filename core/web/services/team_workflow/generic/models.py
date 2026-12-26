@@ -53,6 +53,7 @@ class Step(Contract):
     resultContract: Literal["text", "outcome_v1"] = "text"
     researchSource: ResearchSource | None = None
     sessionSource: SessionSource | None = None
+    returnTo: str = Field(default="", max_length=80)
     expectedAgentConfigHash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
@@ -200,6 +201,17 @@ class Flow(Contract):
             raise ValueError("原生监督流程只允许一个原生任务引用，不能混入执行步骤或输入。")
         if not self.name.strip() or any(not item.label.strip() for item in [*self.fields, *self.steps]):
             raise ValueError("流程名称和字段、步骤名称不能为空。")
+        for index, gate in enumerate(self.steps):
+            if not gate.returnTo:
+                continue
+            # A targeted return can replay exactly one delivery and its independent review.
+            if gate.kind != "human" or index < 2 or self.failureRecovery:
+                raise ValueError("定向退回只适用于普通流程中的人工验收步骤。")
+            delivery, review = self.steps[index - 2:index]
+            if (delivery.id != gate.returnTo or delivery.kind != "agent" or review.kind != "agent"
+                    or not delivery.owner.strip() or not review.owner.strip()
+                    or delivery.owner.strip() == review.owner.strip()):
+                raise ValueError("交接验收前需要相邻的执行和复核步骤，请指定两位不同的团队成员。")
         for items in (self.fields, self.steps):
             if len({item.id for item in items}) != len(items):
                 raise ValueError("字段或步骤ID不能重复。")
@@ -222,9 +234,12 @@ class Command(Contract):
     action: Literal["confirm", "revise", "retry", "stop", "confirm_deployment"]
     expectedRevision: int = Field(ge=1)
     evidenceRef: str = Field(default="", max_length=500)
+    reason: StrictStr = Field(default="", max_length=1000)
 
     @model_validator(mode="after")
     def deployment_evidence(self):
+        if self.reason and self.action != "revise":
+            raise ValueError("只有退回补充可以填写退回原因。")
         if self.action == "confirm_deployment" and not self.evidenceRef.strip():
             raise ValueError("部署确认需要证据引用，确认后仍需重新验收。")
         if self.action != "confirm_deployment" and self.evidenceRef:
@@ -247,6 +262,15 @@ class Attempt(Contract):
     failureOrigin: Literal["native", "result_contract"] = "native"
 
 
+class RevisionNote(Contract):
+    gateId: str
+    targetId: str
+    deliveryKey: str
+    reviewKey: str
+    reason: str
+    createdAt: str
+
+
 class Run(Contract):
     id: str
     teamId: str
@@ -258,6 +282,7 @@ class Run(Contract):
     messages: list[str] = Field(default_factory=list)
     error: str = ""
     attempts: list[Attempt] = Field(default_factory=list)
+    revisionNotes: list[RevisionNote] = Field(default_factory=list, max_length=120)
     stopRequested: bool = False
     createdAt: str = ""
     updatedAt: str = ""

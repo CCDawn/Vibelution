@@ -2,6 +2,12 @@
 
 Agent-oriented map for Chat workbench development. Prefer editing a **module** over the workbench shell when possible.
 
+## Task center and checklist continuation
+
+The center tab opens the lazy session browser. It joins visible sessions to the same pending-work query as notifications, using Agent, session and settled Turn identity. The journal receipt carries counts only. New turns record the unfinished count of the last successful checklist snapshot. Older turns can still be resumed in the original chat if the list is present.
+
+The latest settled checklist can fill an empty, editable composer. Existing drafts, queued work, attachments and active turns block that action. Sending requires a separate user action. A completed turn is not proof of goal acceptance.
+
 ## Entry (R01)
 
 | Path | Role |

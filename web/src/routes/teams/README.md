@@ -2,6 +2,12 @@
 
 Agent-oriented map for Teams workbench development. Prefer editing a **module** over growing `TeamsRoute.tsx` when possible.
 
+## Cross-Agent handoff
+
+Choose the handoff template in the generic team workspace. Provide a goal, permitted operations, shareable references and acceptance criteria. The lead delegates, a separate member delivers, and the lead reviews. References do not grant access. Reopen the run from its history to inspect the native artifacts before confirming.
+
+A human step with `returnTo` can return work to the first of the two preceding Agent steps. A reason is required. Both steps run again in new sessions with their original owners. Earlier assignments remain intact. A missing current receipt blocks approval. This feature does not update research ledgers, grant tools or automate approval.
+
 ## Clarity P5–P0 roadmap (①–⑥)
 
 | Item | Location | Rule |

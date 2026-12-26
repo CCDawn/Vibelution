@@ -62,10 +62,10 @@ export function startTeamFlowRun(
   });
 }
 
-export function commandTeamFlowRun(teamId: string, run: TeamFlowRun, action: TeamFlowCommand, evidenceRef?: string) {
+export function commandTeamFlowRun(teamId: string, run: TeamFlowRun, action: TeamFlowCommand, evidenceRef?: string, reason?: string) {
   return writeWorkflow<TeamFlowRun>(`${teamPath(teamId)}/workflow-runs/${encodeURIComponent(run.id)}/commands`, {
     method: "POST", headers: JSON_HEADERS,
-    body: JSON.stringify({ action, expectedRevision: run.revision, ...(evidenceRef === undefined ? {} : { evidenceRef }) }),
+    body: JSON.stringify({ action, expectedRevision: run.revision, ...(evidenceRef === undefined ? {} : { evidenceRef }), ...(reason ? { reason } : {}) }),
   });
 }
 

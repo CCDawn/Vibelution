@@ -410,6 +410,10 @@ export type ConversationTimelineRowsDeps = {
   onComposerChange: (value: string) => void;
   composerDisabled: boolean;
   composerSubmitPending?: boolean;
+  todoContinuationMessageId?: string;
+  todoContinuationDisabled?: boolean;
+  todoContinuationDisabledReason?: string;
+  onContinueUnfinishedTodo?: (messageId: string) => void;
   composerError?: string;
   submitLabel?: string;
   cancelComposerModeLabel?: string;
@@ -496,6 +500,10 @@ export function createConversationTimelineRows({
   onComposerChange,
   composerDisabled,
   composerSubmitPending = false,
+  todoContinuationMessageId,
+  todoContinuationDisabled = false,
+  todoContinuationDisabledReason,
+  onContinueUnfinishedTodo,
   composerError,
   submitLabel,
   cancelComposerModeLabel,
@@ -647,6 +655,10 @@ export function createConversationTimelineRows({
                 submitLabel={isEditingRow ? submitLabel : undefined}
                 cancelComposerModeLabel={isEditingRow ? cancelComposerModeLabel : undefined}
                 composerDisabled={isEditingRow ? composerDisabled : false}
+                todoContinuationMessageId={todoContinuationMessageId}
+                todoContinuationDisabled={todoContinuationDisabled}
+                todoContinuationDisabledReason={todoContinuationDisabledReason}
+                onContinueUnfinishedTodo={onContinueUnfinishedTodo}
                 modelSwitchBoundaryKey={modelSwitchBoundaryKey}
                 resolveTurnAvatar={resolveTurnAvatar}
                 onEditUserMessage={onEditUserMessage}
@@ -886,6 +898,9 @@ export function createConversationTimelineRows({
               && !groupTranscriptMessage
               ? deriveLatestTodoChecklist(message.turnItems)
               : undefined;
+            const continueUnfinishedHandler = message.id === todoContinuationMessageId
+              ? onContinueUnfinishedTodo
+              : undefined;
             const evidence = message.role === "assistant" && !companionMode && !agentInboxMessage
               && !groupTranscriptMessage && !assistantTurnIsStreaming(message)
               ? taskEvidence(message, todoChecklistSnapshot, lang) : null;
@@ -894,6 +909,11 @@ export function createConversationTimelineRows({
                 snapshot={todoChecklistSnapshot}
                 lang={lang}
                 turnSettled={hasTerminalCanonicalTurnOutcome(message)}
+                onContinueUnfinished={continueUnfinishedHandler
+                  ? () => continueUnfinishedHandler(message.id)
+                  : undefined}
+                continueDisabled={todoContinuationDisabled}
+                continueDisabledReason={todoContinuationDisabledReason}
               />
             ) : null;
             // Only force the answer body open while tokens are still streaming.

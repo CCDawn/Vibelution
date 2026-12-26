@@ -107,7 +107,7 @@ it.each(workflowTemplatePreviews)("creates the selected $name template with real
     expect(created.description).toBe(preview.description);
     expect(created.fields.length).toBeGreaterThan(0);
     expect(created.steps.map(step => step.label)).toEqual(preview.steps.map(step => step.label));
-    expect(created.steps.filter(step => step.kind === "agent" || step.kind === "output").map(step => step.owner)).toEqual(["researcher", "reviewer", "writer"]);
+    expect(created.steps.filter(step => step.kind === "agent" || step.kind === "output").map(step => step.owner)).toEqual(preview.id === "handoff" ? ["researcher", "reviewer", "researcher", ""] : ["researcher", "reviewer", "writer"]);
     expect(host.querySelector('[role="dialog"][aria-label="创建你的流程"]')).toBeNull();
   } finally { act(() => root.unmount()); }
 });

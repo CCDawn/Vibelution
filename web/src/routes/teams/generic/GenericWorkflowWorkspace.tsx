@@ -56,6 +56,11 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     const [values, setValues] = useState<Record<string, string>>({});
     const [formError, setFormError] = useState("");
     const [notice, setNotice] = useState("");
+    const [feedback, setFeedback] = useState({ scope: "", text: "" });
+    const reviewScope = JSON.stringify([team.teamId, run?.id, run?.revision]);
+    const reason = feedback.scope === reviewScope ? feedback.text : "";
+    const returnTo = run?.flow.steps[run.current]?.returnTo;
+    const delivery = run?.flow.steps.find(item => item.id === returnTo);
     const [showCreate, setShowCreate] = useState(false);
     const [newName, setNewName] = useState("");
     const [createTemplate, setCreateTemplate] = useState("blank");
@@ -105,6 +110,13 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
             setInspectorOpen(false);
         }
     }
+    async function reviseRun() {
+        const revised = await workspace.command("revise", reason.trim());
+        if (revised) {
+            setSelectedId(revised.flow.steps[revised.current].id);
+            setFeedback({ scope: "", text: "" });
+        }
+    }
     async function confirmRun() {
         const continued = await workspace.command("confirm");
         if (continued)
@@ -137,7 +149,7 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
     }
     if (workspace.loading && !flow) return <WorkflowWorkspaceLoading teamId={team.teamId} teams={teams}/>;
     const inspector = displayedFlow && <WorkflowInspectorFrame title={mode === "design" ? (isZh ? "节点配置" : "Node configuration") : (isZh ? "运行详情" : "Run details")} detail={mode === "design" ? step ? KIND_LABEL[step.kind] : "流程配置" : run ? run.stopRequested && run.status === "running" ? "正在停止" : statusLabel[run.status] : "准备运行"} footer={
-      mode === "design" ? <WorkflowDesignFooter lang={lang} step={step} saving={workspace.saving} dirty={dirty} pending={workspace.pending} onSave={() => { void save(); }} onMove={moveStep} onDelete={() => setDeleteStepId(selectedId)}/> : run?.status === "waiting" ? <><VButton density="normal" variant="primary" className={[primary, styles.row6].filter(Boolean).join(" ")} isPending={workspace.pending} isDisabled={workspace.pending} onClick={confirmRun} icon={<Check size={15}/>}>确认并继续</VButton><VButton density="normal" isDisabled={workspace.pending} onClick={() => void workspace.command("revise")}>退回补充</VButton></> : run?.status === "failed" ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} isPending={workspace.pending} isDisabled={workspace.pending} onClick={() => void workspace.command("retry")}>重试当前步骤</VButton> : run?.status === "completed" ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} onClick={() => setShowArtifact(true)} icon={<FileText size={14}/>}>查看交付文档</VButton> : !active ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} onClick={openRun} icon={<Play size={14}/>}>开始新运行</VButton> : <span className={[styles.caption5, muted].filter(Boolean).join(" ")}>执行记录会随流程更新</span>
+      mode === "design" ? <WorkflowDesignFooter lang={lang} step={step} saving={workspace.saving} dirty={dirty} pending={workspace.pending} onSave={() => { void save(); }} onMove={moveStep} onDelete={() => setDeleteStepId(selectedId)}/> : run?.status === "waiting" ? <><VButton density="normal" variant="primary" className={[primary, styles.row6].filter(Boolean).join(" ")} isPending={workspace.pending} isDisabled={workspace.pending} onClick={confirmRun} icon={<Check size={15}/>}>确认并继续</VButton><VButton density="normal" isDisabled={workspace.pending || Boolean(returnTo && !reason.trim())} onClick={reviseRun}>退回补充</VButton></> : run?.status === "failed" ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} isPending={workspace.pending} isDisabled={workspace.pending} onClick={() => void workspace.command("retry")}>重试当前步骤</VButton> : run?.status === "completed" ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} onClick={() => setShowArtifact(true)} icon={<FileText size={14}/>}>查看交付文档</VButton> : !active ? <VButton density="normal" variant="primary" className={[primary, styles.control3].filter(Boolean).join(" ")} onClick={openRun} icon={<Play size={14}/>}>开始新运行</VButton> : <span className={[styles.caption5, muted].filter(Boolean).join(" ")}>执行记录会随流程更新</span>
     }>
       {mode === "design" && step ? <>
         <WorkflowDesignFields lang={lang} flow={displayedFlow} step={step} members={members} onStep={editStep} onField={editField} onAddField={addField} onRemoveField={id => editFlow(current => ({ ...current, fields: current.fields.filter(item => item.id !== id) }))}/>
@@ -145,6 +157,26 @@ export function GenericWorkflowWorkspace({ team, teams, onTeam, onDiscussion, on
         <div><SectionTitle>本次任务</SectionTitle><dl className={styles.grid4}>{run.flow.fields.map(item => <div key={item.id}><dt className={[styles.caption5, muted].filter(Boolean).join(" ")}>{item.label}</dt><dd className={styles.text4}>{run.values[item.id] || "未填写"}</dd></div>)}</dl></div>
         {step && <div className={styles.control2}><SectionTitle>所选步骤</SectionTitle><p className={styles.text5}>{step.label}</p><p className={[styles.caption6, muted].filter(Boolean).join(" ")}>{KIND_LABEL[step.kind]} · {ownerName(step.owner)}</p><p className={[styles.caption7, muted].filter(Boolean).join(" ")}>{step.instruction || "此步骤没有额外执行要求。"}</p></div>}
         <div className={styles.control2}><SectionTitle>当前步骤</SectionTitle><p className={styles.text5}>{run.status === "completed" ? "所有步骤已完成" : run.flow.steps[run.current]?.label || "等待执行"}</p><p className={[styles.caption7, muted].filter(Boolean).join(" ")}>{run.status === "waiting" ? "当前步骤等待确认，请按执行要求检查后继续。" : run.status === "failed" ? "本次步骤执行失败，输入与已完成记录已保留。请查看错误后重试。" : run.status === "completed" ? "交付文档和执行记录可在下方查看。" : run.status === "stopped" ? "本次运行已停止，输入与执行记录已保留。" : "团队正在执行，你可以查看过程记录。"}</p></div>
+        {run.status === "waiting" && <div className={styles.grid5}>
+          <VButton variant="secondary" onClick={() => setShowArtifact(true)}>查看交付与复核</VButton>
+          <Field label={delivery ? "退回给 " + ownerName(delivery.owner) + " 补做并重新复核" : "退回上一步"}>
+            <VTextarea aria-label="退回原因" rows={3} maxLength={1000} value={reason} className={styles.feedback}
+              placeholder={delivery ? "退回时必填，请说明缺口及需要补充的证据" : "退回原因（可选）"}
+              onChange={event => setFeedback({ scope: reviewScope, text: event.target.value })}/>
+          </Field>
+        </div>}
+        {!!run.revisionNotes?.length && <div className={styles.grid4}>
+          <SectionTitle>退回记录</SectionTitle>
+          {run.revisionNotes.map(note => {
+            const attempt = run.attempts?.find(item => item.key === note.deliveryKey);
+            return <div key={note.deliveryKey} className={styles.control2}>
+              <p className={styles.text4}>{note.reason}</p>
+              {attempt && <VRouteLinkButton variant="ghost" to={"/chat?" + new URLSearchParams({ session: attempt.sessionId, turn: attempt.turnId })}>
+                {ownerName(attempt.agentId)} · 第 {attempt.number} 次交付
+              </VRouteLinkButton>}
+            </div>;
+          })}
+        </div>}
         {run.error && <div className={styles.grid1}><p role="alert" className={styles.caption8}>{run.error}</p>{currentSessionUrl && <VRouteLinkButton to={currentSessionUrl} variant="ghost">打开原生会话</VRouteLinkButton>}</div>}<p className={[styles.caption4, muted].filter(Boolean).join(" ")}>运行使用启动时保存的流程，后续设计修改留在草稿中。</p>
       </> : <><p className={[styles.text6, muted].filter(Boolean).join(" ")}>开始一次运行，填写这条流程定义的输入。</p><div className={styles.grid5}>{displayedFlow.fields.map(item => <div key={item.id} className={styles.row3}><span>{item.label}</span><span className={[styles.caption5, muted].filter(Boolean).join(" ")}>{item.required ? "必填" : "选填"}</span></div>)}</div></>}
   </WorkflowInspectorFrame>;

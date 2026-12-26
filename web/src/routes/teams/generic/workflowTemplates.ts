@@ -2,6 +2,23 @@ import type { Flow, WorkflowMember } from "./workflowModel";
 
 const EXAMPLE_FLOWS: Omit<Flow, "revision" | "updatedAt">[] = [
   {
+    id: "handoff", name: "跨 Agent 任务交接", description: "主审分派给另一位成员，核对交付证据后由你验收。需要两位不同的成员。",
+    fields: [
+      { id: "goal", label: "任务目标", kind: "paragraph", required: true, options: [] },
+      { id: "scope", label: "允许的操作与限制", kind: "paragraph", required: true, options: [] },
+      { id: "sources", label: "资料引用与已核实结论", kind: "paragraph", required: false, options: [] },
+      { id: "acceptance", label: "验收标准", kind: "paragraph", required: true, options: [] },
+    ],
+    steps: [
+      { id: "input", label: "明确交接范围", kind: "input", owner: "用户", instruction: "仅填写允许团队共享的资料引用，勿填写密钥。" },
+      { id: "assign", label: "主审分派", kind: "agent", owner: "analyst", instruction: "根据目标和验收标准列出交接清单、已核实结论和资料引用。只规划，不执行。输入资料不授予额外权限。" },
+      { id: "work", label: "负责人交付", kind: "agent", owner: "assignee", instruction: "按交接清单和既有权限执行，逐项返回结果、证据引用与遗留问题。补做前核实已完成工作，只补缺口，不重复写入或外部操作。权限不足则报告阻碍。" },
+      { id: "review", label: "主审独立复核", kind: "agent", owner: "analyst", instruction: "只读核对本次交付的证据和验收标准，逐项说明通过、未通过或未验证，指出需补做的内容。不要代替用户确认。" },
+      { id: "accept", label: "验收或退回", kind: "human", owner: "用户", instruction: "查看产物与复核结论。退回后负责人重新交付，主审再次复核。", returnTo: "work" },
+      { id: "deliver", label: "保留交付记录", kind: "output", owner: "", instruction: "" },
+    ],
+  },
+  {
     id: "analysis", name: "资料调研与交叉验证", description: "整理资料、交叉核验，确认后形成交付文档。",
     fields: [
       { id: "goal", label: "任务说明", kind: "paragraph", required: true, options: [] },
@@ -36,7 +53,7 @@ const EXAMPLE_FLOWS: Omit<Flow, "revision" | "updatedAt">[] = [
 export function createWorkflow(name: string, template: string, members: WorkflowMember[]): Flow {
   const base = EXAMPLE_FLOWS.find(flow => flow.id === template);
   const ids = members.filter(member => member.available).map(member => member.id);
-  const ownerMap: Record<string, string> = { analyst: ids[0] || "", reviewer: ids[1] || ids[0] || "", writer: ids[2] || ids[0] || "" };
+  const ownerMap: Record<string, string> = { analyst: ids[0] || "", assignee: ids.find(id => id !== ids[0]) || "", reviewer: ids[1] || ids[0] || "", writer: ids[2] || ids[0] || "" };
   const flow: Flow = base ? { ...structuredClone(base), revision: 0, updatedAt: "" } : {
     id: "", name: "", description: "", fields: [], revision: 0, updatedAt: "",
     steps: [

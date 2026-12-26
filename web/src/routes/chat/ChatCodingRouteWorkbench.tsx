@@ -356,7 +356,7 @@ const CliAgentRunTerminalPanel = lazy(() =>
 // surface pattern as the terminal panel, loaded on first activation only.
 const ChatSessionBrowserLazy = lazy(() =>
   import("./ChatSessionBrowser").then((module) => ({
-    default: module.ChatSessionBrowser as typeof import("./ChatSessionBrowser")["ChatSessionBrowser"],
+    default: module.SessionTaskCenter,
   })),
 );
 

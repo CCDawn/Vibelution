@@ -1,7 +1,7 @@
-import { ChevronDown, ChevronRight, Circle, CircleCheck, CirclePause, LoaderCircle, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, ChevronRight, Circle, CircleCheck, CirclePause, LoaderCircle, Play, TriangleAlert } from "lucide-react";
+import { useId, useState } from "react";
 
-import { VNativeButton } from "../vui";
+import { VButton, VNativeButton } from "../vui";
 import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import type { TodoChecklistSnapshot } from "./conversationTodoChecklistModel";
 import styles from "./ConversationTodoChecklist.styles";
@@ -13,26 +13,36 @@ export type ConversationTodoChecklistProps = {
   turnSettled: boolean;
   /** Inline snapshots stay compact; the plan panel exposes the full list. */
   presentation?: "inline" | "panel";
+  /** User-initiated recovery: prefill the composer draft, never auto-send. */
+  onContinueUnfinished?: () => void;
+  continueDisabled?: boolean;
+  continueDisabledReason?: string;
 };
 
 /**
  * Turn-scoped todo checklist card (Claude Code TodoWrite paradigm): one row
  * per item — completed check, in-progress activeForm with spinner, pending
  * hollow circle — plus a completion counter. When the turn settles with
- * unfinished items, a visible warning line flags the gap (presentation only;
- * it never blocks or alters turn state).
+ * unfinished items, a visible warning line flags the gap and an explicit
+ * action can fill a reviewable composer draft without sending it.
  */
 export function ConversationTodoChecklist({
   snapshot,
   lang,
   turnSettled,
   presentation = "inline",
+  onContinueUnfinished,
+  continueDisabled = false,
+  continueDisabledReason,
 }: ConversationTodoChecklistProps) {
   const langKey = lang === "en" ? "en" : "zh";
   const [expanded, setExpanded] = useState(presentation === "panel");
+  const continueHintId = useId();
   const copy = dictionaryChat[langKey];
   const counter = `${snapshot.completedCount}/${snapshot.total}`;
   const showWarning = turnSettled && snapshot.hasUnfinished;
+  const showContinueAction = showWarning && Boolean(onContinueUnfinished);
+  const continueHint = continueDisabled ? continueDisabledReason : copy.todoContinueDraftHint;
   const header = (
     <VNativeButton
       type="button"
@@ -60,10 +70,34 @@ export function ConversationTodoChecklist({
     >
       {header}
       {showWarning ? (
-        <p className={styles.warning} data-testid="todo-checklist-warning">
-          <TriangleAlert size={13} aria-hidden="true" />
-          <span>{copy.todoChecklistUnfinishedWarning}</span>
-        </p>
+        <div className={styles.warningRow} data-testid="todo-checklist-warning">
+          <p className={styles.warning}>
+            <TriangleAlert size={13} aria-hidden="true" />
+            <span>{copy.todoChecklistUnfinishedWarning}</span>
+          </p>
+          {showContinueAction ? (
+            <div className={styles.continueAction}>
+              <VButton
+                type="button"
+                variant="secondary"
+                density="compact"
+                className={styles.continueButton}
+                icon={<Play size={12} aria-hidden="true" />}
+                isDisabled={continueDisabled}
+                aria-label={copy.todoContinueUnfinished}
+                aria-describedby={continueHint ? continueHintId : undefined}
+                title={continueHint}
+                onClick={onContinueUnfinished}
+                data-testid="todo-continue-unfinished"
+              >
+                {copy.todoContinueUnfinished}
+              </VButton>
+              {continueHint ? (
+                <span id={continueHintId} className={styles.continueHint}>{continueHint}</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
       {expanded ? (
         <ul className={styles.list} data-testid="todo-checklist-items">

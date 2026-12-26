@@ -77,7 +77,7 @@ it("shows real template previews and creation actions without draft controls bef
     await act(async () => card.querySelector("button")!.click());
     expect(props.onTemplate).toHaveBeenLastCalledWith(preview.id);
   }
-  expect([...host.querySelectorAll("h4")].map(item => item.textContent)).toEqual(["资料调研与交叉验证", "文档审查"]);
+  expect([...host.querySelectorAll("h4")].map(item => item.textContent)).toEqual(["跨 Agent 任务交接", "资料调研与交叉验证", "文档审查"]);
   await act(async () => button("创建流程")!.click());
   expect(props.onCreate).toHaveBeenCalledOnce();
 });

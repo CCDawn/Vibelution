@@ -8,7 +8,7 @@ import {
   RefreshCw,
   Sparkles,
 } from "lucide-react";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { measureConversationVirtualRow } from "./conversationVirtualRowMeasurement";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -115,7 +115,7 @@ import {
   projectAgentMessageTimelineMessages,
   userSubmissionIdentity,
 } from "./useAgentMessageTimelineProjection";
-import { conversationLiveTailStartIndex } from "./conversationGuidanceSegments";
+import { conversationLiveTailStartIndex, projectGuidanceWorkSegments } from "./conversationGuidanceSegments";
 import { projectConversationDisplayMessages } from "./conversationDisplayMessages";
 import {
   imageArtifactForMessage,
@@ -195,6 +195,12 @@ import { createConversationResponseBlocks } from "./conversationResponseBlocks";
 import { conversationCompressionDividerTone, createConversationSpecialRows } from "./conversationSpecialRows";
 import { createConversationTimelineItems } from "./conversationTimelineItems";
 import { createConversationTimelineRows } from "./conversationTimelineRows";
+import {
+  buildTodoContinuationDraft,
+  deriveSessionTodoChecklist,
+  resolveTodoContinuationAvailability,
+  todoContinuationBlockReasonCopy,
+} from "./conversationTodoChecklistModel";
 import { useComputerUseResults } from "./useComputerUseResults";
 import { useConversationComposer } from "./useConversationComposer";
 import { useConversationFind } from "./useConversationFind";
@@ -400,6 +406,17 @@ export const ConversationView = React.memo(function ConversationView({
       onComposerChange(next);
     },
     [draftStore, onComposerChange],
+  );
+  // The recovery action only needs to know whether the draft is occupied.
+  // Subscribing to this boolean avoids re-rendering the timeline per keystroke.
+  const readHasComposerDraft = useCallback(
+    () => draftStore.getSnapshot().trim().length > 0,
+    [draftStore],
+  );
+  const hasComposerDraft = useSyncExternalStore(
+    draftStore.subscribe,
+    readHasComposerDraft,
+    readHasComposerDraft,
   );
   // Model labels for the turn-envelope switch dividers. Uses the lightweight
   // configuration bootstrap summary (modelLabels id→label map) instead of the full
@@ -660,6 +677,112 @@ export const ConversationView = React.memo(function ConversationView({
     [activeTurnMessage, companionMode, timelineMessages],
   );
   const activeTimelineMessages = activeAgentMessageTimelineProjection.messages;
+  // Recovery uses the persisted display projection (not the live overlay) and
+  // only targets the newest settled checklist turn after same-turn rows fold
+  // and inline guidance splits the rendered segments.
+  const persistedTodoTimelineMessages = useMemo(
+    () => projectGuidanceWorkSegments(displayMessages),
+    [displayMessages],
+  );
+  const persistedTodoPlan = useMemo(
+    () => deriveSessionTodoChecklist(persistedTodoTimelineMessages),
+    [persistedTodoTimelineMessages],
+  );
+  const latestTimelineAssistantMessage = useMemo(() => {
+    for (let index = activeTimelineMessages.length - 1; index >= 0; index -= 1) {
+      const message = activeTimelineMessages[index];
+      if (message.role === "assistant") {
+        return message;
+      }
+    }
+    return undefined;
+  }, [activeTimelineMessages]);
+  const todoContinuationSurfaceAvailable = showComposer && !composerHidden
+    && !runtimeApi && !companionMode;
+  const todoContinuationMessageId = todoContinuationSurfaceAvailable
+    && persistedTodoPlan?.turnSettled
+    && persistedTodoPlan.snapshot.hasUnfinished
+    ? persistedTodoPlan.messageId
+    : "";
+  const todoContinuationBusy = composerActionMode === "stop"
+    || composerStopPending
+    || Boolean(latestTimelineAssistantMessage && assistantTurnIsInFlight(latestTimelineAssistantMessage))
+    || Boolean(activeTurnMessage && assistantTurnIsInFlight(activeTurnMessage));
+  const todoContinuationPending = composerPending
+    || composerSubmitPending
+    || composerSafeGuidancePending
+    || composerInterruptGuidancePending;
+  const todoContinuationAvailability = resolveTodoContinuationAvailability({
+    hasDraft: hasComposerDraft,
+    composerAvailable: todoContinuationSurfaceAvailable,
+    composerDisabled,
+    readOnly: Boolean(readOnlyReason),
+    busy: todoContinuationBusy,
+    pending: todoContinuationPending,
+    editing: Boolean(editingMessageId),
+    queuedCount: followupQueue.length,
+    attachmentCount: composerAttachments.length,
+    referenceCount: composerReferences.length,
+  });
+  const todoContinuationDisabledReason = todoContinuationAvailability.canPrefill
+    ? undefined
+    : todoContinuationBlockReasonCopy(todoContinuationAvailability.reason, lang);
+  const todoContinuationStateRef = useRef({
+    sessionId,
+    plan: persistedTodoPlan,
+    draftStore,
+    commitDraft: handleComposerValueChange,
+    lang,
+    composerAvailable: todoContinuationSurfaceAvailable,
+    composerDisabled,
+    readOnly: Boolean(readOnlyReason),
+    busy: todoContinuationBusy,
+    pending: todoContinuationPending,
+    editing: Boolean(editingMessageId),
+    queuedCount: followupQueue.length,
+    attachmentCount: composerAttachments.length,
+    referenceCount: composerReferences.length,
+  });
+  todoContinuationStateRef.current = {
+    sessionId,
+    plan: persistedTodoPlan,
+    draftStore,
+    commitDraft: handleComposerValueChange,
+    lang,
+    composerAvailable: todoContinuationSurfaceAvailable,
+    composerDisabled,
+    readOnly: Boolean(readOnlyReason),
+    busy: todoContinuationBusy,
+    pending: todoContinuationPending,
+    editing: Boolean(editingMessageId),
+    queuedCount: followupQueue.length,
+    attachmentCount: composerAttachments.length,
+    referenceCount: composerReferences.length,
+  };
+  const handleContinueUnfinishedTodo = useCallback((messageId: string) => {
+    const current = todoContinuationStateRef.current;
+    if (!messageId || current.sessionId !== sessionId || current.draftStore !== draftStore) {
+      return;
+    }
+    const plan = current.plan;
+    if (!plan || plan.messageId !== messageId || !plan.turnSettled || !plan.snapshot.hasUnfinished) {
+      return;
+    }
+    const availability = resolveTodoContinuationAvailability({
+      ...current,
+      hasDraft: Boolean(draftStore.getSnapshot().trim()),
+    });
+    if (!availability.canPrefill) {
+      return;
+    }
+    const draft = buildTodoContinuationDraft(plan, current.lang);
+    if (!draft) {
+      return;
+    }
+    // Fill the editable draft only. Sending remains an explicit user action.
+    current.commitDraft(draft);
+    composerInputRef.current?.focus();
+  }, [composerInputRef, draftStore, sessionId]);
   /**
    * Companion turns intentionally expose one chat-like affordance instead of
    * the native process transcript. Keep the latest assistant turn as the
@@ -1529,6 +1652,10 @@ export const ConversationView = React.memo(function ConversationView({
     onComposerChange: handleComposerValueChange,
     composerDisabled,
     composerSubmitPending,
+    todoContinuationMessageId,
+    todoContinuationDisabled: !todoContinuationAvailability.canPrefill,
+    todoContinuationDisabledReason,
+    onContinueUnfinishedTodo: handleContinueUnfinishedTodo,
     composerError,
     submitLabel,
     cancelComposerModeLabel,

@@ -67,6 +67,10 @@ export type ConversationTurnRowProps = {
   submitLabel?: string;
   cancelComposerModeLabel?: string;
   composerDisabled: boolean;
+  todoContinuationMessageId?: string;
+  todoContinuationDisabled?: boolean;
+  todoContinuationDisabledReason?: string;
+  onContinueUnfinishedTodo?: (messageId: string) => void;
   modelSwitchBoundaryKey: string;
   resolveTurnAvatar?: (message: ConversationMessage) => TurnAvatarResolution | undefined;
   onEditUserMessage?: (message: ConversationMessage) => void;
@@ -133,6 +137,10 @@ export function conversationTurnRowPropsAreEqual(
     && previous.submitLabel === next.submitLabel
     && previous.cancelComposerModeLabel === next.cancelComposerModeLabel
     && previous.composerDisabled === next.composerDisabled
+    && previous.todoContinuationMessageId === next.todoContinuationMessageId
+    && previous.todoContinuationDisabled === next.todoContinuationDisabled
+    && previous.todoContinuationDisabledReason === next.todoContinuationDisabledReason
+    && previous.onContinueUnfinishedTodo === next.onContinueUnfinishedTodo
     && previous.modelSwitchBoundaryKey === next.modelSwitchBoundaryKey
     && previous.resolveTurnAvatar === next.resolveTurnAvatar
     && previous.onEditUserMessage === next.onEditUserMessage

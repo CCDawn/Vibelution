@@ -612,3 +612,104 @@ def test_native_missing_requires_no_running_controller(native_adapter, monkeypat
     assert native.recovery(ctx.attempt) == "unknown_blocked"
     ctx.state["isRunning"] = False
     assert native.recovery(ctx.attempt) == "safe_new_attempt"
+
+
+def handoff_flow():
+    flow = definition()
+    flow["steps"].insert(2, {"id": "review", "label": "独立复核", "kind": "agent", "owner": "agent-b"})
+    flow["steps"][3]["returnTo"] = "work"
+    return flow
+
+
+def test_handoff_requires_adjacent_distinct_team_owners(env):
+    flow = handoff_flow()
+    flow["steps"][2]["owner"] = "agent-a"
+    with pytest.raises(ValidationError):
+        save(flow)
+    flow = handoff_flow()
+    flow["steps"][3]["returnTo"] = "input"
+    with pytest.raises(ValidationError):
+        save(flow)
+    save(handoff_flow())
+    with pytest.raises(store.WorkflowError):
+        start()
+
+
+def test_handoff_return_rechecks_new_delivery_preserving_both_receipts(env):
+    env.teams["team-a"]["members"].append({"agentId": "agent-b"})
+    save(handoff_flow())
+    run = tick(start())
+    for version in range(2):
+        for node in ("work", "review"):
+            run = tick(run)
+            attempt = run["attempts"][-1]
+            assert (attempt["nodeId"], attempt["number"]) == (node, version + 1)
+            prompt = env.sessions.submitted[-1][1]
+            if version:
+                assert "请补充引用" in prompt and f"{node}-0" in prompt
+                if node == "review":
+                    assert "work-0" not in prompt
+                else:
+                    assert "review-0" in prompt
+            if node == "review":
+                assert f"work-{version}" in prompt
+            env.sessions.finish(attempt, content=f"{node}-{version}")
+            run = tick(run)
+        run = tick(run)
+        assert run["status"] == "waiting"
+        if version == 0:
+            with pytest.raises(store.WorkflowError):
+                command(run, "revise")
+            request = {"action": "revise", "reason": " 请补充引用 ", "expectedRevision": run["revision"]}
+            run = service.command_run("team-a", run["id"], request)
+            with pytest.raises(store.Conflict):
+                service.command_run("team-a", run["id"], request)
+            with pytest.raises(ValidationError):
+                service.command_run("team-a", run["id"], {**request, "action": "confirm"})
+    review = env.sessions.turns[run["attempts"][-1]["key"]]
+    review["assistantTurnId"] = "wrong-turn"
+    with pytest.raises(store.WorkflowError):
+        command(run, "confirm")
+    review["assistantTurnId"] = review["turnId"]
+    note, = run["revisionNotes"]
+    assert note["reason"] == "请补充引用"
+    assert note["deliveryKey"] == run["attempts"][0]["key"]
+    assert note["reviewKey"] == run["attempts"][1]["key"]
+    assert tick(command(run, "confirm"), 2)["status"] == "completed"
+    assert len(service.artifacts("team-a", run["id"])["artifacts"]) == 4
+
+
+def test_missing_latest_receipt_never_falls_back_to_older_delivery(env):
+    env.teams["team-a"]["members"].append({"agentId": "agent-b"})
+    save(handoff_flow())
+    run = tick(start(), 2)
+    for _ in range(2):
+        env.sessions.finish(run["attempts"][-1])
+        run = tick(run, 2)
+    run = service.command_run("team-a", run["id"], {
+        "action": "revise", "reason": "补做", "expectedRevision": run["revision"],
+    })
+    run = tick(run)
+    delivery = run["attempts"][-1]
+    env.sessions.finish(delivery)
+    run = tick(run)
+    env.sessions.turns[delivery["key"]]["assistantTurnId"] = "unrelated"
+    failed = tick(run)
+    assert failed["status"] == "failed"
+    assert len(env.sessions.submitted) == 3
+
+
+def test_optional_reason_not_reused_when_next_revision_has_no_reason(env):
+    save()
+    run = tick(start(), 2)
+    env.sessions.finish(run["attempts"][-1])
+    run = tick(run, 2)
+    run = service.command_run("team-a", run["id"], {
+        "action": "revise", "reason": "first-request", "expectedRevision": run["revision"],
+    })
+    run = tick(run)
+    assert "first-request" in env.sessions.submitted[-1][1]
+    env.sessions.finish(run["attempts"][-1])
+    run = tick(run, 2)
+    tick(command(run, "revise"))
+    assert "first-request" not in env.sessions.submitted[-1][1]

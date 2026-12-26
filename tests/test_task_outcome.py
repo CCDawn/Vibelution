@@ -49,3 +49,14 @@ def test_batch_search_does_not_mask_failures_in_its_summary():
         report = _render_batch_result("批量公开搜索", rows)
         facts = extract_tool_result_semantics(report)
         assert tasks.tool_receipt([], "t", [{"status": "done", **facts}]) == {key: 1}
+
+
+def test_only_latest_successful_todo_snapshot_contributes_counts():
+    def checklist(*states, status="done"):
+        return {"name": "todo_write", "status": status, "arguments": {"todos": [
+            {"content": "private item", "activeForm": "private progress", "status": value} for value in states
+        ]}}
+
+    calls = [checklist("completed", "pending", "in_progress"), checklist("completed", status="failed")]
+    assert tasks.tool_receipt([], "t", calls) == {"passed": 1, "failed": 1, "unfinished": 2}
+    assert tasks.tool_receipt([], "t", [*calls, checklist("completed")]) == {"passed": 2, "failed": 1}

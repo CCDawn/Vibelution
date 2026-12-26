@@ -1,6 +1,7 @@
 import type { SessionTurnItem } from "../../api/types/chat";
 import type { ConversationMessage } from "../../api/types";
 import { parseToolCallInput } from "../../api/toolCallInput";
+import { dictionaryChat } from "../../i18n/domains/dictionaryChat";
 import {
   consolidateSessionTurnItemsV2,
   hasTerminalCanonicalTurnOutcome,
@@ -126,6 +127,123 @@ export type SessionTodoChecklistProjection = {
   turnSettled: boolean;
   messageId: string;
 };
+
+export type TodoContinuationBlockReason =
+  | "existing-draft"
+  | "busy"
+  | "read-only"
+  | "editing"
+  | "queued"
+  | "attachments"
+  | "unavailable";
+
+export type TodoContinuationAvailability =
+  | { canPrefill: true; reason?: undefined }
+  | { canPrefill: false; reason: TodoContinuationBlockReason };
+
+export type TodoContinuationAvailabilityInput = {
+  hasDraft: boolean;
+  composerAvailable: boolean;
+  composerDisabled: boolean;
+  readOnly: boolean;
+  busy: boolean;
+  pending: boolean;
+  editing: boolean;
+  queuedCount: number;
+  attachmentCount: number;
+  referenceCount: number;
+};
+
+/**
+ * Decide whether a settled checklist may prefill the composer. This action
+ * only writes an editable draft, so every occupied, running, read-only or
+ * unavailable surface stays untouched rather than replacing user input.
+ */
+export function resolveTodoContinuationAvailability(
+  input: TodoContinuationAvailabilityInput,
+): TodoContinuationAvailability {
+  if (!input.composerAvailable) {
+    return { canPrefill: false, reason: "unavailable" };
+  }
+  if (input.readOnly) {
+    return { canPrefill: false, reason: "read-only" };
+  }
+  if (input.busy || input.pending) {
+    return { canPrefill: false, reason: "busy" };
+  }
+  if (input.editing) {
+    return { canPrefill: false, reason: "editing" };
+  }
+  if (input.queuedCount > 0) {
+    return { canPrefill: false, reason: "queued" };
+  }
+  if (input.attachmentCount > 0 || input.referenceCount > 0) {
+    return { canPrefill: false, reason: "attachments" };
+  }
+  if (input.hasDraft) {
+    return { canPrefill: false, reason: "existing-draft" };
+  }
+  if (input.composerDisabled) {
+    return { canPrefill: false, reason: "unavailable" };
+  }
+  return { canPrefill: true };
+}
+
+export function todoContinuationBlockReasonCopy(
+  reason: TodoContinuationBlockReason,
+  lang: "zh" | "en" | string,
+): string {
+  const copy = dictionaryChat[lang === "en" ? "en" : "zh"];
+  const labels: Record<TodoContinuationBlockReason, string> = {
+    "existing-draft": copy.todoContinueBlockedExistingDraft,
+    "busy": copy.todoContinueBlockedBusy,
+    "read-only": copy.todoContinueBlockedReadOnly,
+    "editing": copy.todoContinueBlockedEditing,
+    "queued": copy.todoContinueBlockedQueued,
+    "attachments": copy.todoContinueBlockedAttachments,
+    "unavailable": copy.todoContinueBlockedUnavailable,
+  };
+  return labels[reason];
+}
+
+function todoPromptText(value: string): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Build the reviewable follow-up draft from the latest persisted snapshot. */
+export function buildTodoContinuationDraft(
+  projection: SessionTodoChecklistProjection | undefined,
+  lang: "zh" | "en" | string,
+): string {
+  if (!projection?.turnSettled || !projection.snapshot.hasUnfinished) {
+    return "";
+  }
+  const copy = dictionaryChat[lang === "en" ? "en" : "zh"];
+  const unfinished = projection.snapshot.items.filter((item) => (
+    item.status !== "completed" && Boolean(todoPromptText(item.content))
+  ));
+  if (!unfinished.length) {
+    return "";
+  }
+  const completed = projection.snapshot.items.filter((item) => (
+    item.status === "completed" && Boolean(todoPromptText(item.content))
+  ));
+  const unfinishedLines = unfinished.map((item, index) => {
+    const status = item.status === "in_progress"
+      ? copy.todoProgressRunning
+      : copy.todoProgressPending;
+    return `${index + 1}. [${status}] ${todoPromptText(item.content)}`;
+  });
+  const completedLines = completed.length
+    ? completed.map((item, index) => `${index + 1}. ${todoPromptText(item.content)}`)
+    : [copy.todoContinuePromptNone];
+  return [
+    copy.todoContinuePromptIntro,
+    [copy.todoContinuePromptUnfinished, ...unfinishedLines].join("\n"),
+    [copy.todoContinuePromptCompleted, ...completedLines].join("\n"),
+    copy.todoContinuePromptClosing,
+  ].join("\n\n");
+}
 
 /**
  * Session-level projection for surfaces outside the turn body (e.g. the task

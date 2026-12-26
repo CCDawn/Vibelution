@@ -298,6 +298,15 @@ def command_run(team_id: str, run_id: str, payload: dict) -> dict:
         elif action == "confirm":
             if record["status"] != "waiting":
                 raise store.Conflict("当前步骤不在等待确认。")
+            if record["flow"]["steps"][record["current"]].get("returnTo"):
+                for step in record["flow"]["steps"][record["current"] - 2:record["current"]]:
+                    attempt = next(item for item in reversed(record["attempts"]) if item["nodeId"] == step["id"])
+                    if attempt["status"] != "completed" or attempt["agentId"] != step["owner"]:
+                        raise store.Conflict("交付或复核记录与当前步骤不一致。")
+                    try:
+                        _verified_output(attempt)
+                    except native.SessionUnavailable as exc:
+                        raise store.Conflict("原生会话暂不可用，无法验收。") from exc
             record["current"] += 1
             record["status"] = "running"
             _changed(target, record, "用户已确认，继续下一步。")
@@ -308,10 +317,30 @@ def command_run(team_id: str, run_id: str, payload: dict) -> dict:
                              if executable(record["flow"]["steps"][index])), None)
             if previous is None:
                 raise store.WorkflowError("前面没有可修改的Agent步骤。")
+            steps = record["flow"]["steps"]
+            gate = steps[record["current"]]
+            reason = request.reason.strip()
+            if gate.get("returnTo"):
+                if not reason:
+                    raise store.WorkflowError("请填写需要负责人补充的内容。")
+                # Validate the frozen definition, not a target supplied by the caller.
+                Flow.model_validate(record["flow"])
+                previous -= 1
+                record["_pendingReview"] = steps[previous + 1]["id"]
+            record.pop("_revisionKey", None)
+            if reason:
+                record["_revisionKey"] = record["attempts"][-1]["key"]
+                target_id = steps[previous]["id"]
+                delivery = next(item for item in reversed(record["attempts"]) if item["nodeId"] == target_id)
+                record.setdefault("revisionNotes", []).append({
+                    "gateId": gate["id"], "targetId": target_id,
+                    "deliveryKey": delivery["key"], "reviewKey": record["attempts"][-1]["key"],
+                    "reason": reason, "createdAt": now(),
+                })
             record["current"] = previous
             record["status"] = "running"
             record["_repeat"] = True
-            _changed(target, record, "用户要求上一Agent步骤修改。")
+            _changed(target, record, f"用户退回补充：{steps[previous]['label']}。")
         else:
             recovery = record.get("recovery")
             if recovery and recovery["status"] in {"repairing", "awaiting_deployment"}:
@@ -372,24 +401,59 @@ def artifacts(team_id: str, run_id: str) -> dict:
     return {"artifacts": projected}
 
 
+def _verified_output(attempt: dict) -> str:
+    snapshot = native.snapshot(attempt)
+    text = str(snapshot.get("assistantText") or "")
+    if (snapshot.get("assistantTurnId") != attempt["turnId"] or not text.strip()
+            or snapshot.get("turnId") != attempt["turnId"] or not snapshot.get("terminal")
+            or snapshot.get("terminalStatus") not in SUCCESS):
+        raise store.WorkflowError("交接回执已变化或缺失，请检查原生会话。")
+    return text[:12000]
+
+
 def _prompt(record: dict, step: dict, *, recovery_source: dict | None = None) -> str:
     # Project prior canonical outputs at handoff time, never persist a second transcript.
     prior = {}
     previous_version = None
     current_index = record["current"]
     preceding = {item["id"] for item in record["flow"]["steps"][:current_index]}
+    latest = {a["nodeId"]: a for a in record["attempts"]
+              if a["status"] == "completed" and (a["nodeId"] in preceding or a["nodeId"] == step["id"])}
+    steps = record["flow"]["steps"]
+    handoff = {item["id"] for i, gate in enumerate(steps) if gate.get("returnTo")
+               for item in steps[i - 2:i]}
+    # Preserve legacy prompt ordering and fallback for in-flight generic runs.
     for attempt in record["attempts"]:
-        if (attempt["nodeId"] in preceding or attempt["nodeId"] == step["id"]) and attempt["status"] == "completed":
+        node_id = attempt["nodeId"]
+        if node_id not in latest or attempt["status"] != "completed":
+            continue
+        if node_id in handoff and attempt is not latest[node_id]:
+            continue
+        if node_id in handoff:
+            text = _verified_output(attempt)
+        else:
             snapshot = native.snapshot(attempt)
-            if snapshot.get("assistantTurnId") == attempt["turnId"]:
-                result = {"nodeId": attempt["nodeId"], "sessionId": attempt["sessionId"],
-                          "turnId": attempt["turnId"], "content": str(snapshot.get("assistantText") or "")[:12000]}
-                if attempt["nodeId"] == step["id"]:
-                    previous_version = result
-                else:
-                    prior[attempt["nodeId"]] = result
-    context = json.dumps({"values": record["values"], "previousResults": list(prior.values())[-8:],
-                          "previousVersion": previous_version}, ensure_ascii=False)
+            if snapshot.get("assistantTurnId") != attempt["turnId"]:
+                continue
+            text = str(snapshot.get("assistantText") or "")[:12000]
+        result = {"nodeId": node_id, "sessionId": attempt["sessionId"],
+                  "turnId": attempt["turnId"], "content": text}
+        if node_id == step["id"]:
+            previous_version = result
+        else:
+            prior[node_id] = result
+    data = {"values": record["values"], "previousResults": list(prior.values())[-8:],
+            "previousVersion": previous_version}
+    notes = record.get("revisionNotes") or []
+    if notes and notes[-1]["reviewKey"] == record.get("_revisionKey"):
+        note = notes[-1]
+        gate_index = next(i for i, item in enumerate(record["flow"]["steps"]) if item["id"] == note["gateId"])
+        if current_index < gate_index and (step["id"] == note["targetId"] or current_index == gate_index - 1):
+            data["revisionReason"] = note["reason"]
+            if step["id"] == note["targetId"] and note["reviewKey"] != note["deliveryKey"]:
+                review = next(item for item in record["attempts"] if item["key"] == note["reviewKey"])
+                data["reviewFeedback"] = _verified_output(review)
+    context = json.dumps(data, ensure_ascii=False)
     revision_request = "用户要求修改上次结果，请根据步骤要求复核并改进。\n" if previous_version else ""
     result_instruction = ("\n最终必须只输出JSON：{\"taskStatus\":\"succeeded或failed\","
         "\"problemCode\":\"失败时的稳定问题码，成功时空串\",\"evidenceRefs\":[\"证据引用\"]}。"
@@ -588,6 +652,10 @@ def _reconcile_run(team_id: str, run_id: str, *, recovery_source: dict | None = 
                 if result["succeeded"]:
                     attempt["status"] = "completed"
                     record["current"] += 1
+                    if record.get("_pendingReview") and record["flow"]["steps"][record["current"]]["id"] == record["_pendingReview"]:
+                        # Never reuse the pre-revision verdict for a new delivery.
+                        record.pop("_pendingReview")
+                        record["_repeat"] = True
                     record["error"] = ""
                     _changed(target, record, f"已完成：{step['label']}。")
                 else:

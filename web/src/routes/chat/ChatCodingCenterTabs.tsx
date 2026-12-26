@@ -217,18 +217,13 @@ export function ChatCodingCenterTabs({
           type="button"
           className={sessionBrowserVisible ? `${styles.overlayPaneToggle} ${styles.tabActive}` : styles.overlayPaneToggle}
           aria-pressed={sessionBrowserVisible}
-          aria-label={lang === "zh"
-            ? `全部会话 ${agentSessionTabs.length} 个${sessionIdsNeedingApproval.length > 0 ? `，${sessionIdsNeedingApproval.length} 个待处理` : ""}`
-            : `${agentSessionTabs.length} sessions${sessionIdsNeedingApproval.length > 0 ? `, ${sessionIdsNeedingApproval.length} need attention` : ""}`}
-          title={lang === "zh"
-            ? `全部会话 ${agentSessionTabs.length} 个${sessionIdsNeedingApproval.length > 0 ? `，${sessionIdsNeedingApproval.length} 个待处理` : ""}`
-            : `${agentSessionTabs.length} sessions${sessionIdsNeedingApproval.length > 0 ? `, ${sessionIdsNeedingApproval.length} need attention` : ""}`}
+          aria-label={lang === "zh" ? "任务中心 · 全部会话" : "Task center · All sessions"}
+          title={lang === "zh" ? "查看全部会话的进度和待办" : "Progress and next steps across sessions"}
           icon={<List size={14} strokeWidth={1.5} aria-hidden="true" />}
           onPress={() => setSessionBrowserOpen(current => !current)}
         >
-          {sessionIdsNeedingApproval.length > 0
-            ? `${agentSessionTabs.length} · ${sessionIdsNeedingApproval.length}`
-            : String(agentSessionTabs.length)}
+          {lang === "zh" ? "任务中心" : "Tasks"}
+          {sessionIdsNeedingApproval.length > 0 && " · " + sessionIdsNeedingApproval.length}
         </VButton>
       ) : null}
       sessionActionsControl={
