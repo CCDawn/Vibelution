@@ -30,6 +30,71 @@ export type LauncherAssistantModelChoice = {
   providerEnabled?: boolean;
 };
 
+export type LauncherAssistantDawnMode = "auto" | "pausing" | "paused" | "manual" | "taking_over";
+export type LauncherAssistantDawnAction = "status" | "pause" | "resume" | "takeover" | "return" | "guide";
+export type LauncherAssistantDawnReceipt = {
+  ok: boolean;
+  revision: number;
+  mode: LauncherAssistantDawnMode;
+  guidance: string;
+  active: string | null;
+  error?: string;
+};
+export type LauncherAssistantDawnResult = {
+  matched: true;
+  ok: boolean;
+  message: string;
+  response: LauncherAssistantDawnReceipt | null;
+  stateUnknown: boolean;
+};
+export type LauncherAssistantDawnInput =
+  | { kind: "chat" }
+  | { kind: "invalid"; message: string }
+  | { kind: "command"; action: LauncherAssistantDawnAction; text: string; guidance?: string };
+
+const LAUNCHER_DAWN_USAGE = "用法：/dawn status|pause|resume|takeover|return|guide <中文指导>";
+const LAUNCHER_DAWN_MAX_GUIDANCE = 500;
+const LAUNCHER_DAWN_MAX_TEXT = 64_000;
+const LAUNCHER_DAWN_MAX_MESSAGE = 4_096;
+const LAUNCHER_DAWN_MAX_RESPONSE_GUIDANCE = 4_000;
+const LAUNCHER_DAWN_MAX_ACTIVE = 2_000;
+const LAUNCHER_DAWN_MAX_ERROR = 500;
+const LAUNCHER_DAWN_MODES = ["auto", "pausing", "paused", "manual", "taking_over"] as const;
+
+function hasForbiddenDawnControl(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127) return true;
+  }
+  return false;
+}
+
+/** Frontend guard for the same closed grammar the native assistant host enforces.
+ * Only an entire user-authored message starting with the exact `/dawn` token is
+ * a command; everything else remains ordinary conversation. */
+export function parseLauncherAssistantDawnInput(value: unknown): LauncherAssistantDawnInput {
+  if (typeof value !== "string") return { kind: "chat" };
+  const normalized = value.trim();
+  if (!/^\/dawn(?=\s|$)/.test(normalized)) return { kind: "chat" };
+  const rest = normalized.slice(5).trim();
+  if (!rest) return { kind: "invalid", message: LAUNCHER_DAWN_USAGE };
+  if (rest === "status") return { kind: "command", action: "status", text: normalized };
+  for (const action of ["pause", "resume", "takeover", "return"] as const) {
+    if (rest === action) return { kind: "command", action, text: normalized };
+    if (rest.startsWith(action) && rest.length > action.length && /\s/.test(rest[action.length]!))
+      return { kind: "invalid", message: `/dawn ${action} 不接受额外参数。${LAUNCHER_DAWN_USAGE}` };
+  }
+  if (rest === "guide" || (rest.startsWith("guide") && rest.length > 5 && /\s/.test(rest[5]!))) {
+    const guidance = rest.slice(5).trim();
+    if (!guidance) return { kind: "invalid", message: "/dawn guide 需要非空中文指导文本。" };
+    if (Array.from(guidance).length > LAUNCHER_DAWN_MAX_GUIDANCE)
+      return { kind: "invalid", message: `/dawn guide 最长 ${LAUNCHER_DAWN_MAX_GUIDANCE} 个字符。` };
+    if (hasForbiddenDawnControl(guidance)) return { kind: "invalid", message: "/dawn guide 包含不允许的控制字符。" };
+    return { kind: "command", action: "guide", text: normalized, guidance };
+  }
+  return { kind: "invalid", message: `未知的 /dawn 子命令。${LAUNCHER_DAWN_USAGE}` };
+}
+
 export type LauncherManagementPermission = { preset: AgentPermissionPreset; revision: number };
 
 export type LauncherConversationSubscriptions = { state: "unavailable" } | {
@@ -133,6 +198,7 @@ export type LauncherAssistantRequest =
   | { operation: "previewTaskCleanup" | "executeTaskCleanup"; agentId: string; directSessionId: string; targets: LauncherTaskCleanupTarget[]; fingerprint?: string }
   | { operation: "teamRuns"; cursor?: string }
   | { operation: "setModel"; modelId: string }
+  | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
   | { operation: "usageSummary" }
   | { operation: "setBudgetParameters"; revision: number; maxCallsPerTurn: number | null }
@@ -548,6 +614,95 @@ export async function setLauncherAssistantModel(modelId: string): Promise<{ mode
   if (!record(result) || Array.isArray(result) || !exactFields(result, ["modelId"]) || result.modelId !== modelId)
     throw new Error("助理模型切换尚未确认，请刷新后核对当前模型。");
   return { modelId };
+}
+
+function launcherAssistantErrorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return message.match(/ASSISTANT_[A-Z_]+/)?.[0] ?? "";
+}
+
+/** A Dawn command crossed the IPC boundary but its outcome cannot be confirmed.
+ * The caller must show the returned message and keep the draft for an explicit
+ * operator decision; this client never retries a command by itself. */
+export class LauncherAssistantDawnError extends Error {
+  constructor(message: string, readonly stateUnknown: boolean) {
+    super(message);
+    this.name = "LauncherAssistantDawnError";
+  }
+}
+
+function boundedLauncherDawnString(value: unknown, max: number): value is string {
+  return typeof value === "string" && Array.from(value).length <= max;
+}
+
+function validLauncherDawnMessage(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0
+    && Array.from(value).length <= LAUNCHER_DAWN_MAX_MESSAGE && !hasForbiddenDawnControl(value);
+}
+
+function validLauncherAssistantDawnReceipt(value: unknown): value is LauncherAssistantDawnReceipt {
+  if (!record(value) || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length < 5 || keys.length > 32
+    || !["ok", "revision", "mode", "guidance", "active"].every(key => Object.prototype.hasOwnProperty.call(value, key))) return false;
+  if (typeof value.ok !== "boolean"
+    || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0
+    || typeof value.mode !== "string" || !(LAUNCHER_DAWN_MODES as readonly string[]).includes(value.mode)
+    || !boundedLauncherDawnString(value.guidance, LAUNCHER_DAWN_MAX_RESPONSE_GUIDANCE)
+    || !(value.active === null || typeof value.active === "string"
+      && Array.from(value.active).length <= LAUNCHER_DAWN_MAX_ACTIVE && !hasForbiddenDawnControl(value.active))
+    || Object.prototype.hasOwnProperty.call(value, "error")
+      && !(boundedLauncherDawnString(value.error, LAUNCHER_DAWN_MAX_ERROR) && !hasForbiddenDawnControl(value.error))) return false;
+  const known = new Set(["ok", "revision", "mode", "guidance", "active", "error"]);
+  if (keys.some(key => !known.has(key) && (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key)
+    || (value[key] !== null && !["string", "number", "boolean"].includes(typeof value[key]))))) return false;
+  try { if (JSON.stringify(value).length > 64 * 1024) return false; } catch { return false; }
+  return true;
+}
+
+/** Closed validation of the Launcher host's Dawn control receipt. Known fields
+ * are strict; bounded future fields remain transportable without becoming UI. */
+export function validLauncherAssistantDawnResult(value: unknown): value is LauncherAssistantDawnResult {
+  if (!exactFields(value, ["matched", "ok", "message", "response", "stateUnknown"])) return false;
+  if (value.matched !== true || typeof value.ok !== "boolean" || typeof value.stateUnknown !== "boolean") return false;
+  if (value.ok && value.stateUnknown) return false;
+  if (!validLauncherDawnMessage(value.message)) return false;
+  if (value.response === null) return value.ok === false;
+  if (!validLauncherAssistantDawnReceipt(value.response)) return false;
+  return !value.ok || value.response.ok;
+}
+
+const DAWN_PRESEND_ERROR_CODES = new Set([
+  "ASSISTANT_REQUEST_INVALID", "ASSISTANT_DAWN_COMMAND_REQUIRED", "ASSISTANT_NOT_READY",
+  "ASSISTANT_SENDER_FORBIDDEN", "ASSISTANT_HOST_UNAVAILABLE",
+]);
+
+/** Send one explicit `/dawn` operator command through the owned Launcher bridge.
+ * Non-command text and malformed `/dawn` input fail locally before any IPC. */
+export async function controlLauncherAssistantDawn(text: string): Promise<LauncherAssistantDawnResult> {
+  const parsed = parseLauncherAssistantDawnInput(text);
+  if (parsed.kind === "chat") throw new LauncherAssistantRejectedError("仅支持以 /dawn 开头的显式 Dawn 指令。");
+  if (parsed.kind === "invalid") throw new LauncherAssistantRejectedError(parsed.message);
+  if (Array.from(parsed.text).length > LAUNCHER_DAWN_MAX_TEXT) throw new LauncherAssistantRejectedError("Dawn 指令过长。");
+  const bridge = launcherAssistantBridge();
+  const statusOnly = parsed.action === "status";
+  let result: unknown;
+  try {
+    result = await bridge.invoke({ operation: "dawnControl", text: parsed.text });
+  } catch (error) {
+    const code = launcherAssistantErrorCode(error);
+    if (code === "ASSISTANT_DAWN_COMMAND_REQUIRED")
+      throw new LauncherAssistantDawnError("Dawn 指令格式不被接受，请使用 /dawn status|pause|resume|takeover|return|guide <中文指导>。", false);
+    if (statusOnly) throw new LauncherAssistantDawnError("Dawn 状态查询失败，请稍后重试。", false);
+    if (DAWN_PRESEND_ERROR_CODES.has(code)) throw new LauncherAssistantDawnError("Dawn 指令未发送，请稍后重试。", false);
+    throw new LauncherAssistantDawnError("Dawn 操作结果状态不明，请先发送 /dawn status 复查；不要重发本次请求。", true);
+  }
+  if (!validLauncherAssistantDawnResult(result)) {
+    throw new LauncherAssistantDawnError(statusOnly
+      ? "Dawn 状态回执无效，请稍后重试。"
+      : "Dawn 操作回执无效，结果状态不明，请先发送 /dawn status 复查；不要重发本次请求。", !statusOnly);
+  }
+  return result;
 }
 
 export async function getLauncherAssistantDetail(sessionId: string, beforeMessageIndex?: number): Promise<SessionDetail> {

@@ -11,11 +11,12 @@ import {
   previewLauncherDispatchApproval, decideLauncherDispatchApproval, declineLauncherDispatchSummary, launcherDispatchDeclineRevisionIsValid, type LauncherDispatchApprovalPreview,
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
   regenerateLauncherAssistantMessage, guideLauncherAssistantTurn,
+  controlLauncherAssistantDawn, parseLauncherAssistantDawnInput,
   getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, uploadLauncherAttachment,
   uploadLauncherUserSecret,
   readLauncherAttachment, subscribeLauncherAssistantSessionEvent,
   launcherAssistantBudgetQueryKey,
-  type LauncherAssistantStatus,
+  type LauncherAssistantStatus, type LauncherAssistantDawnAction,
 } from "../../api/launcherAssistant";
 import type { ConversationMessage, SessionDetail, SessionReferenceAttachment } from "../../api/types";
 import { queryKeys } from "../../api/queryKeys";
@@ -26,7 +27,7 @@ import { useLauncherAssistantFollowupQueue } from "./useLauncherAssistantFollowu
 import { guidanceDeliveryAccepted, guidanceReceiptMatchesOwner } from "../chat/useComposerFollowupQueue";
 import { LauncherAssistantWelcome } from "./LauncherAssistantWelcome";
 import { LauncherAssistantQuestionCard } from "./LauncherAssistantQuestionCard";
-import { VButton, VDenseOpsPage, VNativeButton, VStateSurface } from "../../components/vui";
+import { VButton, VConfirmDialog, VDenseOpsPage, VNativeButton, VStateSurface } from "../../components/vui";
 import { ChatComposerPlusMenu, type ChatComposerSecretAttachmentInput } from "../chat/ChatComposerPlusMenu";
 import { resolveAssistantSecretRequest } from "../chat/assistantSecretRequest";
 import { LauncherAssistantModelControl } from "./LauncherAssistantModelControl";
@@ -130,6 +131,23 @@ const COPY = {
     interruptGuidance: "Interrupt & steer", interruptGuidancePending: "Interrupting steer",
   },
 } as const;
+
+type LauncherDawnMutatingAction = Exclude<LauncherAssistantDawnAction, "status">;
+type LauncherDawnConfirmation = { action: LauncherDawnMutatingAction; text: string; guidance?: string };
+const LAUNCHER_DAWN_ACTION_COPY: Record<LauncherDawnMutatingAction, { zh: string; en: string; zhDescription: string; enDescription: string }> = {
+  pause: { zh: "暂停自动运行", en: "pause autonomous operation",
+    zhDescription: "Dawn 停止派发新任务，当前任务到安全点后暂停。发送 /dawn resume 可恢复。",
+    enDescription: "Dawn will pause autonomous operation. Send /dawn resume later to restore it." },
+  resume: { zh: "恢复自动运行", en: "resume autonomous operation",
+    zhDescription: "Dawn 将恢复自动运行。", enDescription: "Dawn will resume autonomous operation." },
+  takeover: { zh: "人工接管", en: "start manual takeover",
+    zhDescription: "Dawn 将进入人工接管模式，自动推进先停下来。",
+    enDescription: "Dawn will enter manual takeover and stop autonomous progress." },
+  return: { zh: "交还自动", en: "return to automatic",
+    zhDescription: "Dawn 将交还自动模式。", enDescription: "Dawn will return to automatic mode." },
+  guide: { zh: "发送指导", en: "send guidance",
+    zhDescription: "向 Dawn 发送指导，下一次规划时生效。", enDescription: "The following guidance will be sent to Dawn:" },
+};
 
 /** Aligns with PERSONAL_ASSISTANT_DISPATCH_LIMIT: bound the receipt history the
  * route keeps and scans for pending approvals. */
@@ -235,6 +253,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
   // the conservative banner instead of silently discarding it.
   const [sendUnknownDetail, setSendUnknownDetail] = useState("");
   const [feedback, setFeedback] = useState("");
+  const dawnGate = useRef(false);
+  const [dawnPending, setDawnPending] = useState(false);
+  const [dawnConfirmation, setDawnConfirmation] = useState<LauncherDawnConfirmation | null>(null);
   const launcherGate = useRef(false);
   const [launcherPending, setLauncherPending] = useState(false);
   const [acceptedTurnId, setAcceptedTurnId] = useState("");
@@ -1051,7 +1072,69 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     return !failed;
   }
 
+  function dawnInputBlocked(): boolean {
+    return dawnGate.current || sending.current !== null || requestReadbackGate.current || uploadGate.current
+      || controlGate.current || guidancePendingMode !== "" || sendPending || controlPending || stopping
+      || sendUnconfirmed || outstanding.current !== null;
+  }
+
+  async function runDawnControl(text: string): Promise<boolean> {
+    if (dawnInputBlocked()) return false;
+    dawnGate.current = true;
+    setDawnPending(true);
+    setFeedback("");
+    try {
+      const result = await controlLauncherAssistantDawn(text);
+      if (!mounted.current) return true;
+      setFeedback(result.message);
+      if (result.ok && draftRef.current.trim() === text) changeDraft("");
+    } catch (error) {
+      if (mounted.current) setFeedback(errorMessage(error));
+    } finally {
+      dawnGate.current = false;
+      if (mounted.current) setDawnPending(false);
+    }
+    return true;
+  }
+
+  /** Only the composer's authenticated manual send/guidance handlers call this.
+   * Model output, entry intents, question cards and automated continuations never do. */
+  async function handleDawnInput(text: string): Promise<boolean> {
+    const parsed = parseLauncherAssistantDawnInput(text);
+    if (parsed.kind === "chat") return false;
+    if (attachmentsRef.current.length > 0 || composerReferencesRef.current.length > 0) {
+      setFeedback(lang === "zh" ? "Dawn 指令不支持附件或引用，请先移除后再发送。"
+        : "Dawn commands cannot include attachments or references; remove them first.");
+      return true;
+    }
+    if (parsed.kind === "invalid") {
+      setFeedback(parsed.message);
+      return true;
+    }
+    if (dawnInputBlocked()) return true;
+    if (parsed.action !== "status") {
+      setDawnConfirmation({ action: parsed.action, text: parsed.text, guidance: parsed.guidance });
+      return true;
+    }
+    await runDawnControl(parsed.text);
+    return true;
+  }
+
+  async function confirmDawnCommand(): Promise<void> {
+    const pending = dawnConfirmation;
+    if (!pending || dawnGate.current) return;
+    try { await runDawnControl(pending.text); }
+    finally { if (mounted.current) setDawnConfirmation(null); }
+  }
+
   async function submit(prepared?: LauncherAssistantSubmission): Promise<boolean> {
+    // Only a draft submitted by the human composer is eligible. Prepared
+    // submissions (entry intents, answers, continuations) and unconfirmed
+    // retries keep their existing native path and can never trigger Dawn.
+    if (prepared === undefined && !outstanding.current) {
+      const dawn = parseLauncherAssistantDawnInput(draftRef.current);
+      if (dawn.kind !== "chat") return await handleDawnInput(draftRef.current);
+    }
     if (sending.current || requestReadbackGate.current || uploadGate.current || controlGate.current || continuationUnconfirmed || !sessionId
       || (prepared && outstanding.current)
       || (!prepared && attachmentsRef.current.length > 0 && status.data?.attachmentVersion !== 1)) return false;
@@ -1421,9 +1504,13 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     // Same gates as the chat baseline: guidance only steers a running turn and
     // carries the draft text; attachments ride the queue instead.
     if (!detail.data || !sessionId || guidancePendingMode) return;
-    if (!busy || stopping || sendPending || sendUnconfirmed) return;
     const content = draftRef.current.trim();
     if (!content) return;
+    if (parseLauncherAssistantDawnInput(content).kind !== "chat") {
+      await handleDawnInput(content);
+      return;
+    }
+    if (!busy || stopping || sendPending || sendUnconfirmed) return;
     const submittedTurnId = client.getQueryData<SessionDetail>(detailKey)?.activeTurnId;
     setGuidancePendingMode(mode);
     setFeedback("");
@@ -1740,6 +1827,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     if (backfill === null) return;
     changeDraft(backfill);
   }
+  const dawnActionCopy = dawnConfirmation ? LAUNCHER_DAWN_ACTION_COPY[dawnConfirmation.action] : null;
   return <VDenseOpsPage hideHeader ariaLabel={displayName}
     className={embedded ? petStyles.launcherChatEmbedded : petStyles.launcherChatWindow} bodyClassName={`${petStyles.chatBody} ${navigationOwned ? petStyles.unifiedChatBody : ""}`} style={backgroundStyle}
     data-vui-domain-recipe="launcher-assistant" data-assistant-chat={embedded ? "embedded" : "compact"} data-expanded="true" data-tone={tone}
@@ -1812,9 +1900,9 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       // The embedded page reads at standard density; the compact surface
       // paddings stay exclusive to the 400px floating window.
       density={embedded ? "default" : "compact"} composerVariant="codex"
-      composerValue={draft} composerPlaceholder={copy.placeholder} composerDisabled={sendPending || sendUnconfirmed || controlPending || Boolean(pendingQuestion)}
+      composerValue={draft} composerPlaceholder={copy.placeholder} composerDisabled={sendPending || sendUnconfirmed || controlPending || dawnPending || Boolean(pendingQuestion)}
       composerHidden={Boolean(pendingQuestion)}
-      composerPending={sendPending || controlPending || stopping} composerActionMode={actionMode}
+      composerPending={sendPending || controlPending || stopping || dawnPending} composerActionMode={actionMode}
       // While busy, a control RPC is the stop request; the queue/send submit is
       // its own pending source so queueing never borrows the stopping copy.
       composerStopPending={controlPendingMode === "stop" || stopping} composerSubmitPending={sendPending}
@@ -1825,7 +1913,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       onFollowupQueueSteer={queueEnabled ? followupQueue.handleFollowupQueueSteer : undefined}
       onFollowupQueueSendNow={queueEnabled ? followupQueue.handleFollowupQueueSendNow : undefined}
       followupQueueSteerLabel={copy.safeGuidance}
-      composerAttachmentInputDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending}
+      composerAttachmentInputDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending || dawnPending}
       composerAttachments={attachments}
       composerReferences={composerReferences}
       composerReferenceOptions={[]}
@@ -1836,19 +1924,19 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       composerError={attachments.some(item => item.kind === "image") && status.data?.settings?.supportsImageInput === false ? copy.imageUnsupported
         : attachments.some(item => item.uploadStatus === "failed") ? (lang === "zh" ? "附件上传失败，请重试。" : "Attachment upload failed; retry.") : followupQueue.error}
       submitLabel={sendUnconfirmed ? copy.retry : copy.send} submitPendingLabel={copy.sending}
-      composerActionDisabled={sendPending || controlPending || (attachments.length > 0 && status.data?.attachmentVersion !== 1) || (actionMode === "stop" ? stopping || !resolveSessionStopTurnId(detail.data, acceptedTurnId) : actionMode === "send" && !sendUnconfirmed && !draft.trim() && !attachments.length)}
+      composerActionDisabled={sendPending || controlPending || dawnPending || (attachments.length > 0 && status.data?.attachmentVersion !== 1) || (actionMode === "stop" ? stopping || !resolveSessionStopTurnId(detail.data, acceptedTurnId) : actionMode === "send" && !sendUnconfirmed && !draft.trim() && !attachments.length)}
       onComposerChange={value => { followupQueue.clearError(); changeDraft(value); }} onSubmit={() => void submit()}
       onStop={() => void stopTurn()} onContinueTurn={() => void continueTurn()}
       composerContextRing={composerContextRing}
       composerCacheUsage={composerCacheUsage}
       onEditUserMessage={editMessageToComposer}
       editUserMessageLabel={copy.editAsNew}
-      editUserMessageDisabled={sendPending || sendUnconfirmed || controlPending || busy || stopping}
+      editUserMessageDisabled={sendPending || sendUnconfirmed || controlPending || dawnPending || busy || stopping}
       onSwitchMessageVersion={switchMessageVersion}
       branchVersionSwitchDisabled={busy || stopping || switchHeadPending}
       onRegenerateAssistantMessage={regenerateMessage}
       regenerableAssistantMessageId={regenerableAssistantMessageId}
-      regenerateDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || regeneratePending}
+      regenerateDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending || regeneratePending}
       regeneratePending={regeneratePending}
       onSafeGuidance={() => void submitGuidance("safe")}
       onInterruptGuidance={() => void submitGuidance("interrupt")}
@@ -1861,12 +1949,12 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         sessionReferences={[]} onAddAttachments={addAttachments}
         onAttachSecret={input => addSecretAttachment(input)}
         secretRequest={secretRequest} onSecretRequestDismiss={dismissSecretRequest}
-        attachmentDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending} />
+        attachmentDisabled={status.data?.attachmentVersion !== 1 || sendPending || sendUnconfirmed || controlPending || dawnPending} />
         <LauncherManagementPermissionControl state={managementPermission} lang={lang} /></>}
       composerModelControl={status.data ? <LauncherAssistantModelControl key={sessionId} lang={lang}
         modelId={status.data.settings?.modelId || ""} modelDisplay={modelDisplay}
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
-        selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending}
+        selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
         onOpenSettings={embedded ? onOpenModelSettings : undefined} /> : undefined}
       composerPrecedingContent={<>
@@ -1938,6 +2026,16 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
       actions={<VButton onClick={() => void detail.refetch()}>{copy.retry}</VButton>}>{detail.error.message}</VStateSurface> : null}
     {!notificationsHosted && dispatches.isError ? <VStateSurface tone="error" title={copy.receipts}
       actions={<VButton onClick={() => void dispatches.refetch()}>{copy.retry}</VButton>}>{dispatches.error.message}</VStateSurface> : null}
+    <VConfirmDialog open={Boolean(dawnConfirmation)}
+      onOpenChange={open => { if (!open && !dawnPending && !dawnGate.current) setDawnConfirmation(null); }}
+      title={lang === "zh" ? `确认${dawnActionCopy?.zh ?? "发送指令"}？` : `Confirm ${dawnActionCopy?.en ?? "Dawn command"}?`} size="sm" tone="neutral"
+      description={dawnConfirmation && dawnActionCopy ? <>
+        {lang === "zh" ? dawnActionCopy.zhDescription : dawnActionCopy.enDescription}<br />
+        <span className="whitespace-pre-wrap break-words">{dawnConfirmation.text}</span>
+      </> : ""}
+      confirmLabel={lang === "zh" ? "确认发送" : "Send command"} cancelLabel={lang === "zh" ? "取消" : "Cancel"}
+      confirmPending={dawnPending} onConfirm={() => void confirmDawnCommand()}
+      onCancel={() => { if (!dawnPending && !dawnGate.current) setDawnConfirmation(null); }} />
   </VDenseOpsPage>;
 }
 

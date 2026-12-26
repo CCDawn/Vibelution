@@ -29,6 +29,11 @@ const MAIN_CONTROL_RPC_MS = 30_000;
  * unknown outcome while the host may still accept that request. The admission
  * write therefore gets its own budget instead of the generic write default. */
 const SEND_RPC_MS = 30_000;
+/** A Dawn mutation can issue one status preflight and one compare-and-set
+ * mutation through the fixed SSH control executable; each is bounded to 12s
+ * host-side. Keep the whole RPC under one 30s budget instead of the generic
+ * write default so an in-flight mutation is not abandoned early as unknown. */
+const DAWN_CONTROL_RPC_MS = 30_000;
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 /** Error responses only need to carry a short structured code; larger failure
  * bodies are cancelled unread and fall back to the status-only mapping. */
@@ -76,6 +81,7 @@ export type AssistantHostRequest =
   | { operation: "previewTaskCleanup" | "executeTaskCleanup"; agentId: string; directSessionId: string; targets: unknown[]; fingerprint?: string }
   | { operation: "teamRuns"; cursor?: string }
   | { operation: "setModel"; modelId: string }
+  | { operation: "dawnControl"; text: string }
   | { operation: "budgetParameters" }
   | { operation: "usageSummary" }
   | { operation: "setBudgetParameters"; revision: number; maxCallsPerTurn: number | null }
@@ -209,6 +215,37 @@ export function isReadConversationReportsRequest(value: unknown): value is ReadC
   return Array.isArray(ids) && ids.length >= 1 && ids.length <= 20
     && Array.from(ids).every(id => typeof id === "string" && /^conversation-[a-f0-9]{64}(?![\s\S])/.test(id))
     && new Set(ids).size === ids.length;
+}
+
+const DAWN_MODES = ["auto", "pausing", "paused", "manual", "taking_over"] as const;
+function validDawnReceipt(value: unknown): boolean {
+  if (!object(value)) return false;
+  const keys = Object.keys(value);
+  if (keys.length < 5 || keys.length > 32
+    || !["ok", "revision", "mode", "guidance", "active"].every(key => Object.prototype.hasOwnProperty.call(value, key))
+    || typeof value.ok !== "boolean"
+    || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0
+    || typeof value.mode !== "string" || !(DAWN_MODES as readonly string[]).includes(value.mode)
+    || typeof value.guidance !== "string" || Array.from(value.guidance).length > 4_000
+    || !(value.active === null || typeof value.active === "string" && Array.from(value.active).length <= 2_000
+      && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.active))
+    || (Object.prototype.hasOwnProperty.call(value, "error")
+      && (typeof value.error !== "string" || Array.from(value.error).length > 500
+        || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.error)))) return false;
+  const known = new Set(["ok", "revision", "mode", "guidance", "active", "error"]);
+  if (keys.some(key => !known.has(key) && !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key))) return false;
+  try { return JSON.stringify(value).length <= 64 * 1024; } catch { return false; }
+}
+
+function validDawnControlResult(value: unknown): boolean {
+  if (!object(value) || Object.keys(value).length !== 5
+    || !ownKeys(value, ["matched", "ok", "message", "response", "stateUnknown"]) || value.matched !== true
+    || typeof value.ok !== "boolean" || typeof value.stateUnknown !== "boolean" || value.ok && value.stateUnknown
+    || typeof value.message !== "string" || !value.message.length || Array.from(value.message).length > 4_096
+    || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value.message)) return false;
+  if (value.response === null) return value.ok === false;
+  if (!validDawnReceipt(value.response)) return false;
+  return !value.ok || (value.response as { ok: boolean }).ok;
 }
 
 /** Shared transport validation; fixed Session identity is checked by the host generation. */
@@ -1231,6 +1268,18 @@ export class AssistantHost {
         const result = await this.rpc(generation, "/api/assistant/model", "POST", { modelId: payload.modelId });
         if (!object(result) || Object.keys(result).length !== 1 || result.modelId !== payload.modelId)
           throw new HostError("ASSISTANT_RESPONSE_INVALID");
+        return result;
+      }
+      case "dawnControl": {
+        if (Object.keys(payload).length !== 2 || !ownKeys(payload, ["operation", "text"])
+          || typeof payload.text !== "string" || payload.text.length > 64_000
+          || !/^\/dawn(?=\s|$)/.test(payload.text.trim()))
+          throw new HostError("ASSISTANT_REQUEST_INVALID");
+        // One RPC carries the host's single status preflight plus at most one
+        // compare-and-set mutation. The host never replays an uncertain write.
+        const result = await this.rpc(generation, "/api/assistant/dawn/control", "POST",
+          { text: payload.text }, DAWN_CONTROL_RPC_MS, false, 128 * 1024);
+        if (!validDawnControlResult(result)) throw new HostError("ASSISTANT_RESPONSE_INVALID");
         return result;
       }
       case "previewTaskCleanup":

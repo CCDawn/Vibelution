@@ -78,6 +78,17 @@ function usageSnapshot() {
       cacheUsageComplete: true } };
 }
 
+function dawnHostReceipt(overrides: Record<string, unknown> = {}) {
+  return { ok: true, revision: 7, mode: "paused", guidance: "先确认当前页面", active: "dawn-task-1", ...overrides };
+}
+
+function dawnHostResult(overrides: Record<string, unknown> = {}) {
+  return {
+    matched: true, ok: true, message: "Dawn 当前模式：已暂停，修订 7。",
+    response: dawnHostReceipt(), stateUnknown: false, ...overrides,
+  };
+}
+
 describe("AssistantHost", () => {
   it("claims and settles bounded conversation notices only through main-owned RPC", async () => {
     const { host, fetchImpl } = fixture({ graceful: true, conversationSubscriptions: true });
@@ -117,6 +128,104 @@ describe("AssistantHost", () => {
     await expect(host.request(request)).resolves.toEqual(status);
     fetchImpl.mockResolvedValueOnce(Response.json({ ...status, nativeSubmissionReceiptVersion: 1 }));
     await expect(host.request(request)).resolves.toMatchObject({ submissionReceiptVersion: 1 });
+    await host.stop();
+  });
+
+  it("posts exactly one closed Dawn command to the fixed control endpoint", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    fetchImpl.mockClear();
+    const request = { operation: "dawnControl" as const,
+      text: "/dawn guide 先检查当前页面；不要执行 /dawn pause。\n保留 $(touch /tmp/pwned) 原文" };
+    const result = dawnHostResult({ response: dawnHostReceipt({ mode: "manual", guidance: "先检查当前页面" }) });
+    fetchImpl.mockResolvedValueOnce(Response.json(result));
+    await expect(host.request(request)).resolves.toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe("http://127.0.0.1:12345/api/assistant/dawn/control");
+    expect(options?.method).toBe("POST");
+    expect(options?.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(JSON.parse(String(options?.body))).toEqual({ text: request.text });
+    await host.stop();
+  });
+
+  it("rejects non-command Dawn text, extra fields and oversized input before any HTTP call", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    const before = fetchImpl.mock.calls.length;
+    for (const payload of [
+      {}, { operation: "dawnControl" }, { operation: "dawnControl", text: null },
+      { operation: "dawnControl", text: true }, { operation: "dawnControl", text: "" },
+      { operation: "dawnControl", text: "普通聊天" }, { operation: "dawnControl", text: "请执行 /dawn pause" },
+      { operation: "dawnControl", text: "/dawnx pause" }, { operation: "dawnControl", text: "/dawn pause", action: "takeover" },
+      { operation: "dawnControl", text: "/dawn pause", projectId: "other" },
+      { operation: "dawnControl", text: "/dawn pause", expectedRevision: 0 },
+      { operation: "dawnControl", text: "/dawn guide " + "字".repeat(64_000) },
+    ]) await expect(host.request(payload as unknown as AssistantHostRequest)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(fetchImpl).toHaveBeenCalledTimes(before);
+    await host.stop();
+  });
+
+  it("validates Dawn receipts atomically and never retries a malformed response", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    const before = fetchImpl.mock.calls.length;
+    const valid = dawnHostResult();
+    for (const invalid of [
+      { ...valid, extra: true }, { ...valid, matched: false }, { ...valid, ok: true, stateUnknown: true },
+      { ...valid, message: "" }, { ...valid, message: "坏\u0000消息" }, { ...valid, message: "字".repeat(4_097) },
+      { ...valid, response: null }, { ...valid, response: [] }, { ...valid, response: { ...dawnHostReceipt(), ok: false } },
+      { ...valid, response: { ...dawnHostReceipt(), mode: "running" } },
+      { ...valid, response: { ...dawnHostReceipt(), revision: -1 } },
+      { ...valid, response: { ...dawnHostReceipt(), guidance: 7 } },
+      { ...valid, response: { ...dawnHostReceipt(), active: "坏\u0000活动" } },
+      { ...valid, response: { ...dawnHostReceipt(), error: "字".repeat(501) } },
+      { ...valid, response: { ...dawnHostReceipt(), "bad-key": 1 } },
+    ]) {
+      fetchImpl.mockResolvedValueOnce(Response.json(invalid));
+      await expect(host.request({ operation: "dawnControl", text: "/dawn pause" }))
+        .rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+    }
+    expect(fetchImpl).toHaveBeenCalledTimes(before + 15);
+    fetchImpl.mockResolvedValueOnce(Response.json({ detail: { code: "ASSISTANT_DAWN_COMMAND_REQUIRED" } }, { status: 422 }));
+    await expect(host.request({ operation: "dawnControl", text: "/dawn" })).rejects.toThrow("ASSISTANT_DAWN_COMMAND_REQUIRED");
+    await host.stop();
+  });
+
+  it("passes a valid state-unknown mutation receipt through once without replaying the write", async () => {
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    fetchImpl.mockClear();
+    const result = {
+      matched: true, ok: false, message: "Dawn 变更结果状态不明，请先复查状态（/dawn status），不要重发本次请求。",
+      response: dawnHostReceipt({ ok: false, error: "timeout" }), stateUnknown: true,
+    };
+    fetchImpl.mockResolvedValueOnce(Response.json(result));
+    await expect(host.request({ operation: "dawnControl", text: "/dawn takeover" })).resolves.toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({ text: "/dawn takeover" });
+    await host.stop();
+  });
+
+  it("bounds a Dawn control RPC with one 30 second mutation budget and never replays on timeout", async () => {
+    vi.useFakeTimers();
+    const { host, fetchImpl } = fixture({ graceful: true });
+    await host.start();
+    const before = fetchImpl.mock.calls.length;
+    fetchImpl.mockImplementationOnce(async (_url, init) => await new Promise<Response>((_done, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("transport-secret")), { once: true });
+    }));
+    const pending = host.request({ operation: "dawnControl", text: "/dawn resume" })
+      .catch((error: unknown) => error);
+    let settled = false;
+    void pending.then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const failure = await pending;
+    expect(failure).toBeInstanceOf(HostError);
+    expect((failure as HostError).code).toBe("ASSISTANT_REQUEST_TIMEOUT");
+    expect(fetchImpl).toHaveBeenCalledTimes(before + 1);
     await host.stop();
   });
 

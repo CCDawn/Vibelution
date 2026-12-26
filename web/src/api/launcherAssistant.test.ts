@@ -16,6 +16,8 @@ import {
   getLauncherAssistantUsageSummary,
   updateLauncherAssistantQueuedTurn, removeLauncherAssistantQueuedTurn, sendNowLauncherAssistantQueuedTurn,
   LAUNCHER_ASSISTANT_CONTROL_CONTINUATION_MESSAGE,
+  controlLauncherAssistantDawn, LauncherAssistantDawnError, parseLauncherAssistantDawnInput,
+  validLauncherAssistantDawnResult,
 } from "./launcherAssistant";
 import type { SessionToolApprovalRequest } from "./types";
 
@@ -979,4 +981,145 @@ it("submits only exact report IDs and requires a native marked confirmation", as
   await expect(markLauncherConversationReportsRead([id])).resolves.toBeUndefined();
   expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "readConversationReports", eventIds: [id] });
   await expect(markLauncherConversationReportsRead([id])).rejects.toThrow("ASSISTANT_RESPONSE_INVALID");
+});
+
+function dawnReceipt(overrides: Record<string, unknown> = {}) {
+  return { ok: true, revision: 7, mode: "paused", guidance: "先确认当前页面", active: "dawn-task-1", ...overrides };
+}
+
+function dawnResult(overrides: Record<string, unknown> = {}) {
+  return {
+    matched: true, ok: true, message: "Dawn 当前模式：已暂停，修订 7。",
+    response: dawnReceipt(), stateUnknown: false, ...overrides,
+  };
+}
+
+describe("Launcher Dawn operator command parser", () => {
+  it.each(["", "普通聊天", "请帮我执行 /dawn pause", "/dawnpause", "/dawnx pause", "模型输出：/dawn takeover",
+    "第一行\n/dawn resume", "```\n/dawn return\n```", "`/dawn pause`"])("leaves ordinary or quoted text as chat: %j", text => {
+    expect(parseLauncherAssistantDawnInput(text)).toEqual({ kind: "chat" });
+  });
+
+  it.each([null, undefined, 7, true, [], {}, { text: "/dawn pause" }])("never treats non-text input as a command: %j", value => {
+    expect(parseLauncherAssistantDawnInput(value)).toEqual({ kind: "chat" });
+  });
+
+  it.each(["status", "pause", "resume", "takeover", "return"] as const)("normalizes only the explicit %s command", action => {
+    expect(parseLauncherAssistantDawnInput(`  /dawn ${action}\n`)).toEqual({ kind: "command", action, text: `/dawn ${action}` });
+  });
+
+  it("preserves Chinese guidance verbatim, including embedded slash-command text and shell metacharacters", () => {
+    const guidance = '先确认当前页面；不要执行 /dawn pause。\n保留 "$(touch /tmp/pwned)" 与 `id`，继续原任务。';
+    expect(parseLauncherAssistantDawnInput(`  /dawn guide ${guidance}  `)).toEqual({
+      kind: "command", action: "guide", text: `/dawn guide ${guidance}`, guidance,
+    });
+    expect(parseLauncherAssistantDawnInput(`/dawn guide ${"长".repeat(500)}`)).toMatchObject({ kind: "command", action: "guide" });
+  });
+
+  it.each(["/dawn", "/dawn status extra", "/dawn pause now", "/dawn pause; touch /tmp/pwned",
+    "/dawn resume\nother", "/dawn takeover --force", "/dawn return now", "/dawn unknown",
+    "/dawn guide", "/dawn guide   ", `/dawn guide ${"长".repeat(501)}`, "/dawn guide 好\u0000坏",
+    "/dawn guide 好\u001b坏", "/dawn guide 好\u007f坏"])("rejects malformed command without falling back to chat: %j", text => {
+    expect(parseLauncherAssistantDawnInput(text)).toMatchObject({ kind: "invalid" });
+  });
+});
+
+describe("Launcher Dawn control bridge", () => {
+  it("uses one closed IPC operation for status, normalizes the command and makes no HTTP request", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce(dawnResult());
+    const fetchMock = vi.fn(() => { throw new Error("HTTP forbidden"); });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke }); vi.stubGlobal("fetch", fetchMock);
+    await expect(controlLauncherAssistantDawn("  /dawn status\n")).resolves.toEqual(dawnResult());
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "dawnControl", text: "/dawn status" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps guidance text in one bounded field without adding action, revision, project or shell arguments", async () => {
+    const guidance = '先检查页面；不要运行 "$(whoami)" 或 `id`。\n继续原任务 /dawn pause';
+    const expected = dawnResult({ message: "Dawn 已发送指导。", response: dawnReceipt({ mode: "manual", guidance }) });
+    const invoke = vi.fn().mockResolvedValueOnce(expected);
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(controlLauncherAssistantDawn(`/dawn guide ${guidance}`)).resolves.toEqual(expected);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "dawnControl", text: `/dawn guide ${guidance}` });
+  });
+
+  it("returns an explicit state-unknown receipt once and never retries the mutation", async () => {
+    const uncertain = {
+      matched: true, ok: false, message: "Dawn 变更结果状态不明，请先复查状态（/dawn status），不要重发本次请求。",
+      response: dawnReceipt({ ok: false, error: "timeout" }), stateUnknown: true,
+    };
+    const invoke = vi.fn().mockResolvedValueOnce(uncertain);
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(controlLauncherAssistantDawn("/dawn takeover")).resolves.toEqual(uncertain);
+    expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "dawnControl", text: "/dawn takeover" });
+  });
+
+  it("rejects ordinary chat and malformed commands locally before touching IPC", async () => {
+    const invoke = vi.fn(); vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    for (const text of ["普通聊天", "请执行 /dawn pause", "/dawn pause now", "/dawn guide "]) {
+      await expect(controlLauncherAssistantDawn(text)).rejects.toMatchObject({ name: "LauncherAssistantRejectedError" });
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(["ASSISTANT_REQUEST_INVALID", "ASSISTANT_NOT_READY", "ASSISTANT_SENDER_FORBIDDEN", "ASSISTANT_HOST_UNAVAILABLE"])(
+    "classifies %s as a definite pre-send mutation rejection with no replay", async code => {
+      const invoke = vi.fn().mockRejectedValueOnce(new Error(`Error invoking remote method 'assistant:request': Error: ${code}`));
+      vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+      await expect(controlLauncherAssistantDawn("/dawn pause")).rejects.toMatchObject({
+        name: "LauncherAssistantDawnError", stateUnknown: false, message: "Dawn 指令未发送，请稍后重试。",
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+    });
+
+  it("classifies the backend command-required rejection as definite and labels status failures honestly", async () => {
+    const invoke = vi.fn().mockRejectedValueOnce(new Error("ASSISTANT_DAWN_COMMAND_REQUIRED"))
+      .mockRejectedValueOnce(new Error("ASSISTANT_REQUEST_TIMEOUT"));
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(controlLauncherAssistantDawn("/dawn pause")).rejects.toMatchObject({ stateUnknown: false });
+    await expect(controlLauncherAssistantDawn("/dawn status")).rejects.toMatchObject({
+      name: "LauncherAssistantDawnError", stateUnknown: false, message: "Dawn 状态查询失败，请稍后重试。",
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["ASSISTANT_REQUEST_TIMEOUT", "ASSISTANT_TRANSPORT_FAILED", "ASSISTANT_HTTP_FAILED", "socket exploded"])(
+    "keeps %s on a mutation explicitly unknown, preserves the draft decision and makes only one call", async code => {
+      const invoke = vi.fn().mockRejectedValueOnce(new Error(code));
+      vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+      const error = await controlLauncherAssistantDawn("/dawn resume").catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(LauncherAssistantDawnError);
+      expect(error).toMatchObject({ stateUnknown: true, message: expect.stringContaining("不要重发") });
+      expect(invoke).toHaveBeenCalledExactlyOnceWith({ operation: "dawnControl", text: "/dawn resume" });
+    });
+
+  it("rejects an invalid receipt without retrying, treating non-status invalid replies as state unknown", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ ...dawnResult(), extra: true }).mockResolvedValueOnce({ ...dawnResult(), extra: true });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(controlLauncherAssistantDawn("/dawn pause")).rejects.toMatchObject({ stateUnknown: true, message: expect.stringContaining("回执无效") });
+    await expect(controlLauncherAssistantDawn("/dawn status")).rejects.toMatchObject({ stateUnknown: false, message: "Dawn 状态回执无效，请稍后重试。" });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts only bounded closed Dawn results and allows safe additive receipt fields", () => {
+    const valid = dawnResult();
+    expect(validLauncherAssistantDawnResult(valid)).toBe(true);
+    expect(validLauncherAssistantDawnResult({ ...valid, response: { ...dawnReceipt(), futureField: "future" } })).toBe(true);
+    expect(validLauncherAssistantDawnResult({ matched: true, ok: false, message: "格式错误", response: null, stateUnknown: false })).toBe(true);
+    for (const invalid of [
+      null, [], "value", { ...valid, extra: true }, { ...valid, matched: false }, { ...valid, matched: "true" },
+      { ...valid, ok: "true" }, { ...valid, stateUnknown: "false" }, { ...valid, ok: true, stateUnknown: true },
+      { ...valid, message: "" }, { ...valid, message: "坏\u0000消息" }, { ...valid, message: "字".repeat(4_097) },
+      { ...valid, response: null }, { ...valid, response: { ...dawnReceipt(), ok: false } },
+      { ...valid, response: [] }, { ...valid, response: { ...dawnReceipt(), extraUnsafe: { path: "/private" } } },
+      { ...valid, response: { ...dawnReceipt(), "bad-key": 1 } }, { ...valid, response: { ...dawnReceipt(), mode: "running" } },
+      { ...valid, response: { ...dawnReceipt(), revision: -1 } }, { ...valid, response: { ...dawnReceipt(), revision: 1.5 } },
+      { ...valid, response: { ...dawnReceipt(), revision: Number.MAX_SAFE_INTEGER + 1 } },
+      { ...valid, response: { ...dawnReceipt(), guidance: "字".repeat(4_001) } },
+      { ...valid, response: { ...dawnReceipt(), active: "字".repeat(2_001) } },
+      { ...valid, response: { ...dawnReceipt(), active: "坏\u0000活动" } },
+      { ...valid, response: { ...dawnReceipt(), error: "字".repeat(501) } },
+      { ...valid, response: { ...dawnReceipt(), error: "坏\u0000错误" } },
+    ]) expect(validLauncherAssistantDawnResult(invalid)).toBe(false);
+  });
 });

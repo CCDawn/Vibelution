@@ -9,7 +9,7 @@ import type { AssistantHostRequest } from "../src/assistant/assistantHost.js";
  * member missing from this list, so a new host verb cannot land silently.
  */
 const HOST_REQUEST_OPERATIONS: readonly AssistantHostRequest["operation"][] = [
-  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "setModel", "setManagementPermissionPreset", "budgetParameters", "setBudgetParameters", "usageSummary",
+  "previewTaskCleanup", "executeTaskCleanup", "teamRuns", "setModel", "setManagementPermissionPreset", "dawnControl", "budgetParameters", "setBudgetParameters", "usageSummary",
   "detail", "submissionReceipt", "status", "dispatches", "config", "approvals", "assistantAvatar", "readConversationReports",
   "resolveApproval", "previewDispatchApproval", "declineDispatchApproval", "decideDispatchApproval",
   "send", "uploadAttachment", "upload_attachment", "readAttachment", "stop", "updateQueuedTurn", "removeQueuedTurn", "sendNowQueuedTurn", "continue", "switchHead", "regenerate", "guidance",
@@ -159,6 +159,42 @@ describe("Launcher assistant private bridge", () => {
     expect(owner.host.start).not.toHaveBeenCalled();
     await expect(invokeAssistant(event, { operation: "setModel", modelId: "local/model" }, owner)).resolves.toEqual({ accepted: true });
     expect(owner.host.request).toHaveBeenCalledExactlyOnceWith({ operation: "setModel", modelId: "local/model" });
+  });
+  it("admits only one bounded Dawn command text from the owned frame and never replays a failed write", async () => {
+    const { owner, event } = setup();
+    const request = { operation: "dawnControl", text: "/dawn guide 先检查当前页面；不要执行 /dawn pause。" } as const;
+    for (const payload of [
+      { operation: "dawnControl" }, { operation: "dawnControl", text: null }, { operation: "dawnControl", text: true },
+      { operation: "dawnControl", text: "" }, { operation: "dawnControl", text: "普通聊天" },
+      { operation: "dawnControl", text: "请执行 /dawn pause" }, { operation: "dawnControl", text: "/dawnx pause" },
+      { operation: "dawnControl", text: "/dawn pause", action: "takeover" },
+      { operation: "dawnControl", text: "/dawn pause", projectId: "other" },
+      { operation: "dawnControl", text: "/dawn pause", expectedRevision: 0 },
+      { operation: "dawnControl", text: "/dawn guide " + "x".repeat(64_001) },
+    ]) await expect(invokeAssistant(event, payload, owner)).rejects.toThrow("ASSISTANT_REQUEST_INVALID");
+    expect(owner.host.start).not.toHaveBeenCalled();
+    expect(owner.host.request).not.toHaveBeenCalled();
+    await expect(invokeAssistant({ ...event, sender: {} }, request, owner)).rejects.toThrow("ASSISTANT_SENDER_FORBIDDEN");
+    expect(owner.host.start).not.toHaveBeenCalled();
+    await expect(invokeAssistant(event, request, owner)).resolves.toEqual({ accepted: true });
+    expect(owner.host.request).toHaveBeenCalledExactlyOnceWith(request);
+    owner.host.request.mockRejectedValueOnce(new Error("ASSISTANT_REQUEST_TIMEOUT"));
+    await expect(invokeAssistant(event, request, owner)).rejects.toThrow("ASSISTANT_REQUEST_TIMEOUT");
+    expect(owner.host.start).toHaveBeenCalledTimes(2);
+    expect(owner.host.request).toHaveBeenCalledTimes(2);
+  });
+  it("waits for full host recovery before dispatching a Dawn command", async () => {
+    vi.useFakeTimers();
+    const { owner, event } = setup();
+    let release!: (value: unknown) => void;
+    owner.host.start.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+    const request = { operation: "dawnControl", text: "/dawn status" } as const;
+    const pending = invokeAssistant(event, request, owner);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(owner.host.request).not.toHaveBeenCalled();
+    release({});
+    await expect(pending).resolves.toEqual({ accepted: true });
+    expect(owner.host.request).toHaveBeenCalledExactlyOnceWith(request);
   });
   it("admits only the fixed assistant avatar operation from the owned frame", async () => {
     const { owner, event } = setup();

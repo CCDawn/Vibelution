@@ -206,6 +206,11 @@ class Message(BaseModel):
         return self
 
 
+class DawnUserCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(min_length=1, max_length=64000)
+
+
 class AttachmentRead(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     artifactId: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z0-9_.-]+$")
@@ -2007,6 +2012,16 @@ def create_app(*, native, token: str, dispatch=None, main_control=None, history_
             return native.submit(payload.message, payload.requestId)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/assistant/dawn/control")
+    def dawn_control_command(payload: DawnUserCommand, request: Request):
+        if request.query_params:
+            raise HTTPException(422, detail="Invalid Dawn command request")
+        from .dawn_control import handle_launcher_user_text
+        result = handle_launcher_user_text(payload.text)
+        if result is None:
+            raise HTTPException(422, detail={"code": "ASSISTANT_DAWN_COMMAND_REQUIRED"})
+        return JSONResponse(result.to_dict(), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/assistant/messages/receipt")
     def submission_receipt(request: Request, response: Response,
