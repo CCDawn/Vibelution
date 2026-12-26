@@ -92,14 +92,14 @@ def package(cycle, batch, child, parent, evaluation, facts, cases, source):
     return digest(canonical(manifest))
 
 
-def authorize(ledger, child, admission, spec, check):
+def authorize(ledger, child, admission, spec, check, *, title, executor):
     """Only register the exact reviewed spec. No generic auto-approval."""
     rid = {"team_id": "dawn", "round_id": child}
     lead = Actor(admission["agent"], Role.RESEARCH_LEAD)
-    require(lead.actor_id not in (AUTHOR.actor_id, EXECUTOR.actor_id), "invalid role")
+    require(lead.actor_id not in (AUTHOR.actor_id, executor.actor_id), "invalid role")
     current = ledger.get_round(**rid)
     require(
-        current["title"] == TITLE and current["status"] in ("draft", "ready"),
+        current["title"] == title and current["status"] in ("draft", "ready"),
         "unexpected round",
     )
     items = ledger.list_experiments(**rid)
@@ -123,7 +123,7 @@ def authorize(ledger, child, admission, spec, check):
         **rid,
         actor=AUTHOR,
         idempotency_key="binding-spec-" + child,
-        title=TITLE,
+        title=title,
         spec=spec,
     )["aggregateId"]
     ids = {"team_id": "dawn", "experiment_id": eid}
@@ -161,10 +161,6 @@ def step(
     pin,
     adapter_pin,
 ):
-    root = folder.parent
-    out = root / "dispatch/continuation"
-    handoff = read(path)
-    child = handoff["nextRoundId"]
     revision = evaluation["revision"]
     require(
         ticket["kind"] == "completed_training"
@@ -173,13 +169,76 @@ def step(
         and eligible(evaluation["route"]),
         "ineligible diagnosis",
     )
+
+    def prepare():
+        facts, excluded = audit.verify(folder, ticket, evaluation)
+        return facts, audit.design(facts, excluded)
+
+    return schedule(
+        cycle,
+        folder,
+        path,
+        project,
+        proposal,
+        evaluation,
+        control,
+        state,
+        check,
+        pin,
+        adapter_pin,
+        prepare=prepare,
+    )
+
+
+def schedule(
+    cycle,
+    folder,
+    path,
+    project,
+    proposal,
+    evaluation,
+    control,
+    state,
+    check,
+    pin,
+    adapter_pin,
+    *,
+    prepare,
+    priority=False,
+):
+    """One lease, one reviewed package, one irreversible dispatch."""
+    title, method, executor, build, pack, recount = (
+        TITLE,
+        METHOD,
+        EXECUTOR,
+        worker.prepare,
+        package,
+        audit.summarize,
+    )
+    if priority:
+        from scripts import research_dawn_decisive as study
+
+        title, method, executor, build, pack, recount = (
+            study.TITLE,
+            study.METHOD,
+            study.EXECUTOR,
+            study.probe.prepare,
+            study.package,
+            study.audit.summarize,
+        )
+    root = folder.parent
+    out = root / "dispatch/continuation"
+    handoff = read(path)
+    child = handoff["nextRoundId"]
+    revision = evaluation["revision"]
     check()
     if child and (out / f"binding-issued-{child}.json").exists():
-        return settled(cycle, out, child, path, control, state, check)
+        return settled(
+            cycle, out, child, path, control, state, check, recount, executor, priority
+        )
     if state["active"] or state["revision"] != revision:
         return {"state": "superseded"}
-    facts, excluded = audit.verify(folder, ticket, evaluation)
-    cases = audit.design(facts, excluded)
+    facts, cases = prepare()
     worker.installed(pin)
     ledger = ResearchLedgerService(path.parent / "ledger.sqlite3")
 
@@ -206,14 +265,14 @@ def step(
                 for x in ledger.list_rounds(team_id="dawn", project_id=project)
                 if x["status"] not in ("completed", "closed")
                 and (x["status"] != "draft" or x["createdAt"] >= prior["createdAt"])
-                and (x["title"] != TITLE or x["createdBy"] != cycle.OWNER.actor_id)
+                and (x["title"] != title or x["createdBy"] != cycle.OWNER.actor_id)
             ]
             if other or (root / next_batch(folder.name)).exists():
                 return {"state": "external_owner"}
             draft = dict(
                 proposal,
-                title=TITLE,
-                question=METHOD,
+                title=title,
+                question=method,
                 falsifier="预注册条件不满足即停。",
             )
             return cycle.bind(ledger, project, draft, handoff, path, check)
@@ -227,19 +286,28 @@ def step(
     current = ledger.get_round(team_id="dawn", round_id=child)
     require(
         current["createdBy"] == cycle.OWNER.actor_id
-        and current["title"] == TITLE
+        and current["title"] == title
         and current["projectId"] == project,
         "foreign child",
     )
-    program, source = worker.prepare(pin, child, cases)
+    program, source = build(pin, child, cases)
     with locked():
-        sha = package(cycle, batch, child, proposal, evaluation, facts, cases, source)
+        sha = pack(cycle, batch, child, proposal, evaluation, facts, cases, source)
     marker = out / f"preflight-{child}-{revision}-{sha}.json"
     fresh = not marker.exists()
     review = cycle.review_package(
-        folder, batch, child, revision, adapter_pin, out, check
+        folder,
+        batch,
+        child,
+        revision,
+        adapter_pin,
+        out,
+        check,
+        **({"sealed": True} if priority else {}),
     )
-    if review["action"] != "diagnose":
+    if review["action"] not in (
+        ("diagnose", "verify", "main") if priority else ("diagnose",)
+    ):
         return {"state": "review_hold", "child": child}
     if fresh:
         return {"state": "release_reviewed", "child": child}
@@ -247,37 +315,39 @@ def step(
         return {"state": "waiting_idle_gpu", "child": child}
     with locked():
         require(
-            audit.verify(folder, ticket, evaluation) == (facts, excluded),
+            prepare() == (facts, cases),
             "evidence changed",
         )
         require(
-            package(cycle, batch, child, proposal, evaluation, facts, cases, source)
+            pack(cycle, batch, child, proposal, evaluation, facts, cases, source)
             == sha,
             "release changed",
         )
         admission = read(root / f"dispatch/control.db.reviews/{child}.{revision}.json")
         require(
-            admission["action"] == "diagnose"
+            admission["action"] == review["action"]
             and admission["verdict"] == "accept"
             and admission["release"] == sha
             and admission["round"] == child
             and admission["revision"] == revision
-            and admission["classification"] == "diagnose"
+            and admission["classification"] == review["action"]
             and admission["agent"] != admission["review_agent"]
             and admission["session"] != admission["review_session"],
             "missing independent release review",
         )
         spec = {
-            "operation": "dawn-binding-frozen-v1",
+            "operation": "dawn-decisive-v1" if priority else "dawn-binding-frozen-v1",
             "parent": proposal["parent"],
             "release": sha,
             "source": source["program"],
             "review": admission["review"],
-            "training": False,
+            "training": priority,
             "promote": False,
             "rental": False,
         }
-        exp = authorize(ledger, child, admission, spec, check)
+        exp = authorize(
+            ledger, child, admission, spec, check, title=title, executor=executor
+        )
         record = {
             "child": child,
             "release": sha,
@@ -297,29 +367,33 @@ def step(
         require(ledger.get_experiment(**ids) == exp, "experiment changed")
         ledger.start_round(
             **rid,
-            actor=EXECUTOR,
+            actor=executor,
             idempotency_key="binding-start-" + child,
             expected_revision=ledger.get_round(**rid)["revision"],
         )
         check()
         ledger.start_experiment(
             **ids,
-            actor=EXECUTOR,
+            actor=executor,
             idempotency_key="binding-run-" + child,
             expected_revision=exp["revision"],
         )
         check()
     result = worker.execute(pin, child, program, source["program"])
     cycle.publish(batch / "result.json", result)
-    summary = audit.summarize(cases, result)
+    summary = recount(cases, result)
     cycle.publish(
         out / f"binding-result-{child}.json",
         {"record": record, "summary": summary, "result": digest(canonical(result))},
     )
-    return settled(cycle, out, child, path, control, state, check)
+    return settled(
+        cycle, out, child, path, control, state, check, recount, executor, priority
+    )
 
 
-def settled(cycle, out, child, path, control, state, check):
+def settled(
+    cycle, out, child, path, control, state, check, recount, executor, priority
+):
     """Ambiguous issue never sends again. Finish only after durable result + ledger receipt."""
     marker = read(out / f"binding-issued-{child}.json")
     receipt = out / f"binding-result-{child}.json"
@@ -345,14 +419,14 @@ def settled(cycle, out, child, path, control, state, check):
     questions = read(batch / "questions.json", manifest["files"]["questions.json"])[
         "cases"
     ]
-    require(audit.summarize(questions, result) == completed["summary"], "summary drift")
+    require(recount(questions, result) == completed["summary"], "summary drift")
     ledger = ResearchLedgerService(path.parent / "ledger.sqlite3")
     ids = {"team_id": "dawn", "experiment_id": marker["experiment"]}
     item = ledger.get_experiment(**ids)
     require(
         item["roundId"] == child
         and item["specDigest"] == marker["specDigest"]
-        and item["executedBy"] == EXECUTOR.actor_id,
+        and item["executedBy"] == executor.actor_id,
         "wrong executor",
     )
     if item["status"] == "running":
@@ -363,7 +437,7 @@ def settled(cycle, out, child, path, control, state, check):
         check()
         ledger.submit_experiment_for_review(
             **ids,
-            actor=EXECUTOR,
+            actor=executor,
             idempotency_key="binding-submit-" + child,
             expected_revision=item["revision"],
         )
@@ -396,7 +470,9 @@ def settled(cycle, out, child, path, control, state, check):
             ledger.get_experiment(**ids)["status"] == "awaiting_review",
             "already reviewed",
         )
-        publish_package(cycle, path.parent, batch, marker, manifest, completed)
+        publish_package(
+            cycle, path.parent, batch, marker, manifest, completed, priority
+        )
         check()
         cycle.publish(
             path,
@@ -415,7 +491,7 @@ def settled(cycle, out, child, path, control, state, check):
     return {"state": "awaiting_review", "child": child, "result": completed["result"]}
 
 
-def publish_package(cycle, team, batch, marker, manifest, completed):
+def publish_package(cycle, team, batch, marker, manifest, completed, priority):
     """Expose only named evidence; private locations stay outside the public index."""
     child = marker["child"]
     eid = marker["experiment"]
@@ -424,6 +500,9 @@ def publish_package(cycle, team, batch, marker, manifest, completed):
         "release.json": marker["release"],
         "result.json": completed["result"],
     }
+    if priority:
+        cycle.publish(batch / "measurement.json", completed["summary"])
+        hashes["measurement.json"] = digest(canonical(completed["summary"]))
     kinds = {
         "questions.json": "data",
         "result.json": "metrics",
@@ -464,7 +543,11 @@ def publish_package(cycle, team, batch, marker, manifest, completed):
             "teamId": "dawn",
             "roundId": child,
             "experiments": [
-                {"experimentId": eid, "mode": "evaluation", "entries": entries}
+                {
+                    "experimentId": eid,
+                    "mode": "training" if priority else "evaluation",
+                    "entries": entries,
+                }
             ],
         },
     )

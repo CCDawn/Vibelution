@@ -1,0 +1,229 @@
+"""Real control and ledger, with a stubbed worker and independent reviewer."""
+
+from copy import deepcopy
+
+import pytest
+
+from core.research.workflow.dawn_continuation import digest, read
+from core.research.workflow.dawn_decisive_data import make_cases
+from scripts import research_dawn_continuation as cycle
+from scripts import research_dawn_decisive as study
+from tests.test_dawn_continuation import put, seed
+
+
+def example(cases):
+    def scores(symbol):
+        return [float(k == symbol) for k in study.audit.LETTERS]
+
+    fit = cases["fit"]
+    test = cases["test"]
+    return {
+        "unchanged": 115,
+        "updates": 32,
+        "change": 1,
+        "gradients": [[0.1, 0.1]] * 32,
+        "fit": [r["id"] for r in fit],
+        "test": [
+            {
+                "id": r["id"],
+                "delta": 0.2,
+                **{
+                    k: scores(r["foil"] if k in ("wrong", "swapped") else r["gold"])
+                    for k in study.audit.ARMS
+                },
+            }
+            for r in test
+        ],
+        "history": [
+            {"step": step, "scores": [[scores(r["gold"])] * 2 for r in fit]}
+            for step in (0, 16, 32)
+        ],
+    }
+
+
+@pytest.fixture
+def stage(tmp_path, monkeypatch):
+    team, ledger, folder, control, _ = seed(tmp_path)
+    calls = []
+    request = {
+        "parent": read(team / "automation.json")["roundId"],
+        "operation": "dawn-decisive-v1",
+        "revision": 3,
+        "batch": folder.name,
+        "knowledge": "k",
+        "evidence": "c" * 64,
+    }
+    pin = put(tmp_path / "dispatch/priority.json", **request)
+    put(tmp_path / "dispatch/active-return.json", round="rnd_" + "f" * 32)
+    assert control.handle(
+        {
+            "action": "guide",
+            "guidance": study.GUIDANCE,
+            "expectedRevision": 2,
+            "requestId": "test",
+        }
+    )["ok"]
+    cases = make_cases("test", set())
+    monkeypatch.setattr(study, "design", lambda *_: ({}, cases))
+    monkeypatch.setattr(cycle, "recent", lambda *_: [])
+    monkeypatch.setattr(study.probe.worker, "installed", lambda *_: None)
+    monkeypatch.setattr(
+        study.probe, "prepare", lambda *_: ("fixed", {"program": "1" * 64})
+    )
+    monkeypatch.setattr(study.probe.worker, "idle", lambda *_: True)
+
+    def review(folder, batch, child, revision, pin, out, check, *, sealed):
+        assert sealed
+        sha = digest((batch / "release.json").read_bytes())
+        marker = out / f"preflight-{child}-{revision}-{sha}.json"
+        if not marker.exists():
+            calls.append("review")
+            put(
+                tmp_path / f"dispatch/control.db.reviews/{child}.{revision}.json",
+                round=child,
+                revision=revision,
+                release=sha,
+                agent="lead",
+                review_agent="review",
+                session="a",
+                review_session="b",
+                action="diagnose",
+                classification="diagnose",
+                verdict="accept",
+                review="1" * 64,
+                subject="2" * 64,
+                evidence="3" * 64,
+            )
+            put(marker, action="diagnose")
+        return read(marker)
+
+    def execute(pin, child, program, sha):
+        calls.append("execute")
+        assert cycle.status(control)["active"] == child
+        assert ledger.get_round(team_id="dawn", round_id=child)["status"] == "running"
+        return {"source": sha, "round": child, **example(cases)}
+
+    monkeypatch.setattr(cycle, "review_package", review)
+    monkeypatch.setattr(study.probe.worker, "execute", execute)
+
+    def run():
+        return cycle.run(
+            tmp_path,
+            team,
+            execute=True,
+            adapter_pin="adapter",
+            binding_pin="engine",
+            priority_pin=pin,
+        )
+
+    return run, calls, team, control
+
+
+def test_authorized_once(stage, monkeypatch):
+    run, calls, team, control = stage
+    child = run()["child"]
+    assert run()["state"] == "release_reviewed"
+    monkeypatch.setattr(study.probe.worker, "idle", lambda *_: False)
+    assert run()["state"] == "waiting_idle_gpu"
+    monkeypatch.setattr(study.probe.worker, "idle", lambda *_: True)
+    assert run()["state"] == run()["state"] == "awaiting_review"
+    assert calls == ["review", "execute"]
+    assert cycle.status(control)["active"] is None
+    assert read(team / "automation.json")["roundId"] == child
+    exp = read(team / f"iteration-packages/{child}.json")["experiments"][0]
+    assert exp["mode"] == "training" and "measurement.json" in {
+        x["name"] for x in exp["entries"]
+    }
+
+
+def test_control_superseded(stage):
+    run, calls, _, control = stage
+    run()
+    run()
+    assert control.handle(
+        {
+            "action": "guide",
+            "guidance": "changed",
+            "expectedRevision": 3,
+            "requestId": "change",
+        }
+    )["ok"]
+    assert run()["state"] == "superseded"
+    assert calls == ["review"]
+
+
+def test_hold(stage, monkeypatch):
+    run, calls, _, _ = stage
+    run()
+    monkeypatch.setattr(cycle, "review_package", lambda *a, **k: {"action": "hold"})
+    assert run()["state"] == "review_hold"
+    assert not calls
+
+
+def test_lost_ack(stage, monkeypatch):
+    run, calls, _, _ = stage
+    run()
+    run()
+
+    def lose(*_):
+        calls.append("lost")
+        raise TimeoutError
+
+    monkeypatch.setattr(study.probe.worker, "execute", lose)
+    with pytest.raises(TimeoutError):
+        run()
+    assert run()["state"] == "reconcile"
+    assert calls == ["review", "lost"]
+
+
+def test_pins(stage, tmp_path):
+    run, calls, _, _ = stage
+    put(tmp_path / "dispatch/priority.json", operation="changed")
+    with pytest.raises(ValueError, match="digest"):
+        run()
+    assert not calls
+
+
+def test_recount():
+    cases = make_cases("audit", set())
+    data = example(cases)
+    stats = study.audit.summarize(cases, data)
+    assert stats["paired"]["right"] == {"net": 32, "wins": 32, "losses": 0, "p": 2**-31}
+    assert stats["both"]["right"] == 32 and stats["stable"]["ctm"]
+    assert study.audit.prediction([1, 1, 0, 0]) == "-"
+    for key, bad in (
+        ("unchanged", 114),
+        ("change", 0),
+        ("updates", 31),
+        ("test", data["test"][:-1]),
+        ("gradients", [[0, 0]] * 32),
+    ):
+        with pytest.raises(ValueError):
+            study.audit.summarize(cases, {**data, key: bad})
+    bad = deepcopy(data)
+    bad["history"][-1]["scores"][1][0] = [0] * 4
+    with pytest.raises(ValueError, match="premature"):
+        study.audit.summarize(cases, bad)
+    bad["test"][0]["right"][0] = float("nan")
+    with pytest.raises(ValueError, match="scores"):
+        study.audit.summarize(cases, bad)
+
+
+def test_blind_payload(monkeypatch):
+    worker = study.probe.worker
+    monkeypatch.setattr(
+        worker,
+        "installed",
+        lambda _: ("def run(mode,pr):\n pass\n" + worker.PROBE, None, {}),
+    )
+    code, _ = study.probe.prepare("pin", "child", make_cases("blind", set()))
+    import ast
+
+    request = ast.literal_eval(code.splitlines()[1].split("=", 1)[1])
+    assert all(
+        "gold" not in r and "foil" not in r and len(r["rightFacts"]) == 4
+        for r in request["test"]
+    )
+    assert len(request["fit"]) == 8 and all(
+        set(row) == {"gold", "id", "target"} for row in request["fit"]
+    )

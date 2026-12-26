@@ -285,10 +285,16 @@ def installed_review(folder, pin):
     return semantic_review, bridge
 
 
-def review_session(adapter, bridge, history, revision):
+def review_session(adapter, bridge, history, revision, *, sealed=False):
     # The workbench also routes “之前 … 意图” to recent image lookup. Keep the
     # signed subject and all evidence intact. Only reword the review instruction.
-    class TextReview(adapter.Review):
+    base = adapter.Review
+    if sealed:
+        from scripts.research_dawn_decisive import sealed_review
+
+        base = sealed_review(adapter)
+
+    class TextReview(base):
         def ask(self, role, prompt, title):
             if role == bridge.reviewer:
                 prompt = prompt.replace("按实际意图归类", "按实际目的归类")
@@ -356,7 +362,7 @@ def prepared_batch(root, child, parent_proof):
     return folder
 
 
-def review_package(folder, batch, child, revision, pin, out, check):
+def review_package(folder, batch, child, revision, pin, out, check, *, sealed=False):
     release = batch / "release.json"
     require(read(release)["round"] == child, "release for foreign round")
     sha = digest(release.read_bytes())
@@ -364,7 +370,9 @@ def review_package(folder, batch, child, revision, pin, out, check):
     if not marker.is_file():
         semantic_review, bridge = installed_review(folder, pin)
         check()
-        service = review_session(semantic_review, bridge, recent(folder), revision)
+        service = review_session(
+            semantic_review, bridge, recent(folder), revision, sealed=sealed
+        )
         route = service.prepare_release(batch, sha)
         check()
         require(digest(release.read_bytes()) == sha, "release changed during review")
@@ -474,7 +482,13 @@ def issue_package(ledger, batch, preflight, proposal, control, out, check):
 
 
 def tick(
-    root: Path, team: Path, *, execute=False, adapter_pin=None, binding_pin=None
+    root: Path,
+    team: Path,
+    *,
+    execute=False,
+    adapter_pin=None,
+    binding_pin=None,
+    priority_pin=None,
 ) -> dict:
     dispatch_dir = root / "dispatch"
     control_path = dispatch_dir / "control.db"
@@ -506,6 +520,22 @@ def tick(
         and handoff["completedLanes"] == handoff["totalLanes"] > 0,
         "incomplete handoff",
     )
+    if execute and priority_pin:
+        from scripts import research_dawn_decisive as decisive
+
+        result = decisive.priority(
+            sys.modules[__name__],
+            root,
+            path,
+            handoff,
+            control,
+            state,
+            priority_pin,
+            adapter_pin,
+            binding_pin,
+        )
+        if result is not None:
+            return result
     pin_path = dispatch_dir / "active-return.json"
     ticket = read(pin_path)
     parent = handoff["roundId"]
@@ -677,7 +707,13 @@ def tick(
 
 
 def run(
-    root: Path, team: Path, *, execute=False, adapter_pin=None, binding_pin=None
+    root: Path,
+    team: Path,
+    *,
+    execute=False,
+    adapter_pin=None,
+    binding_pin=None,
+    priority_pin=None,
 ) -> dict:
     if not execute:
         return tick(root, team)
@@ -690,6 +726,7 @@ def run(
                 execute=True,
                 adapter_pin=adapter_pin,
                 binding_pin=binding_pin,
+                priority_pin=priority_pin,
             )
             publish(directory / "continuation-status.json", result, replace=True)
             return result
@@ -709,6 +746,9 @@ def main() -> None:
         "--binding-pin",
         help="Opt in to the registered frozen binding engine by manifest digest",
     )
+    parser.add_argument(
+        "--priority-pin", help="SHA256 of a single operator-approved diagnostic request"
+    )
     args = parser.parse_args()
     print(
         json.dumps(
@@ -718,6 +758,7 @@ def main() -> None:
                 execute=args.execute,
                 adapter_pin=args.adapter_pin,
                 binding_pin=args.binding_pin,
+                priority_pin=args.priority_pin,
             )
         )
     )
