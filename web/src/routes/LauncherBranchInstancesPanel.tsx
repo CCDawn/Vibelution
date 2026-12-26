@@ -469,15 +469,13 @@ export function LauncherBranchInstancesPanel({
     const stoppable = canStopInstance(item, pendingOperation);
     const showRowStop = stoppable && !singleLifecycleButton;
     // Reachability (confirm dialog + dispatch) stays with canForceStopInstance.
-    // A row shown as stopped, with no live backend or window, does not offer
-    // force-stop. A live row keeps the red button. An in-flight row that
-    // already has one lifecycle button, and a verified-dead spawn, put it
-    // in the overflow menu.
+    // In a narrow list, move force stop away from routine actions. The row menu
+    // still identifies the target, and the dialog confirms it before dispatch.
     const forceStopTierValue = forceStopTier(item, pendingOperation);
     const forceStopMenuOnly = canForceStopInstance(item) && forceStopTierValue === "menu";
     const showForceStop = canForceStopInstance(item) && (forceStopTierValue === "danger" || forceStopTierValue === "secondary");
-    const showForceStopInline = showForceStop && !singleLifecycleButton;
-    const forceStopInMenu = forceStopMenuOnly || (showForceStop && singleLifecycleButton);
+    const showForceStopInline = showForceStop && !singleLifecycleButton && layout === "table";
+    const forceStopInMenu = forceStopMenuOnly || (showForceStop && !showForceStopInline);
     const requestOpen = () => {
       if (startBusy || admissionBlocked || openClickGuardsRef.current.has(item.id)) {
         return;

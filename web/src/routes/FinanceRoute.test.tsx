@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React, { act } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,12 +17,14 @@ import { fetchFinancialReportText } from "../api/financialReports";
 import { fetchFinancialReflection } from "../api/financialEvaluation";
 import { resetSessionDeleteTombstonesForTests } from "./sessionDeleteTombstone";
 import { queryKeys } from "../api/queryKeys";
+import { FetchJsonHttpError } from "../api/client";
 
 const nativeSubmit = vi.fn();
 let nativeMessages: SessionDetail["messages"] = [];
 let nativeTitle = "原生研究";
 let modelContextWindow = 128_000;
-let modelOptionsError = false;
+let modelOptionsError: Error | null = null;
+let shellLang: "zh" | "en" = "zh";
 let nativeStatus = "idle";
 let nativeBusy = false;
 let nativeStopping = false;
@@ -30,6 +32,16 @@ let nativeTerminalReason = "";
 let nativeLastTurnStatus = "";
 const researchModel: SessionLlmModelOption = { modelId: "research", modelRef: "provider/research", model: "research", label: "研究模型", providerId: "provider", providerLabel: "Provider", providerKind: "openai", apiKeyConfigured: true, missingApiKey: false, supportsReasoningEffort: true, reasoningEffortValues: ["low", "medium", "high"], reasoningEffortOptions: [], defaultReasoningEffort: "medium", isDefault: true };
 
+const unboundModelOptionsDetail = "当前会话的 Agent 尚未绑定对话模型。";
+function unboundModelOptionsError() {
+  return new FetchJsonHttpError(unboundModelOptionsDetail, {
+    status: 422,
+    details: { detail: unboundModelOptionsDetail },
+  });
+}
+function rejectedModelOptionsError(detail: string) {
+  return new FetchJsonHttpError(detail, { status: 422, details: { detail } });
+}
 vi.mock("../api/financialAssistant", () => ({ createFinancialAssistant: vi.fn(), listFinancialAssistants: vi.fn() }));
 vi.mock("../api/financialBacktests", async original => ({ ...await original<typeof import("../api/financialBacktests")>(), fetchAIBacktests: vi.fn(async () => ({ items: [], nextCursor: null })) }));
 vi.mock("../api/chat", () => ({ deleteChatSession: vi.fn(), fetchSessionDetail: vi.fn(), createChatSession: vi.fn(), querySessions: vi.fn() }));
@@ -49,6 +61,12 @@ vi.mock("../app/userActionTelemetry", () => ({ postUserActionObservation: vi.fn(
 vi.mock("./finance/FinancePortfolioResearch", () => ({ FinancePortfolioResearch: ({ onResearchPrompt }: { onResearchPrompt: (text: string) => void }) => <button onClick={() => onResearchPrompt("请对以下模拟持仓做组合诊断。")}>生成组合诊断草稿</button> }));
 vi.mock("./ChatCodingRoute", () => ({ ChatCodingRoute: () => {
   const id = new URLSearchParams(useLocation().search).get("session") || "";
+  const modelOptionsQuery = useQuery({
+    queryKey: queryKeys.sessionLlmOptions(id),
+    queryFn: async (): Promise<never> => { throw modelOptionsError ?? new Error("model options unavailable"); },
+    enabled: Boolean(id) && Boolean(modelOptionsError),
+    retry: false,
+  });
   const [draft, setDraft] = React.useState("");
   const [selection, setSelection] = React.useState<SessionModelSelection | null>(null);
   const onSelectionChange = React.useCallback((_id: string, next: SessionModelSelection | null) => setSelection(next), []);
@@ -57,13 +75,13 @@ vi.mock("./ChatCodingRoute", () => ({ ChatCodingRoute: () => {
     sessionId: id, agentId: "finance-a", title: nativeTitle, status: nativeStatus, busy: nativeBusy, stopping: nativeStopping,
     terminalReason: nativeTerminalReason, lastTurnStatus: nativeLastTurnStatus,
     messages: nativeMessages,
-    sessionLlmOptions: options, sessionLlmOptionsError: modelOptionsError, turnModelSelection: selection, onTurnModelSelectionChange: onSelectionChange,
+    sessionLlmOptions: options, sessionLlmOptionsError: modelOptionsQuery.isError, turnModelSelection: selection, onTurnModelSelectionChange: onSelectionChange,
     onComposerChange: setDraft, onFocusComposer: () => {},
     composerValue: draft, onSubmit: () => nativeSubmit(draft),
   });
   return <div>finance-workspace<textarea aria-label="native draft" value={draft} onChange={(event) => setDraft(event.target.value)} /></div>;
 } }));
-vi.mock("../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: "zh" }) }));
+vi.mock("../i18n/useShellI18n", () => ({ useShellI18n: () => ({ lang: shellLang }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement; let root: Root; let client: QueryClient;
 const row: FinancialAssistant = {
@@ -83,7 +101,8 @@ beforeEach(() => {
   nativeMessages = [];
   nativeTitle = "原生研究";
   modelContextWindow = 128_000;
-  modelOptionsError = false;
+  modelOptionsError = null;
+  shellLang = "zh";
   nativeStatus = "idle";
   nativeBusy = false;
   nativeStopping = false;
@@ -419,8 +438,8 @@ describe("financial assistant page", () => {
     expect(nativeSubmit).not.toHaveBeenCalled();
   });
 
-  it.each(["/finance?session=native-session&finance_area=screen", "/finance?session=native-session"])("shows model-options request failures and retries the current session in %s", async (path) => {
-    modelOptionsError = true;
+  it.each(["/finance?session=native-session&finance_area=screen", "/finance?session=native-session"])("retries model-options only for a real connection failure in %s", async (path) => {
+    modelOptionsError = new TypeError("Failed to fetch");
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await render(path);
 
@@ -431,6 +450,87 @@ describe("financial assistant page", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.sessionLlmOptions("native-session"), exact: true });
     expect(createChatSession).not.toHaveBeenCalled();
     expect(nativeSubmit).not.toHaveBeenCalled();
+  });
+
+  it.each(["/finance?session=native-session&finance_area=screen", "/finance?session=native-session"])("offers model settings without retry when the Agent has no bound dialogue model in %s", async (path) => {
+    modelOptionsError = unboundModelOptionsError();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await render(path);
+
+    const notice = container.querySelector<HTMLElement>('[data-testid="session-model-options-recovery"]');
+    expect(notice?.getAttribute("data-kind")).toBe("unbound_model");
+    expect(notice?.textContent).toContain("尚未绑定对话模型");
+    expect(notice?.textContent).toContain("当前草稿会保留");
+    expect(container.textContent).not.toContain("模型选项读取失败");
+    expect(notice?.querySelector("button")).toBeNull();
+    const modelSettingsLink = [...(notice?.querySelectorAll<HTMLAnchorElement>("a") ?? [])]
+      .find((link) => link.textContent?.includes("前往模型配置"));
+    const modelSettingsQuery = linkQuery(modelSettingsLink);
+    expect(modelSettingsQuery.get("pane")).toBe("config");
+    expect(modelSettingsQuery.get("agent")).toBe("finance-a");
+    expect(modelSettingsQuery.get("configSection")).toBe("models");
+    expect(modelSettingsQuery.get("returnTo")).toBe(container.querySelector("output")?.textContent);
+    expect(modelSettingsQuery.get("returnLabel")).toBe("炒股智能体");
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.sessionLlmOptions("native-session"), exact: true });
+    expect(createChatSession).not.toHaveBeenCalled();
+    expect(nativeSubmit).not.toHaveBeenCalled();
+  });
+
+  it("shows the real rejected 422 detail without classifying it as unbound or offering retry", async () => {
+    const detail = "当前 Agent 绑定的模型不在模型库中：ghost。";
+    modelOptionsError = rejectedModelOptionsError(detail);
+    await render("/finance?session=native-session");
+
+    const notice = container.querySelector<HTMLElement>('[data-testid="session-model-options-recovery"]');
+    expect(notice?.getAttribute("data-kind")).toBe("request_rejected");
+    expect(notice?.textContent).toContain("模型选项请求被拒绝");
+    expect(notice?.textContent).toContain(detail);
+    expect(container.textContent).not.toContain("尚未绑定对话模型");
+    expect(container.textContent).not.toContain("模型选项读取失败");
+    expect(notice?.querySelector("button, a")).toBeNull();
+    expect(button("重试读取")).toBeUndefined();
+  });
+
+  it("localizes the unbound-model recovery in English", async () => {
+    shellLang = "en";
+    modelOptionsError = unboundModelOptionsError();
+    await render("/finance?session=native-session");
+
+    const notice = container.querySelector<HTMLElement>('[data-testid="session-model-options-recovery"]')!;
+    expect(notice.getAttribute("data-kind")).toBe("unbound_model");
+    expect(notice.textContent).toContain("No dialogue model bound");
+    expect(notice.textContent).toContain("current draft will be kept");
+    expect(notice.textContent).not.toContain("Could not read model options");
+    expect(notice.querySelector("button")).toBeNull();
+    const modelSettingsLink = [...notice.querySelectorAll<HTMLAnchorElement>("a")]
+      .find((link) => link.textContent?.includes("Open model settings"));
+    const modelSettingsQuery = linkQuery(modelSettingsLink);
+    expect(modelSettingsQuery.get("configSection")).toBe("models");
+    expect(modelSettingsQuery.get("returnLabel")).toBe("Investment assistant");
+  });
+
+  it("keeps the finance research draft through model-settings navigation", async () => {
+    modelOptionsError = unboundModelOptionsError();
+    const path = "/finance?session=native-session&finance_tab=overview";
+    await render(path);
+    await input("报告期", "2025FY");
+    await settle();
+    expect(client.getQueryData<{ config: { period: string } }>(["finance-research-draft", "finance-a", "native-session"])?.config.period).toBe("2025FY");
+
+    const notice = container.querySelector<HTMLElement>('[data-testid="session-model-options-recovery"]')!;
+    const modelSettingsLink = [...notice.querySelectorAll<HTMLAnchorElement>("a")]
+      .find((link) => link.textContent?.includes("前往模型配置"));
+    expect(modelSettingsLink).toBeDefined();
+    await act(async () => { modelSettingsLink!.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })); });
+    await settle();
+    expect(container.querySelector("output")?.textContent).toContain("/agents?");
+    expect(container.querySelector('[data-testid="session-model-options-recovery"]')).toBeNull();
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render(path);
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="报告期"]')?.value).toBe("2025FY");
+    expect(container.querySelector('[data-testid="session-model-options-recovery"]')?.getAttribute("data-kind")).toBe("unbound_model");
   });
 
   it.each(["needs_continue", "paused_limit"]) (

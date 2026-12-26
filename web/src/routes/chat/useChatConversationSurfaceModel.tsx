@@ -7,7 +7,6 @@ import type {
   RuntimeSummary,
   SessionDetail,
   SessionGuidanceMode,
-  SessionSummary,
   SkillLibraryItem,
 } from "../../api/types";
 import type {
@@ -198,7 +197,7 @@ export type ChatConversationSurfaceModelInput = {
   handleForkSessionFromNode: NonNullable<ConversationViewProps["onForkSessionFromNode"]>;
   handleLoadEarlierSessionMessages: () => void;
   handleMentalModelEnabledChange: (enabled: boolean) => void;
-  handleOpenAgentConfig: (agent: AgentInstance, latestSession: SessionSummary | null) => void;
+  handleOpenAgentModelConfig: () => void;
   handleOpenDirectSession: (sessionId: string, options?: { telemetrySource?: string }) => void;
   handlePrefetchDirectSession: (sessionId: string) => void;
   handlePromptSuggestionEnabledChange: (enabled: boolean) => void;
@@ -237,7 +236,6 @@ export type ChatConversationSurfaceModelInput = {
   sessionBusy: boolean;
   modelParametersSavePending: boolean;
   sessionTranscriptPending: boolean;
-  sessionsById: ReadonlyMap<string, SessionSummary>;
   setGroupManageDialogOpen: (open: boolean) => void;
   settleSessionComposerFocusRequest: (focusSignal: string) => void;
   slashCommandSuggestions: SkillLibraryItem[];
@@ -295,7 +293,7 @@ export function useChatConversationSurfaceModel({
   handleForkSessionFromNode,
   handleLoadEarlierSessionMessages,
   handleMentalModelEnabledChange,
-  handleOpenAgentConfig,
+  handleOpenAgentModelConfig,
   handleOpenDirectSession,
   handlePrefetchDirectSession,
   handlePromptSuggestionEnabledChange,
@@ -330,7 +328,6 @@ export function useChatConversationSurfaceModel({
   sessionBusy,
   modelParametersSavePending,
   sessionTranscriptPending,
-  sessionsById,
   setGroupManageDialogOpen,
   settleSessionComposerFocusRequest,
   slashCommandSuggestions,
@@ -521,7 +518,7 @@ export function useChatConversationSurfaceModel({
       llmControl: undefined,
       turnModelControl: financeSurface || verifiedCompanionMode ? undefined : turnModelControl,
       onOpenAgentModelConfig: !financeSurface && !verifiedCompanionMode && activeSessionAgent
-        ? () => handleOpenAgentConfig(activeSessionAgent, sessionsById.get(activeSessionId ?? "") ?? null)
+        ? handleOpenAgentModelConfig
         : undefined,
       composerContextRing: financeSurface || verifiedCompanionMode ? null : composerContextRing,
       composerCacheUsage: financeSurface || verifiedCompanionMode ? null : composerCacheUsage,
@@ -665,7 +662,7 @@ export function useChatConversationSurfaceModel({
       sessionBusy,
       modelParametersSavePending,
       activeSessionAgent,
-      handleOpenAgentConfig,
+      handleOpenAgentModelConfig,
       sessionBindingMismatchLine,
       sessionTranscriptPending,
       setGroupManageDialogOpen,

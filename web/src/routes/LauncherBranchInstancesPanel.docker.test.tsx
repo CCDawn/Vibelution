@@ -593,8 +593,7 @@ describe("Launcher branch workspace interactions", () => {
       expect(checkbox).toBeTruthy();
       expect(action("切换到工作台")).toBeTruthy();
       expect(action("停止")).toBeTruthy();
-      expect(action("强制停止")).toBeTruthy();
-      expect(action("强制停止")?.getAttribute("data-variant")).toBe("danger");
+      expect(action("强制停止")).toBeFalsy();
 
       await click(checkbox!);
       expect(checkbox!.checked).toBe(true);
@@ -603,7 +602,12 @@ describe("Launcher branch workspace interactions", () => {
       await click(action("切换到工作台")!);
       expect(onLifecycle).toHaveBeenCalledWith(running.id, "start");
 
-      await click(action("强制停止")!);
+      await click(row()!.querySelector('button[aria-label$="更多操作"]')!);
+      const forceItem = [...document.querySelectorAll('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "强制停止",
+      );
+      expect(forceItem).toBeTruthy();
+      await click(forceItem!);
       const dialogWith = (text: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')]
         .find((dialog) => dialog.textContent?.includes(text));
       await waitForDialog(() => Boolean(dialogWith("仅在普通停止无效时使用")));

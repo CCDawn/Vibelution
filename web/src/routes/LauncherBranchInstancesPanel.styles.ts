@@ -70,7 +70,7 @@ const styles = {
   rowFeedbackError: "mt-0.5 block max-w-[18rem] truncate text-left [font-size:var(--vui-font-2xs)] text-[var(--state-error)]",
   confirmList: "m-0 flex list-none flex-col gap-2 p-0 text-left",
   confirmItem: "min-w-0 rounded-md border border-[var(--border-soft)] bg-[var(--vui-surface-row)] px-2 py-1.5",
-  confirmName: "m-0 text-[var(--fg-primary)]",
+  confirmName: "m-0 min-w-0 [overflow-wrap:anywhere] text-[var(--fg-primary)]",
   confirmPath: "m-0 truncate text-[var(--fg-tertiary)]",
   confirmRisks: "m-0 mt-1 list-disc pl-4 text-[var(--state-warning)]",
 } as const;
