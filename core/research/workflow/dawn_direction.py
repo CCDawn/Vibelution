@@ -1,13 +1,16 @@
 """Pure decision router for Dawn continuous research directions.
 
 ``decide`` binds a proposal to its primary metric, the decision it may
-change, and a falsifier, then requires a review from a different agent and
-session on the same evidence.  Each track has one primary metric: A binds
-retention, B binds net_solved, and C binds transfer.  After the same subproblem
-has a recorded diagnosis and verification, once the consecutive troubleshooting
-cap is reached, or when the same action repeats for a branch in the same
-mainline cycle, routing returns to the main line.  Renaming a branch does not
-reset the consecutive cap; only an accepted ``main`` action starts a new cycle.
+change, and a falsifier, then requires an independent review from a different
+agent and session on the same evidence.  Accepted reviews must carry a
+structured semantic assessment.  Each track has one primary metric: A binds
+retention, B binds net_solved, and C binds transfer.
+
+After a completed diagnosis/verification, a repeated action, or two or more
+troubleshooting records in one mainline cycle, another troubleshooting action
+requires an explicit ``new_evidence`` assessment and a proposal evidence
+digest not already recorded in that cycle.  Only an accepted ``main`` action
+starts a new cycle.
 
 The function is deterministic, side-effect free, and returns only bounded
 routing actions.  It never grants training, launches work, or executes
@@ -31,7 +34,11 @@ PROPOSAL_ACTIONS = frozenset({"main", "diagnose", "verify", "hold"})
 REVIEW_VERDICTS = frozenset({"accept", "return_main", "hold"})
 DECIDED_ACTIONS = PROPOSAL_ACTIONS | frozenset({"return_main"})
 TROUBLESHOOTING_ACTIONS = frozenset({"diagnose", "verify"})
-MAX_CONSECUTIVE_TROUBLESHOOTING = 2
+ASSESSMENT_CLASSIFICATIONS = frozenset(
+    {"main", "diagnose", "verify", "repeat", "off_goal", "unclear"}
+)
+ASSESSMENT_TEXT_FIELDS = ("contribution", "novelty", "counterexample", "next_step")
+ASSESSMENT_TEXT_LIMIT = 500
 
 _EVIDENCE_PATTERN = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -108,7 +115,36 @@ def _normalize_proposal(proposal: Any) -> tuple[dict[str, str] | None, str | Non
     }, None
 
 
-def _normalize_review(review: Any) -> tuple[dict[str, str] | None, str | None]:
+def _normalize_assessment(
+    assessment: Any,
+) -> tuple[dict[str, str] | None, str | None]:
+    if not isinstance(assessment, Mapping):
+        return None, "assessment must be an object"
+    classification = assessment.get("classification")
+    if (
+        not isinstance(classification, str)
+        or classification not in ASSESSMENT_CLASSIFICATIONS
+    ):
+        return None, "invalid assessment classification"
+    normalized = {"classification": classification}
+    for field in ASSESSMENT_TEXT_FIELDS:
+        value = _text(assessment.get(field), limit=ASSESSMENT_TEXT_LIMIT)
+        if value is None:
+            return None, f"missing or invalid assessment {field}"
+        normalized[field] = value
+    if "new_evidence" in assessment:
+        new_evidence = _text(
+            assessment.get("new_evidence"), limit=ASSESSMENT_TEXT_LIMIT
+        )
+        if new_evidence is None:
+            return None, "invalid assessment new_evidence"
+        normalized["new_evidence"] = new_evidence
+    return normalized, None
+
+
+def _normalize_review(
+    review: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(review, Mapping):
         return None, "review must be an object"
     agent = _text(review.get("agent"), limit=200)
@@ -126,13 +162,22 @@ def _normalize_review(review: Any) -> tuple[dict[str, str] | None, str | None]:
     reason = _text(review.get("reason"), limit=2000)
     if reason is None:
         return None, "missing reason"
-    return {
+    normalized: dict[str, Any] = {
         "agent": agent,
         "session": session,
         "evidence": evidence,
         "verdict": verdict,
         "reason": reason,
-    }, None
+    }
+    if verdict == "accept" and "assessment" not in review:
+        return None, "missing review assessment"
+    if "assessment" in review:
+        assessment, error = _normalize_assessment(review["assessment"])
+        if assessment is not None:
+            normalized["assessment"] = assessment
+        elif verdict == "accept":
+            return None, error or "invalid assessment"
+    return normalized, None
 
 
 def _normalize_history(
@@ -155,13 +200,18 @@ def _normalize_history(
                 return None, f"history[{index}] has invalid branch"
         if action in TROUBLESHOOTING_ACTIONS and branch is None:
             return None, f"history[{index}] missing branch"
-        records.append({"action": action, "branch": branch})
+        evidence: str | None = None
+        if "evidence" in entry:
+            evidence = _evidence(entry.get("evidence"))
+            if evidence is None:
+                return None, f"history[{index}] has invalid evidence"
+        records.append({"action": action, "branch": branch, "evidence": evidence})
     return records, None
 
 
 def _history_state(
     history: list[dict[str, str | None]],
-) -> tuple[int, frozenset[str], dict[str, frozenset[str]]]:
+) -> tuple[int, frozenset[str], dict[str, frozenset[str]], frozenset[str]]:
     cycle_start = 0
     for index, entry in enumerate(history):
         if entry["action"] == "main":
@@ -184,7 +234,12 @@ def _history_state(
     seen_actions = {
         branch: frozenset(actions) for branch, actions in actions_by_branch.items()
     }
-    return count, completed, seen_actions
+    recorded_evidence = frozenset(
+        entry["evidence"]
+        for entry in history[cycle_start:]
+        if entry["evidence"] is not None
+    )
+    return count, completed, seen_actions, recorded_evidence
 
 
 def _hold(reason_code: str, reason: str) -> dict[str, Any]:
@@ -196,7 +251,7 @@ def _bound(
     reason: str,
     reason_code: str,
     prop: dict[str, str],
-    rev: dict[str, str],
+    rev: Mapping[str, Any],
     **extra: Any,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
@@ -217,6 +272,9 @@ def _bound(
         "review_session": rev["session"],
         "review_verdict": rev["verdict"],
     }
+    assessment = rev.get("assessment")
+    if assessment is not None:
+        result["assessment"] = dict(assessment)
     result.update(extra)
     return result
 
@@ -230,11 +288,16 @@ def decide(proposal: dict, review: dict, history: list[dict]) -> dict:
             and ``evidence`` (64 hex characters).
         review: independent review mapping with ``agent``, ``session``,
             ``evidence``, ``verdict`` (accept, return_main, or hold), and
-            ``reason``.
+            ``reason``.  When ``verdict`` is ``accept``, ``assessment`` is a
+            mapping with ``classification`` in main, diagnose, verify, repeat,
+            off_goal, or unclear; non-empty short strings for ``contribution``,
+            ``novelty``, ``counterexample``, and ``next_step``; and an optional
+            non-empty ``new_evidence`` string.
         history: prior routed records in chronological order.  Each mapping
             needs an ``action`` in DECIDED_ACTIONS; diagnose and verify
-            records also need a ``branch``.  Only records after the latest
-            ``main`` belong to the current mainline cycle.
+            records also need a ``branch``.  An optional ``evidence`` digest is
+            used to detect reuse within the cycle.  Only records after the
+            latest ``main`` belong to the current mainline cycle.
 
     Returns:
         A mapping with ``action`` and ``reason``, plus binding fields for
@@ -284,37 +347,61 @@ def decide(proposal: dict, review: dict, history: list[dict]) -> dict:
     action = prop["action"]
     if action == "hold":
         return _bound("hold", "proposal requested hold", "proposal_hold", prop, rev)
+
+    assessment = rev["assessment"]
+    classification = assessment["classification"]
+    if classification == "unclear":
+        return _bound(
+            "hold",
+            "independent assessment is unclear; hold this direction",
+            "assessment_unclear",
+            prop,
+            rev,
+        )
+    if classification in {"repeat", "off_goal"}:
+        return _bound(
+            "return_main",
+            f"independent assessment classified the proposal as {classification}; return to mainline",
+            f"assessment_{classification}",
+            prop,
+            rev,
+        )
+    if classification != action:
+        return _bound(
+            "return_main",
+            f"assessment classification {classification} does not match proposal action {action}; return to mainline",
+            "assessment_action_mismatch",
+            prop,
+            rev,
+        )
     if action == "main":
         return _bound("main", "mainline unlocked", "mainline_unlocked", prop, rev)
 
-    count, completed, branch_actions = _history_state(records)
-    if prop["branch"] in completed:
-        return _bound(
-            "return_main",
-            "same subproblem already diagnosed and verified; return to mainline",
-            "same_subproblem_completed",
-            prop,
-            rev,
-            troubleshoot_count=count,
-        )
-    if count >= MAX_CONSECUTIVE_TROUBLESHOOTING:
-        return _bound(
-            "return_main",
-            "consecutive troubleshooting cap reached; return to mainline",
-            "troubleshooting_cap_reached",
-            prop,
-            rev,
-            troubleshoot_count=count,
-        )
-    if action in branch_actions.get(prop["branch"], ()):
-        return _bound(
-            "return_main",
-            "same action already used for this branch in the current mainline cycle; return to mainline",
-            "same_action_repeated",
-            prop,
-            rev,
-            troubleshoot_count=count,
-        )
+    count, completed, branch_actions, recorded_evidence = _history_state(records)
+    needs_new_evidence = (
+        prop["branch"] in completed
+        or action in branch_actions.get(prop["branch"], ())
+        or count >= 2
+    )
+    if needs_new_evidence:
+        if "new_evidence" not in assessment:
+            return _bound(
+                "return_main",
+                "independent review must record new_evidence after prior diagnosis, a repeated action, or at least two troubleshooting steps; return to mainline",
+                "new_evidence_required",
+                prop,
+                rev,
+                troubleshoot_count=count,
+            )
+        if prop["evidence"] in recorded_evidence:
+            return _bound(
+                "return_main",
+                "proposal evidence reuses evidence already recorded in this mainline cycle; return to mainline",
+                "evidence_reused",
+                prop,
+                rev,
+                troubleshoot_count=count,
+            )
     return _bound(
         action,
         f"{action} accepted",

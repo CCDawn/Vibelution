@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
@@ -606,3 +607,81 @@ def test_lock_timeout_and_corruption_fail_closed_without_releasing_active(
     assert corrupt_control.finish("batch") is False
     assert _command(corrupt_control, "pause", "corrupt-pause", 0)["ok"] is False
     assert corrupt.read_bytes() == original
+
+
+_ROUND = "rnd_" + "a" * 32
+_RELEASE = "1" * 64
+
+
+def _review_file(control: DawnControl, revision: int = 0, **changes) -> Path:
+    folder = control.path.with_name(control.path.name + ".reviews")
+    folder.mkdir(exist_ok=True)
+    p = folder / f"{_ROUND}.{revision}.json"
+    entry = {
+        "round": _ROUND,
+        "revision": revision,
+        "release": _RELEASE,
+        "evidence": "2" * 64,
+        "subject": "3" * 64,
+        "review": "4" * 64,
+        "verdict": "accept",
+        "action": "main",
+        "classification": "main",
+        "agent": "author",
+        "review_agent": "critic",
+        "session": "first",
+        "review_session": "second",
+    }
+    p.write_text(json.dumps({**entry, **changes}), encoding="utf-8")
+    return p
+
+
+def test_r4_requires_review_of_same_release_and_revision(tmp_path):
+    control = DawnControl(tmp_path / "control.db")
+    assert not control.claim(_ROUND, 0)
+    assert not control.claim(_ROUND, 0, release_digest=_RELEASE)
+    _review_file(control)
+    assert not control.claim(_ROUND, 0)
+    assert not control.claim(_ROUND, 0, release_digest="e" * 64)
+    assert _status(control)["active"] is None
+    assert control.claim(_ROUND, 0, release_digest=_RELEASE)
+    assert control.finish(_ROUND)
+    assert not control.claim(_ROUND, 2, release_digest=_RELEASE)
+    assert _status(control)["revision"] == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"round": "rnd_" + "b" * 32},
+        {"verdict": "hold"},
+        {"action": "hold", "classification": "hold"},
+        {"action": "main", "classification": "diagnose"},
+        {"review_agent": "AUTHOR"},
+        {"review_session": " first "},
+        {"review": None},
+        {"evidence": ""},
+        {"subject": "stale"},
+        {"release": "a" * 64},
+    ],
+)
+def test_invalid_r4_review_does_not_change_state(tmp_path, change):
+    control = DawnControl(tmp_path / "control.db")
+    _review_file(control, **change)
+    assert not control.claim(_ROUND, 0, release_digest=_RELEASE)
+    assert _status(control)["revision"] == 0
+
+
+def test_r4_review_fails_closed_after_guidance_and_on_corrupt_files(tmp_path):
+    control = DawnControl(tmp_path / "control.db")
+    p = _review_file(control)
+    assert _command(control, "guide", "update", 0, guidance="review again")["ok"]
+    assert not control.claim(_ROUND, 0, release_digest=_RELEASE)
+    assert not control.claim(_ROUND, 1, release_digest=_RELEASE)
+    p = p.rename(p.with_name(f"{_ROUND}.1.json"))
+    assert not control.claim(_ROUND, 1, release_digest=_RELEASE)
+    for raw in ("{", " " * 9000 + "{}", "[]", "null"):
+        p.write_text(raw, encoding="utf-8")
+        assert not control.claim(_ROUND, 1, release_digest=_RELEASE)
+    assert not control.claim("rnd_../bad", 1, release_digest=_RELEASE)
+    assert _status(control)["revision"] == 1

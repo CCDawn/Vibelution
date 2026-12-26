@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -255,8 +256,55 @@ class DawnControl:
         except Exception:  # noqa: BLE001 - API always returns one response object
             return self._safe_state().response(ok=False, error="store_error")
 
-    def claim(self, task_id: str, revision: int) -> bool:
-        """Claim the single active slot for one coordinator batch."""
+    def _review_matches(
+        self, task_id: str, revision: int, release_digest: str | None
+    ) -> bool:
+        """Match the trusted coordinator's review receipt, never caller-supplied JSON.
+
+        Only the coordinator writes this private sibling directory, after
+        verifying both platform sessions and the complete release manifest.
+        Receipts are immutable and invalidated by any control revision change.
+        """
+        if not re.fullmatch(r"rnd_[0-9a-f]{32}", task_id):
+            return False
+        if not isinstance(release_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", release_digest
+        ):
+            return False
+        folder = self.path.with_name(self.path.name + ".reviews")
+        path = folder / f"{task_id}.{revision}.json"
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            return False
+        with path.open("rb") as stream:
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            return False
+        receipt = json.loads(raw)
+        return (
+            receipt["round"] == task_id
+            and type(receipt["revision"]) is int
+            and receipt["revision"] == revision
+            and receipt["release"] == release_digest
+            and receipt["verdict"] == "accept"
+            and receipt["action"] in {"main", "diagnose", "verify"}
+            and receipt["classification"] == receipt["action"]
+            and all(
+                isinstance(receipt[key], str)
+                and re.fullmatch(r"[0-9a-f]{64}", receipt[key])
+                for key in ("evidence", "subject", "review")
+            )
+            and all(
+                _valid_text(receipt[a])
+                and _valid_text(receipt[b])
+                and receipt[a].strip().casefold() != receipt[b].strip().casefold()
+                for a, b in (("agent", "review_agent"), ("session", "review_session"))
+            )
+        )
+
+    def claim(
+        self, task_id: str, revision: int, *, release_digest: str | None = None
+    ) -> bool:
+        """Claim a coordinator slot. R4 round IDs require the reviewed release."""
         if not _valid_text(task_id):
             return False
         if type(revision) is not int or revision < 0:
@@ -267,6 +315,10 @@ class DawnControl:
                 state.revision != revision
                 or state.mode != "auto"
                 or state.active is not None
+            ):
+                return False
+            if task_id.strip().casefold().startswith("rnd_") and not self._review_matches(
+                task_id, revision, release_digest
             ):
                 return False
             updated = _State(
