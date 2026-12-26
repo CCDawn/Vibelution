@@ -472,6 +472,13 @@ describe("ConversationView todo continuation", () => {
     expect(mounted.onSubmit).not.toHaveBeenCalled();
   });
 
+  it("does not offer stale work once a later turn has settled without a checklist", async () => {
+    const later = assistantWithTodo("later", { timestamp: "2026-12-26T08:02:00.000Z" });
+    later.turnItems = [finalAnswerItem("later", 1, "later-turn", SESSION_ID)];
+    const mounted = await mountTodoConversation({ messages: [assistantWithTodo(), later] });
+    expect(continueButton(mounted.container)).toBeNull();
+  });
+
   it("disables recovery while a later assistant turn is still running", async () => {
     const mounted = await mountTodoConversation({
       messages: [
