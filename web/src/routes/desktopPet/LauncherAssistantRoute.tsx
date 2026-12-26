@@ -895,12 +895,18 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
   }
 
-  async function openLauncher() {
+  async function openLauncher(showModelHint = false) {
     if (launcherGate.current) return;
     launcherGate.current = true;
     setLauncherPending(true);
     setFeedback("");
-    try { await openLauncherFromAssistant(); }
+    try {
+      const opened = await openLauncherFromAssistant();
+      if (!opened) throw new Error(lang === "zh" ? "启动器未能打开，请重试。" : "Could not open Launcher. Try again.");
+      if (showModelHint && mounted.current) {
+        setFeedback(lang === "zh" ? "请在启动器的设置中打开「模型连接」。" : "Open Model connection in Launcher settings.");
+      }
+    }
     catch (error) { if (mounted.current) setFeedback(errorMessage(error)); }
     finally { launcherGate.current = false; if (mounted.current) setLauncherPending(false); }
   }
@@ -1956,7 +1962,7 @@ export function LauncherAssistantRoute({ embedded = false, navigationOwned = fal
         choices={status.data.settings?.modelChoices} pending={modelConfigPending}
         selectionDisabled={busy || stopping || sendPending || sendUnconfirmed || controlPending || dawnPending}
         onModelChange={modelId => void changeModel(modelId)}
-        onOpenSettings={embedded ? onOpenModelSettings : undefined} /> : undefined}
+        onOpenSettings={embedded ? onOpenModelSettings : () => void openLauncher(true)} /> : undefined}
       composerPrecedingContent={<>
       {sendUnconfirmed && !outstanding.current?.answerQuestion ? <VStateSurface density="compact" tone="error" title={copy.unknownSend}
         actions={<VButton onClick={() => void submit()} isDisabled={sendPending || controlPending || stopping}>{copy.retry}</VButton>}>{sendUnknownDetail}</VStateSurface> : null}

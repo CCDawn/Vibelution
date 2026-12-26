@@ -58,8 +58,10 @@ export function fetchPlatformVersionSnapshot(): Promise<PlatformVersionSnapshot>
  */
 export function subscribePlatformVersionEvents(
   onFrame: (frame: PlatformVersionFrame) => void,
+  onDisconnect?: () => void,
 ): () => void {
   const source = new EventSource("/api/platform-version/stream");
+  source.onerror = () => onDisconnect?.();
   source.onmessage = (event) => {
     try {
       onFrame(JSON.parse(event.data) as PlatformVersionFrame);

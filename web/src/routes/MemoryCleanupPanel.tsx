@@ -1,3 +1,4 @@
+import { useShellI18n } from "../i18n/useShellI18n";
 import { CheckCircle2, Eye, Trash2, TriangleAlert } from "lucide-react";
 
 import type { MemoryCleanupExecuteResponse, MemoryCleanupPreviewResponse } from "../api/types";
@@ -80,6 +81,17 @@ export function MemoryCleanupPanel({
   onConfirmationTextChange,
 }: MemoryCleanupPanelProps) {
   const totals = report?.totals;
+  const zh = useShellI18n().lang === "zh";
+  const compactKey = "sqlite_database_compact";
+  const compact = selectedTargetKeys.includes(compactKey);
+  const heading = compact ? (zh ? "仅释放闲置空间" : "Reclaim unused space") : copy.cleanupHardDelete;
+  const warning = compact ? (zh ? "保留记忆内容，请在空闲时操作。" : "Keeps records intact. Run when idle.") : copy.cleanupNoBackup;
+  const maintenance = targetOptions.filter((option) => option.key === compactKey);
+  const removal = targetOptions.filter((option) => option.key !== compactKey);
+  const actions = [
+    { title: zh ? "释放空间" : "Storage maintenance", options: maintenance, blocked: !compact && selectedTargetCount > 0 },
+    { title: zh ? "永久删除" : "Permanent deletion", options: removal, blocked: compact },
+  ];
 
   return (
     <>
@@ -88,21 +100,21 @@ export function MemoryCleanupPanel({
           ariaLabel={copy.cleanupTargets}
           metrics={[
             { id: "targets", label: copy.cleanupSelectedTargets, value: selectedTargetCount, detail: String(totalTargetCount) },
-            { id: "rows", label: copy.cleanupRows, value: totals?.rowCount ?? 0, detail: copy.cleanupHardDelete },
+            { id: "rows", label: copy.cleanupRows, value: totals?.rowCount ?? 0, detail: heading },
             { id: "files", label: copy.cleanupFiles, value: totals?.fileCount ?? 0, detail: formatByteCount(totals?.byteCount ?? 0) },
             { id: "vectors", label: copy.cleanupVectorRecords, value: totals?.vectorRecordCount ?? 0, detail: "RAG" },
           ]}
         />
       </div>
 
-      <VTooltip content={copy.cleanupNoBackup} tone="warning" width="wide">
+      <VTooltip content={warning} tone="warning" width="wide">
         <section
           className={styles.cleanupWarning}
           tabIndex={0}
-          aria-label={`${copy.cleanupHardDelete} · ${copy.cleanupNoBackup}`}
+          aria-label={`${heading} · ${warning}`}
         >
           <TriangleAlert size={16} />
-          <strong>{copy.cleanupHardDelete}</strong>
+          <strong>{selectedTargetCount ? heading : (zh ? "释放空间和永久删除需分别操作" : "Run storage maintenance and deletion separately")}</strong>
         </section>
       </VTooltip>
 
@@ -121,23 +133,30 @@ export function MemoryCleanupPanel({
           {targetsLoading ? <VStateSurface tone="loading" title={copy.loading} skeletonLines={2} /> : null}
           {!targetsLoading && !targetOptions.length ? <VStateSurface tone="empty" title={copy.cleanupNoTargets} /> : null}
           <div className={styles.cleanupTargetList}>
-            {targetOptions.map((option) => {
-              const selected = selectedTargetKeys.includes(option.key);
-              return (
-                <label key={option.key} className={styles.cleanupTargetRow} data-selected={selected} data-risk={option.risk}>
-                  <VNativeInput
-                    type="checkbox"
-                    checked={selected}
-                    onChange={() => onToggleTarget(option.key)}
-                    aria-label={option.label}
-                  />
-                  <span>
-                    <strong>{option.label}</strong>
-                    <small>{option.detail}</small>
-                  </span>
-                </label>
-              );
-            })}
+            {actions.map(({ title, options, blocked }) => options.length ? (
+              <div key={title}>
+                <strong>{title}</strong>
+                {blocked ? <p>{zh ? "取消已选项目后可切换。" : "Clear the current selection to switch."}</p> : null}
+                {options.map((option) => {
+                  const selected = selectedTargetKeys.includes(option.key);
+                  return (
+                    <label key={option.key} className={styles.cleanupTargetRow} data-selected={selected} data-risk={option.risk}>
+                      <VNativeInput
+                        type="checkbox"
+                        checked={selected}
+                        disabled={blocked}
+                        onChange={() => onToggleTarget(option.key)}
+                        aria-label={option.label}
+                      />
+                      <span>
+                        <strong>{option.label}</strong>
+                        <small>{option.detail}</small>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null)}
           </div>
         </section>
 
@@ -204,7 +223,7 @@ export function MemoryCleanupPanel({
           <div className={styles.panelHeader}>
             <div>
               <h2>{copy.cleanupExecute}</h2>
-              <p>{copy.cleanupConfirmPhrase}: {report?.confirmationPhrase ?? "硬删除记忆"}</p>
+              {report?.confirmationPhrase ? <p>{copy.cleanupConfirmPhrase}: {report.confirmationPhrase}</p> : null}
             </div>
             <Trash2 size={18} />
           </div>
@@ -212,7 +231,7 @@ export function MemoryCleanupPanel({
             <span>{copy.cleanupConfirmPhrase}</span>
             <VNativeInput
               value={confirmationText}
-              placeholder={copy.cleanupConfirmPlaceholder}
+              placeholder={report?.confirmationPhrase || copy.cleanupConfirmPhrase}
               onChange={(event) => onConfirmationTextChange(event.target.value)}
             />
           </label>

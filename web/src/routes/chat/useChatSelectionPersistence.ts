@@ -33,6 +33,7 @@ type UseChatSelectionPersistenceOptions = {
   /** Committed Chat route selection (single authority). */
   selection: ChatRouteSelection;
   /** Backend last-viewed session (bare bootstrap hint only). */
+  generalSessionId?: string;
   serverSessionId: string | null | undefined;
   activeSessionAgentId: string;
   selectedAgentId: string;
@@ -175,6 +176,7 @@ function resolveStoredAgentDirectChatSelection(
  */
 export function resolveBareRouteBootstrapTarget(options: {
   stored: Partial<ChatSelectionProjection> | null | undefined;
+  generalSessionId?: string;
   serverSessionId: string | null | undefined;
   sessions: SessionSummary[] | undefined;
 }): ChatRouteSelection | null {
@@ -190,6 +192,13 @@ export function resolveBareRouteBootstrapTarget(options: {
   const storedAgentTarget = resolveStoredAgentDirectChatSelection(options.stored, sessions);
   if (storedAgentTarget?.sessionId) {
     return { kind: "session", sessionId: storedAgentTarget.sessionId };
+  }
+  // A fresh installation includes many empty, system-created direct sessions.
+  // Once any conversation has content, normal last-viewed restoration wins.
+  const visible = sessions.filter((session) => isVisibleDirectSession(session));
+  const general = visible.find((item) => item.id === options.generalSessionId);
+  if (general && visible.every((item) => !item.taskSummary?.trim() && !item.pinnedAtMs && item.status === "ready" && !item.taskTitle?.trim())) {
+    return { kind: "session", sessionId: general.id };
   }
   const serverSessionId = String(options.serverSessionId || "").trim();
   if (serverSessionId && visibility.sessionsById.has(serverSessionId)) {
@@ -212,6 +221,7 @@ export function resolveBareRouteBootstrapTarget(options: {
  */
 export function useChatSelectionPersistence({
   selection,
+  generalSessionId,
   serverSessionId,
   activeSessionAgentId,
   selectedAgentId,
@@ -231,10 +241,11 @@ export function useChatSelectionPersistence({
     }
     return resolveBareRouteBootstrapTarget({
       stored: storedSelection,
+      generalSessionId,
       serverSessionId,
       sessions,
     });
-  }, [selection.kind, serverSessionId, sessions, storedSelection]);
+  }, [selection.kind, generalSessionId, serverSessionId, sessions, storedSelection]);
 
   // Passively persist the committed direct session (never reads back into navigation).
   const committedSessionId = selection.kind === "session" ? selection.sessionId : "";

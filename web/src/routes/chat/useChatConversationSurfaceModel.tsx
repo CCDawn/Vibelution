@@ -65,6 +65,7 @@ type ChatConversationTranscriptKey =
   | "onLoadEarlierMessages";
 
 type ChatConversationParticipantsKey =
+  | "generalAssistant"
   | "assistantDisplayName"
   | "assistantAvatarImageUrl"
   | "assistantAvatarFallback"
@@ -153,6 +154,7 @@ export type ChatConversationSurfaceModel = {
 export type ChatConversationSurfaceModelInput = {
   activeAgentAvatarFallback: string;
   activeAgentAvatarImageUrl: string | undefined;
+  generalAssistant?: boolean;
   activeAgentDisplayName: string;
   activeGroupRoom: { title: string } | null | undefined;
   activeGroupTeam: { teamId: string } | null | undefined;
@@ -253,6 +255,7 @@ export type ChatConversationSurfaceModelInput = {
 export function useChatConversationSurfaceModel({
   activeAgentAvatarFallback,
   activeAgentAvatarImageUrl,
+  generalAssistant,
   activeAgentDisplayName,
   activeGroupRoom,
   activeGroupTeam,
@@ -399,6 +402,7 @@ export function useChatConversationSurfaceModel({
       hasEarlierMessages: Boolean(detail.messageWindow?.hasEarlier),
       earlierMessagesLoading: loadEarlierSessionMessagesMutation.isPending,
       onStreamingFramePaint: handleConversationStreamingFramePaint,
+      generalAssistant,
       assistantDisplayName: activeAgentDisplayName,
       assistantAvatarImageUrl: activeAgentAvatarImageUrl,
       assistantAvatarFallback: activeAgentAvatarFallback,
@@ -584,6 +588,7 @@ export function useChatConversationSurfaceModel({
     [
       activeAgentAvatarFallback,
       activeAgentAvatarImageUrl,
+      generalAssistant,
       activeAgentDisplayName,
       activeGroupRoom,
       activeGroupTeam,
@@ -691,6 +696,7 @@ export function useChatConversationSurfaceModel({
       hasEarlierMessages: true,
       earlierMessagesLoading: true,
       onStreamingFramePaint: true,
+      generalAssistant: true,
       assistantDisplayName: true,
       assistantAvatarImageUrl: true,
       assistantAvatarFallback: true,
@@ -784,6 +790,7 @@ export function useChatConversationSurfaceModel({
       onLoadEarlierMessages: model.onLoadEarlierMessages,
     },
       participants: {
+      generalAssistant: model.generalAssistant,
       assistantDisplayName: model.assistantDisplayName,
       assistantAvatarImageUrl: model.assistantAvatarImageUrl,
       assistantAvatarFallback: model.assistantAvatarFallback,

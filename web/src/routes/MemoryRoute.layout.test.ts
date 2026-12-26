@@ -682,6 +682,9 @@ describe("MemoryRoute layout contract", () => {
     expect(routeSource).toContain("cleanupPreview.previewToken");
     expect(routeSource).not.toContain('report?.confirmationPhrase || "硬删除记忆"');
     expect(cleanupPanelSource).toContain("copy.cleanupHardDelete");
+    expect(cleanupPanelSource).toContain("blocked: !compact && selectedTargetCount > 0");
+    expect(cleanupPanelSource).toContain("options: removal, blocked: compact");
+    expect(cleanupPanelSource).toContain("disabled={blocked}");
     expect(cleanupPanelSource).toContain("copy.cleanupNoBackup");
     expect(cleanupPanelSource).toContain("copy.cleanupCentralSourceBoundary");
     expect(routeSource).toContain("targetType: \"global_runtime_memory\"");
@@ -707,9 +710,9 @@ describe("MemoryRoute layout contract", () => {
     expect(cleanupPanelSource).toContain("styles.cleanupExecutePanel");
     expect(cleanupPanelSource).toContain("styles.cleanupExecuteButton");
     expect(cleanupPanelSource).toContain("VTooltip");
-    expect(cleanupPanelSource).toContain('<VTooltip content={copy.cleanupNoBackup} tone="warning" width="wide">');
+    expect(cleanupPanelSource).toContain('<VTooltip content={warning} tone="warning" width="wide">');
     expect(cleanupPanelSource).not.toContain('className={styles.cleanupWarning} title={copy.cleanupNoBackup}');
-    expect(cleanupPanelSource).toContain('aria-label={`${copy.cleanupHardDelete} · ${copy.cleanupNoBackup}`}');
+    expect(cleanupPanelSource).toContain('aria-label={`${heading} · ${warning}`}');
     expect(cleanupPanelSource).toContain('aria-label={`${copy.cleanupTargets} · ${copy.cleanupSelectTargets}`}');
     expect(cleanupPanelSource).toContain('aria-label={`${copy.cleanupPreview} · ${copy.cleanupCentralSourceBoundary}`}');
     expect(cleanupPanelSource).not.toContain("useQuery");
@@ -1130,7 +1133,7 @@ describe("MemoryRoute layout contract", () => {
     expect(knowledgeModeTabsSource).not.toContain("content={mode.hint}");
     expect(knowledgeRagPanelSource).toContain('<VTooltip content={copy.ragRetrievalHint} width="wide">');
     expect(knowledgeRagPanelSource).not.toContain('title={copy.ragRetrievalHint}');
-    expect(cleanupPanelSource).toContain('<VTooltip content={copy.cleanupNoBackup} tone="warning" width="wide">');
+    expect(cleanupPanelSource).toContain('<VTooltip content={warning} tone="warning" width="wide">');
     expect(cleanupPanelSource).not.toContain('title={copy.cleanupNoBackup}');
     expect(cleanupPanelSource).toContain('content={copy.cleanupCentralSourceBoundary}');
     expect(cleanupPanelSource).not.toContain('title={copy.cleanupCentralSourceBoundary}');

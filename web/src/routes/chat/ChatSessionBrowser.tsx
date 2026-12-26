@@ -198,6 +198,7 @@ export function ChatSessionBrowser({
   onRetry,
 }: ChatSessionBrowserProps) {
   const [query, setQuery] = useState("");
+  const [includeEmpty, setIncludeEmpty] = useState(false);
   const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>("all");
   const copy = COPY[lang];
   const locale = lang === "zh" ? "zh-CN" : "en-US";
@@ -226,8 +227,14 @@ export function ChatSessionBrowser({
     [rows],
   );
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);
-  const hasActiveFilter = Boolean(normalizedQuery) || statusFilter !== "all";
+  const emptyIds = new Set(rows.filter(({ session, task }) => task.state === "ready" && task.detail === "ready"
+    && session.status === "ready" && !session.taskTitle && !session.taskSummary && !task.resultSummary
+    && !task.receipt.total && !session.pinnedAtMs && session.title === session.agentDisplayName).map(({ session }) => session.id));
+  const canCollapse = !normalizedQuery && statusFilter === "all" && emptyIds.size > 0;
+  const collapsed = canCollapse && !includeEmpty;
+  const hasActiveFilter = Boolean(normalizedQuery) || statusFilter !== "all" || collapsed;
   const filteredRows = rows.filter(({ session, display, task, teamName }) => {
+    if (collapsed && emptyIds.has(session.id)) return false;
     if (statusFilter !== "all" && task.state !== statusFilter) {
       return false;
     }
@@ -340,7 +347,11 @@ export function ChatSessionBrowser({
             autoComplete="off"
           />
         </label>
-        <span className={styles.toolsNote}>{copy.historyNote}</span>
+        {canCollapse ? (
+          <VButton type="button" variant="secondary" density="compact" aria-expanded={!collapsed} onPress={() => setIncludeEmpty(!includeEmpty)}>
+            {lang === "zh" ? (collapsed ? "显示无摘要会话" : "收起无摘要会话") : (collapsed ? "Show sessions without summaries" : "Hide sessions without summaries")} ({emptyIds.size})
+          </VButton>
+        ) : <span className={styles.toolsNote}>{copy.historyNote}</span>}
       </div>
 
       {loading && sessions.length === 0 ? (
@@ -393,7 +404,11 @@ export function ChatSessionBrowser({
           <div className={styles.resultCount} aria-live="polite">
             {copy.resultCount(filteredRows.length, sessions.length, hasActiveFilter)}
           </div>
-          {filteredRows.length === 0 ? (
+          {filteredRows.length === 0 && collapsed ? (
+            <VStateSurface tone="empty" fill title={lang === "zh" ? "暂时没有需要处理的任务" : "No tasks need your attention"}>
+              {lang === "zh" ? "可以新建对话，或展开无摘要会话继续查看。" : "Start a conversation or show sessions without summaries."}
+            </VStateSurface>
+          ) : filteredRows.length === 0 ? (
             <VStateSurface
               tone="empty"
               fill

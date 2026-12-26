@@ -3393,7 +3393,7 @@ export function AppShell() {
                 contentLayout="plain"
                 className={styles.activeWorkTrigger}
                 aria-expanded={activeWorkOpen}
-                aria-label={lang === "en" ? "Tasks" : "任务"}
+                aria-label={lang === "en" ? "Running" : "运行中"}
                 title={`${activeConversationsLabel} · ${statusSummaryTitle}`}
                 onPointerDownCapture={() => {
                   if (utilityOpen) schedulePopoverSwitch(() => setActiveWorkOpen(true));
@@ -3402,7 +3402,7 @@ export function AppShell() {
               >
                 <span className={styles.activeWorkTriggerContent}>
                   <span className={`${styles.activeWorkTriggerDot} ${systemToneToDotClass(effectivePrimaryStatusCard.tone)}`} aria-hidden="true" />
-                  {!showTaskCenterLink && <span className="max-[480px]:sr-only">{lang === "en" ? "Tasks" : "任务"}</span>}
+                  {!showTaskCenterLink && <span className="max-[480px]:sr-only">{lang === "en" ? "Running" : "运行中"}</span>}
                   <strong>{activeWorkCountDisplay}</strong>
                   <ChevronDown size={13} aria-hidden="true" />
                 </span>

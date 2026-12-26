@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { CONFIG_SETTINGS_SEARCH_ALIASES } from "../routes/configSettingsSearch";
 import { fetchConfigBootstrap } from "../api/config";
 import { queryKeys } from "../api/queryKeys";
 import { VCommandPalette } from "../components/vui/product/workbench-shell/VCommandPalette";
@@ -159,6 +160,8 @@ export function GlobalCommandSurfaces() {
       { to: "/teams", label: t("navTeams"), keywords: "teams 团队" },
       { to: "/kernel", label: "Kernel", keywords: "kernel 内核 任务" },
       { to: "/memory", label: t("navMemory"), keywords: "memory 记忆" },
+      { to: "/memory/team", label: lang === "zh" ? "团队知识库" : "Team libraries", keywords: "knowledge base 知识库 共享 团队记忆" },
+      { to: "/memory/knowledge", label: lang === "zh" ? "知识管理" : "Knowledge management", keywords: "knowledge sources 知识库 知识来源" },
       { to: "/agents", label: t("navAgents"), keywords: "agents 智能体 助手 prompts skills tools" },
       { to: "/agents/prompts", label: t("navPrompts"), keywords: "prompts 提示词 提示模板 templates" },
       { to: "/agents/tools", label: t("navTools"), keywords: "tools 工具" },
@@ -168,6 +171,13 @@ export function GlobalCommandSurfaces() {
       { to: "/git", label: t("navGit"), keywords: "git 版本 提交 变更" },
       // 设置页导航：落地位置由 settingsNavigation 统一裁决（意图 > 上次停留 > 默认）。
       { to: "/config", label: t("navConfig"), keywords: "config settings 配置 设置 偏好 preferences" },
+      ...CONFIG_SETTINGS_SEARCH_ALIASES.map(({ groupId, pageId, terms }) => ({
+        to: "/config?" + new URLSearchParams({ section: groupId, page: pageId }),
+        label: pageId === "model-connection" ? (lang === "zh" ? "模型服务" : "Model services")
+          : pageId === "runtime-context" ? (lang === "zh" ? "上下文与恢复" : "Context and recovery")
+          : (lang === "zh" ? "界面与外观" : "Appearance"),
+        keywords: terms.join(" "),
+      })),
     ];
     // MRU 只记命令面板内执行的条目；会话模式走上面分支，不经过这里。
     const runWithRecent = (commandId: string, run: () => void) => () => {

@@ -56,7 +56,9 @@ export function LauncherUpdateTopbar({ lang }: { lang: "zh" | "en" }) {
     : (zh ? "更新进度暂时未知，仍在等待 Launcher 完成更新。可重新检测。" : "Update progress is unknown. Still waiting for Launcher to finish updating. You can check again.")) : "")
     || freshness?.refreshError
     || (settledAfterAcceptance && hasUpdate ? (zh ? "更新未完成，Launcher 仍在运行旧版本。请重试。" : "The update did not finish. Launcher is still running the previous version. Please retry.") : "");
-  const unknown = freshnessQuery.isError || (!hasUpdate && freshness?.current !== true);
+  const verifiedCurrent = freshness?.current === true && freshness.availableBuildState === "ready"
+    && Boolean(freshness.runningBuild?.id && freshness.availableBuild?.id);
+  const unknown = freshnessQuery.isError || (!hasUpdate && !verifiedCurrent);
   const checking = freshnessQuery.isFetching && unknown;
   const active = freshness?.activeWorkState === "active";
   const taskUnknown = freshness?.activeWorkState !== "idle" && !active;

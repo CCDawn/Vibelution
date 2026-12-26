@@ -261,6 +261,16 @@ describe("resolveBareRouteBootstrapTarget", () => {
     })).toEqual({ kind: "session", sessionId: "session-luna-1" });
   });
 
+  it("opens the general assistant only for a completely unused directory", () => {
+    const first = { ...sessions[0], id: "special", status: "ready", taskSummary: "", taskTitle: "" };
+    const general = { ...first, id: "general", agentDisplayName: "通用助手", agentPrimaryMode: "chat" };
+    const start = { stored: null, generalSessionId: general.id, serverSessionId: first.id, sessions: [first, general] };
+    expect(resolveBareRouteBootstrapTarget(start)).toEqual({ kind: "session", sessionId: general.id });
+    expect(resolveBareRouteBootstrapTarget({ ...start, stored: { sessionId: first.id } })).toEqual({ kind: "session", sessionId: first.id });
+    expect(resolveBareRouteBootstrapTarget({ ...start, sessions: [{ ...first, taskSummary: "known" }, general] }))
+      .toEqual({ kind: "session", sessionId: first.id });
+  });
+
   it("falls back to a valid server pointer when no stored session exists", () => {
     expect(resolveBareRouteBootstrapTarget({
       stored: null,

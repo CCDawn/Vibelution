@@ -261,6 +261,7 @@ export const ConversationView = React.memo(function ConversationView({
   density = "default",
   composerVariant = "compact",
   eyebrowLabel,
+  generalAssistant,
   assistantDisplayName,
   assistantAvatarImageUrl,
   assistantAvatarFallback,
@@ -1193,7 +1194,13 @@ export const ConversationView = React.memo(function ConversationView({
   const [composerOutputs, setComposerOutputs] =
     useState<ConversationComposerIslandOutputs | null>(null);
   // One frame without these is harmless: they drive clicks and labels, not paint.
-  const composerStarters = composerOutputs?.starters ?? [];
+  const composerStarters = generalAssistant && composerOutputs
+    ? [
+        { heading: lang === "zh" ? "总结资料" : "Summarize", command: lang === "zh" ? "帮我总结下面的资料，列出要点和待确认的问题。" : "Summarize the following material and flag open questions." },
+        { heading: t("sessionStarterDraftHeading"), command: t("sessionStarterDraftCommand") },
+        { heading: lang === "zh" ? "安排计划" : "Make a plan", command: lang === "zh" ? "帮我把下面的目标拆成一周计划，按优先级排序。" : "Turn this goal into a prioritized plan for the week." },
+      ]
+    : composerOutputs?.starters ?? [];
   const showStarterCards = messages.length === 0 && !composerDisabled && composerStarters.length > 0;
   const handleStarterCardActivate = composerOutputs?.activateStarter ?? NOOP_STARTER;
   const handleSendAndFollowLatest =

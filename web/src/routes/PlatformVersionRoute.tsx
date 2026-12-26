@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   fetchPlatformVersionSnapshot,
   resolvePlatformVersionLanguage,
   subscribePlatformVersionEvents,
-  type PlatformVersionSnapshot,
 } from "../api/platformVersion";
 import { VButton, VDenseRow, VDenseToolbar, VMetricChip, VPanel } from "../components/vui";
 import { platformVersionStyles as styles } from "./PlatformVersionRoute.styles";
@@ -83,15 +82,19 @@ export function PlatformVersionRoute() {
     queryFn: fetchPlatformVersionSnapshot,
     staleTime: 0,
   });
-  const [live, setLive] = useState<PlatformVersionSnapshot | null>(null);
+  const client = useQueryClient();
+  const [attempt, setAttempt] = useState(0);
+  const [disconnected, setDisconnected] = useState(false);
   const [connected, setConnected] = useState(false);
   const refetchRef = useRef(query.refetch);
   refetchRef.current = query.refetch;
 
   useEffect(() => {
+    setDisconnected(false);
     const unsubscribe = subscribePlatformVersionEvents((frame) => {
+      setDisconnected(false);
       if (frame.type === "version.snapshot" && frame.snapshot) {
-        setLive(frame.snapshot);
+        client.setQueryData(["platform-version"], frame.snapshot);
         setConnected(true);
         return;
       }
@@ -102,14 +105,22 @@ export function PlatformVersionRoute() {
       if (frame.type === "version.ping") {
         setConnected(true);
       }
+    }, () => {
+      setConnected(false);
+      setDisconnected(true);
     });
     return () => {
       unsubscribe();
       setConnected(false);
     };
-  }, []);
+  }, [attempt, client]);
 
-  const data = live ?? query.data;
+  const data = query.data;
+  const status = connected ? copy.live
+    : !data && query.isLoading ? copy.loading
+    : !data && query.isError ? (lang === "zh" ? "版本读取失败" : "Could not load version")
+    : disconnected ? (lang === "zh" ? "实时更新不可用，显示最近数据" : "Live updates unavailable. Showing the last snapshot.")
+    : (lang === "zh" ? "已显示最近数据" : "Showing the last snapshot");
   const cadence = data?.cadence;
 
   return (
@@ -120,8 +131,11 @@ export function PlatformVersionRoute() {
           <p className={styles.subtitle}>{copy.subtitle}</p>
         </div>
         <div className={styles.headerActions}>
-          <span className={styles.liveLabel}>{connected ? copy.live : copy.loading}</span>
-          <VButton type="button" onClick={() => void query.refetch()}>
+          <span className={styles.liveLabel}>{status}</span>
+          <VButton type="button" onClick={() => {
+            void query.refetch();
+            if (!connected) setAttempt((value) => value + 1);
+          }}>
             {copy.refresh}
           </VButton>
         </div>

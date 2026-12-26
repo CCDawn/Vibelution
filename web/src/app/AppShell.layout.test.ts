@@ -316,7 +316,7 @@ describe("AppShell layout contract", () => {
   });
 
   it("opens the title-bar task menu as a dropdown with a deduplicated running count", () => {
-    expect(shellSource).toContain('aria-label={lang === "en" ? "Tasks" : "任务"}');
+    expect(shellSource).toContain('aria-label={lang === "en" ? "Running" : "运行中"}');
     expect(shellSource).toContain("open={activeWorkOpen}");
     expect(shellSource).toContain("contentClassName={styles.activeWorkPopoverContent}");
     expect(shellSource).toContain("countedRuntimeTasks(activeWorkIndicator, shellRunningTasks)");

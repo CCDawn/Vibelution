@@ -2562,7 +2562,9 @@ export function ChatCodingRouteWorkbench() {
     sessionDetailAgentId: sessionDetailQuery.data?.agentId,
   });
 
+  const generalAssistant = visibleChatAgents.find((agent) => agent.metadata?.builtinPreset === "general_assistant_v1");
   const { bareRouteBootstrapTarget } = useChatSelectionPersistence({
+    generalSessionId: generalAssistant?.directSessionId,
     selection: chatRouteSelection,
     serverSessionId: activeSessionBootstrapQuery.data?.activeSessionId,
     activeSessionAgentId,
@@ -3222,6 +3224,7 @@ export function ChatCodingRouteWorkbench() {
     activeAgentAvatarFallback,
     activeAgentAvatarImageUrl,
     activeAgentDisplayName,
+    generalAssistant: Boolean(generalAssistant && activeSessionAgentId === generalAssistant.agentId && !groupPanelActive),
     activeGroupRoom,
     activeGroupTeam,
     activeGroupTeamOwned,

@@ -1,3 +1,4 @@
+import { useShellI18n } from "../i18n/useShellI18n";
 import { useState } from "react";
 import { CheckCircle2, Copy as CopyIcon, Database, Eye, FileText, Link2, Pencil, XCircle } from "lucide-react";
 
@@ -141,14 +142,17 @@ const SOURCE_INBOX_STATUSES: MemoryKnowledgeSourceInboxStatusFilter[] = [
   "all",
 ];
 
-const SOURCE_TYPES = [
-  "manual_user_entry",
-  "team_chat_refinement",
-  "external_search_refinement",
-  "pdf_refinement",
-  "agent_authored",
-  "runtime_evidence_refinement",
-];
+const sourceLabels: Record<string, [string, string]> = {
+  manual_user_entry: ["手动录入", "Manual entry"],
+  team_chat_refinement: ["团队对话整理", "Team conversation"],
+  external_search_refinement: ["外部搜索整理", "Web research"],
+  pdf_refinement: ["PDF 文档整理", "PDF document"],
+  agent_authored: ["助手撰写", "Written by an assistant"],
+  runtime_evidence_refinement: ["运行记录整理", "Runtime records"],
+};
+
+const SOURCE_TYPES = Object.keys(sourceLabels);
+
 
 function sourceInboxStatusLabel(copy: MemoryKnowledgeSourceGovernancePanelCopy, status: MemoryKnowledgeSourceInboxStatusFilter | string) {
   if (status === "pending") {
@@ -215,6 +219,8 @@ export function MemoryKnowledgeSourceGovernancePanel({
   onAttachCentralSource,
   formatTimestamp,
 }: MemoryKnowledgeSourceGovernancePanelProps) {
+  const { lang } = useShellI18n();
+  const sourceLabel = (type: string) => sourceLabels[type]?.[lang === "zh" ? 0 : 1] ?? type;
   const [lifecycleReasons, setLifecycleReasons] = useState<Record<string, string>>({});
   const [lifecycleBusySourceId, setLifecycleBusySourceId] = useState("");
   const [lifecycleError, setLifecycleError] = useState("");
@@ -311,7 +317,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
                     ariaLabel={copy.sourceType}
                     value={ownerSourceDraft.sourceType}
                     onValueChange={(sourceType) => onOwnerSourceDraftChange({ ...ownerSourceDraft, sourceType })}
-                    options={SOURCE_TYPES.map((type) => ({ value: type, label: type }))}
+                    options={SOURCE_TYPES.map((type) => ({ value: type, label: sourceLabel(type) }))}
                   />
                 </label>
                 <label>
@@ -364,7 +370,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
                 contentLayout="plain" className={styles.collapsedFormButton} onClick={() => onShowOwnerSourceFormChange(true)}>
               <Pencil size={15} />
               <span>{copy.submitSource}</span>
-              <small>{ownerSourceDraft.sourceType}</small>
+              <small>{sourceLabel(ownerSourceDraft.sourceType)}</small>
             </VButton>
           )}
         </div>
@@ -438,7 +444,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
                     <strong>{source.title || source.inboxSourceId}</strong>
                     <VStatusChip tone={reviewable ? "success" : "neutral"}>{source.status}</VStatusChip>
                   </div>
-                  <p>{source.summary || source.sourceType}</p>
+                  <p>{source.summary || sourceLabel(source.sourceType)}</p>
                   <div className={styles.sourceRecordMeta}>
                     <span>{copy.originalPath}: {source.originalPath || "-"}</span>
                     <span>{copy.sourceHash}: {source.sourceHash || "-"}</span>
@@ -510,7 +516,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
                 <strong>{source.title || source.sourceArtifactId}</strong>
                 <VStatusChip tone={sourceStatus === "active" ? "success" : "warning"}>{sourceStatus}</VStatusChip>
               </div>
-              <p>{source.summary || source.sourceType}</p>
+              <p>{source.summary || sourceLabel(source.sourceType)}</p>
               <span className={styles.statusPillMuted}>{source.sourceArtifactId}</span>
               {source.expiresAt ? <span className={styles.statusPillMuted}>{copy.status}: {source.expiresAt}</span> : null}
               <label className={styles.lifecycleReasonField}>
@@ -551,7 +557,7 @@ export function MemoryKnowledgeSourceGovernancePanel({
               <strong>{source.title || source.centralSourceId}</strong>
               <VStatusChip tone="neutral">{source.status}</VStatusChip>
             </div>
-            <p>{source.summary || source.sourceType}</p>
+            <p>{source.summary || sourceLabel(source.sourceType)}</p>
             <div className={styles.sourceRecordMeta}>
               <span>{copy.centralSourceId}: {source.centralSourceId}</span>
               <span>{copy.centralPath}: {source.centralPath || "-"}</span>

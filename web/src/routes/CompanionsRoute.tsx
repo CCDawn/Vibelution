@@ -31,7 +31,7 @@ const COPY = {
   zh: {
     kicker: "Virtual humans",
     title: "人物大厅",
-    subtitle: "去见一个正在生活的人。她有自己的今天，也会记得你们共同经历过的事。",
+    subtitle: "查看人物近况，或进入房间继续你们的对话。",
     count: "位已启用人物",
     living: "正在生活",
     paused: "生活已暂停",
@@ -52,13 +52,13 @@ const COPY = {
     empty: "还没有启用虚拟人的 Agent",
     emptyHint: "在 Agent 管理中选择一个 Agent，并在“能力绑定”里启用虚拟人生活插件。",
     manage: "前往 Agent 管理",
-    footerLeft: "人物会根据自己的计划继续生活。",
-    footerRight: "主动消息、历史和实时对话共用同一条原生 Session 记录。",
+    footerLeft: "暂停期间可以继续聊天，人物不会按日程发起新活动。",
+    footerRight: "进入房间可查看历史消息。",
   },
   en: {
     kicker: "Virtual humans",
     title: "Companion lobby",
-    subtitle: "Each person has a life, moods, and memories of their own. Entering opens one continuing person, not a contact list.",
+    subtitle: "Check in on a companion or open their room to continue your conversation.",
     count: "enabled people",
     living: "Living now",
     paused: "Life paused",
@@ -79,8 +79,8 @@ const COPY = {
     empty: "No Agent has the virtual-human plugin enabled",
     emptyHint: "Choose an Agent in Agent Management and enable Virtual Human Life under Capabilities.",
     manage: "Open Agent Management",
-    footerLeft: "Person cards live only in the lobby; chat shows the current person only.",
-    footerRight: "Conversation history and live streaming keep using the native Session path.",
+    footerLeft: "You can still chat while scheduled activities are paused.",
+    footerRight: "Open a room to read earlier messages.",
   },
 } as const;
 
@@ -149,8 +149,9 @@ export function CompanionsRoute() {
       ) : (
         <section className={styles.grid} aria-label={copy.title}>
           {companions.map((companion) => {
-            const activity = currentLifeActivity(companion.snapshot);
             const paused = Boolean(companion.snapshot.state?.lifePaused);
+            const activity = paused ? null : currentLifeActivity(companion.snapshot);
+            const activityLabel = paused ? (lang === "zh" ? "日程状态" : "Schedule") : copy.now;
             const relationship = String(companion.snapshot.state?.relationshipSummary || "").trim();
             const tomorrowCount = companion.snapshot.tomorrowSchedule?.activities.length ?? 0;
             const sessionActivity = companion.sessionActivity;
@@ -196,14 +197,14 @@ export function CompanionsRoute() {
                     <p className={styles.identityCode}>{companion.agentCode} · {copy.codeRole}</p>
                     <h2>{companion.displayName}</h2>
                     <p className={styles.identity}>{companionIdentity(companion)}</p>
-                    <p className={styles.about}>{companionAbout(companion)}</p>
+                    <p className={styles.about}>{paused ? (lang === "zh" ? "日程已暂停，你仍可以进入房间和她聊天。" : "Scheduled activity is paused. You can still chat in the room.") : companionAbout(companion)}</p>
                   </div>
 
-                  <section className={styles.nowCard} aria-label={copy.now}>
+                  <section className={styles.nowCard} aria-label={activityLabel}>
                     <span className={styles.nowIcon} aria-hidden="true"><Clock3 size={18} /></span>
                     <span className={styles.nowCopy}>
-                      <span>{copy.now}</span>
-                      <strong>{activity?.title || copy.living}</strong>
+                      <span>{activityLabel}</span>
+                      <strong>{paused ? (lang === "zh" ? "已暂停" : "Paused") : activity?.title || copy.living}</strong>
                     </span>
                     <time className={styles.nowTime}>
                       {activity ? `${formatLifeTime(activity.startAt, lang)}–${formatLifeTime(activity.endAt, lang)}` : ""}
@@ -248,7 +249,7 @@ export function CompanionsRoute() {
       )}
 
       <footer className={styles.footer}>
-        <span>{copy.footerLeft}</span>
+        {companions.some((person) => person.snapshot.state?.lifePaused) ? <span>{copy.footerLeft}</span> : null}
         <span>{copy.footerRight}</span>
       </footer>
     </VPage>

@@ -109,6 +109,7 @@ export type ConversationViewProps = {
   density?: "default" | "compact";
   composerVariant?: ConversationComposerVariant;
   eyebrowLabel?: string;
+  generalAssistant?: boolean;
   assistantDisplayName?: string;
   assistantAvatarImageUrl?: string;
   assistantAvatarFallback?: string;

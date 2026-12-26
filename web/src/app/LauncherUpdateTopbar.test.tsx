@@ -79,6 +79,15 @@ describe("shared Launcher update topbar", () => {
     expect(host.querySelectorAll("dd")[0]?.textContent).toBe("未知");
   });
 
+  it("does not claim that the launcher is current when build identifiers are missing", async () => {
+    api.getLauncherFreshness.mockResolvedValue({
+      ...available, current: true, shellStale: false, updateAvailable: false, runningBuild: null, availableBuild: null,
+    });
+    await mount();
+    expect(host.textContent).toContain("无法确认版本");
+    expect(host.textContent).not.toContain("已是最新版本");
+  });
+
   it("rechecks a recently cached update when the Launcher opens", async () => {
     api.getLauncherFreshness.mockResolvedValue({ ...available, current: true, shellStale: false, updateAvailable: false });
     await mount(true);

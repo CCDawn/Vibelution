@@ -68,7 +68,7 @@ type ConfigSettingsSearchAlias = {
 // Some settings are frontend-only controls (theme/font size) or model workbench
 // surfaces without editorMeta rows. Keep their search vocabulary bilingual even
 // when the owning backend section is absent from editorSections.
-const CONFIG_SETTINGS_SEARCH_ALIASES: readonly ConfigSettingsSearchAlias[] = [
+export const CONFIG_SETTINGS_SEARCH_ALIASES: readonly ConfigSettingsSearchAlias[] = [
   {
     groupId: "models-profiles",
     pageId: "model-connection",

@@ -8,7 +8,8 @@ import {
 } from "../../../api/hypothesisFirst";
 import { CHALLENGE_CUP_WORKFLOW_ID } from "../../../api/types/researchWorkflow";
 import { WORKBENCH_LAYOUT_IDS } from "../../../components/layout/workbenchLayoutIds";
-import { VButton, VStateRow } from "../../../components/vui";
+import { KNOWLEDGE_EXPANSION_TEAM_ID } from "../../TeamsRoute.canvasData";
+import { VButton, VRouteLinkButton, VStateRow } from "../../../components/vui";
 import { TeamWorkspaceFrame } from "../TeamWorkspaceFrame";
 import {
   buildHypothesisFirstCanvasRegion,
@@ -542,6 +543,8 @@ export function ResearchProcessWorkspace({
   ]);
   const archiveOpen = location.panel === "question" || location.panel === "progress";
   const hasSelectedExperiment = Boolean(chainQuestionId);
+  const emptyKnowledgeHistory = teamId === KNOWLEDGE_EXPANSION_TEAM_ID && !hasSelectedExperiment
+    && !archiveOpen && !experimentOptions.length;
   const inspectorOpenChange = useCallback((open: boolean) => {
     location.replaceParams({
       inspector: open ? null : RESEARCH_PROCESS_INSPECTOR_CLOSED,
@@ -827,7 +830,11 @@ export function ResearchProcessWorkspace({
         inspectorTitle={isZh ? "当前任务" : "Current task"}
         inspectorScroll={false}
         toolbarClassName={styles.toolbar}
-        toolbar={(
+        toolbar={emptyKnowledgeHistory ? (
+          <VButton variant="secondary" onClick={() => location.openPanel("question")}>
+            {isZh ? "查看题目档案" : "Question archive"}
+          </VButton>
+        ) : (
           <ResearchWorkflowToolbar
             onOpenTeamCommunication={() => {
               if (currentDiscussionDeepLink) {
@@ -898,6 +905,14 @@ export function ResearchProcessWorkspace({
           <div className={styles.archive} data-vui="research-question-archive-canvas">
             {inspectorPane}
           </div>
+        ) : emptyKnowledgeHistory ? (
+          <ResearchCenteredEmptyState
+            title={isZh ? "还没有可查看的流程记录" : "No workflow records yet"}
+            hint={isZh ? "要整理团队资料，可以先进入团队知识库，选择已有知识库或新建一个。" : "Open a team library to organize material, or create one for this team."}
+            actions={<VRouteLinkButton to={`/memory/team?teamId=${encodeURIComponent(teamId)}`}>
+              {isZh ? "打开团队知识库" : "Open team libraries"}
+            </VRouteLinkButton>}
+          />
         ) : !hasSelectedExperiment ? (
           <ResearchCenteredEmptyState
             title={lang === "zh" ? "先选择研究题目" : "Choose a research question first"}
