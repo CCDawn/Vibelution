@@ -35,6 +35,7 @@ import {
   type TaskCenterFilter,
   type TaskCenterState,
 } from "./chatSessionTaskCenterModel";
+import { TaskBriefing } from "./TaskBriefing";
 import styles from "./ChatSessionBrowser.styles";
 
 export type ChatSessionBrowserProps = {
@@ -48,6 +49,7 @@ export type ChatSessionBrowserProps = {
   optimisticRunningSessionIds?: readonly string[];
   sessionIdsNeedingApproval?: readonly string[];
   receiptsUnavailable?: boolean;
+  receiptsLoading?: boolean;
   loading?: boolean;
   error?: string;
   createPending?: boolean;
@@ -176,11 +178,12 @@ export function SessionTaskCenter(props: ChatSessionBrowserProps) {
     retry: 1,
   });
   const sessions = useMemo(() => withTaskReceipts(props.sessions, outcomes.data), [props.sessions, outcomes.data]);
-  return <ChatSessionBrowser {...props} sessions={sessions} receiptsUnavailable={outcomes.isError}/>;
+  return <ChatSessionBrowser {...props} sessions={sessions} receiptsLoading={outcomes.isPending} receiptsUnavailable={outcomes.isError}/>;
 }
 
 export function ChatSessionBrowser({
   receiptsUnavailable,
+  receiptsLoading,
   sessions,
   agentsById,
   activeSessionId,
@@ -197,6 +200,7 @@ export function ChatSessionBrowser({
   onCreate,
   onRetry,
 }: ChatSessionBrowserProps) {
+  const [briefing, setBriefing] = useState(false);
   const [query, setQuery] = useState("");
   const [includeEmpty, setIncludeEmpty] = useState(false);
   const [statusFilter, setStatusFilter] = useState<TaskCenterFilter>("all");
@@ -234,7 +238,7 @@ export function ChatSessionBrowser({
   const canCollapse = !normalizedQuery && statusFilter === "all" && emptyIds.size > 0;
   const collapsed = canCollapse && !includeEmpty;
   const hasActiveFilter = Boolean(normalizedQuery) || statusFilter !== "all" || collapsed;
-  const filteredRows = rows.filter(({ session, display, task, teamName }) => {
+  const filteredRows = briefing ? [] : rows.filter(({ session, display, task, teamName }) => {
     if (collapsed && emptyIds.has(session.id)) return false;
     if (statusFilter !== "all" && task.state !== statusFilter) {
       return false;
@@ -277,6 +281,11 @@ export function ChatSessionBrowser({
   }, [filteredSessions, nowMs]);
   const rowById = new Map(filteredRows.map((row) => [row.session.id, row]));
 
+  const zh = lang === "zh";
+  const receiptWarning = receiptsUnavailable
+    ? (zh ? "部分任务结果暂时无法更新，请打开原会话核对。" : "Some results could not refresh. Check the source session.")
+    : "";
+  const showBriefing = briefing && sessions.length > 0;
   const createButton = (
     <VButton
       variant="primary"
@@ -296,11 +305,27 @@ export function ChatSessionBrowser({
         <div className={styles.headingCopy}>
           <span className={styles.eyebrow}>{copy.eyebrow}</span>
           <h1 id="chat-session-browser-title" className={styles.title}>{copy.title}</h1>
-          <p className={styles.description}>{copy.description}</p>
+          <p className={styles.description}>{showBriefing
+            ? (zh ? "工作简报 · 回顾进展、核对证据，优先处理需要你决定的事项。" : "Work briefing · Review progress, evidence and decisions.")
+            : copy.description}</p>
         </div>
-        {createButton}
+        <div className={styles.headerButtons}>
+          {sessions.length > 0 && <VButton variant="secondary" className={styles.createButton}
+            data-task-briefing-toggle="" onPress={() => setBriefing(!briefing)}>
+            {showBriefing ? (zh ? "返回任务列表" : "Back to tasks") : (zh ? "工作简报" : "Work briefing")}
+          </VButton>}
+          {createButton}
+        </div>
       </header>
-      {receiptsUnavailable && <p role="status">{lang === "zh" ? "部分任务结果暂时无法更新，请打开原会话核对。" : "Some results could not refresh. Check the source session."}</p>}
+      {showBriefing ? (
+        <>
+          {error && <VStateSurface tone="error" density="compact" title={copy.errorTitle}
+            actions={<VButton variant="secondary" onPress={onRetry}>{copy.retry}</VButton>}>{error}</VStateSurface>}
+          <TaskBriefing rows={rows} lang={lang} onOpen={onOpen} loading={receiptsLoading || loading}
+            warning={[error && copy.errorTitle, receiptWarning].filter(Boolean).join(" · ")} />
+        </>
+      ) : <>
+      {receiptWarning && <p role="status">{receiptWarning}</p>}
 
       <section className={styles.overview} aria-labelledby="chat-session-task-overview-title">
         <div className={styles.overviewHeading}>
@@ -519,6 +544,7 @@ export function ChatSessionBrowser({
           )}
         </>
       )}
+      </>}
     </main>
   );
 }

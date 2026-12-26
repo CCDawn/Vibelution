@@ -97,6 +97,49 @@ afterEach(() => {
 });
 
 describe("ChatSessionBrowser task center", () => {
+  it("avoids a premature all-clear while receipts load or fail", async () => {
+    const data = props({ sessions: [session("quiet", { taskSummary: "" })] });
+    const preview = await mount({ ...data, receiptsLoading: true });
+    await act(async () => preview.host.querySelector<HTMLButtonElement>("[data-task-briefing-toggle]")!.click());
+    expect(preview.host.textContent).toContain("正在加载任务");
+    await preview.update({ ...data, receiptsUnavailable: true });
+    expect(preview.host.textContent).toContain("数据不完整");
+    expect(preview.host.textContent).not.toContain("待处理 0");
+    expect(preview.host.textContent).not.toContain("该时段没有更新");
+    const button = (text: string) => [...preview.host.querySelectorAll("button")].find(item => item.textContent === text)!;
+    await act(async () => button("12 小时").click());
+    await act(async () => button("仅待处理").click());
+    await preview.update({ ...data, receiptsLoading: true });
+    await preview.update(data);
+    expect(button("12 小时").getAttribute("aria-pressed")).toBe("true");
+    expect(button("仅待处理").getAttribute("aria-pressed")).toBe("true");
+    expect(preview.host.textContent).toContain("没有待处理事项");
+    await preview.unmount();
+  });
+
+  it("opens a read-only briefing, follows source IDs and preserves list filters", async () => {
+    const onOpen = vi.fn();
+    const preview = await mount(props({
+      sessions: [
+        session("approval"), session("ended", { lastTurnStatus: "completed" }),
+        session("old", { status: "paused", updatedAt: "2019-01-01T00:00:00Z" }),
+      ],
+      sessionIdsNeedingApproval: ["approval"], onOpen,
+    }));
+    const toggle = () => preview.host.querySelector<HTMLButtonElement>("[data-task-briefing-toggle]")!;
+    await act(async () => filterButton(preview.host, "ended").click());
+    await act(async () => toggle().click());
+    expect(preview.host.textContent).toContain("需要我决定");
+    expect(preview.host.textContent).toContain("范围外仍需跟进");
+    expect(preview.host.querySelectorAll("[data-briefing-id]")).toHaveLength(3);
+    expect(onOpen).not.toHaveBeenCalled();
+    await act(async () => preview.host.querySelector<HTMLButtonElement>('[data-briefing-id="old"] button')!.click());
+    expect(onOpen).toHaveBeenCalledWith("old");
+    await act(async () => toggle().click());
+    expect(visibleRowIds(preview.host)).toEqual(["ended"]);
+    await preview.unmount();
+  });
+
   it("renders the task center with an all-sessions entry and mutually exclusive group counts", async () => {
     const preview = await mount(props({
       sessions: [

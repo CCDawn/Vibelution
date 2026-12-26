@@ -26,6 +26,10 @@ def test_pending_read_is_scoped_to_settled_terminal_and_counts_only(monkeypatch)
     tasks.attach_tool_receipts(rows, None)
     assert calls == [("s", 2), ("s", 2)]
     assert [r.get("toolReceipt") for r in rows] == [{"failed": 2}, None, None]
+    terminal.payload["toolReceipt"] = {"passed": 1, "unfinished": 1, "checklistTotal": 2}
+    current = dict(row)
+    tasks.attach_tool_receipts([current], None)
+    assert current["toolReceipt"] == terminal.payload["toolReceipt"]
     terminal.payload["toolReceipt"]["arguments"] = "private"
     tasks.attach_tool_receipts([row], None)
     assert "toolReceipt" not in row
@@ -58,5 +62,7 @@ def test_only_latest_successful_todo_snapshot_contributes_counts():
         ]}}
 
     calls = [checklist("completed", "pending", "in_progress"), checklist("completed", status="failed")]
-    assert tasks.tool_receipt([], "t", calls) == {"passed": 1, "failed": 1, "unfinished": 2}
-    assert tasks.tool_receipt([], "t", [*calls, checklist("completed")]) == {"passed": 2, "failed": 1}
+    assert tasks.tool_receipt([], "t", calls) == {"passed": 1, "failed": 1, "unfinished": 2, "checklistTotal": 3}
+    assert tasks.tool_receipt([], "t", [*calls, checklist("completed")]) == {
+        "passed": 2, "failed": 1, "checklistTotal": 1
+    }

@@ -55,6 +55,7 @@ export type TaskSessionView = {
   validations: string[];
   receipt: TaskReceiptCounts;
   remaining: number;
+  checklistTotal: number;
   cardStatus: string;
   reason: string;
 };
@@ -62,6 +63,7 @@ export type TaskSessionView = {
 type SessionWithReceipt = SessionSummary & {
   toolReceipt?: {
     unfinished?: number;
+    checklistTotal?: number;
     passed?: unknown;
     failed?: unknown;
     degraded?: unknown;
@@ -285,6 +287,7 @@ export function classifyTaskSession(
     state,
     detail,
     remaining,
+    checklistTotal: receiptCount((session as SessionWithReceipt).toolReceipt?.checklistTotal),
     title: cleanText(session.taskTitle)
       || cleanText(session.title)
       || cleanText(card?.title)
@@ -435,6 +438,10 @@ function plural(count: number, singular: string, pluralLabel: string) {
 export function taskEvidenceLabel(task: TaskSessionView, lang: "zh" | "en") {
   const zh = lang === "zh";
   const parts: string[] = [];
+  if (task.checklistTotal > 0 && task.checklistTotal >= task.remaining) {
+    const completed = task.checklistTotal - task.remaining;
+    parts.push(zh ? `清单完成 ${completed}/${task.checklistTotal}` : `Checklist ${completed}/${task.checklistTotal} complete`);
+  }
   if (task.remaining > 0) {
     parts.push(zh ? task.remaining + " 项待办未完成" : task.remaining + " open checklist items");
   }

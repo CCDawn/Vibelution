@@ -21,6 +21,14 @@ Open Task center from the Chat toolbar and select a task to return to its conver
 
 Press Ctrl+F in the conversation to search loaded messages. Use the earlier messages button to load one more page without clearing your query. The match count covers only loaded messages. Press Esc to close search.
 
+### Review overnight work
+
+Choose Work briefing in Task center. Review the last 12 hours, 24 hours (default), or 7 days. Each visible session appears once by last update and current state. Unused sessions are omitted. Running tasks and unresolved items outside the period appear separately.
+
+Use Action needed only to focus on decisions, issues and continuations. Totals still cover the entire briefing. Copy briefing includes all matching entries, even collapsed ones, with available filenames and checks. Review before sharing. Open the source session to act. Viewing this briefing never approves or resumes work.
+
+Progress reflects the last valid checklist successfully written in the turn. Older receipts may only show remaining items. Tool success and ended turns do not establish goal acceptance. Returning to the list preserves your search and filters.
+
 ## What success looks like and where to troubleshoot
 
 You should see your message and the Agent's text reply in the current conversation. You do not need to create a team or group chat for this first test.

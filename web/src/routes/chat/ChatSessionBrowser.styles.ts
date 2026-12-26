@@ -11,6 +11,7 @@ const styles = {
   description:
     "mb-0 mt-1.5 max-w-[58ch] text-[length:var(--vui-font-xs)] leading-relaxed text-[var(--fg-secondary)]",
   createButton: "mt-0 shrink-0 !min-h-[44px] sm:!mt-4 sm:!min-h-8",
+  headerButtons: "flex flex-wrap items-end gap-2 max-sm:!w-full max-sm:[&>button]:!flex-1",
   overview: "min-w-0 py-3",
   overviewHeading: "mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2",
   overviewTitle:
