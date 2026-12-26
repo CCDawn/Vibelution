@@ -60,6 +60,15 @@ type MemoryCleanupPanelProps = {
   onConfirmationTextChange: (value: string) => void;
 };
 
+function compactStatusLabel(status: string | undefined, zh: boolean) {
+  switch (status) {
+    case "compacted": return zh ? "已释放空间" : "Space reclaimed";
+    case "failed": return zh ? "释放失败" : "Failed";
+    case "skipped": return zh ? "已跳过" : "Skipped";
+    default: return zh ? "可释放空间" : "Reclaimable";
+  }
+}
+
 export function MemoryCleanupPanel({
   lang = "zh",
   copy,
@@ -85,6 +94,7 @@ export function MemoryCleanupPanel({
   const zh = lang === "zh";
   const compactKey = "sqlite_database_compact";
   const compact = selectedTargetKeys.includes(compactKey);
+  const nothingToReclaim = compact && !execution && report?.totals.byteCount === 0;
   const executeLabel = compact ? (zh ? "释放空间" : "Reclaim space") : copy.cleanupExecute;
   const heading = compact ? (zh ? "仅释放闲置空间" : "Reclaim unused space") : copy.cleanupHardDelete;
   const warning = compact ? (zh ? "保留记忆内容，请在空闲时操作。" : "Keeps records intact. Run when idle.") : copy.cleanupNoBackup;
@@ -192,25 +202,25 @@ export function MemoryCleanupPanel({
                 {report.targets.map((target) => (
                   <article key={target.targetKey} className={styles.cleanupPreviewItem}>
                     <header>
-                      <strong>{target.targetType === "sqlite_database_compact" ? (zh ? "回收数据库闲置空间" : "Reclaim unused database space") : target.label}</strong>
-                      <span>{target.status}</span>
+                      <strong>{target.targetType === compactKey ? (zh ? "回收数据库闲置空间" : "Reclaim unused database space") : target.label}</strong>
+                      <span>{target.status === "preview" ? (zh ? "预览" : "Preview") : target.status}</span>
                     </header>
                     <div className={styles.cleanupPreviewCounts}>
                       <span>{copy.cleanupRows}: {target.counts.rowCount}</span>
                       <span>{copy.cleanupFiles}: {target.counts.fileCount}</span>
                       <span>{copy.cleanupVectorRecords}: {target.counts.vectorRecordCount}</span>
                     </div>
-                    {target.warnings.map((warning) => (
+                    {target.targetType === compactKey ? <p className={styles.cleanupInlineWarning}>{warning}</p> : target.warnings.map((warning) => (
                       <p key={warning} className={styles.cleanupInlineWarning}>{warning}</p>
                     ))}
                     <div className={styles.cleanupPathList}>
                       {target.paths.map((path) => (
                         <span key={`${target.targetKey}:${path.path}:${path.action}`}>
-                          <small>{path.kind === "database_compact" && path.status === "compacted"
-                            ? (zh ? "已释放空间" : "Space reclaimed")
+                          <small>{path.kind === "database_compact"
+                            ? compactStatusLabel(path.status, zh)
                             : <>{path.action}{path.status ? ` · ${path.status}` : ""}</>}</small>
                           <strong>{path.path}</strong>
-                          <em>{path.rowCount ? `${path.rowCount} ${copy.cleanupRows}` : path.fileCount ? `${path.fileCount} ${copy.cleanupFiles}` : path.exists ? path.kind : copy.missing}</em>
+                          <em>{path.kind === "database_compact" ? formatByteCount(path.byteCount) : path.rowCount ? `${path.rowCount} ${copy.cleanupRows}` : path.fileCount ? `${path.fileCount} ${copy.cleanupFiles}` : path.exists ? path.kind : copy.missing}</em>
                         </span>
                       ))}
                     </div>
@@ -229,29 +239,30 @@ export function MemoryCleanupPanel({
           <div className={styles.panelHeader}>
             <div>
               <h2>{executeLabel}</h2>
-              {compact && report?.hardDelete && report.confirmationPhrase ? (
+              {nothingToReclaim ? <p role="status">{zh ? "本次未检测到可释放的空间，无需确认。" : "No reclaimable space detected. No confirmation needed."}</p> : null}
+              {!nothingToReclaim && compact && report?.hardDelete && report.confirmationPhrase ? (
                 <p>{zh ? "当前服务使用旧版确认短语。请核对预览，确认仅回收闲置空间。" : "This server uses a legacy phrase. Verify that the preview only reclaims free space."}</p>
               ) : null}
-              {report?.confirmationPhrase ? <p>{copy.cleanupConfirmPhrase}: {report.confirmationPhrase}</p> : null}
+              {!nothingToReclaim && report?.confirmationPhrase ? <p>{copy.cleanupConfirmPhrase}: {report.confirmationPhrase}</p> : null}
             </div>
             {!compact ? <Trash2 size={18} /> : null}
           </div>
-          <label className={styles.cleanupConfirmField}>
+          {!nothingToReclaim ? <label className={styles.cleanupConfirmField}>
             <span>{copy.cleanupConfirmPhrase}</span>
             <VNativeInput
               value={confirmationText}
               placeholder={report?.confirmationPhrase || copy.cleanupConfirmPhrase}
               onChange={(event) => onConfirmationTextChange(event.target.value)}
             />
-          </label>
+          </label> : null}
           <VButton
             type="button"
             className={styles.cleanupExecuteButton}
             onClick={onExecute}
-            isDisabled={!canExecute || executePending}
+            isDisabled={nothingToReclaim || !canExecute || executePending}
             icon={compact ? undefined : <Trash2 size={15} />}>
             {executeLabel}
-                </VButton>
+          </VButton>
           {feedback.tone !== "idle" ? (
             <p className={styles.cleanupFeedback} data-tone={feedback.tone}>{feedback.text}</p>
           ) : null}

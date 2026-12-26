@@ -27,6 +27,13 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); delete window.vibelutionLauncherBrowser; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 async function render(revealRequested = true) { await act(async () => { root.render(<LauncherAssistantBrowserWorkspace revealRequested={revealRequested} />); }); }
 describe("Launcher browser workspace", () => {
+  it("keeps chat and omits native browser controls without a host", async () => {
+    delete window.vibelutionLauncherBrowser;
+    await render(true);
+    expect(host.textContent).toContain("原生对话");
+    expect(host.querySelector('[aria-label="打开网页"]')).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+  });
   it.each([1000, 600])("starts in conversation at %spx and reveals the same pane on a native request", async width => {
     window.innerWidth = width;
     let show: (() => void) | undefined;

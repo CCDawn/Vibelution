@@ -155,6 +155,11 @@ export function LauncherAssistantBrowserWorkspace({ revealRequested = false, ass
       if (resume && result && !result.takeover && !currentState.current.takeover) control?.complete(intent || null, () => !currentState.current.takeover);
     } finally { ownerPending.current = false; setPending(false); }
   }
+  // A normal browser cannot host Electron views. Keep chat available without
+  // a button that could only lead to an unavailable native operation.
+  if (typeof window.vibelutionLauncherBrowser?.invoke !== "function") {
+    return <LauncherAssistantRoute embedded navigationOwned {...assistantProps} />;
+  }
   const browser = <section className={styles.browser} aria-label={copy.browser}>
     <header className={styles.header}>
       <span className={styles.heading}><Globe size={16} />{copy.web}</span>
