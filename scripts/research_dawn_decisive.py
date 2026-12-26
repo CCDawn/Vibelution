@@ -284,3 +284,76 @@ def priority(cycle, root, path, handoff, control, state, pin, adapter_pin, bindi
         prepare=lambda: design(cycle.recent(folder), request),
         priority=True,
     )
+
+
+def step_six(folder):
+    """Extract only explicit complete permutations, never infer omitted states."""
+    _, record = signed(folder)
+    pins = record["pins"]
+    q = folder / "questions.json"
+    require(
+        not q.is_symlink() and digest(q.read_bytes()) == pins[q.name],
+        "unverified questions",
+    )
+    questions = {r["id"]: r for r in json.loads(q.read_bytes())}
+    observations = {}
+    measured = {
+        r["id"]: r
+        for r in read(folder / "measurement.json", pins["measurement.json"])["details"]
+    }
+    for name in ("eval0.json", "eval1.json"):
+        result = read(folder / name, pins[name])
+        for sample in result["rows"]:
+            key = sample["id"]
+            require(key not in observations, "duplicate generation")
+            text = sample["rows"]["keep"]["text"]
+            target = questions[key]["target"]
+            _, gold, state = truth(target)
+            require(
+                gold == measured[key]["gold"] == questions[key]["gold"], "gold mismatch"
+            )
+            for a, b in re.findall("([甲乙丙丁])和([甲乙丙丁])", target)[:6]:
+                state[a], state[b] = state[b], state[a]
+            ends = re.findall(r"(?m)^\s*最终答案[：:]\s*([甲乙丙丁])\s*$", text)
+            require(
+                ends == [measured[key]["answers"]["keep"]], "ambiguous final answer"
+            )
+            lines = re.findall(r"(?m)^[ \t]*6[.、）][^\n]*", text)
+            pairs = (
+                re.findall(r"([甲乙丙丁])(?:得|持有)?([蓝红黄绿])夹", lines[0])
+                if len(lines) == 1
+                else []
+            )
+            valid = len(pairs) == len(set(dict(pairs).values())) == 4
+            observations[key] = {
+                "state": dict(pairs) == state if valid else None,
+                "solved": ends[0] == gold,
+            }
+    require(
+        len(observations) == 72
+        and observations.keys() == questions.keys() == measured.keys(),
+        "missing prior observations",
+    )
+    return {
+        "prior": record["round"],
+        "inputs": {
+            k: pins[k]
+            for k in ("questions.json", "eval0.json", "eval1.json", "measurement.json")
+        },
+        "observations": observations,
+    }
+
+
+def evidence_note(extra):
+    rows = list(extra["observations"].values())
+    counts = []
+    for correct in (True, False):
+        group = [item for item in rows if item["state"] is correct]
+        require(group, "no complete paired state evidence")
+        counts.append((sum(item["solved"] for item in group), len(group)))
+    (a, b), (c, d) = counts
+    return (
+        "上次审查未登记新证据，本次补交前轮签收原文的第6步独立复算。仅统计续算3拍输出中单独标6且明确列出完整四人四色排列的行。"
+        f"第6步完全正确时末答对{a}/{b}，有错时对{c}/{d}，另有{len(rows) - b - d}题格式不合未计。"
+        "该关联受表达格式、题难和簇内相关混杂，不能证明内部机制。请独立判断该观察能否支撑此干预，若足以改变决策请在assessment.new_evidence写明数据及理由，否则维持停判。"
+    )

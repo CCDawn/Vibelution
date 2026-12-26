@@ -263,3 +263,51 @@ def test_review_checks_full_method_and_retains_other_warnings(monkeypatch):
     full["next"]["objective"] += "!"
     with pytest.raises(ValueError):
         bridge.api(path)
+
+
+@pytest.mark.parametrize(
+    "reason", ["new_evidence_required", "review_hold", "evidence_reused"]
+)
+def test_only_incomplete_evidence_can_receive_one_supplement(
+    tmp_path, monkeypatch, reason
+):
+    from types import SimpleNamespace
+
+    batch = tmp_path / "batch"
+    sha = put(batch / "release.json", round="child")
+    out = tmp_path / "out"
+    original = out / f"preflight-child-3-{sha}.json"
+    put(
+        original,
+        child="child",
+        release=sha,
+        revision=3,
+        action="return_main",
+        reason=reason,
+    )
+    before = original.read_bytes()
+    extra = {
+        "observations": {
+            "a": {"state": True, "solved": True},
+            "b": {"state": False, "solved": False},
+        }
+    }
+    monkeypatch.setattr(study, "step_six", lambda _: extra)
+    monkeypatch.setattr(cycle, "installed_review", lambda *_: (None, None))
+    monkeypatch.setattr(cycle, "recent", lambda *_: [])
+    calls = []
+
+    def prepare(*_):
+        calls.append(True)
+        assert svc.evidence != "old" and "1/1" in svc.brief
+        return {"action": "hold", "reason_code": "review_hold"}
+
+    svc = SimpleNamespace(brief="", evidence="old", prepare_release=prepare)
+    monkeypatch.setattr(cycle, "review_session", lambda *a, **k: svc)
+    for _ in range(2):
+        result = cycle.review_package(
+            tmp_path, batch, "child", 3, "pin", out, lambda: None, sealed=True
+        )
+        assert result["action"] in ("hold", "return_main")
+    assert len(calls) == int(reason == "new_evidence_required")
+    assert original.read_bytes() == before

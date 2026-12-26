@@ -367,13 +367,43 @@ def review_package(folder, batch, child, revision, pin, out, check, *, sealed=Fa
     require(read(release)["round"] == child, "release for foreign round")
     sha = digest(release.read_bytes())
     marker = out / f"preflight-{child}-{revision}-{sha}.json"
+    extra = None
+    if sealed and marker.is_file():
+        prev = read(marker)
+        if prev == {
+            "child": child,
+            "release": sha,
+            "revision": revision,
+            "action": "return_main",
+            "reason": "new_evidence_required",
+        }:
+            from scripts.research_dawn_decisive import evidence_note, step_six
+
+            check()
+            extra = step_six(folder)
+            note = evidence_note(extra)
+            follow = out / ("state-audit-" + marker.name)
+            publish(follow, extra)
+            marker = out / ("supplement-" + marker.name)
+            if marker.is_file():
+                require(
+                    read(marker)["audit"] == digest(canonical(extra)),
+                    "supplement changed",
+                )
     if not marker.is_file():
         semantic_review, bridge = installed_review(folder, pin)
         check()
         service = review_session(
             semantic_review, bridge, recent(folder), revision, sealed=sealed
         )
+        if extra is not None:
+            service.brief += "\n" + note
+            service.evidence = digest(
+                canonical({"prior": service.evidence, "audit": extra})
+            )
         route = service.prepare_release(batch, sha)
+        if extra is not None:
+            require(step_six(folder) == extra, "prior observations changed")
         check()
         require(digest(release.read_bytes()) == sha, "release changed during review")
         publish(
@@ -384,6 +414,7 @@ def review_package(folder, batch, child, revision, pin, out, check, *, sealed=Fa
                 "revision": revision,
                 "action": route["action"],
                 "reason": route["reason_code"],
+                **({"audit": digest(canonical(extra))} if extra is not None else {}),
             },
         )
     result = read(marker)
