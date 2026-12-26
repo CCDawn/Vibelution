@@ -228,7 +228,8 @@ export function ChatSessionBrowser({
   );
   const normalizedQuery = query.trim().toLocaleLowerCase(locale);
   const emptyIds = new Set(rows.filter(({ session, task }) => task.state === "ready" && task.detail === "ready"
-    && session.status === "ready" && !session.taskTitle && !session.taskSummary && !task.resultSummary
+    && session.status === "ready" && (!session.taskTitle || session.taskTitle === session.agentDisplayName)
+    && (!session.lastTurnStatus || session.lastTurnStatus === "ready") && !session.lastTurnTerminalTurnId && !session.taskSummary && !task.resultSummary
     && !task.receipt.total && !session.pinnedAtMs && session.title === session.agentDisplayName).map(({ session }) => session.id));
   const canCollapse = !normalizedQuery && statusFilter === "all" && emptyIds.size > 0;
   const collapsed = canCollapse && !includeEmpty;

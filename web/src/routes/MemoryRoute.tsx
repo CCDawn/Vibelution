@@ -983,7 +983,7 @@ const COPY: Record<"zh" | "en", Copy> = {
     ownerSourceInbox: "来源收件箱",
     centralSourceRegistry: "中央来源",
     centralSources: "中央来源",
-    ownerScope: "Owner 范围",
+    ownerScope: "所属范围",
     ownerTeam: "团队",
     ownerAgent: "Agent",
     ownerId: "所属团队或助手编号",

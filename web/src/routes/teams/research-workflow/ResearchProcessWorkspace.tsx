@@ -544,7 +544,7 @@ export function ResearchProcessWorkspace({
   const archiveOpen = location.panel === "question" || location.panel === "progress";
   const hasSelectedExperiment = Boolean(chainQuestionId);
   const emptyKnowledgeHistory = teamId === KNOWLEDGE_EXPANSION_TEAM_ID && !hasSelectedExperiment
-    && !archiveOpen && !experimentOptions.length;
+    && location.panel === "node" && !location.questionPickerOpen;
   const inspectorOpenChange = useCallback((open: boolean) => {
     location.replaceParams({
       inspector: open ? null : RESEARCH_PROCESS_INSPECTOR_CLOSED,
@@ -907,11 +907,18 @@ export function ResearchProcessWorkspace({
           </div>
         ) : emptyKnowledgeHistory ? (
           <ResearchCenteredEmptyState
-            title={isZh ? "还没有可查看的流程记录" : "No workflow records yet"}
+            title={isZh ? "团队知识与记录" : "Team knowledge and records"}
             hint={isZh ? "要整理团队资料，可以先进入团队知识库，选择已有知识库或新建一个。" : "Open a team library to organize material, or create one for this team."}
-            actions={<VRouteLinkButton to={`/memory/team?teamId=${encodeURIComponent(teamId)}`}>
-              {isZh ? "打开团队知识库" : "Open team libraries"}
-            </VRouteLinkButton>}
+            actions={<>
+              <VRouteLinkButton to={`/memory/team?teamId=${encodeURIComponent(teamId)}`}>
+                {isZh ? "打开团队知识库" : "Open team libraries"}
+              </VRouteLinkButton>
+              {experimentOptions.length ? (
+                <VButton variant="secondary" onClick={() => location.setQuestionPickerOpen(true)}>
+                  {isZh ? "按题目查看记录" : "Browse by question"}
+                </VButton>
+              ) : null}
+            </>}
           />
         ) : !hasSelectedExperiment ? (
           <ResearchCenteredEmptyState
@@ -946,7 +953,7 @@ export function ResearchProcessWorkspace({
             />
           </>
         )}
-        inspector={archiveOpen ? null : (
+        inspector={archiveOpen || emptyKnowledgeHistory ? null : (
           <ResearchCurrentTaskInspector
             context={workflowContext}
             lang={lang}

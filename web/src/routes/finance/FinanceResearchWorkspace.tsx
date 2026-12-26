@@ -104,8 +104,21 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
   const [proposalBatchImport, setProposalBatchImport] = useState<FinanceProposalBatchImport | null>(null);
   const [teamSelectedRun, setTeamSelectedRun] = useState<FinancialTeamRun | null>(null);
   const [researchKind, setResearchKind] = useState<"stock" | "topic">("stock");
-  const [config, setConfig] = useState<FinanceResearchConfigValue>({ period: "", date: localResearchDate(), scope: "comprehensive", depth: "brief" });
-  const [selectedProfileId, setSelectedProfileId] = useState("");
+  // A settings detour unmounts the workspace. Keep edits in the current
+  // in-memory client only, never in the return URL or persistent preferences.
+  const draftKey = useMemo(() => ["finance-research-draft", assistant.agentId, sessionId] as const, [assistant.agentId, sessionId]);
+  const [initialDraft] = useState(() => client.getQueryData<{ config: FinanceResearchConfigValue; profileId: string }>(draftKey));
+  const [config, setConfig] = useState<FinanceResearchConfigValue>(() => initialDraft?.config
+    ?? { period: "", date: localResearchDate(), scope: "comprehensive", depth: "brief" });
+  const [selectedProfileId, setSelectedProfileId] = useState(initialDraft?.profileId ?? "");
+  const editedSession = useRef("");
+  function editConfig(value: FinanceResearchConfigValue) {
+    editedSession.current = sessionId;
+    setConfig(value);
+  }
+  useEffect(() => {
+    if (editedSession.current === sessionId) client.setQueryData(draftKey, { config, profileId: selectedProfileId });
+  }, [client, config, draftKey, selectedProfileId, sessionId]);
   const [citation, setCitation] = useState<ReportCitation | null>(null);
   const [attentionOnly, setAttentionOnly] = useState(false);
   const [creating, setCreating] = useState(false), [launching, setLaunching] = useState(false), [createError, setCreateError] = useState("");
@@ -341,9 +354,9 @@ export function FinanceResearchWorkspace({ assistant, sessionId, zh, lifecycle }
   }
   const researchDisabled = reflection.isPending || reflection.isError || !readyForResearch || Boolean(modelGateIssue) || busy || creating || launching || assistant.modelStatus !== "configured_unverified";
   const settings = stocks.workspace.query.data;
-  const defaultsApplied = useRef(false);
+  const defaultsApplied = useRef(Boolean(initialDraft));
   useEffect(() => { if (!settings || defaultsApplied.current) return; defaultsApplied.current = true; const profile = settings.profiles.find((row) => row.isDefault); if (profile) { setSelectedProfileId(profile.id); setConfig((current) => ({ ...current, scope: profile.scope, depth: profile.depth, period: profile.period, instructions: profile.instructions })); } }, [settings]);
-  const researchConfig = <>{reflection.isError ? <VStateSurface tone="error" density="compact" title={zh ? "复盘参考读取失败" : "Reflection context unavailable"} actions={<VButton onPress={() => void reflection.refetch()}>{zh ? "重试" : "Retry"}</VButton>}>{reflection.error.message}</VStateSurface> : reflection.data?.items.length ? <span className={styles.small}>{zh ? `本次研究已读取 ${reflection.data.items.length} 条已确认教训` : `${reflection.data.items.length} confirmed lessons loaded`}</span> : null}<FinanceResearchConfig value={config} onChange={setConfig} onStart={startResearch} disabled={researchDisabled || !isValidResearchDate(config.date)} pending={creating || launching} zh={zh} sessionId={nativeReady ? sessionId : undefined} sessionLlmOptions={currentView?.sessionLlmOptions} sessionLlmOptionsLoading={currentView?.sessionLlmOptionsLoading} sessionLlmOptionsError={currentView?.sessionLlmOptionsError} turnModelSelection={currentView?.turnModelSelection} onTurnModelSelectionChange={(selection) => currentView?.onTurnModelSelectionChange?.(sessionId, selection)} agentConfigHref={assistantConfigRoute} /><FinanceResearchProfiles profiles={settings?.profiles ?? []} ready={Boolean(settings)} value={config} onChange={setConfig} selectedProfileId={selectedProfileId} onSelectProfile={setSelectedProfileId} pending={stocks.pending} onSave={(change) => stocks.workspace.update((current) => ({ profiles: change(current.profiles) }))} zh={zh} /></>;
+  const researchConfig = <>{reflection.isError ? <VStateSurface tone="error" density="compact" title={zh ? "复盘参考读取失败" : "Reflection context unavailable"} actions={<VButton onPress={() => void reflection.refetch()}>{zh ? "重试" : "Retry"}</VButton>}>{reflection.error.message}</VStateSurface> : reflection.data?.items.length ? <span className={styles.small}>{zh ? `本次研究已读取 ${reflection.data.items.length} 条已确认教训` : `${reflection.data.items.length} confirmed lessons loaded`}</span> : null}<FinanceResearchConfig value={config} onChange={editConfig} onStart={startResearch} disabled={researchDisabled || !isValidResearchDate(config.date)} pending={creating || launching} zh={zh} sessionId={nativeReady ? sessionId : undefined} sessionLlmOptions={currentView?.sessionLlmOptions} sessionLlmOptionsLoading={currentView?.sessionLlmOptionsLoading} sessionLlmOptionsError={currentView?.sessionLlmOptionsError} turnModelSelection={currentView?.turnModelSelection} onTurnModelSelectionChange={(selection) => currentView?.onTurnModelSelectionChange?.(sessionId, selection)} agentConfigHref={assistantConfigRoute} /><FinanceResearchProfiles profiles={settings?.profiles ?? []} ready={Boolean(settings)} value={config} onChange={editConfig} selectedProfileId={selectedProfileId} onSelectProfile={setSelectedProfileId} pending={stocks.pending} onSave={(change) => stocks.workspace.update((current) => ({ profiles: change(current.profiles) }))} zh={zh} /></>;
   const reportCatalog = (casesOnly = false, reviewsOnly = false) => <FinanceReportsCenter onNewResearch={requestNewResearch} key={casesOnly ? "cases" : reviewsOnly ? "reviews" : "reports"} agentId={assistant.agentId} cases={settings?.reviewCases ?? []} onSaveCases={(change) => stocks.workspace.update((current) => ({ reviewCases: change(current.reviewCases) }))} selectedReport={selectedReport} onSelectedReportChange={(selectedReport) => navigation.update({ selectedReport })} onReportContextChange={setReportContext} pending={stocks.pending} onOpenSession={(id) => routeRef.current.openSession(id, { surface: "chat", replace: false, telemetrySource: "finance_exact_report" })} casesOnly={casesOnly} initialKind={reviewsOnly ? "review" : ""} zh={zh} />;
   const activeGroup = financeWorkspaceGroup(area);
   function navigateArea(next: string) { if (next === "team") setRequestedTeamRunId(""); if (next === "workspace") hydratedSession.current = ""; setAttentionOnly(false); navigation.update({ area: next, ...(next === "workspace" ? { tab: "research" } : {}), ...(next === "review" && reviewTab === "backtest" ? { reviewTab: "trades" } : {}), asideTab: "overview", preparing: false, selectedReport: null }); }

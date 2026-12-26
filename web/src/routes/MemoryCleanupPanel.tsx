@@ -84,6 +84,7 @@ export function MemoryCleanupPanel({
   const zh = useShellI18n().lang === "zh";
   const compactKey = "sqlite_database_compact";
   const compact = selectedTargetKeys.includes(compactKey);
+  const executeLabel = compact ? (zh ? "释放空间" : "Reclaim space") : copy.cleanupExecute;
   const heading = compact ? (zh ? "仅释放闲置空间" : "Reclaim unused space") : copy.cleanupHardDelete;
   const warning = compact ? (zh ? "保留记忆内容，请在空闲时操作。" : "Keeps records intact. Run when idle.") : copy.cleanupNoBackup;
   const maintenance = targetOptions.filter((option) => option.key === compactKey);
@@ -222,10 +223,13 @@ export function MemoryCleanupPanel({
         <section className={styles.cleanupExecutePanel}>
           <div className={styles.panelHeader}>
             <div>
-              <h2>{copy.cleanupExecute}</h2>
+              <h2>{executeLabel}</h2>
+              {compact && report?.confirmationPhrase ? (
+                <p>{zh ? "系统共用同一确认短语。本次仅回收闲置空间，保留记忆记录。" : "The confirmation phrase is shared. This operation only reclaims space and keeps records intact."}</p>
+              ) : null}
               {report?.confirmationPhrase ? <p>{copy.cleanupConfirmPhrase}: {report.confirmationPhrase}</p> : null}
             </div>
-            <Trash2 size={18} />
+            {!compact ? <Trash2 size={18} /> : null}
           </div>
           <label className={styles.cleanupConfirmField}>
             <span>{copy.cleanupConfirmPhrase}</span>
@@ -240,8 +244,8 @@ export function MemoryCleanupPanel({
             className={styles.cleanupExecuteButton}
             onClick={onExecute}
             isDisabled={!canExecute || executePending}
- icon={<Trash2 size={15} />}>
-                  {copy.cleanupExecute}
+            icon={compact ? undefined : <Trash2 size={15} />}>
+            {executeLabel}
                 </VButton>
           {feedback.tone !== "idle" ? (
             <p className={styles.cleanupFeedback} data-tone={feedback.tone}>{feedback.text}</p>

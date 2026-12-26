@@ -262,10 +262,11 @@ describe("resolveBareRouteBootstrapTarget", () => {
   });
 
   it("opens the general assistant only for a completely unused directory", () => {
-    const first = { ...sessions[0], id: "special", status: "ready", taskSummary: "", taskTitle: "" };
-    const general = { ...first, id: "general", agentDisplayName: "通用助手", agentPrimaryMode: "chat" };
-    const start = { stored: null, generalSessionId: general.id, serverSessionId: first.id, sessions: [first, general] };
+    const first = { ...sessions[0], id: "special", status: "ready", lastTurnStatus: "ready", agentDisplayName: "Special", taskSummary: "", taskTitle: "Special" };
+    const general = { ...first, id: "general", agentDisplayName: "通用助手", taskTitle: "通用助手", agentPrimaryMode: "chat" };
+    const start = { stored: null, generalSessionId: general.id, serverSessionId: "not-in-directory", sessions: [first, general] };
     expect(resolveBareRouteBootstrapTarget(start)).toEqual({ kind: "session", sessionId: general.id });
+    expect(resolveBareRouteBootstrapTarget({ ...start, serverSessionId: first.id })).toEqual({ kind: "session", sessionId: first.id });
     expect(resolveBareRouteBootstrapTarget({ ...start, stored: { sessionId: first.id } })).toEqual({ kind: "session", sessionId: first.id });
     expect(resolveBareRouteBootstrapTarget({ ...start, sessions: [{ ...first, taskSummary: "known" }, general] }))
       .toEqual({ kind: "session", sessionId: first.id });

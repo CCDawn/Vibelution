@@ -193,16 +193,18 @@ export function resolveBareRouteBootstrapTarget(options: {
   if (storedAgentTarget?.sessionId) {
     return { kind: "session", sessionId: storedAgentTarget.sessionId };
   }
+  const serverSessionId = String(options.serverSessionId || "").trim();
+  if (serverSessionId && visibility.sessionsById.has(serverSessionId)) {
+    return { kind: "session", sessionId: serverSessionId };
+  }
   // A fresh installation includes many empty, system-created direct sessions.
   // Once any conversation has content, normal last-viewed restoration wins.
   const visible = sessions.filter((session) => isVisibleDirectSession(session));
   const general = visible.find((item) => item.id === options.generalSessionId);
-  if (general && visible.every((item) => !item.taskSummary?.trim() && !item.pinnedAtMs && item.status === "ready" && !item.taskTitle?.trim())) {
+  if (general && visible.every((item) => !item.taskSummary?.trim() && !item.pinnedAtMs
+    && item.status === "ready" && (!item.lastTurnStatus || item.lastTurnStatus === "ready") && !item.lastTurnTerminalTurnId
+    && (!item.taskTitle || item.taskTitle === item.agentDisplayName))) {
     return { kind: "session", sessionId: general.id };
-  }
-  const serverSessionId = String(options.serverSessionId || "").trim();
-  if (serverSessionId && visibility.sessionsById.has(serverSessionId)) {
-    return { kind: "session", sessionId: serverSessionId };
   }
   const firstSessionId = String(visibility.firstSessionId || "").trim();
   if (firstSessionId) {
