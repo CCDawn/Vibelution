@@ -258,6 +258,17 @@ describe("Workbench initial route priority", () => {
     router.dispose();
   });
 
+  const button = (label: string) => [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
+
+  async function openUpdateNotice(action = "重启更新") {
+    const trigger = () => container!.querySelector<HTMLButtonElement>('button[aria-label="更新通知"]');
+    await waitForRouteCommit(() => expect(trigger()).not.toBeNull());
+    if (trigger()!.getAttribute("aria-expanded") !== "true") {
+      await act(async () => trigger()!.click());
+    }
+    await waitForRouteCommit(() => expect(button(action)).toBeTruthy());
+  }
+
   it.each(["MAIN_LINE_EXCLUSIVE_BUSY", "Restart confirmation timed out", "restart_queued"])("keeps restart feedback dismissible after %s", async outcome => {
     seedControlTokenForTests();
     const freshness = { current: false, updateAvailable: true, headShort: "bbbb", activeWorkState: "idle" };
@@ -287,11 +298,15 @@ describe("Workbench initial route priority", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => root!.render(<VuiProvider><QueryClientProvider client={client!}><RouterProvider router={router} /></QueryClientProvider></VuiProvider>));
-    const button = (label: string) => [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
-    await waitForRouteCommit(() => expect(container!.querySelector('button[aria-label="更新通知"]')).not.toBeNull());
-    await act(async () => (container!.querySelector('button[aria-label="更新通知"]') as HTMLButtonElement).click());
-    await waitForRouteCommit(() => expect(button("重启更新")).toBeTruthy());
+    await openUpdateNotice();
     await act(async () => button("重启更新").click());
+    expect(replaceShell).not.toHaveBeenCalled();
+    await act(async () => button("取消").click());
+    expect(replaceShell).not.toHaveBeenCalled();
+    await openUpdateNotice();
+    await act(async () => button("重启更新").click());
+    expect(button("确认更新")).toBeTruthy();
+    await act(async () => button("确认更新").click());
     expect(replaceShell).toHaveBeenCalledOnce();
     expect(document.querySelector(".shutdownOverlay")?.getAttribute("aria-busy")).toBe(String(queued));
     const dismiss = button(queued ? "取消重启" : "关闭提示");
@@ -329,17 +344,19 @@ describe("Workbench initial route priority", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => root!.render(<VuiProvider><QueryClientProvider client={client!}><RouterProvider router={router} /></QueryClientProvider></VuiProvider>));
-    const button = (label: string) => [...document.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
-    await waitForRouteCommit(() => expect(container!.querySelector('button[aria-label="更新通知"]')).not.toBeNull());
-    await act(async () => (container!.querySelector('button[aria-label="更新通知"]') as HTMLButtonElement).click());
-    await waitForRouteCommit(() => expect(button("重启更新")).toBeTruthy());
+    await openUpdateNotice();
     deferChecks = true;
     await act(async () => button("重启更新").click());
+    expect(button("确认更新")).toBeTruthy();
+    await act(async () => button("确认更新").click());
     expect(checks).toHaveLength(1);
     expect(replaceShell).not.toHaveBeenCalled();
     // Preparation must not cover a workbench that is still usable.
     expect(document.querySelector(".shutdownOverlay")).toBeNull();
-    expect(button("正在准备更新…")).toBeTruthy();
+    expect(button("正在准备更新")).toBeTruthy();
+    // Opening the popover also refreshes the status. Defer only the explicit update checks.
+    deferChecks = false;
+    await openUpdateNotice("正在准备更新…");
     expect(button("正在准备更新…").disabled).toBe(true);
     await act(async () => checks[0].reject(new Error("late update check")));
     expect(replaceShell).not.toHaveBeenCalled();
@@ -347,8 +364,11 @@ describe("Workbench initial route priority", () => {
     expect(document.querySelector(".shutdownOverlay")).not.toBeNull();
     await act(async () => button("关闭提示").click());
     expect(document.querySelector(".shutdownOverlay")).toBeNull();
-    expect(button("重启更新")).toBeTruthy();
+    await openUpdateNotice();
+    deferChecks = true;
     await act(async () => button("重启更新").click());
+    expect(button("确认更新")).toBeTruthy();
+    await act(async () => button("确认更新").click());
     expect(checks).toHaveLength(2);
     await act(async () => checks[1].resolve(freshness));
     expect(replaceShell).toHaveBeenCalledOnce();
