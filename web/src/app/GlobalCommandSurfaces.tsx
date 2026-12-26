@@ -55,9 +55,8 @@ export function GlobalCommandSurfaces() {
   });
   const chatEnabled = isWorkbenchDomainEnabled(configQuery.data, "chat");
 
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [surface, setSurface] = useState<"commands" | "search" | null>(null);
   const [paletteQuery, setPaletteQuery] = useState("");
-  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   // 命令面板最近使用（MRU）：只记面板内执行的命令条目（会话搜索不记）。
   const [recentCommandIds, setRecentCommandIds] = useState<readonly string[]>(() =>
@@ -80,20 +79,14 @@ export function GlobalCommandSurfaces() {
   const effective = useMemo(() => resolveEffectiveBindings(overrides), [overrides]);
   const isApple = useMemo(() => isAppleKeyboardPlatform(), []);
 
+  // Keep the prefix editable while sharing Ctrl+P's paging, retry and result navigation.
+  const paletteScope = useMemo(() => resolvePaletteScope(paletteQuery), [paletteQuery]);
+  const prefixedSearch = surface === "commands" && paletteScope.kind === "sessions";
+  const searchOpen = surface === "search" || prefixedSearch;
   const catalogSearch = useSessionSearchQuery({
-    queryText: searchQuery,
+    queryText: prefixedSearch ? paletteScope.text : searchQuery,
     filters: { agentId: "", teamId: "" },
     enabled: searchOpen,
-  });
-
-  // 面板 scope 前缀分流（`#` 会话 / `>` 命令，见 paletteScope.ts）。
-  const paletteScope = useMemo(() => resolvePaletteScope(paletteQuery), [paletteQuery]);
-  // `#` 会话模式复用会话搜索的 server 分页结果（与 Ctrl+P 对话框共享
-  // react-query 缓存键），仅在该模式下启用。
-  const paletteSessionSearch = useSessionSearchQuery({
-    queryText: paletteScope.kind === "sessions" ? paletteScope.text : "",
-    filters: { agentId: "", teamId: "" },
-    enabled: paletteOpen && paletteScope.kind === "sessions",
   });
 
   const recordRecentPaletteCommand = useCallback((commandId: string) => {
@@ -103,14 +96,14 @@ export function GlobalCommandSurfaces() {
   const runCommand = useCallback(
     (commandId: ShortcutCommandId, binding = "") => {
       if (requestSessionIndexSearch(commandId, binding)) {
-        setPaletteOpen(false);
-        setSearchOpen(false);
+        setSurface(null);
         return;
       }
       if (commandId === "openCommandPalette") {
-        setPaletteOpen((open) => !open);
+        setPaletteQuery("");
+        setSurface(current => current === "commands" ? null : "commands");
       } else if (commandId === "openSessionSearch") {
-        setSearchOpen((open) => !open);
+        setSurface(current => current === "search" ? null : "search");
       }
     },
     [],
@@ -126,7 +119,7 @@ export function GlobalCommandSurfaces() {
 
   const openSession = useCallback(
     (sessionId: string) => {
-      setSearchOpen(false);
+      setSurface(null);
       navigate({
         pathname: "/chat",
         search: serializeChatRouteSelection("", { kind: "session", sessionId }),
@@ -136,21 +129,6 @@ export function GlobalCommandSurfaces() {
   );
 
   const paletteItems = useMemo(() => {
-    if (paletteScope.kind === "sessions") {
-      // `#` 会话模式：server 已按去前缀文本过滤，面板按原样列出（不再本地过滤）。
-      return paletteSessionSearch.sessions.map((session) => ({
-        id: `session:${session.id}`,
-        label: session.title || session.id,
-        detail:
-          session.taskSummary ||
-          session.resultCard?.summary ||
-          [session.agentDisplayName || session.agentId || "", session.updatedAt || session.lastActive || ""]
-            .filter(Boolean)
-            .join(" · "),
-        group: lang === "en" ? "Sessions" : "会话",
-        onRun: () => openSession(session.id),
-      }));
-    }
     const navItems: { to: string; label: string; keywords: string }[] = [
       ...(chatEnabled ? [{ to: "/chat", label: t("navChat"), keywords: "chat 对话 会话" },
         { to: TASK_CENTER_HREF, label: lang === "zh" ? "任务中心" : "Task center", keywords: "tasks approvals 待审批 待继续 异常 全部会话" }] : []),
@@ -179,7 +157,7 @@ export function GlobalCommandSurfaces() {
         keywords: terms.join(" "),
       })),
     ];
-    // MRU 只记命令面板内执行的条目；会话模式走上面分支，不经过这里。
+    // MRU 只记录命令面板内执行的条目。
     const runWithRecent = (commandId: string, run: () => void) => () => {
       recordRecentPaletteCommand(commandId);
       run();
@@ -210,35 +188,19 @@ export function GlobalCommandSurfaces() {
     lang,
     navigate,
     t,
-    paletteScope,
-    paletteSessionSearch.sessions,
-    openSession,
+    paletteScope.kind,
     recordRecentPaletteCommand,
     recentCommandIds,
   ]);
 
-  // scope 决定输入提示与空态文案；默认模式保持现状。
-  const paletteLabels = useMemo(() => {
-    if (paletteScope.kind === "sessions") {
-      return {
-        searchPlaceholder: lang === "en" ? "Search sessions…" : "搜索会话…",
-        emptyTitle: lang === "en" ? "No matching sessions" : "没有匹配的会话",
-        hint: lang === "en" ? "↑↓ select · Enter open · Esc close" : "↑↓ 选择 · Enter 打开 · Esc 关闭",
-      };
-    }
-    if (paletteScope.kind === "commands") {
-      return {
-        searchPlaceholder: lang === "en" ? "Run a command…" : "运行命令…",
-        emptyTitle: lang === "en" ? "No matching commands" : "没有匹配的命令",
-        hint: lang === "en" ? "↑↓ select · Enter run · Esc close" : "↑↓ 选择 · Enter 执行 · Esc 关闭",
-      };
-    }
-    return {
-      searchPlaceholder: lang === "en" ? "Search commands or navigation…" : "搜索命令或导航…",
-      emptyTitle: lang === "en" ? "No matching commands" : "没有匹配的命令",
-      hint: lang === "en" ? "↑↓ select · Enter run · Esc close" : "↑↓ 选择 · Enter 执行 · Esc 关闭",
-    };
-  }, [lang, paletteScope]);
+  const commandsOnly = paletteScope.kind === "commands";
+  const paletteLabels = {
+    searchPlaceholder: commandsOnly
+      ? (lang === "en" ? "Run a command…" : "运行命令…")
+      : (lang === "en" ? "Search commands or navigation…" : "搜索命令或导航…"),
+    emptyTitle: lang === "en" ? "No matching commands" : "没有匹配的命令",
+    hint: lang === "en" ? "↑↓ select · Enter run · Esc close" : "↑↓ 选择 · Enter 执行 · Esc 关闭",
+  };
 
   const sessionItems = useMemo(
     () =>
@@ -255,51 +217,49 @@ export function GlobalCommandSurfaces() {
     [catalogSearch.sessions, catalogSearch.debouncedQueryText, openSession],
   );
 
-  return (
-    <>
+  if (!searchOpen) {
+    return (
       <VCommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
+        open={surface === "commands"}
+        onOpenChange={open => setSurface(open ? "commands" : null)}
         items={paletteItems}
         labels={paletteLabels}
-        // `#` 会话模式：server 已过滤，空串 = 按传入顺序原样列出；
-        // `>` 命令模式：用去前缀文本做本地模糊匹配。
-        matchQuery={
-          paletteScope.kind === "sessions" ? "" : paletteScope.kind === "commands" ? paletteScope.text : undefined
-        }
+        matchQuery={commandsOnly ? paletteScope.text : undefined}
         maxVisible={7}
         query={paletteQuery}
         onQueryChange={setPaletteQuery}
         data-vui="global-command-palette"
       />
-      <VSessionSearchDialog
-        open={searchOpen}
-        onOpenChange={setSearchOpen}
-        query={searchQuery}
-        onQueryChange={setSearchQuery}
-        items={sessionItems}
-        loading={catalogSearch.isLoading}
-        error={catalogSearch.searchError}
-        onRetry={() => void catalogSearch.retrySearch()}
-        retrying={catalogSearch.isFetching}
-        hasMore={catalogSearch.hasMore}
-        loadingMore={catalogSearch.isLoadingMore}
-        onLoadMore={() => void catalogSearch.loadMore()}
-        totalEstimate={catalogSearch.totalEstimate}
-        labels={{
-          searchPlaceholder: lang === "en" ? "Search all sessions…" : "搜索全部会话…",
-          emptyTitle: lang === "en" ? "No matching sessions" : "没有匹配的会话",
-          emptyHint: lang === "en" ? "Try another keyword" : "换个关键词试试",
-          loadMore: lang === "en" ? "Load more" : "加载更多",
-          loadingMore: lang === "en" ? "Loading…" : "加载中…",
-          errorTitle: lang === "en" ? "Search request failed" : "搜索请求失败",
-          retry: lang === "en" ? "Retry" : "重试",
-          hint: lang === "en" ? "↑↓ select · Enter open · Esc close" : "↑↓ 选择 · Enter 打开 · Esc 关闭",
-          resultSummary: (loaded: number, total: number) =>
-            lang === "en" ? `Loaded ${loaded} of about ${total}` : `已加载 ${loaded} / 共约 ${total} 条`,
-        }}
-        data-vui="global-session-search"
-      />
-    </>
+    );
+  }
+  return (
+    <VSessionSearchDialog
+      open
+      onOpenChange={open => { if (!open) setSurface(null); }}
+      query={prefixedSearch ? paletteQuery : searchQuery}
+      onQueryChange={prefixedSearch ? setPaletteQuery : setSearchQuery}
+      items={sessionItems}
+      loading={catalogSearch.isLoading}
+      error={catalogSearch.searchError}
+      onRetry={() => void catalogSearch.retrySearch()}
+      retrying={catalogSearch.isFetching}
+      hasMore={catalogSearch.hasMore}
+      loadingMore={catalogSearch.isLoadingMore}
+      onLoadMore={() => void catalogSearch.loadMore()}
+      totalEstimate={catalogSearch.totalEstimate}
+      labels={{
+        searchPlaceholder: lang === "en" ? "Search all sessions…" : "搜索全部会话…",
+        emptyTitle: lang === "en" ? "No matching sessions" : "没有匹配的会话",
+        emptyHint: lang === "en" ? "Try another keyword" : "换个关键词试试",
+        loadMore: lang === "en" ? "Load more" : "加载更多",
+        loadingMore: lang === "en" ? "Loading…" : "加载中…",
+        errorTitle: lang === "en" ? "Search request failed" : "搜索请求失败",
+        retry: lang === "en" ? "Retry" : "重试",
+        hint: lang === "en" ? "↑↓ select · Enter open · Esc close" : "↑↓ 选择 · Enter 打开 · Esc 关闭",
+        resultSummary: (loaded: number, total: number) =>
+          lang === "en" ? `Loaded ${loaded} of about ${total}` : `已加载 ${loaded} / 共约 ${total} 条`,
+      }}
+      data-vui="global-session-search"
+    />
   );
 }

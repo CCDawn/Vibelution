@@ -10,11 +10,15 @@ const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-query", () => ({ useQuery: () => ({data:{}}) }));
 vi.mock("react-router-dom", () => ({ useNavigate: () => navigateMock }));
 vi.mock("../i18n/useShellI18n", () => ({useShellI18n: () => ({lang:"zh", t:(key:string)=>key})}));
-vi.mock("../routes/useSessionSearchQuery", () => ({useSessionSearchQuery: () => ({sessions:[],isLoading:false,
-  hasMore:false,isLoadingMore:false,isFetching:false,debouncedQueryText:"",retrySearch:()=>{},loadMore:()=>{}})}));
+const search = vi.hoisted(() => ({
+  sessions: [] as {id: string; title: string}[], isLoading: false,
+  searchError: "", hasMore: false, isLoadingMore: false, isFetching: false,
+  debouncedQueryText: "", retrySearch: vi.fn(), loadMore: vi.fn(),
+}));
+vi.mock("../routes/useSessionSearchQuery", () => ({ useSessionSearchQuery: () => search }));
 let root: Root;
 let host: HTMLDivElement;
-beforeEach(() => { localStorage.clear(); writeStoredShortcutOverrides({}); navigateMock.mockReset(); });
+beforeEach(() => { Object.assign(search, { sessions: [], isLoading: false, searchError: "", hasMore: false }); localStorage.clear(); writeStoredShortcutOverrides({}); navigateMock.mockReset(); });
 afterEach(async () => {if(root)await act(async () => root.unmount());host?.remove();localStorage.clear();});
 function ChatSearchHarness() {
   const [opens,setOpens]=useState(0);
@@ -50,6 +54,47 @@ describe("global shortcut handoff to mounted Chat search",()=>{
     await mount(false);await key("k");
     expect(document.querySelector('input[aria-label="搜索命令或导航…"]')).not.toBeNull();
   });
+  it("uses one paged search with retry for # and returns to commands when the prefix is removed", async () => {
+    await mount(false);
+    await key("k");
+    search.isLoading = true;
+    await searchPalette("#历史");
+    const type = async (text: string) => {
+      const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    expect(document.body.textContent).toContain("加载中");
+    expect(document.body.textContent).not.toContain("没有匹配的会话");
+    Object.assign(search, { isLoading: false, searchError: "offline" });
+    await type("#历史记");
+    const button = (name: string) => [...document.querySelectorAll("button")].find(b => b.textContent === name)!;
+    await act(async () => button("重试").click());
+    expect(search.retrySearch).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(document.querySelector('input[type="search"]'));
+    Object.assign(search, { sessions: [{ id: "old", title: "历史记录" }], searchError: "", hasMore: true });
+    await type("#历史记录");
+    await act(async () => button("加载更多").click());
+    expect(search.loadMore).toHaveBeenCalledOnce();
+    expect(paletteRows()).toHaveLength(1);
+    await type("日志");
+    expect(paletteInput()?.value).toBe("日志");
+    expect(paletteRows()[0].textContent).toContain("navLogs");
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  });
+
+  it("does not run a command when Enter confirms a Chinese composition", async () => {
+    await mount(false);
+    await key("k");
+    await act(async () => paletteInput()!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }),
+    ));
+    expect(navigateMock).not.toHaveBeenCalled();
+    expect(paletteInput()).not.toBeNull();
+  });
+
   it("honors custom palette bindings while delegating remapped session search",async()=>{
     writeStoredShortcutOverrides({openCommandPalette:["CmdOrCtrl+j"],openSessionSearch:["CmdOrCtrl+x"]});
     await mount(true);await key("k");

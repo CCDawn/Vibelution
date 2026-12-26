@@ -136,6 +136,7 @@ export function VCommandPalette({
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     const focusedRow = (event.target as HTMLElement).closest<HTMLElement>("[data-index]");
     const selectIndex = (nextIndex: number) => {
       setActiveIndex(nextIndex);

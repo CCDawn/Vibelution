@@ -39,7 +39,21 @@ type Probe = {
   retrySearch: () => Promise<unknown>;
 };
 
-function renderProbe(initial: { queryText: string; filters?: { agentId: string; teamId: string } }) {
+function abortablePending(init?: { signal?: AbortSignal }) {
+  return new Promise<SessionQueryResponse>((_resolve, reject) => {
+    const abort = () => reject(new Error("aborted"));
+    if (init?.signal?.aborted) {
+      abort();
+      return;
+    }
+    init?.signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function renderProbe(initial: {
+  queryText: string;
+  filters?: { agentId: string; teamId: string };
+}) {
   const probe: Probe = {
     sessions: [],
     hasMore: false,
@@ -50,8 +64,13 @@ function renderProbe(initial: { queryText: string; filters?: { agentId: string; 
     retrySearch: async () => {},
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  function Probe({ queryText, filters }: { queryText: string; filters: { agentId: string; teamId: string } }) {
-    const result = useSessionSearchQuery({ queryText, filters, enabled: true });
+  let props = {
+    queryText: initial.queryText,
+    filters: initial.filters ?? { agentId: "", teamId: "" },
+    enabled: true,
+  };
+  function Probe({ queryText, filters, enabled }: typeof props) {
+    const result = useSessionSearchQuery({ queryText, filters, enabled });
     probe.sessions = result.sessions;
     probe.hasMore = result.hasMore;
     probe.totalEstimate = result.totalEstimate;
@@ -62,23 +81,29 @@ function renderProbe(initial: { queryText: string; filters?: { agentId: string; 
     probe.retrySearch = result.retrySearch;
     return null;
   }
-  act(() => {
-    root.render(
-      <QueryClientProvider client={client}>
-        <Probe queryText={initial.queryText} filters={initial.filters ?? { agentId: "", teamId: "" }} />
-      </QueryClientProvider>,
-    );
-  });
+  const render = () => {
+    act(() => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <Probe {...props} />
+        </QueryClientProvider>,
+      );
+    });
+  };
+  render();
   return {
     probe,
     setQuery: (queryText: string) => {
-      act(() => {
-        root.render(
-          <QueryClientProvider client={client}>
-            <Probe queryText={queryText} filters={initial.filters ?? { agentId: "", teamId: "" }} />
-          </QueryClientProvider>,
-        );
-      });
+      props = { ...props, queryText };
+      render();
+    },
+    setFilters: (filters: { agentId: string; teamId: string }) => {
+      props = { ...props, filters };
+      render();
+    },
+    setEnabled: (enabled: boolean) => {
+      props = { ...props, enabled };
+      render();
     },
     client,
   };
@@ -132,6 +157,53 @@ describe("useSessionSearchQuery", () => {
       expect(probe.sessions.map((session) => session.id)).toEqual(["session-1", "session-2", "session-3"]);
       expect(probe.hasMore).toBe(false);
     });
+  });
+
+  it.each(["keyword", "filter", "both", "backspace", "close"] as const)(
+    "aborts only the obsolete request and resumes the right query (%s)",
+    async (action) => {
+      querySessionsMock.mockImplementation((_params, init) => abortablePending(init));
+      const { setQuery, setFilters, setEnabled } = renderProbe({ queryText: "old" });
+      await vi.waitFor(() => expect(querySessionsMock).toHaveBeenCalledTimes(1));
+      const signal = querySessionsMock.mock.calls[0][1]?.signal;
+      expect(signal?.aborted).toBe(false);
+
+      if (action === "close") setEnabled(false);
+      else if (action !== "filter") setQuery("new");
+      if (action === "filter" || action === "both") setFilters({ agentId: "agent", teamId: "team" });
+      expect(signal?.aborted).toBe(true);
+      if (action !== "filter") expect(querySessionsMock).toHaveBeenCalledTimes(1);
+      if (action === "close") setEnabled(true);
+      if (action === "backspace") setQuery("old");
+
+      await vi.waitFor(() => expect(querySessionsMock).toHaveBeenCalledTimes(2));
+      const [params, init] = querySessionsMock.mock.calls[1];
+      expect(params?.q).toBe(action === "keyword" || action === "both" ? "new" : "old");
+      if (action === "both" || action === "filter") expect(params).toMatchObject({ agentId: "agent", teamId: "team" });
+      expect(init?.signal?.aborted).toBe(false);
+    },
+  );
+
+  it("keeps a shared request alive until its last observer leaves", async () => {
+    querySessionsMock.mockImplementation((_params, init) => abortablePending(init));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function Reader({ enabled }: { enabled: boolean }) {
+      useSessionSearchQuery({ queryText: "shared", filters: { agentId: "", teamId: "" }, enabled });
+      return null;
+    }
+    const render = (first: boolean, second: boolean) => act(() => root.render(
+      <QueryClientProvider client={client}>
+        <Reader enabled={first} /><Reader enabled={second} />
+      </QueryClientProvider>,
+    ));
+    render(true, true);
+    await vi.waitFor(() => expect(querySessionsMock).toHaveBeenCalledTimes(1));
+    const signal = querySessionsMock.mock.calls[0][1]?.signal;
+    render(false, true);
+    expect(signal?.aborted).toBe(false);
+    render(false, false);
+    expect(signal?.aborted).toBe(true);
+    expect(querySessionsMock).toHaveBeenCalledTimes(1);
   });
 
   it("withdraws old hits and pagination immediately while a new query is debouncing", async () => {

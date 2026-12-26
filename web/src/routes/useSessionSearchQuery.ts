@@ -36,20 +36,24 @@ export function useSessionSearchQuery({
   const isDebouncing = queryText.trim() !== normalizedQueryText;
   const agentId = filters.agentId.trim();
   const teamId = filters.teamId.trim();
+  const queryEnabled = enabled && !isDebouncing;
 
   const query = useInfiniteQuery({
     queryKey: ["sessions", "search", normalizedQueryText, agentId, teamId, SESSION_SEARCH_PAGE_SIZE],
+    // Unsubscribe while hidden or typing. Only the last reader aborts the shared request.
+    subscribed: queryEnabled,
     initialPageParam: "",
-    enabled,
     staleTime: 5_000,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       querySessions({
         limit: SESSION_SEARCH_PAGE_SIZE,
         cursor: String(pageParam || ""),
         q: normalizedQueryText,
         agentId,
         teamId,
-      }),
+      }, { signal }),
+    // A failed search stays retryable through its original cursor, even after fast backspacing.
+    enabled: current => queryEnabled && current.state.status !== "error",
     getNextPageParam: (lastPage) => lastPage.nextCursor || undefined,
   });
 

@@ -118,7 +118,9 @@ export function VSessionSearchDialog({
   className,
   "data-vui": dataVui = "session-search-dialog",
 }: VSessionSearchDialogProps) {
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeId, setActiveId] = useState<string>();
+  const activeIndex = Math.max(0, items.findIndex(item => item.id === activeId));
+  const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   // Radix owns role="dialog" and the modal focus trap, but does not emit
@@ -129,8 +131,8 @@ export function VSessionSearchDialog({
   }, []);
 
   useEffect(() => {
-    setActiveIndex(0);
-  }, [query, open, items.length]);
+    setActiveId(undefined);
+  }, [query, open]);
 
   useEffect(() => {
     listRef.current
@@ -138,13 +140,19 @@ export function VSessionSearchDialog({
       ?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
+  // Retry and load-more can disappear as soon as their response arrives.
+  const continueSearch = (action?: () => void) => {
+    inputRef.current?.focus({ preventScroll: true });
+    action?.();
+  };
+
   const openItem = (item: VSessionSearchDialogItem) => {
     onOpenChange(false);
     item.onOpen();
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing || !(event.target instanceof Element)) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || !(event.target instanceof Element)) return;
     const result = event.target.closest<HTMLButtonElement>("button[data-index]");
     const fromSearch = event.target.matches('input[type="search"]');
     // Filters and pagination own their keyboard behavior.
@@ -153,13 +161,13 @@ export function VSessionSearchDialog({
       event.preventDefault();
       const current = result ? Number(result.dataset.index) : activeIndex;
       const next = Math.min(current + 1, Math.max(0, items.length - 1));
-      setActiveIndex(next);
+      setActiveId(items[next]?.id);
       if (result) listRef.current?.querySelector<HTMLButtonElement>(`[data-index="${next}"]`)?.focus();
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       const current = result ? Number(result.dataset.index) : activeIndex;
       const next = Math.max(current - 1, 0);
-      setActiveIndex(next);
+      setActiveId(items[next]?.id);
       if (result) listRef.current?.querySelector<HTMLButtonElement>(`[data-index="${next}"]`)?.focus();
     } else if (event.key === "Enter") {
       // Tab-focused results and pagination retain their native button action.
@@ -190,6 +198,7 @@ export function VSessionSearchDialog({
     >
       <div ref={markDialogRef} className="flex min-h-0 flex-col" onKeyDown={onKeyDown} data-testid="vui-session-search-dialog">
         <VInput
+          ref={inputRef}
           type="search"
           value={query}
           onChange={(event) => onQueryChange(event.currentTarget.value)}
@@ -221,8 +230,9 @@ export function VSessionSearchDialog({
                     "mt-0.5 grid w-full gap-0.5 rounded-vui-panel border border-transparent px-3 py-2 text-left " +
                     "data-[active=true]:border-vui-border-subtle data-[active=true]:bg-[var(--vui-selection-bg)]"
                   }
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onFocus={() => setActiveIndex(index)}
+                  tabIndex={active ? 0 : -1}
+                  onMouseMove={() => setActiveId(item.id)}
+                  onFocus={() => setActiveId(item.id)}
                   onClick={() => openItem(item)}
                 >
                   <span className="break-words text-vui-xs font-medium text-vui-fg-primary [overflow-wrap:anywhere]">
@@ -251,7 +261,7 @@ export function VSessionSearchDialog({
             title={labels.errorTitle ?? "Search failed"}
             className="mt-2"
             actions={onRetry ? (
-              <VButton onClick={onRetry} isPending={retrying}>
+              <VButton onClick={() => continueSearch(onRetry)} isPending={retrying}>
                 {labels.retry ?? "Retry"}
               </VButton>
             ) : undefined}
@@ -268,13 +278,13 @@ export function VSessionSearchDialog({
               type="button"
               className="rounded-[var(--vui-radius-control)] px-2 py-1 [font-size:var(--vui-font-2xs)] hover:bg-[var(--vui-surface-inset)]"
               disabled={loadingMore}
-              onClick={() => onLoadMore?.()}
+              onClick={() => continueSearch(onLoadMore)}
             >
               {loadingMore ? labels.loadingMore : labels.loadMore}
             </VNativeButton>
-          ) : (
+          ) : summary ? (
             <span className="[font-size:var(--vui-font-2xs)] text-[var(--fg-secondary)]">{labels.hint}</span>
-          )}
+          ) : null}
         </div>
       </div>
     </VDialog>

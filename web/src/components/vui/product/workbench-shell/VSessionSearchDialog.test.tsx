@@ -237,6 +237,22 @@ describe("VSessionSearchDialog", () => {
     expect(onLoadMore).toHaveBeenCalledTimes(targetKind === "load-more" ? 1 : 0);
   });
 
+  it("keeps the selected hit when pages append and offers one tab stop for the results", async () => {
+    const hits = [item(), item({ id: "second" }), item({ id: "third" })];
+    const render = (length: number) => act(() => root.render(
+      <VSessionSearchDialog open onOpenChange={() => {}} query="test" onQueryChange={() => {}}
+        items={hits.slice(0, length)} labels={labels} />,
+    ));
+    render(2);
+    const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    render(3);
+    expect(document.querySelector<HTMLElement>('[data-active="true"]')?.dataset.index).toBe("1");
+    expect([...document.querySelectorAll<HTMLButtonElement>("button[data-index]")].map(b => b.tabIndex)).toEqual([-1, 0, -1]);
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(hits[1].onOpen).toHaveBeenCalledOnce();
+  });
+
   it("keeps result focus and selection together when mixing Tab, arrows and Enter", async () => {
     const firstOpen = vi.fn();
     const secondOpen = vi.fn();
