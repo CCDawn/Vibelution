@@ -8,7 +8,8 @@ import {
   previewLauncherDispatchApproval, decideLauncherDispatchApproval, declineLauncherDispatchSummary,
   stopLauncherAssistantTurn, continueLauncherAssistantTurn, switchLauncherAssistantHead,
   regenerateLauncherAssistantMessage, guideLauncherAssistantTurn,
-  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant, openLauncherModelConnectionFromAssistant,
+  getLauncherOperatorAsset, getLauncherAssistantAvatar, openLauncherFromAssistant,
+  openLauncherConversationFromAssistant, openLauncherProjectsFromAssistant, openLauncherModelConnectionFromAssistant,
   LauncherAssistantBridgeUnavailableError,
   subscribeLauncherAssistantSessionEvent,
   uploadLauncherUserSecret,
@@ -277,7 +278,7 @@ describe("Launcher assistant native queue API", () => {
     vi.stubGlobal("vibelutionLauncherAssistant", undefined);
     vi.stubGlobal("vibelutionLauncher", { invoke: vi.fn() });
     const fetch = vi.fn(); vi.stubGlobal("fetch", fetch);
-    for (const { call } of commands) await expect(call("session-one", "queued-one")).rejects.toThrow("Launcher");
+    for (const { call } of commands) await expect(call("session-one", "queued-one")).rejects.toThrow("个人助理");
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -494,8 +495,27 @@ describe("Launcher window entry", () => {
   });
   it.each([{}, { opened: "true" }, { opened: true, path: "private" }])("rejects an unknown window result", async result => {
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
-    await expect(openLauncherFromAssistant()).rejects.toThrow("Launcher");
+    await expect(openLauncherFromAssistant()).rejects.toThrow("未能打开启动器");
   });
+  it("opens the fixed conversation and project destinations through closed parameterless verbs", async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ opened: true }).mockResolvedValueOnce({ opened: false })
+      .mockResolvedValueOnce({ opened: true }).mockResolvedValueOnce({ opened: false });
+    vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
+    await expect(openLauncherConversationFromAssistant()).resolves.toBe(true);
+    await expect(openLauncherConversationFromAssistant()).resolves.toBe(false);
+    await expect(openLauncherProjectsFromAssistant()).resolves.toBe(true);
+    await expect(openLauncherProjectsFromAssistant()).resolves.toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      [{ operation: "openLauncherConversation" }], [{ operation: "openLauncherConversation" }],
+      [{ operation: "openLauncherProjects" }], [{ operation: "openLauncherProjects" }],
+    ]);
+  });
+  it.each([{}, { opened: "true" }, { opened: true, path: "/launcher" }])(
+    "rejects a malformed conversation or projects receipt %j", async result => {
+      vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
+      await expect(openLauncherConversationFromAssistant()).rejects.toThrow("未能打开启动器");
+      await expect(openLauncherProjectsFromAssistant()).rejects.toThrow("未能打开启动器");
+    });
   it("navigates through the closed parameterless model-connection verb only", async () => {
     const invoke = vi.fn().mockResolvedValueOnce({ opened: true }).mockResolvedValueOnce({ opened: false });
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke });
@@ -509,7 +529,7 @@ describe("Launcher window entry", () => {
   it.each([{}, { opened: "true" }, { opened: true, path: "/launcher/model-connection" }])(
     "rejects a malformed model-connection receipt %j", async result => {
       vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(result) });
-      await expect(openLauncherModelConnectionFromAssistant()).rejects.toThrow("Launcher");
+      await expect(openLauncherModelConnectionFromAssistant()).rejects.toThrow("未能打开启动器");
     });
   it("marks a missing desktop bridge structurally and never falls back to HTTP", async () => {
     const fetch = vi.fn();
@@ -707,8 +727,8 @@ describe("Launcher assistant bridge", () => {
     vi.stubGlobal("vibelutionLauncherAssistant", undefined);
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
-    expect(() => launcherAssistantBridge({ vibelutionLauncher: { invoke: vi.fn() } })).toThrow("Launcher");
-    await expect(getLauncherAssistantStatus()).rejects.toThrow("Launcher");
+    expect(() => launcherAssistantBridge({ vibelutionLauncher: { invoke: vi.fn() } })).toThrow("Vibelution 桌面应用");
+    await expect(getLauncherAssistantStatus()).rejects.toThrow("Vibelution 桌面应用");
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -883,7 +903,7 @@ describe("Launcher assistant bridge", () => {
 
   it.each([[], null, {}, { language: "fr" }])("rejects invalid native bootstrap data: %j", async value => {
     vi.stubGlobal("vibelutionLauncherAssistant", { invoke: vi.fn().mockResolvedValue(value) });
-    await expect(launcherConversationApi.fetchConfigBootstrap()).rejects.toThrow("Launcher 配置");
+    await expect(launcherConversationApi.fetchConfigBootstrap()).rejects.toThrow("个人助理配置");
   });
 });
 
@@ -971,7 +991,7 @@ describe("Launcher user secret staging", () => {
       { attachmentId: "sec_abc123", kind: "user_image" },
     ]) {
       invoke.mockResolvedValueOnce(invalid);
-      await expect(uploadLauncherUserSecret("sk-live-value")).rejects.toThrow("Launcher 未确认隐私附件暂存。");
+      await expect(uploadLauncherUserSecret("sk-live-value")).rejects.toThrow("个人助理未确认隐私附件暂存。");
     }
     expect(invoke).toHaveBeenCalledTimes(9);
   });

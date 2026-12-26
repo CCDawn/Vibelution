@@ -65,7 +65,7 @@ async function renderRoute(options: {
       case "approvals": return [];
       case "dispatches": return { dispatches: [] };
       case "operatorAsset": return { schemaVersion: 1, kind: request.kind, image: null, readability: "standard" };
-      case "openLauncher": case "openLauncherModelConnection": return { opened: true };
+      case "openLauncher": case "openLauncherConversation": case "openLauncherProjects": case "openLauncherModelConnection": return { opened: true };
       case "setExpanded": return { expanded: request.expanded };
       default: throw new Error(`Unexpected operation ${String(request.operation)}`);
     }
@@ -160,6 +160,10 @@ describe("Launcher assistant context menu", () => {
 
     const items = [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')];
     expect(items.length).toBeGreaterThanOrEqual(4);
+    expect(menu.textContent).toContain("打开对话");
+    expect(menu.textContent).toContain("项目管理");
+    expect(menu.textContent).toContain("模型连接");
+    expect(menu.textContent).not.toContain("Launcher");
     expect(document.activeElement).toBe(items[0]);
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
     expect(document.activeElement).toBe(items[1]);

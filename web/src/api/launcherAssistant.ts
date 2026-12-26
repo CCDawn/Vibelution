@@ -205,7 +205,7 @@ export type LauncherAssistantRequest =
   | { operation: "setManagementPermissionPreset"; preset: AgentPermissionPreset; expectedRevision: number }
   | { operation: "detail"; beforeMessageIndex?: number }
   | { operation: "submissionReceipt"; requestId: string }
-  | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "openLauncherModelConnection" | "assistantAvatar" }
+  | { operation: "status" | "dispatches" | "hide" | "approvals" | "openLauncher" | "openLauncherProjects" | "openLauncherConversation" | "openLauncherModelConnection" | "assistantAvatar" }
   | { operation: "acknowledgePatrolDelivery" }
   | { operation: "readConversationReports"; eventIds: string[] }
   | { operation: "resolveApproval"; requestId: string; decision: "accept" | "decline" }
@@ -244,7 +244,7 @@ type LauncherAssistantBridge = { invoke: (payload: LauncherAssistantRequest) => 
  * of treating this permanent condition as a booting workbench backend. */
 export class LauncherAssistantBridgeUnavailableError extends Error {
   constructor() {
-    super("此页面需要在 Launcher 个人助理窗口中打开。");
+    super("此页面需要在 Vibelution 桌面应用的个人助理窗口中打开。");
     this.name = "ASSISTANT_BRIDGE_UNAVAILABLE";
   }
 }
@@ -432,7 +432,7 @@ export function isLauncherManagementPermission(value: unknown): value is Launche
 }
 
 function parseImage(image: unknown, limit: number, allowedTypes: string[]): { url: string; sha256: string } {
-  const invalid = () => new Error("Launcher 图片资源不可用，请重试。");
+  const invalid = () => new Error("个人助理图片资源不可用，请重试。");
   if (!exactFields(image, ["contentType", "dataBase64", "sha256"])
     || typeof image.contentType !== "string" || !allowedTypes.includes(image.contentType)
     || typeof image.sha256 !== "string" || !/^[a-fA-F0-9]{64}$/.test(image.sha256)
@@ -453,11 +453,11 @@ function parseImage(image: unknown, limit: number, allowedTypes: string[]): { ur
 /** Only the host-selected native assistant can supply this image. */
 export async function getLauncherAssistantAvatar(expectedAgentId: string, options?: { signal?: AbortSignal }): Promise<{ image: { url: string; sha256: string } | null }> {
   options?.signal?.throwIfAborted();
-  if (!expectedAgentId.trim()) throw new Error("Launcher 个人助理身份不可用。");
+  if (!expectedAgentId.trim()) throw new Error("个人助理身份不可用。");
   const result = await launcherAssistantBridge().invoke({ operation: "assistantAvatar" });
   options?.signal?.throwIfAborted();
   if (!exactFields(result, ["schemaVersion", "agentId", "image"]) || result.schemaVersion !== 1 || result.agentId !== expectedAgentId)
-    throw new Error("Launcher 图片资源不可用，请重试。");
+    throw new Error("个人助理图片资源不可用，请重试。");
   const image = result.image === null ? null : parseImage(result.image, 5 * 1024 * 1024, ["image/png", "image/jpeg", "image/webp", "image/svg+xml"]);
   options?.signal?.throwIfAborted();
   return { image };
@@ -466,10 +466,10 @@ export async function getLauncherAssistantAvatar(expectedAgentId: string, option
 /** Images cross only the fixed-kind Launcher IPC; no URL/path or HTTP fallback. */
 export async function getLauncherOperatorAsset(kind: LauncherOperatorAssetKind, options?: { signal?: AbortSignal }): Promise<LauncherOperatorAsset> {
   options?.signal?.throwIfAborted();
-  if (kind !== "avatar" && kind !== "background") throw new Error("Launcher 图片类型不可用。");
+  if (kind !== "avatar" && kind !== "background") throw new Error("个人助理图片类型不可用。");
   const result = await launcherAssistantBridge().invoke({ operation: "operatorAsset", kind });
   options?.signal?.throwIfAborted();
-  const invalid = () => new Error("Launcher 图片资源不可用，请重试。");
+  const invalid = () => new Error("个人助理图片资源不可用，请重试。");
   if (!exactFields(result, ["schemaVersion", "kind", "image", "readability"])
     || result.schemaVersion !== 1 || result.kind !== kind
     || typeof result.readability !== "string" || !["soft", "standard", "strong"].includes(result.readability)) throw invalid();
@@ -504,34 +504,34 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
   const result = await launcherAssistantBridge().invoke({ operation: "status" });
   if (!record(result) || !record(result.assistant)
     || ![result.assistant.agentId, result.assistant.directSessionId, result.assistant.displayName].every(value => typeof value === "string" && value.trim())) {
-    throw new Error("Launcher 个人助理身份不可用。");
+    throw new Error("个人助理身份不可用。");
   }
-  if (result.teamRunsVersion !== undefined && result.teamRunsVersion !== 1) throw new Error("Launcher 团队运行版本不可用。");
+  if (result.teamRunsVersion !== undefined && result.teamRunsVersion !== 1) throw new Error("个人助理团队运行版本不可用。");
   if (Object.prototype.hasOwnProperty.call(result, "operatorAssetsVersion") && result.operatorAssetsVersion !== 1) {
-    throw new Error("Launcher 图片资源版本不可用。");
+    throw new Error("个人助理图片资源版本不可用。");
   }
   if (Object.prototype.hasOwnProperty.call(result, "assistantAvatarVersion") && result.assistantAvatarVersion !== 1)
-    throw new Error("Launcher 图片资源版本不可用。");
+    throw new Error("个人助理图片资源版本不可用。");
   if (Object.prototype.hasOwnProperty.call(result, "assistantAvatarRevision")
     && result.assistantAvatarRevision !== null && (typeof result.assistantAvatarRevision !== "string" || !/^[a-f0-9]{64}$/.test(result.assistantAvatarRevision)))
-    throw new Error("Launcher 图片资源版本不可用。");
+    throw new Error("个人助理图片资源版本不可用。");
   if (result.operatorAssetRevisions !== undefined) {
     const revisions = result.operatorAssetRevisions;
     if (!record(revisions) || Array.isArray(revisions) || !exactFields(revisions, ["avatar", "background"])
       || ![revisions.avatar, revisions.background].every(value => value === null || (typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) {
-      throw new Error("Launcher 图片资源版本不可用。");
+      throw new Error("个人助理图片资源版本不可用。");
     }
   }
-  if (result.attachmentVersion !== undefined && result.attachmentVersion !== 1) throw new Error("Launcher 附件版本不可用。");
-  if (result.followupQueueVersion !== undefined && result.followupQueueVersion !== 1) throw new Error("Launcher 队列版本不可用。");
-  if (result.submissionReceiptVersion !== undefined && result.submissionReceiptVersion !== 1) throw new Error("Launcher 发送回执版本不可用。");
+  if (result.attachmentVersion !== undefined && result.attachmentVersion !== 1) throw new Error("个人助理附件版本不可用。");
+  if (result.followupQueueVersion !== undefined && result.followupQueueVersion !== 1) throw new Error("个人助理队列版本不可用。");
+  if (result.submissionReceiptVersion !== undefined && result.submissionReceiptVersion !== 1) throw new Error("个人助理发送回执版本不可用。");
   if (result.settings !== undefined) {
     const settings = result.settings;
     if (!record(settings) || typeof settings.ok !== "boolean" || !record(settings.preferences)
       || !["dafeiyu", "xiaoluo"].includes(String(settings.preferences.characterId))
       || ![settings.preferences.showStatus, settings.preferences.showTitles, settings.preferences.showCompletion].every(value => typeof value === "boolean")
       || typeof settings.preferences.idleMessage !== "string" || typeof settings.displayName !== "string" || typeof settings.modelId !== "string") {
-      throw new Error("Launcher 个人助理外观设置不可用。");
+      throw new Error("个人助理外观设置不可用。");
     }
     if (settings.modelChoices !== undefined && (!Array.isArray(settings.modelChoices)
       || settings.modelChoices.some(choice => !record(choice) || Array.isArray(choice)
@@ -542,10 +542,10 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
         || ![choice.isDefault, choice.providerHealthy, choice.missingApiKey].every(value => typeof value === "boolean")
         || (choice.providerEnabled !== undefined && typeof choice.providerEnabled !== "boolean")
         || typeof choice.modelId !== "string" || !choice.modelId.trim()))) {
-      throw new Error("Launcher 个人助理模型列表不可用。");
+      throw new Error("个人助理模型列表不可用。");
     }
     if (Object.prototype.hasOwnProperty.call(settings, "managementPermission") && !isLauncherManagementPermission(settings.managementPermission))
-      throw new Error("Launcher 助理操作权限不可用。");
+      throw new Error("个人助理操作权限不可用。");
   }
   if (result.operatorProfile !== undefined) {
     const profile = result.operatorProfile;
@@ -562,7 +562,7 @@ export async function getLauncherAssistantStatus(): Promise<LauncherAssistantSta
     if (!record(patrol) || !["ready", "unavailable"].includes(String(patrol.state))
       || !record(patrol.deliveryStates) || Array.isArray(patrol.deliveryStates)
       || Object.values(patrol.deliveryStates).some(value => !Number.isSafeInteger(value) || (value as number) < 0)) {
-      throw new Error("Launcher 回执自动汇报状态不可用。");
+      throw new Error("个人助理回执自动汇报状态不可用。");
     }
     if ("platform" in patrol) {
       // A missing or warming-up sample must not invalidate chat or delivery status.
@@ -721,7 +721,7 @@ export async function getLauncherAssistantDetail(sessionId: string, beforeMessag
   const result = await launcherAssistantBridge().invoke(beforeMessageIndex === undefined
     ? { operation: "detail" } : { operation: "detail", beforeMessageIndex });
   if (!record(result) || result.id !== sessionId || !Array.isArray(result.messages)) {
-    throw new Error("Launcher 返回的会话与个人助理身份不一致。");
+    throw new Error("个人助理返回的会话与身份不一致。");
   }
   return result as SessionDetail;
 }
@@ -781,11 +781,11 @@ export async function sendLauncherAssistantMessage(message: string, requestId: s
   if (record(result) && (result.status === "queued" || result.queuedTurnId !== undefined)) {
     if (result.accepted !== true || result.status !== "queued" || result.turnId !== ""
       || typeof result.queuedTurnId !== "string" || !result.queuedTurnId.trim() || result.clientSubmissionId !== requestId) {
-      throw new Error("Launcher 尚未确认消息所属队列。");
+      throw new Error("个人助理尚未确认消息所属队列。");
     }
     return { turnId: "", queuedTurnId: result.queuedTurnId, clientSubmissionId: requestId };
   }
-  if (!record(result) || result.accepted !== true || typeof result.turnId !== "string" || !result.turnId.trim()) throw new Error("Launcher 尚未确认消息所属轮次。");
+  if (!record(result) || result.accepted !== true || typeof result.turnId !== "string" || !result.turnId.trim()) throw new Error("个人助理尚未确认消息所属轮次。");
   return { turnId: result.turnId };
 }
 
@@ -811,7 +811,7 @@ export async function uploadLauncherAttachment(file: File): Promise<string> {
     || !validArtifactId(result.artifactId as string) || typeof result.filename !== "string"
     || typeof result.contentType !== "string" || !Number.isSafeInteger(result.sizeBytes)
     || result.sizeBytes !== file.size || !["user_image", "user_document"].includes(String(result.kind)) || result.status !== "ready") {
-    throw new Error("Launcher 未确认附件上传。");
+    throw new Error("个人助理未确认附件上传。");
   }
   return result.artifactId as string;
 }
@@ -850,7 +850,7 @@ export async function uploadLauncherUserSecret(value: string,
       Object.keys(result).length === fields.length
       && fields.every(field => Object.prototype.hasOwnProperty.call(result, field))
       && (fields.length === 2 || typeof result.label === "string" && result.label.length <= 160))) {
-    throw new Error("Launcher 未确认隐私附件暂存。");
+    throw new Error("个人助理未确认隐私附件暂存。");
   }
   return { attachmentId: result.attachmentId, kind: "user_secret" };
 }
@@ -876,7 +876,7 @@ export async function readLauncherAttachment(artifactId: string): Promise<string
 export async function stopLauncherAssistantTurn(sessionId: string, turnId: string): Promise<SessionDetail> {
   if (!turnId.trim()) throw new Error("停止轮次不可用，请刷新原生会话。");
   const result = await launcherAssistantBridge().invoke({ operation: "stop", turnId });
-  if (!record(result) || result.id !== sessionId) throw new Error("Launcher 未确认停止请求所属会话。");
+  if (!record(result) || result.id !== sessionId) throw new Error("个人助理未确认停止请求所属会话。");
   return result as SessionDetail;
 }
 
@@ -884,7 +884,7 @@ export async function continueLauncherAssistantTurn(continuation: SessionContinu
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(requestId)) throw new Error("继续请求标识无效。");
   const result = await launcherAssistantBridge().invoke({ operation: "continue", requestId, continuation });
   if (!record(result) || result.accepted !== true || result.status === "queued" || result.queuedTurnId !== undefined
-    || typeof result.turnId !== "string" || !result.turnId.trim()) throw new Error("Launcher 尚未确认继续请求，请核对同一请求。");
+    || typeof result.turnId !== "string" || !result.turnId.trim()) throw new Error("个人助理尚未确认继续请求，请核对同一请求。");
   return { turnId: result.turnId };
 }
 
@@ -894,7 +894,7 @@ export async function switchLauncherAssistantHead(sessionId: string, nodeId: str
   const normalized = String(nodeId || "").trim();
   if (!normalized || normalized.length > 200) throw new Error("对话版本标识无效。");
   const result = await launcherAssistantBridge().invoke({ operation: "switchHead", nodeId: normalized });
-  if (!record(result) || result.id !== sessionId || !Array.isArray(result.messages)) throw new Error("Launcher 未确认版本切换所属会话。");
+  if (!record(result) || result.id !== sessionId || !Array.isArray(result.messages)) throw new Error("个人助理未确认版本切换所属会话。");
   return result as SessionDetail;
 }
 
@@ -905,7 +905,7 @@ export async function regenerateLauncherAssistantMessage(sessionId: string, mess
   if (!normalizedMessageId || normalizedMessageId.length > 160) throw new Error("消息标识无效。");
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(requestId || "")) throw new Error("请求标识无效。");
   const result = await launcherAssistantBridge().invoke({ operation: "regenerate", messageId: normalizedMessageId, requestId });
-  if (!record(result) || result.id !== sessionId || !Array.isArray(result.messages)) throw new Error("Launcher 未确认重新生成所属会话。");
+  if (!record(result) || result.id !== sessionId || !Array.isArray(result.messages)) throw new Error("个人助理未确认重新生成所属会话。");
   return result as SessionDetail;
 }
 
@@ -915,7 +915,7 @@ export async function guideLauncherAssistantTurn(sessionId: string, content: str
   if (!normalized.trim() || normalized.length > 64000) throw new Error("引导内容无效。");
   if (!["safe", "interrupt"].includes(mode)) throw new Error("引导模式无效。");
   const result = await launcherAssistantBridge().invoke({ operation: "guidance", content: normalized, mode });
-  if (!record(result) || result.id !== sessionId) throw new Error("Launcher 未确认引导所属会话。");
+  if (!record(result) || result.id !== sessionId) throw new Error("个人助理未确认引导所属会话。");
   return result as SessionDetail;
 }
 
@@ -985,16 +985,16 @@ function normalizeApprovalSummary(value: unknown): unknown {
 
 export async function getLauncherAssistantApprovals(sessionId: string): Promise<SessionToolApprovalRequest[]> {
   const result = await launcherAssistantBridge().invoke({ operation: "approvals" });
-  if (!Array.isArray(result)) throw new Error("Launcher 待授权请求与个人助理身份不一致。");
+  if (!Array.isArray(result)) throw new Error("待授权请求与个人助理身份不一致。");
   const requests = result.map(normalizeApprovalSummary);
-  if (!requests.every(request => isApproval(request, sessionId))) throw new Error("Launcher 待授权请求与个人助理身份不一致。");
+  if (!requests.every(request => isApproval(request, sessionId))) throw new Error("待授权请求与个人助理身份不一致。");
   return requests;
 }
 
 export async function resolveLauncherAssistantApproval(request: SessionToolApprovalRequest, decision: "accept" | "decline"): Promise<SessionToolApprovalRequest> {
   if (!["accept", "decline"].includes(decision) || request.status !== "pending" || !request.availableDecisions.includes(decision)) throw new Error("此授权决定不可用。");
   const result = normalizeApprovalSummary(await launcherAssistantBridge().invoke({ operation: "resolveApproval", requestId: request.requestId, decision }));
-  if (!isApproval(result, request.sessionId) || result.requestId !== request.requestId || result.turnId !== request.turnId || result.agentId !== request.agentId) throw new Error("Launcher 未确认本次授权结果。");
+  if (!isApproval(result, request.sessionId) || result.requestId !== request.requestId || result.turnId !== request.turnId || result.agentId !== request.agentId) throw new Error("个人助理未确认本次授权结果。");
   return result;
 }
 
@@ -1049,7 +1049,7 @@ function teamRunsCursor(value: unknown): { snapshot: string; offset: number } | 
 export async function getLauncherAssistantTeamRuns(
   expectedIdentity: { agentId: string; directSessionId: string }, cursor?: string,
 ): Promise<LauncherAssistantTeamRunsPage> {
-  const invalid = () => new Error("Launcher 团队运行暂不可用，请刷新核对。");
+  const invalid = () => new Error("个人助理团队运行暂不可用，请刷新核对。");
   const previous = cursor === undefined ? null : teamRunsCursor(cursor);
   if (!expectedIdentity.agentId || !expectedIdentity.directSessionId || cursor !== undefined && !previous) throw invalid();
   const result = await launcherAssistantBridge().invoke(cursor === undefined ? { operation: "teamRuns" } : { operation: "teamRuns", cursor });
@@ -1113,7 +1113,7 @@ export async function getLauncherAssistantDispatches(): Promise<LauncherAssistan
         || typeof item.revision !== "string" || !Array.isArray(item.availableDecisions)
         || item.availableDecisions.some((decision: unknown) => typeof decision !== "string"));
     })) {
-    throw new Error("Launcher 派发回执暂不可用。");
+    throw new Error("个人助理派发回执暂不可用。");
   }
   // Titles are optional display metadata. A legacy or malformed title must not
   // hide otherwise valid task identities and receipts.
@@ -1178,7 +1178,7 @@ export async function declineLauncherDispatchSummary(row: LauncherAssistantDispa
 
 export async function setLauncherAssistantExpanded(expanded: boolean): Promise<void> {
   const result = await launcherAssistantBridge().invoke({ operation: "setExpanded", expanded });
-  if (!record(result) || result.expanded !== expanded) throw new Error("Launcher 未能调整个人助理窗口。");
+  if (!record(result) || result.expanded !== expanded) throw new Error("未能调整个人助理窗口。");
 }
 
 export async function hideLauncherAssistant(): Promise<void> {
@@ -1187,13 +1187,24 @@ export async function hideLauncherAssistant(): Promise<void> {
 
 function launcherOpenedReceipt(result: unknown): boolean {
   if (!exactFields(result, ["opened"]) || typeof result.opened !== "boolean") {
-    throw new Error("Launcher 暂时未能打开，请重试。");
+    throw new Error("未能打开启动器，请重试。");
   }
   return result.opened;
 }
 
 export async function openLauncherFromAssistant(): Promise<boolean> {
   return launcherOpenedReceipt(await launcherAssistantBridge().invoke({ operation: "openLauncher" }));
+}
+
+/** Open the Launcher directly on its assistant conversation page. The
+ * renderer never supplies a route; native code reuses the existing window. */
+export async function openLauncherConversationFromAssistant(): Promise<boolean> {
+  return launcherOpenedReceipt(await launcherAssistantBridge().invoke({ operation: "openLauncherConversation" }));
+}
+
+/** Open the Launcher's fixed project-management page from the pet menu. */
+export async function openLauncherProjectsFromAssistant(): Promise<boolean> {
+  return launcherOpenedReceipt(await launcherAssistantBridge().invoke({ operation: "openLauncherProjects" }));
 }
 
 /** Open the Launcher at its fixed model-connection page. The renderer never
@@ -1210,18 +1221,18 @@ export const launcherConversationApi = {
     const result = await launcherAssistantBridge().invoke({ operation: "config" });
     options?.signal?.throwIfAborted();
     if (!record(result) || Array.isArray(result) || (result.language !== "zh" && result.language !== "en")) {
-      throw new Error("Launcher 配置暂不可用。");
+      throw new Error("个人助理配置暂不可用。");
     }
     return result as ConfigBootstrap;
   },
   async fetchMessageCuration(sessionId: string): Promise<SessionMessageCurationResponse> {
     const result = await launcherAssistantBridge().invoke({ operation: "curation", sessionId });
-    if (!record(result) || result.sessionId !== sessionId || !Array.isArray(result.items)) throw new Error("Launcher 标注暂不可用。");
+    if (!record(result) || result.sessionId !== sessionId || !Array.isArray(result.items)) throw new Error("个人助理标注暂不可用。");
     return result as SessionMessageCurationResponse;
   },
   async setMessageCuration(sessionId: string, messageId: string, action: SessionMessageCurationAction): Promise<SessionMessageCurationMutationResponse> {
     const result = await launcherAssistantBridge().invoke({ operation: "curate", sessionId, messageId, action });
-    if (!record(result) || result.sessionId !== sessionId || result.messageId !== messageId || result.action !== action) throw new Error("Launcher 未确认标注结果。");
+    if (!record(result) || result.sessionId !== sessionId || result.messageId !== messageId || result.action !== action) throw new Error("个人助理未确认标注结果。");
     return result as SessionMessageCurationMutationResponse;
   },
 };

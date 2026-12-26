@@ -12,7 +12,7 @@ import {
   launcherDispatchLabel, launcherDispatchReceiptLabel, launcherAssistantQueueReadback, launcherAssistantQueueLabel, launcherAssistantRequestReadback,
   launcherAssistantSessionEventRefreshesDetail, launcherAssistantSseHealthy, launcherAssistantWaitInterval,
   launcherAssistantBackendWaitNextDelay, launcherAssistantInitialStatusState, launcherAssistantBridgeUnavailable,
-  launcherAssistantStatusDegradeTone,
+  launcherAssistantHostRestartEligible, launcherAssistantStatusDegradeTone,
   launcherAssistantContextRing, launcherAssistantModelDisplay, launcherAssistantEditBackfillDraft,
   LAUNCHER_ASSISTANT_MAX_MESSAGE_CHARS, LAUNCHER_ASSISTANT_SSE_HEALTH_WINDOW_MS, LAUNCHER_ASSISTANT_WAIT_POLL_FIRST_MS, LAUNCHER_ASSISTANT_WAIT_POLL_MAX_MS,
   LAUNCHER_ASSISTANT_BACKEND_WAIT_LIMIT_MS,
@@ -23,7 +23,8 @@ import { LauncherAssistantRoute } from "./LauncherAssistantRoute";
 const bridge = vi.hoisted(() => ({
   getLauncherAssistantStatus: vi.fn(), getLauncherAssistantDetail: vi.fn(), getLauncherAssistantDispatches: vi.fn(),
   hideLauncherAssistant: vi.fn(), sendLauncherAssistantMessage: vi.fn(), setLauncherAssistantExpanded: vi.fn(),
-  openLauncherFromAssistant: vi.fn(), openLauncherModelConnectionFromAssistant: vi.fn(), setLauncherAssistantModel: vi.fn(),
+  openLauncherFromAssistant: vi.fn(), openLauncherConversationFromAssistant: vi.fn(), openLauncherProjectsFromAssistant: vi.fn(),
+  openLauncherModelConnectionFromAssistant: vi.fn(), setLauncherAssistantModel: vi.fn(),
   launcherConversationApi: { cacheKey: "launcher-test" },
   getLauncherAssistantApprovals: vi.fn(), resolveLauncherAssistantApproval: vi.fn(),
   stopLauncherAssistantTurn: vi.fn(), continueLauncherAssistantTurn: vi.fn(),
@@ -69,6 +70,8 @@ async function renderAssistant(initialDetail?: Record<string, unknown>, initialS
   bridge.setLauncherAssistantExpanded.mockResolvedValue(undefined);
   bridge.hideLauncherAssistant.mockResolvedValue(undefined);
   bridge.openLauncherFromAssistant.mockResolvedValue({ opened: true });
+  bridge.openLauncherConversationFromAssistant.mockResolvedValue(true);
+  bridge.openLauncherProjectsFromAssistant.mockResolvedValue(true);
   bridge.openLauncherModelConnectionFromAssistant.mockResolvedValue(true);
   container = document.createElement("div");
   document.body.append(container);
@@ -1118,8 +1121,10 @@ describe("Launcher assistant route lifecycle", () => {
     const status = container?.querySelector('[role="status"]');
     expect(status?.hasAttribute("hidden")).toBe(false);
     expect(status?.textContent).toContain("个人助理暂不可用");
-    await click("打开 Launcher");
-    expect(bridge.openLauncherFromAssistant).toHaveBeenCalledOnce();
+    await click("打开对话");
+    expect(bridge.openLauncherConversationFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherProjectsFromAssistant).not.toHaveBeenCalled();
+    expect(bridge.openLauncherFromAssistant).not.toHaveBeenCalled();
     expect(bridge.openLauncherModelConnectionFromAssistant).not.toHaveBeenCalled();
     expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
   });
@@ -1128,12 +1133,13 @@ describe("Launcher assistant route lifecycle", () => {
     let resolveStatus!: (value: unknown) => void;
     const pending = new Promise(resolve => { resolveStatus = resolve; });
     await renderAssistant(undefined, undefined, () => state === "pending" ? pending : Promise.reject(new Error("native unavailable")));
-    const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]');
+    const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]');
     expect(pet).toBeTruthy();
     expect(pet?.disabled).toBe(false);
     expect(bridge.getLauncherAssistantDetail).not.toHaveBeenCalled();
     await act(async () => pet?.click());
-    expect(bridge.openLauncherFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherConversationFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherFromAssistant).not.toHaveBeenCalled();
     expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
     if (state === "pending") await act(async () => resolveStatus({ assistant: { agentId: "a", directSessionId: "s", displayName: "助理" } }));
   });
@@ -1152,35 +1158,75 @@ describe("Launcher assistant route lifecycle", () => {
     expect(bridge.hideLauncherAssistant).toHaveBeenCalledTimes(1);
   });
 
-  it("opens Launcher directly, coalesces clicks and remains usable after a failed or cancelled request", async () => {
+  it("opens the Launcher conversation directly, coalesces clicks and remains usable after a failed or cancelled request", async () => {
     await renderAssistant();
     let rejectOpen!: (error: Error) => void;
-    bridge.openLauncherFromAssistant.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOpen = reject; }));
-    const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]')!;
+    bridge.openLauncherConversationFromAssistant.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOpen = reject; }));
+    const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]')!;
     await act(async () => { pet.click(); pet.click(); });
-    expect(bridge.openLauncherFromAssistant).toHaveBeenCalledTimes(1);
+    expect(bridge.openLauncherConversationFromAssistant).toHaveBeenCalledTimes(1);
     expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
     expect(conversation).toBeUndefined();
-    await act(async () => rejectOpen(new Error("无法打开 Launcher")));
+    await act(async () => rejectOpen(new Error("无法打开对话")));
     await settle();
-    expect(container?.textContent).toContain("无法打开 Launcher");
-    bridge.openLauncherFromAssistant.mockResolvedValueOnce({ opened: false });
+    expect(container?.textContent).toContain("无法打开对话");
+    bridge.openLauncherConversationFromAssistant.mockResolvedValueOnce(false);
     await act(async () => pet.click()); await settle();
-    expect(bridge.openLauncherFromAssistant).toHaveBeenCalledTimes(2);
-    expect(container?.textContent).not.toContain("无法打开 Launcher");
+    expect(bridge.openLauncherConversationFromAssistant).toHaveBeenCalledTimes(2);
+    expect(container?.textContent).toContain("未能打开对话，请重试。");
+    expect(container?.textContent).not.toContain("无法打开对话");
     await act(async () => pet.click()); await settle();
-    expect(bridge.openLauncherFromAssistant).toHaveBeenCalledTimes(3);
+    expect(bridge.openLauncherConversationFromAssistant).toHaveBeenCalledTimes(3);
+    expect(bridge.openLauncherProjectsFromAssistant).not.toHaveBeenCalled();
+    expect(bridge.openLauncherModelConnectionFromAssistant).not.toHaveBeenCalled();
+    expect(bridge.openLauncherFromAssistant).not.toHaveBeenCalled();
     expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
     expect(conversation).toBeUndefined();
   });
 
-  it("moves the pet on drag without interpreting the release as a Launcher click", async () => {
+  it("routes the pet menu to projects and model connection while keeping left click on the conversation", async () => {
+    await renderAssistant();
+    const character = container!.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]')!;
+    const openMenu = async () => {
+      await act(async () => character.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 60, clientY: 60 })));
+      await settle();
+    };
+    await openMenu();
+    const menu = container!.querySelector<HTMLElement>("#launcher-assistant-pet-menu")!;
+    expect(menu.textContent).toContain("打开对话");
+    expect(menu.textContent).toContain("项目管理");
+    expect(menu.textContent).toContain("模型连接");
+    expect(menu.textContent).not.toContain("Launcher");
+    const menuButton = (label: string) => [...menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')]
+      .find(node => node.textContent?.trim() === label)!;
+    await act(async () => menuButton("项目管理").click()); await settle();
+    expect(bridge.openLauncherProjectsFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherConversationFromAssistant).not.toHaveBeenCalled();
+    expect(bridge.openLauncherModelConnectionFromAssistant).not.toHaveBeenCalled();
+    await openMenu();
+    await act(async () => menuButton("模型连接").click()); await settle();
+    expect(bridge.openLauncherModelConnectionFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherProjectsFromAssistant).toHaveBeenCalledOnce();
+    expect(bridge.openLauncherConversationFromAssistant).not.toHaveBeenCalled();
+    expect(bridge.openLauncherFromAssistant).not.toHaveBeenCalled();
+  });
+
+  it("classifies only the exhausted host code as eligible for a confirmed restart", () => {
+    expect(launcherAssistantHostRestartEligible(new Error("ASSISTANT_HOST_UNAVAILABLE"))).toBe(true);
+    expect(launcherAssistantHostRestartEligible(new Error("Error invoking remote method 'assistant:invoke': Error: ASSISTANT_HOST_UNAVAILABLE"))).toBe(true);
+    expect(launcherAssistantHostRestartEligible(new Error("ASSISTANT_STARTUP_TIMEOUT"))).toBe(false);
+    expect(launcherAssistantHostRestartEligible(new Error("host restarting"))).toBe(false);
+    expect(launcherAssistantHostRestartEligible("ASSISTANT_HOST_UNAVAILABLE")).toBe(false);
+    expect(launcherAssistantHostRestartEligible(null)).toBe(false);
+  });
+
+  it("moves the pet on drag without interpreting the release as a conversation click", async () => {
     const native = { beginDesktopPetWindowDrag: vi.fn(), moveDesktopPetWindowDrag: vi.fn(), endDesktopPetWindowDrag: vi.fn() };
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "vibelutionLauncher");
     Object.defineProperty(globalThis, "vibelutionLauncher", { value: native, configurable: true });
     try {
       await renderAssistant();
-      const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开 Launcher"]')!;
+      const pet = container!.querySelector<HTMLButtonElement>('button[aria-label="打开对话"]')!;
       pet.setPointerCapture = vi.fn();
       await act(async () => {
         pet.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, screenX: 10, screenY: 10 }));
@@ -1191,6 +1237,8 @@ describe("Launcher assistant route lifecycle", () => {
       expect(native.beginDesktopPetWindowDrag).toHaveBeenCalledWith({ screenX: 10, screenY: 10 });
       expect(native.moveDesktopPetWindowDrag).toHaveBeenCalledWith({ screenX: 20, screenY: 10 });
       expect(native.endDesktopPetWindowDrag).toHaveBeenCalledOnce();
+      expect(bridge.openLauncherConversationFromAssistant).not.toHaveBeenCalled();
+      expect(bridge.openLauncherProjectsFromAssistant).not.toHaveBeenCalled();
       expect(bridge.openLauncherFromAssistant).not.toHaveBeenCalled();
       expect(bridge.setLauncherAssistantExpanded).not.toHaveBeenCalled();
     } finally {

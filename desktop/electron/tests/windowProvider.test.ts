@@ -1569,6 +1569,52 @@ describe("Electron window provider state", () => {
     expect(state).toMatchObject({ role: "launcher", open: true, focused: true, url: expectedUrl });
   });
 
+  it.each([
+    ["http://127.0.0.1:8765/launcher", "openLauncherConversation", "http://127.0.0.1:8765/launcher/assistant"],
+    ["http://127.0.0.1:8765/launcher", "openLauncherProjects", "http://127.0.0.1:8765/launcher"],
+    ["vibelution-launcher://launcher/launcher/assistant", "openLauncherConversation", "vibelution-launcher://launcher/launcher/assistant"],
+    ["vibelution-launcher://launcher/launcher/assistant", "openLauncherProjects", "vibelution-launcher://launcher/launcher"],
+  ] as const)("creates a new Launcher directly on the fixed destination for %s via %s", async (baseUrl, method, expectedUrl) => {
+    const create = vi.fn((url: string) => new FakeWindow(7, url, 7070));
+    const provider = new ElectronWindowProvider(desktopPaths, baseUrl, "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    const state = await provider[method]();
+    expect(create).toHaveBeenCalledExactlyOnceWith(expectedUrl, desktopPaths);
+    expect(state).toMatchObject({ role: "launcher", open: true, focused: true, url: expectedUrl });
+  });
+
+  it("keeps the mounted conversation page without reloading and navigates reused destinations while ordinary open stays put", async () => {
+    const launcher = new FakeWindow(7, "http://127.0.0.1:8765/launcher/assistant?draft=local", 7070);
+    const create = vi.fn((_url: string) => launcher);
+    const provider = new ElectronWindowProvider(desktopPaths, "http://127.0.0.1:8765/launcher", "http://127.0.0.1:8000", {
+      createLauncherWindow: create,
+      createWorkbenchWindow: url => new FakeWindow(42, url, 4242),
+    });
+    const first = await provider.openLauncherConversation();
+    expect(create).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:8765/launcher/assistant", desktopPaths);
+    expect(first.url).toBe("http://127.0.0.1:8765/launcher/assistant?draft=local");
+    expect(launcher.loadedUrls).toEqual([]);
+    await provider.openLauncherConversation();
+    await provider.openLauncher();
+    expect(launcher.loadedUrls).toEqual([]);
+    const model = await provider.openLauncherModelConnection();
+    expect(model.url).toBe("http://127.0.0.1:8765/launcher/model-connection");
+    const conversation = await provider.openLauncherConversation();
+    expect(conversation.url).toBe("http://127.0.0.1:8765/launcher/assistant");
+    const projects = await provider.openLauncherProjects();
+    expect(projects.url).toBe("http://127.0.0.1:8765/launcher");
+    expect(launcher.loadedUrls).toEqual([
+      "http://127.0.0.1:8765/launcher/model-connection",
+      "http://127.0.0.1:8765/launcher/assistant",
+      "http://127.0.0.1:8765/launcher",
+    ]);
+    expect(create).toHaveBeenCalledOnce();
+    expect(launcher.showCount).toBe(6);
+    expect(launcher.focusCount).toBe(6);
+  });
+
   it("reuses the launcher for model settings, avoids duplicate navigation, and keeps ordinary open on the current route", async () => {
     const launcher = new FakeWindow(7, "http://127.0.0.1:8765/launcher", 7070);
     const create = vi.fn((_url: string) => launcher);

@@ -12,7 +12,7 @@ export function patrolNotice(platform: PatrolCoverage | undefined, lang: "zh" | 
     : (zh ? "项目后台需要更新" : "Project backend update needed");
   const description = [
     offline && (zh ? "这些项目的任务进度暂时无法核实，请检查项目是否已启动。" : "Check that these projects are running to resume progress updates."),
-    platform.backendCodeLagging && (zh ? "后台版本落后，部分操作可能受限。请在 Launcher 中更新并重启对应项目。" : "Update and restart the affected project in Launcher to restore all actions."),
+    platform.backendCodeLagging && (zh ? "后台版本落后，部分操作可能受限。请在启动器中更新并重启对应项目。" : "Update and restart the affected project in Launcher to restore all actions."),
   ].filter(Boolean).join(zh ? "" : " ");
   return { id: "assistant-patrol-coverage", kind: "project-connection", tone: "warning", title, description };
 }

@@ -95,6 +95,41 @@ describe("assistant Launcher window IPC", () => {
     await expect(f.callbacks.get("assistant")!(f.event, { operation: "openLauncherModelConnection" })).resolves.toBeUndefined();
     expect(f.context.requestOpenLauncherFromAssistant).toHaveBeenCalledExactlyOnceWith("modelConnection");
   });
+  it.each([
+    ["openLauncherConversation", "conversation"],
+    ["openLauncherProjects", "projects"],
+  ] as const)("forwards the closed %s verb from the registered Launcher window", async (operation, target) => {
+    const f = handlers();
+    await expect(f.callbacks.get("assistant")!(f.event, { operation })).resolves.toBeUndefined();
+    expect(f.context.requestOpenLauncherFromAssistant).toHaveBeenCalledExactlyOnceWith(target);
+  });
+  it("routes fixed conversation and projects through the same standalone Launcher provider", async () => {
+    const declarations = ast.statements.filter(node => ts.isFunctionDeclaration(node)
+      && ["standaloneAssistantLauncherProvider", "requestOpenLauncherFromAssistant"].includes(node.name?.text ?? ""));
+    const openLauncher = vi.fn(async () => undefined);
+    const openLauncherConversation = vi.fn(async () => undefined);
+    const openLauncherProjects = vi.fn(async () => undefined);
+    const hideFloat = vi.fn();
+    const create = vi.fn(function () { return { openLauncher, openLauncherConversation, openLauncherProjects }; });
+    const context: Record<string, any> = {
+      assistantLauncherEntry: null, assistantLauncherWindowProvider: null, windowProvider: null,
+      shutdownApproved: false, launcherAssistantWindow: { hideFloat }, createAssistantLauncherEntry,
+      desktopEnvironment: () => ({}), resolveDesktopBundleRoot: () => "bundle", app: { getPath: () => "user" },
+      process: { resourcesPath: "resources" }, ElectronWindowProvider: create,
+      resolveLauncherWindowUrl: () => "vibelution-launcher://launcher/launcher/assistant", createLauncherWindow: vi.fn(),
+      BrowserWindow: { getAllWindows: () => [] }, isLauncherControlSender: () => false,
+    };
+    const code = declarations.map(node => node.getFullText(ast)).join("\n").replaceAll("import.meta.url", '"file:///main.js"');
+    const open = runInNewContext(`${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText}
+requestOpenLauncherFromAssistant`, context);
+    await expect(open("conversation")).resolves.toEqual({ opened: true });
+    await expect(open("projects")).resolves.toEqual({ opened: true });
+    expect(create).toHaveBeenCalledOnce();
+    expect(openLauncherConversation).toHaveBeenCalledOnce();
+    expect(openLauncherProjects).toHaveBeenCalledOnce();
+    expect(openLauncher).not.toHaveBeenCalled();
+    expect(hideFloat).toHaveBeenCalledTimes(2);
+  });
   it("returns to the desktop only for the registered main frame", () => {
     const f = handlers(); const invoke = f.callbacks.get("return")!;
     expect(() => invoke({ sender: f.sender, senderFrame: {} })).toThrow("blocked launcher window sender");

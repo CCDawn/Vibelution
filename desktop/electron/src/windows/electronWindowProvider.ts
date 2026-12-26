@@ -19,8 +19,10 @@ import {
 import { closedWindowState, type ElectronWindowRole, type ManagedWindowState } from "./windowProviderTypes.js";
 
 type ElectronWindowEventListener = (...args: unknown[]) => void;
-type LauncherOpenTarget = "launcher" | "model-connection";
+type LauncherOpenTarget = "launcher" | "projects" | "assistant" | "model-connection";
 
+const LAUNCHER_PROJECTS_ROUTE = "/launcher";
+const LAUNCHER_ASSISTANT_ROUTE = "/launcher/assistant";
 const LAUNCHER_MODEL_CONNECTION_ROUTE = "/launcher/model-connection";
 
 export type ElectronWindowOpenRequest = {
@@ -263,8 +265,21 @@ export class ElectronWindowProvider {
     this.onWorkbenchWaitingRecovery = options.onWorkbenchWaitingRecovery ?? (() => undefined);
   }
 
+  /** Legacy current-page presentation used by tray and deep-link callers. */
   openLauncher(): Promise<ManagedWindowState> {
     return this.requestLauncher("launcher");
+  }
+
+  /** Fixed project-management destination, used by the assistant's explicit
+   * project entry without changing the legacy current-page behavior above. */
+  openLauncherProjects(): Promise<ManagedWindowState> {
+    return this.requestLauncher("projects");
+  }
+
+  /** Fixed assistant-chat destination. Clicking the resident pet lands in the
+   * conversation while reusing the existing Launcher window and its draft. */
+  openLauncherConversation(): Promise<ManagedWindowState> {
+    return this.requestLauncher("assistant");
   }
 
   /** The renderer cannot pass a route. This method owns the one fixed
@@ -295,7 +310,7 @@ export class ElectronWindowProvider {
   private async presentLauncher(target: LauncherOpenTarget): Promise<ManagedWindowState> {
     const launcherOrigin = launcherAppOriginFor(this.launcherUrl);
     const safeUrl = launcherWindowUrl(this.launcherUrl);
-    const targetUrl = target === "model-connection" ? new URL(LAUNCHER_MODEL_CONNECTION_ROUTE, safeUrl).toString() : safeUrl;
+    const targetUrl = launcherTargetUrl(safeUrl, target);
     // Origin discovery also returns the resident assistant. Only the actual
     // control route may be adopted or discarded as a duplicate Launcher.
     const existing = this.listLauncherWindows(launcherOrigin).filter((window) =>
@@ -333,7 +348,10 @@ export class ElectronWindowProvider {
 
   private async prepareLauncherTarget(window: ElectronWindowLike, targetUrl: string,
     target: LauncherOpenTarget, contentVersion: string): Promise<void> {
-    if (target === "model-connection" && !sameLauncherPage(currentWindowUrl(window), targetUrl)) {
+    // Legacy "launcher" keeps the current route. Explicit assistant, projects
+    // and model destinations navigate only when needed, so reopening the same
+    // chat page preserves its mounted draft instead of reloading the document.
+    if (target !== "launcher" && !sameLauncherPage(currentWindowUrl(window), targetUrl)) {
       await window.loadURL(targetUrl);
       this.noteLauncherContentVersion(contentVersion);
       return;
@@ -1627,6 +1645,13 @@ function originOfUrl(value: string): string {
 function localWorkbenchUrl(value: string): string {
   const origin = new URL(value).origin;
   return assertLocalHttpUrl(value, origin);
+}
+
+function launcherTargetUrl(safeUrl: string, target: LauncherOpenTarget): string {
+  if (target === "projects") return new URL(LAUNCHER_PROJECTS_ROUTE, safeUrl).toString();
+  if (target === "assistant") return new URL(LAUNCHER_ASSISTANT_ROUTE, safeUrl).toString();
+  if (target === "model-connection") return new URL(LAUNCHER_MODEL_CONNECTION_ROUTE, safeUrl).toString();
+  return safeUrl;
 }
 
 function launcherWindowUrl(value: string): string {

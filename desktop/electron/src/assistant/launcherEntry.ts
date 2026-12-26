@@ -1,11 +1,14 @@
 import { queueLauncherOpens } from "../windows/launcherOpenQueue.js";
 
-export type AssistantLauncherEntryTarget = "launcher" | "modelConnection";
+export type AssistantLauncherEntryTarget = "launcher" | "projects" | "conversation" | "modelConnection";
 
 export type AssistantLauncherEntryActions = {
   isQuitting(): boolean;
+  /** Legacy current-page presentation retained for tray/deep-link callers. */
   present(): Promise<void>;
-  /** Fixed main-owned destination; renderers never choose a route. */
+  /** Fixed main-owned destinations; renderers never choose a route. */
+  presentProjects?(): Promise<void>;
+  presentConversation?(): Promise<void>;
   presentModelConnection?(): Promise<void>;
 };
 
@@ -14,6 +17,8 @@ export function createAssistantLauncherEntry(actions: AssistantLauncherEntryActi
   const open = queueLauncherOpens(async (target: AssistantLauncherEntryTarget) => {
     if (actions.isQuitting()) return { opened: false };
     if (target === "modelConnection" && actions.presentModelConnection) await actions.presentModelConnection();
+    else if (target === "conversation" && actions.presentConversation) await actions.presentConversation();
+    else if (target === "projects" && actions.presentProjects) await actions.presentProjects();
     else if (target === "launcher") await actions.present();
     else throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE");
     return { opened: !actions.isQuitting() };

@@ -25,8 +25,10 @@ export type AssistantBridgeOwner = {
   setExpanded(expanded: boolean): unknown;
   hide(): void;
   openLauncher?(): Promise<{ opened: boolean }>;
-  /** Closed main-only navigation: the fixed model-connection page is chosen
-   * here, never supplied by the renderer. */
+  /** Closed main-only navigation: fixed destinations are chosen here, never
+   * supplied by the renderer. */
+  openLauncherConversation?(): Promise<{ opened: boolean }>;
+  openLauncherProjects?(): Promise<{ opened: boolean }>;
   openLauncherModelConnection?(): Promise<{ opened: boolean }>;
   isWorkbenchSender?: WorkbenchSenderGate;
   isLauncherControlSender?: WorkbenchSenderGate;
@@ -86,6 +88,18 @@ export async function invokeAssistant(event: Sender, payload: unknown, owner: As
     if (Object.keys(request).length !== 1) throw new Error("ASSISTANT_REQUEST_INVALID");
     if (!owner.openLauncher) throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE");
     try { return await owner.openLauncher(); }
+    catch { throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"); }
+  }
+  if (request.operation === "openLauncherConversation") {
+    if (Object.keys(request).length !== 1) throw new Error("ASSISTANT_REQUEST_INVALID");
+    if (!owner.openLauncherConversation) throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    try { return await owner.openLauncherConversation(); }
+    catch { throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"); }
+  }
+  if (request.operation === "openLauncherProjects") {
+    if (Object.keys(request).length !== 1) throw new Error("ASSISTANT_REQUEST_INVALID");
+    if (!owner.openLauncherProjects) throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE");
+    try { return await owner.openLauncherProjects(); }
     catch { throw new Error("ASSISTANT_LAUNCHER_UNAVAILABLE"); }
   }
   if (request.operation === "openLauncherModelConnection") {

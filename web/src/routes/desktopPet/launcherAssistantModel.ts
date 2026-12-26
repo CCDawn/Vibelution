@@ -151,6 +151,13 @@ export function launcherAssistantBridgeUnavailable(error: unknown): boolean {
   return error instanceof Error && error.name === "ASSISTANT_BRIDGE_UNAVAILABLE";
 }
 
+/** The host reports this code once its bounded automatic respawn budget is
+ * exhausted. The UI may then offer an explicit, user-confirmed restart; it
+ * must never invoke that restart automatically. */
+export function launcherAssistantHostRestartEligible(error: unknown): boolean {
+  return error instanceof Error && launcherAssistantSendBusyMatch(error, "ASSISTANT_HOST_UNAVAILABLE");
+}
+
 /** Refusals that already prove the assistant backend will not become ready on
  * its own. They bypass the cold-boot wait instead of pretending to boot. */
 const LAUNCHER_ASSISTANT_FATAL_STATUS_CODES = [

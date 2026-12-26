@@ -8,7 +8,7 @@ export function LauncherManagementPermissionControl({ state, lang }: {
   state: LauncherManagementPermissionControlState;
   lang: "zh" | "en";
 }) {
-  const unavailable = lang === "zh" ? "当前版本暂不支持切换权限，请更新 Launcher。" : "This version cannot change permissions. Update Launcher.";
+  const unavailable = lang === "zh" ? "当前版本暂不支持切换权限，请更新启动器。" : "This version cannot change permissions. Update Launcher.";
   return <div className={styles.root} data-launcher-management-permission>
     <AgentPermissionPresetControl value={state.value} context="launcher" lang={lang} surface="composer"
       side="top" align="start" disabled={state.disabled} pending={state.pending} onChange={state.choose} />

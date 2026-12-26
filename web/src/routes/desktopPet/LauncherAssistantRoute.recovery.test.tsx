@@ -513,4 +513,76 @@ describe("Launcher original request recovery with a fresh QueryClient", () => {
     expect(document.body.textContent).toContain("恢复记录未能保存");
     expect(surface.composerValue).toBe("保留这条消息");
   });
+
+  it("keeps the original continuation and surfaces a readback failure instead of resending", async () => {
+    detail = { ...detail, activeLeafId: "head-1", ledgerSeq: 12, lastTurnTerminalTurnId: "turn-1",
+      lastTurnStatus: "stopped_by_user", terminalReason: "stopped_by_user", currentPhase: "ready", activeTurnId: "" } as SessionDetail;
+    await mount();
+    await act(async () => surface.onContinueTurn!()); await settle();
+    const original = calls("continue")[0];
+    expect(original).toBeDefined();
+    expect(calls("continue")).toHaveLength(1);
+
+    const fallback = invoke.getMockImplementation()!;
+    let failDetail = true;
+    let rejectDetail!: (error: Error) => void;
+    invoke.mockImplementation(async request => {
+      if (request.operation === "detail" && failDetail) {
+        return await new Promise((_resolve, reject) => { rejectDetail = reject; });
+      }
+      return fallback(request);
+    });
+
+    await act(async () => { surface.onContinueTurn!(); await Promise.resolve(); });
+    const pending = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "正在重试…");
+    expect(pending?.hasAttribute("disabled")).toBe(true);
+    await act(async () => rejectDetail(new Error("detail unavailable")));
+    await settle(); await settle();
+    expect(calls("continue")).toEqual([original]);
+    expect(loadLauncherComposer("session", "embedded")?.continuation).toMatchObject({ requestId: original.requestId, accepted: false });
+    expect(document.body.textContent).toContain("未能核对上次继续请求是否收到。原请求已保留，请重试核对，不会重复发送。");
+    expect(document.body.textContent).toContain("重试");
+
+    // The host accepted it meanwhile: retry verifies the original request and retires it without another send.
+    failDetail = false;
+    detail = { ...detail, activeTurnId: "continued-turn", currentPhase: "thinking", activeTask: {
+      metadata: { clientSubmissionId: original.requestId, turnId: "continued-turn" },
+    } } as SessionDetail;
+    const retryBanner = container.querySelector('section[data-vui="state-surface"][data-tone="unavailable"]');
+    const retry = [...retryBanner!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重试")!;
+    await act(async () => retry.click());
+    await settle(); await settle();
+    expect(calls("continue")).toEqual([original]);
+    expect(loadLauncherComposer("session", "embedded")?.continuation).toMatchObject({ requestId: original.requestId, accepted: true });
+    expect(document.body.textContent).not.toContain("尚未确认继续请求");
+    expect(document.body.textContent).not.toContain("未能核对上次继续请求");
+  });
+
+  it("reports both the continuation error and the failed readback without losing the request", async () => {
+    detail = { ...detail, activeLeafId: "head-1", ledgerSeq: 12, lastTurnTerminalTurnId: "turn-1",
+      lastTurnStatus: "stopped_by_user", terminalReason: "stopped_by_user", currentPhase: "ready", activeTurnId: "" } as SessionDetail;
+    await mount();
+    const fallback = invoke.getMockImplementation()!;
+    let failDetail = true;
+    invoke.mockImplementation(async request => {
+      if (request.operation === "detail" && failDetail) throw new Error("detail unavailable");
+      return fallback(request);
+    });
+    await act(async () => surface.onContinueTurn!()); await settle(); await settle();
+    const original = calls("continue")[0];
+    expect(original).toBeDefined();
+    expect(calls("continue")).toHaveLength(1);
+    expect(loadLauncherComposer("session", "embedded")?.continuation).toMatchObject({ requestId: original.requestId, accepted: false });
+    expect(document.body.textContent).toContain("未收到送达确认，请核对当前消息后重试。");
+    expect(document.body.textContent).toContain("未能核对上次继续请求是否收到。原请求已保留，请重试核对，不会重复发送。");
+
+    // Once readback works again, an explicit retry reuses the same request instead of minting a new one.
+    failDetail = false;
+    const retryBanner = container.querySelector('section[data-vui="state-surface"][data-tone="unavailable"]');
+    const retry = [...retryBanner!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "重试")!;
+    await act(async () => retry.click());
+    await settle(); await settle();
+    expect(calls("continue")).toEqual([original, original]);
+    expect(loadLauncherComposer("session", "embedded")?.continuation?.requestId).toBe(original.requestId);
+  });
 });
