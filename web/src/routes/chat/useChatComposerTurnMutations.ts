@@ -69,6 +69,8 @@ import {
 } from "./chatComposerSubmitModel";
 import { loadTurnStatusTailConfig } from "./turnStatusTailModel";
 import {
+  beginSessionDraftRecoveryGuard,
+  isSessionDraftRecoveryCurrent,
   releaseSessionDraftRecoveryGuard,
   removeStoredSessionDraft,
   scheduleSessionDraftRecoverySave,
@@ -819,6 +821,38 @@ export function useChatComposerTurnMutations({
     },
   });
 
+  function finishAcceptedEdit(
+    { sessionId, messageId, content, attachmentIds }: EditResubmitVariables,
+    draftGuard: SessionDraftRecoveryGuard | null | undefined,
+  ) {
+    // Retiring the edit rebuilds the composer. Publish any newer keystrokes
+    // before that happens, even if their debounced mirror has not run yet.
+    const live = readLiveComposerDraft(sessionId);
+    if (isSessionDraftRecoveryCurrent(draftGuard) && (live === null || live.trim() === content.trim())) {
+      clearLiveComposerDraftIfEquals(sessionId, content);
+      clearRegisteredComposerDraft(sessionId, content);
+      setSessionDrafts((current) => ({ ...current, [sessionId]: "" }));
+      removeStoredSessionDraft(sessionId);
+    } else if (live !== null) {
+      setSessionDrafts((current) => current[sessionId] === live ? current : { ...current, [sessionId]: live });
+    }
+    // An edit sends artifact IDs only. Later attachments and references
+    // belong to the next draft, even if the earlier response arrives late.
+    if (attachmentIds?.length) {
+      setSessionImageAttachments((current) => {
+        const images = current[sessionId] ?? [];
+        const remaining = images.filter((image) => !image.artifactId || !attachmentIds.includes(image.artifactId));
+        if (remaining.length === images.length) return current;
+        return remaining.length ? { ...current, [sessionId]: remaining } : clearSessionImageAttachments(current, sessionId);
+      });
+    }
+    setSessionEditTargets((current) => {
+      if (current[sessionId]?.messageId !== messageId) return current;
+      const { [sessionId]: _removed, ...remaining } = current;
+      return remaining;
+    });
+  }
+
   const editResubmitMutation = useMutation({
     mutationKey: ["session_edit_resubmit"],
     mutationFn: async (
@@ -881,7 +915,7 @@ export function useChatComposerTurnMutations({
       updateSessionSummaryCaches(queryClient, (sessions) =>
         markSessionSummaryRunning(sessions, variables.sessionId),
       );
-      return { previousDetail, telemetry };
+      return { previousDetail, telemetry, draftGuard: beginSessionDraftRecoveryGuard(variables.sessionId) };
     },
     onSuccess: (nextDetail, variables, context) => {
       if (latestEditSubmissionBySession.current.get(variables.sessionId) !== variables.clientSubmissionId) return;
@@ -897,20 +931,7 @@ export function useChatComposerTurnMutations({
         ...current,
         [variables.sessionId]: "",
       }));
-      clearLiveComposerDraftIfEquals(variables.sessionId, variables.content);
-      setSessionDrafts((current) => ({
-        ...current,
-        [variables.sessionId]: "",
-      }));
-      clearLiveComposerDraftIfEquals(variables.sessionId, variables.content);
-      clearRegisteredComposerDraft(variables.sessionId, variables.content);
-      removeStoredSessionDraft(variables.sessionId);
-      setSessionImageAttachments((current) => clearSessionImageAttachments(current, variables.sessionId));
-      setSessionReferenceAttachments((current) => clearSessionReferenceAttachments(current, variables.sessionId));
-      setSessionEditTargets((current) => {
-        const { [variables.sessionId]: _removed, ...remaining } = current;
-        return remaining;
-      });
+      finishAcceptedEdit(variables, context?.draftGuard);
       syncSessionDetail(nextDetail);
       // The HTTP response can arrive after SSE has already painted the
       // accepted turn.  Read the merged cache after sync instead of using the
@@ -933,6 +954,9 @@ export function useChatComposerTurnMutations({
         const acceptedTurnId = exactAcceptedSubmitTurnId(currentDetail, variables.clientSubmissionId, evidence);
         if (isCurrentRunningSessionTurn(currentDetail, variables.sessionId, acceptedTurnId)) {
           variables.recoveredAcceptedTurnId = acceptedTurnId;
+        }
+        if (!currentDetail?.editResubmitProtection || currentDetail.editResubmitProtection.clientSubmissionId === variables.clientSubmissionId) {
+          finishAcceptedEdit(variables, context?.draftGuard);
         }
         reconcileResubmittedTurnLayer(variables, currentDetail, acceptedTurnId);
         setSessionComposerErrors((current) => ({ ...current, [variables.sessionId]: "" }));
@@ -971,6 +995,9 @@ export function useChatComposerTurnMutations({
         [variables.sessionId]: describeError(error, t("editResubmitFailed")),
       }));
       void chatWorkspaceCache.afterDirectTurnFailed(variables.sessionId);
+    },
+    onSettled: (_data, _error, _variables, context) => {
+      releaseSessionDraftRecoveryGuard(context?.draftGuard);
     },
   });
 

@@ -5,6 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationMessage, SessionDetail, SessionTurnItem } from "../../api/types";
+import { flushPendingSessionDraftWrites, readStoredSessionDrafts, resetChatDraftPersistenceForTests } from "./chatDraftPersistence";
+import type { ComposerImageAttachment } from "./chatComposerSubmitModel";
+import { flushLiveDraftMirror, readLiveComposerDraft, resetLiveComposerDraftsForTests } from "./composerLiveDraft";
 import { queryKeys } from "../../api/queryKeys";
 import type { TranslationKey } from "../../i18n/dictionary";
 import type { ChatEditTarget } from "../chatComposerState";
@@ -52,6 +55,7 @@ function Harness({ queryClient }: { queryClient: QueryClient }) {
   const workspace = useRef(createChatWorkspaceCache(queryClient)).current;
   const [, redraw] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, string>>({ "session-1": "编辑后的 U2" });
+  const [images, setImages] = useState<Record<string, ComposerImageAttachment[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [targets, setTargets] = useState<Record<string, ChatEditTarget>>({
     "session-1": { messageId: "u2", nodeId: "node-u2", original: "U2" },
@@ -67,14 +71,14 @@ function Harness({ queryClient }: { queryClient: QueryClient }) {
         mergeSessionDetailMessageWindow(previous as SessionDetail | undefined, nextDetail));
     }, setActiveTurnLayersBySession: setLayers,
     setSessionDrafts: setDrafts, setSessionComposerErrors: setErrors,
-    setSessionImageAttachments: () => undefined, setSessionReferenceAttachments: () => undefined,
+    setSessionImageAttachments: setImages, setSessionReferenceAttachments: () => undefined,
     setSessionEditTargets: setTargets,
   });
   const actions = useChatComposerSubmitActions({
     ...mutations, queryClient, lang: "zh",
     describeError: (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback,
     setSessionDrafts: setDrafts, sessionFollowupQueues: {}, setSessionFollowupQueues: () => undefined,
-    setSessionComposerErrors: setErrors, setSessionImageAttachments: () => undefined,
+    setSessionComposerErrors: setErrors, setSessionImageAttachments: setImages,
     setSessionReferenceAttachments: () => undefined, setSessionImageUploadPending: () => undefined,
     setSessionEditTargets: setTargets, imageUploadInFlightRef: useRef({}), activeSessionId: "session-1",
     activeDraftEffective: drafts["session-1"] ?? "", activeImageAttachments: [], activeReferenceAttachments: [],
@@ -92,6 +96,16 @@ function Harness({ queryClient }: { queryClient: QueryClient }) {
     <output data-testid="layer">{JSON.stringify(layers)}</output>
     <output data-testid="error">{errors["session-1"] ?? ""}</output>
     <button data-testid="submit" type="button" onClick={() => actions.handleSubmitTurn()}>submit</button>
+    <output data-testid="images">{images["session-1"]?.length ?? 0}</output>
+    <button data-testid="attach" type="button" onClick={() => setImages({ "session-1": [{
+      id: "next", kind: "image", filename: "new.png", file: new File(["x"], "new.png"),
+      previewUrl: "blob:next", sizeBytes: 1, contentType: "image/png",
+    }] })}>attach</button>
+    <button data-testid="type" type="button" onClick={() => actions.handleComposerChange("给下一轮的新草稿")}>type</button>
+    <button data-testid="flush" type="button" onClick={() =>
+      flushLiveDraftMirror("session-1", (id, value) => setDrafts((current) => ({ ...current, [id]: value })))
+    }>flush</button>
+    <button data-testid="same" type="button" onClick={() => actions.handleComposerChange("编辑后的 U2")}>same</button>
     <button data-testid="second-draft" type="button" onClick={() => { setDrafts({ "session-1": "第二次编辑" }); }}>second</button>
     <button data-testid="submit-second" type="button" onClick={() => actions.handleSubmitTurn()}>submit-second</button>
     <button data-testid="seed-terminal-layer" type="button" onClick={() => {
@@ -155,6 +169,40 @@ describe("useChatComposerSubmit edit-resubmit", () => {
   afterEach(async () => {
     if (current) await act(async () => { current?.root.unmount(); });
     current?.container.remove(); current = undefined; apiMocks.editResubmitSessionMessage.mockReset();
+    resetLiveComposerDraftsForTests();
+    resetChatDraftPersistenceForTests();
+    localStorage.clear();
+  });
+
+  it.each(["pending", "saved", "retyped", "unchanged"])("retires only the submitted edit when the receipt arrives (%s)", async (mode) => {
+    current = setup();
+    const { queryClient, root, container } = current;
+    let resolve!: (value: SessionDetail) => void;
+    apiMocks.editResubmitSessionMessage.mockReturnValue(new Promise((r) => { resolve = r; }));
+    await renderHarness(queryClient, root);
+    const click = (id: string) => act(async () => { container.querySelector<HTMLButtonElement>(`[data-testid=${id}]`)!.click(); });
+    await click("same");
+    await click("submit");
+    await flushTurn();
+    const { clientSubmissionId } = apiMocks.editResubmitSessionMessage.mock.calls[0][1];
+    if (mode !== "unchanged") await click("type");
+    if (mode === "retyped") await click("same");
+    if (mode === "saved") {
+      await click("flush");
+      flushPendingSessionDraftWrites();
+      await click("attach");
+      expect(readStoredSessionDrafts()["session-1"]).toBe("给下一轮的新草稿");
+    }
+    await act(async () => {
+      resolve(detail([message("u2", "user", "编辑后的 U2", { clientSubmissionId, turnId: "new-turn" })]));
+    });
+    await flushTurn();
+    const expected = mode === "unchanged" ? "" : mode === "retyped" ? "编辑后的 U2" : "给下一轮的新草稿";
+    flushPendingSessionDraftWrites();
+    expect(readStoredSessionDrafts()["session-1"] ?? "").toBe(expected);
+    expect(readLiveComposerDraft("session-1") ?? "").toBe(expected);
+    if (mode === "saved") expect(container.querySelector("[data-testid=images]")?.textContent).toBe("1");
+    expect(container.querySelector("[data-testid=draft]")?.textContent).toBe(expected);
   });
 
   it("immediately shows edited U2 and hides the superseded assistant tail", async () => {
@@ -179,11 +227,12 @@ describe("useChatComposerSubmit edit-resubmit", () => {
     expect(container.querySelector("[data-testid=draft]")?.textContent).toBe("编辑后的 U2");
   });
 
-  it("does not roll back or clear the active layer after SSE ack followed by HTTP failure", async () => {
+  it.each([false, true])("retires an SSE-confirmed edit on HTTP failure without losing newer input (%s)", async (newer) => {
     current = setup(); const { queryClient, root, container } = current;
     let reject!: (reason?: unknown) => void;
     apiMocks.editResubmitSessionMessage.mockReturnValue(new Promise((_resolve, r) => { reject = r; })); await renderHarness(queryClient, root);
     await act(async () => { container.querySelector<HTMLButtonElement>("[data-testid=submit]")?.click(); });
+    if (newer) await act(async () => { container.querySelector<HTMLButtonElement>("[data-testid=type]")!.click(); });
     const submissionId = (apiMocks.editResubmitSessionMessage.mock.calls[0]?.[1] as { clientSubmissionId: string }).clientSubmissionId;
     await act(async () => {
       queryClient.setQueryData(queryKeys.session("session-1"), detail([
@@ -194,6 +243,8 @@ describe("useChatComposerSubmit edit-resubmit", () => {
     });
     await act(async () => { reject(new Error("late HTTP failure")); await Promise.resolve(); });
     expect(queryClient.getQueryData<SessionDetail>(queryKeys.session("session-1"))?.messages?.map((m) => m.content)).toEqual(["U1", "A1", "编辑后的 U2", "新 A2"]);
+    await flushTurn();
+    expect(container.querySelector("[data-testid=draft]")?.textContent).toBe(newer ? "给下一轮的新草稿" : "");
     expect(container.querySelector("[data-testid=layer]")?.textContent).not.toBe("{}");
   });
 

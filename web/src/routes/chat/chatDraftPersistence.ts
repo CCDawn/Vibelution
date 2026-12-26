@@ -137,6 +137,12 @@ export function releaseSessionDraftRecoveryGuard(guard: SessionDraftRecoveryGuar
   }
 }
 
+/** A later edit invalidates the request even when the user retypes the same text. */
+export function isSessionDraftRecoveryCurrent(guard: SessionDraftRecoveryGuard | null | undefined): boolean {
+  return !!guard && !!activeDraftRecoveryGuards.get(guard.sessionId)?.has(guard.id)
+    && (draftRecoveryRevisionBySession.get(guard.sessionId) ?? guard.revision) === guard.revision;
+}
+
 /** Persist a failed submission's text only while its session has no newer
  * scheduled draft edit. The caller invokes this outside React state updaters. */
 export function scheduleSessionDraftRecoverySave(
@@ -146,8 +152,7 @@ export function scheduleSessionDraftRecoverySave(
   if (!guard) {
     return false;
   }
-  const isCurrent = activeDraftRecoveryGuards.get(guard.sessionId)?.has(guard.id)
-    && (draftRecoveryRevisionBySession.get(guard.sessionId) ?? guard.revision) === guard.revision;
+  const isCurrent = isSessionDraftRecoveryCurrent(guard);
   releaseSessionDraftRecoveryGuard(guard);
   if (!isCurrent) {
     return false;

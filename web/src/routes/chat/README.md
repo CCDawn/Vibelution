@@ -47,6 +47,13 @@ Chat surface. Rules:
   gates: `chatRouteWriteBoundary.test.ts`, `useChatRouteSelection.test.tsx`,
   `useChatSessionSelection.test.tsx`, `AppShellNavigationTelemetry.test.ts`.
 
+## Edit acknowledgement
+
+Both HTTP success and a confirmed acceptance readback retire the submitted
+edit. A later keystroke, including retyping the same text, owns the live
+draft, its workbench mirror and reload persistence. An unconfirmed failure
+keeps the edit available for retry.
+
 ## Stop and guidance intent
 
 Native snapshots own execution and terminal state. The client stopping patch
