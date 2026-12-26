@@ -473,7 +473,9 @@ def issue_package(ledger, batch, preflight, proposal, control, out, check):
     return "submitted"
 
 
-def tick(root: Path, team: Path, *, execute=False, adapter_pin=None) -> dict:
+def tick(
+    root: Path, team: Path, *, execute=False, adapter_pin=None, binding_pin=None
+) -> dict:
     dispatch_dir = root / "dispatch"
     control_path = dispatch_dir / "control.db"
     require(control_path.is_file(), "control unavailable")
@@ -568,12 +570,14 @@ def tick(root: Path, team: Path, *, execute=False, adapter_pin=None) -> dict:
 
     check()
     publish(out / (key + ".json"), proposal)
-    if not child and proposal["action"] == "hold":
+    receipt = out / (key + "-review.json")
+    if proposal["action"] == "hold" and (
+        not child or (binding_pin and receipt.is_file())
+    ):
         if not info["candidates"]:
             return dict(info, state="no_new_evidence")
         if not adapter_pin:
             return dict(info, state="direction_review")
-        receipt = out / (key + "-review.json")
         if not receipt.exists():
             check()
             evaluation = scientific_review(
@@ -584,10 +588,30 @@ def tick(root: Path, team: Path, *, execute=False, adapter_pin=None) -> dict:
         evaluation = read(receipt)
         require(
             evaluation["proposal"] == key
-            and evaluation["revision"] == state["revision"],
+            and evaluation["revision"]
+            == (finished["revision"] if child else state["revision"]),
             "review no longer bound",
         )
         route = evaluation["route"]
+        if binding_pin and ticket.get("kind") == "completed_training":
+            from scripts import research_dawn_binding as binding
+
+            if binding.eligible(route):
+                result = binding.step(
+                    sys.modules[__name__],
+                    folder,
+                    path,
+                    project,
+                    proposal,
+                    evaluation,
+                    ticket,
+                    control,
+                    state,
+                    check,
+                    binding_pin,
+                    adapter_pin,
+                )
+                return dict(info, **result)
         accepted = route["action"] == "main" and route.get("review_verdict") == "accept"
         return dict(
             info,
@@ -640,13 +664,21 @@ def tick(root: Path, team: Path, *, execute=False, adapter_pin=None) -> dict:
     return dict(info, **result)
 
 
-def run(root: Path, team: Path, *, execute=False, adapter_pin=None) -> dict:
+def run(
+    root: Path, team: Path, *, execute=False, adapter_pin=None, binding_pin=None
+) -> dict:
     if not execute:
         return tick(root, team)
     directory = root / "dispatch"
     try:
         with exclusive(directory / "continuation.lock"):
-            result = tick(root, team, execute=True, adapter_pin=adapter_pin)
+            result = tick(
+                root,
+                team,
+                execute=True,
+                adapter_pin=adapter_pin,
+                binding_pin=binding_pin,
+            )
             publish(directory / "continuation-status.json", result, replace=True)
             return result
     except BlockingIOError:
@@ -661,6 +693,10 @@ def main() -> None:
     parser.add_argument(
         "--adapter-pin", help="SHA256 of the installed review + bridge sources"
     )
+    parser.add_argument(
+        "--binding-pin",
+        help="Opt in to the registered frozen binding engine by manifest digest",
+    )
     args = parser.parse_args()
     print(
         json.dumps(
@@ -669,6 +705,7 @@ def main() -> None:
                 args.team.resolve(),
                 execute=args.execute,
                 adapter_pin=args.adapter_pin,
+                binding_pin=args.binding_pin,
             )
         )
     )

@@ -15,10 +15,20 @@ msa2 的 `vibelution-dawn-director.timer` 使用 `scripts/research_dawn_continua
 
 ## 已准入任务
 
-轮次必须是协调器已登记的草案，经过 R1 审批进入 ready，且只有唯一一项非拒绝实验。由审批方核对完整规格。字段为 operation、parent、proposal、measurement、executionAuthorized、training、rental、promote。前两项摘要分别来自提案规范 JSON 和测量文件。执行须明确获准，后三项均为 false。仅列入下述两种执行器。
+轮次必须是协调器已登记的草案，经过 R1 审批进入 ready，且只有唯一一项非拒绝实验。由审批方核对完整规格。字段为 operation、parent、proposal、measurement、executionAuthorized、training、rental、promote。前两项摘要分别来自提案规范 JSON 和测量文件。执行须明确获准，后三项均为 false。前两种执行器沿用以上字段。第三种使用独立、固定的诊断规格。
 
 1. `dawn-frozen-pairs-v1` 使用已批准的规格摘要作为本地复算发布标识。成功后只送独立评审，评审与结论由原科研流程处理。
 2. `dawn-r4-frozen-v1` 还必须提供 release 字段，与下一轮 release.json 的原始摘要一致。按 protocol.json 中的 round 和 previous 找唯一批次。独立复核后，核验每个文件，使用 DawnControl 占用，再通知预先由操作者安装的 `vibelution-dawn-job-<release摘要>.service`。服务缺失时停在 `waiting_registered_worker`。不解释模型给出的命令。接收方只消费对应 issued 回执，启动前再次验证控制版本、active、批次、资源许可和输入摘要，沿用原结果回收、落账及 finish 流程。submitted 只表示系统服务已收到启动请求。出现 reconcile 时应核对实际服务日志和产物，禁止不查现场而重发。
+
+3. `dawn-binding-frozen-v1` 仅处理已登记训练轮次在联合暂停后获得独立同意的 `diagnose/step-binding`。安装者须显式提供 `--binding-pin`。仅限现有计算节点的空闲 1 号卡，保留原生显卡锁，无租卡、训练或晋级权限。程序来自受信部署，研究记录和模型文本不能指定命令。
+
+## 冻结绑定诊断
+
+部署时将已核验的 loader.inc、wcore.py、integrated.inc 和 transport.py 放入服务脚本旁的私有 binding-assets 目录。固定值为各文件名到原始字节 SHA-256 的映射，加上 adapter 对应 research_dawn_frozen.py 摘要，按 dawn_continuation.canonical 序列化后取 SHA-256。换版本需复核并重新固定。不要把节点连接配置提交进仓库。
+
+调度器从两份原始结果重算全部答案及初始归属与末行正确的交集，核对逐题轨迹、知识回执及两份计数复核。缺失、冲突或父轮变化时停止。新题按等价结构隔离，24 簇各两种换名，每题分别进行原型、关键交换和无关交换。模型仅接收题面。按簇做双侧符号翻转检验，主判据和局限随实验包固化。四选一读出不能证明自由生成或持续思考能力。
+
+建轮、封包审查、执行分次唤醒。方向同意不能替代封包复核。仅在复核确认 diagnose、控制版本有效、R1 规格独立批准、资源空闲时签发。binding-issued 先于远端调用，binding-result 保存结果摘要，原始结果在新轮目录的 result.json。回执不确定时停在 reconcile，先核对远端 binding-轮次号目录和本地账本，禁止重发。成功后提交 awaiting_review，结果仍须科研复核。撤销新增入口时先确认无在途执行，再移除 binding-pin，保留工作台及历史回执。
 
 ## 安全回退
 

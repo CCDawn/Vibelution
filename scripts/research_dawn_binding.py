@@ -1,0 +1,366 @@
+"""A bounded frozen diagnosis. Draft, independent review, and issue on distinct wakes."""
+
+import re
+from contextlib import ExitStack
+
+from core.research.workflow import dawn_diagnostic as audit
+from core.research.workflow.dawn_continuation import canonical, digest, read, require
+from core.web.services.research_ledger_service import Actor, ResearchLedgerService, Role
+from scripts import research_dawn_frozen as worker
+
+AUTHOR = Actor("dawn-binding-design", Role.RESEARCH_MENTOR)
+EXECUTOR = Actor("dawn-binding-frozen", Role.EXECUTOR)
+TITLE = "冻结首拍诊断 · 关键与无关交接"
+METHOD = (
+    "诊断题面绑定，不复跑加拍训练。冻结4B和C4，单张现有空闲卡，零更新，禁止租卡、晋级。"
+    "以已复核的计数和测量摘要确定种子，排除上轮训练和盲测的换名等价结构。新生成24簇各2个换名版本，颜色均衡。"
+    "每题原型及同一步仅改一人的两个等长干预，关键干预翻转真值，无关干预保持真值。"
+    "示例补足初始状态。模型不见金标。原模型与首拍按相同最终答案前缀读取甲乙丙丁四项分数，另保存首拍状态摘要。"
+    "预注册主判据为首拍相对原模型的净增答对数，在关键干预减无关干预后为正，关键干预自身净增也须为正，"
+    "按24簇双侧精确符号翻转检验p<0.05。否则不支持差异化绑定收益。仅检验强制选择下的输入敏感性，"
+    "不能推出自由生成改善或内部因果机制，结果必须重新审查。"
+)
+
+
+def eligible(route):
+    return (
+        route.get("action") == "diagnose"
+        and route.get("review_verdict") == "accept"
+        and route.get("branch") == "step-binding"
+        and route.get("assessment", {}).get("classification") == "diagnose"
+        and all(
+            route.get(k)
+            and route.get("review_" + k)
+            and route[k] != route["review_" + k]
+            for k in ("session", "agent")
+        )
+    )
+
+
+def next_batch(name):
+    match = re.fullmatch(r"r([0-9]+)([a-z]?)-([0-9]{8})", name)
+    require(match is not None, "unknown batch")
+    n, letter, day = match.groups()
+    if letter == "z":
+        return f"r{int(n) + 1}a-{day}"
+    return f"r{n}{chr(ord(letter) + 1) if letter else 'a'}-{day}"
+
+
+def package(cycle, batch, child, parent, evaluation, facts, cases, source):
+    c = facts["counts"]["keep"]
+    method = (
+        METHOD
+        + f"以交叉复算为准，旧摘要误读作废。加3拍可解析{c['parsed']}，初始错误{c['wrong']}，其中末行仍正确{c['wrongButCorrect']}。"
+    )
+    files = {
+        "protocol.json": {
+            "round": child,
+            "previous": parent["evidence"],
+            "training": False,
+            "rental": False,
+            "promote": False,
+            "autoLaunch": False,
+            "title": TITLE,
+        },
+        "plan.json": {
+            "task": child,
+            "parent": parent["evidence"],
+            "method": method,
+            "training": False,
+        },
+        "direction.json": {
+            "binding": {"method": method},
+            "review": facts["review"],
+            "branch": evaluation["route"]["branch"],
+        },
+        "cross-check.json": facts,
+        "questions.json": {"cases": cases},
+        "run-source.json": source,
+    }
+    require(not batch.is_symlink() and batch.parent.is_dir(), "unsafe batch")
+    batch.mkdir(mode=0o700, exist_ok=True)
+    hashes = {}
+    for name, obj in files.items():
+        p = batch / name
+        require(not p.is_symlink(), "indirect input")
+        cycle.publish(p, obj)
+        hashes[name] = digest(canonical(obj))
+    manifest = {"round": child, "files": hashes}
+    require(not (batch / "release.json").is_symlink(), "indirect release")
+    cycle.publish(batch / "release.json", manifest)
+    return digest(canonical(manifest))
+
+
+def authorize(ledger, child, admission, spec, check):
+    """Only register the exact reviewed spec. No generic auto-approval."""
+    rid = {"team_id": "dawn", "round_id": child}
+    lead = Actor(admission["agent"], Role.RESEARCH_LEAD)
+    require(lead.actor_id not in (AUTHOR.actor_id, EXECUTOR.actor_id), "invalid role")
+    current = ledger.get_round(**rid)
+    require(
+        current["title"] == TITLE and current["status"] in ("draft", "ready"),
+        "unexpected round",
+    )
+    items = ledger.list_experiments(**rid)
+    if items:
+        require(
+            len(items) == 1
+            and items[0]["proposedBy"] == AUTHOR.actor_id
+            and items[0]["spec"] == spec,
+            "foreign experiment",
+        )
+    if current["status"] == "draft":
+        check()
+        ledger.approve_round(
+            **rid,
+            actor=lead,
+            idempotency_key="binding-ready-" + child,
+            expected_revision=current["revision"],
+        )
+    check()
+    eid = ledger.propose_experiment(
+        **rid,
+        actor=AUTHOR,
+        idempotency_key="binding-spec-" + child,
+        title=TITLE,
+        spec=spec,
+    )["aggregateId"]
+    ids = {"team_id": "dawn", "experiment_id": eid}
+    item = ledger.get_experiment(**ids)
+    if item["status"] == "proposed":
+        check()
+        ledger.approve_experiment(
+            **ids,
+            actor=lead,
+            idempotency_key="binding-approve-" + child,
+            expected_revision=item["revision"],
+        )
+    [exp] = ledger.list_experiments(**rid)
+    require(
+        exp["experimentId"] == eid
+        and exp["spec"] == spec
+        and exp["approvedBy"] == lead.actor_id
+        and exp["status"] == "approved",
+        "approval drift",
+    )
+    return exp
+
+
+def step(
+    cycle,
+    folder,
+    path,
+    project,
+    proposal,
+    evaluation,
+    ticket,
+    control,
+    state,
+    check,
+    pin,
+    adapter_pin,
+):
+    root = folder.parent
+    out = root / "dispatch/continuation"
+    handoff = read(path)
+    child = handoff["nextRoundId"]
+    revision = evaluation["revision"]
+    require(
+        ticket["kind"] == "completed_training"
+        and ticket["revision"] + 1 == revision
+        and evaluation["proposal"] == digest(canonical(proposal))
+        and eligible(evaluation["route"]),
+        "ineligible diagnosis",
+    )
+    check()
+    if child and (out / f"binding-issued-{child}.json").exists():
+        return settled(out, child, path, control, state, check)
+    if state["active"] or state["revision"] != revision:
+        return {"state": "superseded"}
+    facts, excluded = audit.verify(folder, ticket, evaluation)
+    cases = audit.design(facts, excluded)
+    worker.installed(pin)
+    ledger = ResearchLedgerService(path.parent / "ledger.sqlite3")
+
+    def locked():
+        stack = ExitStack()
+        try:
+            for p in [
+                root / "dispatch/autonomy.lock",
+                root / "dawn-p0/worker.lock",
+                folder / "lease.lock",
+            ]:
+                stack.enter_context(cycle.exclusive(p))
+            check()
+            return stack
+        except BaseException:
+            stack.close()
+            raise
+
+    if not child:
+        with locked():
+            prior = ledger.get_round(team_id="dawn", round_id=proposal["parent"])
+            other = [
+                x
+                for x in ledger.list_rounds(team_id="dawn", project_id=project)
+                if x["status"] not in ("completed", "closed")
+                and (x["status"] != "draft" or x["createdAt"] >= prior["createdAt"])
+                and (x["title"] != TITLE or x["createdBy"] != cycle.OWNER.actor_id)
+            ]
+            if other or (root / next_batch(folder.name)).exists():
+                return {"state": "external_owner"}
+            draft = dict(
+                proposal,
+                title=TITLE,
+                question=METHOD,
+                falsifier="预注册条件不满足即停。",
+            )
+            return cycle.bind(ledger, project, draft, handoff, path, check)
+    require(re.fullmatch(r"rnd_[0-9a-f]{32}", child), "invalid binding child")
+    batch = root / next_batch(folder.name)
+    if batch.exists() and (
+        not (batch / "protocol.json").is_file()
+        or read(batch / "protocol.json")["round"] != child
+    ):
+        return {"state": "external_owner", "child": child}
+    current = ledger.get_round(team_id="dawn", round_id=child)
+    require(
+        current["createdBy"] == cycle.OWNER.actor_id
+        and current["title"] == TITLE
+        and current["projectId"] == project,
+        "foreign child",
+    )
+    program, source = worker.prepare(pin, child, cases)
+    with locked():
+        sha = package(cycle, batch, child, proposal, evaluation, facts, cases, source)
+    marker = out / f"preflight-{child}-{revision}-{sha}.json"
+    fresh = not marker.exists()
+    review = cycle.review_package(
+        folder, batch, child, revision, adapter_pin, out, check
+    )
+    if review["action"] != "diagnose":
+        return {"state": "review_hold", "child": child}
+    if fresh:
+        return {"state": "release_reviewed", "child": child}
+    if not worker.idle(pin):
+        return {"state": "waiting_idle_gpu", "child": child}
+    with locked():
+        require(
+            audit.verify(folder, ticket, evaluation) == (facts, excluded),
+            "evidence changed",
+        )
+        require(
+            package(cycle, batch, child, proposal, evaluation, facts, cases, source)
+            == sha,
+            "release changed",
+        )
+        admission = read(root / f"dispatch/control.db.reviews/{child}.{revision}.json")
+        require(
+            admission["action"] == "diagnose"
+            and admission["verdict"] == "accept"
+            and admission["release"] == sha
+            and admission["round"] == child
+            and admission["revision"] == revision
+            and admission["classification"] == "diagnose"
+            and admission["agent"] != admission["review_agent"]
+            and admission["session"] != admission["review_session"],
+            "missing independent release review",
+        )
+        spec = {
+            "operation": "dawn-binding-frozen-v1",
+            "parent": proposal["parent"],
+            "release": sha,
+            "source": source["program"],
+            "review": admission["review"],
+            "training": False,
+            "promote": False,
+            "rental": False,
+        }
+        exp = authorize(ledger, child, admission, spec, check)
+        record = {
+            "child": child,
+            "release": sha,
+            "revision": revision,
+            "experiment": exp["experimentId"],
+            "specDigest": exp["specDigest"],
+            "source": source["program"],
+            "batch": batch.name,
+        }
+        check()
+        require(control.claim(child, revision, release_digest=sha), "lost admission")
+        state.update(active=child, revision=revision + 1)
+        check()
+        cycle.publish(out / f"binding-issued-{child}.json", record)
+        rid = {"team_id": "dawn", "round_id": child}
+        ids = {"team_id": "dawn", "experiment_id": exp["experimentId"]}
+        require(ledger.get_experiment(**ids) == exp, "experiment changed")
+        ledger.start_round(
+            **rid,
+            actor=EXECUTOR,
+            idempotency_key="binding-start-" + child,
+            expected_revision=ledger.get_round(**rid)["revision"],
+        )
+        check()
+        ledger.start_experiment(
+            **ids,
+            actor=EXECUTOR,
+            idempotency_key="binding-run-" + child,
+            expected_revision=exp["revision"],
+        )
+        check()
+    result = worker.execute(pin, child, program, source["program"])
+    cycle.publish(batch / "result.json", result)
+    summary = audit.summarize(cases, result)
+    cycle.publish(
+        out / f"binding-result-{child}.json",
+        {"record": record, "summary": summary, "result": digest(canonical(result))},
+    )
+    return settled(out, child, path, control, state, check)
+
+
+def settled(out, child, path, control, state, check):
+    """Ambiguous issue never sends again. Finish only after durable result + ledger receipt."""
+    marker = read(out / f"binding-issued-{child}.json")
+    receipt = out / f"binding-result-{child}.json"
+    if not receipt.exists():
+        return {"state": "reconcile", "child": child}
+    completed = read(receipt)
+    require(
+        marker == completed["record"]
+        and marker["child"] == child
+        and re.fullmatch(r"r\d+[a-z]-\d{8}", marker["batch"]),
+        "mismatched delivery",
+    )
+    batch = out.parent.parent / marker["batch"]
+    require(not batch.is_symlink(), "unsafe result")
+    read(batch / "result.json", completed["result"])
+    ledger = ResearchLedgerService(path.parent / "ledger.sqlite3")
+    ids = {"team_id": "dawn", "experiment_id": marker["experiment"]}
+    item = ledger.get_experiment(**ids)
+    require(
+        item["roundId"] == child
+        and item["specDigest"] == marker["specDigest"]
+        and item["executedBy"] == EXECUTOR.actor_id,
+        "wrong executor",
+    )
+    if item["status"] == "running":
+        require(
+            state["active"] == child and state["revision"] == marker["revision"] + 1,
+            "orphan result",
+        )
+        check()
+        ledger.submit_experiment_for_review(
+            **ids,
+            actor=EXECUTOR,
+            idempotency_key="binding-submit-" + child,
+            expected_revision=item["revision"],
+        )
+    elif item["status"] != "awaiting_review":
+        return {"state": "external_review", "child": child}
+    if state["active"] == child:
+        check()
+        require(
+            state["revision"] == marker["revision"] + 1 and control.finish(child),
+            "cannot release",
+        )
+    return {"state": "awaiting_review", "child": child, "result": completed["result"]}
